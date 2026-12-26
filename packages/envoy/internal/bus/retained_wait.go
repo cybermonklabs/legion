@@ -188,7 +188,18 @@ func publishOptions(j namedRequests, opts []nats.PubOpt) (context.Context, []nat
 	if j.retained == nil {
 		return requestContext(opts), opts, func() {}
 	}
-	ctx, cancel := j.retained.context(suppliedContext(opts), j.retained.request)
+	supplied := suppliedContext(opts)
+	selected := false
+	if supplied != nil {
+		selected, _ = supplied.Value(selectedPublishAcknowledgementKey{}).(bool)
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if selected {
+		ctx, cancel = j.retained.parent(supplied)
+	} else {
+		ctx, cancel = j.retained.context(supplied, j.retained.request)
+	}
 	var wait nats.AckWait
 	for _, opt := range opts {
 		if given, ok := opt.(nats.AckWait); ok {

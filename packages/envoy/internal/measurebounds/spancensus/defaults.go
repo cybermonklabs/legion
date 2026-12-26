@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"os"
 	"path"
@@ -22,9 +23,6 @@ const (
 	goModPath     = envoyPrefix + "go.mod"
 )
 
-// funcRef names a package-level function or type by its package's import
-// path. A name of an external test package has the path of its directory
-// with "_test" appended.
 type funcRef struct{ path, name string }
 
 func (r funcRef) String() string {
@@ -35,11 +33,6 @@ func (r funcRef) String() string {
 	return pkg + "." + r.name
 }
 
-// defaultSpan is a span an API arms when its caller sets nothing in its place.
-// A nats.go span's value and at are the pinned version's. A bus span leaves
-// them empty: its defaults are read at the commit, as the constants that the
-// bus's functions reading field fall back to, or as the constant that no
-// option sets. opt is the type of the options that the API takes.
 type defaultSpan struct {
 	id, name, value, at string
 	field, constant     string
@@ -47,8 +40,6 @@ type defaultSpan struct {
 	setters             []funcRef
 }
 
-// defaultAPI is an API that arms spans. A method's recv is its receiver's
-// type; an API of armedSpans has the declaration that arms them.
 type defaultAPI struct {
 	fn     funcRef
 	method bool
@@ -109,15 +100,16 @@ var defaultSpans = append(append([]*defaultSpan{jsWait, flushTimeout, apiTimeout
 
 type spanSource struct{ value, at string }
 
-// defaultTable is what the commit adds to the fixed table: the bus's
-// defaults, the setters that the scope directories declare, the bus
-// functions that arm a span of armedSpans, and every directory's methods.
 type defaultTable struct {
-	funcs   map[funcRef]*funcDecl
-	setters map[*defaultSpan]map[funcRef]*funcDecl
-	sources map[*defaultSpan][]spanSource
-	armed   []*defaultAPI
-	methods map[string][]*funcDecl
+	funcs         map[funcRef]*funcDecl
+	setters       map[*defaultSpan]map[funcRef]*funcDecl
+	sources       map[*defaultSpan][]spanSource
+	armed         []*defaultAPI
+	methods       map[string][]*funcDecl
+	packages      map[string]*pkgIndex
+	policy        bool
+	constructors  map[funcRef]*defaultAPI
+	closureWrites map[*ast.FuncLit]optionWriteSet
 }
 
 func dirPath(dir string) string {
@@ -131,7 +123,6 @@ func (f *srcFile) pkgPath() string {
 	return dirPath(f.dir)
 }
 
-// importPath is the path of the package that name denotes in f, or "".
 func (f *srcFile) importPath(name string) string {
 	for _, imp := range f.ast.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
@@ -149,9 +140,6 @@ func (f *srcFile) importPath(name string) string {
 	return ""
 }
 
-// ref is the package-level name an expression spells: a bare identifier that
-// go/parser resolves to nothing but a function or a type, in f's own package,
-// or a selector on one of f's imports.
 func ref(f *srcFile, e ast.Expr) (funcRef, bool) {
 	switch x := unwrapCallee(e).(type) {
 	case *ast.Ident:
@@ -173,9 +161,10 @@ func ref(f *srcFile, e ast.Expr) (funcRef, bool) {
 
 func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, error) {
 	t := &defaultTable{funcs: map[funcRef]*funcDecl{}, setters: map[*defaultSpan]map[funcRef]*funcDecl{},
-		sources: map[*defaultSpan][]spanSource{}, methods: map[string][]*funcDecl{}}
+		sources: map[*defaultSpan][]spanSource{}, methods: map[string][]*funcDecl{}, packages: map[string]*pkgIndex{}, constructors: map[funcRef]*defaultAPI{}}
 	var bus *pkgIndex
 	for _, d := range dirs {
+		t.packages[dirPath(d)] = pkgs[d]
 		if dirPath(d) == busPath {
 			bus = pkgs[d]
 		}
@@ -194,6 +183,12 @@ func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, e
 		t.setters[s] = map[funcRef]*funcDecl{}
 		for _, r := range s.setters {
 			t.setters[s][r] = t.funcs[r]
+		}
+	}
+	if fd := t.funcs[funcRef{busPath, "WithFallbackWaitUntil"}]; fd != nil {
+		t.policy = true
+		for _, s := range []*defaultSpan{requestWait, startGuard, bucketReadTimeout} {
+			t.setters[s][funcRef{busPath, "WithFallbackWaitUntil"}] = fd
 		}
 	}
 	for changed := true; changed; {
@@ -225,12 +220,10 @@ func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, e
 		}
 	}
 	t.armed = bus.armedAPIs()
+	t.findConstructors()
 	return t, nil
 }
 
-// armedAPIs are the functions of the package's non-test files that arm a span
-// of armedSpans: each that names the span's constant, and, until none is
-// added, each that calls one of them (callees).
 func (pk *pkgIndex) armedAPIs() []*defaultAPI {
 	var decls []*funcDecl
 	for _, list := range pk.funcs {
@@ -290,8 +283,6 @@ func (pk *pkgIndex) callsOneOf(fd *funcDecl, arms map[*funcDecl]bool) bool {
 	return found
 }
 
-// callees are the functions of f's own package that a call reaches: one of
-// the bare name, or a method of the name on the type the receiver resolves to.
 func (pk *pkgIndex) callees(f *srcFile, call *ast.CallExpr) []*funcDecl {
 	var out []*funcDecl
 	switch fn := unwrapCallee(call.Fun).(type) {
@@ -315,9 +306,6 @@ func (pk *pkgIndex) callees(f *srcFile, call *ast.CallExpr) []*funcDecl {
 	return out
 }
 
-// ownType is the name of the type t spells in f, or a pointer to it, when
-// that type is the bus's: a bare name in a file of package bus, or a
-// selector on f's import of it.
 func ownType(f *srcFile, t ast.Expr) string {
 	for {
 		switch x := t.(type) {
@@ -341,7 +329,6 @@ func ownType(f *srcFile, t ast.Expr) string {
 	}
 }
 
-// paramTypes is a type for each parameter fd takes, in order.
 func paramTypes(fd *funcDecl) []ast.Expr {
 	var out []ast.Expr
 	for _, field := range fd.fd.Type.Params.List {
@@ -352,7 +339,6 @@ func paramTypes(fd *funcDecl) []ast.Expr {
 	return out
 }
 
-// fits reports whether call passes as many arguments as fd takes.
 func fits(fd *funcDecl, call *ast.CallExpr) bool {
 	params := paramTypes(fd)
 	if n := len(params); n > 0 {
@@ -363,8 +349,6 @@ func fits(fd *funcDecl, call *ast.CallExpr) bool {
 	return len(call.Args) == len(params)
 }
 
-// optionsAt is the position of fd's last parameter when it is ...opt, the
-// first argument a call passes in it, or -1.
 func optionsAt(fd *funcDecl, opt funcRef) int {
 	params := fd.fd.Type.Params.List
 	if len(params) == 0 {
@@ -384,8 +368,6 @@ func optionsAt(fd *funcDecl, opt funcRef) int {
 	return at
 }
 
-// returnsOption reports whether fd's one result is an option of type opt, or
-// a slice of them.
 func returnsOption(fd *funcDecl, opt funcRef) bool {
 	res := fd.fd.Type.Results
 	if res == nil || len(res.List) != 1 || len(res.List[0].Names) > 1 {
@@ -428,8 +410,6 @@ func returnsCallOf(fd *funcDecl, setters map[funcRef]*funcDecl) bool {
 	return found
 }
 
-// constSource is the source of a directory-level duration constant of the
-// package's non-test files, and where it is declared.
 func (pk *pkgIndex) constSource(name string, durations map[string]bool) (spanSource, *srcFile, int, bool) {
 	v, ok := pk.vars[name]
 	if !ok || !v.isConst || v.f.scope || v.i >= len(v.spec.Values) || !durations[name] {
@@ -454,11 +434,11 @@ func holdsField(e ast.Node, names map[string]bool) bool {
 	return found
 }
 
-// fallbacks are the directory-level duration constants that a function of
-// the package's non-test files returns, passes to cmp.Or beside x.field, or
-// assigns, when it reads x.field: what the client arms where no option set
-// field.
 func (pk *pkgIndex) fallbacks(field string) []spanSource {
+	target := pk.declaredField(pk.structOf(&ast.Ident{Name: "Client"}), field, 0)
+	if target != nil && !isDuration(target.Type) {
+		return pk.policyFallbacks(target)
+	}
 	type found struct {
 		f    *srcFile
 		line int
@@ -523,6 +503,251 @@ func (pk *pkgIndex) fallbacks(field string) []spanSource {
 	return out
 }
 
+type policyOrigin uint8
+
+const (
+	policyForeign policyOrigin = 1 << iota
+	policyExplicit
+	policyFallback
+	policyZero
+)
+
+func (pk *pkgIndex) policyValue(s sourceExpr, target *ast.Field, active map[*funcDecl]bool, depth int) bool {
+	origin := pk.policyOrigin(s, target, active, depth)
+	return origin&policyExplicit != 0 && origin&policyForeign == 0
+}
+
+func (pk *pkgIndex) policyOrigin(s sourceExpr, target *ast.Field, active map[*funcDecl]bool, depth int) policyOrigin {
+	if depth > maxDepth || s.e == nil {
+		return policyForeign
+	}
+	switch x := s.e.(type) {
+	case *ast.ParenExpr:
+		return pk.policyOrigin(s.with(x.X), target, active, depth+1)
+	case *ast.Ident:
+		if value, ok := s.local(x); ok {
+			return pk.policyOrigin(value, target, active, depth+1)
+		}
+	case *ast.SelectorExpr:
+		if !policyFieldUnchanged(s.with(x.X), x.Sel.Name) {
+			return policyForeign
+		}
+		if bound := pk.boundReceiver(s.with(x.X), depth+1); bound.e != nil {
+			copy := *x
+			copy.X = bound.e
+			return pk.policyOrigin(bound.with(&copy), target, active, depth+1)
+		}
+		one, _ := pk.fieldDecls(x, 0)
+		if one == target {
+			return policyExplicit
+		}
+		fallback := pk.declaredField(pk.structOf(&ast.Ident{Name: "Client"}), "fallbackWaitUntil", 0)
+		if one != nil && one == fallback {
+			return policyFallback
+		}
+		return pk.policyOrigin(s.with(x.X), target, active, depth+1)
+	case *ast.CompositeLit:
+		if baseName(x.Type) != baseName(target.Type) {
+			return policyForeign
+		}
+		if len(x.Elts) == 0 {
+			return policyZero
+		}
+		origin := policyOrigin(0)
+		for _, element := range x.Elts {
+			keyed, ok := element.(*ast.KeyValueExpr)
+			if !ok {
+				return policyForeign
+			}
+			key, ok := keyed.Key.(*ast.Ident)
+			if !ok || key.Name != "span" && key.Name != "end" {
+				return policyForeign
+			}
+			part := pk.policyOrigin(s.with(keyed.Value), target, active, depth+1)
+			if key.Name != "end" || part != policyFallback {
+				return policyForeign
+			}
+			origin |= part
+		}
+		return origin
+	case *ast.BinaryExpr:
+		left := pk.policyOrigin(s.with(x.X), target, active, depth+1)
+		right := pk.policyOrigin(s.with(x.Y), target, active, depth+1)
+		switch x.Op {
+		case token.EQL, token.NEQ, token.LSS, token.GTR, token.LEQ, token.GEQ, token.LAND, token.LOR:
+			return (left | right) &^ policyForeign
+		}
+		return left | right
+	case *ast.UnaryExpr:
+		return pk.policyOrigin(s.with(x.X), target, active, depth+1)
+	case *ast.CallExpr:
+		if sel, ok := unwrapCallee(x.Fun).(*ast.SelectorExpr); ok {
+			receiver := pk.policyOrigin(s.with(sel.X), target, active, depth+1)
+			if receiver&policyForeign != 0 {
+				if baseName(pk.typeOf(sel.X, 0)) == baseName(target.Type) {
+					return policyForeign
+				}
+			}
+		}
+		callees := pk.policyCallees(s.f, x)
+		if len(callees) != 1 {
+			return policyForeign
+		}
+		fd := callees[0]
+		if active[fd] || fd.fd.Body == nil || fd.f.scope {
+			return policyForeign
+		}
+		active[fd] = true
+		defer delete(active, fd)
+		body := bindSource(fd, s)
+		origin := policyOrigin(0)
+		for _, value := range returnValues(fd) {
+			part := pk.policyOrigin(body.with(value), target, active, depth+1)
+			if part == policyForeign && returnsDuration(fd) && fd.fd.Recv != nil && baseName(fd.fd.Recv.List[0].Type) == baseName(target.Type) && policyProjectionTerminal(body.with(value)) {
+				continue
+			}
+			origin |= part
+		}
+		if origin != 0 {
+			return origin
+		}
+	}
+	return policyForeign
+}
+
+func (pk *pkgIndex) boundReceiver(s sourceExpr, depth int) sourceExpr {
+	if depth > maxDepth {
+		return sourceExpr{}
+	}
+	switch x := s.e.(type) {
+	case *ast.ParenExpr:
+		return pk.boundReceiver(s.with(x.X), depth+1)
+	case *ast.Ident:
+		if _, bound := s.bindings[x.Obj]; bound {
+			if value, ok := s.local(x); ok {
+				return value
+			}
+			return s.with(&ast.BadExpr{})
+		}
+	}
+	return sourceExpr{}
+}
+
+func (pk *pkgIndex) policyFallbacks(target *ast.Field) []spanSource {
+	durations := pk.durationNames()
+	sources := map[string]spanSource{}
+	unresolved := false
+	var consider func(sourceExpr, int) bool
+	consider = func(s sourceExpr, depth int) bool {
+		if depth > maxDepth || s.e == nil {
+			return false
+		}
+		id, ok := s.e.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		v, ok := pk.vars[id.Name]
+		if ok && (id.Obj == nil || id.Obj.Decl == v.spec) {
+			if src, _, _, ok := pk.constSource(id.Name, durations); ok {
+				sources[id.Name] = src
+				return true
+			}
+			return false
+		}
+		if value, ok := s.local(id); ok {
+			return consider(value, depth+1)
+		}
+		return false
+	}
+	depends := func(s sourceExpr) bool { return pk.policyValue(s, target, map[*funcDecl]bool{}, 0) }
+	active := map[*funcDecl]bool{}
+	var scan func(*funcDecl, sourceExpr, int)
+	scan = func(fd *funcDecl, s sourceExpr, depth int) {
+		if depth > maxDepth || active[fd] || fd.f.scope || fd.fd.Body == nil {
+			return
+		}
+		active[fd] = true
+		defer delete(active, fd)
+		ast.Inspect(fd.fd.Body, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.CallExpr:
+				r, ok := ref(fd.f, x.Fun)
+				if ok && r == (funcRef{"cmp", "Or"}) {
+					for _, arg := range x.Args {
+						if depends(s.with(arg)) {
+							for _, fallback := range x.Args {
+								if !depends(s.with(fallback)) && !consider(s.with(fallback), 0) {
+									unresolved = true
+								}
+							}
+							break
+						}
+					}
+				}
+				if sel, ok := unwrapCallee(x.Fun).(*ast.SelectorExpr); ok && depends(s.with(sel.X)) {
+					for _, callee := range pk.policyCallees(fd.f, x) {
+						scan(callee, bindSource(callee, s.with(x)), depth+1)
+					}
+				}
+			case *ast.BlockStmt:
+				if !returnsDuration(fd) {
+					return true
+				}
+				for i, stmt := range x.List {
+					guard, ok := stmt.(*ast.IfStmt)
+					if !ok || guard.Else != nil {
+						continue
+					}
+					inner := s
+					if init, ok := guard.Init.(*ast.AssignStmt); ok && len(init.Lhs) == len(init.Rhs) {
+						inner.bindings = map[*ast.Object]sourceExpr{}
+						for key, value := range s.bindings {
+							inner.bindings[key] = value
+						}
+						for j, lhs := range init.Lhs {
+							if id, ok := lhs.(*ast.Ident); ok {
+								inner.bindings[id.Obj] = s.with(init.Rhs[j])
+							}
+						}
+					}
+					returnsPolicy := false
+					if len(guard.Body.List) == 1 {
+						if ret, ok := guard.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 && depends(inner.with(ret.Results[0])) {
+							returnsPolicy = positivePolicyGuard(guard.Cond, ret.Results[0])
+						}
+					}
+					if returnsPolicy && i+1 < len(x.List) {
+						if ret, ok := x.List[i+1].(*ast.ReturnStmt); ok {
+							for _, value := range ret.Results {
+								if !consider(s.with(value), 0) {
+									unresolved = true
+								}
+							}
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	for _, list := range pk.funcs {
+		for _, fd := range list {
+			scan(fd, sourceExpr{f: fd.f, encl: fd.fd.Body}, 0)
+		}
+	}
+	if unresolved {
+		return nil
+	}
+	out := make([]spanSource, 0, len(sources))
+	for _, src := range sources {
+		out = append(out, src)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].at < out[j].at })
+	return out
+}
+
 func (pk *pkgIndex) hasMethod(name string) bool {
 	for _, d := range pk.funcs[name] {
 		if d.recv != "" {
@@ -532,8 +757,6 @@ func (pk *pkgIndex) hasMethod(name string) bool {
 	return false
 }
 
-// function is the package-level API r names: one of the fixed table, else a
-// bus function that arms a span of armedSpans.
 func (t *defaultTable) function(r funcRef) *defaultAPI {
 	for _, list := range [][]*defaultAPI{defaultAPIs, t.armed} {
 		for _, a := range list {
@@ -542,11 +765,12 @@ func (t *defaultTable) function(r funcRef) *defaultAPI {
 			}
 		}
 	}
+	if a := t.constructors[r]; a != nil {
+		return a
+	}
 	return nil
 }
 
-// defaultCall is the API a call reaches and the position of the name that
-// calls it.
 func (pk *pkgIndex) defaultCall(f *srcFile, call *ast.CallExpr, t *defaultTable) (*defaultAPI, token.Pos) {
 	switch fn := unwrapCallee(call.Fun).(type) {
 	case *ast.Ident:
@@ -597,10 +821,6 @@ func (pk *pkgIndex) natsMethod(fn *ast.SelectorExpr, call *ast.CallExpr) *defaul
 	return a
 }
 
-// busMethod is the bus method of armedSpans that a call reaches: the one on
-// the type its receiver resolves to, or, where the receiver's type is not
-// shown, the one method of that name that takes as many arguments as the call
-// passes when no other method of a scope directory or of the bus does.
 func (pk *pkgIndex) busMethod(f *srcFile, fn *ast.SelectorExpr, call *ast.CallExpr, t *defaultTable) *defaultAPI {
 	var cands []*defaultAPI
 	for _, a := range t.armed {
@@ -649,11 +869,14 @@ func (pk *pkgIndex) defaultCalls(f *srcFile, t *defaultTable) []entry {
 			}
 			var states, flags []string
 			for _, s := range a.spans {
-				w := &optionWalk{pk: pk, t: t, f: f, encl: decl, setters: t.setters[s], opt: s.opt, visited: map[*ast.Object]bool{}}
+				w := &optionWalk{pk: pk, t: t, f: f, encl: decl, setters: t.setters[s], opt: s.opt, visited: map[*ast.Object]bool{}, span: s}
 				for i, o := range opts {
 					if len(w.setters) > 0 {
 						w.expr(o, call.Ellipsis.IsValid() && i == len(opts)-1)
 					}
+				}
+				if t.policy && (s == requestWait || s == startGuard || s == bucketReadTimeout) || a.decl != nil && s == jsWait {
+					w.policyOptions(a, sourceExpr{f: f, encl: decl, e: call}, opts)
 				}
 				state, flag := w.state()
 				states = append(states, state)
@@ -668,38 +891,70 @@ func (pk *pkgIndex) defaultCalls(f *srcFile, t *defaultTable) []entry {
 	return out
 }
 
-// optionWalk reads the options that a call passes, for one default span: the
-// first setter of the span among them, else the first option whose content
-// the census cannot see.
 type optionWalk struct {
-	pk          *pkgIndex
-	t           *defaultTable
-	f           *srcFile
-	encl        ast.Node
-	setters     map[funcRef]*funcDecl
-	opt         funcRef
-	visited     map[*ast.Object]bool
-	set, unseen string
+	pk                 *pkgIndex
+	t                  *defaultTable
+	f                  *srcFile
+	encl               ast.Node
+	setters            map[funcRef]*funcDecl
+	opt                funcRef
+	visited            map[*ast.Object]bool
+	set, unseen        string
+	span               *defaultSpan
+	selected, fallback policyFact
+	clock              policyFact
+	retained           policyFact
+	policyMode         bool
+	active             map[*funcDecl]bool
 }
 
-// A default span's states in a call, as a default record's flag spells each
-// before any ":" and value.
 const (
-	stateLeft   = "left"
-	stateSet    = "set"
-	stateUnseen = "unseen"
+	stateLeft      = "left"
+	stateSet       = "set"
+	stateUnseen    = "unseen"
+	stateSpan      = "span"
+	stateUntil     = "until"
+	stateUnbounded = "unbounded"
 )
 
-// state is the span's state in the call and its flag: the state, and its
-// setter or the option it cannot see.
 func (w *optionWalk) state() (string, string) {
+	state, flag := stateLeft, stateLeft
 	switch {
 	case w.set != "":
-		return stateSet, stateSet + ":" + w.set
+		state, flag = stateSet, stateSet+":"+w.set
 	case w.unseen != "":
-		return stateUnseen, stateUnseen + ":" + w.unseen
+		state, flag = stateUnseen, stateUnseen+":"+w.unseen
 	}
-	return stateLeft, stateLeft
+	if !w.policyMode {
+		return state, flag
+	}
+	fact, origin := w.selected, "explicit"
+	if fact.kind == "" {
+		fact, origin = w.fallback, "fallback"
+	}
+	if fact.kind == "" {
+		fact, origin = w.clock, "clock"
+	}
+	effective := "deployed"
+	if fact.kind != "" {
+		effective = origin + "-" + fact.kind + ":" + fact.source
+	}
+	if w.span == jsWait {
+		retained := "unset"
+		if w.retained.kind != "" {
+			retained = w.retained.kind + ":" + w.retained.source
+		}
+		covered := "native"
+		if w.selected.kind == stateSpan {
+			covered = "explicit-span"
+		} else if w.selected.kind != "" || w.retained.kind == stateUnseen {
+			covered = "unseen"
+		} else if w.retained.kind != "" {
+			covered = "retained-noEnd"
+		}
+		return state, flag + "|effective-native:" + effective + "|retained:" + retained + "|covered:" + covered
+	}
+	return state, flag + "|effective:" + effective
 }
 
 func (w *optionWalk) text(e ast.Node) string {
@@ -712,7 +967,6 @@ func (w *optionWalk) see(e ast.Node) {
 	}
 }
 
-// expr reads e: one option, or a list of them when list is set.
 func (w *optionWalk) expr(e ast.Expr, list bool) {
 	if w.set != "" {
 		return
@@ -757,9 +1011,6 @@ func (w *optionWalk) expr(e ast.Expr, list bool) {
 	}
 }
 
-// ident follows a local to every value that its enclosing declaration
-// assigns it. A parameter, a range variable or a package-level name is
-// unseen.
 func (w *optionWalk) ident(id *ast.Ident) {
 	if id.Obj == nil {
 		w.see(id)
@@ -813,8 +1064,6 @@ func (w *optionWalk) ident(id *ast.Ident) {
 	})
 }
 
-// printDefaults prints the table: a line for each API and each default of
-// each of its spans, then a line for each setter.
 func printDefaults(t *defaultTable) {
 	w := bufio.NewWriter(os.Stdout)
 	names := func(s *defaultSpan) string {
@@ -829,7 +1078,7 @@ func printDefaults(t *defaultTable) {
 		return strings.Join(list, ",")
 	}
 	rows := 0
-	for _, a := range append(defaultAPIs, t.armed...) {
+	for _, a := range t.allAPIs() {
 		for _, s := range a.spans {
 			for _, src := range t.sources[s] {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.id, a, s.name, src.value, src.at, names(s))
@@ -880,7 +1129,6 @@ func countSetters(t *defaultTable) int {
 	return len(all)
 }
 
-// natsPin is the version of nats.go that a go.mod requires, or "".
 func natsPin(gomod []byte) string {
 	for _, line := range strings.Split(string(gomod), "\n") {
 		fs := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require"))
@@ -889,4 +1137,688 @@ func natsPin(gomod []byte) string {
 		}
 	}
 	return ""
+}
+
+type policyFact struct{ kind, source string }
+
+func sourceText(s sourceExpr) string {
+	if s.e == nil || !s.e.Pos().IsValid() {
+		return ""
+	}
+	return collapse(s.f.src[s.f.tf.Offset(s.e.Pos()):s.f.tf.Offset(s.e.End())])
+}
+
+func (t *defaultTable) valueKind(s sourceExpr, duration bool, depth int) string {
+	if depth > maxDepth || s.e == nil {
+		return stateUnseen
+	}
+	switch x := s.e.(type) {
+	case *ast.ParenExpr:
+		return t.valueKind(s.with(x.X), duration, depth+1)
+	case *ast.Ident:
+		if value, ok := s.local(x); ok {
+			return t.valueKind(value, duration, depth+1)
+		}
+		if pk := t.packages[dirPath(s.f.dir)]; pk != nil {
+			if v, ok := pk.vars[x.Name]; ok && v.isConst && (x.Obj == nil || x.Obj.Decl == v.spec) && v.i < len(v.spec.Values) {
+				return t.valueKind(sourceExpr{f: v.f, encl: v.spec, e: v.spec.Values[v.i]}, duration, depth+1)
+			}
+		}
+	case *ast.CompositeLit:
+		if !duration && len(x.Elts) == 0 {
+			if r, ok := ref(s.f, x.Type); ok && r == (funcRef{modulePath + "/clock", "Deadline"}) {
+				return ""
+			}
+		}
+	case *ast.CallExpr:
+		r, ok := ref(s.f, x.Fun)
+		if !ok {
+			break
+		}
+		if duration && isDuration(x.Fun) && len(x.Args) == 1 {
+			return t.valueKind(s.with(x.Args[0]), true, depth+1)
+		}
+		if !duration && r == (funcRef{modulePath + "/clock", "DeadlineAt"}) && len(x.Args) == 2 {
+			if id, ok := x.Args[1].(*ast.Ident); ok && id.Obj == nil {
+				if id.Name == "false" {
+					return stateUnbounded
+				}
+				if id.Name == "true" {
+					if call, ok := x.Args[0].(*ast.CallExpr); ok {
+						if r, ok := ref(s.f, call.Fun); ok && r == (funcRef{"time", "Date"}) && nonzeroDate(s.with(call)) {
+							return stateUntil
+						}
+					}
+				}
+			}
+		}
+		if !duration && r == (funcRef{testnatsPath, "GiveUpDeadline"}) {
+			return stateUnseen
+		}
+		if fd := t.funcs[r]; fd != nil {
+			values := returnValues(fd)
+			if len(values) == 1 {
+				return t.valueKind(bindSource(fd, s).with(values[0]), duration, depth+1)
+			}
+		}
+	}
+	if duration {
+		if value := t.durationValue(s, depth); value.Kind() == constant.Int {
+			if constant.Sign(value) == 0 {
+				return ""
+			}
+			return stateSpan
+		}
+	}
+	return stateUnseen
+}
+
+func (t *defaultTable) durationValue(s sourceExpr, depth int) constant.Value {
+	if depth > maxDepth || s.e == nil {
+		return constant.MakeUnknown()
+	}
+	switch x := s.e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.INT {
+			return constant.MakeFromLiteral(x.Value, x.Kind, 0)
+		}
+	case *ast.ParenExpr:
+		return t.durationValue(s.with(x.X), depth+1)
+	case *ast.Ident:
+		if value, ok := s.local(x); ok {
+			return t.durationValue(value, depth+1)
+		}
+		if pk := t.packages[dirPath(s.f.dir)]; pk != nil {
+			if v, ok := pk.vars[x.Name]; ok && v.isConst && (x.Obj == nil || x.Obj.Decl == v.spec) && v.i < len(v.spec.Values) {
+				return t.durationValue(sourceExpr{f: v.f, encl: v.spec, e: v.spec.Values[v.i]}, depth+1)
+			}
+		}
+	case *ast.SelectorExpr:
+		if id, ok := x.X.(*ast.Ident); ok && id.Obj == nil && s.f.importPath(id.Name) == "time" {
+			if n, ok := durationUnits[x.Sel.Name]; ok {
+				return constant.MakeInt64(n)
+			}
+		}
+	case *ast.UnaryExpr:
+		if x.Op == token.ADD || x.Op == token.SUB {
+			return constant.UnaryOp(x.Op, t.durationValue(s.with(x.X), depth+1), 0)
+		}
+	case *ast.BinaryExpr:
+		left, right := t.durationValue(s.with(x.X), depth+1), t.durationValue(s.with(x.Y), depth+1)
+		if left.Kind() != constant.Int || right.Kind() != constant.Int {
+			break
+		}
+		switch x.Op {
+		case token.ADD, token.SUB, token.MUL:
+			return constant.BinaryOp(left, x.Op, right)
+		case token.QUO, token.REM:
+			if constant.Sign(right) != 0 {
+				return constant.BinaryOp(left, x.Op, right)
+			}
+		}
+	case *ast.CallExpr:
+		if isDuration(x.Fun) && len(x.Args) == 1 {
+			return t.durationValue(s.with(x.Args[0]), depth+1)
+		}
+	}
+	return constant.MakeUnknown()
+}
+
+func (w *optionWalk) policyOptions(a *defaultAPI, call sourceExpr, opts []ast.Expr) {
+	w.policyMode = true
+	w.active = map[*funcDecl]bool{}
+	if a.decl != nil && w.span == jsWait {
+		w.constructor(call, 0)
+		return
+	}
+	c := call.e.(*ast.CallExpr)
+	for i, option := range opts {
+		w.policyExpr(call.with(option), c.Ellipsis.IsValid() && i == len(opts)-1, 0)
+	}
+}
+
+func (w *optionWalk) policyUnknown(s sourceExpr) {
+	fact := policyFact{kind: stateUnseen, source: sourceText(s)}
+	if fact.source == "" {
+		fact.source = "unresolved"
+	}
+	w.selected, w.fallback = fact, fact
+}
+
+func (w *optionWalk) policyExpr(s sourceExpr, list bool, depth int) {
+	if depth > maxDepth || s.e == nil {
+		w.policyUnknown(s)
+		return
+	}
+	switch x := s.e.(type) {
+	case *ast.ParenExpr:
+		w.policyExpr(s.with(x.X), list, depth+1)
+	case *ast.SliceExpr:
+		if x.Low != nil || x.High != nil || x.Max != nil {
+			w.policyUnknown(s)
+			return
+		}
+		w.policyExpr(s.with(x.X), true, depth+1)
+	case *ast.CompositeLit:
+		for _, el := range x.Elts {
+			w.policyExpr(s.with(el), false, depth+1)
+		}
+	case *ast.Ident:
+		if x.Name == "nil" && x.Obj == nil {
+			return
+		}
+		if value, ok := s.local(x); ok {
+			w.policyExpr(value, list, depth+1)
+		} else {
+			w.policyUnknown(s)
+		}
+	case *ast.CallExpr:
+		if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "append" && id.Obj == nil {
+			for i, arg := range x.Args {
+				w.policyExpr(s.with(arg), i == 0 || x.Ellipsis.IsValid() && i == len(x.Args)-1, depth+1)
+			}
+			return
+		}
+		r, ok := ref(s.f, x.Fun)
+		if !ok {
+			w.policyUnknown(s)
+			return
+		}
+		fallback := r == (funcRef{busPath, "WithFallbackWaitUntil"})
+		explicit := false
+		for _, setter := range w.span.setters {
+			explicit = explicit || setter == r && setter != withClock
+		}
+		if w.span == jsWait && (r == (funcRef{natsPath, "MaxWait"}) || r == (funcRef{testnatsPath, "MaxWait"}) || r == (funcRef{natsPath, "Context"})) {
+			kind := stateUnseen
+			if r.path == natsPath && r.name == "MaxWait" && len(x.Args) == 1 {
+				kind = w.t.valueKind(s.with(x.Args[0]), true, 0)
+			}
+			w.selected = policyFact{kind: kind, source: sourceText(s.with(x.Fun))}
+			return
+		}
+		if fallback || explicit {
+			if len(x.Args) != 1 {
+				w.policyUnknown(s)
+				return
+			}
+			duration := !fallback && !strings.HasSuffix(r.name, "Until")
+			kind := w.t.valueKind(s.with(x.Args[0]), duration, 0)
+			if duration && (w.span == startGuard || w.span == bucketReadTimeout) {
+				value := w.t.durationValue(s.with(x.Args[0]), 0)
+				if value.Kind() == constant.Int && constant.Sign(value) <= 0 {
+					kind = ""
+				}
+			}
+			fact := policyFact{kind: kind, source: sourceText(s.with(x.Fun))}
+			if fallback {
+				w.fallback = fact
+			} else {
+				w.selected = fact
+			}
+			return
+		}
+		if r == withClock {
+			if w.span != requestWait {
+				w.clock = policyFact{kind: stateUnseen, source: sourceText(s)}
+			}
+			return
+		}
+		fd := w.t.funcs[r]
+		if fd == nil || w.active[fd] {
+			w.policyUnknown(s)
+			return
+		}
+		if literal := w.t.optionLiteral(fd); literal != nil && !list {
+			w.optionEffects(s, literal)
+			return
+		}
+		values := returnValues(fd)
+		if len(values) != 1 {
+			w.policyUnknown(s)
+			return
+		}
+		w.active[fd] = true
+		w.policyExpr(bindSource(fd, s).with(values[0]), list, depth+1)
+		delete(w.active, fd)
+	default:
+		w.policyUnknown(s)
+	}
+}
+
+func (t *defaultTable) findConstructors() {
+	root := funcRef{busPath, "JetStreamUntil"}
+	fd := t.funcs[root]
+	if fd == nil {
+		return
+	}
+	t.constructors[root] = &defaultAPI{fn: root, fixed: 3, spans: []*defaultSpan{jsWait}, decl: fd}
+	for changed := true; changed; {
+		changed = false
+		for r, fd := range t.funcs {
+			if t.constructors[r] != nil || fd.fd.Type.Results == nil {
+				continue
+			}
+			results := fd.fd.Type.Results.List
+			if len(results) == 0 {
+				continue
+			}
+			result, ok := ref(fd.f, results[0].Type)
+			if !ok || result != (funcRef{natsPath, "JetStreamContext"}) {
+				continue
+			}
+			reached := false
+			body := sourceExpr{f: fd.f, encl: fd.fd.Body}
+			for _, value := range returnValues(fd) {
+				reached = reached || t.constructorValue(body.with(value), 0)
+			}
+			if !reached && len(results[0].Names) > 0 {
+				reached = t.constructorValue(body.with(results[0].Names[0]), 0)
+			}
+			if reached {
+				fixed := optionsAt(fd, jsWait.opt)
+				if fixed < 0 {
+					fixed = len(paramTypes(fd))
+				}
+				t.constructors[r] = &defaultAPI{fn: r, fixed: fixed, spans: []*defaultSpan{jsWait}, decl: fd}
+				changed = true
+			}
+		}
+	}
+}
+
+func (w *optionWalk) constructor(s sourceExpr, depth int) {
+	call, ok := s.e.(*ast.CallExpr)
+	if !ok || depth > maxDepth {
+		w.constructorUnknown(s)
+		return
+	}
+	r, ok := ref(s.f, call.Fun)
+	if !ok {
+		w.constructorUnknown(s)
+		return
+	}
+	a := w.t.constructors[r]
+	if a == nil || w.active[a.decl] {
+		w.constructorUnknown(s)
+		return
+	}
+	if r == (funcRef{busPath, "JetStreamUntil"}) {
+		if len(call.Args) < 3 {
+			w.constructorUnknown(s)
+			return
+		}
+		w.retained = policyFact{kind: w.t.valueKind(s.with(call.Args[2]), false, 0), source: sourceText(s.with(call.Fun))}
+		for i := 3; i < len(call.Args); i++ {
+			w.policyExpr(s.with(call.Args[i]), call.Ellipsis.IsValid() && i == len(call.Args)-1, 0)
+		}
+		return
+	}
+	values := returnValues(a.decl)
+	if len(values) != 1 {
+		w.constructorUnknown(s)
+		return
+	}
+	body := bindSource(a.decl, s).with(values[0])
+	for i := 0; i <= maxDepth; i++ {
+		switch value := body.e.(type) {
+		case *ast.ParenExpr:
+			body = body.with(value.X)
+			continue
+		case *ast.Ident:
+			if resolved, ok := body.local(value); ok {
+				body = resolved
+				continue
+			}
+		case *ast.CallExpr:
+			w.active[a.decl] = true
+			w.constructor(body, depth+1)
+			delete(w.active, a.decl)
+			return
+		}
+		break
+	}
+	w.constructorUnknown(s)
+}
+
+func (t *defaultTable) allAPIs() []*defaultAPI {
+	out := append(append([]*defaultAPI{}, defaultAPIs...), t.armed...)
+	var constructors []*defaultAPI
+	for _, a := range t.constructors {
+		constructors = append(constructors, a)
+	}
+	sort.Slice(constructors, func(i, j int) bool { return constructors[i].String() < constructors[j].String() })
+	return append(out, constructors...)
+}
+
+func (pk *pkgIndex) policyCallees(f *srcFile, call *ast.CallExpr) []*funcDecl {
+	switch fn := unwrapCallee(call.Fun).(type) {
+	case *ast.Ident:
+		if fn.Obj != nil && fn.Obj.Kind != ast.Fun {
+			return nil
+		}
+	case *ast.SelectorExpr:
+		if pk.isPackage(fn.X) {
+			return nil
+		}
+		tp := pk.typeOf(fn.X, 0)
+		if tp == nil {
+			return nil
+		}
+		if fd := pk.method(baseName(tp), fn.Sel.Name, 0); fd != nil && fd.pkgName == f.pkgName {
+			return []*funcDecl{fd}
+		}
+		return nil
+	}
+	return pk.callees(f, call)
+}
+
+func (t *defaultTable) constructorValue(s sourceExpr, depth int) bool {
+	if depth > maxDepth || s.e == nil {
+		return false
+	}
+	switch x := s.e.(type) {
+	case *ast.ParenExpr:
+		return t.constructorValue(s.with(x.X), depth+1)
+	case *ast.Ident:
+		if x.Obj == nil || s.encl == nil {
+			return false
+		}
+		if value, ok := s.local(x); ok && t.constructorValue(value, depth+1) {
+			return true
+		}
+		found := false
+		ast.Inspect(s.encl, func(n ast.Node) bool {
+			if found {
+				return false
+			}
+			var lhs, rhs []ast.Expr
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.AssignStmt:
+				lhs, rhs = n.Lhs, n.Rhs
+			case *ast.ValueSpec:
+				for _, name := range n.Names {
+					lhs = append(lhs, name)
+				}
+				rhs = n.Values
+			default:
+				return true
+			}
+			for i, left := range lhs {
+				if name, ok := left.(*ast.Ident); ok && name.Obj == x.Obj {
+					if len(lhs) == len(rhs) {
+						found = found || t.constructorValue(s.with(rhs[i]), depth+1)
+					} else if len(rhs) == 1 && i == 0 {
+						found = found || t.constructorValue(s.with(rhs[0]), depth+1)
+					}
+				}
+			}
+			return !found
+		})
+		return found
+	case *ast.CallExpr:
+		if r, ok := ref(s.f, x.Fun); ok {
+			return t.constructors[r] != nil
+		}
+	}
+	return false
+}
+
+var durationUnits = map[string]int64{
+	"Nanosecond": 1, "Microsecond": 1000, "Millisecond": 1000000,
+	"Second": 1000000000, "Minute": 60000000000, "Hour": 3600000000000,
+}
+
+func (t *defaultTable) optionLiteral(fd *funcDecl) *ast.FuncLit {
+	values := returnValues(fd)
+	if len(values) != 1 {
+		return nil
+	}
+	value := sourceExpr{f: fd.f, encl: fd.fd.Body, e: values[0]}
+	for depth := 0; depth <= maxDepth; depth++ {
+		switch x := value.e.(type) {
+		case *ast.ParenExpr:
+			value = value.with(x.X)
+		case *ast.Ident:
+			resolved, ok := value.local(x)
+			if !ok {
+				return nil
+			}
+			value = resolved
+		case *ast.CallExpr:
+			pk := t.packages[dirPath(value.f.dir)]
+			name, ok := unwrapCallee(x.Fun).(*ast.Ident)
+			if !ok || pk == nil || pk.types[name.Name] == nil || name.Obj != nil && name.Obj.Kind != ast.Typ || len(x.Args) != 1 {
+				return nil
+			}
+			value = value.with(x.Args[0])
+		case *ast.FuncLit:
+			return x
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+type optionWriteSet struct {
+	fields map[string]bool
+	opaque bool
+}
+
+func (t *defaultTable) optionWrites(literal *ast.FuncLit) (map[string]bool, bool) {
+	if effects, ok := t.closureWrites[literal]; ok {
+		return effects.fields, effects.opaque
+	}
+	writes := map[string]bool{}
+	if len(literal.Type.Params.List) != 1 || len(literal.Type.Params.List[0].Names) != 1 {
+		return writes, true
+	}
+	parameter := literal.Type.Params.List[0].Names[0].Obj
+	allowed := map[*ast.Ident]bool{}
+	opaque := false
+	ast.Inspect(literal.Body, func(n ast.Node) bool {
+		if assign, ok := n.(*ast.AssignStmt); ok {
+			for _, lhs := range assign.Lhs {
+				if sel, ok := lhs.(*ast.SelectorExpr); ok {
+					if id, ok := sel.X.(*ast.Ident); ok && id.Obj == parameter {
+						allowed[id] = true
+						writes[sel.Sel.Name] = true
+					}
+				}
+			}
+		}
+		if id, ok := n.(*ast.Ident); ok && id.Obj == parameter && !allowed[id] {
+			opaque = true
+		}
+		return true
+	})
+	if t.closureWrites == nil {
+		t.closureWrites = map[*ast.FuncLit]optionWriteSet{}
+	}
+	t.closureWrites[literal] = optionWriteSet{fields: writes, opaque: opaque}
+	return writes, opaque
+}
+
+func (w *optionWalk) optionEffects(s sourceExpr, literal *ast.FuncLit) {
+	writes, opaque := w.t.optionWrites(literal)
+	if opaque || w.span == jsWait {
+		w.policyUnknown(s)
+		return
+	}
+	fact := policyFact{kind: stateUnseen, source: sourceText(s)}
+	for i := 0; i <= len(w.span.setters); i++ {
+		setter := funcRef{busPath, "WithFallbackWaitUntil"}
+		if i < len(w.span.setters) {
+			setter = w.span.setters[i]
+		}
+		if setter == withClock && w.span == requestWait {
+			continue
+		}
+		fd := w.t.funcs[setter]
+		if fd == nil {
+			continue
+		}
+		effects := w.t.optionLiteral(fd)
+		if effects == nil {
+			w.policyUnknown(s)
+			return
+		}
+		fields, unknown := w.t.optionWrites(effects)
+		if unknown {
+			w.policyUnknown(s)
+			return
+		}
+		for field := range fields {
+			if !writes[field] {
+				continue
+			}
+			switch {
+			case setter == withClock:
+				w.clock = fact
+			case setter == (funcRef{busPath, "WithFallbackWaitUntil"}):
+				w.fallback = fact
+			default:
+				w.selected = fact
+			}
+		}
+	}
+}
+
+func positivePolicyGuard(condition, returned ast.Expr) bool {
+	negated := false
+	for {
+		switch x := condition.(type) {
+		case *ast.ParenExpr:
+			condition = x.X
+		case *ast.UnaryExpr:
+			if x.Op != token.NOT {
+				return false
+			}
+			negated = !negated
+			condition = x.X
+		default:
+			goto comparison
+		}
+	}
+comparison:
+	test, ok := condition.(*ast.BinaryExpr)
+	if !ok {
+		return false
+	}
+	left, right, op := ast.Unparen(test.X), ast.Unparen(test.Y), test.Op
+	if zero, ok := left.(*ast.BasicLit); ok && zero.Kind == token.INT && zero.Value == "0" {
+		left, right = right, left
+		switch op {
+		case token.LSS:
+			op = token.GTR
+		case token.GEQ:
+			op = token.LEQ
+		default:
+			if op != token.EQL && op != token.NEQ {
+				return false
+			}
+		}
+	}
+	zero, ok := right.(*ast.BasicLit)
+	if !ok || zero.Kind != token.INT || zero.Value != "0" {
+		return false
+	}
+	if negated {
+		switch op {
+		case token.EQL:
+			op = token.NEQ
+		case token.LEQ:
+			op = token.GTR
+		default:
+			return false
+		}
+	}
+	if op != token.GTR && op != token.NEQ {
+		return false
+	}
+	name, ok := left.(*ast.Ident)
+	result, same := ast.Unparen(returned).(*ast.Ident)
+	return ok && same && name.Obj != nil && name.Obj == result.Obj
+}
+
+func returnsDuration(fd *funcDecl) bool {
+	results := fd.fd.Type.Results
+	return results != nil && len(results.List) == 1 && isDuration(results.List[0].Type)
+}
+
+func nonzeroDate(s sourceExpr) bool {
+	call := s.e.(*ast.CallExpr)
+	if len(call.Args) != 8 {
+		return false
+	}
+	bounds := [][2]int{{2, 9999}, {1, 12}, {1, 28}, {0, 23}, {0, 59}, {0, 59}, {0, 999999999}}
+	for i, bound := range bounds {
+		lit, ok := call.Args[i].(*ast.BasicLit)
+		if !ok || lit.Kind != token.INT {
+			return false
+		}
+		value, err := strconv.Atoi(lit.Value)
+		if err != nil || value < bound[0] || value > bound[1] {
+			return false
+		}
+	}
+	r, ok := ref(s.f, call.Args[7])
+	return ok && r == (funcRef{"time", "UTC"})
+}
+
+func (w *optionWalk) constructorUnknown(s sourceExpr) {
+	w.policyUnknown(s)
+	w.retained = w.selected
+}
+
+func policyFieldUnchanged(s sourceExpr, field string) bool {
+	id, ok := s.e.(*ast.Ident)
+	if !ok || id.Obj == nil || s.encl == nil {
+		return true
+	}
+	unchanged := true
+	ast.Inspect(s.encl, func(n ast.Node) bool {
+		if n == nil || !unchanged {
+			return false
+		}
+		if n.Pos() >= s.e.Pos() && n != s.encl {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			if x.End() >= s.e.Pos() {
+				return false
+			}
+			for _, lhs := range x.Lhs {
+				if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == field {
+					if base, ok := sel.X.(*ast.Ident); ok && base.Obj == id.Obj {
+						unchanged = false
+					}
+				}
+				if name, ok := lhs.(*ast.Ident); ok && name.Obj == id.Obj && x != id.Obj.Decl {
+					unchanged = false
+				}
+			}
+		}
+		return unchanged
+	})
+	return unchanged
+}
+
+func policyProjectionTerminal(s sourceExpr) bool {
+	switch x := s.e.(type) {
+	case *ast.Ident:
+		return x.Obj == nil || x.Obj.Kind == ast.Con
+	case *ast.CallExpr:
+		id, ok := unwrapCallee(x.Fun).(*ast.Ident)
+		return ok && id.Obj == nil && (id.Name == "max" || id.Name == "min")
+	case *ast.SelectorExpr:
+		return true
+	}
+	return false
 }

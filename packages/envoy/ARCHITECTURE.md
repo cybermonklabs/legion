@@ -178,6 +178,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A bus wait selects, in this order, the operation's own span or end, the client's fallback end (`WithFallbackWaitUntil`), then the deployed default; an end is a moment on the wall clock, which a held product clock does not move, and a span keeps the clock it runs on.
   A deployed client sets no fallback, so its waits are the deployed defaults.
+  Publish and acknowledgement waits are separate families: an acknowledgement span does not change an outer or core publish bound.
+  A non-default publish clock keeps its five-second product bound alongside a fallback wall end; a custom acknowledgement clock likewise keeps its product bound unless an explicit acknowledgement span replaces it.
+  Default real-clock publishes with a fallback use that end without a competing five-second child.
   An end a legacy handle holds travels with the handle, not with the client that owns its connection, so an ownerless or unwatched handle, the key-value handles it returns and their modern lookups end at the same moment.
   Where nats.go takes no context, the bus waits beside the call and returns at the end; the native call already entered may go on until its reply or its connection's close, and the bus reports no later answer as the call's.
   A subscription or watcher keeps its caller's lifetime once its setup completes, and only the setup's guard ends there; one whose setup completes after its caller gave up is disposed of off the caller's goroutine and settles no newer attempt's binding.

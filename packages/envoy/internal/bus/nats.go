@@ -2192,7 +2192,7 @@ func (c *Client) ownPublishBoundClock() clock.Clock {
 }
 
 func (c *Client) Publish(item contracts.Envelope) error {
-	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), context.Background(), publishBound)
+	ctx, cancel := c.publishContext(context.Background())
 	defer cancel()
 	return c.PublishWithin(ctx, item)
 }
@@ -2203,7 +2203,7 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 }
 
 func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error) {
-	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), context.Background(), publishBound)
+	ctx, cancel := c.publishContext(context.Background())
 	defer cancel()
 	return c.PublishReportingDuplicateWithin(ctx, item)
 }
@@ -2457,7 +2457,7 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	ctx, cancel := c.publishAcknowledgementContext(ctx)
 	defer cancel()
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
@@ -2467,7 +2467,7 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 }
 
 func (c *Client) sendStoredWithin(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	ctx, cancel := c.publishAcknowledgementContext(ctx)
 	defer cancel()
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
@@ -2498,7 +2498,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	if err := c.checkSend(msg); err != nil {
 		return err
 	}
-	ctx, cancel := clock.WithShownTimeout(c.ownPublishBoundClock(), ctx, publishBound)
+	ctx, cancel := c.publishContext(ctx)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return err

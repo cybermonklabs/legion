@@ -56,10 +56,6 @@ func (pk *pkgIndex) typeOf(e ast.Expr, depth int) ast.Expr {
 	return nil
 }
 
-// fieldDecls are the declarations of the field that sel, x.F, selects. Where
-// x's type is shown, one is the field that declares F in its struct type or in
-// a struct type that one embeds, if any. Where it is not, many are the fields
-// that declare F in the directory's struct types.
 func (pk *pkgIndex) fieldDecls(sel *ast.SelectorExpr, depth int) (one *ast.Field, many []*ast.Field) {
 	if pk.isPackage(sel.X) {
 		return nil, nil
@@ -70,8 +66,6 @@ func (pk *pkgIndex) fieldDecls(sel *ast.SelectorExpr, depth int) (one *ast.Field
 	return nil, pk.fields[sel.Sel.Name]
 }
 
-// declaredField is the field of st that declares name, or else of a struct
-// type st embeds.
 func (pk *pkgIndex) declaredField(st *ast.StructType, name string, depth int) *ast.Field {
 	if depth > maxDepth || st == nil {
 		return nil
@@ -91,8 +85,6 @@ func (pk *pkgIndex) declaredField(st *ast.StructType, name string, depth int) *a
 	return nil
 }
 
-// declares reports whether field declares name: as one of its names or, an
-// embedded field, as its type's name.
 func declares(field *ast.Field, name string) bool {
 	for _, nm := range field.Names {
 		if nm.Name == name {
@@ -102,7 +94,6 @@ func declares(field *ast.Field, name string) bool {
 	return len(field.Names) == 0 && embeddedName(field.Type) == name
 }
 
-// embeddedName is the name an embedded field of type t declares.
 func embeddedName(t ast.Expr) string {
 	name := baseName(t)
 	if i := strings.LastIndex(name, "."); i >= 0 {
@@ -111,9 +102,6 @@ func embeddedName(t ast.Expr) string {
 	return name
 }
 
-// structOf is the struct type that t names, through pointers, parentheses and
-// type arguments: one written out, a local type declared as one, which only
-// go/parser's object names, or a directory type declared as one.
 func (pk *pkgIndex) structOf(t ast.Expr) *ast.StructType {
 	for {
 		switch x := t.(type) {
@@ -265,8 +253,6 @@ func (pk *pkgIndex) typeOfSpec(s *ast.ValueSpec, i, depth int) ast.Expr {
 	return nil
 }
 
-// valueType is the type of the ith name that rhs alone gives values to: a
-// call's ith result, or, for the first, the type a type assertion asserts.
 func (pk *pkgIndex) valueType(rhs ast.Expr, i, depth int) ast.Expr {
 	switch r := rhs.(type) {
 	case *ast.CallExpr:
@@ -304,4 +290,274 @@ func (pk *pkgIndex) method(t, name string, depth int) *funcDecl {
 		}
 	}
 	return nil
+}
+
+type sourceExpr struct {
+	f        *srcFile
+	encl     ast.Node
+	e        ast.Expr
+	bindings map[*ast.Object]sourceExpr
+}
+
+func (s sourceExpr) with(e ast.Expr) sourceExpr {
+	s.e = e
+	return s
+}
+
+func (s sourceExpr) local(id *ast.Ident) (sourceExpr, bool) {
+	if id.Obj == nil {
+		return sourceExpr{}, false
+	}
+	entry, bound := s.bindings[id.Obj]
+	if s.encl == nil {
+		return entry, bound
+	}
+	var value ast.Expr
+	found, conditional := false, false
+	var unknown, written token.Pos
+	escaped := false
+	nested := 0
+	var stack []bool
+	ast.Inspect(s.encl, func(n ast.Node) bool {
+		if n == nil {
+			if len(stack) > 0 {
+				if stack[len(stack)-1] {
+					nested--
+				}
+				stack = stack[:len(stack)-1]
+			}
+			return false
+		}
+		if n.Pos() >= id.Pos() && n != s.encl {
+			return false
+		}
+		if literal, ok := n.(*ast.FuncLit); ok {
+			escaped = escaped || sourceWrites(literal.Body, id)
+			return false
+		}
+		if assign, ok := n.(*ast.AssignStmt); ok && (assign.End() >= id.Pos() || bound && assign == id.Obj.Decl) {
+			return false
+		}
+		if spec, ok := n.(*ast.ValueSpec); ok && spec.End() >= id.Pos() {
+			return false
+		}
+		branch := false
+		switch n.(type) {
+		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			switch n.(type) {
+			case *ast.ForStmt, *ast.RangeStmt:
+				escaped = escaped || n.End() >= id.Pos() && sourceWrites(n, id)
+			}
+			branch = true
+			nested++
+		}
+		stack = append(stack, branch)
+		if call, ok := n.(*ast.CallExpr); ok && call.End() < id.Pos() && !builtinAppend(call) {
+			for _, arg := range call.Args {
+				switch a := arg.(type) {
+				case *ast.Ident:
+					if a.Obj == id.Obj {
+						unknown = max(unknown, call.End())
+					}
+				case *ast.UnaryExpr:
+					if name, ok := a.X.(*ast.Ident); ok && name.Obj == id.Obj {
+						unknown = max(unknown, call.End())
+					}
+				}
+			}
+		}
+		if inc, ok := n.(*ast.IncDecStmt); ok {
+			if name, ok := inc.X.(*ast.Ident); ok && name.Obj == id.Obj {
+				unknown = max(unknown, inc.End())
+			}
+		}
+		var lhs, rhs []ast.Expr
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if x.Tok != token.ASSIGN && x.Tok != token.DEFINE {
+				for _, lhs := range x.Lhs {
+					if name, ok := lhs.(*ast.Ident); ok && name.Obj == id.Obj {
+						unknown = max(unknown, x.End())
+					}
+				}
+				return true
+			}
+			lhs, rhs = x.Lhs, x.Rhs
+		case *ast.ValueSpec:
+			for _, name := range x.Names {
+				lhs = append(lhs, name)
+			}
+			rhs = x.Values
+		default:
+			return true
+		}
+		for i, target := range lhs {
+			name, ok := target.(*ast.Ident)
+			if !ok || name.Obj != id.Obj {
+				if index, ok := target.(*ast.IndexExpr); ok {
+					if name, ok := index.X.(*ast.Ident); ok && name.Obj == id.Obj {
+						unknown = max(unknown, n.End())
+					}
+				}
+				continue
+			}
+			found = true
+			conditional = nested > 0 || len(lhs) != len(rhs) && len(rhs) != 1
+			value = nil
+			written = n.End()
+			if len(lhs) == len(rhs) {
+				value = rhs[i]
+			}
+			if len(lhs) > 1 && len(rhs) == 1 && i != 0 {
+				conditional = true
+			}
+			if len(rhs) == 1 && i == 0 {
+				value = rhs[0]
+			}
+		}
+		return true
+	})
+	if conditional || escaped || unknown > written {
+		return sourceExpr{}, false
+	}
+	if !found {
+		if bound {
+			return entry, true
+		}
+		return sourceExpr{}, false
+	}
+	if value == nil {
+		return sourceExpr{}, false
+	}
+	return s.with(value), true
+}
+
+func sourceWrites(node ast.Node, id *ast.Ident) bool {
+	written := false
+	matches := func(e ast.Expr) bool {
+		for {
+			switch x := e.(type) {
+			case *ast.ParenExpr:
+				e = x.X
+			case *ast.IndexExpr:
+				e = x.X
+			case *ast.StarExpr:
+				e = x.X
+			default:
+				name, ok := e.(*ast.Ident)
+				return ok && name.Obj == id.Obj
+			}
+		}
+	}
+	ast.Inspect(node, func(n ast.Node) bool {
+		if written {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				written = written || matches(lhs)
+			}
+		case *ast.IncDecStmt:
+			written = matches(n.X)
+		case *ast.RangeStmt:
+			if n.Tok == token.ASSIGN {
+				written = matches(n.Key) || matches(n.Value)
+			}
+		case *ast.CallExpr:
+			if n.Pos() <= id.Pos() && n.End() >= id.End() || builtinAppend(n) {
+				break
+			}
+			for _, arg := range n.Args {
+				if address, ok := arg.(*ast.UnaryExpr); ok {
+					arg = address.X
+				}
+				written = written || matches(arg)
+			}
+		}
+		return !written
+	})
+	return written
+}
+
+func bindSource(fd *funcDecl, call sourceExpr) sourceExpr {
+	c, ok := call.e.(*ast.CallExpr)
+	if !ok {
+		return sourceExpr{}
+	}
+	bindings := map[*ast.Object]sourceExpr{}
+	if fd.fd.Recv != nil {
+		if sel, ok := unwrapCallee(c.Fun).(*ast.SelectorExpr); ok {
+			for _, field := range fd.fd.Recv.List {
+				for _, name := range field.Names {
+					bindings[name.Obj] = call.with(sel.X)
+				}
+			}
+		}
+	}
+	at := 0
+	for _, field := range fd.fd.Type.Params.List {
+		_, variadic := field.Type.(*ast.Ellipsis)
+		for _, name := range field.Names {
+			if variadic {
+				var elements []ast.Expr
+				if at < len(c.Args) {
+					elements = c.Args[at:]
+				}
+				if len(elements) == 1 && c.Ellipsis.IsValid() {
+					bindings[name.Obj] = call.with(elements[0])
+				} else {
+					bindings[name.Obj] = call.with(&ast.CompositeLit{Elts: elements})
+				}
+			} else if at < len(c.Args) {
+				bindings[name.Obj] = call.with(c.Args[at])
+			}
+			at++
+		}
+	}
+	return sourceExpr{f: fd.f, encl: fd.fd.Body, bindings: bindings}
+}
+
+func returnValues(fd *funcDecl) []ast.Expr {
+	var first *ast.Ident
+	if results := fd.fd.Type.Results; results != nil && len(results.List) > 0 && len(results.List[0].Names) > 0 {
+		first = results.List[0].Names[0]
+	}
+	deferred := false
+	ast.Inspect(fd.fd.Body, func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.DeferStmt:
+			deferred = true
+		}
+		return true
+	})
+	var values []ast.Expr
+	ast.Inspect(fd.fd.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			var value ast.Expr
+			if first != nil && deferred {
+				values = append(values, nil)
+				return false
+			}
+			if len(x.Results) > 0 {
+				value = x.Results[0]
+			} else if first != nil && first.Name != "_" {
+				value = &ast.Ident{NamePos: x.Pos(), Name: first.Name, Obj: first.Obj}
+			}
+			values = append(values, value)
+			return false
+		}
+		return true
+	})
+	return values
+}
+
+func builtinAppend(call *ast.CallExpr) bool {
+	id, ok := call.Fun.(*ast.Ident)
+	return ok && id.Obj == nil && id.Name == "append"
 }

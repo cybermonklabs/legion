@@ -23,6 +23,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `testnats.MaxWait(t)` for a legacy JetStream context and `testnats.RequestTimeout(t)` for a `jetstream.New` are spans nats.go arms again for each call, not the test's own deadline, so a call made long after the handle can outlast the give-up by that much and the binary's `-timeout` ends it.
   A bus client that `bustest.Answered`, `Held` or `AnsweredOnTheWallClock` builds takes `bustest.Bounded(t)`'s fallback before the caller's options: each wait the client arms with no option of its own ends at the give-up on the wall clock, under a held product clock too, while an option the caller gives keeps its own span and clock.
   A row whose subject is a deployed default clears that fallback with `bus.WithFallbackWaitUntil(clock.Deadline{})`.
+  A publish-clock test keeps its five-second product bound alongside the fallback wall end.
+  `bus.WithPublishAcknowledgementWait` overrides only the acknowledgement span; zero clears that override, and an outer or core publish still keeps its separate policy.
   A call that ends at the give-up does not stop native work nats.go already began, which goes on until its reply or its connection's close; a subscription or watcher whose setup completed keeps its caller's lifetime, and one whose setup completed after its caller gave up is disposed of off the caller's path.
 
 - `StandInDeadline` is the daemon module's context for a test clock that stands in for a production limit, budget or deadline (a `context.WithTimeout` or `WithTimeoutCause`) and passes at a fact of the run under test, such as the moment a probe's stand-in writes that it hangs, rather than at a time a loaded machine can reach before that run has started.
