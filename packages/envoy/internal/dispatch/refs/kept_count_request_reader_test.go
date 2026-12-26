@@ -3,9 +3,10 @@ package refs
 import (
 	"context"
 	"errors"
-	"flag"
-	"os"
+	"io/fs"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -15,26 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-var updateKeptCountReader = flag.Bool("update-kept-count-reader", false, "Write fixed kept-count request-reader migration SQL")
-
-func TestKeptCountRequestReaderMigrationMatchesRenderer(t *testing.T) {
-	const path = "../store/migrations/20261225210000_kept_count_request_reader.up.sql"
-	rendered := KeptCountRequestReaderSQL()
-	if *updateKeptCountReader {
-		if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	held, err := store.MigrationText(20261225210000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held != rendered {
-		t.Fatal("fixed kept-count reader differs from its builders; render it with -update-kept-count-reader")
-	}
-}
 
 type keptRequestFixture struct {
 	t            *testing.T
@@ -233,6 +214,68 @@ func TestKeptCountRequestReaderRejectsHiddenTargetsBeforeHits(t *testing.T) {
 	}
 }
 
+func TestKeptCountRequestReaderExcludesRestrictedTargetParts(t *testing.T) {
+	for _, row := range []struct {
+		name, protect string
+		alice, bob    int
+	}{
+		{"reader", `reader_person = 'alice'`, 2, 1},
+		{"copied project", `target_project_keys = '{UNSEEN}', copied_project_keys = '{UNSEEN}'`, 1, 1},
+		{"copied party", `target_owner_required = true, target_parties = '{person:alice}', copied_owner_required = true, copied_parties = '{person:alice}'`, 2, 2},
+		{"author", `visibility = 'author'`, 2, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newKeptRequestFixture(t)
+			part := "ask/" + f.ask + "#p1"
+			for _, step := range []struct {
+				sql  string
+				args []any
+			}{
+				{`insert into ask_blocks (ask_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
+					values ($1::uuid,'p1',$2,1,'question','s','e',1,now())`, []any{f.ask, part}},
+				{`insert into refs (from_kind,from_id,to_kind,to_id,kind) values ('comment',$1,'ask_block',$2,'mentions')`, []any{f.comment, part}},
+				{`insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event)
+					values ('ask_block',$1,'block','project','live','{}',now(),'{"kind":"user","id":"alice"}',0)`, []any{part}},
+			} {
+				if _, err := f.database.Pool.Exec(f.ctx, step.sql, step.args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.settle()
+			read := func(when string, alice, bob int, writes ...string) {
+				t.Helper()
+				tx := f.begin()
+				for _, write := range writes {
+					if _, err := tx.Exec(f.ctx, write); err != nil {
+						t.Fatalf("%s: %v", when, err)
+					}
+				}
+				f.poison(tx, 99)
+				for _, reader := range []struct {
+					who  model.Actor
+					want int
+				}{{keptAlice, alice}, {keptBob, bob}} {
+					f.viewer(tx, reader.who.ID, "KR", "true")
+					if got := f.read(tx, reader.who, []string{f.ask}); got[f.ask] != reader.want {
+						t.Errorf("%s: %s counted %v, want %d", when, reader.who.ID, got, reader.want)
+					}
+				}
+				if err := tx.Commit(f.ctx); err != nil {
+					t.Fatal(err)
+				}
+				f.settle()
+			}
+			node := ` where kind = 'ask_block' and id = ` + store.QuoteLiteral(part)
+			read("an unrestricted part, stored", 99, 99)
+			read("a restricted part, before its recount", row.alice, row.bob,
+				`set local session_replication_role = replica`, `update graph_nodes set `+row.protect+node)
+			read("a restricted part, after its recount", row.alice, row.bob)
+			read("a part whose restricted copy went, before its recount", 2, 2, `delete from graph_nodes`+node)
+			read("a part whose restricted copy went, stored again", 99, 99)
+		})
+	}
+}
+
 func TestKeptCountRequestReaderDistinguishesMissingViewerFromOwner(t *testing.T) {
 	f := newKeptRequestFixture(t)
 	tx := f.begin()
@@ -338,6 +381,233 @@ func TestKeptCountRequestReaderInvalidatesCopiedReaderSources(t *testing.T) {
 			f.viewer(after, "bob", "KR", "true")
 			if got := f.read(after, keptBob, []string{f.ask}); got[f.ask] != want {
 				t.Fatalf("recounted %s source counted %v, want live %d", shape, got, want)
+			}
+		})
+	}
+}
+
+func TestKeptCountRequestReaderSurvivesLiveReaderActivation(t *testing.T) {
+	files := store.Migrations()
+	entries, err := fs.ReadDir(files, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := fstest.MapFS{}
+	for _, entry := range entries {
+		version, _, _ := strings.Cut(entry.Name(), "_")
+		if entry.IsDir() || version >= "20261225225000" {
+			continue
+		}
+		name := "migrations/" + entry.Name()
+		data, err := fs.ReadFile(files, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix[name] = &fstest.MapFile{Data: data}
+	}
+	for _, table := range []string{"messages", "message_blocks"} {
+		t.Run(table, func(t *testing.T) {
+			for _, mode := range []string{"ordinary", "replica"} {
+				t.Run(mode, func(t *testing.T) {
+					database := storetest.OpenFrom(t, "this tree's runner before 20261225225000 (kept request counts)", func(databaseURL string) error {
+						prior, err := store.Open(context.Background(), databaseURL)
+						if err != nil {
+							return err
+						}
+						storetest.WithBuildDeadline(prior)
+						defer prior.Pool.Close()
+						return prior.MigrateSet(context.Background(), prefix)
+					})
+					const ask = "10060000-0000-4000-8000-000000000001"
+					const message = "10060000-0000-4000-8000-000000000002"
+					const blockMessage = "10060000-0000-4000-8000-000000000003"
+					const block = "message/" + blockMessage + "#one"
+					f := &keptRequestFixture{t: t, ctx: t.Context(), database: database, ask: ask}
+					f.worker.Pool = database.Pool
+					for _, step := range []struct {
+						sql  string
+						args []any
+					}{
+						{`insert into projects (key,name,default_assignee) values ('KR','Kept reader','alice@d.example')`, nil},
+						{`insert into issues (key,project_key,number,title,created_by,rank)
+							values ('KR-1','KR',1,'Target','{"kind":"user","id":"alice"}','a')`, nil},
+						{`insert into asks (id,issue_key,author,question)
+							values ($1::uuid,'KR-1','{"kind":"user","id":"alice"}','Which?')`, []any{ask}},
+						{`insert into messages (id,issue_key,author,body) values
+							($1::uuid,'KR-1','{"kind":"user","id":"alice"}','Direct citation'),
+							($2::uuid,'KR-1','{"kind":"user","id":"alice"}','Block citation')`, []any{message, blockMessage}},
+						{`insert into message_blocks (message_id,block_id,node_id,position,type,text_sha256,excerpt,made_at,changed_at)
+							values ($1::uuid,'one',$2,1,'paragraph','s','Citation','2026-12-25 22:00:00Z','2026-12-25 22:00:00Z')`, []any{blockMessage, block}},
+						{`insert into refs (from_kind,from_id,to_kind,to_id,kind)
+							values ('message',$1,'ask',$2,'mentions')`, []any{message, ask}},
+						{`insert into message_block_refs (message_id,block_id,from_node,to_kind,to_id,kind)
+							values ($1::uuid,'one',$2,'ask',$3,'mentions')`, []any{blockMessage, block, ask}},
+						{`insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event) values
+							('ask',$1,'ask','project','live','{}','2026-12-25 22:00:00Z','{"kind":"user","id":"alice"}',0),
+							('message',$2,'message','project','live','{}','2026-12-25 22:00:00Z','{"kind":"user","id":"alice"}',0),
+							('message',$3,'message','project','live','{}','2026-12-25 22:00:00Z','{"kind":"user","id":"alice"}',0),
+							('message_block',$4,'block','project','live','{}','2026-12-25 22:00:00Z','{"kind":"user","id":"alice"}',0)`, []any{ask, message, blockMessage, block}},
+					} {
+						if _, err := database.Pool.Exec(f.ctx, step.sql, step.args...); err != nil {
+							t.Fatal(err)
+						}
+					}
+					read := func(when string, alice, bob, hits int, writes ...string) {
+						t.Helper()
+						tx := f.begin()
+						f.poison(tx, 99)
+						for _, write := range writes {
+							if _, err := tx.Exec(f.ctx, write); err != nil {
+								t.Fatalf("%s: %v", when, err)
+							}
+						}
+						for _, reader := range []struct {
+							who  model.Actor
+							want int
+						}{{keptAlice, alice}, {keptBob, bob}} {
+							f.viewer(tx, reader.who.ID, "KR", "true")
+							var stored int
+							if err := tx.QueryRow(f.ctx, `select count(*) from public.dispatch_kept_ask_counts_v1($1,$2,$3)`,
+								[]string{ask}, keptAskCountDefinition(), VisibilityArg(reader.who)).Scan(&stored); err != nil {
+								t.Fatal(err)
+							}
+							if stored != hits {
+								t.Fatalf("%s: %s received %d stored counts, want %d", when, reader.who.ID, stored, hits)
+							}
+							if got := f.read(tx, reader.who, []string{ask}); len(got) != 1 || got[ask] != reader.want {
+								t.Fatalf("%s: %s counted %v, want %d", when, reader.who.ID, got, reader.want)
+							}
+						}
+						if err := tx.Rollback(f.ctx); err != nil {
+							t.Fatal(err)
+						}
+					}
+					warm := func() string {
+						t.Helper()
+						tx := f.begin()
+						if _, err := tx.Exec(f.ctx, `set local dispatch.backlink_counts_worker = on`); err != nil {
+							t.Fatal(err)
+						}
+						var storage string
+						if err := tx.QueryRow(f.ctx, `insert into backlink_counts
+							(target_kind,target_id,definition,storage,count,keys,deltas,counted_at,source_restricted)
+							values ('ask',$1,$2,`+keptCountStorage+`,2,'{}','{}',now(),false)
+							on conflict (target_kind,target_id) do update set storage = excluded.storage, count = excluded.count,
+								source_restricted = excluded.source_restricted
+							returning storage`, ask, keptAskCountDefinition()).Scan(&storage); err != nil {
+							t.Fatal(err)
+						}
+						if storage == "" {
+							t.Fatal("warm count has no installed storage identity")
+						}
+						for _, statement := range []string{`delete from backlink_marks`, `delete from backlink_pending`} {
+							if _, err := tx.Exec(f.ctx, statement); err != nil {
+								t.Fatal(err)
+							}
+						}
+						if err := tx.Commit(f.ctx); err != nil {
+							t.Fatal(err)
+						}
+						return storage
+					}
+					before := warm()
+					prefixRead := f.begin()
+					f.poison(prefixRead, 99)
+					f.viewer(prefixRead, "bob", "KR", "true")
+					var live, stored int
+					if err := prefixRead.QueryRow(f.ctx, `select count(*) from graph_edges
+						where to_kind = 'ask' and to_id = $1 and kind = 'mentions'`, ask).Scan(&live); err != nil {
+						t.Fatal(err)
+					}
+					if err := prefixRead.QueryRow(f.ctx, `select kept_count from public.dispatch_kept_ask_counts_v1($1,$2,$3)`,
+						[]string{ask}, keptAskCountDefinition(), VisibilityArg(keptBob)).Scan(&stored); err != nil {
+						t.Fatal(err)
+					}
+					if live != 2 || stored != 99 {
+						t.Fatalf("warm prefix: graph count=%d stored count=%d, want 2 and 99", live, stored)
+					}
+					if err := prefixRead.Rollback(f.ctx); err != nil {
+						t.Fatal(err)
+					}
+					if err := database.MigrateThrough(f.ctx, 20261225225000); err != nil {
+						t.Fatal(err)
+					}
+					var invalidated, unchanged, replaced bool
+					if err := database.Pool.QueryRow(f.ctx, `select
+						exists (select from backlink_pending where kind = 'everything' and key = ''),
+						c.storage = $2 and c.count = 2, `+keptCountStorage+` <> $2
+						from backlink_counts c where c.target_kind = 'ask' and c.target_id = $1`, ask, before).
+						Scan(&invalidated, &unchanged, &replaced); err != nil {
+						t.Fatal(err)
+					}
+					if !invalidated || !unchanged || !replaced {
+						t.Fatalf("live activation: invalidated=%t prefix row retained=%t storage changed=%t", invalidated, unchanged, replaced)
+					}
+					read("the activation marker before a worker", 2, 2, 0, `update backlink_counts set storage = `+keptCountStorage)
+					read("old storage without the activation marker", 2, 2, 0, `delete from backlink_marks`, `delete from backlink_pending`)
+					var sourceRestricted bool
+					if err := database.Pool.QueryRow(f.ctx, keptSourceRestrictedSQL, ask).Scan(&sourceRestricted); err != nil {
+						t.Fatal(err)
+					}
+					if sourceRestricted {
+						t.Fatal("unrestricted live message fixture cannot reuse a count")
+					}
+					warm()
+					read("the warm live count", 99, 99, 1)
+					tx := f.begin()
+					assignment := `copied_reader_people = '{alice}'`
+					if mode == "replica" {
+						if _, err := tx.Exec(f.ctx, `set local session_replication_role = replica`); err != nil {
+							t.Fatal(err)
+						}
+						assignment = `reader_person = 'alice'`
+					}
+					match, id, source := "id", message, "message:"+message
+					if table == "message_blocks" {
+						match, id, source = "message_id", blockMessage, "message_block:"+block
+					}
+					var person string
+					var copiedOwner bool
+					if err := tx.QueryRow(f.ctx, `update `+table+` set `+assignment+` where `+match+` = $1::uuid
+						returning reader_person, copied_owner_required`, id).Scan(&person, &copiedOwner); err != nil {
+						t.Fatal(err)
+					}
+					if person != "alice" || copiedOwner {
+						t.Fatalf("reader-only update: reader=%q copied owner=%t, want alice and false", person, copiedOwner)
+					}
+					if err := tx.Commit(f.ctx); err != nil {
+						t.Fatal(err)
+					}
+					var pending bool
+					if err := database.Pool.QueryRow(f.ctx, `select exists
+						(select from backlink_pending where kind = 'graph_node' and key = $1)`, source).Scan(&pending); err != nil {
+						t.Fatal(err)
+					}
+					if !pending {
+						t.Fatal("reader-only update committed without its pending source")
+					}
+					read("the changed reader before a worker", 2, 1, 0)
+					if err := database.Migrate(f.ctx); err != nil {
+						t.Fatal(err)
+					}
+					read("the final migrations before a worker", 2, 1, 0)
+					if _, err := f.worker.trustedStorage(f.ctx, database.Pool); err != nil {
+						t.Fatalf("production worker cannot trust the final installed storage: %v", err)
+					}
+					f.settle()
+					var count int
+					var restricted, current, clean bool
+					if err := database.Pool.QueryRow(f.ctx, `select count,source_restricted,storage = `+keptCountStorage+`,
+						not exists (select from backlink_pending) and not exists
+							(select from backlink_marks where target_kind = 'ask' and target_id = $1)
+						from backlink_counts where target_kind = 'ask' and target_id = $1`, ask).Scan(&count, &restricted, &current, &clean); err != nil {
+						t.Fatal(err)
+					}
+					if count != 2 || !restricted || !current || !clean {
+						t.Fatalf("production recount: count=%d source restricted=%t storage current=%t marks drained=%t, want 2, true, true, true", count, restricted, current, clean)
+					}
+					read("the changed reader after the production recount", 2, 1, 0)
+				})
 			}
 		})
 	}

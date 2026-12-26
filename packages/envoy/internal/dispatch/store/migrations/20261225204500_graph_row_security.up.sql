@@ -1,3 +1,4 @@
+-- Graph, workflow, priority and backlink rows retain their endpoint protection.
 alter table "public"."ask_block_refs" add column if not exists "project_key" text;
 alter table "public"."ask_block_refs" add column if not exists "owner" text;
 alter table "public"."ask_block_refs" add column if not exists "parties" text[];

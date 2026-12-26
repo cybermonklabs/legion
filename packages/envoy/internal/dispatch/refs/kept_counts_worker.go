@@ -503,25 +503,9 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 	return count, nil
 }
 
-// keptCountKeysSQL is the reader keys whose count of ask $1 can differ from the first part, the
-// kinds whose predicate compares the whole credential bound as $2: the key (graphstore.AuthorKeySQL,
-// or graphstore.CredentialKeySQL for those kinds) of each node reserved for its author that a row
-// of an arm names as its source, at the ask or at a part of it, whatever else the arm asks of the
-// row. Each arm gates a row on its one source's visibility, so the count of a reader is the first
-// part plus what that reader's author key adds and what its credential key adds.
-//
-// Every arm reads its table by an index on the target, and each source is looked up in graph_nodes
-// by its key, so one ask's read costs its links, not the tables' size, and stays within the unit's
-// bounds. The graph_tuples arm says to_kind <> 'value', always true of a target, since that proves
-// the predicate of graph_tuples_as_of_in, the one index on the target whose predicate the arm can
-// prove: the planner proves no partial index's predicate from the targets' kinds, and without it
-// scans the whole table. Its test of from_kind is in byte order, written on the literal, so that no
-// index keys it, as currentRelationsFrom's is: under statistics that read block tuples as rare a
-// plan could otherwise key graph_tuples_as_of_out on the kind and read every block tuple. The
-// lateral lookup's offset 0 keeps the sources the outer side: a planner that estimates few nodes
-// reserved for their author would otherwise read the sources once for each such node.
 var keptCountKeysSQL = func() string {
 	sources := []string{
+		`select t.to_kind, t.to_id from targets t`,
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
 			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,

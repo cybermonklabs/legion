@@ -50,6 +50,18 @@ func RowSecurityColumns(classes RowSecurityList, name string) []RowSecurityColum
 	return result
 }
 
+// RowSecurityReadRestrictionChanged renders changes to stored reader and copied-owner restrictions.
+func RowSecurityReadRestrictionChanged(table RowSecurityTable) string {
+	var changes []string
+	if table.Reader {
+		changes = append(changes, "old.reader_person is distinct from new.reader_person")
+	}
+	if table.HasTargets() {
+		changes = append(changes, "old.copied_owner_required is distinct from new.copied_owner_required")
+	}
+	return strings.Join(changes, " or ")
+}
+
 // RowSecurityPredicate renders the stored-key rule without parent lookups or per-row functions.
 func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer RowSecurityViewer) (string, error) {
 	table, found := classes[name]
@@ -92,6 +104,10 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		return "(" + home + ")", nil
 	}
 	target := column(table.TargetColumn())
+	if name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
+		home = "(" + home + ") and (" + key + " is not null or " + column("owner") + " is not null) and " +
+			target + " is not null and " + column("target_owner_required") + " is not null and " + column("target_parties") + " is not null"
+	}
 	guard := target + " = '' or " + target + " = any((" + viewer.Projects + ")::text[])"
 	if table.EachTarget {
 		guard = target + " <@ (" + viewer.Projects + ")::text[]"
@@ -218,7 +234,6 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 	slices.Sort(names)
 	names = slices.Compact(names)
 	var sql strings.Builder
-	var readerGrants strings.Builder
 	for _, name := range names {
 		table, found := classes[name]
 		if !found {
@@ -233,28 +248,19 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 			continue
 		}
 		if table.Keyed() && table.PartitionOf == "" {
-			readerGrants.WriteString("    grant select (")
-			for i, column := range RowSecurityColumns(classes, name) {
+			for _, column := range RowSecurityColumns(classes, name) {
 				columnName := pgx.Identifier{column.Name}.Sanitize()
 				fmt.Fprintf(&sql, "alter table %s add column if not exists %s %s;\n", relation, columnName, column.Type)
-				if i != 0 {
-					readerGrants.WriteString(", ")
-				}
-				readerGrants.WriteString(columnName)
 			}
 			if table.HasTargets() {
 				fmt.Fprintf(&sql, "alter table %s add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];\n", relation)
-				readerGrants.WriteString(", copied_project_keys, copied_owner_required, copied_parties")
 			}
 			if table.Writer {
 				fmt.Fprintf(&sql, "alter table %s add column if not exists writer_project text, add column if not exists writer_person text, add column if not exists writer_recorded boolean, add column if not exists writer_decides boolean, add column if not exists writer_project_known boolean, add column if not exists writer_origin text, add column if not exists recipient_project text;\n", relation)
-				readerGrants.WriteString(", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project")
 			}
 			if table.Reader {
 				fmt.Fprintf(&sql, "alter table %s add column if not exists copied_reader_people text[];\n", relation)
-				readerGrants.WriteString(", copied_reader_people")
 			}
-			fmt.Fprintf(&readerGrants, ") on %s to dispatch_reader;\n", relation)
 			if len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets() || table.Reader {
 				stamp, err := classes.stampSQL(name)
 				if err != nil {
@@ -300,10 +306,53 @@ func RowSecuritySQL(classes RowSecurityList, tables []string) (string, error) {
 		}
 		sql.WriteString(propagate)
 	}
-	if readerGrants.Len() != 0 {
-		sql.WriteString("do $$\nbegin\n  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then\n")
-		sql.WriteString(readerGrants.String())
-		sql.WriteString("  end if;\nend\n$$;\n")
+	readerGrants, err := RowSecurityReaderGrantsSQL(classes, names)
+	if err != nil {
+		return "", err
 	}
+	sql.WriteString(readerGrants)
 	return sql.String(), nil
+}
+
+// RowSecurityReaderGrantsSQL grants the stored protection columns to an existing read role without changing row policies.
+func RowSecurityReaderGrantsSQL(classes RowSecurityList, tables []string) (string, error) {
+	names := slices.Clone(tables)
+	slices.Sort(names)
+	names = slices.Compact(names)
+	var grants strings.Builder
+	for _, name := range names {
+		table, found := classes[name]
+		if !found {
+			return "", fmt.Errorf("row security: unknown table %q", name)
+		}
+		if len(table.CustomKeyColumns) != 0 {
+			return "", fmt.Errorf("row security: %s has a specialized stamper", name)
+		}
+		if table.View || !table.Keyed() || table.PartitionOf != "" {
+			continue
+		}
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		grants.WriteString("    grant select (")
+		for index, column := range RowSecurityColumns(classes, name) {
+			if index != 0 {
+				grants.WriteString(", ")
+			}
+			grants.WriteString(pgx.Identifier{column.Name}.Sanitize())
+		}
+		if table.HasTargets() {
+			grants.WriteString(", copied_project_keys, copied_owner_required, copied_parties")
+		}
+		if table.Writer {
+			grants.WriteString(", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project")
+		}
+		if table.Reader {
+			grants.WriteString(", copied_reader_people")
+		}
+		fmt.Fprintf(&grants, ") on %s to dispatch_reader;\n", relation)
+	}
+	if grants.Len() == 0 {
+		return "", nil
+	}
+	return "do $$\nbegin\n  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then\n" +
+		grants.String() + "  end if;\nend\n$$;\n", nil
 }

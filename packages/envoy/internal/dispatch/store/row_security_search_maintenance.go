@@ -46,8 +46,11 @@ begin
   perform public.dispatch_search_term_capture_live(new);
   t := new;
   select * into k from (` + searchTermQueueExpectedKeysSQL() + `) expected;
-  if not found and tg_op = 'INSERT' then
-    raise exception 'the actual source of search_term_queue is missing' using errcode = 'foreign_key_violation';
+  if not found then
+    if tg_op = 'INSERT' then
+      raise exception 'the actual source of search_term_queue is missing' using errcode = 'foreign_key_violation';
+    end if;
+    return old;
   end if;
   new.project_key := k.key_project_key;
   new.owner := k.key_owner;

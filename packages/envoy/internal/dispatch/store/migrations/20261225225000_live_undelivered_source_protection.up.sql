@@ -66,6 +66,8 @@ drop policy if exists dispatch_row_security on "public"."request_keys";
 drop policy if exists dispatch_other_roles on "public"."request_keys";
 drop policy if exists dispatch_row_security on "public"."search_items";
 drop policy if exists dispatch_other_roles on "public"."search_items";
+drop policy if exists dispatch_row_security on "public"."search_term_queue";
+drop policy if exists dispatch_other_roles on "public"."search_term_queue";
 drop policy if exists dispatch_row_security on "public"."user_agent_thread_dismissed";
 drop policy if exists dispatch_other_roles on "public"."user_agent_thread_dismissed";
 drop policy if exists dispatch_row_security on "public"."user_threads";
@@ -2102,6 +2104,47 @@ create policy dispatch_other_roles on "public"."search_items" using (not (select
 create or replace function public.dispatch_search_items_policy() returns text language sql immutable set search_path = pg_catalog, public, pg_temp as $policy$ select '(("s"."subject_project" = any(((select public.dispatch_viewer_projects()))::text[]) or ("s"."subject_project" is null and (((select public.dispatch_viewer_open())) or ("s"."owner" is not null and "s"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("s"."reader_person" is null or (''person:'' || "s"."reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("s"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("s"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "s"."target_owner_required" or ((select public.dispatch_viewer_open())) or "s"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("s"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))'::text $policy$;
 revoke all on function public.dispatch_search_items_policy() from public;
 grant execute on function public.dispatch_search_items_policy() to dispatch_app;
+alter table "public"."search_term_queue" add column if not exists "project_key" text;
+alter table "public"."search_term_queue" add column if not exists "owner" text;
+alter table "public"."search_term_queue" add column if not exists "parties" text[];
+alter table "public"."search_term_queue" add column if not exists "reader_person" text;
+alter table "public"."search_term_queue" add column if not exists copied_reader_people text[];
+create or replace function public.search_term_queue_row_security_stamp() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.search_term_queue; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
+t := new;
+perform 1 from public.comments p where t.kind = 'comment' and p.id = t.item_id for key share;
+perform 1 from public.asks p where t.kind = 'ask' and p.id = t.item_id for key share;
+perform 1 from public.messages p where t.kind = 'message' and p.id = t.item_id for key share;
+perform 1 from public.issues p where p.key = t.issue_key for key share;
+perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
+  new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.comments p where t.kind = 'comment' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.kind = 'ask' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.messages p where t.kind = 'message' and p.id = t.item_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person union all select person from (select null::text as person where false) source where t.copied_reader_people is null) readers) as key_reader_person from (values (0)) one left join lateral (
+		select * from (select 0 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.comments p where t.kind = 'comment' and p.id = t.item_id union all select 1 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.asks p where t.kind = 'ask' and p.id = t.item_id union all select 2 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.messages p where t.kind = 'message' and p.id = t.item_id union all select 3 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.issue_key union all select 4 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+else
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.comments p where t.kind = 'comment' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.kind = 'ask' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.messages p where t.kind = 'message' and p.id = t.item_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person) readers) as key_reader_person from (values (0)) one left join lateral (
+		select * from (select 0 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.comments p where t.kind = 'comment' and p.id = t.item_id union all select 1 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.asks p where t.kind = 'ask' and p.id = t.item_id union all select 2 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.messages p where t.kind = 'message' and p.id = t.item_id union all select 3 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.issue_key union all select 4 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+end if;
+new.project_key := k.key_project_key;
+new.owner := k.key_owner;
+new.parties := k.key_parties;
+new.reader_person := k.key_reader_person;
+return new;
+end
+$$;
+revoke all on function public.search_term_queue_row_security_stamp() from public;
+create or replace trigger zz_row_security_stamp before insert or update on public.search_term_queue for each row execute function public.search_term_queue_row_security_stamp();
+alter table only "public"."search_term_queue" enable row level security;
+create policy dispatch_row_security on "public"."search_term_queue" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[])))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))));
+create policy dispatch_other_roles on "public"."search_term_queue" using (not (select public.dispatch_request_role()));
 alter table "public"."user_agent_thread_dismissed" add column if not exists "project_key" text;
 alter table "public"."user_agent_thread_dismissed" add column if not exists "owner" text;
 alter table "public"."user_agent_thread_dismissed" add column if not exists "parties" text[];
@@ -2512,6 +2555,7 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'document' and p.id::text = t.id;
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'document' and p.id::text = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
 update public.user_document_reads t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
@@ -2568,6 +2612,7 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.id;
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'ask' and p.id = t.item_id;
 update public.user_ask_snooze t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
 update public.user_ask_snooze t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
 update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id = t.thread_id;
@@ -2634,6 +2679,8 @@ update public.comment_blocks t set "project_key" = t."project_key" from (select 
 update public.comment_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+update public.comment_list_marks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+update public.comment_list_marks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_thread_follows t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
@@ -2660,6 +2707,7 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment' and p.id = t.item_id;
 update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id = t.thread_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
@@ -2936,6 +2984,7 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.search_coverage_issues t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.key;
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.user_issue_state t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.workflow_nodes t set "project_key" = t."project_key" from (select (new).*) p where p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1);
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'issue' and p.key = t.to_id;
@@ -2992,6 +3041,7 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message' and p.id = t.item_id;
 update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
 update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
 update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id = t.thread_id;
@@ -3157,6 +3207,7 @@ begin
     grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."refs" to dispatch_reader;
     grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."request_keys" to dispatch_reader;
     grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."search_items" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "reader_person", copied_reader_people) on "public"."search_term_queue" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."user_agent_thread_dismissed" to dispatch_reader;
     grant select ("subject_project", "owner", "parties", "reader_person", copied_reader_people) on "public"."user_threads" to dispatch_reader;
     grant select ("project", "owner", "parties", "reader_person", copied_reader_people) on "public"."word_questions" to dispatch_reader;
@@ -3165,3 +3216,10 @@ begin
   end if;
 end
 $$;
+drop trigger if exists "dispatch_kept_source_messages_update" on "public"."messages";
+create trigger "dispatch_kept_source_messages_update" after update on "public"."messages" for each row when (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required) execute function public.dispatch_kept_count_source_changed();
+alter table "public"."messages" enable always trigger "dispatch_kept_source_messages_update";
+drop trigger if exists "dispatch_kept_source_message_blocks_update" on "public"."message_blocks";
+create trigger "dispatch_kept_source_message_blocks_update" after update on "public"."message_blocks" for each row when (old.reader_person is distinct from new.reader_person or old.copied_owner_required is distinct from new.copied_owner_required) execute function public.dispatch_kept_count_source_changed();
+alter table "public"."message_blocks" enable always trigger "dispatch_kept_source_message_blocks_update";
+insert into public.backlink_pending (kind, key) values ('everything', '');

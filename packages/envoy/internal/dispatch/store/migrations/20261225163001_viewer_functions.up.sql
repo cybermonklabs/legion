@@ -31,15 +31,11 @@ $$;
 
 create function public.dispatch_viewer_open() returns boolean
 language sql stable parallel safe
-as $$
-  select coalesce(current_setting('dispatch.viewer_open', true) = 'true', false)
-$$;
+as $$ select coalesce(current_setting('dispatch.viewer_open', true) = 'true', false) $$;
 
 create function public.dispatch_viewer_person() returns text
 language sql stable parallel safe
-as $$
-  select nullif(current_setting('dispatch.viewer_person', true), '')
-$$;
+as $$ select nullif(current_setting('dispatch.viewer_person', true), '') $$;
 
 create function public.dispatch_viewer_session() returns text
 language sql stable parallel safe
@@ -55,9 +51,7 @@ $$;
 
 create function public.dispatch_viewer_parties() returns text[]
 language sql stable parallel safe
-as $$
-  select array_remove(array['person:' || public.dispatch_viewer_person()], null)
-$$;
+as $$ select array_remove(array['person:' || public.dispatch_viewer_person()], null) $$;
 
 create function public.dispatch_request_role() returns boolean
 language sql stable parallel safe

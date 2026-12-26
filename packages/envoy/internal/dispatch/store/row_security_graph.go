@@ -26,5 +26,9 @@ func activateGraphRowSecurity(classes RowSecurityList) {
 func RowSecurityGraphSQL() (string, error) {
 	classes := contentSQLRegistry()
 	activateGraphRowSecurity(classes)
-	return RowSecuritySQL(classes, graphRowSecurityRelations)
+	rendered, err := RowSecuritySQL(classes, graphRowSecurityRelations)
+	if err != nil {
+		return "", err
+	}
+	return "-- Graph, workflow, priority and backlink rows retain their endpoint protection.\n" + rendered, nil
 }

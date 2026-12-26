@@ -25,7 +25,7 @@ var keptSourceTriggerSpecs = []keptSourceTriggerSpec{
 	{table: "ask_blocks", events: []string{"update"}},
 	{table: "comment_blocks", events: []string{"update"}},
 	{table: "message_blocks", events: []string{"update"}},
-	{table: "graph_nodes", events: []string{"insert", "update"}},
+	{table: "graph_nodes", events: []string{"insert", "update", "delete"}},
 	{table: "refs", events: []string{"update"}},
 	{table: "graph_tuples", events: []string{"update"}},
 	{table: "block_refs", events: []string{"update"}},
@@ -130,119 +130,8 @@ var keptSourceRestrictedSQL = func() string {
 			and not (` + keptSourcePolicy("graph_nodes", "n", "s.parties") + `))
 		or (not ` + projectionKind("s.kind") + ` and not exists (select 1 from graph_nodes n where n.kind = s.kind and n.id = s.id)))
 		or exists (select 1 from ask_blocks target_part where target_part.ask_id::text = $1
-			and not (` + keptSourcePolicy("ask_blocks", "target_part", "'{}'::text[]") + `))`
+			and not (` + keptSourcePolicy("ask_blocks", "target_part", "'{}'::text[]") + `))
+		or exists (select 1 from targets t join graph_nodes target_node on target_node.kind = t.kind and target_node.id = t.id
+			where target_node.visibility = '` + graphstore.VisibilityAuthor + `'
+				or not (` + keptSourcePolicy("graph_nodes", "target_node", "'{}'::text[]") + `))`
 }()
-
-func keptSourceInvalidationSQL() string {
-	var sql strings.Builder
-	sql.WriteString(`create or replace function public.dispatch_kept_count_source_changed() returns trigger
-language plpgsql security definer
-set search_path = pg_catalog, public, pg_temp
-as $source$
-begin
-  if tg_table_name in ('refs', 'graph_tuples', 'block_refs', 'ask_block_refs', 'comment_block_refs', 'message_block_refs') then
-    if tg_op <> 'INSERT' and old.to_kind in ('ask', 'ask_block') and old.kind not in ('part_of', 'replies_to', 'in_document') then
-      perform public.backlink_mark_links(array[old.to_kind], array[old.to_id]);
-    end if;
-    if tg_op <> 'DELETE' and new.to_kind in ('ask', 'ask_block') and new.kind not in ('part_of', 'replies_to', 'in_document') then
-      perform public.backlink_mark_links(array[new.to_kind], array[new.to_id]);
-    end if;
-  elsif tg_table_name = 'asks' then
-    if tg_op <> 'INSERT' then
-      perform public.backlink_mark_pending('graph_node', array['ask:' || old.id::text]);
-    end if;
-    if tg_op <> 'DELETE' then
-      perform public.backlink_mark_pending('graph_node', array['ask:' || new.id::text]);
-    end if;
-  elsif tg_table_name = 'comments' then
-    if tg_op <> 'INSERT' then
-      perform public.backlink_mark_pending('graph_node', array['comment:' || old.id::text]);
-    end if;
-    if tg_op <> 'DELETE' then
-      perform public.backlink_mark_pending('graph_node', array['comment:' || new.id::text]);
-    end if;
-  elsif tg_table_name = 'messages' then
-    if tg_op <> 'INSERT' then
-      perform public.backlink_mark_pending('graph_node', array['message:' || old.id::text]);
-    end if;
-    if tg_op <> 'DELETE' then
-      perform public.backlink_mark_pending('graph_node', array['message:' || new.id::text]);
-    end if;
-  elsif tg_table_name in ('ask_blocks', 'comment_blocks', 'message_blocks') then
-    perform public.backlink_mark_pending('graph_node', array[
-      case tg_table_name when 'ask_blocks' then 'ask_block' when 'comment_blocks' then 'comment_block' else 'message_block' end || ':' || old.node_id,
-      case tg_table_name when 'ask_blocks' then 'ask_block' when 'comment_blocks' then 'comment_block' else 'message_block' end || ':' || new.node_id
-    ]);
-    if tg_table_name = 'ask_blocks' then
-      perform public.backlink_mark_links(array['ask_block', 'ask_block'], array[old.node_id, new.node_id]);
-    end if;
-  elsif tg_table_name = 'graph_nodes' then
-    if tg_op <> 'INSERT' then
-      perform public.backlink_mark_pending('graph_node', array[old.kind || ':' || old.id]);
-    end if;
-    if tg_op <> 'DELETE' then
-      perform public.backlink_mark_pending('graph_node', array[new.kind || ':' || new.id]);
-    end if;
-  end if;
-  return null;
-end
-$source$;
-revoke all on function public.dispatch_kept_count_source_changed() from public, dispatch_app, dispatch_row_limited;
-`)
-	trackedKinds := store.QuoteLiterals(keptTrackedSourceKinds)
-	for _, spec := range keptSourceTriggerSpecs {
-		table := store.RowSecurityClasses[spec.table]
-		for _, event := range spec.events {
-			name := "dispatch_kept_source_" + spec.table + "_" + event
-			sql.WriteString("create trigger " + name + " after " + event + " on public." + spec.table + "\n  for each row")
-			if when := keptSourceTriggerWhen(spec.table, event, table, trackedKinds); when != "" {
-				sql.WriteString(" when (" + when + ")")
-			}
-			sql.WriteString(" execute function public.dispatch_kept_count_source_changed();\n")
-			sql.WriteString("alter table public." + spec.table + " enable always trigger " + name + ";\n")
-		}
-	}
-	return sql.String()
-}
-
-func keptSourceTriggerWhen(name, event string, table store.RowSecurityTable, trackedKinds string) string {
-	switch event {
-	case "insert":
-		var restricted []string
-		if table.Reader {
-			restricted = append(restricted, "new.reader_person is not null")
-		}
-		if table.HasTargets() {
-			restricted = append(restricted, "coalesce(new.copied_owner_required, false)")
-		}
-		return "new.kind in (" + trackedKinds + ") and (" + strings.Join(restricted, " or ") + ")"
-	case "update":
-		var changes []string
-		if table.Reader {
-			changes = append(changes, "old.reader_person is distinct from new.reader_person")
-		}
-		if table.HasTargets() {
-			changes = append(changes, "old.copied_owner_required is distinct from new.copied_owner_required")
-		}
-		if name == "graph_nodes" {
-			var restricted []string
-			if table.Reader {
-				restricted = append(restricted, "old.reader_person is not null", "new.reader_person is not null")
-			}
-			if table.HasTargets() {
-				restricted = append(restricted, "coalesce(old.copied_owner_required, false)", "coalesce(new.copied_owner_required, false)")
-			}
-			return "(old.kind in (" + trackedKinds + ") or new.kind in (" + trackedKinds + ")) and (" +
-				strings.Join(changes, " or ") +
-				" or ((old.kind is distinct from new.kind or old.id is distinct from new.id) and (" +
-				strings.Join(restricted, " or ") + ")))"
-		}
-		if name == "refs" || name == "graph_tuples" || name == "block_refs" ||
-			name == "ask_block_refs" || name == "comment_block_refs" || name == "message_block_refs" {
-			return "(old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (" + strings.Join(changes, " or ") + ")"
-		}
-		return strings.Join(changes, " or ")
-	default:
-		return ""
-	}
-}

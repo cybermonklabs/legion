@@ -65,8 +65,10 @@ The three share one module, which pins their dependency versions, and one image;
   The fill of stored rows' keys (`store.FillKeys`) and the copy of a moved key to the rows below it (`store.CopyKeys`) are made from that list, so a table states where its project comes from once.
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
   Retained comment marks and queued search vectors keep captured source protection after deletion; document revisions require recorded removal before they can become deployment-owned.
+  A retained search row without captured provenance keeps its earlier stored protection on an update, stays incomplete and cannot use null keys to admit a request reader.
   Each fixed schema migration renders from the canonical registry at its installation stage, so later surface activation cannot add references to columns that do not exist yet.
   A later migration that replaces shared propagation functions preserves every earlier installed child and copied-source restriction.
+  Activating message reader restrictions replaces the kept-count invalidation watchers in the same migration, so a warm scalar cannot outlive its source restriction.
 
 - An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
   A limited member's personal token can place an unplaced session only while that person alone has used it.

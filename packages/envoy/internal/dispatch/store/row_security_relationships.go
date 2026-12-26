@@ -27,5 +27,5 @@ func init() {
 			RowSecurityClasses[name] = table
 		}
 	}
-	liveMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	liveMigrationRegistry = liveRowSecurityRegistry(RowSecurityClasses)
 }

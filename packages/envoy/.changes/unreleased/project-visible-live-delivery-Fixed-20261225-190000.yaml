@@ -21,6 +21,13 @@ body: |-
   without granting private maintenance functions to the request role.
   Live delivery projects display titles, reconciliation errors and job labels per recipient without
   changing shared freshness, raw cached inputs, production matching or PR-check grouping.
+  Live migrations preserve queued-search and comment-mark protection at each committed schema
+  stage. Graph counts exclude hidden intermediate blocks and sources.
+  Unknown retained search rows keep earlier protection on old-writer updates and remain hidden
+  until their stored keys are known. Message reader activation updates count invalidation watchers
+  in the same migration.
+  A refused document append sends the existing admission-revoked close instead of an abnormal
+  disconnect, without allowing protected data or arbitrary close reasons after revocation.
 time: 2026-12-25T19:00:00Z
 custom:
   Issue: INFRA-10021

@@ -15,3 +15,6 @@ paths:
   - packages/envoy/dispatchwire/graph
   - packages/envoy/dispatchwire/events/graph.go
 ---
+
+Reference counts apply the same source and intermediate-target authorization as edge lists, including a block whose containing item remains visible.
+A request-role query cannot identify denied sources by subtracting rows from a table whose row security already hides them; it requires positive canonical visibility.
