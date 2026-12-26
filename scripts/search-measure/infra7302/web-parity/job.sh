@@ -51,6 +51,8 @@ apply_env() {
     done < "$1"
 }
 
+step resource-profile python3 "$input/proof.py" resources --seal "$input/seal.json" --out "$out/setup/resources.json"
+
 cd "$source_root"
 export GITHUB_WORKSPACE=$source_root
 export HOME=$work/home RUNNER_TEMP=$work/runner-temp

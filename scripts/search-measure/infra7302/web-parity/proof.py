@@ -20,6 +20,26 @@ NOTICE = "//packages/envoy:smoke_web_notice"
 TESTS = ["//packages/dispatch:route_budget_test", "//:gazelle_test",
          "//scripts:bun_test_semantic_line_breaks_guides"]
 CHUNK = 1024 * 1024
+RESOURCE_PROFILE = {
+    "runner": {"cpu_request": 5, "cpu_limit": 7, "memory_request": "96Gi", "memory_limit": "96Gi",
+               "ephemeral_storage_request": "400Gi", "ephemeral_storage_limit": "400Gi",
+               "work_disk": "400Gi", "deadline_seconds": 21600, "one_shot": True},
+    "bazel": {"jobs": 7, "local_cpu": 7, "local_memory_mib": 49152,
+              "local_test_jobs": 4, "test_timeout": "60,300,900,4200"},
+}
+
+
+def resource_profile(seal):
+    profile = seal.get("resources")
+    if json.dumps(profile, sort_keys=True, separators=(",", ":")) != \
+            json.dumps(RESOURCE_PROFILE, sort_keys=True, separators=(",", ":")):
+        raise ValueError("sealed resource profile is missing, malformed or differs from the approved profile")
+    return profile
+
+
+def resource_sha256(seal):
+    return hashlib.sha256(json.dumps(resource_profile(seal), sort_keys=True,
+                                     separators=(",", ":")).encode("ascii")).hexdigest()
 
 
 def dump(path, value):
@@ -340,8 +360,11 @@ def require_test_summaries(path):
 
 
 def run_proof(seal, source, out, bun_digest):
+    resources = resource_profile(seal)
+    bazel = resources["bazel"]
     recorder = Recorder(out)
-    flags = ["--config=ci", "--jobs=32", "--local_resources=cpu=32", "--local_resources=memory=49152",
+    flags = ["--config=ci", f"--jobs={bazel['jobs']}", f"--local_resources=cpu={bazel['local_cpu']}",
+             f"--local_resources=memory={bazel['local_memory_mib']}",
              "--remote_cache=", "--remote_executor=", "--noremote_upload_local_results",
              "--remote_download_outputs=all", f"--repo_env=LEGION_BASE_SHA={seal['base']}",
              f"--repo_env=LEGION_BASE_KIND={seal['base_kind']}", f"--repo_env=REGISTRY_MODE={seal['registry_mode']}",
@@ -349,6 +372,7 @@ def run_proof(seal, source, out, bun_digest):
              f"--build_metadata=COMMIT_SHA={seal['candidate']}",
              "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion"]
     dump(out / "effective-flags.json", flags)
+    dump(out / "effective-resources.json", resources)
     status = 0
     bazel_started = False
     original_parent = None
@@ -358,8 +382,9 @@ def run_proof(seal, source, out, bun_digest):
         recorder.run("focused-build", ["bazel", "build", *flags, f"--build_event_json_file={out}/build.bep.json",
                                       f"--execution_log_compact_file={out}/build.exec.binpb.zst", ROUTE, DERIVED, NOTICE, *TESTS], cwd=source)
         recorder.run("focused-tests", ["bazel", "test", *flags, "--nocache_test_results", "--build_tests_only",
-                                      "--test_size_filters=small", "--test_tag_filters=-manual", "--local_test_jobs=4",
-                                      "--test_timeout=60,300,900,4200", f"--build_event_json_file={out}/tests.bep.json",
+                                      "--test_size_filters=small", "--test_tag_filters=-manual",
+                                      f"--local_test_jobs={bazel['local_test_jobs']}",
+                                      f"--test_timeout={bazel['test_timeout']}", f"--build_event_json_file={out}/tests.bep.json",
                                       f"--execution_log_compact_file={out}/tests.exec.binpb.zst", *TESTS], cwd=source)
         dump(out / "test-summaries.json", require_test_summaries(out / "tests.bep.json"))
         recorder.run("route-action", ["bazel", "aquery", *flags, "--output=jsonproto",
@@ -437,6 +462,7 @@ def run_proof(seal, source, out, bun_digest):
         status = status or recorder.first_failure or collection or shutdown
         dump(out / "result.json", {"exit": status, "candidate": seal["candidate"], "tree": seal["tree"],
                                    "measurement": seal["measurement"], "runner_ref": seal.get("runner_ref"),
+                                   "resources": resources, "resources_sha256": resource_sha256(seal),
                                    "first_command_failure": recorder.first_failure, "parity": status == 0})
     return status
 
@@ -465,6 +491,9 @@ def main():
     run.add_argument("--source", type=Path, required=True)
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--bun-digest", required=True)
+    resources = sub.add_parser("resources")
+    resources.add_argument("--seal", type=Path, required=True)
+    resources.add_argument("--out", type=Path, required=True)
     helper = sub.add_parser("helper-fixtures")
     helper.add_argument("--helper", type=Path, required=True)
     helper.add_argument("--out", type=Path, required=True)
@@ -474,6 +503,9 @@ def main():
     collect.add_argument("--flags-file", type=Path)
     args = parser.parse_args()
     try:
+        if args.command == "resources":
+            dump(args.out, resource_profile(json.loads(args.seal.read_text())))
+            return 0
         if args.command == "run":
             return run_proof(json.loads(args.seal.read_text()), args.source, args.out, args.bun_digest)
         if args.command == "helper-fixtures":

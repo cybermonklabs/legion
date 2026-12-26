@@ -28,6 +28,41 @@ launch = load("launch")
 HELPER = None
 
 
+def resource_fixture():
+    return {
+        "runner": {"cpu_request": 5, "cpu_limit": 7, "memory_request": "96Gi", "memory_limit": "96Gi",
+                   "ephemeral_storage_request": "400Gi", "ephemeral_storage_limit": "400Gi",
+                   "work_disk": "400Gi", "deadline_seconds": 21600, "one_shot": True},
+        "bazel": {"jobs": 7, "local_cpu": 7, "local_memory_mib": 49152,
+                  "local_test_jobs": 4, "test_timeout": "60,300,900,4200"},
+    }
+
+
+def job_fixture(binding):
+    return {
+        "apiVersion": "batch/v1", "kind": "Job",
+        "spec": {"backoffLimit": 0, "activeDeadlineSeconds": 21600,
+                 "template": {"spec": {
+                     "restartPolicy": "Never", "activeDeadlineSeconds": 21600,
+                     "nodeSelector": {"cloud.google.com/compute-class": "example-class"},
+                     "initContainers": [],
+                     "volumes": [{"name": "work", "emptyDir": {"sizeLimit": "400Gi"}}],
+                     "containers": [{
+                         "name": "test",
+                         "resources": {
+                             "requests": {"cpu": "5", "memory": "96Gi", "ephemeral-storage": "400Gi"},
+                             "limits": {"cpu": "7", "memory": "96Gi", "ephemeral-storage": "400Gi"}},
+                         "env": [{"name": name, "value": value} for name, value in {
+                             "RT_REF": binding["runner_ref"], "RT_CLASS": "example-class",
+                             "RT_RUNTIME": "native", "RT_GOMAXPROCS": "7", "RT_ONE_SHOT": "1",
+                             "RT_INPUT_SPECS": "parity=" + binding["input"]["pin"],
+                             "RT_ARTIFACTS": "/work/out", "RT_DEADLINE_MINUTES": "360",
+                             "RT_CMD": launch.command_body(binding).replace("$", "$$")}.items()],
+                     }],
+                 }}},
+    }
+
+
 def action_fixture():
     paths = ["bazel/bun/build.sh", "external/bun/bun", "bazel/tools/bun-checkout.sh",
              "external/install/install.tar", "bazel-out/bin/packages/dispatch/route_budget_web_dist.files",
@@ -157,6 +192,7 @@ class Boundaries(unittest.TestCase):
                    "base": "4" * 40, "runner_ref": "5" * 40, "runner_sha256": "0" * 64, "payload": str(payload),
                    "input": {"pin": "parity/object#7@" + proof.sha256(payload), "bytes": 6,
                              "readback_sha256": proof.sha256(payload)}}
+        binding["resources"] = resource_fixture()
         binding_file = self.root / "binding.json"
         for pin in ("object#0@" + "a" * 64, "../object#1@" + "a" * 64, "object#1@bad"):
             binding["input"]["pin"] = pin
@@ -186,6 +222,7 @@ class Boundaries(unittest.TestCase):
         binding = {"candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
                    "base": "4" * 40, "runner_ref": "5" * 40, "runner_sha256": proof.sha256(runner),
                    "input": {"pin": "parity/object#7@" + "a" * 64, "bytes": 10, "readback_sha256": "a" * 64}}
+        binding["resources"] = resource_fixture()
         argv = launch.runner_argv(runner, binding, "dry-run", self.root / "remote.log", 7200,
                                   "example-class", "example", "example")
         status = subprocess.run(argv, env={**os.environ, "STUB_ARGS": str(log)}, check=False).returncode
@@ -198,6 +235,12 @@ class Boundaries(unittest.TestCase):
         self.assertNotIn("--second-ref", seen)
         self.assertIn("--one-shot", seen)
         self.assertIn("--sh", seen)
+        for flag, value in (("--cpu-request", "5"), ("--cpus", "7"), ("--mem-request", "96Gi"),
+                            ("--mem", "96Gi"), ("--work-disk", "400Gi"), ("--deadline", "21600")):
+            self.assertEqual(seen.count(flag), 1)
+            self.assertEqual(seen[seen.index(flag) + 1], value)
+        self.assertNotIn("--request-limits", seen)
+        self.assertIn("--resources-sha256", seen[seen.index("--sh") + 1])
 
     def test_binding_refuses_changed_local_payload(self):
         payload = self.root / "input.tar.gz"
@@ -219,6 +262,7 @@ class Boundaries(unittest.TestCase):
                    "base": "4" * 40, "runner_ref": "5" * 40, "runner_sha256": proof.sha256(runner), "payload": str(payload),
                    "input": {"pin": "parity/object#7@" + proof.sha256(payload), "bytes": 6,
                              "readback_sha256": proof.sha256(payload)}}
+        binding["resources"] = resource_fixture()
         binding_file = self.root / "binding.json"
         binding_file.write_text(json.dumps(binding))
         job, forecast = self.root / "job.json", self.root / "forecast.md"
@@ -239,6 +283,214 @@ class Boundaries(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn(b"binding differs", failed.stderr)
         self.assertFalse(marker.exists())
+
+    def launcher_packet(self):
+        runner, called = self.root / "runner.sh", self.root / "called"
+        fixture = self.root / "rendered.json"
+        runner.write_text("#!/usr/bin/env bash\npython3 - \"$@\" <<'PY'\n"
+                          "import json,sys\nfrom pathlib import Path\n"
+                          "argv = sys.argv[1:]\n"
+                          f"with Path({str(called)!r}).open('a') as handle:\n"
+                          "    handle.write(json.dumps(argv) + '\\n')\n"
+                          "if '--dry-run' in argv:\n"
+                          "    log = argv[argv.index('--out') + 1]\n"
+                          f"    Path(log.removesuffix('.log') + '.job.json').write_bytes(Path({str(fixture)!r}).read_bytes())\n"
+                          "    sys.exit(0)\n"
+                          "sys.exit(37)\nPY\n")
+        payload = self.root / "input.tar.gz"
+        payload.write_bytes(b"sealed")
+        binding = {"candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
+                   "base": "4" * 40, "runner_ref": "5" * 40, "runner_sha256": proof.sha256(runner),
+                   "payload": str(payload), "resources": resource_fixture(),
+                   "input": {"pin": "parity/object#7@" + proof.sha256(payload), "bytes": 6,
+                             "readback_sha256": proof.sha256(payload)}}
+        binding_file = self.root / "binding.json"
+        binding_file.write_text(json.dumps(binding))
+        fixture.write_text(json.dumps(job_fixture(binding)))
+        forecast = self.root / "forecast.md"
+        forecast.write_text("Reviewed bound.\n")
+        common = ["--runner", runner, "--binding", binding_file, "--log", self.root / "remote.log",
+                  "--expect-secs", "7200", "--runner-class", "example-class",
+                  "--owner", "example", "--project", "example"]
+        return binding, binding_file, fixture, called, forecast, common
+
+    def test_missing_malformed_or_changed_profile_refuses_launcher_and_proof_before_work(self):
+        binding, binding_file, _, called, _, common = self.launcher_packet()
+        profiles = [None, [], {}, {**resource_fixture(), "unexpected": 1}]
+        for group, settings in resource_fixture().items():
+            for key, value in settings.items():
+                missing = resource_fixture()
+                del missing[group][key]
+                changed = resource_fixture()
+                changed[group][key] = (not value if type(value) is bool else value + 1 if type(value) is int
+                                       else value + "-changed")
+                profiles.extend((missing, changed))
+        malformed = resource_fixture()
+        malformed["runner"]["cpu_request"] = 5.0
+        profiles.append(malformed)
+        for index, profile in enumerate(profiles):
+            with self.subTest(profile=profile):
+                wrong = {**binding, "resources": profile}
+                if profile is None:
+                    del wrong["resources"]
+                binding_file.write_text(json.dumps(wrong))
+                refused = subprocess.run(["python3", HERE / "launch.py", "invoke", "dry-run", *common],
+                                         capture_output=True, check=False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(b"resource profile", refused.stderr)
+                self.assertFalse(called.exists())
+                out = self.root / f"proof-refused-{index}"
+                refused = subprocess.run(["python3", HERE / "proof.py", "run", "--seal", binding_file,
+                                          "--source", self.root / "absent-source", "--out", out,
+                                          "--bun-digest", "a" * 64], capture_output=True, check=False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(b"resource profile", refused.stderr)
+                self.assertFalse(out.exists())
+        binding_file.write_text(json.dumps(binding))
+        preflight = subprocess.run(["python3", HERE / "proof.py", "resources", "--seal", binding_file,
+                                    "--out", self.root / "resources.json"], capture_output=True, check=False)
+        self.assertEqual(preflight.returncode, 0, preflight.stderr)
+        self.assertEqual(json.loads((self.root / "resources.json").read_text()), resource_fixture())
+
+    def test_proof_passes_sealed_flags_to_processes_and_keeps_first_raw_exit(self):
+        source, bin_dir = self.root / "source", self.root / "bin"
+        (source / "packages/dispatch").mkdir(parents=True)
+        shutil.copyfile(HELPER, source / "packages/dispatch/web-dist.bzl")
+        bin_dir.mkdir()
+        bazel = bin_dir / "bazel"
+        bazel.write_text("#!/usr/bin/env python3\nimport sys\n"
+                         "sys.exit(0 if sys.argv[1] == 'build' else 23 if sys.argv[1] == 'test' else 41)\n")
+        bazel.chmod(0o755)
+        seal = {"candidate": "1" * 40, "tree": "2" * 40, "measurement": "3" * 40,
+                "base": "4" * 40, "runner_ref": "5" * 40, "base_kind": "pull-request",
+                "registry_mode": "head", "resources": resource_fixture()}
+        seal_file, out = self.root / "seal.json", self.root / "proof"
+        seal_file.write_text(json.dumps(seal))
+        result = subprocess.run(["python3", HERE / "proof.py", "run", "--seal", seal_file,
+                                 "--source", source, "--out", out, "--bun-digest", "a" * 64],
+                                env={**os.environ, "PATH": str(bin_dir) + ":" + os.environ["PATH"]},
+                                capture_output=True, check=False)
+        self.assertEqual(result.returncode, 23, result.stderr)
+        rows = {row["name"]: row for row in map(json.loads, (out / "commands.jsonl").read_text().splitlines())}
+        for name in ("focused-build", "focused-tests"):
+            for flag in ("--jobs=7", "--local_resources=cpu=7", "--local_resources=memory=49152"):
+                self.assertEqual(rows[name]["argv"].count(flag), 1)
+        self.assertIn("--local_test_jobs=4", rows["focused-tests"]["argv"])
+        self.assertIn("--test_timeout=60,300,900,4200", rows["focused-tests"]["argv"])
+        self.assertEqual(rows["focused-tests"]["raw_exit"], 23)
+        self.assertNotEqual(rows["collect-test-logs"]["raw_exit"], 0)
+        self.assertEqual(rows["bazel-shutdown"]["raw_exit"], 41)
+        self.assertEqual(json.loads((out / "effective-resources.json").read_text()), resource_fixture())
+        self.assertEqual(json.loads((out / "result.json").read_text())["first_command_failure"], 23)
+
+    def test_rendered_job_refuses_resource_runtime_and_proof_binding_drift(self):
+        binding, _, fixture, _, _, _ = self.launcher_packet()
+        job = job_fixture(binding)
+        self.assertEqual(launch.check_rendered_job(fixture, binding, "example-class")["requests"],
+                         {"cpu": "5", "memory": "96Gi", "ephemeral-storage": "400Gi"})
+        mutations = [
+            lambda j: j["spec"].__setitem__("activeDeadlineSeconds", 21601),
+            lambda j: j["spec"].__setitem__("backoffLimit", 1),
+            lambda j: j["spec"]["template"]["spec"].__setitem__("activeDeadlineSeconds", 21601),
+            lambda j: j["spec"]["template"]["spec"].__setitem__("runtimeClassName", "gvisor"),
+            lambda j: j["spec"]["template"]["spec"]["initContainers"].append({"name": "extra"}),
+            lambda j: j["spec"]["template"]["spec"]["volumes"][0]["emptyDir"].__setitem__("sizeLimit", "401Gi"),
+            lambda j: j["spec"]["template"]["spec"]["nodeSelector"].__setitem__("cloud.google.com/compute-class", "other"),
+            lambda j: j["spec"]["template"]["spec"]["containers"].append({"name": "extra"}),
+            lambda j: j["spec"]["template"]["spec"]["containers"][0]["env"].append(
+                {"name": "RT_GOMAXPROCS", "value": "32"}),
+        ]
+        for kind, key, value in (("requests", "cpu", "32"), ("limits", "cpu", "8"),
+                                  ("requests", "memory", "25Gi"), ("limits", "memory", "97Gi"),
+                                  ("requests", "ephemeral-storage", "399Gi"),
+                                  ("limits", "ephemeral-storage", "401Gi")):
+            wrong = copy.deepcopy(job)
+            wrong["spec"]["template"]["spec"]["containers"][0]["resources"][kind][key] = value
+            fixture.write_text(json.dumps(wrong))
+            with self.subTest(resource=(kind, key, value)), self.assertRaises(ValueError):
+                launch.check_rendered_job(fixture, binding, "example-class")
+        for name in ("RT_CMD", "RT_GOMAXPROCS", "RT_INPUT_SPECS", "RT_RUNTIME", "RT_ONE_SHOT"):
+            wrong = copy.deepcopy(job)
+            next(row for row in wrong["spec"]["template"]["spec"]["containers"][0]["env"]
+                 if row["name"] == name)["value"] = "changed"
+            fixture.write_text(json.dumps(wrong))
+            with self.subTest(environment=name), self.assertRaises(ValueError):
+                launch.check_rendered_job(fixture, binding, "example-class")
+        for mutate in mutations:
+            wrong = copy.deepcopy(job)
+            mutate(wrong)
+            fixture.write_text(json.dumps(wrong))
+            with self.subTest(mutation=mutate), self.assertRaises(ValueError):
+                launch.check_rendered_job(fixture, binding, "example-class")
+
+    def test_dry_run_and_run_compare_effective_resources_before_one_shot_marker(self):
+        binding, _, fixture, called, forecast, common = self.launcher_packet()
+        command = ["python3", HERE / "launch.py", "invoke"]
+        dry = subprocess.run([*command, "dry-run", *common], capture_output=True, check=False)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        record_file = self.root / "dry-run.record.json"
+        record = json.loads(record_file.read_text())
+        self.assertEqual(record["resources"], resource_fixture())
+        self.assertEqual(record["rendered_resources"]["limits"],
+                         {"cpu": "7", "memory": "96Gi", "ephemeral-storage": "400Gi"})
+        job_file = Path(record["job"])
+        original = job_file.read_bytes()
+        wrong = json.loads(original)
+        wrong["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"]["cpu"] = "7"
+        job_file.write_text(json.dumps(wrong))
+        changed = {**record, "job_sha256": proof.sha256(job_file)}
+        record_file.write_text(json.dumps(changed))
+        run_args = [*command, "run", *common, "--forecast", forecast,
+                    "--forecast-sha256", proof.sha256(forecast)]
+        refused = subprocess.run([*run_args, "--reviewed-job-sha256", proof.sha256(job_file)],
+                                 capture_output=True, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"rendered Job", refused.stderr)
+        self.assertEqual(len(called.read_text().splitlines()), 1)
+        self.assertFalse((self.root / "run.started.json").exists())
+        job_file.write_bytes(original)
+        for field in ("resources", "rendered_resources"):
+            missing = copy.deepcopy(record)
+            del missing[field]
+            record_file.write_text(json.dumps(missing))
+            refused = subprocess.run([*run_args, "--reviewed-job-sha256", proof.sha256(job_file)],
+                                     capture_output=True, check=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual(len(called.read_text().splitlines()), 1)
+            self.assertFalse((self.root / "run.started.json").exists())
+        changed_resources = copy.deepcopy(record)
+        changed_resources["resources"]["runner"]["cpu_request"] = 7
+        record_file.write_text(json.dumps(changed_resources))
+        refused = subprocess.run([*run_args, "--reviewed-job-sha256", proof.sha256(job_file)],
+                                 capture_output=True, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(len(called.read_text().splitlines()), 1)
+        self.assertFalse((self.root / "run.started.json").exists())
+        changed_effective = copy.deepcopy(record)
+        changed_effective["rendered_resources"]["bazel"]["jobs"] = 32
+        record_file.write_text(json.dumps(changed_effective))
+        refused = subprocess.run([*run_args, "--reviewed-job-sha256", proof.sha256(job_file)],
+                                 capture_output=True, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(len(called.read_text().splitlines()), 1)
+        self.assertFalse((self.root / "run.started.json").exists())
+        record_file.write_text(json.dumps(record))
+        run_args.extend(("--reviewed-job-sha256", proof.sha256(job_file)))
+        run = subprocess.run(run_args, capture_output=True, check=False)
+        self.assertEqual(run.returncode, 37, run.stderr)
+        self.assertEqual(json.loads((self.root / "run.exit.json").read_text())["raw_exit"], 37)
+        self.assertEqual(len(called.read_text().splitlines()), 2)
+        again = subprocess.run(run_args, capture_output=True, check=False)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertEqual(len(called.read_text().splitlines()), 2)
+        wrong = job_fixture(binding)
+        wrong["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"] = "32"
+        fixture.write_text(json.dumps(wrong))
+        record_file.unlink()
+        refused = subprocess.run([*command, "dry-run", *common], capture_output=True, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(record_file.exists())
+        self.assertEqual(len(called.read_text().splitlines()), 3)
 
     def test_bootstrap_refuses_presence_or_pin_bytes_drift(self):
         def repository(name, files):
@@ -329,7 +581,17 @@ class Boundaries(unittest.TestCase):
                    "--root", root, "--out", out, "--candidate", candidate, "--tree", tree,
                    "--measurement", revision, "--runner-ref", base, "--runner-sha256", proof.sha256(runner),
                    "--input-pin", "example/object#7@" + proof.sha256(payload), "--input-bytes", str(payload.stat().st_size)]
+        command.extend(("--resources-sha256", launch.resource_sha256(json.loads((staged / "seal.json").read_text()))))
         run(*command, cwd=source)
+        self.assertEqual(json.loads((out / "runner-input-binding.json").read_text())["resources"], resource_fixture())
+        wrong_resources = [str(self.root / "remote-resource-wrong") if value == root else
+                           str(self.root / "resource-evidence-wrong") if value == out else os.fspath(value)
+                           for value in command]
+        wrong_resources[wrong_resources.index("--resources-sha256") + 1] = "0" * 64
+        refused = subprocess.run(wrong_resources, cwd=source, capture_output=True, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"resource profile differs", refused.stderr)
+        self.assertFalse((self.root / "remote-resource-wrong/source").exists())
         self.assertEqual(launch.git(root / "source", "rev-parse", "HEAD").decode().strip(), candidate)
         self.assertEqual(launch.git(root / "source", "rev-parse", "HEAD^{tree}").decode().strip(), tree)
         self.assertEqual(launch.git(root / "source", "cat-file", "-t", base).decode().strip(), "commit")

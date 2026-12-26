@@ -15,7 +15,7 @@ import sys
 import tarfile
 import time
 
-from proof import CommandFailure, Recorder, dump, sha256
+from proof import CommandFailure, Recorder, RESOURCE_PROFILE, dump, resource_profile, resource_sha256, sha256
 
 HERE = Path(__file__).resolve().parent
 PREFIX = "scripts/search-measure/infra7302/web-parity"
@@ -149,6 +149,7 @@ def prepare(args):
             "base_tree": git(source, "rev-parse", f"{base}^{{tree}}").decode().strip(),
             "base_kind": args.base_kind, "registry_mode": args.registry_mode, "expected_userns_exit": args.expected_userns_exit,
             "measurement": revision, "runner_ref": runner_ref, "runner_sha256": args.runner_sha256,
+            "resources": RESOURCE_PROFILE,
             "source_pins": pins, "harness_sha256": harness_hashes,
             "source_pack_sha256": sha256(staged / "source.pack"),
             "source_export": {"kind": "git-object-pack", "commits_are_shallow_boundaries": sorted({candidate, base}),
@@ -173,6 +174,7 @@ def prepare(args):
 
 def stage(args):
     prepared = json.loads(args.prepared.read_text())
+    resource_profile(prepared)
     payload = Path(prepared["payload"])
     if payload.stat().st_size != prepared["bytes"] or sha256(payload) != prepared["sha256"]:
         raise ValueError("prepared input bytes changed")
@@ -204,7 +206,7 @@ def command_body(binding):
                "--staged", bootstrap, "--root", "/work/tmp/web-parity", "--candidate", binding["candidate"],
                "--tree", binding["tree"], "--measurement", binding["measurement"], "--runner-ref", binding["runner_ref"],
                "--runner-sha256", binding["runner_sha256"], "--input-pin", binding["input"]["pin"],
-               "--input-bytes", str(binding["input"]["bytes"])]
+               "--input-bytes", str(binding["input"]["bytes"]), "--resources-sha256", resource_sha256(binding)]
     materialize_command = " ".join(value if value == '\"$RT_INPUTS/parity\"' else shlex.quote(value) for value in command)
     return (f'mkdir {bootstrap} && tar -xzf "$RT_INPUTS/parity" -C {bootstrap} '
             f'&& (cd {bootstrap} && sha256sum --strict -c SHA256SUMS) '
@@ -213,6 +215,7 @@ def command_body(binding):
 
 
 def runner_argv(runner, binding, mode, log, expect_secs, runner_class, owner, project, namespace=None):
+    resources = resource_profile(binding)["runner"]
     for key in ("candidate", "tree", "measurement", "base", "runner_ref"):
         commit_id(binding[key])
     digest(binding["runner_sha256"])
@@ -224,20 +227,66 @@ def runner_argv(runner, binding, mode, log, expect_secs, runner_class, owner, pr
             raise ValueError("owner and project must be valid deployment labels")
     if namespace is not None and not re.fullmatch(r"builds(?:-[a-z0-9]+)?", namespace):
         raise ValueError("namespace must be builds or builds-<lowercase alphanumerics>")
-    if not isinstance(expect_secs, int) or not 1 <= expect_secs <= 21600:
+    if type(expect_secs) is not int or not 1 <= expect_secs <= resources["deadline_seconds"]:
         raise ValueError("expected duration must be within the unchanged 21600-second deadline")
     return ["bash", str(runner), *(["--dry-run"] if mode == "dry-run" else []),
             "--ref", binding["runner_ref"], "--input", "parity=" + binding["input"]["pin"],
             *(["--namespace", namespace] if namespace else []),
-            "--class", runner_class, "--one-shot", "--request-limits", "--owner", owner,
-            "--project", project, "--cpus", "32", "--mem", "96Gi", "--work-disk", "400Gi",
-            "--deadline", "21600", "--expect-secs", str(expect_secs), "--artifacts", "/work/out",
+            "--class", runner_class, "--one-shot", "--owner", owner, "--project", project,
+            "--cpu-request", str(resources["cpu_request"]), "--cpus", str(resources["cpu_limit"]),
+            "--mem-request", resources["memory_request"], "--mem", resources["memory_limit"],
+            "--work-disk", resources["work_disk"], "--deadline", str(resources["deadline_seconds"]),
+            "--expect-secs", str(expect_secs), "--artifacts", "/work/out",
             "--title", "Bounded production web parity " + binding["candidate"][:12],
             "--out", str(log), "--sh", command_body(binding)]
 
 
+def check_rendered_job(path, binding, runner_class):
+    resources = resource_profile(binding)
+    runner = resources["runner"]
+    job = json.loads(path.read_text())
+    spec = job["spec"]
+    pod = spec["template"]["spec"]
+    expected = {
+        "requests": {"cpu": str(runner["cpu_request"]), "memory": runner["memory_request"],
+                     "ephemeral-storage": runner["ephemeral_storage_request"]},
+        "limits": {"cpu": str(runner["cpu_limit"]), "memory": runner["memory_limit"],
+                   "ephemeral-storage": runner["ephemeral_storage_limit"]},
+    }
+    if job.get("apiVersion") != "batch/v1" or job.get("kind") != "Job" or \
+            spec.get("backoffLimit") != 0 or spec.get("activeDeadlineSeconds") != runner["deadline_seconds"] or \
+            pod.get("activeDeadlineSeconds") != runner["deadline_seconds"] or pod.get("restartPolicy") != "Never" or \
+            pod.get("runtimeClassName") or pod.get("initContainers") or \
+            pod.get("nodeSelector", {}).get("cloud.google.com/compute-class") != runner_class:
+        raise ValueError("rendered Job route, one-shot or deadline differs from sealed resource profile")
+    containers = pod.get("containers", [])
+    if len(containers) != 1 or containers[0].get("name") != "test" or containers[0].get("resources") != expected:
+        raise ValueError("rendered Job container resources differ from sealed resource profile")
+    work = [volume for volume in pod.get("volumes", []) if volume.get("name") == "work"]
+    if len(work) != 1 or work[0].get("emptyDir") != {"sizeLimit": runner["work_disk"]}:
+        raise ValueError("rendered Job work disk differs from sealed resource profile")
+    environment = {}
+    for row in containers[0].get("env", []):
+        name = row["name"]
+        if name in environment:
+            raise ValueError("rendered Job has duplicate environment names")
+        environment[name] = row.get("value")
+    expected_environment = {
+        "RT_REF": binding["runner_ref"], "RT_CLASS": runner_class, "RT_RUNTIME": "native",
+        "RT_GOMAXPROCS": str(runner["cpu_limit"]), "RT_ONE_SHOT": "1",
+        "RT_INPUT_SPECS": "parity=" + binding["input"]["pin"], "RT_ARTIFACTS": "/work/out",
+        "RT_DEADLINE_MINUTES": str(runner["deadline_seconds"] // 60),
+        "RT_CMD": command_body(binding).replace("$", "$$"),
+    }
+    if any(environment.get(name) != value for name, value in expected_environment.items()):
+        raise ValueError("rendered Job runner/input/proof resource binding differs")
+    return {**expected, "work_disk": runner["work_disk"], "deadline_seconds": runner["deadline_seconds"],
+            "bazel": resources["bazel"]}
+
+
 def invoke(args):
     binding = json.loads(args.binding.read_text())
+    resources = resource_profile(binding)
     check_payload(Path(binding["payload"]), binding)
     check_runner(args.runner, binding["runner_sha256"])
     out = args.binding.parent
@@ -257,18 +306,25 @@ def invoke(args):
                 previous["job_sha256"] != digest(args.reviewed_job_sha256) or \
                 sha256(Path(previous["job"])) != args.reviewed_job_sha256:
             raise ValueError("dry-run/input/runner/duration/rendered-Job binding differs")
+        resource_profile(previous)
+        rendered = check_rendered_job(Path(previous["job"]), binding, args.runner_class)
+        if previous.get("resources") != resources or previous.get("rendered_resources") != rendered:
+            raise ValueError("dry-run sealed/effective resource binding differs")
         with (out / "run.started.json").open("x") as handle:
             json.dump({"binding_sha256": sha256(args.binding), "forecast_sha256": args.forecast_sha256,
-                       "rendered_job_sha256": args.reviewed_job_sha256, "argv": argv}, handle, sort_keys=True)
+                       "rendered_job_sha256": args.reviewed_job_sha256, "resources": resources,
+                       "rendered_resources": rendered, "argv": argv}, handle, sort_keys=True)
     recorder = Recorder(out / args.mode)
     status = recorder.run("deployment-runner", argv, check=False)
     dump(out / f"{args.mode}.exit.json", {"raw_exit": status, "argv": argv, "binding_sha256": sha256(args.binding)})
     if status == 0 and args.mode == "dry-run":
         job = Path(str(args.log.resolve()).removesuffix(".log") + ".job.json")
+        rendered = check_rendered_job(job, binding, args.runner_class)
         dump(dry_record, {"binding_sha256": sha256(args.binding), "runner_sha256": binding["runner_sha256"],
                           "expect_secs": args.expect_secs, "runner_class": args.runner_class,
                           "namespace": args.namespace, "owner": args.owner, "project": args.project,
-                          "job": str(job), "job_sha256": sha256(job)})
+                          "job": str(job), "job_sha256": sha256(job), "resources": resources,
+                          "rendered_resources": rendered})
     return status if status >= 0 else 128 - status
 
 
@@ -295,6 +351,9 @@ def materialize(args):
         if sha256(staged / name) != digest(expected):
             raise ValueError(f"input checksum differs: {name}")
     seal = json.loads((staged / "seal.json").read_text())
+    resources = resource_profile(seal)
+    if resource_sha256(seal) != digest(args.resources_sha256):
+        raise ValueError("remote sealed resource profile differs from launcher binding")
     for key in ("candidate", "tree", "measurement", "runner_ref", "runner_sha256"):
         if seal[key] != getattr(args, key):
             raise ValueError(f"remote source binding differs: {key}")
@@ -331,6 +390,7 @@ def materialize(args):
     dump(output / "runner-input-binding.json", {"candidate": args.candidate, "tree": args.tree,
                                               "measurement": args.measurement, "runner_ref": args.runner_ref,
                                               "runner_sha256": args.runner_sha256,
+                                              "resources": resources, "resources_sha256": resource_sha256(seal),
                                               "input": {"object": pin_object, "generation": pin_generation,
                                                         "sha256": pin_sha, "actual_bytes": args.input_bytes},
                                               "proof_identity": {key: os.environ.get(key) for key in (
@@ -367,7 +427,7 @@ def main():
     unpack = sub.add_parser("materialize")
     for name in ("input", "staged", "root"):
         unpack.add_argument("--" + name, type=Path, required=True)
-    for name in ("candidate", "tree", "measurement", "runner-ref", "runner-sha256", "input-pin"):
+    for name in ("candidate", "tree", "measurement", "runner-ref", "runner-sha256", "input-pin", "resources-sha256"):
         unpack.add_argument("--" + name, required=True)
     unpack.add_argument("--input-bytes", type=int, required=True)
     unpack.add_argument("--out", type=Path, default=Path("/work/out"))

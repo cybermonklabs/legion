@@ -27,6 +27,9 @@ It writes `seal.json`, canonical file checksums, `SHA256SUMS`, the source object
 The existing runner fetches that generation and verifies the input hash before executing the command.
 The command extracts the pinned input and checks its actual `SHA256SUMS`, then reconstructs a clean candidate checkout with `git init`, `git index-pack --stdin`, shallow boundaries, and `git checkout --detach C`.
 `materialize` repeats the exact member checks, source pin checks, raw commit/tree/listing comparisons, runner-HEAD check, and bootstrap comparison before `job.sh` starts.
+The seal and staged binding require the complete `resources` profile defined in `proof.py`.
+The launcher, materializer, setup preflight and proof use its one validator; missing, malformed, extra or changed settings refuse.
+The command binds the profile's canonical SHA-256, which materialization checks before reconstructing source.
 
 ## Parent-only local checks
 
@@ -49,8 +52,9 @@ A valid fixture contains a root dotfile, nested asset, source map, compressed as
 Missing metadata and additional hidden metadata must return nonzero before creating a destination.
 The comparator controls include a same-length hidden-file byte mutation, missing compressed file, changed notice extraction, derived symlink, and extra hidden route metadata.
 Other controls refuse action argv/environment/input drift, malformed input pins, changed runner digest, changed local payload, changed reviewed Job, and bootstrap presence/bytes drift.
+Resource controls cover each missing or changed setting, malformed profiles, runner requests/limits, proof process flags, rendered-Job resources/runtime/command drift and dry-run/run resource mismatches before the one-shot marker.
 BEP fixtures reject missing, duplicate, or failed summaries, preventing a filtered-out target from becoming a pass.
-The command stub checks the actual runner argv and preserves its nonzero exit; it calls no deployment binary.
+The command stubs observe actual launcher and proof argv, preserve nonzero exits through collection/shutdown, and call no deployment or Bazel binary.
 
 No fixture run or parser check is claimed by the source-preparation handoff.
 
@@ -83,7 +87,12 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" invoke dry-run \
 
 The runner's dry run performs its existing server admission dry run and writes `$PACK/dry-run.job.json`.
 Review that rendered Job, its runner/input bindings and complete command, and its resource/cost annotations.
-The launch wrapper retains the unchanged route resource envelope: one-shot, requests equal limits, 32 CPUs, 96 GiB memory, 400 GiB work disk, a 21,600-second safety deadline, and `/work/out` artifacts.
+The runner receives explicit CPU request 5 / limit 7, memory request and limit 96 GiB, 400 GiB ephemeral-storage request/limit and work disk, the unchanged 21,600-second deadline, one-shot, and `/work/out` artifacts.
+It uses `--cpu-request 5 --cpus 7 --mem-request 96Gi --mem 96Gi --work-disk 400Gi`, without `--request-limits`, which conflicts with the separate CPU request.
+The CPU profile is burstable rather than a Guaranteed timing allocation.
+The completed old-tree run's mean 3.30 cores and busiest one-minute 6.32 cores propose `ceil(1.25 * 3.30) = 5` requested and `ceil(6.32) = 7` limited cores.
+One same-kind native sample is fewer than the sizing procedure's default five runs, so memory stays at 96 GiB; absent ephemeral-use evidence leaves disk at 400 GiB.
+Those observations size a proposal, not a measurement or pass for a new tree.
 The reviewed expected duration is a required positive input no larger than that deadline; it is not inferred from the deadline.
 Deployment runner class, optional namespace, owner, and project labels are supplied by the parent as flags, not stored as repository constants.
 Use the same optional `--namespace "$PARITY_NAMESPACE"` flag on dry-run and run when the deployment requires a nondefault namespace.
@@ -101,6 +110,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$P/launch.py" invoke run \
 ```
 
 The wrapper requires the prior successful dry-run record, unchanged input/runner/owner/project/duration/Job bytes, and forecast digest.
+After dry run and again before run, it checks that the client-rendered Job has exactly the sealed test-container requests/limits, no init containers or sidecars, the bounded work volume, native runtime, selected class, one-shot backoff and unchanged Job/pod deadlines.
+It checks the rendered runner CPU setting, pinned input and complete proof command, including the profile hash.
+The dry-run record stores both sealed and rendered effective resources, including Bazel settings; run refuses absent or different records before writing its marker or calling the runner.
+The unchanged reviewed runner and generated argv determine the same resource settings when run re-renders the Job; this is not a read of a running pod's cgroup or a server-mutated Job.
 It creates an exclusive `run.started.json` marker before calling the deployment runner and refuses a second call using that packet.
 It does not automatically retry.
 A runner failure, missing artifact, action-shape refusal, or comparison mismatch is not permission to launch another invocation.
@@ -115,7 +128,8 @@ Repository/download caches remain the source setup's content-addressed caches.
 The parent must include cold downloads in its forecast.
 No Docker or database is needed by the named targets, so no isolated test Docker is started.
 
-The shared Bazel flags include `--config=ci`, `--jobs=32`, 32 local CPU slots, 49,152 MB local action-memory budget, complete output download, source/base registry metadata, and source commit metadata.
+The shared Bazel flags derive from the sealed profile: `--config=ci`, `--jobs=7`, 7 local CPU slots, 49,152 MiB local action-memory budget, complete output download, source/base registry metadata, and source commit metadata.
+The 48 GiB action budget leaves 48 GiB of the container's 96 GiB outside it for Bazel's heap, setup/build tools and the independent production-wrapper replay.
 The test command preserves `--test_timeout=60,300,900,4200`, runs at most four local tests, refuses a nonzero Bazel exit, and requires exactly one `PASSED` BEP summary for each named test.
 
 - Build only: `//packages/dispatch:route_budget_web_dist`, `//packages/dispatch:envoy_image_web_dist`, and `//packages/envoy:smoke_web_notice`.
@@ -140,6 +154,7 @@ Nonregular entries are inventoried; special entries, unreadable/disappearing ent
 Artifacts under `/work/out` include:
 
 - `seal.json`, `SHA256SUMS`, raw candidate/base commits, trees and complete Git listings, and runner/input/pod/Job/image bindings;
+- `setup/resources.json`, `effective-resources.json`, canonical resource-profile SHA-256 in runner/input and result records, and effective Bazel flags;
 - setup argv, raw exits, tool pins, client environment, actual home rc, expected/observed user-namespace result, and cache policy;
 - complete build/test BEP and execution logs, per-command stdout/stderr/raw exits, test summaries, and retained test log/XML files;
 - original and replay argv/environment, action input digests, frozen-install publisher siblings, sorted source listing and all source hashes;
@@ -155,7 +170,9 @@ Artifact upload belongs to the existing runner; it does not change the command's
 Before launch, record the sealed identities and input bytes/hash/generation; runner digest and bootstrap pins; prior route setup measurements; expected cold repository/install download sizes; the one production route build, three focused tests, one independent wrapper build, hashing/comparison bytes, and artifact upload allowance.
 Use the rendered Job's summed container requests for CPU-hours, GiB-hours and the deployment's price calculation, including any runner sidecars/toolchain copies.
 The fixed 21,600-second deadline is a failure bound, not a runtime estimate or authorization to spend it.
-The 32-CPU/96-GiB/400-GiB envelope is reused, not newly sized or a measured improvement.
+The proposed 5-request/7-limit CPU profile retains the 96-GiB memory and 400-GiB disk bounds.
+The one old-tree sample does not establish a new-tree duration, a memory/disk reduction, or a CPU-performance improvement.
+The forecast must state sparse-sample uncertainty and include cold downloads, setup and transfer; the old unmeasured two-hour allowance is not a current measurement.
 No upstream elapsed-time saving transfers to `C`, and this packet establishes no timeout fix.
 
 The direct replay proves outputs on the same source/tools/install/environment, not the deleted target's Bazel sandbox scheduling or action timing.
