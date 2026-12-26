@@ -154,8 +154,6 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.assertEqual([path for path, _ in self.proxy.requests], [ISSUE_PATH])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TheLocalCommandRoute(unittest.TestCase):
@@ -195,6 +193,10 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
 
     def test_a_named_token_keeps_the_bearer_route(self):
+        with self.environment():
+            self.assertFalse(ReadOnlyDispatch(token="t").cli)
+
+    def test_an_environment_token_keeps_the_bearer_route(self):
         with self.environment(DISPATCH_TOKEN="t"):
             self.assertFalse(ReadOnlyDispatch().cli)
 
@@ -205,9 +207,41 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertEqual(client.proxy_socket, "/tmp/socket.invalid")
 
     def test_another_server_keeps_the_bearer_route(self):
-        with self.environment(DISPATCH_TOKEN="t"):
-            self.assertFalse(ReadOnlyDispatch(base="https://other.example.invalid").cli)
+        with self.environment():
+            self.assertFalse(ReadOnlyDispatch(base="https://other.example.invalid", token="t").cli)
 
     def test_without_the_setting_the_route_is_not_taken(self):
-        with patch.dict(os.environ, {"DISPATCH_URL": DISPATCH_URL, "DISPATCH_TOKEN": "t"}, clear=True):
-            self.assertFalse(ReadOnlyDispatch().cli)
+        with patch.dict(os.environ, {"DISPATCH_URL": DISPATCH_URL}, clear=True):
+            self.assertFalse(ReadOnlyDispatch(token="t").cli)
+
+    def test_a_named_code_carries_its_status_and_the_message_it_was_printed_with(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"NOT_FOUND: not found\n", stderr=b"")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get(ISSUE_PATH, tries=1)
+            self.assertEqual(refused.exception.status, 404)
+            self.assertIn("not found", refused.exception.body)
+
+    def test_a_message_with_no_known_code_is_not_called_a_refusal(self):
+        for text in (b"ACME-503 is gone", b"450 of 900 rows, then HTTP 503", b"1999 was a year"):
+            with self.subTest(text=text), self.environment():
+                client = ReadOnlyDispatch()
+                with patch("dispatch_read.subprocess.run") as run:
+                    run.return_value = unittest.mock.Mock(returncode=1, stdout=text, stderr=b"")
+                    with self.assertRaises(DispatchUnanswered):
+                        client.get(ISSUE_PATH, tries=1)
+
+    def test_a_path_with_a_query_does_not_go_through_the_command(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                with self.assertRaises(DispatchUnanswered):
+                    client.get("/api/v1/search?q=a+person%27s+words", tries=1)
+            run.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

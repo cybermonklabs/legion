@@ -155,6 +155,11 @@ class ReadOnlyDispatch:
             return decode(answer)
 
     def _send_cli(self, path, headers, decode):
+        if "?" in path:
+            # `dispatch api` records each path it sends in the session's own results.jsonl, so a
+            # query, which can hold a person's or an agent's search words, does not go this way.
+            raise RuntimeError("a path with a query does not go through the dispatch command")
+
         """One GET as `dispatch api --path <path>`, with the session's own sign-in.
 
         The command sends the same path this client would send and writes its JSON to standard
@@ -167,9 +172,15 @@ class ReadOnlyDispatch:
                               timeout=self.timeout, check=False)
         if done.returncode == 0:
             return decode(_CLIAnswer(done.stdout))
-        body = (done.stderr or done.stdout)[:400].decode("utf-8", "replace")
-        raise urllib.error.HTTPError(self.base + path, _cli_status(body), body, None,
-                                     io.BytesIO(done.stderr or b""))
+        # The command writes a refusal to standard output, so the body comes from whichever
+        # stream carried it, and the same bytes reach the error _get reads from.
+        spoken = done.stderr.strip() and done.stderr or done.stdout
+        body = spoken[:400].decode("utf-8", "replace")
+        status = _cli_status(body)
+        if status is None:
+            raise RuntimeError(f"dispatch api named no known code, exit {done.returncode}")
+        raise urllib.error.HTTPError(self.base + path, status, body, None,
+                                     io.BytesIO(spoken[:400]))
 
     def _send_proxied(self, path, headers, decode):
         """One GET through `dispatch proxy`'s socket, which adds the session's broker token.
@@ -191,10 +202,28 @@ class ReadOnlyDispatch:
                                      io.BytesIO(body))
 
 
+# What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
+# and the command exposes no status of its own, so this is the only machine-readable source.
+# A code outside this map leaves the status unknown, and _send_cli then raises the refusal as a
+# transport failure, which _get tries again and finally reports as unanswered: no status is
+# invented from the message's words, where an issue key, a count or a year can read as one.
+_CLI_STATUSES = {
+    "BAD_REQUEST": 400, "UNAUTHORIZED": 401, "FORBIDDEN": 403, "NOT_FOUND": 404,
+    "METHOD_NOT_ALLOWED": 405, "CONFLICT": 409, "GONE": 410, "PAYLOAD_TOO_LARGE": 413,
+    "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422, "RATE_LIMITED": 429, "TOO_MANY": 429,
+    "TOO_MANY_REQUESTS": 429, "INTERNAL": 500, "INTERNAL_ERROR": 500, "NOT_IMPLEMENTED": 501,
+    "BAD_GATEWAY": 502, "UNAVAILABLE": 503, "SERVICE_UNAVAILABLE": 503, "TIMEOUT": 504,
+    "GATEWAY_TIMEOUT": 504,
+}
+
+
 def _cli_status(text):
-    """The HTTP status a `dispatch api` refusal names, else 400: its words carry the code."""
-    found = re.search(r"\b([45][0-9][0-9])\b", text)
-    return int(found[1]) if found else 400
+    """The HTTP status the first word of a `dispatch api` refusal names, else None.
+
+    None means the message named no code this knows, so the caller must not call it a refusal.
+    """
+    found = re.match(r"\s*([A-Z][A-Z_]{2,30})\s*:", text)
+    return _CLI_STATUSES.get(found[1]) if found else None
 
 
 class _CLIAnswer(io.BytesIO):
