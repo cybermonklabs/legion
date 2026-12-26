@@ -92,6 +92,9 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
 		var mismatch *codexAdmissionMismatch
 		if errors.As(err, &mismatch) {
+			if alreadyOpen && !split {
+				s.settleBlockedPodRound(ctx, issue, group, open, podDeparture{mismatch: mismatch})
+			}
 			return refusePodUpdate(api.PodUpdateAdmissionConflict, "%s. No update round was opened", mismatch)
 		}
 		return api.PodUpdateResponse{}, nil, err
@@ -101,11 +104,12 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		if alreadyOpen && pod == "" {
 			checkedPod, checkedRound = strings.TrimPrefix(open, supervise.PodRoundPrefix), open
 		}
-		if reason := s.livePodVolumeBlock(issue, checkedPod, now); reason != "" {
+		if reason := s.podUpdateVolumeBlock(issue, checkedPod, group, checkedRound, now); reason != "" {
 			if open == checkedRound {
-				s.endPodUpdates(issue, s.noticeGroup(group), checkedRound)
+				s.settleBlockedPodRound(ctx, issue, group, checkedRound, podDeparture{diskBlocked: reason})
+			} else {
+				s.forgetPodUpdateOpening(issue, checkedRound)
 			}
-			s.forgetPodUpdateOpening(issue, checkedRound)
 			return refusePodUpdateDisk(issue, checkedPod, reason)
 		}
 	}

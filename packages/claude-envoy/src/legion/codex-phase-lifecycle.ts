@@ -38,6 +38,7 @@ import {
   readCodexWait,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
+  retireCodexWait,
   returnCodexHookTake,
   writeCodexObservedWait,
 } from "./codex-phase-news"
@@ -196,12 +197,16 @@ export async function runCodexPhaseLifecycle(deps: {
     saveEntry,
     claim: () => (stopping.signal.aborted ? undefined : claim),
     async readOwed(request, signal) {
-      const { wait } = await readCodexPhaseNews(phaseSource, false)
+      const { publication, wait } = await readCodexPhaseNews(phaseSource, false)
       const answer = await readOwed(request, signal)
-      if (wait?.id === null && !wait.refused && !signal.aborted) {
-        const current = await readCodexPhaseNews(phaseSource, false)
-        if (current.wait?.sequence === wait.sequence) {
-          await confirmObservedDeclaration(wait, answer.wait)
+      if (wait !== null && !wait.refused && !signal.aborted) {
+        if (wait.id === null) {
+          const current = await readCodexPhaseNews(phaseSource, false)
+          if (current.publication === publication && current.wait?.sequence === wait.sequence) {
+            await confirmObservedDeclaration(wait, answer.wait)
+          }
+        } else if (publication !== undefined && answer.wait?.id !== wait.id) {
+          await retireCodexWait(phaseSource, wait.id, { publication, sequence: wait.sequence })
         }
       }
       return answer
@@ -212,8 +217,11 @@ export async function runCodexPhaseLifecycle(deps: {
     },
     readTask: (request, signal) =>
       daemon.task(request, { signal: AbortSignal.any([stopping.signal, signal]) }),
-    reportNews: (request, signal) =>
-      daemon.waitNews(request, { signal: AbortSignal.any([stopping.signal, signal]) }),
+    async reportNews(request, signal) {
+      const result = await daemon.waitNews(request, { signal: AbortSignal.any([stopping.signal, signal]) })
+      if (!result.updateAsk) await retireCodexWait(phaseSource, request.waitId)
+      return result
+    },
     wakeChanged: () => undefined,
     publisher: async () => publish,
     project: configuredValue(env["LEGION_PROJECT"]),
@@ -331,15 +339,21 @@ export async function runCodexPhaseLifecycle(deps: {
     live: { target: CodexRelayNewsTarget; unjournaledWait: string | undefined } | undefined,
     deferReport = false,
   ): Promise<void> => {
-    const sequence = delivery.declarationSequence
-    const selected: CodexRelayNewsTarget =
-      sequence === undefined
-        ? live?.target ?? { kind: "wait", id: null }
-        : sequence === 0
-          ? { kind: "wait", id: delivery.observedWaitId ?? live?.unjournaledWait ?? null }
-          : { kind: "declaration", sequence }
-    const binding = delivery.binding ?? delivery.prepared ??
-      { claimToken: claim.claimToken, generation: claim.generation, target: selected }
+    let binding = delivery.binding ?? delivery.prepared
+    if (binding === undefined) {
+      const sequence = delivery.declarationSequence
+      let target: CodexRelayNewsTarget
+      if (sequence === undefined) {
+        target = live?.target ?? { kind: "wait", id: null }
+      } else if (sequence === 0) {
+        target = { kind: "wait", id: delivery.observedWaitId ?? live?.unjournaledWait ?? null }
+      } else if ((await readCodexWait(phaseSource, sequence))?.retired) {
+        target = { kind: "wait", id: null }
+      } else {
+        target = { kind: "declaration", sequence }
+      }
+      binding = { claimToken: claim.claimToken, generation: claim.generation, target }
+    }
     if (binding.claimToken !== claim.claimToken || binding.generation > claim.generation) return
     if (delivery.updateMark !== undefined) ignoredUpdateMarks.add(delivery.updateMark)
     if (delivery.binding === undefined) await delivery.bindWait(binding)

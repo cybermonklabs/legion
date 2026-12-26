@@ -378,6 +378,7 @@ func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.
 			podOrigin(moved) + ", so the round replaced the pod. The read that this notice tells of was made for another act on the same pod."
 	}
 	gone, lost := "The pod and its disk are gone.", unpushed+" is lost."
+	pushed := pushedWorkMessage(moved)
 	switch {
 	case recovery == nil:
 		gone = "The pod is gone."
@@ -385,7 +386,10 @@ func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.
 	case recovery.Kept || recovery.BlockedBy != "":
 		gone = "The pod is gone. Its disk is a kept volume, and the volume is still there."
 		if recovery.BlockedBy != "" {
-			lost = unpushed + " is on that volume. " + blockedVolumeRestart(recovery.BlockedBy)
+			lost = keptDiskLocation(issue, unpushed, moved) + " " + blockedVolumeRestart(recovery.BlockedBy)
+			if !moved.from.IsZero() {
+				pushed = pushedWorkLocation(moved)
+			}
 		} else {
 			lost = keptDiskMessage(issue, unpushed, moved)
 		}
@@ -398,7 +402,7 @@ func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.
 	if told.confirmed != nil {
 		parts = append(parts, confirmedWords(*told.confirmed))
 	}
-	parts = append(parts, lost, pushedWorkMessage(moved)+" You are told this once for this replacement.")
+	parts = append(parts, lost, pushed+" You are told this once for this replacement.")
 	return strings.Join(parts, " ")
 }
 

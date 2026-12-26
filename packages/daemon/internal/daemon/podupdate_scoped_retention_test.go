@@ -1311,3 +1311,182 @@ func scopedRoundDiskRuntimeAt(t *testing.T, st sandbox.Store, url, size string) 
 	}
 	return rt
 }
+
+func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleArchitect
+	for _, tc := range []struct {
+		name       string
+		terminates bool
+		request    bool
+		selection  bool
+		refuseOnce bool
+		unread     bool
+	}{
+		{name: "storage sweep failed original retries enqueue", refuseOnce: true},
+		{name: "storage request terminating original", terminates: true, request: true},
+		{name: "storage sweep unread original stays open", unread: true},
+		{name: "selection sweep failed original", selection: true},
+		{name: "selection request terminating original", selection: true, terminates: true, request: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unanswered := readyWorker(role)
+			unanswered.round, unanswered.reasons, unanswered.repository = podUpdateRound, podUpdateDrift, podUpdateRepo
+			rig := newPodUpdateRig(t, unanswered).restart()
+			token := rig.tokens[role]
+			keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
+			setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
+			if tc.selection {
+				setPodUpdateCodexIssues(t, rig.s)
+			}
+			rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
+			before, found, err := rig.st.ReadClaim(rig.ctx, token)
+			if err != nil || !found || before.UpdateOpenedAt == nil || before.UpdateSignalledAt != nil || before.UpdateRound != podUpdateRound || before.UpdateRepository.StringOrEmpty() != podUpdateRepo {
+				t.Fatalf("fixture needs an unanswered round recording repository %s, found=%t round=%q repository=%s err=%v", podUpdateRepo, found, before.UpdateRound, before.UpdateRepository, err)
+			}
+			name := sandbox.SandboxName(token)
+			object := scopedRoundSandbox(name, podUpdateIssue, before.UpdateOpenedAt.Add(-time.Minute))
+			cluster := scopedReviewPodAPI(t, object, podUpdatePod, podUpdateRepo)
+			cluster.mu.Lock()
+			original := kubeClone(cluster.objects["pods"][name])
+			if tc.terminates {
+				meta := original["metadata"].(map[string]any)
+				meta["deletionTimestamp"] = meta["creationTimestamp"]
+				meta["finalizers"] = []any{"example.com/hold-terminating-pod"}
+			} else {
+				original["status"].(map[string]any)["phase"] = "Failed"
+			}
+			cluster.putLocked("pods", name, original)
+			cluster.mu.Unlock()
+			disk := cluster.diskID(name)
+			size := "2Gi"
+			if tc.selection {
+				size = "1Gi"
+			}
+			actual := scopedRoundDiskRuntime(t, rig.st, cluster, size)
+			rt := &scopedRoundReplacementRuntime{Runtime: rig.rt, issue: podUpdateIssue, target: token, actual: actual}
+			rig.s.runtime = rt
+			if tc.unread {
+				rig.s.runtime = &unreadScopedReviewPodRuntime{rt}
+			}
+			if uid, read := actual.IssuePod(podUpdateIssue); !read || uid != podUpdatePod || actual.IssuePodProcess(podUpdateIssue, uid) != runtime.IssuePodProcessUnavailable {
+				t.Fatalf("fixture needs the exact original API Pod to be present but unavailable: UID=%q read=%t", uid, read)
+			}
+			if volume := actual.IssueVolumeRecovery(podUpdateIssue, *before.UpdateOpenedAt); !volume.Kept || (volume.BlockedBy != "") == tc.selection {
+				t.Fatalf("fixture volume recovery does not match its conflict: %+v", volume)
+			}
+			if tc.refuseOnce {
+				if _, err := rig.pool.Exec(rig.ctx, `
+					create sequence scoped_recovery_report_attempt;
+					create function refuse_first_scoped_recovery_report() returns trigger language plpgsql as $$
+					begin
+						if nextval('scoped_recovery_report_attempt') = 1 then
+							raise exception 'test refuses the first scoped recovery report';
+						end if;
+						return new;
+					end $$;
+					create trigger refuse_first_scoped_recovery_report before insert on outbox for each row
+						when (new.issue = '`+podUpdateIssue+`' and new.kind = '`+string(record.OutboxKindDispatchMessage)+`')
+						execute function refuse_first_scoped_recovery_report();
+				`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.request {
+				wantCode := "POD_UPDATE_DISK_INCOMPATIBLE"
+				if tc.selection {
+					wantCode = "POD_UPDATE_ADMISSION_CONFLICT"
+				}
+				newPodUpdateRoute(t, rig.s, rig.sup, rig.log).refused(podUpdateIssue, http.StatusConflict, wantCode)
+				rig.settleAll()
+			} else {
+				rig.sweepsSettled(1)
+			}
+			if tc.refuseOnce || tc.unread {
+				held, found, err := rig.st.ReadClaim(rig.ctx, token)
+				if err != nil || !found || held.UpdateRound != before.UpdateRound || held.UpdateOpenedAt == nil || !held.UpdateOpenedAt.Equal(*before.UpdateOpenedAt) ||
+					held.UpdateRepository != before.UpdateRepository || held.UpdateSignalledAt != nil || len(rig.messages()) != 0 {
+					t.Errorf("an unread pod or refused enqueue must preserve the original round and its repository/opening, got round=%q repository=%s opened=%v messages=%q found=%t err=%v",
+						held.UpdateRound, held.UpdateRepository, held.UpdateOpenedAt, rig.messages(), found, err)
+				}
+			}
+			if tc.refuseOnce {
+				var attempts int64
+				var called bool
+				if err := rig.pool.QueryRow(rig.ctx, `select last_value, is_called from scoped_recovery_report_attempt`).Scan(&attempts, &called); err != nil || !called || attempts != 1 {
+					t.Errorf("the first sweep must reach the actual refused enqueue: attempts=%d called=%t err=%v", attempts, called, err)
+				}
+				rig.sweepsSettled(1)
+				if err := rig.pool.QueryRow(rig.ctx, `select last_value from scoped_recovery_report_attempt`).Scan(&attempts); err != nil || attempts != 2 {
+					t.Errorf("the next sweep must retry the report exactly once: attempts=%d err=%v", attempts, err)
+				}
+			}
+			if !tc.unread {
+				rig.sweepsSettled(1)
+				messages := rig.messages()
+				if len(messages) != 1 {
+					t.Errorf("want one durable report before ending the unavailable round, got %q", messages)
+				} else {
+					assertScopedOriginalCheckoutFacts(t, messages[0])
+					if !strings.Contains(messages[0], string(token)) || !strings.Contains(messages[0], podUpdateRound) || !strings.Contains(strings.ToLower(messages[0]), "unavailable") {
+						t.Errorf("the report does not identify the unanswered role in the unavailable original pod: %s", messages[0])
+					}
+				}
+				if got := rig.storedRound(role); got != "" {
+					t.Errorf("the reported round is still open: %q", got)
+				}
+			}
+			seen, found := cluster.controllerSandboxPodOf(name)
+			if !found || seen.uid != podUpdatePod || cluster.diskID(name) != disk || rt.due || rt.err != nil || len(rig.replacements()) != 0 || rig.replacementRecords() != 0 {
+				t.Fatal("the recovery reconciliation affected the original pod or disk, or attempted a replacement")
+			}
+			cluster.requireServed(t)
+		})
+	}
+}
+
+func TestScopedBlockedReplacementReplayNamesTheOriginalCheckoutAfterRepositoryCorrection(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleArchitect
+	member := readyWorker(role)
+	member.state, member.inPod = supervise.StateLaunching, false
+	member.round, member.reasons, member.repository = podUpdateRound, podUpdateDrift, podUpdateRepo
+	rig := newPodUpdateRig(t, member)
+	rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
+	claims := rig.snapshot()
+	opened := roundOpenedAt(claims, podUpdateRound)
+	if opened == nil {
+		t.Fatal("fixture needs the original round cutoff")
+	}
+	name := sandbox.SandboxName(rig.tokens[role])
+	cluster := newIssueSandboxAPI(scopedRoundSandbox(name, podUpdateIssue, opened.Add(-time.Minute)))
+	actual := scopedRoundDiskRuntime(t, rig.st, cluster, "2Gi")
+	rig.s.runtime = actual
+	if _, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift,
+		workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), openedAt: opened, origin: ghrepo.MustParse(podUpdateRepo), err: errRoundRead}); !ok {
+		t.Fatal("record the actual replacement read")
+	}
+	if _, err := rig.s.finishReplacements(rig.ctx, claims); err != nil {
+		t.Fatal(err)
+	}
+	told := rig.architectNotices(record.WorkspaceTakenNotice)
+	if len(told) != 1 || rig.replacementRecords() != 0 {
+		t.Fatalf("the actual replay should settle and enqueue one architect notice: %+v", told)
+	}
+	assertScopedOriginalCheckoutFacts(t, told[0].Reason)
+	cluster.requireServed(t)
+}
+
+func assertScopedOriginalCheckoutFacts(t *testing.T, message string) {
+	t.Helper()
+	oldPath, err := sandbox.WorkspaceDir(ghrepo.MustParse(podUpdateRepo), podUpdateIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(message, oldPath) || !strings.Contains(message, podUpdateCorrectedRepo) ||
+		!strings.Contains(message, "issue branch of the repository `"+podUpdateRepo+"`") ||
+		strings.Contains(message, "The daemon starts each role again") || strings.Contains(message, "The next pod of this issue mounts the volume") {
+		t.Errorf("the blocked report must locate retained work at %s and pushed work on %s's issue branch after correction to %s, without implying automatic restart: %s",
+			oldPath, podUpdateRepo, podUpdateCorrectedRepo, message)
+	}
+}
