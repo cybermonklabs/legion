@@ -552,6 +552,12 @@
         "https://snapshot.debian.org/file/4c1146cfae4d63da8529165bf740246dce78afc8"
       ]
     },
+    "libssl3": {
+      "sha256": "cb4784740daa9b3b0eaea2b444bbefa686794afbbf3d678d238c1fd9875f2efd",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/o/openssl/libssl3_3.0.22-1~deb12u2_amd64.deb"
+      ]
+    },
     "libstdc++6": {
       "sha256": "5cd3171216d4ab0fc911cfe9c35509bf2dd8f47761c43b7f6a4296701551a24d",
       "urls": [
