@@ -169,6 +169,8 @@ def docker_start():
     require(settings['LEGION_TEST_DOCKER_HOST'] == f"unix://{os.environ['RUNNER_TEMP']}/legion-test-docker/docker.sock" and settings['LEGION_TEST_NET_CGROUP'].endswith('/legion-test-net/tests'), 'isolated Docker settings differ from the existing isolation')
     with Path(os.environ['GITHUB_ENV']).open('a') as env:
         env.write(result.stdout)
+    with (Path.home() / '.bazelrc').open('a') as rc:
+        rc.write('build --sandbox_writable_path=/sys/fs/cgroup' + settings['LEGION_TEST_NET_CGROUP'] + '\n')
 
 
 def command_begin(identifier, argv):
