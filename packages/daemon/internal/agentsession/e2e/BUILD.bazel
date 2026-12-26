@@ -70,6 +70,148 @@ MEMORY_PARTS = [
 MEMORY_TESTS = [test for _, test in MEMORY_PARTS]
 
 # keep
+# Each control's exact witnesses, as controls.sh prints them: "case<TAB>diagnostic", with
+# supporting output and its emitting case where the diagnostic needs them. control_run.sh
+# holds each named case to its own assertion.
+E2E_WITNESSES = {
+    "accept-ineffective-shake": [
+        "TestAShakeThatLeavesTheRequestTooLargeFallsThrough\twant soft, after a shake that left the request too large",
+    ],
+    "accept-oversized-prompt": [
+        "TestAcceptedInputsStaySendable/run/unshrinkable_text\twant prompt_too_large",
+        "TestAcceptedInputsStaySendable/run/unshrinkable_text\trefused prompt committed",
+        "TestAcceptedInputsStaySendable/run/unshrinkable_text\tCode:context_overflow",
+        "TestAcceptedInputsStaySendable/split/unshrinkable_text\twant prompt_too_large",
+        "TestAcceptedInputsStaySendable/split/unshrinkable_text\trefused prompt committed",
+        "TestAcceptedInputsStaySendable/split/unshrinkable_text\tCode:context_overflow",
+    ],
+    "accept-unshrinking-shake": [
+        "TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing\tless than its minimum",
+    ],
+    "authenticate-first-caller": [
+        "TestActorsAcceptance/run\tthe peer must not read the owner's session",
+        "TestActorsAcceptance/split\tthe peer must not read the owner's session",
+    ],
+    "driver-cost-grows-with-history": [
+        "TestStepOverheadDeepRun\ta step must cost no more as the history grows",
+        "TestStepOverheadDeepSplit\ta step must cost no more as the history grows",
+    ],
+    "driver-ignores-gone-executors": [
+        "TestAnExecutorThatIsGoneEndsItsCalls/restarted_without_records\tthe call never ended",
+        "TestAnExecutorThatIsGoneEndsItsCalls/replaced_by_a_new_id\tthe call never ended",
+    ],
+    "driver-ignores-record": [
+        "TestExecutorReconcile/run/a_running_tool_is_attached\twant the tool's own result",
+        "TestExecutorReconcile/split/a_running_tool_is_attached\twant the tool's own result",
+    ],
+    "driver-keeps-history": [
+        "TestDriverMemoryTurnsRun\tan idle session must cost it nothing",
+        "TestDriverMemoryTurnsSplit\tan idle session must cost it nothing",
+    ],
+    "driver-loads-whole-history": [
+        "TestDriverMemoryCheckpointHistoryRun/memory/200MiB\ta held turn's memory must not grow with the history behind its checkpoint",
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/200MiB\t200MiB: resume must read only from the newest checkpoint",
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/memory/200MiB\ta held turn's memory must not grow with the history behind its checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\t200MiB: resume must read only from the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
+    ],
+    "driver-reads-whole-log": [
+        "TestDriverMemoryA10/run\tthe bytes a resume reads must not grow with the history",
+        "TestDriverMemoryA10/split\tthe bytes a resume reads must not grow with the history",
+        "TestStepOverheadDeepRun\ta step must read no more as the history grows",
+        "TestStepOverheadDeepSplit\ta step must read no more as the history grows",
+    ],
+    "executor-cost-grows-with-history": [
+        "TestStepOverheadDeepRun\ta step's executor cost must not grow with the history",
+        "TestStepOverheadDeepSplit\ta step's executor cost must not grow with the history",
+    ],
+    "executor-ignores-lost-records": [
+        "TestAnExecutorThatIsGoneEndsItsCalls/records_removed_while_running\tthe executor kept running without its records",
+    ],
+    "fail-when-no-compaction-fits": [
+        "TestAcceptedInputsStaySendable/run/no_compaction_fits_the_first_route\tprompt 2 ended context_overflow",
+        "TestAcceptedInputsStaySendable/run/no_compaction_fits_the_first_route\tfound 1 checkpoints, want the opening and a compacted window",
+        "TestAcceptedInputsStaySendable/split/no_compaction_fits_the_first_route\tprompt 2 ended context_overflow",
+        "TestAcceptedInputsStaySendable/split/no_compaction_fits_the_first_route\tfound 1 checkpoints, want the opening and a compacted window",
+    ],
+    "ignore-anthropic-many-image-limit": [
+        "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\timage 21 ended",
+        "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/split/Anthropic_many-image_history\timage 21 ended",
+        "TestAcceptedInputsStaySendable/split/Anthropic_many-image_history\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\timage 21 ended\tan image exceeds 3000 pixels in a many-image request\tTestAcceptedInputsStaySendable/run",
+        "TestAcceptedInputsStaySendable/split/Anthropic_many-image_history\timage 21 ended\tan image exceeds 3000 pixels in a many-image request\tTestAcceptedInputsStaySendable/split",
+    ],
+    "ignore-fallback-image-tokens": [
+        "TestAcceptedInputsStaySendable/run/fallback_uses_its_own_image_token_cost\tprovider rejected an oversized request on image-window",
+        "TestAcceptedInputsStaySendable/split/fallback_uses_its_own_image_token_cost\tprovider rejected an oversized request on image-window",
+    ],
+    "ignore-provider-image-budgets": [
+        "TestAcceptedInputsStaySendable/run/provider_image_count_across_turns\tthird request had 101 images",
+        "TestAcceptedInputsStaySendable/split/provider_image_count_across_turns\tthird request had 101 images",
+        "TestAcceptedInputsStaySendable/run/provider_request_bytes_across_turns\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
+        "TestAcceptedInputsStaySendable/split/provider_request_bytes_across_turns\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
+    ],
+    "ignore-route-image-limits": [
+        "TestAcceptedInputsStaySendable/run/plain\tmodel received 2 images, want 0",
+        "TestAcceptedInputsStaySendable/run/plain\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/split/plain\tmodel received 2 images, want 0",
+        "TestAcceptedInputsStaySendable/split/plain\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/run/limited\tmodel received 2 images, want 1",
+        "TestAcceptedInputsStaySendable/run/limited\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/split/limited\tmodel received 2 images, want 1",
+        "TestAcceptedInputsStaySendable/split/limited\tCode:provider_error",
+    ],
+    "ignore-summary-output-tokens": [
+        "TestAcceptedInputsStaySendable/run/summary_leaves_room_for_output\tprovider rejected an oversized request on small-window",
+        "TestAcceptedInputsStaySendable/split/summary_leaves_room_for_output\tprovider rejected an oversized request on small-window",
+    ],
+    "ignore-summary-size": [
+        "TestAcceptedInputsStaySendable/run/summary_fits_the_larger_fallback\tprovider rejected an oversized request on small-window",
+        "TestAcceptedInputsStaySendable/split/summary_fits_the_larger_fallback\tprovider rejected an oversized request on small-window",
+    ],
+    "ignore-tool-tokens": [
+        "TestAcceptedInputsStaySendable/run/tools_count_toward_the_model_window\tprovider rejected an oversized request on tool-narrow",
+        "TestAcceptedInputsStaySendable/split/tools_count_toward_the_model_window\tprovider rejected an oversized request on tool-narrow",
+        "TestAcceptedInputsStaySendable/run/tools_count_toward_compaction\tprovider rejected an oversized request on tool-compaction",
+        "TestAcceptedInputsStaySendable/split/tools_count_toward_compaction\tprovider rejected an oversized request on tool-compaction",
+    ],
+    "loader-reads-and-discards-older": [
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/20MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/50MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/20MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/50MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
+    ],
+    "log-permits-every-actor": [
+        "TestActorsAcceptance/run\tthe peer must not read the owner's session",
+        "TestActorsAcceptance/split\tthe peer must not read the owner's session",
+    ],
+    "measure-tail-by-index": [
+        "TestMeteredSizeCountsInputCommittedDuringTheCall\tthe metering-gap request went to \"small\", want big",
+    ],
+    "shallow-step-prefix": [
+        "TestStepOverheadLong999Run\tstep window resumed at the wrong depth",
+    ],
+    "stop-at-ineffective-shake": [
+        "TestAcceptedInputsStaySendable/run/shake_leaves_the_request_too_large\tprompt 2 ended context_overflow",
+        "TestAcceptedInputsStaySendable/run/shake_leaves_the_request_too_large\tno soft checkpoint kept the session sendable",
+        "TestAcceptedInputsStaySendable/split/shake_leaves_the_request_too_large\tprompt 2 ended context_overflow",
+        "TestAcceptedInputsStaySendable/split/shake_leaves_the_request_too_large\tno soft checkpoint kept the session sendable",
+    ],
+    "treat-all-images-as-wide": [
+        "TestAcceptedInputsStaySendable/run/Anthropic_small_images_past_twenty\tthe 21st small-image request carried 20 images",
+        "TestAcceptedInputsStaySendable/split/Anthropic_small_images_past_twenty\tthe 21st small-image request carried 20 images",
+    ],
+    "unbound-summary-transcript": [
+        "TestAcceptedInputsStaySendable/run/summary_bounds_the_covered_transcript\tprompt 2 ended context_overflow\tno model wrote the summary: context_overflow\tTestAcceptedInputsStaySendable/run",
+        "TestAcceptedInputsStaySendable/split/summary_bounds_the_covered_transcript\tprompt 2 ended context_overflow\tno model wrote the summary: context_overflow\tTestAcceptedInputsStaySendable/split",
+    ],
+}
+
+# keep
 TOOLUSER_TESTS = [
     "TestCredentialFilesUnreadableOnOneHost",
     "TestToolUserCannotReadRunCredentials",
@@ -497,148 +639,6 @@ go_control_run_test(
 )
 
 # keep
-# keep
-# Each control's exact witnesses, as controls.sh prints them: "case<TAB>diagnostic", with
-# supporting output and its emitting case where the diagnostic needs them. control_run.sh
-# holds each named case to its own assertion.
-E2E_WITNESSES = {
-    "accept-ineffective-shake": [
-        "TestAShakeThatLeavesTheRequestTooLargeFallsThrough\twant soft, after a shake that left the request too large",
-    ],
-    "accept-oversized-prompt": [
-        "TestAcceptedInputsStaySendable/run/unshrinkable_text\twant prompt_too_large",
-        "TestAcceptedInputsStaySendable/run/unshrinkable_text\trefused prompt committed",
-        "TestAcceptedInputsStaySendable/run/unshrinkable_text\tCode:context_overflow",
-        "TestAcceptedInputsStaySendable/split/unshrinkable_text\twant prompt_too_large",
-        "TestAcceptedInputsStaySendable/split/unshrinkable_text\trefused prompt committed",
-        "TestAcceptedInputsStaySendable/split/unshrinkable_text\tCode:context_overflow",
-    ],
-    "accept-unshrinking-shake": [
-        "TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing\tless than its minimum",
-    ],
-    "authenticate-first-caller": [
-        "TestActorsAcceptance/run\tthe peer must not read the owner's session",
-        "TestActorsAcceptance/split\tthe peer must not read the owner's session",
-    ],
-    "driver-cost-grows-with-history": [
-        "TestStepOverheadDeepRun\ta step must cost no more as the history grows",
-        "TestStepOverheadDeepSplit\ta step must cost no more as the history grows",
-    ],
-    "driver-ignores-gone-executors": [
-        "TestAnExecutorThatIsGoneEndsItsCalls/restarted_without_records\tthe call never ended",
-        "TestAnExecutorThatIsGoneEndsItsCalls/replaced_by_a_new_id\tthe call never ended",
-    ],
-    "driver-ignores-record": [
-        "TestExecutorReconcile/run/a_running_tool_is_attached\twant the tool's own result",
-        "TestExecutorReconcile/split/a_running_tool_is_attached\twant the tool's own result",
-    ],
-    "driver-keeps-history": [
-        "TestDriverMemoryTurnsRun\tan idle session must cost it nothing",
-        "TestDriverMemoryTurnsSplit\tan idle session must cost it nothing",
-    ],
-    "driver-loads-whole-history": [
-        "TestDriverMemoryCheckpointHistoryRun/memory/200MiB\ta held turn's memory must not grow with the history behind its checkpoint",
-        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/200MiB\t200MiB: resume must read only from the newest checkpoint",
-        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
-        "TestDriverMemoryCheckpointHistorySplit/memory/200MiB\ta held turn's memory must not grow with the history behind its checkpoint",
-        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\t200MiB: resume must read only from the newest checkpoint",
-        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
-    ],
-    "driver-reads-whole-log": [
-        "TestDriverMemoryA10/run\tthe bytes a resume reads must not grow with the history",
-        "TestDriverMemoryA10/split\tthe bytes a resume reads must not grow with the history",
-        "TestStepOverheadDeepRun\ta step must read no more as the history grows",
-        "TestStepOverheadDeepSplit\ta step must read no more as the history grows",
-    ],
-    "executor-cost-grows-with-history": [
-        "TestStepOverheadDeepRun\ta step's executor cost must not grow with the history",
-        "TestStepOverheadDeepSplit\ta step's executor cost must not grow with the history",
-    ],
-    "executor-ignores-lost-records": [
-        "TestAnExecutorThatIsGoneEndsItsCalls/records_removed_while_running\tthe executor kept running without its records",
-    ],
-    "fail-when-no-compaction-fits": [
-        "TestAcceptedInputsStaySendable/run/no_compaction_fits_the_first_route\tprompt 2 ended context_overflow",
-        "TestAcceptedInputsStaySendable/run/no_compaction_fits_the_first_route\tfound 1 checkpoints, want the opening and a compacted window",
-        "TestAcceptedInputsStaySendable/split/no_compaction_fits_the_first_route\tprompt 2 ended context_overflow",
-        "TestAcceptedInputsStaySendable/split/no_compaction_fits_the_first_route\tfound 1 checkpoints, want the opening and a compacted window",
-    ],
-    "ignore-anthropic-many-image-limit": [
-        "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\timage 21 ended",
-        "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\tCode:provider_error",
-        "TestAcceptedInputsStaySendable/split/Anthropic_many-image_history\timage 21 ended",
-        "TestAcceptedInputsStaySendable/split/Anthropic_many-image_history\tCode:provider_error",
-        "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\timage 21 ended\tan image exceeds 3000 pixels in a many-image request\tTestAcceptedInputsStaySendable/run",
-        "TestAcceptedInputsStaySendable/split/Anthropic_many-image_history\timage 21 ended\tan image exceeds 3000 pixels in a many-image request\tTestAcceptedInputsStaySendable/split",
-    ],
-    "ignore-fallback-image-tokens": [
-        "TestAcceptedInputsStaySendable/run/fallback_uses_its_own_image_token_cost\tprovider rejected an oversized request on image-window",
-        "TestAcceptedInputsStaySendable/split/fallback_uses_its_own_image_token_cost\tprovider rejected an oversized request on image-window",
-    ],
-    "ignore-provider-image-budgets": [
-        "TestAcceptedInputsStaySendable/run/provider_image_count_across_turns\tthird request had 101 images",
-        "TestAcceptedInputsStaySendable/split/provider_image_count_across_turns\tthird request had 101 images",
-        "TestAcceptedInputsStaySendable/run/provider_request_bytes_across_turns\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
-        "TestAcceptedInputsStaySendable/split/provider_request_bytes_across_turns\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
-    ],
-    "ignore-route-image-limits": [
-        "TestAcceptedInputsStaySendable/run/plain\tmodel received 2 images, want 0",
-        "TestAcceptedInputsStaySendable/run/plain\tCode:provider_error",
-        "TestAcceptedInputsStaySendable/split/plain\tmodel received 2 images, want 0",
-        "TestAcceptedInputsStaySendable/split/plain\tCode:provider_error",
-        "TestAcceptedInputsStaySendable/run/limited\tmodel received 2 images, want 1",
-        "TestAcceptedInputsStaySendable/run/limited\tCode:provider_error",
-        "TestAcceptedInputsStaySendable/split/limited\tmodel received 2 images, want 1",
-        "TestAcceptedInputsStaySendable/split/limited\tCode:provider_error",
-    ],
-    "ignore-summary-output-tokens": [
-        "TestAcceptedInputsStaySendable/run/summary_leaves_room_for_output\tprovider rejected an oversized request on small-window",
-        "TestAcceptedInputsStaySendable/split/summary_leaves_room_for_output\tprovider rejected an oversized request on small-window",
-    ],
-    "ignore-summary-size": [
-        "TestAcceptedInputsStaySendable/run/summary_fits_the_larger_fallback\tprovider rejected an oversized request on small-window",
-        "TestAcceptedInputsStaySendable/split/summary_fits_the_larger_fallback\tprovider rejected an oversized request on small-window",
-    ],
-    "ignore-tool-tokens": [
-        "TestAcceptedInputsStaySendable/run/tools_count_toward_the_model_window\tprovider rejected an oversized request on tool-narrow",
-        "TestAcceptedInputsStaySendable/split/tools_count_toward_the_model_window\tprovider rejected an oversized request on tool-narrow",
-        "TestAcceptedInputsStaySendable/run/tools_count_toward_compaction\tprovider rejected an oversized request on tool-compaction",
-        "TestAcceptedInputsStaySendable/split/tools_count_toward_compaction\tprovider rejected an oversized request on tool-compaction",
-    ],
-    "loader-reads-and-discards-older": [
-        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/20MiB\tresume read an event from before the newest checkpoint",
-        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/50MiB\tresume read an event from before the newest checkpoint",
-        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
-        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/20MiB\tresume read an event from before the newest checkpoint",
-        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/50MiB\tresume read an event from before the newest checkpoint",
-        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
-    ],
-    "log-permits-every-actor": [
-        "TestActorsAcceptance/run\tthe peer must not read the owner's session",
-        "TestActorsAcceptance/split\tthe peer must not read the owner's session",
-    ],
-    "measure-tail-by-index": [
-        "TestMeteredSizeCountsInputCommittedDuringTheCall\tthe metering-gap request went to \"small\", want big",
-    ],
-    "shallow-step-prefix": [
-        "TestStepOverheadLong999Run\tstep window resumed at the wrong depth",
-    ],
-    "stop-at-ineffective-shake": [
-        "TestAcceptedInputsStaySendable/run/shake_leaves_the_request_too_large\tprompt 2 ended context_overflow",
-        "TestAcceptedInputsStaySendable/run/shake_leaves_the_request_too_large\tno soft checkpoint kept the session sendable",
-        "TestAcceptedInputsStaySendable/split/shake_leaves_the_request_too_large\tprompt 2 ended context_overflow",
-        "TestAcceptedInputsStaySendable/split/shake_leaves_the_request_too_large\tno soft checkpoint kept the session sendable",
-    ],
-    "treat-all-images-as-wide": [
-        "TestAcceptedInputsStaySendable/run/Anthropic_small_images_past_twenty\tthe 21st small-image request carried 20 images",
-        "TestAcceptedInputsStaySendable/split/Anthropic_small_images_past_twenty\tthe 21st small-image request carried 20 images",
-    ],
-    "unbound-summary-transcript": [
-        "TestAcceptedInputsStaySendable/run/summary_bounds_the_covered_transcript\tprompt 2 ended context_overflow\tno model wrote the summary: context_overflow\tTestAcceptedInputsStaySendable/run",
-        "TestAcceptedInputsStaySendable/split/summary_bounds_the_covered_transcript\tprompt 2 ended context_overflow\tno model wrote the summary: context_overflow\tTestAcceptedInputsStaySendable/split",
-    ],
-}
-
 # keep
 _RUN_CONTROLS = [
     (
