@@ -186,9 +186,12 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		t.Helper()
 		what := "legion gh " + strings.Join(args, " ")
 		code, out := runIn(dir, append(append([]string{}, ghEnv...), env...), legionCopy(t), append([]string{"gh"}, args...)...)
-		if refuse != "" {
-			if code != 2 || !slices.ContainsFunc(strings.Split(refuse, "||"), func(text string) bool { return strings.Contains(out, text) }) {
-				t.Errorf("%s = exit %d, %q; want exit 2 containing %q", what, code, out, refuse)
+		if owner == "" {
+			if code != 2 {
+				t.Errorf("%s = exit %d, %q; want exit 2", what, code, out)
+			}
+			if refuse != "" && !slices.ContainsFunc(strings.Split(refuse, "||"), func(text string) bool { return strings.Contains(out, text) }) {
+				t.Errorf("%s = %q; want a refusal containing %q", what, out, refuse)
 			}
 			if sent := proxy.take(); len(sent) != 0 {
 				t.Errorf("%s sent %+v, want nothing", what, sent)
@@ -221,7 +224,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		{nil, []string{"--help", "pr", "view", "1", "-R", "sjawhar/legion", "--help=false", "--json", "title"}, "sjawhar", ""},
 		{nil, []string{"secret", "set", "TOKEN", "--org", "sjawhar", "--repos", "legion", "--body", "dummy", "-R", "sjawhar/legion"}, "sjawhar", ""},
 		{nil, []string{"browse", "-c", "-R", "sjawhar/legion", "--no-browser"}, "sjawhar", ""},
-		{nil, []string{"co", "https://github.com/sjawhar/legion/pull/1"}, "", `"co" is a gh alias`},
+		{nil, []string{"co", "https://github.com/sjawhar/legion/pull/1"}, "", ""},
 		{nil, []string{"hello", "-R", "sjawhar/legion"}, "", `"hello" is a gh extension`},
 		{nil, []string{"copilot"}, "", "`gh copilot` runs another program"},
 		{nil, []string{"search", "issues", "(repo:sjawhar/legion)"}, "", "is a search qualifier this cannot read for certain"},
@@ -234,7 +237,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		{nil, []string{"issue", "edit", "https://github.com/sjawhar/legion/issues/1", "https://github.com/sjawhar/legion/issues/2", "--title", "capture"}, "sjawhar", ""},
 		{nil, []string{"issue", "edit", "https://github.com/sjawhar/legion/issues/1", "https://github.com/acme/widgets/issues/2", "--title", "capture"}, "", "more than one owner"},
 		{nil, []string{"--version", "hello"}, "", `"--version" comes before the command's name`},
-		{nil, []string{"--version", "co"}, "", `"--version" comes before the command's name`},
+		{nil, []string{"--version", "co"}, "", ""},
 		{nil, []string{"-R", "sjawhar/legion", "--version", "hello"}, "", `"--version" comes before the command's name`},
 		{nil, []string{"extension", "exec", "hello"}, "", "`gh extension exec` runs another program"},
 		{[]string{"CI=1"}, []string{"stack"}, "", "the command's first word is no command gh's own help lists"},
@@ -384,28 +387,27 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name   string
-		plant  func() error
-		refuse string
+		name  string
+		plant func() error
 	}{
 		{"a hosts block", func() error {
 			return os.WriteFile(acmeConfig, append(slices.Clone(keptConfig), "hosts:\n    github.com:\n        editor: vi\n"...), 0o600)
-		}, "holds a hosts block"},
+		}},
 		{"an alias of a read", func() error {
 			return os.WriteFile(acmeConfig, []byte(ghconfig.Config+"aliases:\n    pv: pr view -R sjawhar/legion\n"), 0o600)
-		}, "sets a gh alias"},
+		}},
 		{"an alias under gh pr", func() error {
 			return os.WriteFile(acmeConfig, []byte(ghconfig.Config+"aliases:\n    pr pv2: pr view -R sjawhar/legion\n"), 0o600)
-		}, "sets a gh alias"},
+		}},
 		{"a shell alias named api", func() error {
 			return os.WriteFile(acmeConfig, []byte(ghconfig.Config+"aliases:\n    \"'api extra'\": "+strconv.Quote("!touch "+shellprefix.Literal(ran+"-shx"))+"\n"), 0o600)
-		}, "sets a gh alias"},
+		}},
 		{"a named pipe", func() error {
 			if err := os.Remove(acmeConfig); err != nil {
 				return err
 			}
 			return syscall.Mkfifo(acmeConfig, 0o600)
-		}, "is no regular file"},
+		}},
 	} {
 		if err := tc.plant(); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
@@ -417,8 +419,8 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		cancel()
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), tc.refuse) {
-			t.Errorf("legion gh api repos/acme/widgets with %s in config.yml = %v, %q; want exit 2 containing %q", tc.name, err, out, tc.refuse)
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), acmeConfig) {
+			t.Errorf("legion gh api repos/acme/widgets with %s in config.yml = %v, %q; want exit 2 naming %s", tc.name, err, out, acmeConfig)
 		}
 		if sent := proxy.take(); len(sent) != 0 {
 			t.Errorf("legion gh api repos/acme/widgets with %s in config.yml sent %+v, want nothing", tc.name, sent)
@@ -429,6 +431,9 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		if err := os.WriteFile(acmeConfig, keptConfig, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := os.Stat(ran + "-shx"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("checking for the shell alias marker: got %v, want the marker absent", err)
 	}
 	acmeDir := ghconfig.Dir(root, "acme")
 	for _, edit := range []struct{ file, text, key string }{

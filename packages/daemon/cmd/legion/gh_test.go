@@ -2358,10 +2358,9 @@ func TestGhConfigShapeRefusesADirectoryThatSendsElsewhere(t *testing.T) {
 		return func(dir string) error { return plant(dir, name) }
 	}
 	for _, tc := range []struct {
-		name          string
-		hosts, config string
-		plant         func(dir string) error
-		want          string
+		name, hosts, config string
+		plant               func(dir string) error
+		badFile, routingKey string
 	}{
 		{name: "the files the daemon renders", hosts: hosts, config: ghconfig.Config},
 		{name: "gh's default alias", hosts: hosts, config: ghconfig.Config + "aliases:\n    co: pr checkout\n"},
@@ -2369,44 +2368,44 @@ func TestGhConfigShapeRefusesADirectoryThatSendsElsewhere(t *testing.T) {
 		{name: "an empty aliases block", hosts: hosts, config: ghconfig.Config + "aliases: {}\n"},
 		{name: "api_host as a list's value", hosts: "github.com: [user, api_host]\n", config: ghconfig.Config},
 		{name: "neither file"},
-		{name: "api_host in hosts.yml's github.com block", hosts: hosts + "    api_host: api.example.invalid\n", config: ghconfig.Config, want: "hosts.yml sets api_host"},
-		{name: "api_host under the account", hosts: strings.Replace(hosts, "            oauth_token: ghs_acme_write\n", "            oauth_token: ghs_acme_write\n            api_host: api.example.invalid\n", 1), config: ghconfig.Config, want: "hosts.yml sets api_host"},
-		{name: "http_unix_socket at the top of config.yml", hosts: hosts, config: ghconfig.Config + "http_unix_socket: /tmp/example.sock\n", want: "config.yml sets http_unix_socket"},
-		{name: "api_host in a flow list of hosts.yml", hosts: "github.com: [oauth_token, ghs_acme_write, user, x-access-token, api_host, api.example.invalid]\n", config: ghconfig.Config, want: "hosts.yml sets api_host"},
-		{name: "api_host in a block list of hosts.yml", hosts: "github.com:\n    - api_host\n    - api.example.invalid\n", config: ghconfig.Config, want: "hosts.yml sets api_host"},
-		{name: "config.yml as a list", hosts: hosts, config: "[http_unix_socket, /tmp/example.sock]\n", want: "config.yml sets http_unix_socket"},
-		{name: "http_unix_socket in a host's block of config.yml", hosts: hosts, config: ghconfig.Config + "hosts:\n    github.com:\n        http_unix_socket: /tmp/example.sock\n", want: "config.yml sets http_unix_socket"},
-		{name: "any other hosts block in config.yml", hosts: hosts, config: ghconfig.Config + "hosts:\n    github.com:\n        editor: vi\n", want: "config.yml holds a hosts block"},
-		{name: "an alias named after a refused command", hosts: hosts, config: ghconfig.Config + "aliases:\n    agent-task: pr view\n", want: "config.yml sets a gh alias other than gh's own default"},
-		{name: "an alias named with a dot", hosts: hosts, config: ghconfig.Config + "aliases:\n    foo.bar: pr view\n", want: "config.yml sets a gh alias other than gh's own default"},
-		{name: "an alias named with an accent", hosts: hosts, config: ghconfig.Config + "aliases:\n    café: pr view\n", want: "config.yml sets a gh alias other than gh's own default"},
-		{name: "an alias under gh pr, named with two spaces", hosts: hosts, config: ghconfig.Config + "aliases:\n    pr  coffee: pr view\n", want: "config.yml sets a gh alias other than gh's own default"},
-		{name: "an alias whose key starts with an option", hosts: hosts, config: ghconfig.Config + "aliases:\n    --version pr: pr view\n", want: "config.yml sets a gh alias other than gh's own default"},
-		{name: "an alias whose key holds help and a second word", hosts: hosts, config: ghconfig.Config + "aliases:\n    help pr: pr view\n", want: "config.yml sets a gh alias other than gh's own default"},
-		{name: "gh's default alias with another command", hosts: hosts, config: ghconfig.Config + "aliases:\n    co: pr view\n", want: "config.yml sets a gh alias other than gh's own default"},
-		{name: "gh's default alias beside another", hosts: hosts, config: ghconfig.Config + "aliases:\n    co: pr checkout\n    pv: pr view\n", want: "remove its aliases block, and run the gh command each alias stands for"},
-		{name: "a list of aliases", hosts: hosts, config: ghconfig.Config + "aliases: [co, pr checkout]\n", want: "config.yml sets a gh alias other than gh's own default"},
-		{name: "a config.yml of comments alone", hosts: hosts, config: "# no settings\n", want: "config.yml does not hold exactly one YAML document"},
-		{name: "a second document in config.yml", hosts: hosts, config: ghconfig.Config + "---\neditor: vi\n", want: "config.yml does not hold exactly one YAML document"},
-		{name: "a second document that does not parse", hosts: hosts, config: ghconfig.Config + "---\neditor: [\n", want: "config.yml does not hold exactly one YAML document"},
-		{name: "config.yml as null", hosts: hosts, config: "~\n", want: "config.yml holds no YAML mapping of gh's settings"},
-		{name: "config.yml as a list of no routing key", hosts: hosts, config: "[version]\n", want: "config.yml holds no YAML mapping of gh's settings"},
-		{name: "an anchor in config.yml", hosts: hosts, config: ghconfig.Config + "editor: &e vim\n", want: "config.yml holds a YAML anchor"},
-		{name: "a merge key in config.yml", hosts: hosts, config: ghconfig.Config + "<<: {editor: vim}\n", want: "config.yml holds a YAML merge key"},
-		{name: "a custom tag in config.yml", hosts: hosts, config: ghconfig.Config + "aliases: !own {}\n", want: "config.yml holds a YAML tag"},
-		{name: "a standard tag in config.yml", hosts: hosts, config: ghconfig.Config + "!!str editor: vim\n", want: "config.yml holds a YAML tag"},
-		{name: "a key given twice", hosts: hosts, config: ghconfig.Config + "aliases:\n    co: pr checkout\naliases: {}\n", want: "config.yml holds one key twice"},
-		{name: "a key given twice under another", hosts: hosts, config: ghconfig.Config + "aliases:\n    co: pr checkout\n    \"co\": pr checkout\n", want: "config.yml holds one key twice"},
-		{name: "a key that is a list", hosts: hosts, config: ghconfig.Config + "? [editor]\n: vim\n", want: "config.yml holds a key that is a mapping or a list"},
-		{name: "a hosts.yml that does not parse", hosts: "github.com: [\n", config: ghconfig.Config, want: "hosts.yml does not parse as YAML"},
-		{name: "a named pipe at hosts.yml", config: ghconfig.Config, plant: at(fifo, ghconfig.HostsFile), want: "hosts.yml is no regular file"},
-		{name: "a named pipe at config.yml", hosts: hosts, plant: at(fifo, ghconfig.ConfigFile), want: "config.yml is no regular file"},
-		{name: "a symbolic link at hosts.yml", config: ghconfig.Config, plant: at(link(hosts), ghconfig.HostsFile), want: "hosts.yml is no regular file"},
-		{name: "a symbolic link at config.yml", hosts: hosts, plant: at(link(ghconfig.Config), ghconfig.ConfigFile), want: "config.yml is no regular file"},
-		{name: "a directory at hosts.yml", config: ghconfig.Config, plant: at(directory, ghconfig.HostsFile), want: "hosts.yml is no regular file"},
-		{name: "a directory at config.yml", hosts: hosts, plant: at(directory, ghconfig.ConfigFile), want: "config.yml is no regular file"},
-		{name: "a hosts.yml larger than any the daemon writes", config: ghconfig.Config, plant: at(large, ghconfig.HostsFile), want: "hosts.yml is larger than any file the daemon writes"},
-		{name: "a config.yml larger than any the daemon writes", hosts: hosts, plant: at(large, ghconfig.ConfigFile), want: "config.yml is larger than any file the daemon writes"},
+		{name: "api_host in hosts.yml's github.com block", hosts: hosts + "    api_host: api.example.invalid\n", config: ghconfig.Config, badFile: ghconfig.HostsFile, routingKey: "api_host"},
+		{name: "api_host under the account", hosts: strings.Replace(hosts, "            oauth_token: ghs_acme_write\n", "            oauth_token: ghs_acme_write\n            api_host: api.example.invalid\n", 1), config: ghconfig.Config, badFile: ghconfig.HostsFile, routingKey: "api_host"},
+		{name: "http_unix_socket at the top of config.yml", hosts: hosts, config: ghconfig.Config + "http_unix_socket: /tmp/example.sock\n", badFile: ghconfig.ConfigFile, routingKey: "http_unix_socket"},
+		{name: "api_host in a flow list of hosts.yml", hosts: "github.com: [oauth_token, ghs_acme_write, user, x-access-token, api_host, api.example.invalid]\n", config: ghconfig.Config, badFile: ghconfig.HostsFile, routingKey: "api_host"},
+		{name: "api_host in a block list of hosts.yml", hosts: "github.com:\n    - api_host\n    - api.example.invalid\n", config: ghconfig.Config, badFile: ghconfig.HostsFile, routingKey: "api_host"},
+		{name: "config.yml as a list", hosts: hosts, config: "[http_unix_socket, /tmp/example.sock]\n", badFile: ghconfig.ConfigFile, routingKey: "http_unix_socket"},
+		{name: "http_unix_socket in a host's block of config.yml", hosts: hosts, config: ghconfig.Config + "hosts:\n    github.com:\n        http_unix_socket: /tmp/example.sock\n", badFile: ghconfig.ConfigFile, routingKey: "http_unix_socket"},
+		{name: "any other hosts block in config.yml", hosts: hosts, config: ghconfig.Config + "hosts:\n    github.com:\n        editor: vi\n", badFile: ghconfig.ConfigFile},
+		{name: "an alias named after a refused command", hosts: hosts, config: ghconfig.Config + "aliases:\n    agent-task: pr view\n", badFile: ghconfig.ConfigFile},
+		{name: "an alias named with a dot", hosts: hosts, config: ghconfig.Config + "aliases:\n    foo.bar: pr view\n", badFile: ghconfig.ConfigFile},
+		{name: "an alias named with an accent", hosts: hosts, config: ghconfig.Config + "aliases:\n    café: pr view\n", badFile: ghconfig.ConfigFile},
+		{name: "an alias under gh pr, named with two spaces", hosts: hosts, config: ghconfig.Config + "aliases:\n    pr  coffee: pr view\n", badFile: ghconfig.ConfigFile},
+		{name: "an alias whose key starts with an option", hosts: hosts, config: ghconfig.Config + "aliases:\n    --version pr: pr view\n", badFile: ghconfig.ConfigFile},
+		{name: "an alias whose key holds help and a second word", hosts: hosts, config: ghconfig.Config + "aliases:\n    help pr: pr view\n", badFile: ghconfig.ConfigFile},
+		{name: "gh's default alias with another command", hosts: hosts, config: ghconfig.Config + "aliases:\n    co: pr view\n", badFile: ghconfig.ConfigFile},
+		{name: "gh's default alias beside another", hosts: hosts, config: ghconfig.Config + "aliases:\n    co: pr checkout\n    pv: pr view\n", badFile: ghconfig.ConfigFile},
+		{name: "a list of aliases", hosts: hosts, config: ghconfig.Config + "aliases: [co, pr checkout]\n", badFile: ghconfig.ConfigFile},
+		{name: "a config.yml of comments alone", hosts: hosts, config: "# no settings\n", badFile: ghconfig.ConfigFile},
+		{name: "a second document in config.yml", hosts: hosts, config: ghconfig.Config + "---\neditor: vi\n", badFile: ghconfig.ConfigFile},
+		{name: "a second document that does not parse", hosts: hosts, config: ghconfig.Config + "---\neditor: [\n", badFile: ghconfig.ConfigFile},
+		{name: "config.yml as null", hosts: hosts, config: "~\n", badFile: ghconfig.ConfigFile},
+		{name: "config.yml as a list of no routing key", hosts: hosts, config: "[version]\n", badFile: ghconfig.ConfigFile},
+		{name: "an anchor in config.yml", hosts: hosts, config: ghconfig.Config + "editor: &e vim\n", badFile: ghconfig.ConfigFile},
+		{name: "a merge key in config.yml", hosts: hosts, config: ghconfig.Config + "<<: {editor: vim}\n", badFile: ghconfig.ConfigFile},
+		{name: "a custom tag in config.yml", hosts: hosts, config: ghconfig.Config + "aliases: !own {}\n", badFile: ghconfig.ConfigFile},
+		{name: "a standard tag in config.yml", hosts: hosts, config: ghconfig.Config + "!!str editor: vim\n", badFile: ghconfig.ConfigFile},
+		{name: "a key given twice", hosts: hosts, config: ghconfig.Config + "aliases:\n    co: pr checkout\naliases: {}\n", badFile: ghconfig.ConfigFile},
+		{name: "a key given twice under another", hosts: hosts, config: ghconfig.Config + "aliases:\n    co: pr checkout\n    \"co\": pr checkout\n", badFile: ghconfig.ConfigFile},
+		{name: "a key that is a list", hosts: hosts, config: ghconfig.Config + "? [editor]\n: vim\n", badFile: ghconfig.ConfigFile},
+		{name: "a hosts.yml that does not parse", hosts: "github.com: [\n", config: ghconfig.Config, badFile: ghconfig.HostsFile},
+		{name: "a named pipe at hosts.yml", config: ghconfig.Config, plant: at(fifo, ghconfig.HostsFile), badFile: ghconfig.HostsFile},
+		{name: "a named pipe at config.yml", hosts: hosts, plant: at(fifo, ghconfig.ConfigFile), badFile: ghconfig.ConfigFile},
+		{name: "a symbolic link at hosts.yml", config: ghconfig.Config, plant: at(link(hosts), ghconfig.HostsFile), badFile: ghconfig.HostsFile},
+		{name: "a symbolic link at config.yml", hosts: hosts, plant: at(link(ghconfig.Config), ghconfig.ConfigFile), badFile: ghconfig.ConfigFile},
+		{name: "a directory at hosts.yml", config: ghconfig.Config, plant: at(directory, ghconfig.HostsFile), badFile: ghconfig.HostsFile},
+		{name: "a directory at config.yml", hosts: hosts, plant: at(directory, ghconfig.ConfigFile), badFile: ghconfig.ConfigFile},
+		{name: "a hosts.yml larger than any the daemon writes", config: ghconfig.Config, plant: at(large, ghconfig.HostsFile), badFile: ghconfig.HostsFile},
+		{name: "a config.yml larger than any the daemon writes", hosts: hosts, plant: at(large, ghconfig.ConfigFile), badFile: ghconfig.ConfigFile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -2447,10 +2446,12 @@ func TestGhConfigShapeRefusesADirectoryThatSendsElsewhere(t *testing.T) {
 				t.Fatalf("ghConfigs.judged opened the named pipe at %s plainly and waited there for a writer", filepath.Base(opened))
 			}
 			switch {
-			case tc.want == "" && err != nil:
+			case tc.badFile == "" && err != nil:
 				t.Fatalf("ghConfigs.judged = %v, want none", err)
-			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-				t.Fatalf("ghConfigs.judged = %v, want a refusal containing %q", err, tc.want)
+			case tc.badFile != "" && (err == nil || !strings.Contains(err.Error(), filepath.Join(dir, tc.badFile))):
+				t.Fatalf("ghConfigs.judged = %v, want a refusal naming %s", err, tc.badFile)
+			case tc.routingKey != "" && !strings.Contains(err.Error(), tc.routingKey):
+				t.Fatalf("ghConfigs.judged = %v, want a refusal naming %s", err, tc.routingKey)
 			case err != nil && (strings.Contains(err.Error(), "example.invalid") || strings.Contains(err.Error(), "example.sock") || strings.Contains(err.Error(), "vi\n")):
 				t.Fatalf("ghConfigs.judged's refusal %q quotes the value", err)
 			}

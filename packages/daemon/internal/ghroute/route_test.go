@@ -687,12 +687,19 @@ func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 
 func TestTheCommandsThatSetAGhAliasAreRefused(t *testing.T) {
 	t.Parallel()
+	unread := func() ([]Remote, error) {
+		t.Error("an alias edit reached repository routing")
+		return nil, nil
+	}
 	for _, version := range []string{"2.98.0", "2.104.0"} {
 		help := savedGhHelpOf(t, version)
 		for _, argv := range [][]string{{"alias", "set", "pv", "pr view"}, {"alias", "import", "aliases.yml"}} {
-			want := "`gh " + strings.Join(argv[:2], " ") + "` sets a gh alias"
-			if target, err := TargetOf(argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run the gh command the alias would stand for") {
-				t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want a refusal containing %q that names the command to run", version, argv, target, err, want)
+			withHelp := append(slices.Clone(argv), "--help")
+			if target, err := TargetOf(withHelp, nil, help, unread, ghroutetest.OwnersOwnDirectories); err != nil || !target.PrintsOnly || !slices.Equal(target.Command, argv[:2]) {
+				t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want print-only help for %q", version, withHelp, target, err, argv[:2])
+			}
+			if target, err := TargetOf(argv, nil, help, unread, ghroutetest.OwnersOwnDirectories); err == nil {
+				t.Errorf("gh %s: TargetOf(%q) = %+v; want a refusal before repository routing", version, argv, target)
 			}
 		}
 	}

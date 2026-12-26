@@ -364,8 +364,9 @@ func TestOnlyAVersionCallRunsNoCheckButMeetsTheToldDigest(t *testing.T) {
 	if got := run(t, ghCheckAt(t, ghCheckPasses), "", version...); got.code != 7 || got.checked != "" {
 		t.Errorf("legion gh %q = exit %d, check %q, stderr %q; want gh's own 7 and no check run", version, got.code, got.checked, got.stderr)
 	}
-	const refused = "LEAK CHECK SETUP ERROR: the gh call: the shared public leak check found is not the one the deployment names: LEGION_LEAK_CHECKER_MANIFEST_SHA256=" + "0000"
-	if got := ghGuardRigWith(t, strings.Repeat("0", 64), "")(t, ghCheckAt(t, ghCheckPasses), "", version...); got.code != 2 || got.gh != "" || got.checked != "" || !strings.Contains(got.stderr, refused) {
+	checker := strings.Repeat("0", 64)
+	if got := ghGuardRigWith(t, checker, "")(t, ghCheckAt(t, ghCheckPasses), "", version...); got.code != 2 || got.gh != "" || got.checked != "" ||
+		!strings.HasPrefix(got.stderr, "LEAK CHECK SETUP ERROR: ") || !strings.Contains(got.stderr, leakguard.CheckerVar+"="+checker) {
 		t.Errorf("legion gh %q under another digest = exit %d, gh %q, check %q, stderr %q; want exit 2, neither run, and the setup error naming the digest told", version, got.code, got.gh, got.checked, got.stderr)
 	}
 	for _, tc := range []struct{ args, checked []string }{

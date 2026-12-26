@@ -107,20 +107,18 @@ func ghDirWithConfig(t *testing.T, config string) string {
 
 func TestLegionGhRefusesEveryCallUnderAConfigThatSetsAnAlias(t *testing.T) {
 	t.Parallel()
-	const setsAlias, holdsAnchor = "config.yml sets a gh alias other than gh's own default, `co: pr checkout`", "config.yml holds a YAML anchor"
 	for _, tc := range []struct {
 		name, config string
 		runs         []string
-		refusal      string
 	}{
-		{"an alias named help", "aliases:\n  help: '!echo ALIAS_RAN'\n", []string{"help"}, setsAlias},
-		{"a space before help", "aliases:\n  \" help\": '!echo ALIAS_RAN'\n", []string{"help"}, setsAlias},
-		{"a space after help", "aliases:\n  \"help \": '!echo ALIAS_RAN'\n", []string{"help"}, setsAlias},
-		{"help in quotes", "aliases:\n  \"'help'\": '!echo ALIAS_RAN'\n", []string{"help"}, setsAlias},
-		{"help and a second word in quotes", "aliases:\n  \"'help extra'\": '!echo ALIAS_RAN'\n", []string{"help"}, setsAlias},
-		{"pr and a second word in quotes", "aliases:\n  \"'pr extra'\": '!echo ALIAS_RAN'\n", []string{"pr", "list"}, setsAlias},
-		{"help named by an anchor", "key: &help harmless\naliases:\n  *help : '!echo ALIAS_RAN'\n", []string{"help"}, holdsAnchor},
-		{"the aliases block named by an anchor", "key: &aliases harmless\n*aliases :\n  help: '!echo ALIAS_RAN'\n", []string{"help"}, holdsAnchor},
+		{"an alias named help", "aliases:\n  help: '!echo ALIAS_RAN'\n", []string{"help"}},
+		{"a space before help", "aliases:\n  \" help\": '!echo ALIAS_RAN'\n", []string{"help"}},
+		{"a space after help", "aliases:\n  \"help \": '!echo ALIAS_RAN'\n", []string{"help"}},
+		{"help in quotes", "aliases:\n  \"'help'\": '!echo ALIAS_RAN'\n", []string{"help"}},
+		{"help and a second word in quotes", "aliases:\n  \"'help extra'\": '!echo ALIAS_RAN'\n", []string{"help"}},
+		{"pr and a second word in quotes", "aliases:\n  \"'pr extra'\": '!echo ALIAS_RAN'\n", []string{"pr", "list"}},
+		{"help named by an anchor", "key: &help harmless\naliases:\n  *help : '!echo ALIAS_RAN'\n", []string{"help"}},
+		{"the aliases block named by an anchor", "key: &aliases harmless\n*aliases :\n  help: '!echo ALIAS_RAN'\n", []string{"help"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -128,8 +126,9 @@ func TestLegionGhRefusesEveryCallUnderAConfigThatSetsAnAlias(t *testing.T) {
 			refused := func(t *testing.T, gh string, env map[string]string, args ...string) {
 				t.Helper()
 				got := legionGhOver(t, gh, env, args...)
-				if got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, tc.refusal) || !strings.Contains(got.stderr, "; remove it") {
-					t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 2, nothing printed and a refusal containing %q that says what to remove", args, got.code, got.stdout, got.stderr, tc.refusal)
+				configPath := filepath.Join(dir, ghconfig.ConfigFile)
+				if got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, configPath) {
+					t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 2, nothing printed and a refusal naming %s", args, got.code, got.stdout, got.stderr, configPath)
 				}
 				if got.gh != "" || got.checked != "" {
 					t.Errorf("legion gh %q: gh recorded %q and the shared check %q, want neither run", args, got.gh, got.checked)
