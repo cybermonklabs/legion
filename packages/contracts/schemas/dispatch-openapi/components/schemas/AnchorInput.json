@@ -3,6 +3,9 @@
     "artifact": {
       "type": "string"
     },
+    "block_range": {
+      "$ref": "#/components/schemas/AnchorBlockRange"
+    },
     "mark_id": {
       "type": "string"
     },

@@ -312,8 +312,8 @@ export function useKeptDrafts({
   const keptOffer =
     stoppedAside === undefined ? keptForOtherWords(keptByAddress, anchor, replyTo) : undefined;
   const offered = useMemo((): OfferedDraft | undefined => {
-    if (anchor === undefined) return undefined;
     if (stoppedAside !== undefined) return stoppedAside;
+    if (anchor === undefined) return undefined;
     if (keptOffer === undefined || awayName === undefined) return undefined;
     const forget = () => unsent.forgetAway(awayName, keptOffer);
     return { ...keptOffer, drop: forget, note: undefined, take: forget };

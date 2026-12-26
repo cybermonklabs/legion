@@ -1112,7 +1112,7 @@ test.each([
       expect(getIssue).not.toHaveBeenCalled();
       expect(card.querySelector("a")).toHaveAttribute(
         "href",
-        "/issues/CORE-1/artifacts/design-md?v=2"
+        "/issues/CORE-1/artifacts/design-md?v=2#b-p1"
       );
     } finally {
       view.unmount();
