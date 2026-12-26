@@ -497,9 +497,14 @@ func (s *scenario) network() string {
 	return s.config.Networks["envoy"].Name
 }
 
+func (s *scenario) serviceIP(t *testing.T, service string) string {
+	t.Helper()
+	return s.containers(t)[service].NetworkSettings.Networks[s.network()].IPAddress
+}
+
 func (s *scenario) address(t *testing.T, service string) string {
 	t.Helper()
-	address := s.containers(t)[service].NetworkSettings.Networks[s.network()].IPAddress
+	address := s.serviceIP(t, service)
 	require.NotEmpty(t, address, "%s has no address on the network %s", service, s.network())
 	return address
 }
@@ -556,7 +561,7 @@ func (s *scenario) psqlAs(volume, user, database, query string) (string, error) 
 	return stdout + stderr, err
 }
 
-func (s *scenario) waitReady(t *testing.T, bound time.Duration, what string) {
+func (s *scenario) waitListenerReady(t *testing.T, bound time.Duration, what string) {
 	t.Helper()
 	ready := s.listenerURL(t, "/readyz")
 	client := http.Client{Timeout: 10 * time.Second}
@@ -571,6 +576,12 @@ func (s *scenario) waitReady(t *testing.T, bound time.Duration, what string) {
 		listed, _, _ := s.composeRun(commandBound, "ps", "-a")
 		t.Fatalf("the listener's /readyz did not answer 200 within %s %s:\n%s", bound, what, listed)
 	}
+}
+
+func (s *scenario) waitReady(t *testing.T, bound time.Duration, what string) {
+	t.Helper()
+	s.waitListenerReady(t, bound, what)
+	s.roleReady(t, bound)
 }
 
 func waitPast(t *testing.T, end time.Time, what string) {

@@ -45,9 +45,13 @@ import (
 	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/render"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -87,10 +91,11 @@ const (
 // TestAwsRenderedRoleSend runs, under Docker beside PostgreSQL, the containers that envoy-infra render prints for the
 // AWS components: aws:NatsService's hub from nats-start-script with the auth callout, at the component's default
 // image; aws:SecretsBroker's auth service from secrets-broker-containers; aws:RoleService's provisioning job from
-// role-service-provision-containers; aws:Dispatch's task from dispatch-containers; and aws:WebhookListener's
-// listener with the environment webhook-listener-env prints. Each container runs its rendered image, entry point,
-// command, user, environment and mounts; a task's containers start in the order of their dependsOn, each once the
-// one it waits for passes its rendered health check, and the services start once the provisioning job has exited 0.
+// role-service-provision-containers and runtime from role-service-containers; aws:Dispatch's task from
+// dispatch-containers; and aws:WebhookListener's listener with the environment webhook-listener-env prints. Each
+// container runs its rendered image, entry point, command, user, environment and mounts; a task's containers start in
+// the order of their dependsOn, each once the one it waits for passes its rendered health check, and the services start
+// once the provisioning job has exited 0.
 //
 // The run differs from ECS where no AWS account is at hand. STS is cmd fakests, which answers GetWebIdentityToken
 // as STS does and serves its issuer's keys at the issuer URL the auth service is rendered with. Each task's
@@ -124,20 +129,103 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 	r.bootstrap(t, containerDefinitions(t, brokerChildren, "agent-secrets-db-bootstrap-task")[0])
 	r.bootstrap(t, containerDefinitions(t, brokerChildren, "agent-secrets-authority-bootstrap-task")[0])
 	r.setPasswords(t)
-
 	r.startFakeSTS(t)
+	r.startSessionIssuer(t)
 	authorization := r.hubAuthorization(t)
 	r.startHub(t, natsImage, authorization)
 	r.startBroker(t, brokerURL)
 	r.provision(t)
+	r.roleService = r.runTask(t, r.roleServiceTask(t, "", r.serviceAuthorityAddress(t)))
 	r.listener = r.runTask(t, r.listenerTask(t, ""))
 	r.dispatch = r.runTask(t, r.dispatchTask(t, ""))
+	r.awaitRoleServiceReady(t, r.roleService, 3*time.Minute)
+	r.session = r.newProofSession(t, scenarioSessionID)
 	r.broughtUp = true
 	r.reportStopped(t)
 
 	r.run(t, "straight-send", func(t *testing.T) {
-		t.Skip("waits for the role service, INFRA-8538's cmd/role-service, which this tree does not build: " +
-			"the case needs its rendered container behind the callout and a session whose token outlasts the run")
+		ready := r.awaitRoleServiceReady(t, r.roleService, 3*time.Minute)
+		storageToken := r.token(t, r.roleService)
+
+		unclaimedPub := "aws-unclaimed-" + randomHex(t, 6)
+		unclaimed := r.session.sendRole(t, "unclaimed-role", unclaimedPub, "aws straight send keep")
+		require.Equal(t, unclaimedPub, unclaimed.PublicationID)
+		require.Equal(t, "stored", unclaimed.Outcome)
+		require.Positive(t, unclaimed.Sequence)
+		_, unclaimedRec := r.readAdmission(t, storageToken, ready.Generation, r.session.sessionID, unclaimedPub)
+		require.Equal(t, rolelease.PathAction, unclaimedRec.Path)
+		require.Equal(t, rolelease.SendStored, unclaimedRec.State)
+		require.NotNil(t, unclaimedRec.Action)
+		require.Equal(t, rolelease.ActionKeep, unclaimedRec.Action.Kind)
+		require.NotNil(t, unclaimedRec.Copy)
+		require.Equal(t, unclaimed.Sequence, unclaimedRec.Copy.Sequence)
+		require.False(t, unclaimedRec.CreatedAt.IsZero())
+		require.False(t, unclaimedRec.AnsweredAt.IsZero())
+		keptCopies := r.matchingCopies(t, storageToken, bus.KeptRoleSubject(contracts.RoleClaimKey(scenarioProject, "unclaimed-role")), unclaimedPub)
+		require.Len(t, keptCopies, 1)
+		require.Equal(t, unclaimed.Sequence, keptCopies[0].Sequence)
+
+		holder := r.newProofSession(t, scenarioHolderID)
+		heldFrames, stopHeldFrames := holder.watchDelivery(t)
+		defer stopHeldFrames()
+		r.registerAndClaimRole(t, r.listener, scenarioHolderID, "proc-aws-holder", "held-role")
+		heldPub := "aws-held-" + randomHex(t, 6)
+		held := r.session.sendRole(t, "held-role", heldPub, "aws straight send forward")
+		require.Equal(t, heldPub, held.PublicationID)
+		require.Equal(t, "delivered", held.Outcome)
+		require.NotNil(t, held.Holder)
+		require.Equal(t, scenarioHolderID, held.Holder.Session)
+		require.Equal(t, "proc-aws-holder", held.Holder.Process)
+		require.Equal(t, string(rolelease.HolderLive), held.Holder.HolderState)
+		require.Positive(t, held.Sequence)
+		delivered := holder.awaitDelivery(t, heldFrames, heldPub)
+		require.Equal(t, held.Sequence, delivered.Sequence)
+		require.Equal(t, "aws straight send forward", delivered.Envelope.PayloadSummary)
+		_, heldRec := r.readAdmission(t, storageToken, ready.Generation, r.session.sessionID, heldPub)
+		require.Equal(t, rolelease.PathAction, heldRec.Path)
+		require.Equal(t, rolelease.SendStored, heldRec.State)
+		require.NotNil(t, heldRec.Action)
+		require.Equal(t, rolelease.ActionForward, heldRec.Action.Kind)
+		require.NotNil(t, heldRec.Action.Holder)
+		require.Equal(t, scenarioHolderID, heldRec.Action.Holder.Session)
+		require.Equal(t, "proc-aws-holder", heldRec.Action.Holder.Process)
+		require.Equal(t, rolelease.HolderLive, heldRec.Action.Holder.State)
+		require.Equal(t, contracts.LegacyAgentSubject(scenarioHolderID), heldRec.Action.Target)
+		require.NotNil(t, heldRec.Copy)
+		require.Equal(t, held.Sequence, heldRec.Copy.Sequence)
+		require.False(t, heldRec.CreatedAt.IsZero())
+		require.False(t, heldRec.AnsweredAt.IsZero())
+		forwardedCopies := r.matchingCopies(t, storageToken, contracts.LegacyAgentSubject(scenarioHolderID), heldPub)
+		require.Len(t, forwardedCopies, 1)
+		require.Equal(t, held.Sequence, forwardedCopies[0].Sequence)
+		replay := r.session.sendRole(t, "held-role", heldPub, "aws straight send forward")
+		require.Equal(t, held, replay, "same-id retry returns the durable held-role answer")
+		_, replayRec := r.readAdmission(t, storageToken, ready.Generation, r.session.sessionID, heldPub)
+		require.Equal(t, heldRec, replayRec, "same-id retry preserves the admission and immutable action")
+		require.Len(t, r.matchingCopies(t, storageToken, contracts.LegacyAgentSubject(scenarioHolderID), heldPub), 1,
+			"same-id held-role retry must not publish another forward")
+
+		r.stopTask(t, r.roleService)
+		stopCtx, cancelStop := context.WithTimeout(r.ctx, 5*time.Second)
+		_, stopErr := r.session.sendRoleRaw(stopCtx, "unclaimed-role", "aws-stopped-"+randomHex(t, 6), "stopped control")
+		cancelStop()
+		require.Error(t, stopErr, "a stopped role service must answer no role send")
+
+		r.superuserSQL(t, "postgres", "CREATE DATABASE role_generation_missing OWNER "+rendering.AuthorityProvisionUser)
+		r.superuserSQL(t, "postgres", "GRANT CONNECT ON DATABASE role_generation_missing TO "+rendering.AuthorityServiceUser)
+		missingAddr := strings.Replace(r.serviceAuthorityAddress(t), "/"+rendering.AuthorityDatabase+"?", "/role_generation_missing?", 1)
+		missingTask := r.runTask(t, r.roleServiceTask(t, "", missingAddr))
+		r.requireRoleServiceNotReady(t, missingTask, time.Minute)
+		missingCtx, cancelMissing := context.WithTimeout(r.ctx, 5*time.Second)
+		missingAns, missingErr := r.session.sendRoleRaw(missingCtx, "unclaimed-role", "aws-missing-"+randomHex(t, 6), "missing authority control")
+		cancelMissing()
+		if missingErr == nil {
+			require.Equal(t, "unavailable", missingAns.Outcome, "missing authority must admit no fresh operation")
+		}
+		r.stopTask(t, missingTask)
+
+		r.roleService = r.runTask(t, r.roleServiceTask(t, "", r.serviceAuthorityAddress(t)))
+		r.awaitRoleServiceReady(t, r.roleService, 3*time.Minute)
 	})
 
 	r.run(t, "durable-write", func(t *testing.T) {
@@ -171,8 +259,9 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 		brokerUser := userOf(t, r.broker.env()["BROKER_DATABASE_URL"])
 		provisionUser := userOf(t, r.authorityAddress(t))
 		require.Equal(t, "agent_secrets_broker", brokerUser, "the auth service names its own database user")
-		require.Equal(t, "role_generation_provision", provisionUser, "the provisioning job names its own database user")
-		const roleServiceUser = "role_generation_service"
+		require.Equal(t, rendering.AuthorityProvisionUser, provisionUser, "the provisioning job names its own database user")
+		roleServiceUser := userOf(t, r.roleService.container(t, roleServiceName).env()["ENVOY_ROLE_GENERATION_OBJECT"])
+		require.Equal(t, rendering.AuthorityServiceUser, roleServiceUser, "the role service names its own database user")
 		require.Len(t, slices.Compact(slices.Sorted(slices.Values([]string{brokerUser, provisionUser, roleServiceUser}))), 3,
 			"no two services share a database user")
 		authorityDatabase := databaseOf(t, r.authorityAddress(t))
@@ -198,17 +287,23 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 		require.Equal(t, brokerUser, r.superuserSQL(t, "postgres",
 			"SELECT string_agg(DISTINCT usename, ',') FROM pg_stat_activity WHERE datname = '"+brokerDatabase+"'"),
 			"the running auth service holds its database as its own user alone")
+		require.Equal(t, roleServiceUser, r.superuserSQL(t, "postgres",
+			"SELECT string_agg(DISTINCT usename, ',') FROM pg_stat_activity WHERE datname = '"+authorityDatabase+"'"),
+			"the running role service holds the authority database as its own user alone")
 	})
 
 	r.run(t, "callout", func(t *testing.T) {
 		listener := r.awaitAdmitted(t, r.listener, rendering.ListenerContainerName, "listener/"+scenarioMachine, time.Time{}, 3*time.Minute)
 		dispatch := r.awaitAdmitted(t, r.dispatch, dispatchName, "dispatch/"+scenarioMachine, time.Time{}, 3*time.Minute)
-		listenerIP, dispatchIP := listener.IP, dispatch.IP
+		roleRPC := r.awaitAdmitted(t, r.roleService, roleServiceName, "role-service-rpc/"+roleRuntimeArn, time.Time{}, 3*time.Minute)
+		roleStorage := r.awaitAdmitted(t, r.roleService, roleServiceName, "role-service-storage/"+roleRuntimeArn, time.Time{}, 3*time.Minute)
+		require.NotEqual(t, roleRPC.CID, roleStorage.CID, "role-service-rpc and role-service-storage use distinct NATS connections")
+		serviceIPs := map[string]bool{listener.IP: true, dispatch.IP: true, roleRPC.IP: true}
 		connections := r.connections(t)
 		for _, c := range connections {
 			require.True(t, c.AuthorizedUser == r.servicePublicKey || calloutName.MatchString(c.AuthorizedUser),
 				"connection %d from %s is %q: every client but the auth service's own static user comes through the callout", c.CID, c.IP, c.AuthorizedUser)
-			if c.IP == listenerIP || c.IP == dispatchIP {
+			if serviceIPs[c.IP] {
 				require.NotEqual(t, r.servicePublicKey, c.AuthorizedUser, "a service connected as the auth service's static user")
 			}
 		}
@@ -221,10 +316,20 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 			kind, _, _ := strings.Cut(head, "/")
 			services[kind] = role
 		}
-		require.Equal(t, map[string]string{"listener": listenerRoleArn, "dispatch": dispatchRoleArn, "topology": provisionRoleArn}, services,
-			"the auth service admits each service as the task role its own task runs as")
-		require.Len(t, slices.Compact(slices.Sorted(maps.Values(services))), len(services), "no two services share a principal")
-		for kind, task := range map[string]*ecsTask{"listener": r.listener, "dispatch": r.dispatch} {
+		require.Equal(t, map[string]string{
+			"listener":             listenerRoleArn,
+			"dispatch":             dispatchRoleArn,
+			"topology":             provisionRoleArn,
+			"role-service-rpc":     roleRuntimeArn,
+			"role-service-storage": roleRuntimeArn,
+		}, services, "the auth service admits each service as the task role its own task runs as")
+		require.Len(t, slices.Compact(slices.Sorted(maps.Values(services))), 4,
+			"only role-service-rpc and role-service-storage share the runtime task role")
+		for kind, task := range map[string]*ecsTask{
+			"listener":         r.listener,
+			"dispatch":         r.dispatch,
+			"role-service-rpc": r.roleService,
+		} {
 			claims := tokenClaims(t, r.token(t, task))
 			sts, _ := claims["https://sts.amazonaws.com/"].(map[string]any)
 			require.Equal(t, services[kind], sts["principal_id"], "%s's writer holds a token of its own task role", kind)
@@ -234,6 +339,12 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 		for _, call := range r.stsCalls(t) {
 			require.Equal(t, r.accessKeys[call.Role], call.AccessKey, "each writer called STS with its own task's credentials")
 		}
+
+		borrowed := r.roleService.container(t, roleServiceName)
+		borrowed.DependsOn = nil
+		r.requireNeverAdmittedAsRoleService(t, r.roleService, borrowed,
+			map[string]string{rendering.NatsTokenVolume: r.listener.volumes[rendering.NatsTokenVolume]},
+			"a role service presenting the listener's token")
 	})
 
 	r.run(t, "Dispatch-credential", func(t *testing.T) {
@@ -266,22 +377,127 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 	})
 
 	r.run(t, "restore", func(t *testing.T) {
-		t.Skip("waits for the role service, INFRA-8538's cmd/role-service, which this tree does not build: " +
-			"the case starts it after an older version of the authority is put back beside keys of a newer generation")
+		olderToken := r.currentAuthorityToken(t)
+		gen1 := r.awaitRoleServiceReady(t, r.roleService, 3*time.Minute).Generation
+		code, out := execIn(t, r.roleService.running[roleServiceName],
+			[]string{"PGPASSWORD=" + r.users[rendering.AuthorityProvisionUser]},
+			"/usr/local/bin/envoy-infra", "roles", "generation", "advance",
+			"--object", r.authorityAddress(t), "--recovery-id", "aws-pre-restore")
+		require.Zero(t, code, "advance authority before restore: %s", out)
+		r.stopTask(t, r.roleService)
+		r.roleService = r.runTask(t, r.roleServiceTask(t, "", r.serviceAuthorityAddress(t)))
+		gen2 := r.awaitRoleServiceReady(t, r.roleService, 3*time.Minute).Generation
+		require.Greater(t, gen2, gen1)
+		storageToken := r.token(t, r.roleService)
+
+		answeredPub := "aws-restore-answered-" + randomHex(t, 6)
+		answered := r.session.sendRole(t, "restore-answered", answeredPub, "answered before restore")
+		require.Equal(t, "stored", answered.Outcome)
+		require.Positive(t, answered.Sequence)
+		_, origAnswered := r.readAdmission(t, storageToken, gen2, r.session.sessionID, answeredPub)
+		require.False(t, origAnswered.CreatedAt.IsZero())
+		require.False(t, origAnswered.AnsweredAt.IsZero())
+		require.NotNil(t, origAnswered.Copy)
+		require.Equal(t, answered.Sequence, origAnswered.Copy.Sequence)
+
+		proxy := r.startCompletionProxy(t)
+		r.stopTask(t, r.listener)
+		faultListener := r.runTask(t, r.listenerTaskWithNatsURL(t, "", "nats://"+scenarioFaultProxy+":4222"))
+		r.awaitHealthy(t, faultListener, rendering.ListenerContainerName, 2*time.Minute)
+
+		openPub := "aws-restore-open-" + randomHex(t, 6)
+		openSubject := bus.KeptRoleSubject(contracts.RoleClaimKey(scenarioProject, "restore-open"))
+		openCtx, cancelOpen := context.WithCancel(r.ctx)
+		defer cancelOpen()
+		openDone := make(chan struct{})
+		go func() {
+			defer close(openDone)
+			_, _ = r.session.sendRoleRaw(openCtx, "restore-open", openPub, "stored but uncompleted before restore")
+		}()
+		within(t, time.Minute, "completion proxy withholding listener completion", func() (int, bool) {
+			n := r.completionProxyHeld(t, proxy)
+			return n, n >= 1
+		})
+		openCopiesBefore := r.matchingCopies(t, storageToken, openSubject, openPub)
+		require.Len(t, openCopiesBefore, 1, "listener stored exactly one physical copy before completion was withheld")
+		openCopySeq := openCopiesBefore[0].Sequence
+		_, origOpen := r.readAdmission(t, storageToken, gen2, r.session.sessionID, openPub)
+		require.True(t, origOpen.State == rolelease.SendAccepting || origOpen.State == rolelease.SendUncertain,
+			"uncompleted action state = %q, want accepting or uncertain", origOpen.State)
+		require.True(t, origOpen.AnsweredAt.IsZero(), "uncompleted action must not hold AnsweredAt")
+		require.Nil(t, origOpen.Copy, "uncompleted action must not hold settled copy before completion")
+		require.NotNil(t, origOpen.Action)
+
+		cancelOpen()
+		r.stopTask(t, r.roleService)
+		r.stopTask(t, faultListener)
+		r.terminate(t, proxy)
+		<-openDone
+
+		plantedGen := gen2 + 3
+		r.restoreAuthorityAndPlantNewerKey(t, storageToken, olderToken, plantedGen)
+
+		r.listener = r.runTask(t, r.listenerTask(t, ""))
+		r.awaitAdmitted(t, r.listener, rendering.ListenerContainerName, "listener/"+scenarioMachine, time.Time{}, 3*time.Minute)
+		r.roleService = r.runTask(t, r.roleServiceTask(t, "", r.serviceAuthorityAddress(t)))
+		recovered := r.awaitRoleServiceReady(t, r.roleService, 3*time.Minute)
+		require.Greater(t, recovered.Generation, plantedGen,
+			"restored older authority beside generation %d keys must recover above every observed generation", plantedGen)
+		recoveredToken := r.token(t, r.roleService)
+
+		r.session.reconnect(t)
+		replayAnswered := r.session.sendRole(t, "restore-answered", answeredPub, "answered before restore")
+		require.Equal(t, "stored", replayAnswered.Outcome)
+		require.Equal(t, answered.Sequence, replayAnswered.Sequence)
+		_, afterAnswered := r.readAdmission(t, recoveredToken, recovered.Generation, r.session.sessionID, answeredPub)
+		require.True(t, origAnswered.CreatedAt.Equal(afterAnswered.CreatedAt), "answered CreatedAt changed across restore")
+		require.True(t, origAnswered.AnsweredAt.Equal(afterAnswered.AnsweredAt), "answered AnsweredAt changed across restore")
+		require.Equal(t, origAnswered.Action, afterAnswered.Action, "answered immutable action changed across restore")
+		require.Equal(t, origAnswered.Answer, afterAnswered.Answer, "answered selected terminal answer changed across restore")
+		require.Equal(t, origAnswered.PublicationID, afterAnswered.PublicationID)
+		require.NotNil(t, afterAnswered.Copy)
+		require.Equal(t, origAnswered.Copy.Sequence, afterAnswered.Copy.Sequence)
+		require.True(t, origAnswered.Copy.StoredAt.Equal(afterAnswered.Copy.StoredAt), "answered stored time changed across restore")
+		require.Len(t, r.matchingCopies(t, recoveredToken, bus.KeptRoleSubject(contracts.RoleClaimKey(scenarioProject, "restore-answered")), answeredPub), 1)
+
+		completedOpen := within(t, 2*time.Minute, "stored-but-uncompleted action completing after restore", func() (native.RoleSendAnswer, bool) {
+			ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
+			defer cancel()
+			ans, err := r.session.sendRoleRaw(ctx, "restore-open", openPub, "stored but uncompleted before restore")
+			return ans, err == nil && ans.Outcome == "stored"
+		})
+		require.Equal(t, openPub, completedOpen.PublicationID)
+		require.Equal(t, openCopySeq, completedOpen.Sequence)
+		_, afterOpen := r.readAdmission(t, recoveredToken, recovered.Generation, r.session.sessionID, openPub)
+		require.True(t, origOpen.CreatedAt.Equal(afterOpen.CreatedAt), "open action CreatedAt changed across restore")
+		require.False(t, afterOpen.AnsweredAt.IsZero(), "completed open action must record AnsweredAt")
+		require.NotNil(t, afterOpen.Copy)
+		require.Equal(t, openCopySeq, afterOpen.Copy.Sequence)
+		require.NotNil(t, afterOpen.Action)
+		require.Equal(t, origOpen.Action.MessageID, afterOpen.Action.MessageID)
+		require.Equal(t, origOpen.Action, afterOpen.Action, "open immutable action changed across restore")
+		require.True(t, openCopiesBefore[0].StoredAt.Equal(afterOpen.Copy.StoredAt), "open action's actual stored time changed across restore")
+		require.Len(t, r.matchingCopies(t, recoveredToken, openSubject, openPub), 1,
+			"restored open action must settle against its existing copy without publishing a second copy")
 	})
 
 	r.run(t, "renewal", func(t *testing.T) {
 		r.stopTask(t, r.dispatch)
 		r.stopTask(t, r.listener)
+		r.stopTask(t, r.roleService)
 		listener := r.runTask(t, r.listenerTask(t, scenarioLifetime))
 		dispatch := r.runTask(t, r.dispatchTask(t, scenarioLifetime))
+		roleService := r.runTask(t, r.roleServiceTask(t, scenarioLifetime, r.serviceAuthorityAddress(t)))
+		r.listener, r.dispatch, r.roleService = listener, dispatch, roleService
+		r.awaitRoleServiceReady(t, roleService, 3*time.Minute)
 		services := []struct {
-			task *ecsTask
-			name string
-			role string
+			task  *ecsTask
+			name  string
+			roles []string
 		}{
-			{listener, rendering.ListenerContainerName, "listener/" + scenarioMachine},
-			{dispatch, dispatchName, "dispatch/" + scenarioMachine},
+			{listener, rendering.ListenerContainerName, []string{"listener/" + scenarioMachine}},
+			{dispatch, dispatchName, []string{"dispatch/" + scenarioMachine}},
+			{roleService, roleServiceName, []string{"role-service-rpc/" + roleRuntimeArn, "role-service-storage/" + roleRuntimeArn}},
 		}
 		firstEnds := map[string]time.Time{}
 		for _, s := range services {
@@ -292,15 +508,18 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 		}
 		for _, s := range services {
 			ended := firstEnds[s.name]
-			r.awaitAdmitted(t, s.task, s.name, s.role, ended, time.Until(ended)+2*time.Minute)
+			for _, role := range s.roles {
+				r.awaitAdmitted(t, s.task, s.name, role, ended, time.Until(ended)+2*time.Minute)
+			}
 			current := tokenClaims(t, r.token(t, s.task))
 			require.True(t, claimTime(t, current, "exp").After(ended), "%s's writer replaced its first token", s.name)
 		}
+		renewed := r.awaitRoleServiceReady(t, roleService, 2*time.Minute)
 		within(t, 2*time.Minute, "Dispatch's /healthz reporting its publisher still connected", func() (string, bool) {
 			health := r.dispatchHealth(t, dispatch)
 			return health, strings.Contains(health, `"nats":true`)
 		})
-		for _, role := range []string{listenerRoleArn, dispatchRoleArn} {
+		for _, role := range []string{listenerRoleArn, dispatchRoleArn, roleRuntimeArn} {
 			minute := 0
 			for _, call := range r.stsCalls(t) {
 				if call.Role == role && call.Seconds == 60 && call.Refused == "" {
@@ -309,16 +528,24 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 			}
 			require.GreaterOrEqual(t, minute, 2, "%s's writer asked STS for a second 1-minute token", role)
 		}
+		renewalPub := "aws-renewal-" + randomHex(t, 6)
+		renewalAns := r.session.sendRole(t, "renewal-role", renewalPub, "send after 1m STS renewal")
+		require.Equal(t, renewalPub, renewalAns.PublicationID)
+		require.Equal(t, "stored", renewalAns.Outcome)
+		require.Positive(t, renewalAns.Sequence)
+		_, renewalRec := r.readAdmission(t, r.token(t, roleService), renewed.Generation, r.session.sessionID, renewalPub)
+		require.NotNil(t, renewalRec.Copy)
+		require.Equal(t, renewalAns.Sequence, renewalRec.Copy.Sequence)
 	})
 }
 
-var calloutName = regexp.MustCompile(`^(listener|dispatch)/` + regexp.QuoteMeta(scenarioMachine) + `$|^topology/arn:aws:iam::`)
+var calloutName = regexp.MustCompile(`^(listener|dispatch)/` + regexp.QuoteMeta(scenarioMachine) + `$|^(topology|role-service-rpc|role-service-storage)/arn:aws:iam::|^session/`)
 
 func scenarioImages(t *testing.T) (envoy, nats, postgres string) {
 	t.Helper()
 	envoy = os.Getenv(scenarioEnvoyImageVariable)
 	if envoy == "" {
-		t.Skipf("%s is unset: build the Envoy image of this checkout (docker build -f packages/envoy/docker/Dockerfile -t <tag> . from the repository root) and name its tag there; scripts/e2e/aws-rendered-role-send.sh does both", scenarioEnvoyImageVariable)
+		t.Fatalf("%s is unset: build the Envoy image of this checkout (docker build -f packages/envoy/docker/Dockerfile -t <tag> . from the repository root) and name its tag there; scripts/e2e/aws-rendered-role-send.sh does both", scenarioEnvoyImageVariable)
 	}
 	return envoy, pinnedImage(t, scenarioNatsImageVariable, rendering.DefaultNatsImage), pinnedImage(t, scenarioPostgresImageVariable, testpg.Image)
 }
@@ -480,13 +707,14 @@ func ecsContainers(t *testing.T, definitions string) []ecsContainer {
 }
 
 type ecsTask struct {
-	family     string
-	containers []ecsContainer
-	env        map[string]string
-	secrets    map[string]string
-	aliases    map[string]string
-	volumes    map[string]string
-	running    map[string]testcontainers.Container
+	family       string
+	containers   []ecsContainer
+	env          map[string]string
+	secrets      map[string]string
+	aliases      map[string]string
+	exposedPorts map[string][]string
+	volumes      map[string]string
+	running      map[string]testcontainers.Container
 }
 
 func (task *ecsTask) container(t *testing.T, name string) ecsContainer {
@@ -543,12 +771,16 @@ type scenarioRig struct {
 	dispatchSecrets  map[string]string
 	listenerToken    string
 
-	containers   []scenarioContainer
-	broughtUp    bool
-	pg, sts, hub testcontainers.Container
-	broker       ecsContainer
-	listener     *ecsTask
-	dispatch     *ecsTask
+	containers    []scenarioContainer
+	broughtUp     bool
+	pg, sts, hub  testcontainers.Container
+	broker        ecsContainer
+	sessionIssuer testcontainers.Container
+	brokerTask    *ecsTask
+	roleService   *ecsTask
+	session       *awsProofSession
+	listener      *ecsTask
+	dispatch      *ecsTask
 }
 
 type scenarioContainer struct {
@@ -578,7 +810,7 @@ func newScenarioRig(t *testing.T, envoyImage string) *scenarioRig {
 	testcontainers.CleanupNetwork(t, net)
 	require.NoError(t, err)
 	r.network = net.Name
-	for _, role := range []string{listenerRoleArn, dispatchRoleArn, provisionRoleArn} {
+	for _, role := range []string{listenerRoleArn, dispatchRoleArn, provisionRoleArn, roleRuntimeArn} {
 		r.accessKeys[role] = "EXAMPLE" + strings.ToUpper(randomHex(t, 8))
 	}
 	for _, user := range []string{"agent_secrets_broker", "role_generation_provision", "role_generation_service"} {
@@ -928,6 +1160,7 @@ func (r *scenarioRig) startHub(t *testing.T, image, authorization string) {
 	}
 	volume := r.volume("hub", "nats-data")
 	r.hub = r.start(t, "hub", testcontainers.ContainerRequest{
+		ExposedPorts:   []string{"4222/tcp"},
 		Image:          image,
 		Entrypoint:     []string{"/bin/sh", "-c"},
 		Cmd:            []string{rendered(t, args...)},
@@ -1007,6 +1240,9 @@ func (r *scenarioRig) startContainer(t *testing.T, task *ecsTask, c ecsContainer
 		user := c.User
 		req.ConfigModifier = func(config *container.Config) { config.User = user }
 	}
+	if ports := task.exposedPorts[c.Name]; len(ports) > 0 {
+		req.ExposedPorts = ports
+	}
 	if alias := task.aliases[c.Name]; alias != "" {
 		req.NetworkAliases = map[string][]string{r.network: {alias}}
 	}
@@ -1065,6 +1301,8 @@ func (r *scenarioRig) startBroker(t *testing.T, databaseURL string) {
 		"--nats-service", "listener/" + scenarioMachine + "=" + listenerRoleArn,
 		"--nats-service", "dispatch/" + scenarioMachine + "=" + dispatchRoleArn,
 		"--nats-service", "topology/-=" + provisionRoleArn,
+		"--nats-service", "role-service-rpc/-=" + roleRuntimeArn,
+		"--nats-service", "role-service-storage/-=" + roleRuntimeArn,
 	}
 	containers := ecsContainers(t, rendered(t, args...))
 	require.Len(t, containers, 1, "the auth service's task, with no tailnet, is its one container")
@@ -1073,9 +1311,22 @@ func (r *scenarioRig) startBroker(t *testing.T, databaseURL string) {
 	storeless := r.broker
 	storeless.Environment = slices.DeleteFunc(slices.Clone(r.broker.Environment), func(e ecsPair) bool { return e.Name == "BROKER_SECRETS_KMS_KEY_ARN" })
 	task := r.newTask("broker", []ecsContainer{storeless},
-		map[string]string{"BROKER_SECRETS_STORE": "none", "PGPASSWORD": r.users[userOf(t, databaseURL)]},
+		map[string]string{
+			"BROKER_SECRETS_STORE":             "none",
+			"PGPASSWORD":                       r.users[userOf(t, databaseURL)],
+			"BROKER_K8S_OIDC_ISSUER":           scenarioSessionIssuer,
+			"BROKER_K8S_OIDC_AUDIENCE":         "envoy-broker",
+			"BROKER_API_ACCOUNTS":              "listener=system:serviceaccount:envoy:proof-inspector",
+			"BROKER_SERVICE_LOGINS":            "envoy-identity=system:serviceaccount:envoy:identity",
+			"BROKER_POD_REGISTRARS":            "system:serviceaccount:envoy:identity=system:serviceaccount:envoy:sessions",
+			"BROKER_POD_REGISTRATION_AUDIENCE": "envoy-pod-registration",
+			"BROKER_EXCHANGE_K8S_AUDIENCE":     "envoy-exchange",
+			"BROKER_EXCHANGE_JOB_ACCOUNTS":     "system:serviceaccount:envoy:sessions=" + scenarioProject,
+			"BROKER_ACCESS_TOKEN_SECONDS":      "3600",
+		},
 		r.seeds, map[string]string{brokerName: "broker"})
-	r.runTask(t, task)
+	task.exposedPorts = map[string][]string{brokerName: {strconv.Itoa(rendering.BrokerPort) + "/tcp"}}
+	r.brokerTask = r.runTask(t, task)
 	r.awaitHealthy(t, task, brokerName, 3*time.Minute)
 }
 
@@ -1133,8 +1384,10 @@ func (r *scenarioRig) listenerTask(t *testing.T, lifetime string) *ecsTask {
 	require.Equal(t, rendering.ListenerContainerName, listener.Name)
 	require.Equal(t, writerName, writer.Name)
 	require.Equal(t, printed, listener.env(), "the listener's container runs the environment webhook-listener-env prints")
-	return r.newTask("listener", []ecsContainer{listener, withLifetime(writer, lifetime)}, r.taskEnv(listenerRoleArn),
+	task := r.newTask("listener", []ecsContainer{listener, withLifetime(writer, lifetime)}, r.taskEnv(listenerRoleArn),
 		map[string]string{scenarioListenerTokenArn: r.listenerToken}, map[string]string{rendering.ListenerContainerName: "listener"})
+	task.exposedPorts = map[string][]string{rendering.ListenerContainerName: {strconv.Itoa(rendering.ListenerPort) + "/tcp"}}
+	return task
 }
 
 func (r *scenarioRig) dispatchDefinitions(t *testing.T) []ecsContainer {

@@ -843,7 +843,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
-		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		var duplicate bool
+		publishStep := func(step context.Context) error {
+			var err error
+			duplicate, err = publishHeld(step, d.client, publish, record, sender, &item)
+			return err
+		}
+		if item.Role != "" {
+			err = withRolePayload(ctx, *d.delivery, item.Role, publishStep)
+		} else {
+			err = publishStep(ctx)
+		}
 		if err == nil && !original.Duplicate && original.Sequence != 0 {
 			originCtx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
 			err := d.client.RecordDirectSendOrigin(originCtx,

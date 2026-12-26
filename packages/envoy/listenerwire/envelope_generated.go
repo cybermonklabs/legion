@@ -25,6 +25,8 @@ type Envelope struct {
 	ExpiresAt         *int64                     `json:"expires_at,omitempty"`
 	KeptAt            *int64                     `json:"kept_at,omitempty"`
 	HolderEpoch       *int64                     `json:"holder_epoch,omitempty"`
+	HolderGeneration  *int64                     `json:"holder_generation,omitempty"`
+	ReadState         *string                    `json:"read_state,omitempty"`
 	MentionDedupeKeys map[string]string          `json:"mention_dedupe_keys,omitempty"`
 	Role              string                     `json:"role,omitempty"`
 	PayloadSummary    string                     `json:"payload_summary"`
@@ -223,6 +225,7 @@ type envelopeShape struct {
 	kind       string
 	minLength  int
 	minimum    float64
+	hasMinimum bool
 	required   []string
 	properties map[string]envelopeShape
 	items      *envelopeShape
@@ -232,7 +235,7 @@ type envelopeShape struct {
 var envelopeWireShape = envelopeShape{kind: "object",
 	required: []string{"event_id", "source", "source_event_id", "topic", "dedupe_key", "issued_at", "payload_summary", "trace_id"},
 	properties: map[string]envelopeShape{"format": {kind: "integer",
-		minimum: 1},
+		minimum: 1, hasMinimum: true},
 		"event_id": {kind: "string",
 			minLength: 1},
 		"source": {kind: "string",
@@ -250,7 +253,10 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"expires_at": {kind: "integer"},
 		"kept_at":    {kind: "integer"},
 		"holder_epoch": {kind: "integer",
-			minimum: 1},
+			minimum: 1, hasMinimum: true},
+		"holder_generation": {kind: "integer",
+			minimum: 0, hasMinimum: true},
+		"read_state": {kind: "string"},
 		"mention_dedupe_keys": {kind: "object",
 			items: &envelopeShape{kind: "string"}},
 		"role": {kind: "string",
@@ -287,7 +293,7 @@ var envelopeWireShape = envelopeShape{kind: "object",
 			properties: map[string]envelopeShape{"body_omitted": {kind: "string",
 				minLength: 1},
 				"body_bytes": {kind: "integer",
-					minimum: 0},
+					minimum: 0, hasMinimum: true},
 				"event": {kind: "string",
 					minLength: 1},
 				"action": {kind: "string"},

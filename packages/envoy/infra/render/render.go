@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-const usageText = `usage: envoy-infra render {nats-start-script|nats-config|webhook-listener-env|metric-filters|dispatch-containers|secrets-broker-containers|role-service-provision-containers} [flags]
+const usageText = `usage: envoy-infra render {nats-start-script|nats-config|webhook-listener-env|metric-filters|dispatch-containers|secrets-broker-containers|role-service-provision-containers|role-service-containers} [flags]
 
   nats-start-script     the script aws:NatsService's NATS container runs under /bin/sh -c when it
                         has an authorization, exactly as the component registers it, with no
@@ -30,11 +30,11 @@ const usageText = `usage: envoy-infra render {nats-start-script|nats-config|webh
   metric-filters        a component's log metric filters (aws:NatsService's, aws:WebhookListener's or
                         aws:Dispatch's) as a JSON array: each one's logicalName, pattern, metricName
                         and metricNamespace
-  dispatch-containers, secrets-broker-containers, role-service-provision-containers
+  dispatch-containers, secrets-broker-containers, role-service-provision-containers,
+  role-service-containers
                         the containerDefinitions JSON of aws:Dispatch's service task, aws:SecretsBroker's
-                        service task, and aws:RoleService's provisioning task, exactly as the component
-                        registers it, then a newline; the values the component resolves from its
-                        resources (ARNs, names, the region) are flags too
+                        service task, and aws:RoleService's provisioning and runtime tasks, exactly as the
+                        component registers them, then a newline; resolved resources are flags too
 
 Each flag's help names the component input it sets, and a value the component refuses is refused
 here, naming the flag. "envoy-infra render <subcommand> --help" lists a subcommand's flags. Exit
@@ -177,8 +177,10 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		return secretsBrokerContainers(args[1:], stdout, stderr)
 	case "role-service-provision-containers":
 		return roleServiceProvisionContainers(args[1:], stdout, stderr)
+	case "role-service-containers":
+		return roleServiceContainers(args[1:], stdout, stderr)
 	default:
-		return usage("the subcommand is nats-start-script, nats-config, webhook-listener-env, metric-filters, dispatch-containers, secrets-broker-containers or role-service-provision-containers")
+		return usage("the subcommand is nats-start-script, nats-config, webhook-listener-env, metric-filters, dispatch-containers, secrets-broker-containers, role-service-provision-containers or role-service-containers")
 	}
 }
 

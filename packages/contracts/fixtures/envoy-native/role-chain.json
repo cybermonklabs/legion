@@ -1,5 +1,5 @@
 {
-  "description": "The role service's chain endpoint (src/envoy-native-role-chain.ts and native's role_chain.go): chain requests (decodeRoleChainRequest, encodeRoleChainRequest) with their decoded values and canonical bytes, and the requests refused with the reason the role service answers; answers (decodeRoleChainAnswer, encodeRoleChainAnswer), each given the request it answers or null for none, with their decoded values and canonical bytes, an answer both decoders take and both encoders refuse to write (decode_only), and the answers both decoders refuse; values both encoders refuse; and how many rows a page takes (roleChainRowBytes, roleChainPageTake), each case's rows the links between consecutive sessions, its page encoded with its continuation as the first page of a request for the first session. canonical is the bytes the encoders write where they differ from encoded. A string may hold {{c*n}}, the character c written n times, which each test expands before it reads the case; a case whose encoded holds one gives bytes, the UTF-8 length of its expanded body.",
+  "description": "The role service's chain endpoint (src/envoy-native-role-chain.ts and native's role_chain.go): requests of each kind, chain and sweep_watermark (decodeRoleChainRequest, encodeRoleChainRequest), with their decoded values and canonical bytes, and the requests refused with the reason the role service answers; answers (decodeRoleChainAnswer, encodeRoleChainAnswer), each given the request it answers or null for none, with their decoded values and canonical bytes, an answer both decoders take and both encoders refuse to write (decode_only), and the answers both decoders refuse; values both encoders refuse; and how many rows a page takes (roleChainRowBytes, roleChainPageTake), each case's rows the links between consecutive sessions, its page encoded with its continuation as the first page of a request for the first session. canonical is the bytes the encoders write where they differ from encoded. A string may hold {{c*n}}, the character c written n times, which each test expands before it reads the case; a case whose encoded holds one gives bytes, the UTF-8 length of its expanded body.",
   "requests": [
     {
       "name": "a first-page request",
@@ -97,6 +97,73 @@
         "continuation": null
       },
       "canonical": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}"
+    },
+    {
+      "name": "a sweep_watermark request",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "decoded": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      }
+    },
+    {
+      "name": "a sweep_watermark request for the mailbox of a role in no project",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"lead-reviewer\",\"subject\":\"notifications.envoy.mailbox.role._.lead-reviewer\"}",
+      "decoded": {
+        "kind": "sweep_watermark",
+        "role": "lead-reviewer",
+        "subject": "notifications.envoy.mailbox.role._.lead-reviewer"
+      }
+    },
+    {
+      "name": "a sweep_watermark request whose subject is 4,032 bytes, the most a subject holds",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"{{r*3993}}\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.{{r*3993}}\"}",
+      "bytes": 8087,
+      "decoded": {
+        "kind": "sweep_watermark",
+        "role": "{{r*3993}}",
+        "subject": "notifications.envoy.mailbox.role.INFRA.{{r*3993}}"
+      }
+    },
+    {
+      "name": "a role with a quotation mark, a backslash and a letter outside ASCII is written as JSON escapes it",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"r\\\"ö\\\\le\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.r\\\"ö\\\\le\"}",
+      "decoded": {
+        "kind": "sweep_watermark",
+        "role": "r\"ö\\le",
+        "subject": "notifications.envoy.mailbox.role.INFRA.r\"ö\\le"
+      }
+    },
+    {
+      "name": "a sweep_watermark request with its fields in another order decodes to the same request",
+      "encoded": "{\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\",\"role\":\"legion-infra-architect\",\"kind\":\"sweep_watermark\",\"protocol\":1}",
+      "decoded": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "canonical": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}"
+    },
+    {
+      "name": "of a repeated kind the last counts, here sweep_watermark",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "decoded": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "canonical": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}"
+    },
+    {
+      "name": "of a repeated key the last value counts: a subject",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-reviewer\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "decoded": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "canonical": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}"
     }
   ],
   "request_refusals": [
@@ -126,13 +193,13 @@
       "refusal": "unknown_protocol"
     },
     {
-      "name": "kind sweep_watermark with fields this version does not know",
-      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"stream\":\"KV_envoy_session_positions\",\"through_seq\":7}",
+      "name": "a kind this version does not know with fields this version does not know",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark_v2\",\"stream\":\"KV_envoy_session_positions\",\"through_seq\":7}",
       "refusal": "unknown_kind"
     },
     {
       "name": "an unknown kind whose other fields break the chain kind's rules",
-      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"session\":\"ses.d\",\"continuation\":\"\"}",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark_v2\",\"session\":\"ses.d\",\"continuation\":\"\"}",
       "refusal": "unknown_kind"
     },
     {
@@ -147,18 +214,18 @@
     },
     {
       "name": "of a repeated kind the last counts, here an unknown one",
-      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"kind\":\"sweep_watermark\",\"session\":\"ses_d\",\"continuation\":null}",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"kind\":\"sweep_watermark_v2\",\"session\":\"ses_d\",\"continuation\":null}",
       "refusal": "unknown_kind"
     },
     {
       "name": "a request of exactly 16,384 bytes of a kind this version does not know, its padding of three-byte characters",
-      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"padding\":\"{{€*5000}}{{x*1332}}\"}",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark_v2\",\"padding\":\"{{€*5000}}{{x*1329}}\"}",
       "bytes": 16384,
       "refusal": "unknown_kind"
     },
     {
       "name": "that 16,384-byte request with one more byte in its padding",
-      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"padding\":\"{{€*5000}}{{x*1333}}\"}",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark_v2\",\"padding\":\"{{€*5000}}{{x*1330}}\"}",
       "bytes": 16385,
       "refusal": "malformed"
     },
@@ -194,7 +261,7 @@
     },
     {
       "name": "a null protocol beside an unknown kind",
-      "encoded": "{\"protocol\":null,\"kind\":\"sweep_watermark\"}",
+      "encoded": "{\"protocol\":null,\"kind\":\"sweep_watermark_v2\"}",
       "refusal": "malformed"
     },
     {
@@ -354,6 +421,102 @@
       "encoded": "{\"protocol\":2,\"padding\":\"{{x*16358}}\"}",
       "bytes": 16385,
       "refusal": "malformed"
+    },
+    {
+      "name": "a sweep_watermark request with fields it does not name in place of its own",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"stream\":\"KV_envoy_session_positions\",\"through_seq\":7}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a sweep_watermark request with the fields of a chain request",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a chain request with the fields of a sweep_watermark request",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a sweep_watermark request with no role",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a sweep_watermark request with no subject",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a sweep_watermark request with a field it does not name",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\",\"session\":\"ses_d\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a subject that is the mailbox of another role",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-reviewer\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a subject that is a session's mailbox",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.session.ses_d.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a role mailbox subject with no project",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.legion-infra-architect\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a role mailbox subject whose project is not a project key",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.infra.legion-infra-architect\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a role mailbox subject with a token between its project and its role",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.x.legion-infra-architect\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a subject with a space after the role",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect \"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a subject of 4,033 bytes",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"{{r*3994}}\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.{{r*3994}}\"}",
+      "bytes": 8089,
+      "refusal": "malformed"
+    },
+    {
+      "name": "a null subject",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a role of two tokens, its project and its name",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"INFRA.legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "an empty role",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":\"\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a role that is not a string",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"role\":7,\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "protocol 2 with the fields of a sweep_watermark request",
+      "encoded": "{\"protocol\":2,\"kind\":\"sweep_watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "refusal": "unknown_protocol"
+    },
+    {
+      "name": "the sweep_watermark kind in another case",
+      "encoded": "{\"protocol\":1,\"kind\":\"Sweep_Watermark\",\"role\":\"legion-infra-architect\",\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "refusal": "unknown_kind"
     }
   ],
   "answers": [
@@ -1011,6 +1174,118 @@
         "outcome": "restart"
       },
       "canonical": "{\"protocol\":1,\"outcome\":\"restart\"}"
+    },
+    {
+      "name": "a watermark at sequence 0",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":0}",
+      "decoded": {
+        "outcome": "watermark",
+        "stream_id": "0123456789abcdef0123456789abcdef",
+        "sequence": 0
+      }
+    },
+    {
+      "name": "a watermark at sequence 2^53-1",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"fedcba9876543210fedcba9876543210\",\"sequence\":9007199254740991}",
+      "decoded": {
+        "outcome": "watermark",
+        "stream_id": "fedcba9876543210fedcba9876543210",
+        "sequence": 9007199254740991
+      }
+    },
+    {
+      "name": "a watermark with its fields in another order decodes to the same watermark",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "lead-reviewer",
+        "subject": "notifications.envoy.mailbox.role._.lead-reviewer"
+      },
+      "encoded": "{\"sequence\":7,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"outcome\":\"watermark\",\"protocol\":1}",
+      "decoded": {
+        "outcome": "watermark",
+        "stream_id": "0123456789abcdef0123456789abcdef",
+        "sequence": 7
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7}"
+    },
+    {
+      "name": "a field no outcome names beside a watermark is not read",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7,\"subject\":\"notifications.envoy.mailbox.role.INFRA.legion-infra-architect\"}",
+      "decoded": {
+        "outcome": "watermark",
+        "stream_id": "0123456789abcdef0123456789abcdef",
+        "sequence": 7
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7}"
+    },
+    {
+      "name": "a broken field of another outcome is not read: rows of 7 beside a watermark",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7,\"rows\":7,\"retry_after_ms\":0}",
+      "decoded": {
+        "outcome": "watermark",
+        "stream_id": "0123456789abcdef0123456789abcdef",
+        "sequence": 7
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7}"
+    },
+    {
+      "name": "unavailable answers a sweep_watermark request",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1000}",
+      "decoded": {
+        "outcome": "unavailable",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "name": "refused malformed answers a sweep_watermark request",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"malformed\"}",
+      "decoded": {
+        "outcome": "refused",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "refused unknown_kind answers a sweep_watermark request of a caller whose kinds do not hold it",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"unknown_kind\"}",
+      "decoded": {
+        "outcome": "refused",
+        "reason": "unknown_kind"
+      }
     }
   ],
   "decode_only": [
@@ -1145,7 +1420,7 @@
       "encoded": "{\"outcome\":\"restart\"}"
     },
     {
-      "name": "an outcome outside the four",
+      "name": "an outcome outside the five",
       "request": null,
       "encoded": "{\"protocol\":1,\"outcome\":\"retry\",\"retry_after_ms\":1000}"
     },
@@ -1491,13 +1766,189 @@
         "continuation": "Q2hhaW4tcGFnZS0y"
       },
       "encoded": ""
+    },
+    {
+      "name": "a watermark with no stream_id",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"sequence\":7}"
+    },
+    {
+      "name": "a watermark with no sequence",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a stream_id of 31 hexadecimal characters",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcde\",\"sequence\":7}"
+    },
+    {
+      "name": "a stream_id of 33 hexadecimal characters",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef0\",\"sequence\":7}"
+    },
+    {
+      "name": "a stream_id with upper-case hexadecimal digits",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789ABCDEF0123456789abcdef\",\"sequence\":7}"
+    },
+    {
+      "name": "a stream_id with a character that is not hexadecimal",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdeg\",\"sequence\":7}"
+    },
+    {
+      "name": "a stream_id that is the stream's name",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"ENVOY_MAILBOXES\",\"sequence\":7}"
+    },
+    {
+      "name": "a null stream_id",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":null,\"sequence\":7}"
+    },
+    {
+      "name": "a sequence of 2^53",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":9007199254740992}"
+    },
+    {
+      "name": "a sequence of -1",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":-1}"
+    },
+    {
+      "name": "a sequence of -0",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":-0}"
+    },
+    {
+      "name": "a sequence of 7.0",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7.0}"
+    },
+    {
+      "name": "a sequence of 7e0",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7e0}"
+    },
+    {
+      "name": "a sequence of 7.5",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7.5}"
+    },
+    {
+      "name": "a sequence that is a string",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":\"7\"}"
+    },
+    {
+      "name": "a null sequence",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":null}"
+    },
+    {
+      "name": "a watermark given no request",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7}"
+    },
+    {
+      "name": "a watermark answers a chain request",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"watermark\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":7}"
+    },
+    {
+      "name": "a page answers a sweep_watermark request",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null}"
+    },
+    {
+      "name": "restart answers a sweep_watermark request",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"restart\"}"
     }
   ],
   "encoder_refusals": [
     {
-      "name": "a request of another kind",
+      "name": "a request of a kind this version does not know",
       "request": {
-        "kind": "sweep_watermark",
+        "kind": "sweep_watermark_v2",
         "session": "ses_d",
         "continuation": null
       }
@@ -1802,11 +2253,104 @@
       }
     },
     {
-      "name": "an outcome outside the four",
+      "name": "an outcome outside the five",
       "request": null,
       "answer": {
         "outcome": "retry",
         "retry_after_ms": 1000
+      }
+    },
+    {
+      "name": "a sweep_watermark request with the fields of a chain request",
+      "request": {
+        "kind": "sweep_watermark",
+        "session": "ses_d",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a sweep_watermark request whose subject is the mailbox of another role",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-reviewer"
+      }
+    },
+    {
+      "name": "a sweep_watermark request whose role is empty",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "",
+        "subject": "notifications.envoy.mailbox.role.INFRA."
+      }
+    },
+    {
+      "name": "a sweep_watermark request whose subject is empty",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": ""
+      }
+    },
+    {
+      "name": "a watermark whose stream_id has upper-case hexadecimal digits",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "answer": {
+        "outcome": "watermark",
+        "stream_id": "0123456789ABCDEF0123456789abcdef",
+        "sequence": 7
+      }
+    },
+    {
+      "name": "a watermark whose sequence is 2^53",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "answer": {
+        "outcome": "watermark",
+        "stream_id": "0123456789abcdef0123456789abcdef",
+        "sequence": 9007199254740992
+      }
+    },
+    {
+      "name": "a watermark given a chain request",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "answer": {
+        "outcome": "watermark",
+        "stream_id": "0123456789abcdef0123456789abcdef",
+        "sequence": 7
+      }
+    },
+    {
+      "name": "a watermark given no request",
+      "request": null,
+      "answer": {
+        "outcome": "watermark",
+        "stream_id": "0123456789abcdef0123456789abcdef",
+        "sequence": 7
+      }
+    },
+    {
+      "name": "a page given a sweep_watermark request",
+      "request": {
+        "kind": "sweep_watermark",
+        "role": "legion-infra-architect",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"
+      },
+      "answer": {
+        "outcome": "page",
+        "rows": [],
+        "continuation": null
       }
     }
   ],

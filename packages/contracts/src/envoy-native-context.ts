@@ -15,9 +15,14 @@ export function contextId(
   sid: string,
   scope: string,
   readOnly: boolean,
-  projects: readonly string[]
+  projects: readonly string[],
+  owner: string,
+  bindingGeneration: number
 ): string {
-  for (const text of [sid, scope, ...projects]) {
+  if (!Number.isSafeInteger(bindingGeneration) || bindingGeneration < 0) {
+    throw new RangeError("a binding generation is not an exact nonnegative JSON integer");
+  }
+  for (const text of [sid, scope, owner, ...projects]) {
     if (!isWellFormedText(text)) {
       throw new Error(`a context names text with no UTF-8 encoding: ${JSON.stringify(text)}`);
     }
@@ -26,5 +31,17 @@ export function contextId(
     .map((project) => ({ project, bytes: textBytes(project) }))
     .sort((left, right) => compareBytes(left.bytes, right.bytes))
     .map(({ project }) => project);
-  return sha256Hex(textBytes(JSON.stringify([ENVOY_CONTEXT_DOMAIN, sid, scope, readOnly, unique])));
+  return sha256Hex(
+    textBytes(
+      JSON.stringify([
+        ENVOY_CONTEXT_DOMAIN,
+        sid,
+        scope,
+        readOnly,
+        unique,
+        owner,
+        bindingGeneration,
+      ])
+    )
+  );
 }

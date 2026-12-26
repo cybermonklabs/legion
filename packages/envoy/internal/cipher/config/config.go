@@ -1111,6 +1111,10 @@ type Config struct {
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// role-service-rpc and role-service-storage, the role service's two separate NATS connections
+	// (natsgrant.RoleRPC and natsgrant.RoleStorage): each takes no machine id, requires * and
+	// selects its own CONNECT user (role-rpc and role-storage), so one platform identity can carry
+	// both entries without unioning their grants;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

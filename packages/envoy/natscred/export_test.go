@@ -44,6 +44,12 @@ func StepDownOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
 	return option, keeper
 }
 
+func RoleOn(reader TokenReader, clk clock.Clock, makeCredential func(TokenReader) (nats.Option, Keeper)) (nats.Option, Keeper) {
+	option, keeper := makeCredential(reader)
+	keeper.(*serviceCredential).clock = clk
+	return option, keeper
+}
+
 var Probe = probe
 
 const ServicePoll = servicePoll

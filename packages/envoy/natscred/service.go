@@ -22,6 +22,10 @@ const StepDownUser = "stepdown"
 
 const ClickHouseUser = "clickhouse"
 
+const RoleRPCUser = "role-rpc"
+
+const RoleStorageUser = "role-storage"
+
 const ServiceRenewBefore = 10 * time.Minute
 
 const servicePoll = time.Second
@@ -38,6 +42,16 @@ func Service(reader TokenReader) (nats.Option, Keeper) {
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, StepDownUser)
+}
+
+// RoleRPC is the connection credential for request handling, without storage authority.
+func RoleRPC(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleRPCUser)
+}
+
+// RoleStorage is the connection credential for durable state and trusted actions.
+func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleStorageUser)
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {

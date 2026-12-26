@@ -1181,6 +1181,56 @@ func (c *Client) SubscribeCore(subject string, handler nats.MsgHandler, queues .
 	return c.subscribeCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler})
 }
 
+// ErrSubscriptionRefused identifies a checked core subscription refused by the hub's permission grant.
+var ErrSubscriptionRefused = errors.New("bus: NATS refused the subscription")
+
+// SubscribeCoreChecked registers a recoverable core subscription and confirms its permission result.
+func (c *Client) SubscribeCoreChecked(subject, queue string, handler nats.MsgHandler) (*nats.Subscription, error) {
+	sub, err := c.SubscribeCore(subject, handler, queue)
+	if err != nil {
+		return nil, err
+	}
+	conn := c.Connection()
+	if err := c.flushWithinRequestWait(conn, fmt.Sprintf("subscription to %s in queue group %q", subject, queue)); err != nil {
+		_ = c.UnsubscribeCore(sub)
+		return nil, err
+	}
+	last := conn.LastError()
+	if refusal, ok := readSubscriptionRefusal(last); ok && refusal.subject == subject && refusal.queue == queue {
+		_ = c.UnsubscribeCore(sub)
+		return nil, fmt.Errorf("%w: %w", ErrSubscriptionRefused, last)
+	}
+	if !c.CoreSubOK() {
+		_ = c.UnsubscribeCore(sub)
+		if last != nil {
+			return nil, fmt.Errorf("%w: %w", ErrSubscriptionRefused, last)
+		}
+		return nil, fmt.Errorf("%w: subscription to %s in queue group %q did not stay active", ErrSubscriptionRefused, subject, queue)
+	}
+	return sub, nil
+}
+
+// UnsubscribeCore removes a core subscription and prevents its reconnect registration from returning.
+func (c *Client) UnsubscribeCore(sub *nats.Subscription) error {
+	if sub == nil {
+		return nil
+	}
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[coreSubscription]
+	c.awaitBindLocked(subscription)
+	if subscription.subscribed != sub && subscription.active != sub {
+		c.subscriptionsMu.Unlock()
+		return sub.Unsubscribe()
+	}
+	active := subscription.active
+	*subscription = recoverableSubscription{transport: coreSubscription}
+	c.subscriptionsMu.Unlock()
+	if active == nil || !active.IsValid() {
+		return nil
+	}
+	return active.Unsubscribe()
+}
+
 func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription, error) {
 	if !c.awaitingFirstConnection() {
 		if err := c.ensureConn(); err != nil {
@@ -2108,7 +2158,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if err != nil {
 		return StoredAck{}, err
 	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
+	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(contextPublishHeaders(ctx, header), msgID)}
 	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
@@ -2128,7 +2178,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if msgID == "" {
 		msgID = StoredMsgID(item)
 	}
-	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, msgID)}
+	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(contextPublishHeaders(ctx, header), msgID)}
 	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
@@ -2137,7 +2187,6 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
 	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
-		// A file-backed JetStream record stores its 22-byte header, four-byte NATS header length and eight-byte checksum.
 		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
 	}
 	return ack, err
@@ -2161,7 +2210,7 @@ func unacknowledged(err error, mayHold bool) error {
 var errHandleReplaced = errors.New("bus: the send's JetStream context is of a connection the client has replaced")
 
 func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
-	once := msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" || msg.Header.Get(nats.MsgIdHdr) == ""
+	once := conditionsOwnSubject(msg.Header) || msg.Header.Get(nats.MsgIdHdr) == ""
 	type answer struct {
 		ack *nats.PubAck
 		err error
@@ -2299,7 +2348,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(msgID))
+	return c.publishStoredRaw(ctx, subject, data, contextPublishHeaders(ctx, msgIDHeader(msgID)))
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
@@ -2453,7 +2502,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err != nil {
 		return nil, err
 	}
-	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
+	forward := &nats.Msg{Subject: subject, Data: data, Header: contextPublishHeaders(ctx, forwardHeader(msgID, keep))}
 	if err := c.checkSend(forward); err != nil {
 		return nil, err
 	}

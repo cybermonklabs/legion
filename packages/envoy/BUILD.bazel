@@ -520,6 +520,7 @@ filegroup(
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/deploy/scripts:__pkg__",
         "//packages/envoy/infra/aws/rendering:__pkg__",
+        "//packages/envoy/internal/singlenodetest/compose:__pkg__",
     ],
 )
 

@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "all_files", "go_test")
+
+all_files()
+
+go_test(
+    name = "compose_test",
+    size = "small",
+    srcs = ["compose_test.go"],
+    data = ["//packages/envoy:deploy_compose"],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/natscred",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)

@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "generation",
+    srcs = [
+        "generation.go",
+        "recovery.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/roleservice/generation",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+    ],
+)
+
+go_test(
+    name = "generation_test",
+    size = "small",
+    srcs = [
+        "anchor_test.go",
+        "fencing_test.go",
+        "generation_test.go",
+        "recovery_test.go",
+    ],
+    deps = [
+        ":generation",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/rolelease/leasetest",
+    ],
+)

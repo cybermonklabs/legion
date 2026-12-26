@@ -189,9 +189,7 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 				deps := Deps{Introspect: introspector(a), Now: func() time.Time { return now }}
 				decision, err := Decide(t.Context(), deps, nil, a.request(t, "nonce-of-this-connection"))
 				require.NoError(t, err)
-				want, err := natsgrant.Session("ses_a")
-				require.NoError(t, err)
-				require.Equal(t, want, decision.Grant)
+				require.Equal(t, sessionAnswerGrant(t, a), decision.Grant)
 				require.Equal(t, "session/ses_a", decision.Name)
 				require.Equal(t, lived.want(now, a), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
 				require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.ses_a")
@@ -218,9 +216,7 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 				deps := Deps{Introspect: introspector(job), Now: func() time.Time { return now }}
 				decision, err := Decide(t.Context(), deps, nil, job.request(t, "nonce-of-this-connection"))
 				require.NoError(t, err)
-				want, err := natsgrant.Session("ses_job")
-				require.NoError(t, err)
-				require.Equal(t, want, decision.Grant)
+				require.Equal(t, sessionAnswerGrant(t, job), decision.Grant)
 				require.Equal(t, "session/ses_job", decision.Name)
 				require.Equal(t, lived.want(now, job), decision.Expires, "the user expires %s after its decision", decision.Expires.Sub(now))
 			})
@@ -977,7 +973,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				req  Request
 				want Decision
 			}{
-				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
+				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: sessionAnswerGrant(t, a), Expires: now.Add(10 * time.Minute)}},
 				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}

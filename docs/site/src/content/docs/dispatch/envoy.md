@@ -1652,10 +1652,11 @@ deliveries in progress finish, then exits with a non-zero code so a restart poli
 ## Running Envoy on one machine
 
 `packages/envoy/deploy/compose/single-node.compose.yml` runs Envoy on one machine as production runs it, behind the NATS auth callout.
-It runs the auth service (`envoy-broker`) on a Postgres of its own, the machine's token issuer (`envoy-identity issuer`), one NATS server with JetStream, three one-shot jobs (`init`, which writes the setup's keys and passwords, the database job and the provisioning job), and the listener.
+It runs the auth service (`envoy-broker`) on a Postgres of its own, the machine's token issuer (`envoy-identity issuer`), one NATS server with JetStream, three one-shot jobs (`init`, which writes the setup's keys and passwords, the database job and the provisioning job), the role service (`envoy-role-service`), and the listener.
 The services talk over a Docker network of the setup's own.
 Only what a session on the machine needs is published, on `127.0.0.1` alone: the hub's client port (`NATS_PORT`, `422`), the auth service's port (`ENVOY_BROKER_PORT`, `930`), where a session trades its token, and the listener's port (`ENVOY_LISTENER_PORT`, `920`).
-Each is below 1024, where only root binds a port on Linux, so no local user can take one while its service is down and read the tokens a client sends it.
+Each published port is below 1024, where only root binds a port on Linux, so no local user can take one while its service is down and read the tokens a client sends it.
+The role service listens on `9040` only inside the setup's network; it publishes no host port.
 That closes the window with no key to manage and no edit to Dispatch's compose file, so the setup serves plain HTTP and NATS on loopback and no TLS; TLS stays the route if the setup ever runs on macOS or serves other hosts.
 The hub admits no connection that the auth service does not admit, and the listener serves no request that carries neither a session's broker token nor Dispatch's identity token.
 No GitHub or Slack webhook arrives, so no pull request or check events reach the sessions.
@@ -1710,7 +1711,13 @@ A full disk stops JetStream's writes, and every message send then fails until th
    Postgres starts, and the database job makes the auth service's database and the generation authority's, each with its own users, and sets each password from its file.
    The issuer writes each service's token, then the auth service starts.
    The provisioning job makes the listener's buckets as the hub's static user `buckets`, whose seed `init` wrote onto the job's own volume and whose grant is only what that step needs, then the declared stores through the callout, at one copy each, and the generation authority's first copy.
-   Then the listener starts.
+   Then the role service and listener start.
+   The role service reads its generation authority through the Postgres user `role_service` and its own password file.
+   It uses its own issuer token on two separate NATS connections: `role-service-rpc` handles requests and `role-service-storage` reads and writes durable state.
+   Neither connection uses the listener's or provisioning job's credential.
+   Only the role service, issuer and `init` mount its token volume.
+   The role service's `/readyz` stays at 503 until its authority and declared stores are readable and its generation is ready; `/healthz` remains available during that wait.
+   `ENVOY_ROLE_FIRST_USE_MOVES=false` leaves roles without a lease on the existing listener execution path; the setup enables no first lease before fan-out is available.
    `--wait` returns once each one-shot job has exited 0 and each service passes its health check.
    When something else on the machine uses one of the three ports, set another port below 1024 in `.env`, run the install script again, and use that port wherever a command or a setting below names the default.
 
@@ -1739,6 +1746,8 @@ A full disk stops JetStream's writes, and every message send then fails until th
 
    At each trade, the session's client sends the issuer's socket its current session id and the thumbprint of its key, which it keeps in `AGENT_SECRETS_KEY_DIR` (mode 0700).
    The issuer registers that id for a pod of its own at the auth service and answers a pod token, which the client trades for its broker token at once and keeps only in memory.
+   The broker gives these sessions its existing personless public-job credential (`BROKER_EXCHANGE_JOB_ACCOUNTS=system:serviceaccount:envoy:sessions=public`).
+   It names no private project: public role reads and sends are permitted, and a private project's are refused unless a separate reviewed policy explicitly grants that project.
    A session needs a release of its plugin whose client has the `issuer-socket` identity; an earlier release gets no credential on this setup.
    Run the sessions as the user you named to the install script, with the environment file's settings in their environment, and with no Docker access.
 
@@ -1757,12 +1766,14 @@ After a reboot, Docker starts each long-running service by itself, in no order, 
 An upgrade checks out the new release, copies its compose directory over the old one (`sudo cp <checkout>/packages/envoy/deploy/compose/* /opt/envoy-single-node/`, which leaves `.env` alone), sets `ENVOY_IMAGE_TAG` in `.env` to that release, runs the install script again and runs `docker compose -f single-node.compose.yml up -d --wait`, which runs the jobs again: each changes nothing that is in place, and the provisioning job makes what the new release declares.
 
 NATS keeps the event stream, Envoy's buckets and the role stores in the `envoy-single-node_nats-data` volume, and Postgres keeps the auth service's state and the generation authority in `envoy-single-node_postgres-data`.
-After you restore either volume, and after the machine stopped without a clean shutdown, raise the role holder generation before sessions use the setup again, with a recovery id of your own for each recovery:
+After you restore either volume, and after the machine stopped without a clean shutdown, stop the role service and listener and raise the role holder generation before sessions use the setup again, with a recovery id of your own for each recovery:
 
 ```sh
+docker compose -f single-node.compose.yml stop role-service listener
 docker compose -f single-node.compose.yml run --rm --no-deps --entrypoint envoy-infra provision \
   roles generation advance --recovery-id restore-$(date -u +%Y%m%dT%H%M%SZ) \
   --object 'postgres://role_generation@postgres:5432/role_generation?sslmode=disable&passfile=/run/envoy/database/pgpass'
+docker compose -f single-node.compose.yml up -d --wait
 ```
 
 `docker compose -f single-node.compose.yml down -v`, or a restore of the whole machine, is a new installation: its keys, passwords, stores and generation authority start again.

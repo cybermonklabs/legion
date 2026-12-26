@@ -8,12 +8,15 @@
 package topology
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The names of the stores the table declares.
@@ -23,6 +26,12 @@ const (
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
+	// RoleLeaseBucket holds role leases, admissions and generation records.
+	RoleLeaseBucket = "envoy_role_leases"
+	// RoleSuccessionBucket holds role succession links and checkpoints.
+	RoleSuccessionBucket = "envoy_role_succession"
+	// SenderBudgetBucket holds one record per sending session, expired by per-message TTL.
+	SenderBudgetBucket = "envoy_sender_budget"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -51,13 +60,14 @@ const measureMaxBytes = 1 << 20
 const ciEventsMaxBytes = 128_590 << 20
 
 type Store struct {
-	Stream    *nats.StreamConfig
-	Bucket    *nats.KeyValueConfig
-	Object    *nats.ObjectStoreConfig
-	Consumers []Consumer
-	Owner     string
-	Source    string
-	Limit     *ByteLimit
+	Stream             *nats.StreamConfig
+	Bucket             *nats.KeyValueConfig
+	Object             *nats.ObjectStoreConfig
+	Consumers          []Consumer
+	Owner              string
+	Source             string
+	Limit              *ByteLimit
+	AllowAtomicPublish bool
 }
 
 type Consumer struct {
@@ -136,6 +146,35 @@ func ciEventsLimit() *ByteLimit {
 		Budget:     72 * time.Hour,
 		Fill:       0.7,
 		Source:     "dispatch://INFRA-3663/artifact/github-design-md, 5.4 steps 1-2, every action as LINUX-2194's spec R17 asks; the loss of the oldest messages after a store outage of about three days, dispatch://LINUX-2194/comment/6a7a62ff-fc21-4dca-a795-abc92494bb0c",
+	}
+}
+
+func roleStore(bucket string) Store {
+	return Store{
+		Bucket: &nats.KeyValueConfig{
+			Bucket:   bucket,
+			History:  1,
+			Storage:  nats.FileStorage,
+			Replicas: 3,
+		},
+		AllowAtomicPublish: true,
+		Owner:              "dispatch://INFRA-8538",
+		Source:             "role lease and succession records: history 1, atomic batches, no age limit, no per-message TTL, rollups refused",
+	}
+}
+
+func senderBudgetStore() Store {
+	budget := bucketStream(&nats.KeyValueConfig{
+		Bucket:   SenderBudgetBucket,
+		History:  1,
+		Storage:  nats.FileStorage,
+		Replicas: 3,
+	})
+	budget.AllowMsgTTL = true
+	return Store{
+		Stream: &budget,
+		Owner:  "dispatch://INFRA-8632",
+		Source: "one compare-and-set record per sender; writes carry a per-message TTL of one refill time, so the bucket allows message TTLs and places no subject delete marker",
 	}
 }
 
@@ -277,7 +316,38 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
+		roleStore(RoleLeaseBucket),
+		roleStore(RoleSuccessionBucket),
+		{
+			Stream: &nats.StreamConfig{
+				Name:        native.MailboxStream,
+				Subjects:    []string{"notifications.envoy.mailbox.>"},
+				Retention:   nats.LimitsPolicy,
+				Storage:     nats.FileStorage,
+				Replicas:    3,
+				Discard:     nats.DiscardNew,
+				AllowMsgTTL: true,
+				Duplicates:  72 * time.Hour,
+				RePublish:   &nats.RePublish{Source: native.SessionMailboxPrefix + ">", Destination: native.SessionLivePrefix + ">"},
+			},
+			Owner:  "dispatch://INFRA-8538",
+			Source: "role mailbox copies and markers: no age limit, per-message TTL enabled, duplicate window at least 72 hours",
+		},
+		senderBudgetStore(),
 	}
+}
+
+func (s Store) ServedConfig() (jetstream.StreamConfig, error) {
+	raw, err := json.Marshal(s.Config())
+	if err != nil {
+		return jetstream.StreamConfig{}, err
+	}
+	var config jetstream.StreamConfig
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return jetstream.StreamConfig{}, err
+	}
+	config.AllowAtomicPublish = s.AllowAtomicPublish
+	return config, nil
 }
 
 func (s Store) Name() string {
@@ -292,7 +362,11 @@ func (s Store) Name() string {
 
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
-		return bucketStream(s.Bucket)
+		config := bucketStream(s.Bucket)
+		if s.Bucket.Bucket == RoleLeaseBucket || s.Bucket.Bucket == RoleSuccessionBucket {
+			config.AllowRollup = false
+		}
+		return config
 	}
 	if s.Object != nil {
 		return objectStream(s.Object)

@@ -104,3 +104,27 @@ test("source publication id preserves valid ids and distinguishes absent ids", (
     publicationDigest("ses_a", { kind: "msg_id", text: "id" }, "subject")
   );
 });
+
+test("envelope forwarding preserves optional generation and every present read state", () => {
+  const base = {
+    event_id: "event-a", source: "agent", source_event_id: "source-a",
+    topic: "notifications.agent._.ses_a", dedupe_key: "key-a", issued_at: 1,
+    payload_summary: "message", trace_id: "trace-a",
+  };
+  const absent = decodeEnvelope(JSON.stringify(base));
+  expect("holder_generation" in absent).toBe(false);
+  expect("read_state" in absent).toBe(false);
+  for (const generation of [0, 3]) {
+    for (const readState of ["", "unknown", "future-state"]) {
+      const carried = decodeEnvelope(JSON.stringify({ ...base, holder_generation: generation, holder_epoch: 9, read_state: readState }));
+      expect(carried.holder_generation).toBe(generation);
+      expect(carried.holder_epoch).toBe(9);
+      expect(carried.read_state).toBe(readState);
+      expect(JSON.parse(JSON.stringify(carried)).read_state).toBe(readState);
+    }
+  }
+  for (const generation of [-1, 0.5, "3"]) {
+    expect(() => decodeEnvelope(JSON.stringify({ ...base, holder_generation: generation }))).toThrow();
+  }
+  expect(() => decodeEnvelope(JSON.stringify({ ...base, read_state: 1 }))).toThrow();
+});

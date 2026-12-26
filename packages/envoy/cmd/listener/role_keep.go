@@ -602,8 +602,13 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	}
 	for {
 		published := cfg.now()
-		ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-			return publish(ctx, subject, item, msgID, keep)
+		var ack bus.StoredAck
+		err := withRolePayload(ctx, cfg, role, func(step context.Context) error {
+			var err error
+			ack, err = publishPastInProcess(step, cfg.clk(), func() (bus.StoredAck, error) {
+				return publish(step, subject, item, msgID, keep)
+			})
+			return err
 		})
 		ownSend = ownSend || ack.Resent || mayHaveStored(err)
 		if bus.Reconnected(ctx, err) {
@@ -614,6 +619,19 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		if !ack.Duplicate {
 			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
+		}
+		if publication, _ := ctx.Value(roleExecutionDigestKey{}).(string); publication != "" {
+			stored, _, err := readKeptRoleAt(ctx, cfg.client, role, ack.Sequence)
+			if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+				return fail(err)
+			}
+			if stored.Headers.Get(native.HeaderPublicationDigest) == publication {
+				frame, err := readRoleFrame(stored.Data)
+				if err != nil {
+					return fail(err)
+				}
+				return keptRoleCopy{item: frame.envelope(), until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence}, nil
+			}
 		}
 		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
 		if err != nil {
@@ -1561,7 +1579,7 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 	if err := lane.write(ctx, bus.KeptRoleCursor{Kept: kept, Claiming: stored.Sequence, DeadLetter: end.claim}); err != nil {
 		return false, false, err
 	}
-	published := end.publish(ctx)
+	published := withRolePayload(ctx, lane.cfg, lane.role, end.publish)
 	if published != nil && !forwardRefused(published) {
 		failure := fmt.Errorf("%s: %w", end.what, published)
 		if !bus.RequestUnsent(published) {

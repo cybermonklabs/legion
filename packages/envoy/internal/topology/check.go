@@ -114,14 +114,39 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 
 func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
 	declared := store.Config()
+	served, err := store.ServedConfig()
+	if err != nil {
+		return comparison[nats.StreamConfig]{}, err
+	}
 	deployed, err := legacyConfig[nats.StreamConfig](held)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	keys, err := keyDifferences(streamRules, held, declared.Metadata)
+	declaredMetadata := declared.Metadata
+	if streamNeedsIdentity(store.Name()) {
+		declaredMetadata = maps.Clone(declaredMetadata)
+		delete(declaredMetadata, bus.StreamIDMetadataKey)
+		if identity, ok := deployed.Metadata[bus.StreamIDMetadataKey]; ok {
+			if declaredMetadata == nil {
+				declaredMetadata = map[string]string{}
+			}
+			declaredMetadata[bus.StreamIDMetadataKey] = identity
+		}
+		declared.Metadata = declaredMetadata
+	}
+	keys, err := keyDifferences(streamRules, held, declaredMetadata)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
+	var atomic json.RawMessage
+	if served.AllowAtomicPublish {
+		atomic = json.RawMessage("true")
+	}
+	heldAtomic := held["allow_atomic"]
+	if !sameJSON(heldAtomic, atomic) && (served.AllowAtomicPublish || !sameJSON(heldAtomic, json.RawMessage("false"))) {
+		keys = append(keys, keyDifference{key: "allow_atomic", declared: showJSON(atomic), deployed: showJSON(heldAtomic), value: atomic})
+	}
+	slices.SortFunc(keys, func(a, b keyDifference) int { return strings.Compare(a.key, b.key) })
 	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: streamFields(declared, deployed), keys: keys}, nil
 }
 
@@ -233,6 +258,9 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if declared.MirrorDirect != deployed.MirrorDirect {
 		f.add("mirror_direct", declared.MirrorDirect, deployed.MirrorDirect, "", func(c *nats.StreamConfig) { c.MirrorDirect = declared.MirrorDirect })
 	}
+	if declared.AllowMsgTTL != deployed.AllowMsgTTL {
+		f.add("allow_msg_ttl", declared.AllowMsgTTL, deployed.AllowMsgTTL, refusedIf(deployed.AllowMsgTTL, serverRefuses("message TTL status can not be disabled")), func(c *nats.StreamConfig) { c.AllowMsgTTL = declared.AllowMsgTTL })
+	}
 	metadataFields(&f, declared.Metadata, deployed.Metadata, func(c *nats.StreamConfig) *map[string]string { return &c.Metadata })
 	if len(deployed.Sources) > 0 {
 		f.add("sources", none{}, sourceNames(deployed.Sources), "", func(c *nats.StreamConfig) { c.Sources = nil })
@@ -240,13 +268,31 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if deployed.Mirror != nil {
 		f.add("mirror", none{}, deployed.Mirror.Name, "", func(c *nats.StreamConfig) { c.Mirror = nil })
 	}
-	if deployed.RePublish != nil {
-		f.add("republish", none{}, deployed.RePublish.Source+" to "+deployed.RePublish.Destination, "", func(c *nats.StreamConfig) { c.RePublish = nil })
+	if declared.RePublish == nil && deployed.RePublish != nil ||
+		declared.RePublish != nil && (deployed.RePublish == nil || *declared.RePublish != *deployed.RePublish) {
+		f.add("republish", showRepublish(declared.RePublish), showRepublish(deployed.RePublish), "", func(c *nats.StreamConfig) {
+			c.RePublish = nil
+			if declared.RePublish != nil {
+				republish := *declared.RePublish
+				c.RePublish = &republish
+			}
+		})
 	}
 	if deployed.SubjectTransform != nil {
 		f.add("subject_transform", none{}, deployed.SubjectTransform.Source+" to "+deployed.SubjectTransform.Destination, "", func(c *nats.StreamConfig) { c.SubjectTransform = nil })
 	}
 	return f
+}
+
+func showRepublish(republish *nats.RePublish) any {
+	if republish == nil {
+		return none{}
+	}
+	shown := republish.Source + " to " + republish.Destination
+	if republish.HeadersOnly {
+		shown += " (headers only)"
+	}
+	return shown
 }
 
 func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
@@ -270,6 +316,11 @@ func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
 		if config.MaxAge > 0 && config.MaxAge < config.Duplicates {
 			config.Duplicates = config.MaxAge
 		}
+	}
+	if config.RePublish != nil && config.RePublish.Source == "" {
+		republish := *config.RePublish
+		republish.Source = ">"
+		config.RePublish = &republish
 	}
 	return config
 }
@@ -473,10 +524,10 @@ var streamRules = map[string]Rule{
 	"deny_purge":                declaredKey,
 	"allow_rollup_hdrs":         declaredKey,
 	"consumer_limits":           serverDefault(`{}`),
-	"allow_msg_ttl":             serverDefault(`false`).refusedOff("message TTL status can not be disabled"),
+	"allow_msg_ttl":             declaredKey,
 	"subject_delete_marker_ttl": serverDefault(""),
 	"allow_msg_counter":         serverDefault("").refusedAlways("stream configuration update can not change message counter setting"),
-	"allow_atomic":              serverDefault(""),
+	"allow_atomic":              declaredKey,
 	"allow_msg_schedules":       serverDefault("").refusedOff("message schedules can not be disabled"),
 	"persist_mode":              serverDefault("").refusedAlways("stream configuration update can not change persist mode"),
 	"allow_batched":             serverDefault(""),

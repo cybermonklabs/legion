@@ -1,0 +1,65 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+func TestLeaseReadRefusesMalformedClusterLeader(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		body        string
+		clusterName string
+		wantAbsent  bool
+		wantErr     bool
+	}{
+		{name: "standalone empty", body: `{"state":{}}`, wantAbsent: true},
+		{name: "cluster leader empty", clusterName: "hub", body: `{"state":{},"cluster":{"leader":"leader"}}`, wantAbsent: true},
+		{name: "missing cluster proof", clusterName: "hub", body: `{"state":{}}`, wantErr: true},
+		{name: "unnamed leader", clusterName: "hub", body: `{"state":{},"cluster":{"leader":""}}`, wantErr: true},
+		{name: "leader listed as replica", clusterName: "hub", body: `{"state":{},"cluster":{"leader":"follower","replicas":[{"name":"follower"}]}}`, wantErr: true},
+		{name: "retained literal lease", body: `{"state":{"subjects":{"$KV.envoy_role_leases.lease.1.reader":1}}}`},
+		{name: "retained subject count without page", clusterName: "hub", body: `{"total":1,"state":{},"cluster":{"leader":"leader"}}`},
+		{name: "missing state", body: `{}`, wantErr: true},
+		{name: "api error", body: `{"error":{"code":503,"err_code":10008,"description":"unavailable"}}`, wantErr: true},
+		{name: "invalid json", body: `{`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			absent, err := roleLeaseSubjectsAbsent([]byte(tc.body), tc.clusterName)
+			if (err != nil) != tc.wantErr || absent != tc.wantAbsent {
+				t.Fatalf("lease subjects absence = %t, %v; want absent %t, error %t", absent, err, tc.wantAbsent, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLeaseReadClusterRequiresNoRetainedLeaseBeforeFirstStamp(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	client := setupPublishTestClientOn(t, cluster.URL())
+	if client.Connection().ConnectedClusterName() == "" {
+		t.Fatal("cluster fixture connection holds no cluster identity")
+	}
+	listenertest.ProvisionRoleLease(t, cluster.URL(), 3)
+	ctx := testwait.Context(t)
+	runner := listenerRoleTurns(client, "cluster-lease-read")
+	if lease, err := runner.ReadLease(ctx, "cluster-reader"); err != nil || lease != nil {
+		t.Fatalf("empty cluster lease bucket = %+v, %v; want no lease", lease, err)
+	}
+	kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), rolelease.LeaseBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.PutWithin(ctx, "lease.1.cluster-reader", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.ReadLease(ctx, "cluster-reader"); err == nil {
+		t.Fatal("cluster retained lease key with no generation stamp read as no lease")
+	}
+}

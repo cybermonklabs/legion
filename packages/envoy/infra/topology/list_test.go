@@ -69,19 +69,36 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Positive(t, ci.MaxBytes)
 	require.NotEmpty(t, ci.Owner)
 	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
-	copies := listed.Stores[len(listed.Stores)-2]
+	byName := make(map[string]int, len(listed.Stores))
+	for i, row := range listed.Stores {
+		byName[row.Name] = i
+	}
+	copies := listed.Stores[byName["ENVOY_CI_COPIES"]]
 	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
 	require.Equal(t, "stream", copies.Kind)
 	require.Equal(t, "12h0m0s", copies.MaxAge)
 	require.Equal(t, 3, copies.Replicas)
 	require.Equal(t, int64(1_002_000_000_000), copies.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci"}, copies.Consumers)
-	receipts := listed.Stores[len(listed.Stores)-1]
+	receipts := listed.Stores[byName["ENVOY_CI_RECEIPTS"]]
 	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
+	require.Equal(t, "stream", receipts.Kind)
 	require.Equal(t, "72h0m0s", receipts.MaxAge)
 	require.Equal(t, 3, receipts.Replicas)
 	require.Equal(t, int64(303_000_000_000), receipts.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci-receipts"}, receipts.Consumers)
+	for name, kind := range map[string]string{"KV_envoy_role_leases": "bucket", "KV_envoy_role_succession": "bucket", "KV_envoy_sender_budget": "stream"} {
+		row := listed.Stores[byName[name]]
+		require.Equal(t, name, row.Name)
+		require.Equal(t, kind, row.Kind, name)
+		require.Equal(t, "0s", row.MaxAge, name)
+		require.Equal(t, 3, row.Replicas, name)
+	}
+	mailboxes := listed.Stores[byName["ENVOY_MAILBOXES"]]
+	require.Equal(t, "ENVOY_MAILBOXES", mailboxes.Name)
+	require.Equal(t, "stream", mailboxes.Kind)
+	require.Equal(t, "0s", mailboxes.MaxAge)
+	require.Equal(t, 3, mailboxes.Replicas)
 	require.Equal(t, "bucket", listed.Stores[0].Kind)
 }
 

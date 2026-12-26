@@ -100,6 +100,11 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
+		if f.cfg.roleTurns != nil {
+			_, err := f.cfg.forwardAndWait(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+			f.finish(forward, lateForwardFailure(f.cfg, forward, err))
+			continue
+		}
 		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
 		if err != nil {
 			f.finish(forward, err)
@@ -151,7 +156,11 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 
 func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-		ctx, cancel := clock.WithShownTimeout(clk, context.WithoutCancel(ctx), timeout)
+		parent := ctx
+		if step, _ := ctx.Value(rolePayloadStepKey{}).(*rolePayloadStep); step == nil {
+			parent = context.WithoutCancel(ctx)
+		}
+		ctx, cancel := clock.WithShownTimeout(clk, parent, timeout)
 		forward, err := client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
 		if err != nil {
 			cancel()

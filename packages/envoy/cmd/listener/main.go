@@ -1405,6 +1405,16 @@ func main() {
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
 	}
+	if edge == nil {
+		deliveryConfig.roleTurns = listenerRoleTurns(client, bus.ListenerSpelling(cfg.MachineID))
+		stopExecutor, err := startRoleExecutor(wakesCtx, cfg.MachineID, deliveryConfig)
+		if err != nil {
+			start.stepFailed(logger, "trusted role executor subscription failed", err, os.LookupEnv)
+			client.Conn.Close()
+			os.Exit(1)
+		}
+		client.AddDrainHook(func(context.Context) { stopExecutor() })
+	}
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
 

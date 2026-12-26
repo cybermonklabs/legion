@@ -32,11 +32,13 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/dispatch-events/step-recorded.json",
     "fixtures/envoy-native/dead-letter.json",
     "fixtures/envoy-native/envelope.json",
+    "fixtures/envoy-native/role-service.json",
     "fixtures/go-unicode-isspace.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
+    "fixtures/role-claim.json",
 ]
 
 bun_test(
@@ -118,6 +120,7 @@ bun_script_test(
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
+        "schemas/role-claim.schema.json",
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",
@@ -470,6 +473,8 @@ exports_files(
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
         "fixtures/envoy-native/role-chain.json",
+        "fixtures/envoy-native/role-lease-read.json",
+        "fixtures/envoy-native/role-service.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/transfer.json",
     ],
@@ -819,6 +824,12 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/role-claim.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # keep

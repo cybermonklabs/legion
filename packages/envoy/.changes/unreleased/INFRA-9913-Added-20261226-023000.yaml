@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Added the `envoy-role-service` binary (`cmd/role-service`, `internal/roleservice`, `rolelease`,
+  `roleturn`, `internal/senderbudget`) to the shared Envoy image and wired it into both the
+  one-machine Compose setup and `aws:RoleService`, behind separate `role-service-rpc` and
+  `role-service-storage` NATS callout grants and the `rolegeneration` authority. Added the
+  `envoy_role_leases`, `envoy_role_succession`, `ENVOY_MAILBOXES` and `envoy_sender_budget`
+  topology declarations, atomic-publish and message-TTL reconciliation, and trusted listener
+  execution for pre-first-lease role sends.
+time: 2026-12-26T02:30:00Z
+custom:
+    Issue: INFRA-9913

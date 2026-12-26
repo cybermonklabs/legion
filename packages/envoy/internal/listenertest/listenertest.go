@@ -67,10 +67,12 @@ func listenerDir() (string, error) {
 	return filepath.Join(filepath.Dir(file), "..", "..", "cmd", "listener"), nil
 }
 
-// Options is how Start starts a listener.
+// Options is how Start starts a listener. AdminNATSURL, where set, is the administrator's address
+// of a granted server, on which Start provisions what the listener's own credential may not create.
 type Options struct {
 	Binary        string
 	NATSURL       string
+	AdminNATSURL  string
 	MachineID     string
 	Token         string
 	PublicURL     bool
@@ -104,7 +106,11 @@ func Start(t testing.TB, options Options) *Listener {
 		binary = Binary(t, Build{})
 	}
 	if !options.Unprovisioned {
-		Provision(t, options.NATSURL, options.Env)
+		if options.AdminNATSURL != "" {
+			Provision(t, options.AdminNATSURL, replicasEnvOnly(options.Env))
+		} else {
+			Provision(t, options.NATSURL, options.Env)
+		}
 	}
 	held := cmdtest.HoldPort(t)
 	url := "http://127.0.0.1:" + strconv.Itoa(held.Port)

@@ -692,8 +692,13 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		keep.Since = time.UnixMilli(*item.KeptAt)
 	}
 	keep.Receipt = bus.KeptReceipt{}
-	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
+	var ack bus.StoredAck
+	err := withRolePayload(ctx, cfg, role, func(step context.Context) error {
+		var err error
+		ack, err = publishPastInProcess(step, cfg.clk(), func() (bus.StoredAck, error) {
+			return cfg.keepPublish(step, subject, kept, msgID, keep)
+		})
+		return err
 	})
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
@@ -748,13 +753,18 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	var failed error
 	for range 2 {
 		publishCtx, cancel := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
-		ack, err := publishPastInProcess(publishCtx, cfg.clk(), func() (bus.StoredAck, error) {
+		var ack bus.StoredAck
+		err := withRolePayload(publishCtx, cfg, role, func(step context.Context) error {
+			var err error
+			ack, err = publishPastInProcess(step, cfg.clk(), func() (bus.StoredAck, error) {
 			if faults.withdrawPublish != nil {
 				if err := faults.withdrawPublish(role); err != nil {
 					return bus.StoredAck{}, err
 				}
 			}
-			return cfg.keepPublish(publishCtx, subject, mark, msgID, keep)
+				return cfg.keepPublish(step, subject, mark, msgID, keep)
+			})
+			return err
 		})
 		if err != nil {
 			cancel()

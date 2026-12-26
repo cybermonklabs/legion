@@ -103,13 +103,16 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   key-value buckets the deployment's operator makes (Listener configuration, below).
 - `compose/single-node.compose.yml` — Envoy on one machine, behind the NATS auth callout: the auth
   service on a Postgres of its own, the token issuer (`envoy-identity issuer`), a JetStream NATS
-  of its own, the one-shot `init`, database and provisioning jobs, and the listener, on a Docker
-  network of its own that publishes only the hub's, the auth service's and the listener's ports, on
-  `127.0.0.1` and below 1024 (422, 930 and 920 by default). `compose/single-node-install.sh`
-  prepares the machine once, as root, for the sessions' OS user and the user who starts Dispatch;
-  it and `docker compose` run from a copy of `compose/` that only root can write, taken from the
-  release that `ENVOY_IMAGE_TAG` names. The site's Envoy page ("Running Envoy on one machine")
-  walks through it.
+  of its own, the one-shot `init`, database and provisioning jobs, the role service and the listener.
+  The role service keeps its generation authority in Postgres under its own database user and
+  has separate RPC and storage callout connections.
+  Sessions use the existing public job-account policy, which grants no private project.
+  The Docker network publishes only the hub's, the auth service's and the listener's ports, on
+  `127.0.0.1` and below 1024 (422, 930 and 920 by default).
+  `compose/single-node-install.sh` prepares the machine once, as root, for the sessions' OS user
+  and the user who starts Dispatch; it and `docker compose` run from a copy of `compose/` that
+  only root can write, taken from the release that `ENVOY_IMAGE_TAG` names.
+  The site's Envoy page ("Running Envoy on one machine") walks through it.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
 - `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a

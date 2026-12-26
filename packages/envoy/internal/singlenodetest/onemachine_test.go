@@ -1,8 +1,8 @@
 //go:build onemachine
 
 // Package singlenodetest is the scenario OneMachineComposeRoleSend: it runs the real
-// packages/envoy/deploy/compose/single-node.compose.yml and proves, case by case, what INFRA-7055's
-// roles-v-setups and this setup's setups-v-* checks ask of it without the role service.
+// packages/envoy/deploy/compose/single-node.compose.yml with the role service and proves, case by
+// case, what INFRA-7055's roles-v-setups and this setup's setups-v-* checks require.
 //
 // It runs on a disposable Linux machine with a rootful Docker Engine and Compose, passwordless
 // sudo, and bun with this checkout's node_modules: scripts/e2e/one-machine-compose-role-send.sh
@@ -100,16 +100,11 @@ const hubRefusal = "-ERR 'Authorization Violation'"
 
 // TestOneMachineComposeRoleSend brings the one-machine setup up once and runs each named case of
 // roles-v-setups and the setups-v-* checks as a subtest named by its row; restart, which stops the
-// whole setup, runs last. straight-send and restore skip, naming why, until the role service's
-// binary exists.
+// whole setup, runs last.
 func TestOneMachineComposeRoleSend(t *testing.T) {
 	s := bringUp(t)
-	t.Run("straight-send", func(t *testing.T) {
-		t.Skip("needs the role service, whose binary cmd/role-service is not built yet: no service of the setup answers a role send made straight to it")
-	})
-	t.Run("restore", func(t *testing.T) {
-		t.Skip("needs the role service, whose binary cmd/role-service is not built yet: no service of the setup serves at a generation after a restore")
-	})
+	t.Run("straight-send", s.straightSend)
+	t.Run("restore", s.restore)
 	t.Run("durable-write", s.durableWrite)
 	t.Run("running-hub", s.runningHub)
 	t.Run("callout", s.callout)
@@ -149,26 +144,42 @@ func (s *scenario) runningHub(t *testing.T) {
 }
 
 func (s *scenario) callout(t *testing.T) {
-	var connz struct {
-		Connections []struct {
-			IP   string `json:"ip"`
-			Name string `json:"name"`
-			User string `json:"authorized_user"`
-		} `json:"connections"`
-	}
-	s.monitorJSON(t, "/connz?auth=1&limit=1024", &connz)
 	listener := s.address(t, "listener")
-	var found []string
-	for _, connection := range connz.Connections {
-		if connection.IP != listener {
-			continue
+	roleService := s.address(t, "role-service")
+	wantRoleRPC := "role-service-rpc/" + roleServiceAccount
+	wantRoleStorage := "role-service-storage/" + roleServiceAccount
+	var listenerFound, roleRPCFound, roleStorageFound []string
+	require.True(t, testwait.Holds(30*time.Second, 500*time.Millisecond, func() bool {
+		var connz struct {
+			Connections []struct {
+				IP   string `json:"ip"`
+				Name string `json:"name"`
+				User string `json:"authorized_user"`
+			} `json:"connections"`
 		}
-		found = append(found, connection.Name)
-		require.Equal(t, "listener/"+machineID, connection.User,
-			"the listener's connection %q is not the auth callout's user for the listener of this machine", connection.Name)
-	}
-	require.NotEmpty(t, found, "the hub holds no connection from the listener's address %s", listener)
-	t.Logf("the listener's connections through the callout: %s", strings.Join(found, ", "))
+		s.monitorJSON(t, "/connz?auth=1&limit=1024", &connz)
+		listenerFound, roleRPCFound, roleStorageFound = nil, nil, nil
+		for _, connection := range connz.Connections {
+			switch connection.IP {
+			case listener:
+				listenerFound = append(listenerFound, connection.Name)
+				require.Equal(t, "listener/"+machineID, connection.User,
+					"the listener's connection %q is not the auth callout's user for the listener of this machine", connection.Name)
+			case roleService:
+				switch connection.User {
+				case wantRoleRPC:
+					roleRPCFound = append(roleRPCFound, connection.Name)
+				case wantRoleStorage:
+					roleStorageFound = append(roleStorageFound, connection.Name)
+				default:
+					t.Fatalf("the role service's connection %q used unexpected callout user %q", connection.Name, connection.User)
+				}
+			}
+		}
+		return len(listenerFound) > 0 && len(roleRPCFound) > 0 && len(roleStorageFound) > 0
+	}), "the hub lacked expected callout connections (listener=%v, role-rpc=%v, role-storage=%v)", listenerFound, roleRPCFound, roleStorageFound)
+	t.Logf("the listener's connections through the callout: %s; role-service RPC: %s; role-service storage: %s",
+		strings.Join(listenerFound, ", "), strings.Join(roleRPCFound, ", "), strings.Join(roleStorageFound, ", "))
 }
 
 func (s *scenario) databaseUser(t *testing.T) {
@@ -184,6 +195,15 @@ func (s *scenario) databaseUser(t *testing.T) {
 		require.Contains(t, answer, fmt.Sprintf("permission denied for database %q", user.other),
 			"%s's sign-in to %s was refused for another reason than its CONNECT grant", user.name, user.other)
 	}
+	roleObject := strings.TrimSpace(s.exec(t, "role-service", "printenv", "ENVOY_ROLE_GENERATION_OBJECT"))
+	require.Contains(t, roleObject, "postgres://role_service@postgres:5432/role_generation?", "role service does not use its own database user")
+	require.Contains(t, roleObject, "passfile=/run/envoy/database/pgpass", "role service does not use its own password file")
+	var active string
+	require.True(t, testwait.Holds(opBound, time.Second, func() bool {
+		active = s.superuserQuery(t, "postgres", "SELECT coalesce(string_agg(DISTINCT usename::text || '@' || datname::text, ','), '') FROM pg_stat_activity WHERE client_addr = '"+s.address(t, "role-service")+"'::inet")
+		return active != ""
+	}), "the runtime opened no authority connection under its own database identity")
+	require.Equal(t, "role_service@role_generation", active, "role service connected to Postgres under unexpected identity")
 }
 
 func (s *scenario) tokenFile(t *testing.T) {
@@ -260,14 +280,30 @@ func (s *scenario) tokenFile(t *testing.T) {
 		}
 		require.False(t, strings.HasPrefix(mount.Source, "/home/"+sessionsUser), "Dispatch mounts the session's home")
 	}
+	roleContainer := containers["role-service"]
+	require.True(t, roleContainer.State.Running, "the role service is not running")
+	require.Equal(t, s.settings["ENVOY_UID"]+":"+s.settings["ENVOY_GID"], roleContainer.Config.User, "role service runs under unexpected user")
+	require.Equal(t, []string{"envoy-role-service"}, roleContainer.Config.Entrypoint, "role service runs unexpected entrypoint")
+	roleMounts := map[string]string{}
+	for _, mount := range roleContainer.Mounts {
+		require.False(t, mount.RW, "role service has a writable mount %s", mount.Destination)
+		roleMounts[mount.Destination] = mount.Name
+	}
+	require.Equal(t, map[string]string{
+		"/run/envoy/token":    s.config.Volumes["role-service-token"].Name,
+		"/run/envoy/database": s.config.Volumes["role-service-database"].Name,
+	}, roleMounts, "role service mounts unexpected volumes")
+
 	for mount, want := range map[string][]string{
-		s.config.Volumes["listener-token"].Name:  {"init", "issuer", "listener"},
-		s.config.Volumes["provision-token"].Name: {"init", "issuer", "provision"},
-		s.config.Volumes["provision-seed"].Name:  {"init", "provision"},
-		s.config.Volumes["issuer-key"].Name:      {"init", "issuer"},
-		s.dispatchDir:                            {"dispatch", "issuer"},
-		s.settings["ENVOY_ACCOUNT_TOKEN_DIR"]:    {"dispatch", "issuer"},
-		s.socketDir:                              {"issuer"},
+		s.config.Volumes["listener-token"].Name:        {"init", "issuer", "listener"},
+		s.config.Volumes["provision-token"].Name:       {"init", "issuer", "provision"},
+		s.config.Volumes["role-service-token"].Name:    {"init", "issuer", "role-service"},
+		s.config.Volumes["role-service-database"].Name: {"database", "init", "role-service"},
+		s.config.Volumes["provision-seed"].Name:        {"init", "provision"},
+		s.config.Volumes["issuer-key"].Name:            {"init", "issuer"},
+		s.dispatchDir:                                  {"dispatch", "issuer"},
+		s.settings["ENVOY_ACCOUNT_TOKEN_DIR"]:          {"dispatch", "issuer"},
+		s.socketDir:                                    {"issuer"},
 	} {
 		slices.Sort(owners[mount])
 		require.Equal(t, want, owners[mount], "the containers that mount %s", mount)
@@ -278,6 +314,7 @@ func (s *scenario) tokenFile(t *testing.T) {
 		s.volumePath(t, "listener-token") + "/nats",
 		s.volumePath(t, "listener-token") + "/broker",
 		s.volumePath(t, "provision-token") + "/nats",
+		s.volumePath(t, "role-service-token") + "/nats",
 		s.volumePath(t, "provision-seed") + "/buckets.seed",
 		s.volumePath(t, "role-service-database") + "/pgpass",
 		s.volumePath(t, "issuer-key") + "/key.pem",
@@ -552,17 +589,24 @@ func (s *scenario) provisioningRerun(t *testing.T) {
 func (s *scenario) renewal(t *testing.T) {
 	client := s.startSession(t)
 	session := "renewal-" + word(t)
+	role := "renewal-role-" + word(t)
 	first := s.call(t, client, session)
 	require.Equal(t, 2, first.Status/100, "the listener refused the session's first broker token: %d %s", first.Status, first.Body)
+	firstRole, _ := s.answeredRole(t, client, session, role, "renewal-first-"+word(t))
 	traded := time.Now()
 	registered := s.registrationEnd(t, session)
 	require.Positive(t, registered, "the session's first trade registered no session %s", session)
 	end := parseTime(t, first.ExpiresAt, "the end of the session's first access token")
-	listenerStarted := parseTime(t, s.containers(t)["listener"].State.StartedAt, "the listener's start")
+	containers := s.containers(t)
+	listenerStarted := parseTime(t, containers["listener"].State.StartedAt, "the listener's start")
+	roleBefore := containers["role-service"]
+	roleStarted := parseTime(t, roleBefore.State.StartedAt, "the role service's start")
+	roleOldToken := strings.TrimSpace(mustSudo(t, "cat", s.volumePath(t, "role-service-token")+"/nats"))
+	roleTokenEnd := tokenEnd(t, roleOldToken)
 	require.False(t, s.dispatchEnd.IsZero(), "token-file did not record Dispatch's first listener token")
 	dispatchBefore := s.dispatchContainer(t)
 	dispatchStarted := parseTime(t, dispatchBefore.State.StartedAt, "Dispatch's start")
-	for _, other := range []time.Time{traded.Add(issuerLifetime), listenerStarted.Add(2 * issuerLifetime), s.dispatchEnd, dispatchStarted.Add(issuerLifetime)} {
+	for _, other := range []time.Time{traded.Add(issuerLifetime), listenerStarted.Add(2 * issuerLifetime), roleStarted.Add(issuerLifetime), roleTokenEnd, s.dispatchEnd, dispatchStarted.Add(issuerLifetime)} {
 		if other.After(end) {
 			end = other
 		}
@@ -575,6 +619,15 @@ func (s *scenario) renewal(t *testing.T) {
 	require.NotEqual(t, first.Token, second.Token, "the session presented its first access token again, after it ended")
 	renewed := s.registrationEnd(t, session)
 	require.Greater(t, renewed, registered, "the session's registration did not move at its trade")
+	roleCurrentToken := strings.TrimSpace(mustSudo(t, "cat", s.volumePath(t, "role-service-token")+"/nats"))
+	require.NotEqual(t, roleOldToken, roleCurrentToken, "the issuer did not renew the role service's token")
+	require.True(t, tokenEnd(t, roleCurrentToken).After(time.Now()), "the role service's renewed token is already expired")
+	s.roleReady(t, readyBound)
+	secondRole, _ := s.answeredRole(t, client, session, role, "renewal-second-"+word(t))
+	require.NotEqual(t, firstRole.Token, secondRole.Token, "the session reused its expired access token for the renewed role send")
+	roleAfter := s.containers(t)["role-service"]
+	require.Equal(t, roleBefore.State.StartedAt, roleAfter.State.StartedAt, "role service restarted during token renewal")
+	require.Equal(t, roleBefore.RestartCount, roleAfter.RestartCount, "role service restarted during token renewal")
 	s.dispatchRenewal(t, client, session)
 	dispatchAfter := s.dispatchContainer(t)
 	require.Equal(t, dispatchBefore.State.StartedAt, dispatchAfter.State.StartedAt, "Dispatch restarted during token renewal")
@@ -586,6 +639,8 @@ func (s *scenario) renewal(t *testing.T) {
 	require.Equal(t, 2, switched.Status/100, "the listener refused the broker token of the session's new id: %d %s", switched.Status, switched.Body)
 	require.NotEqual(t, second.Token, switched.Token, "the session's new id presented its old id's access token")
 	require.Positive(t, s.registrationEnd(t, cleared), "the trade under the new id registered no session %s", cleared)
+	switchedRole, _ := s.answeredRole(t, client, cleared, role, "renewal-cleared-"+word(t))
+	require.NotEqual(t, secondRole.Token, switchedRole.Token, "the new session id reused the previous session's token for role send")
 
 	var listed filesReply
 	client.do(t, map[string]any{"op": "files", "dir": "/home/" + sessionsUser}, &listed)
@@ -599,8 +654,10 @@ func (s *scenario) renewal(t *testing.T) {
 func (s *scenario) restart(t *testing.T) {
 	client := s.startSession(t)
 	session := "restart-" + word(t)
+	role := "restart-role-" + word(t)
 	before := s.call(t, client, session)
 	require.Equal(t, 2, before.Status/100, "the listener refused the session's broker token before the stop: %d %s", before.Status, before.Body)
+	beforeRole, _ := s.answeredRole(t, client, session, role, "restart-before-"+word(t))
 	accessEnd := parseTime(t, before.ExpiresAt, "the end of the access token the session traded before the stop")
 	containers := s.containers(t)
 	oneShots := map[string]string{}
@@ -623,6 +680,7 @@ func (s *scenario) restart(t *testing.T) {
 			started = append(started, service)
 		}
 	}
+	require.Contains(t, started, "role-service", "role service is not a long-running container started by Docker alone")
 	t.Logf("started with docker alone, in this order: %s", strings.Join(started, ", "))
 	s.waitReady(t, readyBound, "after the restart")
 	waitPast(t, accessEnd.Add(5*time.Second), "the end of the access token the session traded before the stop")
@@ -630,6 +688,8 @@ func (s *scenario) restart(t *testing.T) {
 	after := s.call(t, client, session)
 	require.Equal(t, 2, after.Status/100, "after the restart, the listener refused the session's current broker token: %d %s", after.Status, after.Body)
 	require.NotEqual(t, before.Token, after.Token, "the session presented the access token it traded before the stop")
+	afterRole, _ := s.answeredRole(t, client, session, role, "restart-after-"+word(t))
+	require.NotEqual(t, beforeRole.Token, afterRole.Token, "the session reused its pre-restart token for the post-restart role send")
 	now := s.containers(t)
 	for service, startedAt := range oneShots {
 		require.Equal(t, startedAt, now[service].State.StartedAt, "the one-shot service %s ran again", service)

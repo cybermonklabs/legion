@@ -114,10 +114,14 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 	if err != nil {
 		return false, err
 	}
+	unclustered := false
+	if clusterConn, ok := api.Requests.(interface{ ConnectedClusterName() string }); ok {
+		unclustered = clusterConn.ConnectedClusterName() == ""
+	}
 	cluster := page.Cluster
-	if cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
+	if !(cluster == nil && unclustered) && (cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
 		return peer != nil && peer.Name == cluster.Leader
-	}) {
+	})) {
 		return false, errors.New("the copy of the stream that answered is not its leader")
 	}
 	return page.State.Subjects[subject] > 0, nil

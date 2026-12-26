@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -11,6 +12,8 @@ type RoleChainRequest struct {
 	Kind         string
 	Session      string
 	Continuation string
+	Role         string
+	Subject      string
 }
 
 type RoleChainRow struct {
@@ -24,6 +27,8 @@ type RoleChainAnswer struct {
 	Outcome      string
 	Rows         []RoleChainRow
 	Continuation string
+	StreamID     string
+	Sequence     uint64
 	RetryAfterMs uint64
 	Reason       string
 }
@@ -39,13 +44,31 @@ func (e *RoleChainRequestError) Error() string {
 
 func (e *RoleChainRequestError) Unwrap() error { return e.Err }
 
-var roleChainRequestFields = []string{"protocol", "kind", "session", "continuation"}
+var roleChainRequestFields = map[string][]string{
+	RoleChainKindChain:          {"protocol", "kind", "session", "continuation"},
+	RoleChainKindSweepWatermark: {"protocol", "kind", "role", "subject"},
+}
 
 var roleChainOutcomeFields = map[string][]string{
 	RoleChainOutcomePage:        {"rows", "continuation"},
 	RoleChainOutcomeRestart:     nil,
+	RoleChainOutcomeWatermark:   {"stream_id", "sequence"},
 	RoleChainOutcomeUnavailable: {"retry_after_ms"},
 	RoleChainOutcomeRefused:     {"reason"},
+}
+
+type roleChainField struct {
+	name  string
+	given bool
+}
+
+func roleChainFieldBeside(what, form string, named []string, fields []roleChainField) error {
+	for _, field := range fields {
+		if field.given && !slices.Contains(named, field.name) {
+			return fmt.Errorf("native: role chain %s: %s beside %s", what, field.name, form)
+		}
+	}
+	return nil
 }
 
 const roleChainRowBlank = `{"successor":"","predecessor":"","effective_end":"","state":""}`
@@ -62,6 +85,12 @@ func appendRoleChainContinuation(out []byte, continuation string) []byte {
 		return append(out, "null"...)
 	}
 	return appendJSONString(out, continuation)
+}
+
+func roleMailboxOf(subject, role string) bool {
+	project, _, _ := strings.Cut(strings.TrimPrefix(subject, RoleMailboxPrefix), ".")
+	built, err := RoleMailboxSubject(project, role)
+	return err == nil && built == subject
 }
 
 func DecodeRoleChainRequest(raw []byte) (RoleChainRequest, error) {
@@ -83,8 +112,15 @@ func DecodeRoleChainRequest(raw []byte) (RoleChainRequest, error) {
 	if !slices.Contains(roleChainKinds, kind) {
 		return refuse(RoleChainRefusalUnknownKind, fmt.Errorf("native: role chain request: kind %q", kind))
 	}
-	r.keys(roleChainRequestFields)
-	request := RoleChainRequest{Kind: kind, Session: r.session("session"), Continuation: r.roleChainContinuation()}
+	r.keys(roleChainRequestFields[kind])
+	request := RoleChainRequest{Kind: kind}
+	switch kind {
+	case RoleChainKindChain:
+		request.Session, request.Continuation = r.session("session"), r.roleChainContinuation()
+	case RoleChainKindSweepWatermark:
+		request.Role = r.matching("role", ValidSubjectToken, "one subject token")
+		request.Subject = r.matching("subject", func(subject string) bool { return roleMailboxOf(subject, request.Role) }, "a role mailbox subject of its role")
+	}
 	if err := r.failed(); err != nil {
 		return refuse(RoleChainRefusalMalformed, err)
 	}
@@ -92,13 +128,29 @@ func DecodeRoleChainRequest(raw []byte) (RoleChainRequest, error) {
 }
 
 func EncodeRoleChainRequest(req RoleChainRequest) ([]byte, error) {
-	if req.Kind != RoleChainKindChain {
+	fields, ok := roleChainRequestFields[req.Kind]
+	if !ok {
 		return nil, fmt.Errorf("native: role chain request: kind %q", req.Kind)
+	}
+	if err := roleChainFieldBeside("request", req.Kind, fields, []roleChainField{
+		{"session", req.Session != ""},
+		{"continuation", req.Continuation != ""},
+		{"role", req.Role != ""},
+		{"subject", req.Subject != ""},
+	}); err != nil {
+		return nil, err
 	}
 	out := strconv.AppendInt([]byte(`{"protocol":`), RoleChainProtocol, 10)
 	out = appendJSONString(append(out, `,"kind":`...), req.Kind)
-	out = appendJSONString(append(out, `,"session":`...), req.Session)
-	out = append(appendRoleChainContinuation(append(out, `,"continuation":`...), req.Continuation), '}')
+	switch req.Kind {
+	case RoleChainKindChain:
+		out = appendJSONString(append(out, `,"session":`...), req.Session)
+		out = appendRoleChainContinuation(append(out, `,"continuation":`...), req.Continuation)
+	case RoleChainKindSweepWatermark:
+		out = appendJSONString(append(out, `,"role":`...), req.Role)
+		out = appendJSONString(append(out, `,"subject":`...), req.Subject)
+	}
+	out = append(out, '}')
 	if _, err := DecodeRoleChainRequest(out); err != nil {
 		return nil, err
 	}
@@ -121,8 +173,8 @@ func (r *recordReader) roleChainRow(i int, value []byte) RoleChainRow {
 
 func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest) {
 	switch {
-	case req.Session == "":
-		r.fail("a page answers no request")
+	case req.Kind != RoleChainKindChain:
+		r.fail("a page answers no chain request")
 		return
 	case a.Continuation != "" && len(a.Rows) == 0:
 		r.fail("a continuation beside no row")
@@ -178,9 +230,15 @@ func DecodeRoleChainAnswer(raw []byte, req RoleChainRequest) (RoleChainAnswer, e
 				checkRoleChainPage(r, answer, req)
 			}
 		case RoleChainOutcomeRestart:
-			if req.Session == "" || req.Continuation == "" {
+			if req.Kind != RoleChainKindChain || req.Continuation == "" {
 				r.fail("a restart answers no continued request")
 			}
+		case RoleChainOutcomeWatermark:
+			if req.Kind != RoleChainKindSweepWatermark {
+				r.fail("a watermark answers no sweep_watermark request")
+			}
+			answer.StreamID = r.matching("stream_id", isRandomID, "32 lowercase hexadecimal characters")
+			answer.Sequence = r.integer("sequence", JSONSequenceMax)
 		case RoleChainOutcomeUnavailable:
 			answer.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
 		case RoleChainOutcomeRefused:
@@ -210,18 +268,15 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 	if !ok {
 		return nil, fmt.Errorf("native: role chain answer: unknown outcome %q", a.Outcome)
 	}
-	for _, extra := range []struct {
-		field string
-		given bool
-	}{
+	if err := roleChainFieldBeside("answer", a.Outcome, fields, []roleChainField{
 		{"rows", a.Rows != nil},
 		{"continuation", a.Continuation != ""},
+		{"stream_id", a.StreamID != ""},
+		{"sequence", a.Sequence != 0},
 		{"retry_after_ms", a.RetryAfterMs != 0},
 		{"reason", a.Reason != ""},
-	} {
-		if extra.given && !slices.Contains(fields, extra.field) {
-			return nil, fmt.Errorf("native: role chain answer: %s beside %s", extra.field, a.Outcome)
-		}
+	}); err != nil {
+		return nil, err
 	}
 	out := strconv.AppendInt([]byte(`{"protocol":`), RoleChainProtocol, 10)
 	out = appendJSONString(append(out, `,"outcome":`...), a.Outcome)
@@ -238,6 +293,9 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 			}
 		}
 		out = appendRoleChainContinuation(append(out, `],"continuation":`...), a.Continuation)
+	case RoleChainOutcomeWatermark:
+		out = appendJSONString(append(out, `,"stream_id":`...), a.StreamID)
+		out = strconv.AppendUint(append(out, `,"sequence":`...), a.Sequence, 10)
 	case RoleChainOutcomeUnavailable:
 		out = strconv.AppendUint(append(out, `,"retry_after_ms":`...), a.RetryAfterMs, 10)
 	case RoleChainOutcomeRefused:

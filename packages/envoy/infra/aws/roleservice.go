@@ -20,6 +20,7 @@ type RoleServiceArgs struct {
 	NatsUrls     pulumi.StringArrayInput `pulumi:"natsUrls"`
 	NatsAudience string                  `pulumi:"natsAudience"`
 
+	TaskRoleArn              pulumi.StringInput `pulumi:"taskRoleArn"`
 	ProvisionTaskRoleArn     pulumi.StringInput `pulumi:"provisionTaskRoleArn"`
 	AuthorityEndpoint        pulumi.StringInput `pulumi:"authorityEndpoint"`
 	AuthorityResourceId      pulumi.StringInput `pulumi:"authorityResourceId"`
@@ -44,6 +45,9 @@ type RoleService struct {
 	ProvisionTaskDefinitionArn pulumi.StringOutput `pulumi:"provisionTaskDefinitionArn"`
 	ProvisionLogGroupName      pulumi.StringOutput `pulumi:"provisionLogGroupName"`
 	NatsProvisioned            pulumi.StringOutput `pulumi:"natsProvisioned"`
+	TaskDefinitionArn          pulumi.StringOutput `pulumi:"taskDefinitionArn"`
+	ServiceArn                 pulumi.StringOutput `pulumi:"serviceArn"`
+	LogGroupName               pulumi.StringOutput `pulumi:"logGroupName"`
 }
 
 func (args *RoleServiceArgs) validate(name string) error {
@@ -51,7 +55,7 @@ func (args *RoleServiceArgs) validate(name string) error {
 		return err
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
-		return core.InputErrorf("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: the provisioning job runs the Envoy image's envoy-infra and envoy-identity", args.Image)
+		return core.InputErrorf("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: the provisioning job and role service run the Envoy image's envoy-infra, envoy-role-service and envoy-identity", args.Image)
 	}
 	if err := rendering.CheckNatsAudience("natsAudience", args.NatsAudience); err != nil {
 		return err
@@ -61,6 +65,7 @@ func (args *RoleServiceArgs) validate(name string) error {
 		set   bool
 	}{
 		{"natsUrls", args.NatsUrls != nil}, {"provisionTaskRoleArn", args.ProvisionTaskRoleArn != nil},
+		{"taskRoleArn", args.TaskRoleArn != nil},
 		{"authorityEndpoint", args.AuthorityEndpoint != nil}, {"authorityResourceId", args.AuthorityResourceId != nil},
 		{"authoritySecurityGroupId", args.AuthoritySecurityGroupId != nil},
 		{"hubFileSystemId", args.HubFileSystemId != nil}, {"clusterArn", args.ClusterArn != nil},
@@ -71,20 +76,24 @@ func (args *RoleServiceArgs) validate(name string) error {
 			return core.InputErrorf(in.input, "%s is required: the provisioning job runs in your cluster and network, as its own task role, against the hub and the authority", in.input)
 		}
 	}
+	if runtime, ok := args.TaskRoleArn.(pulumi.String); ok {
+		if provision, ok := args.ProvisionTaskRoleArn.(pulumi.String); ok && runtime == provision {
+			return core.InputErrorf("taskRoleArn", "taskRoleArn must differ from provisionTaskRoleArn: the runtime cannot use the provisioner's credentials")
+		}
+	}
 	if err := checkRoleSettings(true, args.PermissionsBoundaryArn, args.IamPath, args.NamePrefix); err != nil {
 		return err
 	}
-	if err := checkRoleNames(name+"-provision", madeRoles(true, false), args.NamePrefix); err != nil {
-		return err
+	for _, roleName := range []string{name, name + "-provision"} {
+		if err := checkRoleNames(roleName, madeRoles(true, false), args.NamePrefix); err != nil {
+			return err
+		}
 	}
 	return refuseServiceTag(args.BaseTags)
 }
 
-// NewRoleService registers the role service's component: the shared provisioning job, a run-once task as the task role
-// it is given, with its own token writer, which makes the listener's copied buckets as the hub's buckets user, the
-// declared stores and the generation authority, and runs again when its task definition, the hub's file system or the
-// authority's endpoint changes. Only its execution role reads the buckets user's seed. The listener and Dispatch wait on
-// its natsProvisioned output.
+// NewRoleService provisions the hub and authority before starting the production runtime with its own task role.
+// NatsProvisioned depends only on provisioning, so the hub's other clients can depend on it without a runtime cycle.
 func NewRoleService(ctx *pulumi.Context, name string, args *RoleServiceArgs, opts ...pulumi.ResourceOption) (*RoleService, error) {
 	if err := refuseSeededName(roleServiceType, name); err != nil {
 		return nil, err
@@ -173,6 +182,74 @@ func NewRoleService(ctx *pulumi.Context, name string, args *RoleServiceArgs, opt
 	if err != nil {
 		return nil, err
 	}
+	runtimeTags := serviceTags(args.BaseTags, name)
+	runtimeExecution, runtimePolicies, err := newTaskRole(ctx, name+"-execution-role", roleSettings{
+		boundary: args.PermissionsBoundaryArn, path: args.IamPath, namePrefix: args.NamePrefix,
+	}, []string{ecsTaskExecutionPolicy}, runtimeTags, child)
+	if err != nil {
+		return nil, err
+	}
+	runtimeRole := pulumi.All(args.TaskRoleArn, args.ProvisionTaskRoleArn).ApplyT(func(v []any) (string, error) {
+		arn := v[0].(string)
+		if arn == v[1].(string) {
+			return "", core.InputErrorf("taskRoleArn", "taskRoleArn must differ from provisionTaskRoleArn: the runtime cannot use the provisioner's credentials")
+		}
+		return arn, nil
+	}).(pulumi.StringOutput)
+	runtimeRoleName := runtimeRole.ApplyT(roleNameOf).(pulumi.StringOutput)
+	runtimeIdentity, err := newInlinePolicy(ctx, name+"-sts-identity-token", runtimeRoleName, pulumi.String(identityTokenPolicy(args.NatsAudience)), child)
+	if err != nil {
+		return nil, err
+	}
+	runtimeConnect, err := newInlinePolicy(ctx, name+"-database-connect", runtimeRoleName,
+		pulumi.All(account, region, args.AuthorityResourceId).ApplyT(func(v []any) string {
+			return policyDocument(allow("rds-db:connect",
+				"arn:aws:rds-db:"+v[1].(string)+":"+v[0].(string)+":dbuser:"+v[2].(string)+"/"+rendering.AuthorityServiceUser))
+		}).(pulumi.StringOutput), child)
+	if err != nil {
+		return nil, err
+	}
+	runtimeLogs, err := newLogGroup(ctx, name+"-log-group", "/ecs/"+args.NamePrefix+name,
+		orInt(args.LogRetentionDays, defaultLogRetentionDays), runtimeTags, child)
+	if err != nil {
+		return nil, err
+	}
+	runtimeDefinitions := pulumi.All(args.NatsUrls.ToStringArrayOutput(), args.AuthorityEndpoint, runtimeLogs.Name, region).ApplyT(func(v []any) (string, error) {
+		return rendering.RoleServiceContainerDefinitions(rendering.RoleService{
+			Image: args.Image, Audience: args.NatsAudience, NatsURLs: v[0].([]string),
+			AuthorityAddress: rendering.AuthorityServiceAddress(v[1].(string)),
+			LogGroup:         v[2].(string), Region: v[3].(string),
+		})
+	}).(pulumi.StringOutput)
+	runtimeArgs := fargateTask{
+		family: args.NamePrefix + name, cpu: "256", memory: "512",
+		executionRoleArn: runtimeExecution.Arn, taskRoleArn: runtimeRole,
+		containerDefinitions: runtimeDefinitions, tags: runtimeTags,
+	}.args()
+	runtimeArgs.Volumes = scratchVolumes(rendering.NatsTokenVolume)
+	runtimeTask, err := ecs.NewTaskDefinition(ctx, name+"-task", runtimeArgs,
+		append(slices.Clip(child), pulumi.DependsOn(append(runtimePolicies, runtimeIdentity, runtimeConnect)))...)
+	if err != nil {
+		return nil, err
+	}
+	service, err := ecs.NewService(ctx, name+"-service", &ecs.ServiceArgs{
+		Cluster: args.ClusterArn, TaskDefinition: runtimeTask.Arn, DesiredCount: pulumi.Int(1),
+		LaunchType: pulumi.String("FARGATE"), AvailabilityZoneRebalancing: pulumi.String("DISABLED"),
+		DeploymentMaximumPercent: pulumi.Int(200), DeploymentMinimumHealthyPercent: pulumi.Int(100),
+		DeploymentCircuitBreaker: ecs.ServiceDeploymentCircuitBreakerArgs{Enable: pulumi.Bool(true), Rollback: pulumi.Bool(true)},
+		WaitForSteadyState:       pulumi.Bool(true),
+		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
+			Subnets: pulumi.StringArray(args.SubnetIds), SecurityGroups: pulumi.StringArray{args.SecurityGroupId},
+			AssignPublicIp: pulumi.Bool(false),
+		},
+		Tags: runtimeTags,
+	}, append(slices.Clip(child),
+		pulumi.DependsOn(append([]pulumi.Resource{runtimeTask, run}, authority...)),
+		pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))...)
+	if err != nil {
+		return nil, err
+	}
+	comp.TaskDefinitionArn, comp.ServiceArn, comp.LogGroupName = runtimeTask.Arn, service.ID().ToStringOutput(), runtimeLogs.Name
 	comp.ProvisionTaskDefinitionArn = task.Arn
 	comp.ProvisionLogGroupName = logs.Name
 	comp.NatsProvisioned = pulumi.All(run.ID(), task.Arn).ApplyT(func(v []any) string { return v[1].(string) }).(pulumi.StringOutput)

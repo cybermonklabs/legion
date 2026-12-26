@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -115,7 +116,7 @@ func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
-	case req.Password != "" && (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser || req.User == string(config.NATSCaptureRead)):
+	case req.Password != "" && (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser || req.User == string(config.NATSCaptureRead) || req.User == natscred.RoleRPCUser || req.User == natscred.RoleStorageUser):
 		return credentialService
 	case req.User == natscred.ClickHouseUser && req.Password != "":
 		return credentialClickHouse
@@ -128,7 +129,18 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	case config.NATSDispatch:
 		return withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite())
 	case config.NATSListener:
-		return withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
+		grant := natsgrant.Listener(entry.MachineID)
+		if entry.AllProjects {
+			executor, err := natsgrant.ListenerExecutor(entry.MachineID)
+			if err != nil {
+				return natsgrant.Permissions{}
+			}
+			grant.Publish = append(grant.Publish, executor.Publish...)
+			grant.Subscribe = append(grant.Subscribe, executor.Subscribe...)
+			grant.PublishDeny = append(grant.PublishDeny, executor.PublishDeny...)
+			grant.SubscribeDeny = append(grant.SubscribeDeny, executor.SubscribeDeny...)
+		}
+		return withPublish(grant, natsgrant.PrivateProjectsRead())
 	case config.NATSWebhookListener:
 		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSIntakeReceiver:
@@ -162,6 +174,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerDrill()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
+	case config.NATSRoleRPC:
+		return natsgrant.RoleRPC()
+	case config.NATSRoleStorage:
+		return natsgrant.RoleStorage()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -204,9 +220,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // over req's nonce and while Dispatch does not hold the person its token names (decideSession); a
 // service with its kind's grant, held to its projects (scopeGrant), once its platform token
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
-// its account is listed in services in an entry for the CONNECT user it sent, natscred.StepDownUser
-// for a stepdown entry and natscred.ServiceUser for every other, that names the token's issuer
-// (decideService). The operator entry's grant is the writer hold's phase's (decideOperator), and
+// its account is listed in services in an entry whose User matches CONNECT and whose issuer
+// matches the verified platform token (decideService).
+// The operator entry's grant is the writer hold's phase's (decideOperator), and
 // every other client it would admit is refused while the hold row cannot be read
 // (outsideTheHold); either reads the row once, after the credential verified, so a client refused
 // for its credential costs the broker's Postgres nothing. A session's answer is held to its
@@ -323,6 +339,28 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if err != nil {
 		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
 	}
+	if answer.BindingGeneration < 0 || uint64(answer.BindingGeneration) > native.JSONSequenceMax {
+		return Decision{}, refuse(labelNotASession, "token names an invalid binding generation")
+	}
+	scope := native.CanonicalScope{
+		Scope: caller.ProjectScope, ReadOnly: caller.ReadOnly, ApproveOnly: caller.ApproveOnly,
+		Projects: caller.Projects, Owner: answer.Owner, BindingGeneration: uint64(answer.BindingGeneration),
+	}
+	if _, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &scope}); err != nil || scope.Scope == native.RoleScopeAll {
+		return Decision{}, refuse(labelNotASession, "token names no canonical session authority")
+	}
+	contextID, err := native.ContextID(caller.Session, scope.Scope, scope.ReadOnly, scope.Projects, scope.Owner, scope.BindingGeneration)
+	if err != nil {
+		return Decision{}, refuse(labelNotASession, "token authority has no context")
+	}
+	roleGrant, err := natsgrant.RoleSession(caller.Session, contextID)
+	if err != nil {
+		return Decision{}, refuse(labelBadSessionID, "session id is not valid for role requests")
+	}
+	grant.Publish = append(grant.Publish, roleGrant.Publish...)
+	grant.Subscribe = append(grant.Subscribe, roleGrant.Subscribe...)
+	grant.PublishDeny = append(grant.PublishDeny, roleGrant.PublishDeny...)
+	grant.SubscribeDeny = append(grant.SubscribeDeny, roleGrant.SubscribeDeny...)
 	if caller.Held {
 		return Decision{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
 	}

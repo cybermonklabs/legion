@@ -1,6 +1,7 @@
 package listenertest
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -14,17 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Provision creates, on the test's own server at uri, every bucket a listener copies and the
-// marker that says the server is a fixture's (bustest.Provision), at the copies the listener's
-// environment env asks for (ENVOY_NATS_REPLICAS, else one), as the operator's `envoy-infra
-// buckets` does before a deployment's first listener starts: no listener creates one, and a
-// listener started without them waits at its start. It acts once per server, so a test that
-// deletes a bucket and starts a listener again on the same server finds the bucket still missing.
-// It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
-// one, and closes that connection before it returns, so the listener finds the server's
-// connections as the test left them.
+// marker that says the server is a fixture's (bustest.Provision), and the role lease bucket the
+// topology declares, at the copies the listener's environment env asks for
+// (ENVOY_NATS_REPLICAS, else one), as the operator's `envoy-infra buckets` and the topology job do
+// before a deployment's first listener starts: no listener creates one. A test that deletes a
+// copied bucket and starts a listener again on the same server finds that bucket still missing.
+// When env carries no NATS_NKEY_SEED (an unauthenticated fixture or a granted server's admin URL),
+// Provision connects directly; when it carries a seed, that seed must hold stream-create grants, or
+// the caller should pass Options.AdminNATSURL or call ProvisionRoleLease on the admin URL.
 func Provision(t testing.TB, uri string, env []string) {
 	t.Helper()
 	replicas := 1
@@ -44,6 +46,7 @@ func Provision(t testing.TB, uri string, env []string) {
 	}
 	if seed == "" {
 		bustest.ProvisionURL(t, uri, replicas)
+		ProvisionRoleLease(t, uri, replicas)
 		return
 	}
 	conn, err := testnats.ConnectSeed(t, uri, seed)
@@ -54,6 +57,52 @@ func Provision(t testing.TB, uri string, env []string) {
 	if err := bustest.Provision(conn, replicas); err != nil {
 		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
 	}
+	provisionRoleLeaseOn(t, conn, replicas)
+}
+
+func replicasEnvOnly(env []string) []string {
+	var out []string
+	for _, setting := range env {
+		name, _, _ := strings.Cut(setting, "=")
+		if name == bus.ReplicasEnvVar {
+			out = append(out, setting)
+		}
+	}
+	return out
+}
+
+// ProvisionRoleLease creates the topology-declared role lease bucket on uri when it is absent.
+// On a granted server, call this with the server's AdminURL rather than a listener credential.
+func ProvisionRoleLease(t testing.TB, uri string, replicas int) {
+	t.Helper()
+	conn := testnats.Connect(t, uri)
+	defer conn.Close()
+	provisionRoleLeaseOn(t, conn, replicas)
+}
+
+func provisionRoleLeaseOn(t testing.TB, conn *natsgo.Conn, replicas int) {
+	t.Helper()
+	for _, row := range topology.Declared() {
+		if row.Bucket == nil || row.Bucket.Bucket != topology.RoleLeaseBucket {
+			continue
+		}
+		config := row.Config()
+		config.Replicas = replicas
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open JetStream to provision the role lease bucket: %v", err)
+		}
+		if _, err := js.StreamInfo(config.Name, testnats.MaxWait(t)); err == nil {
+			return
+		} else if !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("read the role lease bucket before provisioning: %v", err)
+		}
+		if _, err := js.AddStream(&config, testnats.MaxWait(t)); err != nil {
+			t.Fatalf("provision the role lease bucket from the topology declaration (use AdminNATSURL or ProvisionRoleLease on a granted server): %v", err)
+		}
+		return
+	}
+	t.Fatal("the topology declares no role lease bucket")
 }
 
 // OpenCIStore opens the listener's CI store and stops its watcher when the test ends.

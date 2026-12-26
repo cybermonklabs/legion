@@ -150,8 +150,6 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox}
 }
 
-// Applying as the topology service creates every declared store and durable. Removing only
-// clickhouse-ci's create permission from a copy of the grant makes Apply fail at that publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -183,6 +181,10 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
 		{Stream: "ENVOY_CI_RECEIPTS"},
 		{Stream: "ENVOY_CI_RECEIPTS", Consumer: "dispatch-ci-receipts"},
+		{Stream: "KV_" + topology.RoleLeaseBucket},
+		{Stream: "KV_" + topology.RoleSuccessionBucket},
+		{Stream: "ENVOY_MAILBOXES"},
+		{Stream: "KV_" + topology.SenderBudgetBucket},
 	}, changes)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())

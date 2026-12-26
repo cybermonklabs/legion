@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "authority",
+    srcs = ["authority.go"],
+    importpath = "github.com/sjawhar/envoy/internal/roleservice/authority",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolelease",
+    ],
+)
+
+go_test(
+    name = "authority_test",
+    size = "small",
+    srcs = ["authority_test.go"],
+    deps = [
+        ":authority",
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolegeneration/rolegenerationtest",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/rolelease/leasetest",
+    ],
+)

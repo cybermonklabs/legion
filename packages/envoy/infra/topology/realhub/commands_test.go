@@ -35,6 +35,10 @@ var madeLines = []string{
 	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 	"made stream ENVOY_CI_RECEIPTS",
 	"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
+	"made stream KV_envoy_role_leases",
+	"made stream KV_envoy_role_succession",
+	"made stream ENVOY_MAILBOXES",
+	"made stream KV_envoy_sender_budget",
 }
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
@@ -235,6 +239,51 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.EqualValues(t, 303_000_000_000, got.MaxBytes)
 			require.True(t, got.DenyDelete)
 			require.False(t, got.AllowMsgTTL)
+		}},
+		{"KV_envoy_role_leases", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_role_leases.>"}, got.Subjects)
+			require.Equal(t, nats.LimitsPolicy, got.Retention)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.Equal(t, nats.FileStorage, got.Storage)
+			require.Zero(t, got.MaxAge)
+			require.EqualValues(t, 1, got.MaxMsgsPerSubject)
+			require.True(t, got.AllowDirect)
+			require.True(t, got.DenyDelete)
+			require.False(t, got.AllowRollup)
+			require.False(t, got.AllowMsgTTL)
+		}},
+		{"KV_envoy_role_succession", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_role_succession.>"}, got.Subjects)
+			require.Equal(t, nats.LimitsPolicy, got.Retention)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.Equal(t, nats.FileStorage, got.Storage)
+			require.Zero(t, got.MaxAge)
+			require.EqualValues(t, 1, got.MaxMsgsPerSubject)
+			require.True(t, got.AllowDirect)
+			require.True(t, got.DenyDelete)
+			require.False(t, got.AllowRollup)
+			require.False(t, got.AllowMsgTTL)
+		}},
+		{"ENVOY_MAILBOXES", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"notifications.envoy.mailbox.>"}, got.Subjects)
+			require.Equal(t, nats.LimitsPolicy, got.Retention)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.Equal(t, nats.FileStorage, got.Storage)
+			require.Zero(t, got.MaxAge)
+			require.Equal(t, 72*time.Hour, got.Duplicates)
+			require.True(t, got.AllowMsgTTL)
+		}},
+		{"KV_envoy_sender_budget", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_sender_budget.>"}, got.Subjects)
+			require.Equal(t, nats.LimitsPolicy, got.Retention)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.Equal(t, nats.FileStorage, got.Storage)
+			require.Zero(t, got.MaxAge)
+			require.EqualValues(t, 1, got.MaxMsgsPerSubject)
+			require.True(t, got.AllowDirect)
+			require.True(t, got.DenyDelete)
+			require.True(t, got.AllowRollup)
+			require.True(t, got.AllowMsgTTL)
 		}},
 	}
 	var names []string

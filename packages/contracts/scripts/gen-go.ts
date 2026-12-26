@@ -269,8 +269,11 @@ import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
+import { renderEnvoyNativeRoleServiceGo } from "./gen-go-envoy-native-role-service";
+import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
+import { renderRoleClaimGo, renderRoleClaimSchema } from "./gen-go-role-claim";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
@@ -286,6 +289,7 @@ type Prop = {
   items?: Prop;
   additionalProperties?: Prop | false;
   "x-go-type"?: string;
+  "x-empty-is-present"?: boolean;
 };
 
 type Schema = {
@@ -1630,6 +1634,12 @@ function mapValues(prop: Prop): Prop | undefined {
 function envelopeKind(prop: Prop, req: Set<string>, key: string) {
   const goType = prop["x-go-type"];
   if (goType) return goType;
+  if (prop["x-empty-is-present"]) {
+    if (prop.type !== "string" || req.has(key) || (prop.minLength ?? 0) > 0) {
+      throw new Error(`${key} must be an optional string that permits empty values`);
+    }
+    return "*string";
+  }
   if (prop.type === "object") {
     const values = mapValues(prop);
     if (values) {
@@ -2136,6 +2146,7 @@ const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
+const roleClaimSchema = renderRoleClaimSchema();
 const renderedTools = renderDispatchTools();
 
 const outputs = [
@@ -2195,6 +2206,16 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../schemas/role-claim.schema.json"),
+    rendered: roleClaimSchema,
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/role_claim_generated.go"),
+    rendered: renderRoleClaimGo(roleClaimSchema),
+    language: "go",
+  },
+  {
     path: resolve(
       import.meta.dir,
       "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
@@ -2225,6 +2246,16 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
     rendered: renderEnvoyNativeFramesGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/roles_generated.go"),
+    rendered: renderEnvoyNativeRolesGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_service_generated.go"),
+    rendered: renderEnvoyNativeRoleServiceGo(),
     language: "go",
   },
   {

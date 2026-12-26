@@ -740,9 +740,9 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read` and
-`proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
-entries configures a static user. List `operator` and
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`,
+`proof-frontier`, `role-service-rpc` and `role-service-storage` entries of `BROKER_NATS_SERVICES`;
+on a hub with the auth callout, none of those entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
@@ -774,9 +774,11 @@ that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 da
 answered with `natsgrant.ClickHouse`. A hub with static users admits the reader without the auth
 service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
-by that user's seed. The CONNECT user selects the grant for the account's
-verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
-`service` for the other service entries.
+by that user's seed. List `role-service-rpc/-/*=<account>` and `role-service-storage/-/*=<account>`
+for the role service's two separate NATS connections (`natsgrant.RoleRPC` and `natsgrant.RoleStorage`).
+The CONNECT user selects the grant for the account's verified token: `stepdown` for a step-down
+entry, `capture-read` for a capture entry, `role-rpc` for `role-service-rpc`, `role-storage` for
+`role-service-storage`, and `service` for the other service entries.
 
 ### Operator grant
 

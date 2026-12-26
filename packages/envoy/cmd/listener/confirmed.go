@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -60,11 +61,29 @@ func pauseBeforeRetry(ctx context.Context) bool {
 }
 
 func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
-	if err != nil {
-		return bus.StoredAck{}, err
+	run := func(step context.Context) (bus.StoredAck, error) {
+		wait, err := cfg.forwardRole(step, subject, item, msgID, window, keep)
+		if err != nil {
+			return bus.StoredAck{}, err
+		}
+		return wait()
 	}
-	return wait()
+	role, _ := roleOfLaneTopic(item.Topic)
+	if item.Role != "" {
+		role = store.RoleClaimKeyOf(item.Role)
+	}
+	if role == "" || cfg.roleTurns == nil {
+		return run(ctx)
+	}
+	var ack bus.StoredAck
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), window)
+	defer cancel()
+	err := withRolePayload(bounded, cfg, role, func(step context.Context) error {
+		var err error
+		ack, err = run(step)
+		return err
+	})
+	return ack, err
 }
 
 func forwardRefused(err error) bool {
@@ -409,7 +428,7 @@ func forwardMayHaveStored(err error) bool {
 	var answered *nats.APIError
 	switch {
 	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, bus.ErrWindowEndedBeforePublish), errors.Is(err, bus.ErrReconnecting),
-		bus.RequestUnsent(err), errors.As(err, &answered):
+		errors.Is(err, errRoleTurnNotAcquired), bus.RequestUnsent(err), errors.As(err, &answered):
 		return false
 	}
 	return true

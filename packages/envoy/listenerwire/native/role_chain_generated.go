@@ -11,22 +11,24 @@ const RoleChainProtocol = 1
 
 // The kinds of a request on the chain endpoint. Generated from ROLE_CHAIN_KINDS.
 const (
-	RoleChainKindChain = "chain"
+	RoleChainKindChain          = "chain"
+	RoleChainKindSweepWatermark = "sweep_watermark"
 )
 
 // roleChainKinds is every kind, in ROLE_CHAIN_KINDS's order.
-var roleChainKinds = []string{RoleChainKindChain}
+var roleChainKinds = []string{RoleChainKindChain, RoleChainKindSweepWatermark}
 
 // The outcomes of an answer. Generated from ROLE_CHAIN_OUTCOMES.
 const (
 	RoleChainOutcomePage        = "page"
 	RoleChainOutcomeRestart     = "restart"
+	RoleChainOutcomeWatermark   = "watermark"
 	RoleChainOutcomeUnavailable = "unavailable"
 	RoleChainOutcomeRefused     = "refused"
 )
 
 // roleChainOutcomes is every outcome, in ROLE_CHAIN_OUTCOMES's order.
-var roleChainOutcomes = []string{RoleChainOutcomePage, RoleChainOutcomeRestart, RoleChainOutcomeUnavailable, RoleChainOutcomeRefused}
+var roleChainOutcomes = []string{RoleChainOutcomePage, RoleChainOutcomeRestart, RoleChainOutcomeWatermark, RoleChainOutcomeUnavailable, RoleChainOutcomeRefused}
 
 // The reasons of a refusal the service answers, each also what DecodeRoleChainRequest refuses a
 // request for. Generated from ROLE_CHAIN_REFUSAL_REASONS.

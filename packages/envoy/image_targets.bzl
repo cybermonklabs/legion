@@ -84,6 +84,7 @@ def _listener_image():
         "//packages/envoy/cmd/event-jobs": "event-jobs",
         "//packages/envoy/cmd/envoy-identity": "envoy-identity",
         _LISTENER: "envoy-listener",
+        "//packages/envoy/cmd/role-service": "envoy-role-service",
     }
     go_notices(
         name = "smoke_envoy_go_notices",

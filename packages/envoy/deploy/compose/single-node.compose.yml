@@ -30,6 +30,7 @@ services:
       - --volume=/init/nats-data
       - --volume=/init/listener-token
       - --volume=/init/provision-token
+      - --volume=/init/role-service-token
     volumes:
       - hub-config:/init/hub-config
       - callout-keys:/init/callout-keys
@@ -43,6 +44,7 @@ services:
       - nats-data:/init/nats-data
       - listener-token:/init/listener-token
       - provision-token:/init/provision-token
+      - role-service-token:/init/role-service-token
 
   postgres:
     image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -128,6 +130,7 @@ services:
       - --token=envoy-nats=system:serviceaccount:envoy:listener=/run/envoy/tokens/listener/nats
       - --token=envoy-broker=system:serviceaccount:envoy:listener=/run/envoy/tokens/listener/broker
       - --token=envoy-nats=system:serviceaccount:envoy:topology=/run/envoy/tokens/provision/nats
+      - --token=envoy-nats=system:serviceaccount:envoy:role-service=/run/envoy/tokens/role-service/nats
       - --readable-token=envoy-nats=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch/token
       - --readable-token=envoy-listener=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch-account/token
       - --socket=/run/envoy/sessions/issuer.sock
@@ -147,6 +150,7 @@ services:
       - issuer-key:/run/envoy/issuer-key:ro
       - listener-token:/run/envoy/tokens/listener
       - provision-token:/run/envoy/tokens/provision
+      - role-service-token:/run/envoy/tokens/role-service
       - type: bind
         source: ${DISPATCH_NATS_TOKEN_DIR:?run single-node-install.sh, which sets DISPATCH_NATS_TOKEN_DIR}
         target: /run/envoy/tokens/dispatch
@@ -197,7 +201,7 @@ services:
       BROKER_POD_REGISTRARS: system:serviceaccount:envoy:identity=system:serviceaccount:envoy:sessions
       BROKER_POD_REGISTRATION_AUDIENCE: envoy-pod-registration
       BROKER_EXCHANGE_K8S_AUDIENCE: envoy-exchange
-      BROKER_EXCHANGE_ACCOUNTS: system:serviceaccount:envoy:sessions==
+      BROKER_EXCHANGE_JOB_ACCOUNTS: system:serviceaccount:envoy:sessions=public
       BROKER_NATS_URLS: nats://nats:4222
       BROKER_NATS_SEED_FILE: /run/envoy/callout-keys/service.seed
       BROKER_NATS_ISSUER_SEED_FILE: /run/envoy/callout-keys/issuer.seed
@@ -207,6 +211,8 @@ services:
         topology/-/*=system:serviceaccount:envoy:topology
         listener/${ENVOY_MACHINE_ID:?set ENVOY_MACHINE_ID (this machine's name)}/*=system:serviceaccount:envoy:listener
         dispatch/${ENVOY_MACHINE_ID}/*=system:serviceaccount:envoy:dispatch
+        role-service-rpc/-/*=system:serviceaccount:envoy:role-service
+        role-service-storage/-/*=system:serviceaccount:envoy:role-service
     volumes:
       - broker-database:/run/envoy/database:ro
       - callout-keys:/run/envoy/callout-keys:ro
@@ -229,6 +235,31 @@ services:
       - provision-seed:/run/envoy/seed:ro
       - provision-token:/run/envoy/token:ro
       - provision-database:/run/envoy/database:ro
+
+  role-service:
+    <<: *envoy
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+    entrypoint: ["envoy-role-service"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9040/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
+    environment:
+      ENVOY_ROLE_GENERATION_OBJECT: postgres://role_service@postgres:5432/role_generation?sslmode=disable&passfile=/run/envoy/database/pgpass
+      ENVOY_ROLE_LISTEN_ADDR: ":9040"
+      ENVOY_ROLE_FIRST_USE_MOVES: "false"
+      NATS_URLS: nats://nats:4222
+      ENVOY_ALLOW_REMOTE_NATS: "1"
+      NATS_SERVICE_TOKEN_FILE: /run/envoy/token/nats
+    volumes:
+      - role-service-token:/run/envoy/token:ro
+      - role-service-database:/run/envoy/database:ro
 
   listener:
     <<: *envoy
@@ -275,3 +306,4 @@ volumes:
   nats-data:
   listener-token:
   provision-token:
+  role-service-token:

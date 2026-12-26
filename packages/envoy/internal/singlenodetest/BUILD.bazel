@@ -9,6 +9,7 @@ go_test(
     size = "small",
     srcs = [
         "onemachine_test.go",
+        "role_runtime_test.go",
         "scenario_test.go",
     ],
     deps = [
@@ -16,6 +17,10 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolelease",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//conf",

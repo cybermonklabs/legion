@@ -49,10 +49,23 @@ type BrokerNats struct {
 // and its task role, which its STS identity token names in its principal_id claim.
 type NatsService struct{ Kind, MachineID, RoleArn string }
 
+const (
+	roleServiceRPCKind     = "role-service-rpc"
+	roleServiceStorageKind = "role-service-storage"
+)
+
 // NatsServiceKinds are the kinds an AWS service's entry takes, each true where it names a machine.
-var NatsServiceKinds = map[string]bool{"listener": true, "dispatch": true, "topology": false}
+var NatsServiceKinds = map[string]bool{
+	"listener": true, "dispatch": true, "topology": false,
+	roleServiceRPCKind: false, roleServiceStorageKind: false,
+}
 
 var roleARN = regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/([A-Za-z0-9+.@_-]+/)*[A-Za-z0-9+.@_-]{1,64}$`)
+
+func roleServicePair(a, b string) bool {
+	return (a == roleServiceRPCKind && b == roleServiceStorageKind) ||
+		(a == roleServiceStorageKind && b == roleServiceRPCKind)
+}
 
 // CheckNatsService refuses, naming input, an entry of a kind no AWS service takes, a machine id where the kind
 // takes none, and a missing machine id or one no BROKER_NATS_SERVICES entry takes where it takes one.
@@ -60,7 +73,7 @@ func CheckNatsService(input, kind, machine string) error {
 	onMachine, known := NatsServiceKinds[kind]
 	switch {
 	case !known:
-		return core.InputErrorf(input, "%s.kind %q is no kind an AWS service takes: listener, dispatch or topology", input, kind)
+		return core.InputErrorf(input, "%s.kind %q is no kind an AWS service takes: listener, dispatch, topology, role-service-rpc or role-service-storage", input, kind)
 	case !onMachine && machine != "":
 		return core.InputErrorf(input, "%s names machine id %q, and a %s entry takes none", input, machine, kind)
 	case onMachine && (!natsgrant.ServiceMachineID(machine) || bus.CheckListenerMachineID(machine) != nil):
@@ -70,12 +83,16 @@ func CheckNatsService(input, kind, machine string) error {
 }
 
 // NatsServicesSetting is BROKER_NATS_SERVICES for an AWS setup: each service's kind, its machine or -, every project,
-// and its task role's ARN, the account the auth service's STS provider reads. It refuses, naming natsServices[i], an
-// entry CheckNatsService refuses, an ARN that names no role or holds = or , (which separate an entry's fields), and a
-// role a second entry names: each service has a principal of its own.
+// and its task role's ARN, the account the auth service's STS provider reads. Only the exact role-service-rpc and
+// role-service-storage pair may share a task role ARN, since each connects under its own CONNECT user.
 func NatsServicesSetting(services []NatsService) (string, error) {
+	type seenRole struct {
+		first int
+		kind  string
+		count int
+	}
 	entries := make([]string, len(services))
-	seen := map[string]int{}
+	seen := map[string]seenRole{}
 	for i, s := range services {
 		input := fmt.Sprintf("natsServices[%d]", i)
 		if err := CheckNatsService(input, s.Kind, s.MachineID); err != nil {
@@ -84,10 +101,15 @@ func NatsServicesSetting(services []NatsService) (string, error) {
 		if !roleARN.MatchString(s.RoleArn) {
 			return "", core.InputErrorf(input, "%s.roleArn %q is not an IAM role's ARN, arn:aws:iam::<account>:role/<path/name>, which the auth service reads: a service's STS identity token names its task role", input, s.RoleArn)
 		}
-		if other, twice := seen[s.RoleArn]; twice {
-			return "", core.InputErrorf(input, "%s names the role natsServices[%d] names: give each service a task role of its own", input, other)
+		if prev, twice := seen[s.RoleArn]; twice {
+			if prev.count != 1 || !roleServicePair(prev.kind, s.Kind) {
+				return "", core.InputErrorf(input, "%s names the role natsServices[%d] names: give each service a task role of its own", input, prev.first)
+			}
+			prev.count++
+			seen[s.RoleArn] = prev
+		} else {
+			seen[s.RoleArn] = seenRole{first: i, kind: s.Kind, count: 1}
 		}
-		seen[s.RoleArn] = i
 		entries[i] = s.Kind + "/" + cmp.Or(s.MachineID, "-") + "/*=" + s.RoleArn
 	}
 	return strings.Join(entries, " "), nil

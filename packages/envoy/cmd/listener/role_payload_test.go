@@ -1,0 +1,144 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/roleturn"
+)
+
+func payloadRig(t *testing.T) (listenerDeliveryHandlerConfig, *bus.Client) {
+	t.Helper()
+	_, uri := testnats.Start(t)
+	client := setupPublishTestClientOn(t, uri)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	cfg := harness.config
+	cfg.roleTurns = &roleturn.Runner{
+		Mailbox:   listenerRoleMailbox{client: client},
+		Writer:    "payload-test",
+		Duration:  3 * time.Second,
+		ReadLease: func(context.Context, string) (*rolelease.Lease, error) { return nil, nil },
+	}
+	return cfg, client
+}
+
+func TestKeptPayloadStepTakesOneTurnAndReleasesIt(t *testing.T) {
+	cfg, client := payloadRig(t)
+	ctx := testwait.Context(t)
+	const role = "payload-one-turn"
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "payload-event")
+	if _, err := storeKeptRoleCopy(ctx, cfg, role, item, cfg.keepPublish, bus.Keep{}); err != nil {
+		t.Fatalf("keep under a turn: %v", err)
+	}
+	fence, err := client.LastStoredMessage(ctx, roleturn.FenceSubject(role))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := rolelease.DecodeRoleTurn(fence.Data)
+	if err != nil || turn.Kind != rolelease.TurnRelease || turn.Writer != "payload-test" || turn.Releases == 0 || turn.Releases >= fence.Sequence {
+		t.Fatalf("fence lane ends with %+v, %v; want this writer's release of its own turn", turn, err)
+	}
+	kept, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil || kept.Headers.Get(native.HeaderNatsExpectedLastSubjectSequenceSubject) != roleturn.FenceSubject(role) {
+		t.Fatalf("kept copy carries no cross-subject fence: %+v, %v", kept.Headers, err)
+	}
+}
+
+func TestPayloadTurnCanonicalizesRoleTopicForms(t *testing.T) {
+	cfg, client := payloadRig(t)
+	ctx := testwait.Context(t)
+	canonical := contracts.RoleClaimKey("INFRA", "legion-INFRA-architect")
+	if err := withRolePayload(ctx, cfg, "INFRA.legion-INFRA-architect", func(step context.Context) error {
+		return withRolePayload(step, cfg, canonical, func(context.Context) error { return nil })
+	}); err != nil {
+		t.Fatalf("canonical role payload step failed: %v", err)
+	}
+	fence, err := client.LastStoredMessage(ctx, roleturn.FenceSubject(canonical))
+	if err != nil {
+		t.Fatalf("expected fence under canonical key %s: %v", canonical, err)
+	}
+	turn, err := rolelease.DecodeRoleTurn(fence.Data)
+	if err != nil || turn.Kind != rolelease.TurnRelease {
+		t.Fatalf("canonical fence last message = %+v, %v; want release", turn, err)
+	}
+}
+
+func TestPayloadStepRefusedAfterAForeignTurn(t *testing.T) {
+	cfg, client := payloadRig(t)
+	ctx := testwait.Context(t)
+	const role = "payload-foreign-turn"
+	foreign, err := rolelease.EncodeRoleTurn(rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "another-listener", Duration: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PublishRetained(ctx, roleturn.FenceSubject(role), foreign, ""); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "payload-waits")
+	_, err = storeKeptRoleCopy(bounded, cfg, role, item, cfg.keepPublish, bus.Keep{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("keep under a live foreign turn = %v, want it to wait for that turn", err)
+	}
+	if _, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role)); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("a payload stored while another writer holds the turn: %v", err)
+	}
+}
+
+func TestBookkeepingCursorCarriesNoRoleFence(t *testing.T) {
+	cfg, client := payloadRig(t)
+	ctx := testwait.Context(t)
+	const role = "payload-bookkeeping"
+	lane := &roleKeepLaneCursor{cfg: cfg, role: role, subject: bus.KeptRoleCursorSubject(role)}
+	if err := lane.write(ctx, bus.KeptRoleCursor{Kept: 1}); err != nil {
+		t.Fatalf("write the drain cursor: %v", err)
+	}
+	cursor, err := client.LastStoredMessage(ctx, bus.KeptRoleCursorSubject(role))
+	if err != nil || cursor.Headers.Get(native.HeaderNatsExpectedLastSubjectSequenceSubject) != "" {
+		t.Fatalf("cursor headers = %+v, %v; want its own compare-and-set only", cursor.Headers, err)
+	}
+	if _, err := client.LastStoredMessage(ctx, roleturn.FenceSubject(role)); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("a bookkeeping write took a role turn: %v", err)
+	}
+}
+
+func TestLeaseReadRefusesAbsentStampWithRetainedLeaseKeys(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client := setupPublishTestClientOn(t, uri)
+	ctx := testwait.Context(t)
+	runner := listenerRoleTurns(client, "lease-read-test")
+	if _, err := runner.ReadLease(ctx, "lease-read-role"); err == nil {
+		t.Fatal("missing role lease bucket read as no lease; want fail closed")
+	}
+	listenertest.ProvisionRoleLease(t, uri, 1)
+	lease, err := runner.ReadLease(ctx, "lease-read-role")
+	if lease != nil || err != nil {
+		t.Fatalf("empty lease bucket read = %+v, %v; want no lease and no refusal", lease, err)
+	}
+	key, err := rolelease.LeaseKey(1, "lease-read-role")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), rolelease.LeaseBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.PutWithin(ctx, key, []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.ReadLease(ctx, "lease-read-role"); err == nil {
+		t.Fatal("a retained lease key with no generation stamp read as no lease")
+	}
+}

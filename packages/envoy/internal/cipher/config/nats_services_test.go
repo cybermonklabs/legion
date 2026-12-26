@@ -76,7 +76,6 @@ func TestParseNATSServicesReadsTheIssuersAnEdgeListenersEntryNames(t *testing.T)
 	}, NATSCallout{Services: services}.EdgeListeners())
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAnIssuerNameItCannotTake(t *testing.T) {
 	const (
 		unheld     = "daemon/-/*=" + daemonAccount + "=third"
@@ -148,7 +147,6 @@ func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
 	require.Empty(t, NATSCallout{}.EdgeListeners())
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesProjectsForMeasure(t *testing.T) {
 	_, err := ParseNATSServices("measure/-/-=google:"+measureAccount, noIssuers)
 	require.ErrorContains(t, err, `"measure/-/-=google:`+measureAccount+`"`)
@@ -158,7 +156,6 @@ func TestParseNATSServicesRefusesProjectsForMeasure(t *testing.T) {
 	require.True(t, services[0].AllProjects)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusals(t *testing.T) {
 	for name, raw := range map[string]string{
 		"an unknown kind":                             "relay/-/*=" + daemonAccount,
@@ -218,7 +215,6 @@ func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesReadsTheOperatorKind(t *testing.T) {
 	const operator = "system:serviceaccount:envoy-operator:envoy-operator"
 	const probe = "system:serviceaccount:envoy-operator:envoy-hold-probe"
@@ -262,7 +258,6 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-jsread"
 	for raw, why := range map[string]string{
@@ -274,10 +269,9 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, role-service-rpc, role-service-storage, operator or probe")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:consumer-age"
 	services, err := ParseNATSServices("consumer-age/-/*="+account, noIssuers)
@@ -311,7 +305,6 @@ func TestParseNATSServicesReadsTheConsumerDrillKind(t *testing.T) {
 	require.Equal(t, natscred.ServiceUser, services[0].User())
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesInvalidConsumerDrillEntries(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:consumer-drill"
 	for raw, why := range map[string]string{
@@ -332,7 +325,6 @@ func TestParseNATSServicesRefusesInvalidConsumerDrillEntries(t *testing.T) {
 	require.ErrorContains(t, err, strconv.Quote(second))
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-worker"
 	const capture = "capture-read/-/*=" + account
@@ -362,7 +354,6 @@ func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
 	require.Equal(t, natscred.ServiceUser, services[0].User())
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesReadsTheIssuersAProofFrontierEntryNames(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
 	for raw, issuers := range map[string][]string{
@@ -381,7 +372,6 @@ func TestParseNATSServicesReadsTheIssuersAProofFrontierEntryNames(t *testing.T) 
 	require.ErrorContains(t, err, strconv.Quote("third"))
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
 	const first = "proof-frontier/-/EXAMPLE=" + account
@@ -435,7 +425,6 @@ func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-stepdown"
 	for raw, why := range map[string]string{
@@ -470,7 +459,6 @@ func TestParseNATSServicesReadsTheOSSVFindKinds(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
 	const (
 		runner    = "system:serviceaccount:ossv-find:ossv-find-builder"
@@ -504,7 +492,6 @@ func TestParseNATSServicesReadsTheTopologyKind(t *testing.T) {
 	require.Equal(t, natscred.ServiceUser, services[0].User())
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesATopologyEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:envoy:topology"
 	for raw, why := range map[string]string{
@@ -517,7 +504,6 @@ func TestParseNATSServicesRefusesATopologyEntryWithAMachineIDOrExchangeProjects(
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-legion"
 	jsread, stepdown := "jsread/-/*="+account, "stepdown/-/*="+account
@@ -536,7 +522,6 @@ func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T
 	require.Equal(t, natscred.StepDownUser, stepdownEntry.User())
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUser(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-legion"
 	jsread, stepdown, daemon := "jsread/-/*="+account, "stepdown/-/*="+account, "daemon/-/*="+account
@@ -557,7 +542,6 @@ func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUs
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAnEdgeEntryOfEveryOrTheExchangeProjectsIsRefusedNamingWhy(t *testing.T) {
 	for _, scope := range []string{allProjectsScope, exchangeScope} {
 		_, err := ParseNATSServices("edge-listener/edge-a/"+scope+"="+edgeAccount, noIssuers)

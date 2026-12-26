@@ -34,6 +34,8 @@ interface AnswerValue {
   continuation?: string | null;
   retry_after_ms?: number;
   reason?: string;
+  stream_id?: string;
+  sequence?: number;
 }
 interface Vectors {
   requests: {
@@ -135,12 +137,12 @@ function expectWritableRequest(request: RoleChainRequest | null): void {
 }
 
 test("the shared chain fixture holds its rows", () => {
-  expect(vectors.requests.length).toBeGreaterThanOrEqual(10);
-  expect(vectors.request_refusals.length).toBeGreaterThanOrEqual(48);
-  expect(vectors.answers.length).toBeGreaterThanOrEqual(33);
+  expect(vectors.requests.length).toBeGreaterThanOrEqual(17);
+  expect(vectors.request_refusals.length).toBeGreaterThanOrEqual(67);
+  expect(vectors.answers.length).toBeGreaterThanOrEqual(41);
   expect(vectors.decode_only.length).toBeGreaterThanOrEqual(1);
-  expect(vectors.answer_refusals.length).toBeGreaterThanOrEqual(58);
-  expect(vectors.encoder_refusals.length).toBeGreaterThanOrEqual(18);
+  expect(vectors.answer_refusals.length).toBeGreaterThanOrEqual(78);
+  expect(vectors.encoder_refusals.length).toBeGreaterThanOrEqual(27);
   expect(vectors.page_take.length).toBeGreaterThanOrEqual(15);
 });
 
@@ -226,14 +228,30 @@ describe("an answer codec takes no request the request encoder refuses", () => {
     [
       "a kind this version does not know",
       {
-        kind: "sweep_watermark" as RoleChainRequest["kind"],
+        kind: "sweep_watermark_v2",
         session: "ses_d",
         continuation: "Q2hhaW4tcGFnZS0y",
-      },
+      } as unknown as RoleChainRequest,
     ],
     [
       "a continuation outside the base64url alphabet",
       { kind: "chain", session: "ses_d", continuation: "Q2hh+W4" },
+    ],
+    [
+      "a sweep_watermark request with an empty role",
+      {
+        kind: "sweep_watermark",
+        role: "",
+        subject: "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+      },
+    ],
+    [
+      "a sweep_watermark request for another role's mailbox",
+      {
+        kind: "sweep_watermark",
+        role: "legion-infra-architect",
+        subject: "notifications.envoy.mailbox.role.INFRA.legion-infra-reviewer",
+      },
     ],
   ];
   for (const [name, request] of requests) {
@@ -242,6 +260,9 @@ describe("an answer codec takes no request the request encoder refuses", () => {
       expect(() => decodeRoleChainAnswer(restart, request)).toThrow();
       expect(() => decodeRoleChainAnswer(unavailable, request)).toThrow();
       expect(() => encodeRoleChainAnswer(restartAnswer, request)).toThrow();
+      expect(() =>
+        encodeRoleChainAnswer({ outcome: "unavailable", retry_after_ms: 1000 }, request)
+      ).toThrow();
     });
   }
 });

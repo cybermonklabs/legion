@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 const (
 	authorityEndpoint = "agent-secrets.cluster-test.us-west-2.rds.amazonaws.com"
 	bucketsSeedArn    = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/buckets"
+	roleRuntimeArn    = "arn:aws:iam::000000000000:role/envoy/example-role-service-task"
 )
 
 func exampleRoleServiceArgs() *envoyaws.RoleServiceArgs {
@@ -22,6 +24,7 @@ func exampleRoleServiceArgs() *envoyaws.RoleServiceArgs {
 		Image:                    exampleDispatchImage,
 		NatsUrls:                 pulumi.StringArray{pulumi.String("nats://example-nats.internal.example:4222")},
 		NatsAudience:             "envoy-nats",
+		TaskRoleArn:              pulumi.String(roleRuntimeArn),
 		ProvisionTaskRoleArn:     pulumi.String(provisionRoleArn),
 		AuthorityEndpoint:        pulumi.String(authorityEndpoint),
 		AuthorityResourceId:      pulumi.String("cluster-ABC"),
@@ -121,12 +124,56 @@ func TestRoleServiceProvisionsAsItsOwnTaskRole(t *testing.T) {
 	}
 }
 
+func TestRoleServiceRunsAfterProvisioningWithoutMakingProvisioningWait(t *testing.T) {
+	children, err := runRoleService(t, exampleRoleServiceArgs())
+	require.NoError(t, err)
+	runtime := renderedTaskOf(t, children, "example-roles-task")
+	provision := renderedTaskOf(t, children, "example-roles-provision-task")
+	require.Equal(t, roleRuntimeArn, runtime.inputs["taskRoleArn"])
+	require.NotEqual(t, provision.inputs["executionRoleArn"], runtime.inputs["executionRoleArn"])
+	require.Equal(t, []any{"FARGATE"}, runtime.inputs["requiresCompatibilities"])
+	require.Equal(t, []any{"/usr/local/bin/envoy-role-service"}, runtime.containers["role-service"]["entryPoint"])
+	require.Equal(t, "postgres://role_generation_service@"+authorityEndpoint+":5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem",
+		runtime.env("role-service")["ENVOY_ROLE_GENERATION_OBJECT"])
+	require.NotContains(t, runtime.containers["role-service"], "secrets")
+	require.Contains(t, runtime.volumes(), "nats-token")
+	require.Equal(t, true, runtime.containers["nats-token-writer"]["essential"])
+	service := inputsOf(t, children, "example-roles-service")
+	require.Equal(t, "FARGATE", service["launchType"])
+	require.Equal(t, 1.0, service["desiredCount"])
+	network := service["networkConfiguration"].(map[string]any)
+	require.Equal(t, false, network["assignPublicIp"])
+	require.Equal(t, []any{"sg-example"}, network["securityGroups"])
+	waits := strings.Join(children["example-roles-service"].RPC.GetDependencies(), " ")
+	require.Contains(t, waits, "::example-roles-provision")
+	require.Contains(t, waits, "::example-roles-provision-authority-ingress-task")
+	require.Contains(t, waits, "::example-roles-provision-task-egress-authority")
+	require.NotContains(t, strings.Join(children["example-roles-provision"].RPC.GetDependencies(), " "), "::example-roles-service")
+	role, statement := identityPolicyOf(t, children, "example-roles-sts-identity-token")
+	require.Equal(t, "example-role-service-task", role)
+	requireTheCalloutsAudienceAlone(t, statement, "envoy-nats")
+	role, statement = identityPolicyOf(t, children, "example-roles-database-connect")
+	require.Equal(t, "example-role-service-task", role)
+	require.Equal(t, "rds-db:connect", statement["Action"])
+	require.True(t, strings.HasSuffix(statement["Resource"].(string), ":dbuser:cluster-ABC/role_generation_service"))
+	for name, child := range children {
+		if child.Type != "aws:iam/rolePolicy:RolePolicy" || name == "example-roles-provision-execution-buckets-seed-read" {
+			continue
+		}
+		var policy map[string]any
+		require.NoError(t, json.Unmarshal([]byte(child.Inputs["policy"].StringValue()), &policy))
+		require.NotContains(t, child.Inputs["policy"].StringValue(), bucketsSeedArn)
+	}
+}
+
 func TestRoleServiceRefusesWhatItCannotRun(t *testing.T) {
 	for _, row := range []struct {
 		name, input string
 		edit        func(a *envoyaws.RoleServiceArgs)
 	}{
 		{"no task role", "provisionTaskRoleArn", func(a *envoyaws.RoleServiceArgs) { a.ProvisionTaskRoleArn = nil }},
+		{"no runtime role", "taskRoleArn", func(a *envoyaws.RoleServiceArgs) { a.TaskRoleArn = nil }},
+		{"shared runtime role", "taskRoleArn", func(a *envoyaws.RoleServiceArgs) { a.TaskRoleArn = a.ProvisionTaskRoleArn }},
 		{"no hub store", "hubFileSystemId", func(a *envoyaws.RoleServiceArgs) { a.HubFileSystemId = nil }},
 		{"no way to the authority", "authoritySecurityGroupId", func(a *envoyaws.RoleServiceArgs) { a.AuthoritySecurityGroupId = nil }},
 		{"no buckets user's seed", "bucketsSeedSecretArn", func(a *envoyaws.RoleServiceArgs) { a.BucketsSeedSecretArn = nil }},
@@ -142,9 +189,8 @@ func TestRoleServiceRefusesWhatItCannotRun(t *testing.T) {
 	}
 }
 
-// TestEachAWSServiceIsAdmittedAsItsOwnTaskRole renders the listener, Dispatch and the provisioning job each with the
-// task role the program made for it, and the auth service naming them: each kind's entry names the role its own task
-// runs as, and no two services share one.
+// TestEachAWSServiceIsAdmittedAsItsOwnTaskRole renders the listener, Dispatch, provisioner and runtime with separate
+// task roles. Only the runtime's two CONNECT profiles share its principal.
 func TestEachAWSServiceIsAdmittedAsItsOwnTaskRole(t *testing.T) {
 	listenerArgs := exampleListenerArgs()
 	noWebhooks(listenerArgs)
@@ -157,22 +203,28 @@ func TestEachAWSServiceIsAdmittedAsItsOwnTaskRole(t *testing.T) {
 	roles, err := runRoleService(t, exampleRoleServiceArgs())
 	require.NoError(t, err)
 	runs := map[string]any{
-		"listener": renderedTaskOf(t, listener, "example-listener-task").inputs["taskRoleArn"],
-		"dispatch": renderedTaskOf(t, dispatch, "dispatch-task").inputs["taskRoleArn"],
-		"topology": renderedTaskOf(t, roles, "example-roles-provision-task").inputs["taskRoleArn"],
+		"listener":             renderedTaskOf(t, listener, "example-listener-task").inputs["taskRoleArn"],
+		"dispatch":             renderedTaskOf(t, dispatch, "dispatch-task").inputs["taskRoleArn"],
+		"topology":             renderedTaskOf(t, roles, "example-roles-provision-task").inputs["taskRoleArn"],
+		"role-service-rpc":     renderedTaskOf(t, roles, "example-roles-task").inputs["taskRoleArn"],
+		"role-service-storage": renderedTaskOf(t, roles, "example-roles-task").inputs["taskRoleArn"],
 	}
-	broker, err := runDefaultBroker(t, natsBrokerArgs())
+	brokerArgs := natsBrokerArgs()
+	brokerArgs.NatsServices = append(brokerArgs.NatsServices,
+		envoyaws.SecretsBrokerNatsServiceArgs{Kind: "role-service-rpc", RoleArn: pulumi.String(roleRuntimeArn)},
+		envoyaws.SecretsBrokerNatsServiceArgs{Kind: "role-service-storage", RoleArn: pulumi.String(roleRuntimeArn)},
+	)
+	broker, err := runDefaultBroker(t, brokerArgs)
 	require.NoError(t, err)
-	seen := map[any]string{}
+	seen := map[any][]string{}
 	for _, entry := range strings.Fields(renderedTaskOf(t, broker, "agent-secrets-broker-task").env("agent-secrets-broker")["BROKER_NATS_SERVICES"]) {
 		head, account, _ := strings.Cut(entry, "=")
 		kind, _, _ := strings.Cut(head, "/")
 		require.Equal(t, runs[kind], account, "the %s entry names the role %s's task runs as", kind, kind)
-		other, twice := seen[account]
-		require.False(t, twice, "%s and %s share the principal %s", kind, other, account)
-		seen[account] = kind
+		seen[account] = append(seen[account], kind)
 	}
-	require.Len(t, seen, len(runs))
+	require.Len(t, seen, 4, "four distinct task roles cover the five service entries")
+	require.ElementsMatch(t, []string{"role-service-rpc", "role-service-storage"}, seen[roleRuntimeArn])
 
 	shared := natsBrokerArgs()
 	shared.NatsServices[1].RoleArn = pulumi.String(listenerRoleArn)

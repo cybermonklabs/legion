@@ -19,9 +19,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -452,9 +454,28 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 	h := startHub(t)
 	h.applied(t, topology.Declared())
 	for _, store := range topology.Declared() {
-		declared := streamAsCreated(store.Config())
+		served, err := store.ServedConfig()
+		if err != nil {
+			t.Fatalf("read %s's served configuration: %v", store.Name(), err)
+		}
+		declared := streamAsCreated(served)
 		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
-		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
+		if slices.Contains([]string{native.MailboxStream, "KV_" + topology.RoleLeaseBucket, "KV_" + topology.RoleSuccessionBucket}, store.Name()) {
+			var metadata map[string]string
+			if err := json.Unmarshal(held["metadata"], &metadata); err != nil {
+				t.Fatal(err)
+			}
+			identity := metadata[bus.StreamIDMetadataKey]
+			if len(identity) != 32 || strings.Trim(identity, "0123456789abcdef") != "" {
+				t.Fatalf("%s identity = %q, want 32 lowercase hex digits", store.Name(), identity)
+			}
+			declared.Metadata = maps.Clone(declared.Metadata)
+			if declared.Metadata == nil {
+				declared.Metadata = map[string]string{}
+			}
+			declared.Metadata[bus.StreamIDMetadataKey] = identity
+		}
+		requireRules[jetstream.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
 		for _, consumer := range store.Consumers {
 			config := consumerAsCreated(consumer.Config)
 			held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
@@ -498,7 +519,7 @@ func (h *hub) rawConfig(t *testing.T, subject string) map[string]json.RawMessage
 	return answer.Config
 }
 
-func streamAsCreated(config nats.StreamConfig) nats.StreamConfig {
+func streamAsCreated(config jetstream.StreamConfig) jetstream.StreamConfig {
 	if config.Replicas == 0 {
 		config.Replicas = 1
 	}
@@ -1232,16 +1253,6 @@ func appliedThen(change func(*testing.T, *hub)) func(*testing.T, *hub, []topolog
 	}
 }
 
-// Each key no row declares that the hub holds at another value than nats-server gives a create
-// that omits it is a difference Check names, and Apply moves each such key back to that default,
-// one change for each, after which Check names nothing: a stream's atomic and batched publish and a
-// durable's pinned-client priority policy with its groups and pinned TTL, which nats.go's legacy
-// configuration types have no field for; no publish acknowledgement on the CI events stream;
-// ClickHouse's durable's inactive threshold and headers only; and a metadata key of the CI events
-// stream whose name holds a newline, which the line of Apply's change shows escaped, on one line.
-// nats-server v2.15.1 turns a stream's per-message TTLs on in place but never off
-// (configUpdateCheckLocked, server/stream.go:2607-2609), so Apply refuses that key with the
-// server's reason, sends nothing, and Check still names it.
 func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 	t.Parallel()
 	const (

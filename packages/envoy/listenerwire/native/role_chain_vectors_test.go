@@ -21,6 +21,8 @@ type roleChainRequestValue struct {
 	Kind         string  `json:"kind"`
 	Session      string  `json:"session"`
 	Continuation *string `json:"continuation"`
+	Role         string  `json:"role"`
+	Subject      string  `json:"subject"`
 }
 
 type roleChainRowValue struct {
@@ -36,6 +38,8 @@ type roleChainAnswerValue struct {
 	Continuation *string             `json:"continuation"`
 	RetryAfterMs uint64              `json:"retry_after_ms"`
 	Reason       string              `json:"reason"`
+	StreamID     string              `json:"stream_id"`
+	Sequence     uint64              `json:"sequence"`
 }
 
 type roleChainVectors struct {
@@ -119,7 +123,7 @@ func (v *roleChainRequestValue) request() native.RoleChainRequest {
 	if v == nil {
 		return native.RoleChainRequest{}
 	}
-	request := native.RoleChainRequest{Kind: v.Kind, Session: v.Session}
+	request := native.RoleChainRequest{Kind: v.Kind, Session: v.Session, Role: v.Role, Subject: v.Subject}
 	if v.Continuation != nil {
 		request.Continuation = *v.Continuation
 	}
@@ -145,7 +149,7 @@ func (v *roleChainRequestValue) writableRequest(t *testing.T) native.RoleChainRe
 
 func (v roleChainAnswerValue) answer(t *testing.T) native.RoleChainAnswer {
 	t.Helper()
-	answer := native.RoleChainAnswer{Outcome: v.Outcome, RetryAfterMs: v.RetryAfterMs, Reason: v.Reason}
+	answer := native.RoleChainAnswer{Outcome: v.Outcome, RetryAfterMs: v.RetryAfterMs, Reason: v.Reason, StreamID: v.StreamID, Sequence: v.Sequence}
 	if v.Continuation != nil {
 		answer.Continuation = *v.Continuation
 	}
@@ -161,7 +165,7 @@ func (v roleChainAnswerValue) answer(t *testing.T) native.RoleChainAnswer {
 
 func roleChainPlain(t *testing.T, a native.RoleChainAnswer) roleChainAnswerValue {
 	t.Helper()
-	plain := roleChainAnswerValue{Outcome: a.Outcome, RetryAfterMs: a.RetryAfterMs, Reason: a.Reason}
+	plain := roleChainAnswerValue{Outcome: a.Outcome, RetryAfterMs: a.RetryAfterMs, Reason: a.Reason, StreamID: a.StreamID, Sequence: a.Sequence}
 	if a.Outcome != native.RoleChainOutcomePage {
 		return plain
 	}
@@ -189,8 +193,8 @@ func checkRoleChainBytes(t *testing.T, encoded string, want *int) {
 func TestRoleChainRequestVectors(t *testing.T) {
 	t.Parallel()
 	v := readRoleChainVectors(t)
-	atLeast(t, "requests", len(v.Requests), 10)
-	atLeast(t, "request_refusals", len(v.RequestRefusals), 48)
+	atLeast(t, "requests", len(v.Requests), 17)
+	atLeast(t, "request_refusals", len(v.RequestRefusals), 67)
 	for _, vector := range v.Requests {
 		t.Run(vector.Name, func(t *testing.T) {
 			checkRoleChainBytes(t, vector.Encoded, vector.Bytes)
@@ -233,15 +237,38 @@ func TestRoleChainRequestVectors(t *testing.T) {
 			}
 		})
 	}
+
+	sweep := native.RoleChainRequest{Kind: native.RoleChainKindSweepWatermark, Role: "legion-infra-architect", Subject: "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"}
+	first := native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: "ses_d"}
+	for _, extra := range []struct {
+		name    string
+		request native.RoleChainRequest
+		set     func(*native.RoleChainRequest)
+	}{
+		{"a session beside sweep_watermark", sweep, func(r *native.RoleChainRequest) { r.Session = "ses_d" }},
+		{"a continuation beside sweep_watermark", sweep, func(r *native.RoleChainRequest) { r.Continuation = "Q2hhaW4tcGFnZS0y" }},
+		{"a role beside chain", first, func(r *native.RoleChainRequest) { r.Role = sweep.Role }},
+		{"a subject beside chain", first, func(r *native.RoleChainRequest) { r.Subject = sweep.Subject }},
+	} {
+		t.Run(extra.name, func(t *testing.T) {
+			if _, err := native.EncodeRoleChainRequest(extra.request); err != nil {
+				t.Fatalf("the request without the extra field: %v", err)
+			}
+			extra.set(&extra.request)
+			if encoded, err := native.EncodeRoleChainRequest(extra.request); err == nil {
+				t.Fatalf("wrote %s", encoded)
+			}
+		})
+	}
 }
 
 func TestRoleChainAnswerVectors(t *testing.T) {
 	t.Parallel()
 	v := readRoleChainVectors(t)
-	atLeast(t, "answers", len(v.Answers), 33)
+	atLeast(t, "answers", len(v.Answers), 41)
 	atLeast(t, "decode_only", len(v.DecodeOnly), 1)
-	atLeast(t, "answer_refusals", len(v.AnswerRefusals), 58)
-	atLeast(t, "encoder_refusals", len(v.EncoderRefusals), 18)
+	atLeast(t, "answer_refusals", len(v.AnswerRefusals), 78)
+	atLeast(t, "encoder_refusals", len(v.EncoderRefusals), 27)
 	for _, vector := range v.Answers {
 		t.Run(vector.Name, func(t *testing.T) {
 			checkRoleChainBytes(t, vector.Encoded, vector.Bytes)
@@ -300,7 +327,9 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 
 	first := native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: "ses_d"}
 	continued := native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: "ses_d", Continuation: "Q2hhaW4tcGFnZS0y"}
+	sweep := native.RoleChainRequest{Kind: native.RoleChainKindSweepWatermark, Role: "legion-infra-architect", Subject: "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"}
 	row := native.RoleChainRow{Successor: "ses_d", Predecessor: "ses_c", EffectiveEnd: time.Unix(1766434868, 183085123), State: native.RoleChainStateLive}
+	watermark := native.RoleChainAnswer{Outcome: native.RoleChainOutcomeWatermark, StreamID: "0123456789abcdef0123456789abcdef", Sequence: 7}
 	for _, extra := range []struct {
 		name    string
 		request native.RoleChainRequest
@@ -315,6 +344,14 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 		{"a continuation beside unavailable", first, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: 1000}, func(a *native.RoleChainAnswer) { a.Continuation = "Q2hhaW4tcGFnZS0z" }},
 		{"a reason beside unavailable", first, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: 1000}, func(a *native.RoleChainAnswer) { a.Reason = native.RoleChainRefusalMalformed }},
 		{"retry_after_ms beside refused", native.RoleChainRequest{}, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRefused, Reason: native.RoleChainRefusalMalformed}, func(a *native.RoleChainAnswer) { a.RetryAfterMs = 1000 }},
+		{"rows beside a watermark", sweep, watermark, func(a *native.RoleChainAnswer) { a.Rows = []native.RoleChainRow{row} }},
+		{"empty rows beside a watermark", sweep, watermark, func(a *native.RoleChainAnswer) { a.Rows = []native.RoleChainRow{} }},
+		{"a continuation beside a watermark", sweep, watermark, func(a *native.RoleChainAnswer) { a.Continuation = "Q2hhaW4tcGFnZS0z" }},
+		{"retry_after_ms beside a watermark", sweep, watermark, func(a *native.RoleChainAnswer) { a.RetryAfterMs = 1000 }},
+		{"a reason beside a watermark", sweep, watermark, func(a *native.RoleChainAnswer) { a.Reason = native.RoleChainRefusalMalformed }},
+		{"a stream_id beside a page", first, native.RoleChainAnswer{Outcome: native.RoleChainOutcomePage, Rows: []native.RoleChainRow{row}}, func(a *native.RoleChainAnswer) { a.StreamID = watermark.StreamID }},
+		{"a sequence beside unavailable", first, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: 1000}, func(a *native.RoleChainAnswer) { a.Sequence = 7 }},
+		{"a stream_id beside refused", native.RoleChainRequest{}, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRefused, Reason: native.RoleChainRefusalMalformed}, func(a *native.RoleChainAnswer) { a.StreamID = watermark.StreamID }},
 		{"an empty rows beside restart", continued, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRestart}, func(a *native.RoleChainAnswer) { a.Rows = []native.RoleChainRow{} }},
 		{"an empty rows beside unavailable", first, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: 1000}, func(a *native.RoleChainAnswer) { a.Rows = []native.RoleChainRow{} }},
 		{"an empty rows beside refused", native.RoleChainRequest{}, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRefused, Reason: native.RoleChainRefusalMalformed}, func(a *native.RoleChainAnswer) { a.Rows = []native.RoleChainRow{} }},
@@ -343,8 +380,10 @@ func TestRoleChainAnswerOfARequestTheEncoderRefuses(t *testing.T) {
 		{"a chain request with an empty session beside a continuation", native.RoleChainRequest{Kind: native.RoleChainKindChain, Continuation: "Q2hhaW4tcGFnZS0y"}},
 		{"a chain request with an empty session and no continuation", native.RoleChainRequest{Kind: native.RoleChainKindChain}},
 		{"a session id with a dot", native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: "ses.d", Continuation: "Q2hhaW4tcGFnZS0y"}},
-		{"a kind this version does not know", native.RoleChainRequest{Kind: "sweep_watermark", Session: "ses_d", Continuation: "Q2hhaW4tcGFnZS0y"}},
+		{"a kind this version does not know", native.RoleChainRequest{Kind: "sweep_watermark_v2", Session: "ses_d", Continuation: "Q2hhaW4tcGFnZS0y"}},
 		{"a continuation outside the base64url alphabet", native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: "ses_d", Continuation: "Q2hh+W4"}},
+		{"a sweep_watermark request with an empty role", native.RoleChainRequest{Kind: native.RoleChainKindSweepWatermark, Subject: "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"}},
+		{"a sweep_watermark request for another role's mailbox", native.RoleChainRequest{Kind: native.RoleChainKindSweepWatermark, Role: "legion-infra-architect", Subject: "notifications.envoy.mailbox.role.INFRA.legion-infra-reviewer"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := native.EncodeRoleChainRequest(tc.request); err == nil {
@@ -357,6 +396,9 @@ func TestRoleChainAnswerOfARequestTheEncoderRefuses(t *testing.T) {
 			}
 			if encoded, err := native.EncodeRoleChainAnswer(native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRestart}, tc.request); err == nil {
 				t.Errorf("EncodeRoleChainAnswer(restart, %+v) wrote %s", tc.request, encoded)
+			}
+			if encoded, err := native.EncodeRoleChainAnswer(native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: 1000}, tc.request); err == nil {
+				t.Errorf("EncodeRoleChainAnswer(unavailable, %+v) wrote %s", tc.request, encoded)
 			}
 		})
 	}

@@ -137,15 +137,16 @@ whose `natsAudience` is set; this adds its token writer's filter,
 }
 ```
 
-### dispatch-containers, secrets-broker-containers, role-service-provision-containers
+### dispatch-containers, secrets-broker-containers, role-service-provision-containers, role-service-containers
 
 ```text
 envoy-infra render dispatch-containers --name <n> --image <ref> --public-url <url> --nats-url <url> --envoy-url <url> --files-bucket <b> --region <r> --log-group <g> --credentials-secret-arn <arn> --signing-key-secret-arn <arn> --agent-token-secret-arn <arn> --envoy-api-token-secret-arn <arn> [--nats-audience <aud>] [--event-store-url <url> --event-store-schema-user <user> --event-store-schema-password-secret-arn <arn> [--event-store-read-user <user> --event-store-read-password-secret-arn <arn>]] [flags]
 envoy-infra render secrets-broker-containers --name <n> --image <ref> --public-url <url> --secrets-prefix <p> --kms-key-arn <arn> --database-url <url> --region <r> --log-group <g> [--nats-url <url>... --nats-seed-secret-arn <arn> --nats-issuer-seed-secret-arn <arn> --nats-xkey-seed-secret-arn <arn> --sts-issuer <url> --nats-audience <aud> [--nats-service <kind>/<machine id or ->=<role ARN>]...] [flags]
 envoy-infra render role-service-provision-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --region <r> --log-group <g>
+envoy-infra render role-service-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --region <r> --log-group <g>
 ```
 
-Each prints the `containerDefinitions` JSON of one task, exactly as its component registers it, then a newline: `aws:Dispatch`'s service task, `aws:SecretsBroker`'s service task, and `aws:RoleService`'s provisioning task.
+Each prints the `containerDefinitions` JSON of one task, exactly as its component registers it, then a newline: `aws:Dispatch`'s service task, `aws:SecretsBroker`'s service task, or `aws:RoleService`'s provisioning or runtime task.
 A flag sets the component input its `--help` names; the values the component takes from its own resources, such as the secrets it makes, its log group and the region, are flags too, and ECS secrets are printed as the ARNs given.
 A flag group the component takes whole, such as `dispatch-containers`' sign-in, GitHub App, event store, broker and tailnet flags, or `secrets-broker-containers`' NATS flags, is a usage error when given in part.
 
@@ -156,7 +157,12 @@ Give both or neither, and only with `--event-store-url`, `--event-store-schema-u
 The read user is `DISPATCH_CLICKHOUSE_READ_USER` in the environment; the read password ARN is `DISPATCH_CLICKHOUSE_READ_PASSWORD` in ECS `secrets` as `valueFrom`, never in the environment.
 Without the read pair, the event store still supplies the schema login, but no read login.
 
-`secrets-broker-containers` with the NATS flags prints the auth service's `BROKER_NATS_*`, `BROKER_AWS_STS_ISSUER` and `BROKER_NATS_SERVICES` settings, and refuses a `--nats-service` that names a role another one names.
+`secrets-broker-containers` with the NATS flags prints the auth service's `BROKER_NATS_*`, `BROKER_AWS_STS_ISSUER` and `BROKER_NATS_SERVICES` settings.
+It refuses services sharing a task role except the role service's `role-service-rpc` and `role-service-storage` pair, whose separate CONNECT users retain separate grants.
 `role-service-provision-containers` prints the provisioning job, which runs the steps in [The provisioning job](aws-roles.md#the-provisioning-job) against `--authority-address`, with the buckets user's seed from `--buckets-seed-secret-arn` as its one secret, `PROVISION_BUCKETS_NKEY_SEED`, and its writer, which is not essential.
+
+`role-service-containers` prints the production `envoy-role-service` runtime and its essential STS token writer.
+The runtime reads its own token volume read-only, starts after the writer is healthy and uses `--authority-address` with its own database user.
+It creates no authority tables or hub stores and enables no first-use lease moves.
 
 A program can run what these print under Docker: give each writer `AWS_ENDPOINT_URL_STS` naming a fake issuer that answers `GetWebIdentityToken`, credentials for it, and `AWS_REGION`, and give each container the secrets as plain variables.

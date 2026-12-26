@@ -4,16 +4,16 @@
 
 On AWS each Envoy service connects to the hub through the auth service's NATS callout, with an identity token that its own task role gets from STS.
 No service connects with a static user's seed; the provisioning job's bucket step alone connects as the hub's static buckets user.
-This page says what the account needs, how the roles, the hub, the auth service and the provisioning job fit together, and what to run after a restore.
-`aws:RoleService` holds the shared provisioning job; this version runs no role service task.
+This page says what the account needs, how the roles, the hub, the auth service, the provisioning job and the role service fit together, and what to run after a restore.
+`aws:RoleService` runs both the shared provisioning job and the production role service task.
 
 A program sets them up in this order:
 
 1. Turn on the account's outbound identity federation, once.
-2. Make a task role for the listener, one for Dispatch and one for the provisioning job, and a seed for the hub's buckets user in Secrets Manager ([NATS seeds](nats-seeds.md)).
+2. Make a task role for the listener, one for Dispatch, one for the provisioning job and one for the role service, and a seed for the hub's buckets user in Secrets Manager ([NATS seeds](nats-seeds.md)).
 3. `aws:NatsService` with the auth service's `callout`, the buckets user's public key in `bucketsNkey`, and the default `natsImage`.
-4. `aws:SecretsBroker` with the NATS inputs, naming each service's role in `natsServices`.
-5. `aws:RoleService`, with the authority's outputs from `aws:SecretsBroker`, the hub's `efsId` and the buckets user's seed secret.
+4. `aws:SecretsBroker` with the NATS inputs, naming each service's role in `natsServices` (including `role-service-rpc` and `role-service-storage` for the role service's task role).
+5. `aws:RoleService`, with its `taskRoleArn` and `provisionTaskRoleArn`, the authority's outputs from `aws:SecretsBroker`, the hub's `efsId` and the buckets user's seed secret.
 6. `aws:WebhookListener` and `aws:Dispatch`, each with its `taskRoleArn`, `natsAudience` and `natsProvisioned`.
 
 ### The account's outbound identity federation
@@ -43,15 +43,15 @@ Each write logs `envoy-identity sts: token written`.
 
 ### One principal for each service
 
-The listener, Dispatch and the provisioning job each run as a task role of their own.
-Make the three roles in your program first, then pass each ARN to its component (`taskRoleArn`, or `provisionTaskRoleArn` for `aws:RoleService`) and to `aws:SecretsBroker`'s `natsServices`.
-`aws:SecretsBroker` refuses two entries that name one role.
+The listener, Dispatch, the provisioning job and the role service each run as a task role of their own.
+Make the four roles in your program first, then pass each ARN to its component (`taskRoleArn`, plus `provisionTaskRoleArn` for `aws:RoleService`) and to `aws:SecretsBroker`'s `natsServices`.
+`aws:SecretsBroker` refuses two entries that name one role, except for the exact `role-service-rpc` and `role-service-storage` pair, whose two NATS connections authenticate under separate CONNECT users (`role-rpc` and `role-storage`) with disjoint grants.
 Each ARN is `arn:aws:iam::<account>:role/<path/name>`, with letters, digits and `+ . @ _ -` alone in its path and name.
 Each role trusts `ecs-tasks.amazonaws.com` on the condition `aws:SourceAccount` is your account; a task role that `aws:WebhookListener` or `aws:Dispatch` makes for itself with `natsAudience` set gets that trust.
 
 Each component attaches the writer's grant to its task role: `sts:GetWebIdentityToken` for `natsAudience` alone (`ForAllValues:StringEquals` on `sts:IdentityTokenAudience`, with `Null` false), RS256, and at most 3600 seconds.
 Every service asks for the one audience the auth service verifies: the audience names the auth service, and the task role named in the token names the service.
-`aws:RoleService` also grants its role `rds-db:connect` as the database user `role_generation_provision` alone.
+`aws:RoleService` grants `provisionTaskRoleArn` `rds-db:connect` as `role_generation_provision` alone, and grants `taskRoleArn` `rds-db:connect` as `role_generation_service` alone.
 
 A principal is a whole task, not a container: ECS gives the task role to every container in a task.
 In `aws:Dispatch`'s task the `broker-caller` and `tailscale-sidecar` containers can ask STS for Dispatch's token too, so keep in a task only the containers you trust as that service.
@@ -77,7 +77,7 @@ Another `natsImage` makes the role service refuse the hub.
 ### The auth service
 
 `aws:SecretsBroker` runs the NATS auth service when it is given `natsUrls`, `natsSeedSecretArn`, `natsIssuerSeedSecretArn`, `natsXkeySeedSecretArn`, `stsIssuer` and `natsAudience`, all six or none.
-`natsServices` lists the services it admits, each `{kind, machineId, roleArn}`: `listener` and `dispatch` with the machine id each serves, and `topology`, with no machine id, for the provisioning job.
+`natsServices` lists the services it admits, each `{kind, machineId, roleArn}`: `listener` and `dispatch` with the machine id each serves, and `topology`, `role-service-rpc` and `role-service-storage` with no machine id.
 Its container gets `BROKER_NATS_URLS`, `BROKER_NATS_SEED_FILE`, `BROKER_NATS_ISSUER_SEED_FILE`, `BROKER_NATS_XKEY_SEED_FILE` (its start writes each seed ECS injects to that file, which only its user reads), `BROKER_AWS_STS_ISSUER`, `BROKER_NATS_AWS_AUDIENCE` and `BROKER_NATS_SERVICES`.
 Give `aws:SecretsBroker` a `peers` entry for the hub's group on port 4222, and `aws:NatsService` the broker's task group as a client.
 
@@ -90,10 +90,17 @@ It runs again when its SQL, its task definition or the cluster's endpoint change
 The provisioning job makes the authority's tables as `role_generation_provision` ([The stores](roles-generation.md#the-stores)).
 The component's outputs `authorityEndpoint`, `authorityResourceId` and `authoritySecurityGroupId` name the cluster's endpoint, its resource id and its store's security group, each empty without the NATS inputs.
 
-### The provisioning job
+### The provisioning job and the role service
 
-`envoy-infra:aws:RoleService` runs the provisioning job as a run-once task, `<N>-provision`, as `provisionTaskRoleArn` with its own token writer.
-ECS injects the buckets user's seed from `bucketsSeedSecretArn` as `PROVISION_BUCKETS_NKEY_SEED`, and only the task's execution role reads that secret (`<N>-provision-execution-buckets-seed-read`).
+`envoy-infra:aws:RoleService` runs two separate Fargate tasks with separate execution roles, task roles and token writer volumes:
+
+- `<N>-provision`, a run-once task running as `provisionTaskRoleArn`, with `PROVISION_BUCKETS_NKEY_SEED` read only by `<N>-provision-execution-role`.
+
+- `<N>-service`, a Fargate service running `/usr/local/bin/envoy-role-service` as `taskRoleArn` beside its essential `nats-token-writer`, exposing internal health and readiness on port 9040 (`/healthz` and `/readyz`) with `ENVOY_ROLE_GENERATION_OBJECT` naming `role_generation_service` and `ENVOY_ROLE_FIRST_USE_MOVES=false`.
+
+The runtime service starts only after `<N>-provision` succeeds and the port 5432 peer rules to `authoritySecurityGroupId` are in place.
+`natsProvisioned` resolves from `<N>-provision` alone, so `aws:WebhookListener` and `aws:Dispatch` wait on provisioning without creating a dependency cycle with `<N>-service`.
+`envoy-infra render role-service-containers` prints the exact `containerDefinitions` JSON that `aws:RoleService` registers for `<N>-task`.
 The job runs under `/bin/sh -ec`:
 
 ```text
@@ -112,19 +119,20 @@ The task runs again when its task definition, `hubFileSystemId` or `authorityEnd
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `image` | required | The Envoy image, by digest: the job runs its `envoy-infra` and its writer `envoy-identity`. |
+| `image` | required | The Envoy image, by digest: the tasks run its `envoy-infra`, `envoy-role-service` and `envoy-identity`. |
 | `natsUrls`, `natsAudience` | required | The hub, and the audience the writer asks STS for. |
-| `provisionTaskRoleArn` | required | The job's task role, which `natsServices` names as `topology`. |
+| `taskRoleArn` | required | The runtime role service's task role, distinct from `provisionTaskRoleArn`, which `natsServices` names for both `role-service-rpc` and `role-service-storage`. |
+| `provisionTaskRoleArn` | required | The provisioning job's task role, which `natsServices` names as `topology`. |
 | `authorityEndpoint`, `authorityResourceId`, `authoritySecurityGroupId` | required | `aws:SecretsBroker`'s outputs of the same names. |
 | `hubFileSystemId` | required | `aws:NatsService`'s `efsId`: a new store runs the job again. |
 | `bucketsSeedSecretArn` | required | The secret holding the seed of the hub's buckets user, whose public key `aws:NatsService`'s `bucketsNkey` names. |
 | `clusterArn`, `subnetIds`, `securityGroupId` | required | Where the task runs. The group must reach the hub on 4222 (make it a `clients` entry of `aws:NatsService`) and STS on 443. |
 | `region` | the provider's | The task's region. |
-| `permissionsBoundaryArn`, `iamPath`, `namePrefix`, `baseTags`, `logRetentionDays` | none, `/`, none, `{}`, `30` | As for `aws:NatsService`; the component makes only the task's execution role. |
+| `permissionsBoundaryArn`, `iamPath`, `namePrefix`, `baseTags`, `logRetentionDays` | none, `/`, none, `{}`, `30` | As for `aws:NatsService`; the component makes only the two tasks' execution roles (`<N>-provision-execution-role` and `<N>-execution-role`). |
 
 The component opens port 5432 from `securityGroupId` to `authoritySecurityGroupId` (`<N>-provision-authority-ingress-task` and `<N>-provision-task-egress-authority`) before the job runs.
-Its outputs are `provisionTaskDefinitionArn`, `provisionLogGroupName` and `natsProvisioned`, which resolves once the job has succeeded.
-Pass `natsProvisioned` to `aws:WebhookListener`'s and `aws:Dispatch`'s `natsProvisioned`, so that each service starts after the job.
+Its outputs are `provisionTaskDefinitionArn`, `provisionLogGroupName`, `natsProvisioned` (which resolves once `<N>-provision` has succeeded), `taskDefinitionArn`, `serviceArn` and `logGroupName`.
+Pass `natsProvisioned` to `aws:WebhookListener`'s and `aws:Dispatch`'s `natsProvisioned`, so that each service starts after the provisioning job.
 It refuses, naming the input, a missing required input, an image not by digest, and an audience that is empty or holds a space or a control character.
 
 ### Restores
