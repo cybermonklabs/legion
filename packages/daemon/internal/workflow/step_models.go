@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -601,9 +602,13 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 		readEnd = e.endReads(ctx, run, now)
 	}
 	pending := factPending(ctx)
+	var unconfirmed record.LaunchKey
 	if now.Live && e.cfg.FinalSeen != nil {
 		key := record.LaunchKey{Claim: agent, Generation: now.Generation}
-		if !pending[key] && e.cfg.FinalSeen(key) {
+		if !pending[key] {
+			if !e.cfg.FinalSeen(key) {
+				unconfirmed = key
+			}
 			refreshed := make(FactPendingFinals, len(pending)+1)
 			maps.Copy(refreshed, pending)
 			refreshed[key] = true
@@ -617,13 +622,20 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	}
 	write.Answers = answers
 	if count, ok := lateCountOf(run.Ref.Issue(), *write, spans, awaits); ok {
-		if err := e.dropStaleLateCounts(ctx, tx); err != nil {
-			return err
-		}
+		ended := endedBy(ctx, agent)
 		count.Project = e.cfg.Project
 		count.StartedAt = run.StartedAt
-		count.EndedBy = endedBy(ctx, agent)
-		if err := e.store.KeepLateCount(ctx, tx, count); err != nil {
+		count.EndedBy = ended
+		if unconfirmed.Claim != "" && slices.ContainsFunc(count.Awaits, func(end record.AwaitedEnd) bool {
+			return end.Generation == unconfirmed.Generation
+		}) {
+			pg.BeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				if !e.cfg.FinalSeen(unconfirmed) {
+					return nil
+				}
+				return e.keepStepLateCount(ctx, tx, count)
+			})
+		} else if err := e.keepStepLateCount(ctx, tx, count); err != nil {
 			return err
 		}
 	}
@@ -638,6 +650,13 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 			key: read.key, read: read.read, final: read.final, endedBy: ended})
 	}
 	return nil
+}
+
+func (e *Engine) keepStepLateCount(ctx context.Context, tx pgx.Tx, count record.LateCount) error {
+	if err := e.dropStaleLateCounts(ctx, tx); err != nil {
+		return err
+	}
+	return e.store.KeepLateCount(ctx, tx, count)
 }
 
 func (e *Engine) startingLaunch(ctx context.Context, tx pgx.Tx, agent claim.Token, began record.StartTotals, now record.AgentLaunches) (bool, error) {

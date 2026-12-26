@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -20,7 +21,8 @@ func TestClaimStatusLockOrderUpgradesAndRollsBackWithoutChangingClaims(t *testin
 	execAll(t, st,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		 values ('LEGION-240', 'LEGION-240', 'LEGION', 'fixture', 'admitted', 1, 'in_progress', 'A', 0)`,
-		`insert into core_obligation_tables (core, project, state) values ('workflow', 'LEGION', '{}')`,
+		`insert into core_obligation_tables (core, project, state) values
+		 ('workflow', 'LEGION', '{}'), ('workflow', 'OTHER', '{}'), ('other', 'LEGION', '{}')`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak, updated_at, message_mark_at) values
 		 ('legion-legion-legion-240-architect', 'legion', 'LEGION-240', 'LEGION-240', 'architect', 0, '', '', 'queued', 0, 0, 0, 0, now(), now()),
@@ -64,7 +66,30 @@ func TestClaimStatusLockOrderUpgradesAndRollsBackWithoutChangingClaims(t *testin
 			t.Fatal(err)
 		}
 	}
-	verifyCloseRollback := func() {
+	verifyProjectLock := func(wantLocked bool) {
+		t.Helper()
+		for _, row := range []struct {
+			core, project string
+			locked        bool
+		}{
+			{"workflow", "LEGION", wantLocked},
+			{"workflow", "OTHER", false},
+			{"other", "LEGION", false},
+		} {
+			var found int
+			err := st.Pool().QueryRow(ctx, `select 1 from core_obligation_tables where core = $1 and project = $2 for update nowait`,
+				row.core, row.project).Scan(&found)
+			var locked *pgconn.PgError
+			if row.locked {
+				if !errors.As(err, &locked) || locked.Code != "55P03" {
+					t.Fatalf("status trigger did not lock composition row (%s, %s): %v", row.core, row.project, err)
+				}
+			} else if err != nil || found != 1 {
+				t.Fatalf("unrelated or unupgraded composition row (%s, %s) was not lockable: %d, %v", row.core, row.project, found, err)
+			}
+		}
+	}
+	verifyCloseRollback := func(wantProjectLocked bool) {
 		t.Helper()
 		abort := errors.New("abort the fixture close after the status trigger runs")
 		err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -72,6 +97,7 @@ func TestClaimStatusLockOrderUpgradesAndRollsBackWithoutChangingClaims(t *testin
 				return err
 			}
 			assertState(tx, "done", 2, 1)
+			verifyProjectLock(wantProjectLocked)
 			return abort
 		})
 		if !errors.Is(err, abort) {
@@ -79,7 +105,7 @@ func TestClaimStatusLockOrderUpgradesAndRollsBackWithoutChangingClaims(t *testin
 		}
 		assertOpen()
 	}
-	verifyCloseRollback()
+	verifyCloseRollback(false)
 
 	apply := func(want int) {
 		t.Helper()
@@ -95,7 +121,7 @@ func TestClaimStatusLockOrderUpgradesAndRollsBackWithoutChangingClaims(t *testin
 		t.Fatalf("the upgraded function does not take the composition lock before claims: %s", ordered)
 	}
 	apply(0)
-	verifyCloseRollback()
+	verifyCloseRollback(true)
 	wayBack, err := migrations.WayBack(version)
 	if err != nil {
 		t.Fatal(err)
@@ -104,11 +130,11 @@ func TestClaimStatusLockOrderUpgradesAndRollsBackWithoutChangingClaims(t *testin
 	if restored := definition(); restored != old {
 		t.Fatalf("way back did not restore the earlier function: %s", restored)
 	}
-	verifyCloseRollback()
+	verifyCloseRollback(false)
 	apply(1)
 	if reapplied := definition(); reapplied != ordered {
 		t.Fatalf("reapply did not restore the ordered function: %s", reapplied)
 	}
-	verifyCloseRollback()
+	verifyCloseRollback(true)
 	t.Log("existing rows, old function restoration, native migration replay, and transactional claim/outbox rollback verified")
 }

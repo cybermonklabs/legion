@@ -15,10 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -634,6 +636,29 @@ func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
 
 //nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestAStepAwaitsTheFinalQueuedBeforeItsStop(t *testing.T) {
+	testAStepAwaitsTheQueuedFinal(t, beforeSettlementRead)
+}
+
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
+func TestAStepAwaitsTheFinalAcceptedAfterItsSettlementRead(t *testing.T) {
+	testAStepAwaitsTheQueuedFinal(t, afterSettlementRead)
+}
+
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
+func TestAStepDoesNotAwaitTheFinalAcceptedAfterItsCutoff(t *testing.T) {
+	testAStepAwaitsTheQueuedFinal(t, afterFinalCutoff)
+}
+
+type finalArrival int
+
+const (
+	beforeSettlementRead finalArrival = iota
+	afterSettlementRead
+	afterFinalCutoff
+)
+
+func testAStepAwaitsTheQueuedFinal(t *testing.T, arrival finalArrival) {
+	t.Helper()
 	r := newStepRecordsRig(t, 1)
 	planner := r.worker(claim.RolePlanner)
 	planner.takeQuietly()
@@ -677,10 +702,33 @@ func TestAStepAwaitsTheFinalQueuedBeforeItsStop(t *testing.T) {
 	settling, allowSettlement := make(chan struct{}, 1), make(chan struct{})
 	resumeSettlement := sync.OnceFunc(func() { close(allowSettlement) })
 	defer resumeSettlement()
+	settled, allowCommit := make(chan struct{}, 1), make(chan struct{})
+	resumeCommit := sync.OnceFunc(func() { close(allowCommit) })
+	defer resumeCommit()
+	var heldCommit atomic.Bool
+	holdCommit := func() {
+		if heldCommit.CompareAndSwap(false, true) {
+			settled <- struct{}{}
+			<-allowCommit
+		}
+	}
 	restore := intake.UseTestHooks(intake.TestHooks{AfterPullRequestKeys: func(_ context.Context, source, id string, _ intake.Fact) {
 		if source == "test" && id == eventID && heldSample.Load() && heldReplay.CompareAndSwap(false, true) {
 			settling <- struct{}{}
 			<-allowSettlement
+		}
+	}, Applied: func(ctx context.Context, source, id string, _ intake.Fact) {
+		if source != "test" || id != eventID || !heldReplay.Load() {
+			return
+		}
+		switch arrival {
+		case afterSettlementRead:
+			holdCommit()
+		case afterFinalCutoff:
+			pg.BeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+				holdCommit()
+				return nil
+			})
 		}
 	}})
 	defer restore()
@@ -718,6 +766,17 @@ func TestAStepAwaitsTheFinalQueuedBeforeItsStop(t *testing.T) {
 	resumePump := sync.OnceFunc(sup.mu.Unlock)
 	defer resumePump()
 	drained := listener.Drain(planner.token)
+	if arrival != beforeSettlementRead {
+		clock.advance(streamDrainBound)
+		if fired := clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("the held stop fired %d totals read bounds, want one", fired)
+		}
+		resumeSettlement()
+		testwait.Receive(t, "the stop to reach the selected final-frame boundary", settled)
+		if sup.finals.seen(record.LaunchKey{Claim: planner.token, Generation: first + 3}) {
+			t.Fatal("the fourth final was accepted before the settlement read")
+		}
+	}
 	planner.mu.Lock()
 	planner.read++
 	totals := planner.totalsLocked()
@@ -725,6 +784,9 @@ func TestAStepAwaitsTheFinalQueuedBeforeItsStop(t *testing.T) {
 	planner.send(shimwire.ModelTotalsFinal{Totals: totals})
 	if _, err := conn.GetState(testwait.Context(t)); err != nil {
 		t.Fatalf("read a reply sent after the fourth launch's final: %v", err)
+	}
+	if !sup.finals.seen(record.LaunchKey{Claim: planner.token, Generation: first + 3}) {
+		t.Fatal("the listener did not register the fourth final")
 	}
 
 	var generation int64
@@ -739,11 +801,15 @@ func TestAStepAwaitsTheFinalQueuedBeforeItsStop(t *testing.T) {
 		t.Fatalf("at settlement the current launch is %d, live %t, with stored finals %v, want live launch %d and only final %d",
 			generation, live, stored, first+3, first)
 	}
-	clock.advance(streamDrainBound)
-	if fired := clock.fire(streamDrainBound); fired != 1 {
-		t.Fatalf("the held stop fired %d totals read bounds, want one", fired)
+	if arrival != beforeSettlementRead {
+		resumeCommit()
+	} else {
+		clock.advance(streamDrainBound)
+		if fired := clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("the held stop fired %d totals read bounds, want one", fired)
+		}
+		resumeSettlement()
 	}
-	resumeSettlement()
 	if err := testwait.Receive(t, "the stop committing with the pump held", stopped); err != nil {
 		t.Fatal(err)
 	}
@@ -751,6 +817,15 @@ func TestAStepAwaitsTheFinalQueuedBeforeItsStop(t *testing.T) {
 	case <-drained:
 		t.Fatal("the pump passed the marker ahead of the fourth final before the stop committed")
 	default:
+	}
+
+	if arrival == afterFinalCutoff {
+		var waiters int
+		if err := r.st.Pool().QueryRow(t.Context(),
+			`select count(*) from step_late_counts where issue = $1 and agent = $2`, r.key, string(planner.token)).Scan(&waiters); err != nil || waiters != 0 {
+			t.Fatalf("a fourth final accepted after the cutoff left %d waiters (%v), want none", waiters, err)
+		}
+		return
 	}
 
 	var step string
