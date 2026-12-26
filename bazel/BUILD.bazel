@@ -107,4 +107,18 @@ harness_test(
     data = ["full-suite.sh"],
 )
 
+# keep
+tool_harness_test(
+    name = "check_inventory_test",
+    size = "small",
+    src = "check-inventory.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "check-inventory.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
 all_files()
