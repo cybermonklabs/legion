@@ -31,13 +31,13 @@
 // the checkpoint records (an empty one is a new session: it then feeds Opened with the session's
 // parent from the head row), feeds
 // every event after the checkpoint's covers_to_seq and discards their effects, since each was
-// carried out by an earlier holder or is still owed. The events it feeds are the log's: each log
-// kind as the event of the same name, compact_requested as ContextFull{Method}, and
-// compaction_failed as CompactFailed (HistoryRefused when it names a refused reply, the record of
-// a failed repair of a refused history, Stopping for a stopping terminal). It does not feed a
-// nothing_to_compact outcome. The driver's own events with no log record are not fed: LeaseLost,
-// LimitReached, and ContextFull from a full window. A limit and a failed compaction
-// each write cancel_applied with their code, and a cancel_applied or turn_ended of the current turn
+// carried out by an earlier holder or is still owed. Manual compact_requested and failed manual
+// outcomes (request_seq > 0) belong to the driver's manual scheduler, not Step. A successful manual
+// checkpoint still feeds Checkpoint. Automatic or legacy compaction_failed (request_seq == 0)
+// feeds CompactFailed: HistoryRefused for a failed history repair, Stopping for a stopping
+// terminal; nothing_to_compact is not fed. The driver's own events with no log record are not fed:
+// LeaseLost, LimitReached, and automatic ContextFull. A limit and a compaction failure that stops
+// a turn each write cancel_applied with their code; cancel_applied or turn_ended of the current turn
 // is followed whatever the turn's phase and whether a cancel stands, so a replay stops and ends
 // such a turn as its holder did. It then reconciles the unfinished calls with
 // the executor and feeds Recovered once, whose lists may be empty. Recovered emits every decision
@@ -113,10 +113,10 @@
 // owed Compact and stops an open turn with context_overflow, or with history_refused when the
 // compaction was the repair of a window a provider refused for good, as the window did not overflow
 // (see Stopping a turn); with none open it emits nothing, and the next input tries again.
-// Recovery abandoning a compaction under a stop emits CompactSkipped{stopping} but retains its
-// pending state until CompactFailed{Stopping:true}, the durable terminal, is read. That terminal
-// clears compaction and retries completion without changing the turn's end reason. A later holder
-// therefore observes the same ordering between compaction termination and stop completion.
+// Recovery abandoning an automatic compaction under a stop emits CompactSkipped{stopping} but
+// retains its pending state until CompactFailed{Stopping:true}, the durable terminal, is read.
+// That terminal clears compaction and retries completion without changing the turn's end reason.
+// Manual compaction outcomes never clear the core's automatic compaction state.
 //
 // Stops and holds. No session ends: a child takes a wake input after its first turn as a root does.
 // StopRequested cancels an open turn as CancelRequested does and adds its origins to the holds;

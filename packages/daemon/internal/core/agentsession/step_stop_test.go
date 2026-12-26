@@ -177,6 +177,94 @@ func TestStoppingCompactionPreservesTurnReason(t *testing.T) {
 	}
 }
 
+func TestCompactionBoundaryIsAPureQuery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		state  State
+		cut    int64
+		reason string
+	}{
+		{name: "shown cut", state: State{Seq: 10, Shown: 10}, cut: 10},
+		{
+			name:  "automatic compaction reserves nothing for manual query",
+			state: State{Seq: 10, Shown: 10, Compacting: true, Method: "soft", CoversTo: 4, Waiting: []int64{9}},
+			cut:   10,
+		},
+		{
+			name:   "stop takes precedence over active automatic compaction",
+			state:  State{Seq: 10, Shown: 10, Compacting: true, Method: "soft", CoversTo: 4, Stops: []Stop{{Seq: 7}}},
+			reason: ReasonStopping,
+		},
+		{name: "ancestor hold", state: State{Seq: 10, Shown: 10, Held: []string{"root"}}, reason: ReasonStopping},
+		{name: "no shown prefix", state: State{Seq: 10}, reason: ReasonNothingToCompact},
+		{name: "already covered", state: State{Seq: 10, Shown: 10, Floor: 10}, reason: ReasonNothingToCompact},
+		{
+			name:  "unanswered request stays after cut",
+			state: State{Seq: 10, Shown: 10, Phase: Running, Calling: true, Step: 1, Started: []int64{4}},
+			cut:   3,
+		},
+		{
+			name:  "unseen tool result keeps its reply",
+			state: State{Seq: 10, Shown: 6, Calls: []Call{{ID: "c", Opened: 5, Closed: 8, Status: Done}}},
+			cut:   4,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := EncodeState(tc.state)
+			cut, reason := CompactionBoundary(tc.state)
+			if cut != tc.cut || reason != tc.reason {
+				t.Fatalf("boundary = %d, %q; want %d, %q", cut, reason, tc.cut, tc.reason)
+			}
+			if !reflect.DeepEqual(EncodeState(tc.state), before) {
+				t.Fatal("boundary query changed the core state")
+			}
+		})
+	}
+}
+
+func TestAutomaticTerminalRebuildsRecoveredSettlement(t *testing.T) {
+	before, _ := steps(State{},
+		Input{Seq: 1, Wake: true}, TurnStarted{Seq: 2, Turn: 1},
+		Reply{Seq: 3, Turn: 1, Step: 1, RequestSeq: 2, Final: true},
+		TurnEnded{Seq: 4, Turn: 1, Code: CodeDone},
+		Input{Seq: 5, Wake: true}, TurnStarted{Seq: 6, Turn: 2}, Input{Seq: 7, Wake: true},
+	)
+	live, effects := Step(before, ContextFull{Method: "soft"})
+	wantEffects(t, "automatic preflight before sending the model request", effects, []Effect{Compact{Method: "soft", CoversTo: 2}})
+	afterStart := []Event{
+		StopRequested{Seq: 8}, CancelApplied{Seq: 9, Turn: 2, Code: CodeCancelled},
+		ChildrenStopping{Seq: 10, Request: 8}, Input{Seq: 11, Wake: true},
+	}
+	live, _ = steps(live, afterStart...)
+	rebuilt, _ := steps(before, afterStart...)
+	live, effects = Step(live, Recovered{})
+	wantEffects(t, "recovery still owes the turn and compaction terminals", effects, []Effect{
+		EndTurn{Code: CodeCancelled, Inputs: []int64{5}},
+		CompactSkipped{Reason: ReasonStopping},
+	})
+	if !live.Compacting || live.Method != "soft" || live.CoversTo != 2 {
+		t.Fatalf("recovery changed automatic compaction before its terminal: %+v", live)
+	}
+	live, effects = Step(live, CompactFailed{Stopping: true})
+	wantEffects(t, "the compaction terminal cannot complete a running turn", effects, nil)
+	rebuilt, replayed := Step(rebuilt, CompactFailed{Stopping: true})
+	if !reflect.DeepEqual(live, rebuilt) || !reflect.DeepEqual(effects, replayed) {
+		t.Fatalf("automatic terminal disagrees after local recovery: live %+v %#v; rebuilt %+v %#v", live, effects, rebuilt, replayed)
+	}
+	live, effects = Step(live, TurnEnded{Seq: 12, Turn: 2, Code: CodeCancelled})
+	rebuilt, replayed = Step(rebuilt, TurnEnded{Seq: 12, Turn: 2, Code: CodeCancelled})
+	wantEffects(t, "only the earlier waiting input is settled", effects, []Effect{CompleteStop{Request: 8, Settled: []int64{7}}})
+	if !reflect.DeepEqual(live, rebuilt) || !reflect.DeepEqual(effects, replayed) {
+		t.Fatalf("turn terminal disagrees after local recovery: live %+v %#v; rebuilt %+v %#v", live, effects, rebuilt, replayed)
+	}
+	live, effects = Step(live, StopComplete{Seq: 13, Request: 8})
+	rebuilt, replayed = Step(rebuilt, StopComplete{Seq: 13, Request: 8})
+	wantEffects(t, "the later waiting input continues once", effects, []Effect{StartTurn{Turn: 3, Inputs: []int64{11}}})
+	if !reflect.DeepEqual(live, rebuilt) || !reflect.DeepEqual(effects, replayed) {
+		t.Fatalf("stop settlement disagrees after local recovery: live %+v %#v; rebuilt %+v %#v", live, effects, rebuilt, replayed)
+	}
+}
+
 // executorTurn runs one turn whose executor-placed call started on incarnation I and ended; it
 // leaves the session idle at seq 8.
 func executorTurn(t *testing.T, result ResultStatus) State {
