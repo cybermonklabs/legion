@@ -18,7 +18,7 @@ func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
 		r.t.Fatalf("encode event %s: %v", item.EventID, err)
 	}
 	msg := &natsgo.Msg{Subject: bus.KeptRoleSubject(role), Data: data, Header: natsgo.Header{}}
-	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(item.DedupeKey, role))
+	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(bus.MsgIDKey(item).String(), role))
 	msg.Header.Set(receiptsWire, "true")
 	if _, err := r.client().JS().PublishMsg(msg); err != nil {
 		r.t.Fatalf("write event %s to role %s's kept lane asking for receipts: %v", item.EventID, role, err)
@@ -92,7 +92,7 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
 	const frameSeq = 3
 	copied := item
-	copied.DedupeKey = takenFrameDedupeKey(item.DedupeKey, frameSeq)
+	copied.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, frameSeq)
 	field := func(t *testing.T, what string, letter contracts.Envelope) string {
 		t.Helper()
 		data, err := json.Marshal(letter)
@@ -111,7 +111,7 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		item  contracts.Envelope
 		msgID string
 	}{
-		{"a copy the publish route kept", item, bus.KeptMsgID(item.DedupeKey, role)},
+		{"a copy the publish route kept", item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)},
 		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, role, frameSeq)},
 	} {
 		held := stored
@@ -120,7 +120,7 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		if got := field(t, "dead letter", letter); got != idempotencyKey {
 			t.Errorf("%s: the dead letter's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}
-		owed := keptCopyReceipt(role, bus.ForwardMsgID(tc.item.DedupeKey, contracts.LegacyAgentSubject(holder)), held, tc.item)
+		owed := keptCopyReceipt(role, bus.KeyedMsgID(tc.item, contracts.LegacyAgentSubject(holder)), held, tc.item)
 		receipt, _, _ := keptRoleReceipt(owed, tc.item, holder, stored.Time, at)
 		if got := field(t, "receipt", receipt); got != idempotencyKey {
 			t.Errorf("%s: the receipt's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)

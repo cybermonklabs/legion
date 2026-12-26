@@ -217,17 +217,17 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 	})
 }
 
-func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState, by supervise.SuspendSource) {
+func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, $3, $4, 'architect', 1, 'ses_own', '/sessions/ses_own.jsonl', $5, 0, 0, 0, 0, $6)
-		on conflict (token) do update set state = excluded.state, suspended_by = excluded.suspended_by`,
-		string(architectToken(t, inAccepting)), project, finishedRoot, inAccepting, string(state), string(by)); err != nil {
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $4, 'architect', 1, 'ses_own', '/sessions/ses_own.jsonl', $5, 0, 0, 0, 0)
+		on conflict (token) do update set state = excluded.state`,
+		string(architectToken(t, inAccepting)), project, finishedRoot, inAccepting, string(state)); err != nil {
 		t.Fatalf("record the architect claim of %s in state %s: %v", inAccepting, state, err)
 	}
 }
@@ -237,22 +237,20 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 	tree, own := architectToken(t, finishedRoot), architectToken(t, inAccepting)
 	for _, tc := range []struct {
 		name  string
-		by    supervise.SuspendSource
 		again claim.Token
 	}{
-		{name: "the tree's close suspended the member's own architect", by: supervise.SuspendedByDaemon, again: own},
-		{name: "the operator suspended the member's own architect", by: supervise.SuspendedByOperator, again: own},
+		{name: "the tree's close ended the session of the member's own architect", again: own},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, admission, engine := seedFinishingTree(t)
-			putOwnArchitect(t, pool, supervise.StateIdle, "")
+			putOwnArchitect(t, pool, supervise.StateIdle)
 			members := []struct {
 				key  string
 				kind string
 				step int
 			}{{planning, "step", 1}, {heldTesting, "step", 3}, {inAccepting, "step", 5}, {inRetro, "retro", 0}}
 			closeFinishingTree(t, pool, admission, engine)
-			putOwnArchitect(t, pool, supervise.StateSuspended, tc.by)
+			putOwnArchitect(t, pool, supervise.StateQueued)
 			reopenFinishingTree(t, pool, admission, engine)
 			for _, member := range members {
 				assertStepWrites(t, pool, member.key, end("stopped", member.kind, member.step, 1, 1), start(member.kind, member.step, 1, 2))

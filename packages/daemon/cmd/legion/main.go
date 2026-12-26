@@ -122,7 +122,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
-		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
+		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
 		Args:  clicmd.ConfigOnly,
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names, which the state read presents; the operator_token_file of the legion.yaml the command reads when it is left out", stdout, stderr)
@@ -210,7 +210,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))
 	fmt.Fprintln(stdout, heldSummary(state.HeldOutboxRows))
-	fmt.Fprintln(stdout, strandedSummary(state.StrandedClaims, strandedSuspenders(ctx, op, state.StrandedClaims)))
+
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
@@ -614,7 +614,11 @@ type claimCall struct {
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
 	open := func(issue, label string, view api.ClaimView) {
-		if view.State != string(supervise.StateWorking) || openCallWord(view.Step) == "" {
+		inTurn := view.State == string(supervise.StateWorking)
+		if view.InTurn != nil {
+			inTurn = *view.InTurn
+		}
+		if !inTurn || openCallWord(view.Step) == "" {
 			return
 		}
 		calls = append(calls, claimCall{issue: issue, role: label, step: *view.Step})
@@ -663,28 +667,6 @@ func heldSummary(held []api.HeldOutboxRow) string {
 	longest := slices.MaxFunc(held, func(a, b api.HeldOutboxRow) int { return cmp.Compare(a.WaitedSeconds, b.WaitedSeconds) })
 	return fmt.Sprintf("held lifecycle rows: %d; the longest waiting, %s row %d of %s, has waited %s behind row %d",
 		len(held), longest.Kind, longest.ID, longest.Issue, time.Duration(longest.WaitedSeconds)*time.Second, longest.WaitsOn)
-}
-
-var strandedPhrases = map[api.StrandedMove]string{
-	api.StrandedResume:           "resume",
-	api.StrandedSuspendedWorkers: "suspended workers, each brought back as its suspendedBy calls for (legion claims list --json)",
-	api.StrandedReleasedNoResume: "released, woken over ten minutes ago and the pod never came back",
-	api.StrandedRetry:            "failed, retry",
-	api.StrandedWorkflowStart:    "failed or retired, needs a workflow start: legion claims retry for the current worker, a transition into the phase, or a tree close and re-admission",
-}
-
-func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) string {
-	if len(stranded) == 0 {
-		return "claims nothing will wake: none"
-	}
-	grouped := api.StrandedByMove(stranded, suspended)
-	var groups []string
-	for _, move := range api.StrandedMoves() {
-		if named := grouped[move]; len(named) > 0 {
-			groups = append(groups, strandedPhrases[move]+" "+strings.Join(named, ", "))
-		}
-	}
-	return fmt.Sprintf("claims nothing will wake: %d — %s", len(stranded), strings.Join(groups, "; "))
 }
 
 type entryBehind struct {
@@ -772,22 +754,6 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 		held[i] = fmt.Sprintf("%s %s due %s", wake.Claim, wake.Kind, wake.DueAt.Format(time.RFC3339))
 	}
 	return fmt.Sprintf("wakes waiting: %d — %s", len(wakes), strings.Join(held, "; "))
-}
-
-func strandedSuspenders(ctx context.Context, op clicmd.Operator, stranded []api.StrandedClaim) api.Suspenders {
-	if len(stranded) == 0 || op.Bearer == "" {
-		return nil
-	}
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&clicmd.RequestTimeout))
-	defer cancel()
-	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
-		status, answer, err := op.Do(timed, http.MethodGet, path, nil)
-		return answer, err == nil && status/100 == 2
-	}, json.Unmarshal)
-	if !ok || err != nil {
-		return nil
-	}
-	return api.SuspendersOfOperatorClaims(list.Claims)
 }
 
 func repositoryLines(live []api.LiveRepositoryView) []string {
