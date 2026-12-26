@@ -132,7 +132,8 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
     )
     by_action = defaultdict(set)
     for (owner, _), line in zip(requests, output.splitlines(), strict=True):
-        by_action[owner].update(json.loads(line))
+        answer = json.loads(line)
+        by_action[owner].update(answer["Names"])
     base_names = {}
     for label, seen in by_action.items():
         for missing in sorted(expected[label] - seen):

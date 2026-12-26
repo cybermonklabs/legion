@@ -29,6 +29,13 @@ type request struct {
 	Race     bool
 }
 
+// answer carries the request's label with its names, so a reader pairs the two by name rather
+// than by the position of a line in a stream it did not write.
+type answer struct {
+	Label string
+	Names []string
+}
+
 type parsed struct {
 	tests, fuzz, examples []string
 	constraint            string
@@ -241,12 +248,12 @@ func main() {
 		if err == io.EOF {
 			return
 		}
-		var names []string
+		names := []string{}
 		if err == nil {
 			names, err = collect(req, cache, matched)
 		}
 		if err == nil {
-			err = e.Encode(names)
+			err = e.Encode(answer{Label: req.Label, Names: names})
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", req.Label, err)
