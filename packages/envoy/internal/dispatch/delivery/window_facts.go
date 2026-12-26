@@ -88,7 +88,6 @@ type WindowFacts struct {
 	PassedChecks          []string
 	RunningChecks         []string
 	SuccessfulChecks      []string
-	StatusContexts        []string
 	EventCIEvidence       bool
 	NotPassedChecks       map[string]string
 	CheckRuns             []mergewindow.CheckRun
@@ -195,16 +194,18 @@ type WindowPullRequest struct {
 // before the first read recorded one). ApprovalCheck is the deployment's approval check the read
 // took the pull requests' approval evidence by (Attributor.LoadWindowSnapshot), Name "" where it
 // took none, as ReadWindow does. CodeOwners is the reconcile's last read of the repository's code
-// owners, nil where none is recorded.
+// owners, nil where none is recorded. EventCIEvidence is whether the read took its CI evidence in
+// the event serving mode (cievents.Serving), which a read with no pull request answers too.
 type WindowRead struct {
-	Repository    *WindowRepository
-	PullRequests  []WindowPullRequest
-	MergeGroups   []string
-	Queue         []mergewindow.QueueEntry
-	QueueReadAt   *time.Time
-	ApprovalCheck mergewindow.ApprovalCheck
-	CodeOwners    *WindowCodeOwners
-	claimsOnly    bool
+	Repository      *WindowRepository
+	PullRequests    []WindowPullRequest
+	MergeGroups     []string
+	Queue           []mergewindow.QueueEntry
+	QueueReadAt     *time.Time
+	ApprovalCheck   mergewindow.ApprovalCheck
+	CodeOwners      *WindowCodeOwners
+	EventCIEvidence bool
+	claimsOnly      bool
 }
 
 func unreadSet(add, clear, causes string) string {
@@ -612,12 +613,12 @@ func windowReviewer(login string) string {
 // Before the reconcile's first complete read the default branch is unknown: every approved,
 // queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
 // request's facts are those of its current head (readWindowPullRequests). Beside them it answers
-// the open merge groups, the merge queue the last queue read recorded (merge_window_queues), and
-// the code owners the reconcile last read, with each pull request's files (readWindowCodeOwners). It
-// closes each cursor before asking for the next, so it works on a transaction too. It reads no pull
-// request's linking issue (WindowPullRequest.linkedFrom) and takes no approval check, so it answers
-// every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
-// both (readWindow).
+// the open merge groups with the CI serving mode (WindowRead.EventCIEvidence), the merge queue the
+// last queue read recorded (merge_window_queues), and the code owners the reconcile last read, with
+// each pull request's files (readWindowCodeOwners). It closes each cursor before asking for the
+// next, so it works on a transaction too. It reads no pull request's linking issue
+// (WindowPullRequest.linkedFrom) and takes no approval check, so it answers every repository as one
+// in review mode: Attributor.LoadWindowSnapshot reads the same rows with both (readWindow).
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
 }
@@ -675,13 +676,9 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	if err := readWindowCodeOwners(ctx, q, &read, repo); err != nil {
 		return read, err
 	}
-	rows, err := q.Query(ctx, `
-		select head_sha from merge_window_merge_groups
-		where repo = $1 and destroyed_at is null order by head_sha`, repo)
-	if err != nil {
-		return read, err
-	}
-	if read.MergeGroups, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+	if err := q.QueryRow(ctx, `
+		select array(select head_sha from merge_window_merge_groups
+			where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, repo).Scan(&read.MergeGroups, &read.EventCIEvidence); err != nil {
 		return read, err
 	}
 	var queueReadAt time.Time
@@ -853,7 +850,6 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				}
 				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
 				f.CheckRuns = legacyWindowCheckRuns(view)
-				f.StatusContexts = windowStatusContexts(view)
 				for _, run := range view.CheckRuns {
 					f.checkRuns = append(f.checkRuns, cievents.RunRef{ID: int64(run.ID), Name: run.Name, Conclusion: run.Conclusion})
 				}

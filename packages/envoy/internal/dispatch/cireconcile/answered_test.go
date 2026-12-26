@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -735,6 +736,22 @@ func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T
 		h.exec(`drop trigger refuse_stamp on pull_request_heads`)
 		stampedAfterTheWait(t, h, advance, "names_pull_request")
 	})
+	t.Run("the fold of the runs into another spelling's record fails", func(t *testing.T) {
+		t.Parallel()
+		h, advance, writer := start(t, false)
+		writer.headRunsErr = errors.New("the test refuses the fold into another spelling")
+		h.pass()
+		if writer.headRunsErr != nil {
+			t.Fatal("the pass wrote no check runs of the head")
+		}
+		if line := h.passLine(); number(t, line, "records") != 1 || number(t, line, "heads_failed") != 1 {
+			t.Errorf("the pass line is %v; want the head's own record counted, which its write changed, and the head failed", line)
+		}
+		if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
+			t.Errorf("the head whose runs did not land everywhere is stamped at %q, want it unread", read)
+		}
+		stampedAfterTheWait(t, h, advance, "names_pull_request")
+	})
 	t.Run("the read of the record after the writes fails", func(t *testing.T) {
 		t.Parallel()
 		h, advance, writer := start(t, false)
@@ -763,4 +780,60 @@ func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T
 			t.Fatalf("the row holds the head %q (%v), want the pushed head %s", held, err, moved)
 		}
 	})
+}
+
+func TestAnUnrequestedHeadKeepsItsReadStampAfterAWorkflowListingFailure(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
+	h.listHead()
+	pull := fakePull{number: 7, sha: headSHA}
+	h.github.setCheckRuns(gitHubRepository, headSHA,
+		listsPulls(actionsRun(pull, 1, "ci-ok"), gitHubRepository, pull.number))
+	h.github.answerStatus(workflowRunsPath, http.StatusForbidden)
+	before := h.github.count()
+
+	h.pass()
+
+	if listed := h.workflowRunListings(before, pull); listed != 1 {
+		t.Fatalf("the initial read made %d workflow listings, want one failed optional listing", listed)
+	}
+	if row := h.ciRow(gitHubRepository, pull.number); row.read != headSHA || !row.expiresWithin(55*time.Minute, 65*time.Minute) {
+		t.Fatalf("the otherwise answered unrequested head is %+v, want its ordinary read stamp and record expiry", row)
+	}
+	record := h.recordOf(pull, pull.number)
+	if record == nil || record.Checks["ci-ok"].CheckRunID != 1 {
+		t.Fatalf("the failed optional workflow listing lost the check run: %+v", record)
+	}
+	if facts, found := record.SuiteFacts["900"]; found {
+		t.Fatalf("a failed listing supplied workflow facts or a Listed marker: %+v", facts)
+	}
+
+	successor := h.replica()
+	before = h.github.count()
+	successor.Pass(h.ctx)
+	if asked := h.github.sincePath(before, runsOf(pull)); len(asked) != 0 {
+		t.Fatalf("the successor read the otherwise answered unrequested head %d times, want none", len(asked))
+	}
+	if read := h.ciReadSHA(gitHubRepository, pull.number); read != headSHA {
+		t.Fatalf("the successor lost the ordinary read stamp: %q", read)
+	}
+
+	h.askWholeRead(pull)
+	before = h.github.count()
+	successor.Pass(h.ctx)
+	if listed := h.workflowRunListings(before, pull); listed != 1 {
+		t.Fatalf("the explicit request made %d workflow listings, want one", listed)
+	}
+	if asked := h.wholeReadAsked(pull); asked != headSHA {
+		t.Fatalf("the failed requested listing completed the whole-read request: %q", asked)
+	}
+	if stamp := h.ciReadStamp(gitHubRepository, pull.number); stamp.sha.Valid || stamp.version.Valid {
+		t.Fatalf("the failed requested listing kept a read stamp: %+v", stamp)
+	}
+	before = h.github.count()
+	successor.Pass(h.ctx)
+	if asked := h.github.sincePath(before, runsOf(pull)); len(asked) != 0 {
+		t.Fatalf("the requested head was read %d times inside its workflow retry wait", len(asked))
+	}
 }

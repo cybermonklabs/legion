@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"strconv"
 	"sync"
 	"time"
@@ -32,6 +33,8 @@ const (
 	recordWatchFirstRetry = time.Second
 	recordWatchLastRetry  = 30 * time.Second
 )
+
+const recordWatchForgetEvery = time.Hour
 
 type recordWatch struct {
 	nats    *bus.Client
@@ -99,6 +102,10 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		_ = watcher.Stop()
 		go bus.DrainWatcher(watcher)
 	}()
+	seen, err := refillRecordFacts(ctx, kv)
+	if err != nil {
+		return err
+	}
 	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
 		(*hook)()
 	}
@@ -106,6 +113,8 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		return err
 	}
 	w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
+	forget := time.NewTicker(recordWatchForgetEvery)
+	defer forget.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -115,6 +124,8 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 			if w.nats.Connection() != conn {
 				return nil
 			}
+		case <-forget.C:
+			seen.forget(time.Now(), state.MaxAge)
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil
@@ -122,7 +133,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 			if entry == nil {
 				continue
 			}
-			if err := w.apply(ctx, entry, state.MaxAge); err != nil {
+			if err := w.apply(ctx, entry, state.MaxAge, seen); err != nil {
 				return err
 			}
 		}
@@ -133,6 +144,7 @@ var recordWatchWrite = `
 	with expiry as (
 		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
 		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open'
+		  and (ci_record_expires_at is null or ci_record_expires_at > $6::timestamptz)
 		  and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
 	)
 	` + recordedPullRequestOwed("$5::boolean")
@@ -146,7 +158,7 @@ func recordedPullRequestOwed(gate string) string {
 	) owed`
 }
 
-func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration) error {
+func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration, seen recordFacts) error {
 	st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry))
 	if err != nil {
 		w.tuning.log.Warn("dispatch delivery: the CI record watch skipped a record that does not decode", "key", entry.Key(), "error", err)
@@ -164,7 +176,8 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 		expires = pgtype.Timestamptz{Time: entry.Created().Add(maxAge), Valid: true}
 	}
 	repo := st.Owner + "/" + st.Repo
-	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll)); err != nil {
+	owes := seen.see(entry.Key(), st, entry.Created())
+	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll) || owes, entry.Created()); err != nil {
 		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
 	}
 	return nil
@@ -178,6 +191,102 @@ func recordOwesMark(st cistore.State, markAll bool) bool {
 		return !st.SettledEmitted && (st.Claim == nil || st.Claim.Generation != st.Generation)
 	}
 	return st.VerifyStopped != "" && st.VerifyStopped == st.Hash() && !st.SettledEmitted && st.Claim == nil
+}
+
+type recordFacts map[string]seenRecord
+
+type seenRecord struct {
+	put    time.Time
+	suites map[string]seenSuite
+	runs   uint64
+}
+
+type seenSuite struct {
+	known    bool
+	attempts map[int]bool
+}
+
+func runsDigest(runs map[string][]cistore.Check) uint64 {
+	var digest uint64
+	var buf []byte
+	h := fnv.New64a()
+	for name, held := range runs {
+		for _, run := range held {
+			buf = append(append(buf[:0], name...), 0)
+			buf = append(strconv.AppendUint(buf, uint64(run.CheckRunID), 10), 0)
+			buf = append(append(append(buf, run.Status...), 0), run.Conclusion...)
+			h.Reset()
+			_, _ = h.Write(buf)
+			digest += h.Sum64()
+		}
+	}
+	return digest
+}
+
+func refillRecordFacts(ctx context.Context, kv bus.KeyValue) (recordFacts, error) {
+	reading, stop := context.WithCancel(ctx)
+	defer stop()
+	watcher, err := kv.WatchKeys(reading, recordWatchKeys, jetstream.IgnoreDeletes())
+	if err != nil {
+		return nil, fmt.Errorf("read the CI records' suites: %w", err)
+	}
+	defer func() {
+		_ = watcher.Stop()
+		go bus.DrainWatcher(watcher)
+	}()
+	seen := recordFacts{}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case entry, open := <-watcher.Updates():
+			if !open {
+				return nil, errors.New("the read of the CI records' suites ended before it had read every record")
+			}
+			if entry == nil {
+				return seen, nil
+			}
+			if st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry)); err == nil && kept {
+				seen.see(entry.Key(), st, entry.Created())
+			}
+		}
+	}
+}
+
+func (f recordFacts) see(key string, st cistore.State, put time.Time) bool {
+	before := f[key]
+	runs := runsDigest(st.Runs)
+	adds := runs != before.runs
+	if len(st.SuiteFacts) == 0 && runs == 0 {
+		delete(f, key)
+		return adds
+	}
+	suites := make(map[string]seenSuite, len(st.SuiteFacts))
+	for id, facts := range st.SuiteFacts {
+		suite := seenSuite{known: facts.Known(), attempts: make(map[int]bool, len(facts.Attempts))}
+		was, held := before.suites[id]
+		adds = adds || !held || (suite.known && !was.known)
+		for _, attempt := range facts.Attempts {
+			started := attempt.StartedAt != ""
+			suite.attempts[attempt.Number] = started
+			wasStarted, heldAttempt := was.attempts[attempt.Number]
+			adds = adds || !heldAttempt || (started && !wasStarted)
+		}
+		suites[id] = suite
+	}
+	f[key] = seenRecord{put: put, suites: suites, runs: runs}
+	return adds
+}
+
+func (f recordFacts) forget(now time.Time, maxAge time.Duration) {
+	if maxAge <= 0 {
+		return
+	}
+	for key, seen := range f {
+		if !seen.put.Add(maxAge).After(now) {
+			delete(f, key)
+		}
+	}
 }
 
 type heldRecordWatch struct {

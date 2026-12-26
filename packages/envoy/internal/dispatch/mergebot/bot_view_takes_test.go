@@ -2,6 +2,10 @@ package mergebot_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,18 +21,15 @@ import (
 
 // The bot's view keeps each WouldTake answer that read every fact (mergebot.TakeCache), so a pass
 // that judges the repository again with nothing of #1 changed reads none of #1's results, and a
-// change of #1's issue reads them again. An event of the issue's conversation (a comment) moves
-// no input, so the window judges nothing. A view that keeps no answer reads #1's results at every
-// judging pass; a revision that counts every event judges the repository at the comment.
+// change of #1's issue reads them again, as does a change of the CI serving mode the snapshot was
+// read in (Snapshot.EventCIEvidence), whose reads take another record. An event of the issue's
+// conversation (a comment) moves no input, so the window judges nothing. A view that keeps no
+// answer reads #1's results at every judging pass; a revision that counts every event judges the
+// repository at the comment.
 func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	w := newBotWindow(t, mergebot.ModePrint)
-	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
-	attributor := delivery.NewAttributor()
-	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
-	}
+	w, _ := takesWindow(t)
 	asked := func() int {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -58,17 +59,24 @@ func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing
 	if got := asked(); got != 2 {
 		t.Fatalf("the pass after #1's result read #1's results %d times in all; want 2", got)
 	}
+
+	load := w.h.Evaluator.Load
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := load(ctx, repo, now)
+		s.EventCIEvidence = false
+		return s, err
+	}
+	w.h.Pass()
+	w.requireHooked(t, "the pass read in the legacy serving mode", 4)
+	if got := asked(); got != 3 {
+		t.Fatalf("the pass read in the legacy serving mode read #1's results %d times in all; want 3, no answer kept from the event mode", got)
+	}
 }
 
 func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T) {
 	t.Parallel()
-	w := newBotWindow(t, mergebot.ModePrint)
-	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
-	attributor := delivery.NewAttributor()
+	w, _ := takesWindow(t)
 	pool := w.h.Store.Pool
-	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return attributor.LoadEveryWindowSnapshot(ctx, pool, repo, now)
-	}
 	ctx := t.Context()
 	step := workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: "ACME-1", Task: new("build"), Place: new(1),
@@ -113,6 +121,356 @@ func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T
 	check("the daemon names #1", 1, 2)
 	step.EndedAt, step.Result = new(w.h.Clock.Now()), new(workflowstore.ResultPassed)
 	check("the daemon finishes the same linked step", 0, 2)
+}
+
+// The bot's view keeps no WouldTake answer that a check the listener's CI record cannot decide yet
+// decided (IssueResults.RecordUndecided): the record's late facts change no input of the kept
+// answer's digest, so a pass that judges the repository again with nothing of #1 changed reads #1's
+// results again.
+func TestMergeBotViewKeepsNoAnswerARecordGapDecided(t *testing.T) {
+	t.Parallel()
+	w, _ := takesWindow(t)
+	w.undecided = true
+	w.h.Pass()
+	w.requireHooked(t, "the first pass", 1)
+	w.h.Evaluator.Build = "another release"
+	w.h.Pass()
+	w.requireHooked(t, "the pass of another release", 2)
+	w.mu.Lock()
+	reads := w.asked
+	w.mu.Unlock()
+	if reads != 2 {
+		t.Fatalf("two judging passes over a record gap read #1's results %d times; want 2, none kept", reads)
+	}
+}
+
+const foldedRecord = "acme.widgets.pr2.0000000000000000000000000000000000000002"
+
+func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
+	t.Parallel()
+	w, revisions := takesWindow(t, foldedRecord)
+	asked := func() int {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.asked
+	}
+
+	w.h.Pass()
+	w.h.Pass()
+	w.h.Evaluator.Build = "another release"
+	w.h.Pass()
+	if got := asked(); got != 1 {
+		t.Fatalf("passes with no record written read #1's results %d times; want 1, the answer kept", got)
+	}
+	const unrelated = "acme.widgets.pr3.0000000000000000000000000000000000000003"
+	revisions.set(unrelated, 7)
+	w.h.Evaluator.Build = "another release after an unrelated record"
+	w.h.Pass()
+	if got := asked(); got != 1 {
+		t.Fatalf("an unrelated record's write discarded the quiet answer: %d reads, want 1", got)
+	}
+	judged := w.hooked.Load()
+
+	revisions.set(foldedRecord, 9)
+	w.h.Pass()
+	if w.hooked.Load() != judged+1 {
+		t.Fatalf("the pass after the record's write judged the repository %d times; want once", w.hooked.Load()-judged)
+	}
+	if got := asked(); got != 2 {
+		t.Fatalf("the pass after the record's write read #1's results %d times in all; want 2", got)
+	}
+
+	t.Run("write-during-read", func(t *testing.T) {
+		w, revisions := takesWindow(t, foldedRecord)
+		lower := w.h.Commit(w.h.Origin.SHA("main"), "the lower pull request edits p", map[string]string{"p.txt": "lower\n"})
+		w.h.Issue("ACME-3", "ACME", 3, "N")
+		w.h.OpenLinked(3, "ACME-3", lower, "b3", "main")
+		w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
+		w.h.Approve(3, lower)
+		w.h.Settle(3, lower)
+		w.h.Reconcile()
+		read := w.bot.Results
+		w.bot.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			if number != 1 {
+				return mergebot.IssueResults{Read: true}, nil
+			}
+			result, err := read(ctx, issue, head, repo, base, number)
+			w.mu.Lock()
+			first := w.asked == 1
+			if first {
+				w.failing = true
+			}
+			w.mu.Unlock()
+			if first {
+				revisions.set(foldedRecord, 9)
+			}
+			return result, err
+		}
+		var verdict mergewindow.PullRequestVerdict
+		w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+			for _, head := range e.Heads {
+				for _, pr := range head.PullRequests {
+					if pr.Number == 3 {
+						verdict = pr
+					}
+				}
+			}
+			w.bot.OnEvaluation(ctx, repo, s, e)
+		}
+		w.h.Pass()
+		if verdict.Number != 3 || verdict.Kind != mergewindow.Held {
+			t.Fatalf("the passing answer left the lower pull request %+v; want held by #1", verdict)
+		}
+		w.h.Evaluator.Build = "another release forces a judging pass"
+		w.h.Pass()
+		w.mu.Lock()
+		reads := w.asked
+		w.mu.Unlock()
+		if reads != 2 {
+			t.Errorf("a folded record changed before the read returned: %d results reads, want 2 on the next judging pass", reads)
+		}
+		if verdict.Number != 3 || verdict.Kind != mergewindow.Free {
+			t.Errorf("a failing folded record left the lower pull request %+v; want free, with #1 no longer holding by rank", verdict)
+		}
+	})
+
+	t.Run("watch-gap", func(t *testing.T) {
+		w, revisions := takesWindow(t, foldedRecord)
+		w.h.Pass()
+		revisions.watch(false)
+		w.h.Pass()
+		retry := requirePending(t, w, "the unwatched record revisions certified a completed input")
+		judged := w.hooked.Load()
+		w.h.Pass()
+		if w.hooked.Load() != judged || !retry.After(w.h.Clock.Now()) {
+			t.Errorf("the unwatched input retried before its bound: judgements %d -> %d, retry %s, now %s", judged, w.hooked.Load(), retry, w.h.Clock.Now())
+		}
+		w.mu.Lock()
+		w.failing = true
+		w.mu.Unlock()
+		revisions.set(foldedRecord, 9)
+		w.h.Pass()
+		w.h.Clock.Advance(retry.Sub(w.h.Clock.Now()))
+		w.h.Pass()
+		if w.hooked.Load() != judged+1 {
+			t.Errorf("the unwatched input was not judged again at its retry bound: %d -> %d", judged, w.hooked.Load())
+		}
+		revisions.watch(true)
+		w.h.Pass()
+		w.mu.Lock()
+		reads := w.asked
+		w.mu.Unlock()
+		if reads != 2 {
+			t.Errorf("a record changed across a watch gap: %d results reads, want 2 after the watch catches up", reads)
+		}
+	})
+
+	t.Run("serving-rollback", func(t *testing.T) {
+		w, revisions := takesWindow(t, foldedRecord)
+		var event bool
+		load := w.h.Evaluator.Load
+		w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+			s, err := load(ctx, repo, now)
+			s.EventCIEvidence = event
+			return s, err
+		}
+		read := w.bot.Results
+		w.bot.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			result, err := read(ctx, issue, head, repo, base, number)
+			if number == 1 && event {
+				result = mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordUndecided: []string{"c-ready"}}
+			}
+			return result, err
+		}
+		asked := func() int {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.asked
+		}
+		w.h.Pass()
+		event = true
+		w.h.Pass()
+		event = false
+		w.h.Pass()
+		if got := asked(); got != 2 {
+			t.Fatalf("the legacy pass, the event pass whose record gap decided and the pass back in legacy read #1's results %d times; want 2, the legacy answer given again", got)
+		}
+		judged := w.hooked.Load()
+		revisions.set(foldedRecord, 9)
+		w.h.Pass()
+		if w.hooked.Load() != judged+1 {
+			t.Errorf("the write of the record the given-again answer folded judged the repository %d times; want once", w.hooked.Load()-judged)
+		}
+		if got := asked(); got != 3 {
+			t.Errorf("the pass after the record's write read #1's results %d times in all; want 3, the kept answer's record noted again", got)
+		}
+	})
+}
+
+// A view whose CI record watch has not attached completes no pass, though it has learned no record
+// a read folded yet: the first read of #1 cannot tell which records it would fold, so the pass
+// waits for the watch and retries. A view given records reads each snapshot as the legacy serving
+// mode does (takesWindow), though the harness serves events. A snapshot read in the event serving
+// mode, whose reads fold none of the listener's records, waits for no watch: with it detached the
+// pass completes, takes #1 and keeps that answer for the next judging pass. The snapshot itself
+// carries that mode (Snapshot.EventCIEvidence), so the pass completes too where it holds no pull
+// request, or none whose facts were read.
+func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
+	t.Parallel()
+	w, revisions := takesWindow(t, foldedRecord)
+	revisions.watch(false)
+	w.h.Pass()
+	requirePending(t, w, "a view whose record watch had not attached completed a pass with no record learned")
+
+	t.Run("event-snapshot", func(t *testing.T) {
+		w := detachedTakesWindow(t)
+		var event bool
+		var verdict mergewindow.PullRequestVerdict
+		w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+			event = s.EventCIEvidence
+			for _, head := range e.Heads {
+				for _, pr := range head.PullRequests {
+					if pr.Number == 1 {
+						verdict = pr
+					}
+				}
+			}
+			w.bot.OnEvaluation(ctx, repo, s, e)
+		}
+		w.h.Pass()
+		if !event {
+			t.Fatal("precondition: the harness serves events, so the window reads in the event serving mode; it read in legacy")
+		}
+		requireCompleted(t, w, "the detached record watch held an event snapshot's pass")
+		if verdict.Number != 1 || verdict.Kind != mergewindow.Free {
+			t.Fatalf("the event snapshot left #1 %+v; want it free, taken by the bot", verdict)
+		}
+		w.h.Evaluator.Build = "another release"
+		w.h.Pass()
+		w.mu.Lock()
+		reads := w.asked
+		w.mu.Unlock()
+		if reads != 1 {
+			t.Errorf("two judging passes of an event snapshot read #1's results %d times; want 1, the answer kept with the record watch detached", reads)
+		}
+	})
+
+	for _, row := range []struct {
+		name, edit string
+	}{
+		{"event-snapshot-without-facts", `delete from pull_request_window_facts where repo = $1 and number = 1`},
+		{"event-snapshot-without-pull-requests", `update pull_request_heads set state = 'closed' where lower(repo) = lower($1) and number = 1`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := detachedTakesWindow(t)
+			w.h.Exec(row.edit, mergewindowtest.Repo)
+			s, err := w.h.Evaluator.Load(t.Context(), mergewindowtest.Repo, w.h.Clock.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			factsRead := slices.ContainsFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.FactsHead != "" })
+			if !s.EventCIEvidence || factsRead {
+				t.Fatalf("precondition: an event snapshot with no pull request facts; got EventCIEvidence %t over %d pull requests, one with facts read %t",
+					s.EventCIEvidence, len(s.PullRequests), factsRead)
+			}
+			w.h.Pass()
+			requireCompleted(t, w, "the detached record watch held the pass of an event snapshot with no pull request facts")
+		})
+	}
+}
+
+func takesWindow(t *testing.T, records ...string) (*botWindow, *fakeRevisions) {
+	t.Helper()
+	w := newBotWindow(t, mergebot.ModePrint)
+	view := mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
+	var revisions *fakeRevisions
+	if len(records) > 0 {
+		w.records = records
+		revisions = &fakeRevisions{revisions: map[string]uint64{}}
+		for _, record := range records {
+			revisions.revisions[record] = 5
+		}
+		view.Records = revisions
+	}
+	w.h.Evaluator.Bot = view
+	attributor := delivery.NewAttributor()
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
+		if len(records) > 0 {
+			s.EventCIEvidence = false
+		}
+		return s, err
+	}
+	return w, revisions
+}
+
+func detachedTakesWindow(t *testing.T) *botWindow {
+	t.Helper()
+	w, _ := takesWindow(t)
+	view := w.h.Evaluator.Bot.(mergebot.View)
+	view.Records = &fakeRevisions{unwatched: true}
+	w.h.Evaluator.Bot = view
+	return w
+}
+
+func passRecord(t *testing.T, w *botWindow) (completed string, retryAt *time.Time) {
+	t.Helper()
+	if err := w.h.Store.Pool.QueryRow(t.Context(), `select completed, retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed, &retryAt); err != nil {
+		t.Fatal(err)
+	}
+	return completed, retryAt
+}
+
+func requirePending(t *testing.T, w *botWindow, what string) time.Time {
+	t.Helper()
+	completed, retryAt := passRecord(t, w)
+	if completed != "" || retryAt == nil {
+		t.Fatalf("%s: completed %q, retry at %v; want pending with a retry until the watch catches up", what, completed, retryAt)
+	}
+	return *retryAt
+}
+
+func requireCompleted(t *testing.T, w *botWindow, what string) {
+	t.Helper()
+	if completed, retryAt := passRecord(t, w); completed == "" || retryAt != nil {
+		t.Fatalf("%s: completed %q, retry at %v; want it completed with no retry", what, completed, retryAt)
+	}
+}
+
+type fakeRevisions struct {
+	mu         sync.Mutex
+	revisions  map[string]uint64
+	generation uint64
+	unwatched  bool
+}
+
+func (f *fakeRevisions) Revisions(keys []string) (string, uint64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unwatched {
+		return "", f.generation, false
+	}
+	var version strings.Builder
+	for _, key := range slices.Sorted(slices.Values(keys)) {
+		_, _ = fmt.Fprintf(&version, "%s=%d\n", key, f.revisions[key])
+	}
+	return version.String(), f.generation, true
+}
+
+func (f *fakeRevisions) set(key string, revision uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if revision > f.revisions[key] {
+		f.revisions[key] = revision
+		f.generation++
+	}
+}
+
+func (f *fakeRevisions) watch(attached bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unwatched = !attached
+	f.generation++
 }
 
 // appendEvent appends an event of kind to issue's events, as a write of it does.

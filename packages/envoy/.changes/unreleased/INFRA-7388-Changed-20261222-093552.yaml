@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Each CI record the listener changes from a `workflow_run` delivery that names no pull request
+  logs `github recorded` with `held="true"` beside `pr`, `suite_id`, `workflow_event` and
+  `attempt`, so a record that took a suite's facts from such a delivery is told apart from one
+  whose delivery named its pull request.
+time: 2026-12-22T09:35:52Z
+custom:
+    Issue: INFRA-7388

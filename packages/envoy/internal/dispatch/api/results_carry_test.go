@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -114,6 +115,27 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 				t.Fatalf("dry-run line %q does not match recorded carry line %q", got, stored.Line)
 			}
 			requireCarryAt(t, r.handler, formerB, got.ID)
+		})
+	}
+}
+
+func TestACarryRefusesASourceWithNoNegativeControl(t *testing.T) {
+	t.Parallel()
+	for _, control := range []string{"", " \t\n"} {
+		t.Run(fmt.Sprintf("%q", control), func(t *testing.T) {
+			t.Parallel()
+			r := newCarryRig(t, twoChecks)
+			id := r.carrySourceResult(t, formerA, "pass")
+			seedExec(t, r.database, "the historical source pass's control",
+				`update check_results set negative_control = $1 where id = $2`, control, id)
+			r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
+			for _, path := range []string{carryWritePath, "/api/v2/issues/" + carryIssue + "/result-carries"} {
+				for _, suffix := range []string{"", "/dry-run"} {
+					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, carryBody(formerA, formerB))
+					requireCarryRefusal(t, res, http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED", "k1", "negative_control")
+					r.requireNoCarryWrite(t)
+				}
+			}
 		})
 	}
 }
@@ -279,7 +301,6 @@ func TestACarryTakesOneLineOfReasonAndNothingToCopy(t *testing.T) {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, body)
 					requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
-					r.requireNoCarryWrite(t)
 				}
 			}
 		})

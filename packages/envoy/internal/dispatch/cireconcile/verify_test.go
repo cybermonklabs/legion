@@ -186,6 +186,48 @@ func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 	}
 }
 
+func TestAVerifyRequestIsStillAnsweredAfterWorkflowListingFailure(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadGateway, http.StatusForbidden} {
+		t.Run(fmt.Sprintf("status=%d", status), func(t *testing.T) {
+			t.Parallel()
+			h := newVerifyHarness(t, verdictAppID)
+			h.listHead()
+			settlements := h.subscribe()
+			pull := fakePull{number: 7, sha: headSHA}
+			run := actionsRun(pull, 1, "ci-ok")
+			h.github.setCheckRuns(gitHubRepository, headSHA, run)
+			h.post("check_run", webhookBody("check_run", run), "d1")
+			suite := checkSuite(900, "completed", "success", githubActionsApp, run["completed_at"].(string))
+			suite["latest_check_runs_count"] = 1
+			h.post("check_suite", webhookBody("check_suite", suite), "suite-completed")
+			request := h.waitForRequest(0)
+
+			h.github.answerStatus(workflowRunsPath, status)
+			before := h.github.count()
+			h.verifyPass()
+
+			if got := h.workflowRunListings(before, pull); got != 1 {
+				t.Fatalf("the verify pass listed workflow runs %d times, want once", got)
+			}
+			settled := h.settlement(settlements, "after a verify read whose workflow listing failed")
+			if settled.Passed.Count != 1 {
+				t.Fatalf("settlement = %+v, want ci-ok passed", settled)
+			}
+			state, _, ok := h.record()
+			if !ok || state.VerifiedRev != request.Revision {
+				t.Fatalf("record = (%+v, ok=%t), want VerifiedRev %d", state, ok, request.Revision)
+			}
+			if facts, found := state.SuiteFacts["900"]; found {
+				t.Fatalf("failed workflow listing wrote suite 900 facts or Listed mark: %+v", facts)
+			}
+			if left := h.requests(); len(left) != 0 {
+				t.Fatalf("the answered verify request is still held: %+v", left)
+			}
+		})
+	}
+}
+
 func TestAnEmptyCompleteVerifyReadAnswersTheRequest(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)

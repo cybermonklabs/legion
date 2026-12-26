@@ -107,6 +107,54 @@ func TestASameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 	}
 }
 
+// TestALegacySameNamedRunOfAnotherAppProvesNoCICheck: the App rule holds on the listener's record
+// that legacy mode reads. At a head holding the 143 runs of af56a33c, a run named as the check's
+// ci_check by another App than GitHub Actions proves nothing. With no run of that name by GitHub
+// Actions there, the check reads absent, and the detail names the App whose run the read left out.
+// A run of that name by GitHub Actions decides the check, though the other App's run of it is newer
+// and failed. Each head is read in the two pages GitHub lists its runs in.
+func TestALegacySameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
+	t.Parallel()
+	handler, database, fake := resultsGitHubCheckRuns(t)
+	issueInRepository(t, handler, "RESAO", "acme/widgets", "Another App's run")
+	for index, test := range []struct {
+		name  string
+		runs  []map[string]any
+		state string
+		run   int64
+	}{
+		{"only another App's run", twoAppsRuns(t, runOfApp(990002, ciCheckRun, "success", ciOtherAppID, ciOtherAppSlug)), model.CIStateNoResult, 0},
+		{"GitHub Actions' run beside another App's newer one", twoAppsRuns(t,
+			completedRun(990001, ciCheckRun, "success"), runOfApp(990003, ciCheckRun, "failure", ciOtherAppID, ciOtherAppSlug)), model.CIStatePass, 990001},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			key := issueOfProject(t, handler, "RESAO", test.name, ciCheckBlock("c1", ciCheckKept))
+			head := fmt.Sprintf("%040x", index+1)
+			writeHead(t, database, "acme/widgets", 100+index, head, "open", key)
+			fake.set(head, test.runs...)
+			fake.deliver(t, 100+index, head)
+
+			check := checkOf(t, readResults(t, handler, key), "c1")
+			if test.run == 0 {
+				assertCI(t, check, ciCheckRun, test.state, ciCaseAbsent, ciUnconcludedLineOf("c1", ciCheckRun, ciCaseAbsent))
+				if other := fmt.Sprintf("App %d (%s)", ciOtherAppID, ciOtherAppSlug); !strings.Contains(check.CI.Detail, other) {
+					t.Errorf("c1's detail %q does not name %s, the App whose run of %s the read left out", check.CI.Detail, other, ciCheckRun)
+				}
+				if len(check.Results) != 0 || check.PassStands.Answer != model.PassStandsNo {
+					t.Errorf("c1 holds %+v and pass_stands %+v, want no result and no pass", check.Results, check.PassStands)
+				}
+			} else {
+				assertCI(t, check, ciCheckRun, test.state, "success", ciVerdictLineOf("c1", ciCheckRun, test.state, head))
+				assertDerived(t, check, test.run, ciCheckRun, "success", test.state, head)
+			}
+			if pages := fake.reads(head); pages != 2 {
+				t.Errorf("the read asked for %d pages of %s's check runs, want the 2 GitHub lists them in", pages, head)
+			}
+		})
+	}
+}
+
 // TestTheMapsAppIsTheCIAppOfItsRepository: a run counts for a name only where it is by the App
 // the CI checks map in force for the head's repository gives that name. At a head holding the 143
 // runs of af56a33c, a check naming CodeQL reads absent while the repository holds no map, naming

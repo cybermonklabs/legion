@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +23,11 @@ import (
 
 const maxPages = 100
 
+const maxWorkflowRunPages = 10
+
 type Writer interface {
-	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
+	RecordWorkflowRuns(context.Context, contracts.CIHead, []contracts.SuiteEventObservation, []string) (bool, error)
+	RecordHeadRuns(context.Context, contracts.CIHead, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
@@ -86,11 +90,14 @@ func (h pullHead) repository() string {
 const errTooManyPages = githubapp.PageLimitError(maxPages)
 
 type headAnswer struct {
-	runs     []github.CheckRun
-	suites   []github.CheckSuite
-	statuses []github.RepoStatus
+	runs         []github.CheckRun
+	suites       []github.CheckSuite
+	statuses     []github.RepoStatus
+	workflowRuns []githubapp.HeadWorkflowRun
+	listed       bool
 
-	statusesUnread bool
+	statusesUnread  bool
+	workflowsUnread bool
 }
 
 func (a headAnswer) namesPull(owner, repo string, number int) bool {
@@ -193,14 +200,81 @@ func (r *Reconciler) statusesUnread(ctx context.Context, head pullHead, cause er
 	githubreads.NoteFailuref(ctx, "ci reconcile read no commit status of %s#%s at %s: %w", head.repository(), head.number, head.sha, cause)
 }
 
+func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held headRecord, answer *headAnswer, c *counts) error {
+	lacking := !held.HoldsEverySuite()
+	for _, suite := range actionsSuites(answer.runs) {
+		lacking = lacking || !held.HoldsSuite(suite)
+	}
+	if !lacking {
+		return nil
+	}
+	runs, err := r.GitHub.HeadWorkflowRuns(ctx, head.token, head.owner, head.repo, head.sha, maxWorkflowRunPages, func() {
+		r.pace(ctx, c)
+		c.restRequests++
+	})
+	if err != nil {
+		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
+			return err
+		}
+		r.Logger.Warn("ci reconcile read no workflow run of a head",
+			"repository", head.repository(), "pr", head.number, "sha", head.sha, "error", err)
+		githubreads.NoteFailuref(ctx, "ci reconcile read no workflow run of %s#%s at %s: %w", head.repository(), head.number, head.sha, err)
+		answer.workflowsUnread = true
+		return nil
+	}
+	answer.workflowRuns, answer.listed = runs, true
+	return nil
+}
+
 func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
+	if answer.listed {
+		changed, landed := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
+		if !landed {
+			return changed, false
+		}
+		changedRecord = changed
+	}
 	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs)
 	if !runsOK {
-		return changedRuns, false
+		return changedRecord || changedRuns, false
 	}
 	changedSuites, suitesOK := r.recordSuites(ctx, writer, head, answer.suites)
 	changedStatuses, statusesOK := r.recordStatuses(ctx, writer, head, answer.statuses)
-	return changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK
+	return changedRecord || changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK
+}
+
+func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head pullHead, listed []githubapp.HeadWorkflowRun, suites []string) (changedRecord, ok bool) {
+	runs := make([]contracts.SuiteEventObservation, 0, len(listed))
+	for _, run := range listed {
+		suite := restGitHubID(run.CheckSuiteID)
+		if suite == "" {
+			continue
+		}
+		runs = append(runs, contracts.SuiteEventObservation{
+			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
+			SuiteID: suite, Event: run.Event, Path: run.Path, RunID: restGitHubID(run.ID),
+			Attempt: run.RunAttempt, RunStartedAt: run.RunStartedAt,
+		})
+	}
+	changed, err := writer.RecordWorkflowRuns(ctx, contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}, runs, suites)
+	if err != nil {
+		r.Logger.Warn("ci reconcile did not record the workflow runs of a head",
+			"runs", len(runs), "repository", head.repository(),
+			"pr", head.number, "sha", head.sha, "error", err)
+		return false, refused(err)
+	}
+	return changed, true
+}
+
+func actionsSuites(runs []github.CheckRun) []string {
+	var suites []string
+	for i := range runs {
+		suite := restGitHubID(runs[i].GetCheckSuite().GetID())
+		if suite != "" && restGitHubID(runs[i].GetApp().GetID()) == contracts.GithubActionsAppID && !slices.Contains(suites, suite) {
+			suites = append(suites, suite)
+		}
+	}
+	return suites
 }
 
 func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []github.RepoStatus) (changedRecord, ok bool) {
@@ -232,15 +306,12 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 		}
 		runs = append(runs, observation)
 	}
-	if len(runs) == 0 {
-		return false, true
-	}
-	changed, err := writer.RecordRuns(ctx, runs)
+	changed, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}, runs)
 	if err != nil {
-		r.Logger.Warn("ci reconcile did not record the check runs of a head",
+		r.Logger.Warn("ci reconcile did not land every write of a head's check runs",
 			"runs", len(runs), "repository", head.repository(),
-			"pr", head.number, "sha", head.sha, "error", err)
-		return false, refused(err)
+			"pr", head.number, "sha", head.sha, "record_changed", changed, "error", err)
+		return changed, refused(err)
 	}
 	return changed, true
 }
@@ -297,11 +368,9 @@ func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string)
 	return contracts.NormalizeCIObservation(contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: run.GetHeadSHA(), AppID: restGitHubID(run.App.GetID()),
 		Status: run.GetStatus(), Conclusion: run.GetConclusion(), CheckName: run.GetName(),
-		CheckRunID: uint64(run.GetID()), URL: run.GetHTMLURL(),
-		ObservedAt:  restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
-		SuiteID:     restGitHubID(run.GetCheckSuite().GetID()),
-		StartedAt:   restGitHubTime(run.StartedAt),
-		CompletedAt: restGitHubTime(run.CompletedAt),
+		CheckRunID: uint64(run.GetID()), SuiteID: restGitHubID(run.GetCheckSuite().GetID()), URL: run.GetHTMLURL(),
+		ObservedAt: restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
+		StartedAt:  restGitHubTime(run.StartedAt), CompletedAt: restGitHubTime(run.CompletedAt),
 	}, true)
 }
 

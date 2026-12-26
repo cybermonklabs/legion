@@ -403,8 +403,9 @@ type Deps struct {
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for verified fallback decisions and for check
-	// settlement before cutover or after rollback. It is nil where the process has no NATS.
+	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
+	// settler, the results routes and the merge bot gate before cutover or after rollback.
+	// It is nil where the process has no NATS, and none of these readers writes it.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the

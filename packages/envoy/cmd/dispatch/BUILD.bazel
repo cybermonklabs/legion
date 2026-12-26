@@ -362,6 +362,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestMergeBotOneJobLandRead",
             "TestMergeGroupCIAndDispatchResultsAreIndependent",
+            "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
             "TestMergeBotResultsReadsRuntime",
             "TestMergeBotStagingRuntime",
         ],
@@ -526,6 +527,7 @@ go_test(
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
+        "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/decisionread",

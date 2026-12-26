@@ -3,9 +3,14 @@ package cistore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -214,5 +219,43 @@ func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
 	}
 	if st, _ := recordRunsStored(t, s); !st.RunsWhole {
 		t.Fatalf("an empty whole listing left %+v, want its runs whole", st)
+	}
+}
+
+// A whole listing written under GitHub's spelling of the repository's name goes into the head's
+// record under another spelling too (recordOtherSpellings): the record that a build before
+// RunsWhole wrote there, which lacks the listing's newer run, then holds that run and reads whole,
+// alone as when its alias has expired and folded with it (MergeStates), as the settler reads the
+// head. The listing makes no record under a spelling the bucket did not hold.
+func TestAWholeListingFoldsIntoTheHeadsOtherSpellings(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn)
+	ctx := context.Background()
+	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	rewriteAsEarlierBuild(t, s, func(*State) {})
+	upper := contracts.CIHead{Owner: strings.ToUpper(recordRunsOwner), Repo: strings.ToUpper(recordRunsRepo), Number: recordRunsNumber, SHA: recordRunsSHA}
+	listing := []contracts.CIObservation{suiteRun("test", 7, contracts.GithubActionsAppID, "100"), suiteRun("test", 9, contracts.GithubActionsAppID, "100")}
+	for i := range listing {
+		listing[i].Owner, listing[i].Repo = upper.Owner, upper.Repo
+	}
+	if _, err := writer.RecordHeadRuns(ctx, upper, listing); err != nil {
+		t.Fatalf("RecordHeadRuns under %s/%s: %v", upper.Owner, upper.Repo, err)
+	}
+	earlier, _ := recordRunsStored(t, s)
+	whole := getState(t, s, upper.Owner, upper.Repo, upper.Number, upper.SHA)
+	if !earlier.RunsWhole || earlier.Checks["test"].CheckRunID != 9 || !slices.Equal(runIDs(earlier.Runs["test"]), []uint64{7}) {
+		t.Fatalf("after one whole listing under %s/%s the earlier build's record holds %+v and other runs %v, whole %v; want the listing's newer run 9, run 7 beside it, and whole",
+			upper.Owner, upper.Repo, earlier.Checks["test"], runIDs(earlier.Runs["test"]), earlier.RunsWhole)
+	}
+	if folded := MergeStates(earlier, whole); !folded.RunsWhole || folded.Checks["test"].CheckRunID != 9 {
+		t.Fatalf("the fold of both records reads whole %v with run %d; want whole with run 9", folded.RunsWhole, folded.Checks["test"].CheckRunID)
+	}
+	mixed := Key("Example-Org", recordRunsRepo, recordRunsNumber, recordRunsSHA)
+	if _, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), mixed); !errors.Is(err, jetstream.ErrKeyNotFound) {
+		t.Fatalf("the bucket holds %s after the listing (%v), want no record made under a spelling it did not hold", mixed, err)
 	}
 }

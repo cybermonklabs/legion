@@ -84,6 +84,12 @@ func ciRecordReaders(client *bus.Client, settlerOpts ...cistore.ReaderOption) (w
 	return cistore.NewClientReader(client), cistore.NewClientReader(client, append([]cistore.ReaderOption{cistore.WithSettlerLookup()}, settlerOpts...)...)
 }
 
+func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.RecordRevisions {
+	revisions := cistore.NewRecordRevisions(client, clock.Real())
+	go revisions.Run(ctx)
+	return revisions
+}
+
 type ciRecordStamps struct{ records *cistore.ClientReader }
 
 func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
