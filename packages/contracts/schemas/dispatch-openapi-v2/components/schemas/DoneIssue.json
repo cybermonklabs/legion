@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "done": {
+      "type": "boolean"
+    },
+    "href": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "merges": {
+      "type": "integer"
+    },
+    "title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "href",
+    "done",
+    "merges"
+  ],
+  "type": "object"
+}

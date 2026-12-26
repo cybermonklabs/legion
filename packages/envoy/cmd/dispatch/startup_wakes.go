@@ -90,6 +90,8 @@ func (state *startupState) configureWakes() {
 	announcerMembershipWake := listenerHub.Wake(processes.MembershipChannel)
 	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
 	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
+	// The Overview's derived issue rows follow the issue changes, as every derived table does.
+	overviewWake := listenerHub.Wake(api.EventsChannel)
 	state.wakes = startupWakes{
 		ciServing:              listenerHub.Wake(cievents.ServingChannel),
 		embeddings:             embeddingsWake,
@@ -123,5 +125,6 @@ func (state *startupState) configureWakes() {
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
+		activityOverview:       overviewWake,
 	}
 }

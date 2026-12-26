@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "groups": {
+      "items": {
+        "$ref": "#/components/schemas/NotMergedGroup"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "total",
+    "groups"
+  ],
+  "type": "object"
+}

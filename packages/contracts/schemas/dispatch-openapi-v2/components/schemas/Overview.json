@@ -1,0 +1,109 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "asOf": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "checkpoint": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "claims": {
+      "$ref": "#/components/schemas/Claims"
+    },
+    "done": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Done"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "doneByIssue": {
+      "items": {
+        "$ref": "#/components/schemas/DoneIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "doneHaveMore": {
+      "type": "boolean"
+    },
+    "notMerged": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/NotMerged"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "openWork": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/OpenWork"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "production": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Production"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/components/schemas/IssueRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "rowsHaveMore": {
+      "type": "boolean"
+    },
+    "rowsTotal": {
+      "type": "integer"
+    },
+    "shouldMove": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ShouldMove"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "checkpoint",
+    "asOf",
+    "claims",
+    "done",
+    "production",
+    "notMerged",
+    "openWork",
+    "shouldMove",
+    "rows",
+    "rowsTotal",
+    "rowsHaveMore",
+    "doneByIssue",
+    "doneHaveMore"
+  ],
+  "type": "object"
+}

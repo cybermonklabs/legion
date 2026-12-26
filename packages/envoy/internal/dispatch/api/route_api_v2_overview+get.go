@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/overview", Auth: authAny, Versions: onlyV2,
 		Sight: sightFiltered,
-		Read:  declaredRead("GET /api/v2/overview"),
+		Read:  readNoHistoryNoted("The Overview reads rows a woken loop keeps; a request writes none of them."),
 		Description: "The Overview of one project at one cut: how many issues it holds, how many of them are open, " +
 			"done, closed for another reason or of no known state, how many wait on another issue, and how many " +
 			"agent sessions are linked to them. project names the project and to is the UTC cut, now with none. " +
