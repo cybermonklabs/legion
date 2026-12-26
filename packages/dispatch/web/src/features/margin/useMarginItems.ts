@@ -54,7 +54,8 @@ export function composerOwner(owner: MarginOwner): ComposerOwner {
 
 export function useMarginOwner(): MarginOwner | undefined {
   const { pathname, search } = useLocation();
-  const issueRoute = parseIssuePath(pathname, search);
+  const addressRoute = parseIssuePath(pathname, search);
+  const issueRoute = addressRoute?.kind === "threads" ? undefined : addressRoute;
   const projectRoute = parseProjectPath(pathname, search);
   const document = projectRoute?.kind === "document" ? projectRoute : undefined;
   const artifact = useProjectArtifact(document);

@@ -113,7 +113,8 @@ export function useMarginSheet(
     readerNavigation.current = false;
   });
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = parseIssuePath(pathname, search);
+  const addressRoute = parseIssuePath(pathname, search);
+  const issueRoute = addressRoute?.kind === "threads" ? undefined : addressRoute;
   const projectRoute = parseProjectPath(pathname, search);
   const documentRoute = projectRoute?.kind === "document" ? projectRoute : undefined;
   const owner = useMarginOwner();
