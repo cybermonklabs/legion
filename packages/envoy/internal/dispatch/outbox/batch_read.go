@@ -15,21 +15,22 @@ import (
 )
 
 type pendingEvent struct {
-	event        model.Event
-	owner        string
-	due          bool
-	nextAttempt  *time.Time
-	attempts     int
-	destinations []string
-	refused      map[string]string
-	slug         string
-	routing      routing
-	candidates   []int64
-	windowSize   int
-	ownerSeq     int
-	failure      error
-	failureLog   string
-	record       *recordIssue
+	event         model.Event
+	owner         string
+	due           bool
+	nextAttempt   *time.Time
+	attempts      int
+	destinations  []string
+	refused       map[string]string
+	slug          string
+	routing       routing
+	candidates    []int64
+	windowSize    int
+	ownerSeq      int
+	failure       error
+	failureLog    string
+	record        *recordIssue
+	architectOnly bool
 }
 
 type recordIssue struct {
@@ -48,24 +49,30 @@ type routing struct {
 	claimant string
 }
 
+const architectFactOnly = `array['` + model.OwedIssueArchitect + `']`
+const architectFactReady = `(e.owed_keys is distinct from ` + architectFactOnly + `
+	or exists (` + selectIssueArchitect + `e.issue_key` + eligibleIssueArchitect + `))`
+
 const readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
-		from events
+		from events e
 		where published_at is null and next_attempt_at is null
 		  and (payload ->> 'pending') is distinct from 'true'
 		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
+		  and ` + architectFactReady + `
 		order by id
 		limit $1
 	), retried as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
-		from events
+		from events e
 		where published_at is null and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
 		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
+		  and ` + architectFactReady + `
 		order by next_attempt_at, id
 		limit $1
 	), due as (
@@ -89,6 +96,7 @@ const readBatchSQL = `
 			  and (e.` + controllerFeedSQL + `) = o.feed
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
+			  and ` + architectFactReady + `
 			order by e.id
 			limit $1
 		) w
@@ -110,7 +118,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key
+	       r.window_size, ri.key, ri.project_key, coalesce(e.owed_keys = ` + architectFactOnly + `, false)
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -167,6 +175,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&item.architectOnly,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"

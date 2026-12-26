@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
@@ -42,7 +43,7 @@ func statusWriteRefusal(reason string) error {
 }
 
 func carriesLegion(labels []string) bool {
-	return slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, legion.Label) })
+	return slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, model.LegionLabel) })
 }
 
 func checkLegionLabelRemoval(ctx context.Context, q queryer, writer issueWriter, key, project string, before, after []string, knownController bool) (bool, error) {
@@ -66,17 +67,17 @@ type statusAuthorization struct {
 	marked, controller, controllerGranted bool
 }
 
-var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
+var childStatusScopeSQL = `with recursive ` + refs.SameProjectIssueChainSQL(`
 	select i.key, $2::text as parent_key, coalesce($3::text[], i.labels) as labels, i.project_key, 0 as depth
 	from issues i where i.key = $1
 `) + `, root as (
-	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
+	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + model.LegionLabelSQL + `
 )
 select root.depth is not null, coalesce(holder.eligible, false), holder.unproven_issue
 from root
 cross join lateral (
-	select bool_or(` + roleHolderEligibleSQL + `) as eligible,
-		(array_agg(c.key order by c.depth) filter (where not ` + roleHolderEligibleSQL + `))[1] as unproven_issue
+	select bool_or(` + model.IssueRoleHolderEligibleSQL + `) as eligible,
+		(array_agg(c.key order by c.depth) filter (where not ` + model.IssueRoleHolderEligibleSQL + `))[1] as unproven_issue
 	from chain c join issue_role_session_holders h on h.issue_key = c.key
 	join projects p on p.key = c.project_key
 	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5

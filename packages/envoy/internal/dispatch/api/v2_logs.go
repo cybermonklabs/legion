@@ -188,7 +188,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.after
 	}
 	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	statement := eventSelect + ` where e.id > $1 and e.id <= $2` + publicEventCondition
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
 		statement += ` and e.id < $3`

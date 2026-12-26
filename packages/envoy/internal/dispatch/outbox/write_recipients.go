@@ -74,6 +74,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if err != nil {
 		return nil, err
 	}
+	found.checkChildArchitectScopes(ctx, deps.Sessions, want.childArchitects)
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	if resolved == nil {
 		resolved = map[string]roleResolution{}
@@ -87,6 +88,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			continue
 		}
 		selected, selectErr := selectEventDestinations(item, found)
+		answer.AwaitingArchitect = selected.awaitingArchitect != architectAvailable
 		if selectErr != nil {
 			failures = append(failures, selectErr)
 		}

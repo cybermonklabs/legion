@@ -12,6 +12,8 @@ import (
 
 type serverWriteState struct {
 	afterIssueLoad                                         func(ctx context.Context, key string)
+	beforeCloseOwnerLocks                                  func(ctx context.Context, key string)
+	afterPatchP0Grant                                      func(ctx context.Context, key string)
 	afterControllerAdmitted                                func(ctx context.Context)
 	unguardedReplacements                                  *metrics.Counter
 	documentRepairs                                        *metrics.Counter

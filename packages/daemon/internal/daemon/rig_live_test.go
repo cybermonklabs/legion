@@ -68,6 +68,7 @@ type rigOptions struct {
 	listenerBinary      string
 	listenerEnv         []string
 	dispatchTokenFile   string
+	shared              *rig
 	listenerPublishDeny []string
 	supervising         func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	headListener        bool
@@ -124,11 +125,17 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if leaveOut != "" && leaveOut != rigLeaveOutListener {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
-	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
-	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+	var grants rigGrants
+	if opts.shared == nil {
+		grants = readRigGrants(t, os.Getenv(rigGrantsEnv))
+		grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+	}
 	listenerBinary, listenerRevision := opts.listenerBinary, ""
+	checkoutListener := os.Getenv("LIVE_RIG_LISTENER") == "checkout"
 	if opts.headListener {
 		listenerBinary, listenerRevision = rigHeadListener(t)
+	} else if listenerBinary == "" && checkoutListener {
+		listenerBinary = os.Getenv(testenvoy.PinnedListenerEnv)
 	} else if listenerBinary == "" {
 		listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
 	}
@@ -140,7 +147,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	model := r.modelInputs(t)
 	r.choice = model.choice
 
-	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	if opts.shared == nil {
+		r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	} else {
+		r.nats = opts.shared.nats
+	}
 	cfg := workflowConfig(t, r.nats.url)
 	if opts.project != "" {
 		settings := cfg.Projects[cfg.Project]
@@ -152,7 +163,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	}, omp: omp}
 	r.cfg.DispatchURL = r.board.url
 	r.cfg.NatsDaemonNkeySeedFile = r.nats.daemonSeedFile
-	if leaveOut == rigLeaveOutListener {
+	if opts.shared != nil {
+		r.listener = opts.shared.listener
+		r.listenerURL, r.listenerToken = opts.shared.listenerURL, opts.shared.listenerToken
+		r.cfg.EnvoyTokenFile = opts.shared.cfg.EnvoyTokenFile
+	} else if leaveOut == rigLeaveOutListener {
 		held, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatalf("hold a socket for the left-out listener: %v", err)
@@ -163,7 +178,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
 	} else {
-		if opts.headListener || opts.listenerBinary != "" {
+		if opts.headListener || opts.listenerBinary != "" || checkoutListener {
 			r.nats.provisionCopiedBuckets()
 		}
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
@@ -187,12 +202,27 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	t.Cleanup(r.st.Close)
 	migrateTestStore(t, ctx, r.cfg.PostgresDSN, r.st)
 	root := proofCheckoutRoot(t)
-	if opts.dispatch {
+	dispatchBinary := opts.dispatchBinary
+	if dispatchBinary == "" {
+		dispatchBinary = os.Getenv("LEGION_E2E_RIG_DISPATCH_BINARY")
+	}
+	if opts.shared != nil {
+		r.scratch = opts.shared.scratch
+	} else if opts.dispatch || dispatchBinary != "" {
 		var env []string
 		if opts.dispatchTokenFile != "" {
-			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
+			env = append(env, "ENVOY_URL="+r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE="+opts.dispatchTokenFile)
 		}
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
+		dispatchOpts := scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, env: append(env, opts.dispatchEnv...), binary: dispatchBinary}
+		if dispatchOpts.binary != "" {
+			log, err := os.OpenFile(filepath.Join(r.evidence, "dispatch.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Fatalf("open scratch Dispatch log: %v", err)
+			}
+			t.Cleanup(func() { _ = log.Close() })
+			dispatchOpts.log = log
+		}
+		r.scratch = startScratchDispatchOn(t, dispatchOpts)
 	}
 
 	work := t.TempDir()
@@ -237,7 +267,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		health := r.listenerHealth()
 		if opts.headListener {
 			r.note("the listener built from checkout revision %s at %s: %v, session_max_age %v", listenerRevision, r.listenerURL, health["status"], health["session_max_age"])
-		} else if opts.listenerBinary != "" {
+		} else if opts.listenerBinary != "" || checkoutListener {
 			r.note("the listener supplied by the proof at %s: %v, session_max_age %v", r.listenerURL, health["status"], health["session_max_age"])
 		} else {
 			r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",

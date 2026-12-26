@@ -17,6 +17,24 @@ const IssueDepthCap = 32
 
 var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
+func SameProjectIssueChainSQL(start string) string {
+	return `chain as (
+		select s.key, s.parent_key, s.labels collate "C" as labels, s.project_key, s.depth from (
+			` + start + `
+		) s
+		union
+		select p.key, p.parent_key, p.labels collate "C", c.project_key, c.depth + 1
+		from issues p join chain c on p.key = c.parent_key and p.project_key = c.project_key
+		where c.depth < ` + issueDepthCapSQL + `
+	)`
+}
+
+func LegionManagedIssueSQL(start string) string {
+	return `with recursive ` + SameProjectIssueChainSQL(start) + ` select exists (
+		select 1 from chain c, unnest(c.labels) as label where ` + model.LegionLabelSQL + `
+	)`
+}
+
 func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {

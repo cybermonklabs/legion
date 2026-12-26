@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -50,17 +48,6 @@ func RankAt(ctx context.Context, tx pgx.Tx, id, before, after string) (string, e
 		return "", err
 	}
 	return rank.Between(previous, next), nil
-}
-
-func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.Actor, at time.Time) (string, error) {
-	key, err := RankAt(ctx, tx, id, before, after)
-	if err != nil {
-		return "", err
-	}
-	if err := SetAttributes(ctx, tx, id, AttributesPatch{Rank: &key}, actor, at); err != nil {
-		return "", err
-	}
-	return key, nil
 }
 
 func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {

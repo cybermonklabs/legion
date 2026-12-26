@@ -58,6 +58,16 @@ the earlier build's broadcast send reads and writes the table `0141` drops, so e
 A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
 
+**Deploy the controller feed reader before the writer.**
+Confirm every Dispatch process can route feed copies to the controller role before any writer appends them.
+An earlier outbox can mark a copy sent after it publishes only to the ordinary project topic.
+Use a stop-before-start deployment for the writer.
+Stop all Dispatch processes that lack the writer's read filter before any process starts writing feed copies.
+This prevents both exposure in the global event log and conflicting owner lock orders.
+One replica uses `Recreate`.
+For multiple replicas, use [`replaceUnderHold`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule) during the writer hold to stop the old pods before starting their replacements.
+After any feed copy commits, roll back only to a build with the read filter.
+
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
 The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server once it is ready ([The parent status repair](#parent-status-repair)).

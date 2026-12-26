@@ -460,6 +460,7 @@ A token sees no private project unless it names it, whatever its project scope.
   A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
   For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
   The edge requires the token to list that project. The shared listener applies its private-project rule to it.
+  Dispatch keeps the parent architect's copy pending if the selected architect cannot read a private project named in the fact.
   Both listeners remove issue relationships the session cannot read from delivered `issue.*` events.
   They keep a result event on a visible check but omit the recording issue if the session cannot read it.
   They apply the same check to older generated status comments, without changing a person's text or the stored event.

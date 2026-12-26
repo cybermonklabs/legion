@@ -40,6 +40,10 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
+const publicEventCondition = ` and e.type <> '` + model.ControllerFeedEventType + `'`
+
+const controllerFeedLogDescription = " This log does not include automatic controller feed copies."
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -333,7 +337,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+publicEventCondition+`
 		order by e.id asc limit $3
 	`, after, through, limit)
 }

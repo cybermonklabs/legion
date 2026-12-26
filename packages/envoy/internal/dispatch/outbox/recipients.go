@@ -3,18 +3,189 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 type threadRecipient struct {
 	sessionID  string
 	fromThread bool
+}
+
+type architectRoute struct {
+	session      string
+	managed      bool
+	primary      bool
+	scopePending bool
+}
+
+type architectWait uint8
+
+const (
+	architectAvailable architectWait = iota
+	architectVacant
+	architectScopePending
+)
+
+type childArchitectScope struct {
+	issue, childProject string
+}
+
+const selectIssueArchitect = `
+	select h.session
+	from issue_role_session_holders h
+	join issues owned on owned.key = h.issue_key
+	join projects p on p.key = owned.project_key
+	where h.issue_key = `
+
+const eligibleIssueArchitect = `
+	  and h.role = 'architect' and ` + model.IssueRoleHolderEligibleSQL
+
+var issueArchitectRoutesSQL = `
+		select i.key, coalesce(holder.session, ''),
+		       case when holder.session is null then (` + refs.LegionManagedIssueSQL(`
+		         select i.key, i.parent_key, i.labels, i.project_key, 0 as depth
+		       `) + `) else false end,
+		       exists (select 1 from artifacts a where a.issue_key = i.key and a.is_primary)
+		from issues i
+		left join lateral (` + selectIssueArchitect + `i.key` + eligibleIssueArchitect + `
+			order by h.works_step desc, h.recorded_at desc, h.session collate "C" desc
+			limit 1
+		) holder on true
+		where i.key = any($1::text[])
+	`
+
+func loadIssueArchitects(ctx context.Context, db store.Queryer, issueKeys []string) (map[string]architectRoute, error) {
+	if len(issueKeys) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Query(ctx, issueArchitectRoutesSQL, issueKeys)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues' architects: %w", err)
+	}
+	byIssue := make(map[string]architectRoute, len(issueKeys))
+	var issue string
+	var route architectRoute
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &route.session, &route.managed, &route.primary}, func() error {
+		byIssue[issue] = route
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the issues' architects: %w", err)
+	}
+	return byIssue, nil
+}
+
+func loadPrivateArchitectProjects(ctx context.Context, db store.Queryer, scopes map[childArchitectScope]struct{}) (map[string]bool, error) {
+	keys := make(map[string]struct{}, len(scopes))
+	for scope := range scopes {
+		parent, _ := contracts.IssueProject(scope.issue)
+		keys[parent], keys[scope.childProject] = struct{}{}, struct{}{}
+	}
+	rows, err := db.Query(ctx, `select key from projects where key = any($1::text[]) and visibility = 'private'`, slices.Collect(maps.Keys(keys)))
+	if err != nil {
+		return nil, fmt.Errorf("read private projects for architect notices: %w", err)
+	}
+	private := make(map[string]bool)
+	var key string
+	if _, err := pgx.ForEachRow(rows, []any{&key}, func() error {
+		private[key] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read private projects for architect notices: %w", err)
+	}
+	return private, nil
+}
+
+func (l *lookups) checkChildArchitectScopes(ctx context.Context, sessions roles.SessionLookup, scopes map[childArchitectScope]struct{}) {
+	if len(l.privateArchitectProjects) == 0 {
+		return
+	}
+	registered := make(map[string]session.SessionEntry)
+	l.unreadableChildFacts = make(map[childArchitectScope]bool)
+	for scope := range scopes {
+		parent, _ := contracts.IssueProject(scope.issue)
+		if !l.privateArchitectProjects[parent] && !l.privateArchitectProjects[scope.childProject] {
+			continue
+		}
+		holder := l.architects[scope.issue].session
+		if holder == "" {
+			continue
+		}
+		entry, read := registered[holder]
+		if !read && sessions != nil {
+			if stored, err := sessions.Holder(ctx, holder); err == nil {
+				entry = stored
+			}
+			registered[holder] = entry
+		}
+		if !entry.BrokerToken && len(entry.Projects) == 0 && entry.CredentialRecorded() {
+			continue
+		}
+		l.unreadableChildFacts[scope] = (l.privateArchitectProjects[parent] && !slices.Contains(entry.Projects, parent)) ||
+			(l.privateArchitectProjects[scope.childProject] && !slices.Contains(entry.Projects, scope.childProject))
+	}
+}
+
+func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
+	event := item.event
+	if event.IssueKey == nil || !event.Notify {
+		return nil
+	}
+	comment := false
+	var childProject string
+	switch event.Type {
+	case "comment.created", "comment.edited", "comment.deleted":
+		if payloadString(event.Payload, "ask_id") != "" {
+			return nil
+		}
+		comment = true
+	case "artifact.human_edited":
+	case contracts.DispatchChildStatus, contracts.DispatchChildAdded, contracts.DispatchChildRemoved:
+		childProject, _ = contracts.IssueProject(payloadString(event.Payload, contracts.DispatchChildKeyField))
+	default:
+		return nil
+	}
+	route, err := look.issueArchitect(*event.IssueKey, childProject)
+	if err != nil {
+		return err
+	}
+	if !item.architectOnly && comment && !route.primary && commentedDocument(event) == "" {
+		replyTo := payloadString(event.Payload, "reply_to")
+		if replyTo == "" {
+			return nil
+		}
+		root, err := look.rootComment(replyTo)
+		if err != nil {
+			return err
+		}
+		if !root.document {
+			return nil
+		}
+	}
+	switch {
+	case route.session == "":
+		if route.managed || item.architectOnly {
+			d.awaitingArchitect = architectVacant
+		}
+	case event.Actor.SameAs(model.Actor{Kind: "session", ID: route.session}):
+		return nil
+	case route.scopePending:
+		d.awaitingArchitect = architectScopePending
+	default:
+		d.addWorkingSession(route.session, "publish issue architect notice to", route.session)
+	}
+	return nil
 }
 
 func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []string) (map[string][]threadRecipient, error) {

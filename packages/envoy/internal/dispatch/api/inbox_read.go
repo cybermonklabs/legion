@@ -297,8 +297,8 @@ func (s *server) markInboxReadUnder(
 //     lockArtifactOwner (docs/service.go), as it does for every other writer above: the advisory
 //     lock, taken before the read phase reads what the write phase writes, and so before any
 //     row of the store is taken. A write that stands under several owners takes all of their
-//     locks first, in one call that takes each once in ascending lock key (store.LockOwners,
-//     which events.LockOwnerRows and events.Broker.LockOwners call). The owner's row is taken
+//     locks first. Where those include issues and projects, it takes the issue group first.
+//     store.LockOwners takes each group in ascending order of the hashed lock keys. The owner's row is taken
 //     later, in the write phase, where an event the writer appends takes it; while an earlier
 //     build, which serialises on the row, is in the fleet, the row is taken right after the
 //     advisory lock (store.LockOwners);

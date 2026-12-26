@@ -138,7 +138,7 @@ var idleIssueStatement = `with recursive ` + priorityTerms(`issues i where i.key
 	left join lateral (
 		select parent.key, parent.project_key
 		from chain c join issues parent on parent.key = c.key
-		where c.depth > 0 and exists (select 1 from unnest(parent.labels) as label where ` + legion.LabelSQL + `)
+		where c.depth > 0 and exists (select 1 from unnest(parent.labels) as label where ` + model.LegionLabelSQL + `)
 		order by c.depth limit 1
 	) root on true where i.key = $1`
 

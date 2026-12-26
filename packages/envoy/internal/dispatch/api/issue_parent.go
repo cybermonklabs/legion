@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -39,29 +38,9 @@ const parentDepthCap = refs.IssueDepthCap
 var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
 
 // that refuseParentTooDeep would have refused.
-var legionManagedStatusSQL = legionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
+var legionManagedStatusSQL = refs.LegionManagedIssueSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
 
-var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
-
-func issueChainSQL(start string) string {
-	return `chain as (
-		select s.key, s.parent_key, s.labels collate "C" as labels, s.project_key, s.depth from (
-			` + start + `
-		) s
-		union
-		select p.key, p.parent_key, p.labels collate "C", c.project_key, c.depth + 1
-		from issues p join chain c on p.key = c.parent_key and p.project_key = c.project_key
-		where c.depth < ` + parentDepthCapSQL + `
-	)`
-}
-
-func legionWalkSQL(start string) string {
-	return `with recursive ` + issueChainSQL(start) + ` select ` + legionOnChainSQL
-}
-
-const legionOnChainSQL = `exists (
-		select 1 from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
-	)`
+var legionManagedStatusOfRowSQL = refs.LegionManagedIssueSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
 
 func legionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	return legionManagedStatusBy(ctx, tx, legionManagedStatusSQL, key)
@@ -216,7 +195,7 @@ func parentNotFound(parent string) error {
 
 func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
 	var parent *string
-	err := lockIssueOwnersAndRead(ctx, tx, key, others, parentKeyRead, &parent)
+	err := store.LockOwnersAndRead(ctx, tx, issueOwnerSet(key, others), parentKeyRead, []any{key}, &parent)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -225,13 +204,13 @@ func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...strin
 
 const parentKeyRead = `select parent_key from issues where key = $1`
 
-func lockIssueOwnersAndRead(ctx context.Context, tx pgx.Tx, key string, others []string, read string, dest ...any) error {
+func issueOwnerSet(key string, others []string) []store.Owner {
 	owners := make([]store.Owner, 0, len(others)+1)
 	owners = append(owners, store.IssueOwner(key))
 	for _, other := range others {
 		owners = append(owners, store.IssueOwner(other))
 	}
-	return store.LockOwnersAndRead(ctx, tx, owners, read, []any{key}, dest...)
+	return owners
 }
 
 const parentLockAttempts = 2
@@ -241,9 +220,9 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 	return err
 }
 
-func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain bool, named ...string) ([]string, error) {
+func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain bool, issues, projects []store.Owner) ([]string, error) {
 	checkChain := chainOnReopen || authorityChain
-	rows := make([]string, 0, len(named)+2)
+	owners := make([]store.Owner, 0, len(issues)+2)
 	for range parentLockAttempts {
 		var (
 			parent, lockedParent *string
@@ -263,22 +242,35 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows[:0], named...)
+		owners = append(owners[:0], issues...)
 		if parent != nil {
-			rows = append(rows, *parent)
+			owners = append(owners, store.IssueOwner(*parent))
 		}
 		chainLocked := authorityChain || closed
 		if chainLocked {
-			rows = append(rows, chain...)
+			for _, ancestor := range chain {
+				owners = append(owners, store.IssueOwner(ancestor))
+			}
 		}
 		attempt, err := tx.Begin(ctx)
 		if err != nil {
 			return nil, err
 		}
+		readOwners := owners
+		if len(projects) != 0 {
+			if err := store.LockOwners(ctx, attempt, owners...); err != nil {
+				_ = attempt.Rollback(ctx)
+				return nil, err
+			}
+			readOwners = projects
+		}
 		if checkChain {
-			err = lockIssueOwnersAndRead(ctx, attempt, key, rows, read, &lockedParent, &lockedClosed, &lockedChain)
+			err = store.LockOwnersAndRead(ctx, attempt, readOwners, read, []any{key}, &lockedParent, &lockedClosed, &lockedChain)
 		} else {
-			lockedParent, err = lockIssueOwners(ctx, attempt, key, rows...)
+			err = store.LockOwnersAndRead(ctx, attempt, readOwners, parentKeyRead, []any{key}, &lockedParent)
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = nil
+			}
 		}
 		if err != nil {
 			_ = attempt.Rollback(ctx)
@@ -312,7 +304,7 @@ var authorityLockChainRead = `select i.parent_key, i.closed_at is not null,
 	from issues i where i.key = $1`
 
 func sameProjectAncestorsTerm(parent, project string) string {
-	return `(with recursive ` + issueChainSQL(`
+	return `(with recursive ` + refs.SameProjectIssueChainSQL(`
 			select p.key, p.parent_key, p.labels, p.project_key, 1 as depth
 			from issues p where p.key = `+parent+` and p.project_key = `+project+`
 		`) + `

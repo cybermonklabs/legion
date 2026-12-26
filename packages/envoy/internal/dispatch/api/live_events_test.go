@@ -200,22 +200,89 @@ func TestTheEventFeedReplaysThenStreamsACommittedEvent(t *testing.T) {
 	if _, project := nextEvent(t, client, "events"); project.Type != "project.created" {
 		t.Fatalf("first replayed event = %+v, want project.created", project)
 	}
-	if _, replayed := nextEvent(t, client, "events"); replayed.Type != "issue.created" || replayed.IssueKey == nil || *replayed.IssueKey != "TEST-1" {
+	_, replayed := nextEvent(t, client, "events")
+	if replayed.Type != "issue.created" || replayed.IssueKey == nil || *replayed.IssueKey != "TEST-1" {
 		t.Fatalf("second replayed event = %+v, want issue.created of TEST-1", replayed)
 	}
 
 	renameIssue(t, rig.handler, issue, "Renamed")
-	if _, live := nextEvent(t, client, "events"); live.Type != "issue.updated" || !strings.Contains(string(live.Payload), `"title":"Renamed"`) {
+	_, live := nextEvent(t, client, "events")
+	if live.Type != "issue.updated" || !strings.Contains(string(live.Payload), `"title":"Renamed"`) {
 		t.Fatalf("live event = %+v, want the rename's issue.updated", live)
 	}
 
 	resumed := rig.dial(t, withBearer("agent-token"))
-	if start := subscribeEvents(t, resumed, "events", new(int64(2))); start != 2 {
-		t.Fatalf("the resumed subscription's events_start.since = %d, want 2", start)
+	if start := subscribeEvents(t, resumed, "events", &replayed.ID); start != replayed.ID {
+		t.Fatalf("the resumed subscription's events_start.since = %d, want %d", start, replayed.ID)
 	}
-	if _, event := nextEvent(t, resumed, "events"); event.ID != 3 || event.Type != "issue.updated" {
-		t.Fatalf("resumed replay = %+v, want event 3, the issue.updated", event)
+	if _, event := nextEvent(t, resumed, "events"); event.ID != live.ID || event.Type != "issue.updated" ||
+		!strings.Contains(string(event.Payload), `"title":"Renamed"`) {
+		t.Fatalf("resumed replay = %+v, want the live issue.updated event %d", event, live.ID)
 	}
+}
+
+func TestTheGlobalReadsLeaveControllerCopiesOnTheirRoleRoute(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	requireTaken(t, "Bob's project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "OTHER", "name": "Bob's project"}, "bob"), http.StatusCreated)
+	requireTaken(t, "Alice's project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "FEED", "name": "Alice's project"}, "alice"), http.StatusCreated)
+	client := rig.dialBuild(t, "dev", asUser("bob"))
+	since := subscribeEvents(t, client, "live", nil)
+
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "FEED", "title": "Work for the FEED controller"}, "alice")
+	requireTaken(t, "create the issue whose copy we protect", created, http.StatusCreated)
+	issue := decodeBody[model.Issue](t, created)
+	renameIssue(t, rig.handler, issue.Key, "Visible project event after the copy")
+	var copyID, controlID int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select (select id from events where id > $1 and project_key = 'FEED' and type = 'controller.feed'),
+		       (select id from events where id > $1 and issue_key = $2 and type = 'issue.updated')
+	`, since, issue.Key).Scan(&copyID, &controlID); err != nil {
+		t.Fatalf("read the committed controller copy and the ordinary event after it: %v", err)
+	}
+	if copyID >= controlID {
+		t.Fatalf("controller copy %d does not precede the control event %d", copyID, controlID)
+	}
+	checkSocket := func(client *socketClient, sub string) {
+		t.Helper()
+		for range maxLiveReplay {
+			_, event := nextEvent(t, client, sub)
+			if event.ID == controlID {
+				return
+			}
+			if event.ID == copyID || event.Type == "controller.feed" {
+				t.Errorf("%s sent Bob the FEED controller copy: %+v", sub, event)
+			}
+		}
+		t.Fatalf("%s did not send the ordinary event %d from the same project as the copy", sub, controlID)
+	}
+	checkSocket(client, "live")
+	replay := rig.dialBuild(t, "dev", asUser("bob"))
+	if start := subscribeEventsStart(t, replay, "replay", &since); !start.ReplayComplete {
+		t.Fatalf("replay starting at %d did not cover the log: %+v", since, start)
+	}
+	checkSocket(replay, "replay")
+
+	checkLog := func(path string, events []feedEvent) {
+		t.Helper()
+		if !slices.ContainsFunc(events, func(e feedEvent) bool { return e.ID == controlID }) {
+			t.Errorf("%s omitted the ordinary event %d from the same project as the copy", path, controlID)
+		}
+		for _, event := range events {
+			if event.ID == copyID || event.Type == "controller.feed" {
+				t.Errorf("%s returned Bob the FEED controller copy: %+v", path, event)
+			}
+		}
+	}
+	v1 := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/events/log", nil, "bob")
+	requireTaken(t, "read the v1 global log", v1, http.StatusOK)
+	checkLog("v1 global log", decodeBody[[]feedEvent](t, v1))
+	v2 := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/events", nil, "bob")
+	requireTaken(t, "read the v2 global log", v2, http.StatusOK)
+	checkLog("v2 global log", decodeBody[logPage[feedEvent]](t, v2).Items)
 }
 
 // A person's socket and a bearer's are both served the feed.

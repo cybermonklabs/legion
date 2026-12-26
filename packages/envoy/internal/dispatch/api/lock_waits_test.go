@@ -67,6 +67,19 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	`).Scan(&comment); err != nil {
 		t.Fatalf("write an attempt of a mention: %v", err)
 	}
+	seedExec(t, database, "seed an issue with a controller feed project", `
+		insert into projects (key, name, default_assignee) values ('FEEDWAIT', 'Feed lock wait', 'alice');
+		insert into issues (key, number, project_key, rank, title, created_by)
+		values ('FEEDWAIT-1', 1, 'FEEDWAIT', 'a', 'Issue to close', '{}')`)
+	feedIssue := store.IssueOwner("FEEDWAIT-1")
+	feedProject := store.ProjectOwner("FEEDWAIT")
+	holdFeed := func(owner store.Owner) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, owner) }
+	}
+	waitFeed := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := lockPatchOwnersAndParent(ctx, tx, "FEEDWAIT-1", false, false, []store.Owner{feedIssue}, []store.Owner{feedProject})
+		return err
+	}
 	marks := func(mode personMarksLock) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return lockPersonMarks(ctx, tx, login, mode) }
 	}
@@ -109,6 +122,8 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
 		{Name: "a session's moves (lockSessionMoves)", Hold: sessionMoves, Wait: sessionMoves},
+		{Name: "feed issue lock", Hold: holdFeed(feedIssue), Wait: waitFeed},
+		{Name: "feed project lock", Hold: holdFeed(feedProject), Wait: waitFeed},
 		{
 			Name: "an issue's owner and the issues a PATCH names (lockIssueOwners)",
 			Hold: func(ctx context.Context, tx pgx.Tx) error {
