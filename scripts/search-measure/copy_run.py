@@ -37,7 +37,8 @@ from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
 from quality_gate import aimed_classes, check_step_name, start_check
 from quality_score import TOP, ScoreRefused
-from quality_set import REFERENCE_SET_ISSUE, Diagnostic, SetRefused, format_diagnostic, item_key, with_diagnostics
+from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, decode_worker_failure, format_diagnostic,
+                         item_key, with_diagnostics)
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
@@ -783,13 +784,24 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
                                      job_placed=job_placed, worker_cluster=profile["cluster"])
         if any(record["kind"] == "error" for record in records):
             details = []
+            diagnostics = []
             for record in records:
                 if record["kind"] == "error":
                     details.append(f"{record['step']}: {record['message']}")
+                    mode = record.get("search_mode")
+                    build_index = record.get("build_index")
+                    if mode in quality_run.MODES and type(build_index) is int and build_index > 0:
+                        diagnostic = decode_worker_failure(
+                            record.get("search_failure"), source=f"build {build_index} {mode} search")
+                        if diagnostic is not None:
+                            diagnostics.append(diagnostic)
                 elif record["kind"] == "server_failure":
                     details.append(f"{record['build']} at {record['step']}: "
                                    f"exit status {record['exit_status']}, {record['log_lines']} log lines")
-            raise Refused(f"Job {job} reported an error: {'; '.join(details)}; see {raw_log}")
+            if diagnostics:
+                diagnostics.append(Diagnostic("copy job", f"see raw log {raw_log.name}"))
+            error = Refused(f"Job {job} reported an error: {'; '.join(details)}; see {raw_log}")
+            raise with_diagnostics(error, *diagnostics)
         return records
     finally:
         failed = sys.exc_info()[0] is not None

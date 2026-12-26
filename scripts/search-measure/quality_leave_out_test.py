@@ -329,6 +329,19 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertNotIn(path, err)
         self.assertEqual(self.records, {})
 
+    def test_v3_gate_uses_indexed_sources_for_caller_supplied_labels(self):
+        self.version_three()
+        held_id = self.held[0]
+        for flags, label in (
+            (("--step", f"{held_id}=absent-full,absent-keywords"), "step 1 change"),
+            (("--leave-out-cases", f"INFRA-8556/{held_id}.json@1"), "leave-out cases file 1"),
+        ):
+            with self.subTest(label=label):
+                _, err = self.gate(*flags, status=1)
+                self.assertIn(label, err)
+                self.assertNotIn(held_id, err)
+                self.assertEqual(self.records, {})
+
     def test_v3_gate_refuses_an_invalid_saved_run_without_a_held_out_id(self):
         self.version_three()
         qid = self.held[-1]

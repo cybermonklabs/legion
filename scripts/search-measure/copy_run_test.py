@@ -1165,6 +1165,25 @@ class RefusalTest(CommandTest):
         self.assertFalse(self.runner.kube)
         self.assertFalse(self.uploads)
 
+    def test_v3_copy_gate_retains_worker_failure_coordinates_without_free_text(self):
+        client = reference_set()
+        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
+            *(quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(300)),
+            meta=quality_set_test.header(3)))
+        self.runner.frames = self.runner.frame_log(
+            {"kind": "start"},
+            {"kind": "error", "step": "search", "message": "blue parcel", "build_index": 1,
+             "search_mode": "full", "search_failure": [1, "<held-out>", 403]})
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
+        with patch("copy_run.start_check"):
+            self.assertEqual(self.invoke(request, client=client), 1)
+        self.assertIn("build 1 full search row 1 query <held-out>: request failed (HTTP 403)", self.error)
+        self.assertNotIn("blue parcel", self.error)
+        [log] = [Path(line.removeprefix("Raw log: ")) for line in self.out if line.startswith("Raw log: ")]
+        self.assertIn(f"see raw log {log.name}", self.error)
+        self.assertFalse(self.uploads)
+
     def test_an_unknown_row_and_DISPATCH_TEST_HOOKS_reach_the_build_unchanged(self):
         rows = AZURE | {"FUTURE_SETTING": " keep this $literal ", "DISPATCH_TEST_HOOKS": "1"}
         manifest = self.manifest(spec(builds=[build(rows=rows)], rates_issue="ACME-1"))

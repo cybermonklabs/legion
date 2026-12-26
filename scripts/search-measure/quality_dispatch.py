@@ -86,7 +86,7 @@ class SetArtifacts:
             except (SetRefused, DispatchRefused, DispatchUnanswered, OSError) as error:
                 if not blind_gate or version < 3:
                     raise
-                source = f"{self.issue}/set-v{version}.jsonl.gz"
+                source = f"set-v{version}.jsonl.gz"
                 detail = Diagnostic(source, "could not read frozen set", http_status=getattr(error, "status", None))
                 raise with_diagnostics(SetRefused(detail.render()), detail, blind=True) from None
             if frozen:
@@ -97,7 +97,7 @@ class SetArtifacts:
         if blind_gate and version < 3:
             declared = read_set_header(data).get("version")
             if type(declared) is int and declared >= 3:
-                source = f"{self.issue}/set-v{version}.jsonl.gz"
+                source = f"set-v{version}.jsonl.gz"
                 reason = f"header declares set version {declared}"
                 raise with_diagnostics(SetRefused(f"{source}: {reason}"), Diagnostic(source, reason), blind=True)
         try:
@@ -105,7 +105,7 @@ class SetArtifacts:
         except SetRefused as error:
             if not blind_gate or version < 3:
                 raise
-            source = f"{self.issue}/set-v{version}.jsonl.gz"
+            source = f"set-v{version}.jsonl.gz"
             rows = [replace(detail, source=source) for detail in getattr(error, "safe_diagnostics", ())]
             raise with_diagnostics(SetRefused(f"{source}: invalid frozen set"),
                                    Diagnostic(source, "invalid frozen set"), *rows, blind=True) from None

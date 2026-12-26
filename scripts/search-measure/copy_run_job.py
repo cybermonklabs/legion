@@ -6,6 +6,7 @@ A seeded Job that does not call a model service runs as build-no-identity.
 """
 
 import base64
+import fcntl
 import gzip
 import hashlib
 import io
@@ -13,6 +14,7 @@ import json
 import os
 import platform
 import re
+import select
 import secrets
 import shutil
 import signal
@@ -24,8 +26,7 @@ import threading
 import time
 import zlib
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import closing, contextmanager
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -39,7 +40,7 @@ from copy_frames import FrameWriter, start_heartbeat
 from copy_rates import CACHE_PORT, DEADLINE_SECONDS, DEFAULT_AZURE_DEPLOYMENT
 from dispatch_read import ReadOnlyDispatch
 from quality_dispatch import ItemReads, jsonl_object_lines
-from quality_set import format_worker_diagnostic, item_key
+from quality_set import decode_worker_diagnostic, decode_worker_failure, item_key, worker_failure_fields
 
 SCRATCH = Path("/scratch")
 PG_BIN = Path("/usr/lib/postgresql/18/bin")
@@ -607,34 +608,48 @@ class CopyJob:
         if self.server is not None and self.server.poll() is not None:
             raise JobError(f"Build exited during {self.step} (status {self.server.returncode})")
 
-    @staticmethod
-    def _write_diagnostics(stream, log):
-        with stream:
-            for line in stream:
-                message = format_worker_diagnostic(line)
-                if message is not None:
-                    log.write((message + "\n").encode("ascii"))
-                    log.flush()
+    def _write_diagnostics(self, process, log):
+        """Drain structured stderr without waiting for unrelated descriptors to close."""
+        pending = b""
+        last = None
+        with process.stderr as stream:
+            while True:
+                self.check()
+                stopped = process.poll() is not None
+                ready, _, _ = select.select([stream], [], [], 0 if stopped else 1)
+                if not ready:
+                    if stopped:
+                        break
+                    continue
+                size = fcntl.fcntl(stream.fileno(), fcntl.F_GETPIPE_SZ) if stopped else 65536
+                chunk = os.read(stream.fileno(), size)
+                if not chunk:
+                    break
+                *lines, pending = (pending + chunk).split(b"\n")
+                for line in lines:
+                    detail = decode_worker_diagnostic(line)
+                    if detail is not None:
+                        log.write((detail.render() + "\n").encode("ascii"))
+                        last = detail
+                if stopped:
+                    break
+        return last
 
     def command(self, args, *, cwd=None, env=None, sql=None, capture=False, output=None, check=True,
                 error_log=None, blind_stderr=False):
         with ((error_log or self.log).open("wb" if blind_stderr else "ab") as log,
-              tempfile.TemporaryFile(dir=self.work) as out, tempfile.TemporaryFile(dir=self.work) as stdin,
-              ExitStack() as resources):
+              tempfile.TemporaryFile(dir=self.work) as out, tempfile.TemporaryFile(dir=self.work) as stdin):
             if sql is not None:
                 stdin.write(sql.encode())
                 stdin.seek(0)
             self.check()
-            stderr = subprocess.STDOUT if output is not None else log
-            if blind_stderr:
-                stderr = subprocess.PIPE
-                pool = resources.enter_context(ThreadPoolExecutor(max_workers=1))
+            stderr = subprocess.PIPE if blind_stderr else (subprocess.STDOUT if output is not None else log)
             process = subprocess.Popen(args, cwd=cwd, env=self.env if env is None else env,
                                        stdin=stdin, stdout=out if capture else output or log,
                                        stderr=stderr, start_new_session=True)
-            if blind_stderr:
-                diagnostics = pool.submit(self._write_diagnostics, process.stderr, log)
             try:
+                if blind_stderr:
+                    self._search_diagnostic = self._write_diagnostics(process, log)
                 while True:
                     self.check()
                     try:
@@ -645,8 +660,6 @@ class CopyJob:
                 self.check()
             finally:
                 stop_child(process)
-                if blind_stderr:
-                    diagnostics.result()
             if status and check:
                 raise JobError(f"{Path(args[0]).name} failed (status {status})")
             out.seek(0)
@@ -944,11 +957,21 @@ class CopyJob:
             args.append("--worker-diagnostics")
         status, _ = self.command(args, capture=True, check=False, error_log=error_log, blind_stderr=blind_gate)
         if status:
+            if blind_gate:
+                detail = worker_failure_fields(self._search_diagnostic)
+                index = re.fullmatch(r"build-([1-9][0-9]*)", directory.name)
+                if detail is not None and index:
+                    build_index = int(index[1])
+                    source = f"build {build_index} {mode} search"
+                    error = JobError(decode_worker_failure(detail, source=source).render())
+                    error.worker_fields = {"build_index": build_index, "search_mode": mode, "search_failure": detail}
+                    raise error
+                raise JobError(f"search failed (exit {status})")
             with error_log.open("rb") as stream:
                 tail = deque(stream, maxlen=1)
             last_line = tail[0].removesuffix(b"\r\n").removesuffix(b"\n") if tail else b""
             name = build["name"]
-            if last_line and (blind_gate or RUN_REFUSAL.fullmatch(last_line)):
+            if RUN_REFUSAL.fullmatch(last_line):
                 raise JobError(f"{name} {mode}: {last_line.decode('ascii')}")
             raise JobError(f"score_set.py run failed for {name} {mode} (status {status})")
         saved = quality_run.read_saved_run(path)
@@ -1156,7 +1179,7 @@ def _main(argv=None, *, out=None, scratch=SCRATCH):
             if job is not None:
                 job.close()
     except JobError as error:
-        writer.error(str(error), step=job.failed_step if job else step)
+        writer.error(str(error), step=job.failed_step if job else step, **getattr(error, "worker_fields", {}))
         return 1
     except (Exception, KeyboardInterrupt) as error:
         writer.error(type(error).__name__, step=job.failed_step if job else step)

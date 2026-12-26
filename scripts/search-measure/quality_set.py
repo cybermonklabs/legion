@@ -176,16 +176,20 @@ def format_diagnostic(error, *, blind=False, source="search quality"):
     return "\n".join(detail.render() for detail in details) if details else f"{source}: operation failed"
 
 
+def worker_failure_fields(detail):
+    if detail is None or detail.row is None or detail.query_id is None:
+        return None
+    return [detail.row, _visible_query_id(detail.query_id), detail.http_status]
+
+
 def worker_error_record(error):
     """Send only the typed search refusal across the worker's stderr pipe."""
     details = getattr(error, "safe_diagnostics", ())
-    if len(details) == 1 and details[0].source == "search" and details[0].query_id is not None:
-        detail = details[0]
-        return json.dumps({"search_failure": [detail.row, _visible_query_id(detail.query_id), detail.http_status]})
-    return '{"search_failure": null}'
+    detail = details[0] if len(details) == 1 and details[0].source == "search" else None
+    return json.dumps({"search_failure": worker_failure_fields(detail)})
 
 
-def format_worker_diagnostic(line):
+def decode_worker_diagnostic(line):
     """Decode the private worker record without retaining any other stderr text."""
     try:
         record = json.loads(line)
@@ -195,14 +199,19 @@ def format_worker_diagnostic(line):
         return None
     detail = record["search_failure"]
     if detail is None:
-        return Diagnostic("search", "operation failed").render()
+        return Diagnostic("search", "operation failed")
+    return decode_worker_failure(detail, source="search")
+
+
+def decode_worker_failure(detail, *, source):
+    """Validate a typed refusal at each process boundary."""
     if not isinstance(detail, list) or len(detail) != 3:
         return None
     row, query_id, status = detail
     if (type(row) is not int or row < 1 or not isinstance(query_id, str)
             or (status is not None and (type(status) is not int or not 100 <= status <= 599))):
         return None
-    return Diagnostic("search", "request failed", row=row, query_id=query_id, http_status=status).render()
+    return Diagnostic(source, "request failed", row=row, query_id=query_id, http_status=status)
 
 
 def item_key(kind, item_id):

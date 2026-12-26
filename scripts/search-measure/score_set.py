@@ -547,20 +547,21 @@ def _leave_out(versions, artifacts, client, references, *, defaults, blind_gate)
     """Read each (label, [(id, text), ...]) that a measurement scored, for leave_out_queries."""
     sources = []
     for version in versions:
-        label = f"{artifacts.issue}/set-v{version}.jsonl.gz"
+        label = f"set-v{version}.jsonl.gz" if blind_gate else f"{artifacts.issue}/set-v{version}.jsonl.gz"
         with _source_read(label, "required frozen set", blind_gate=blind_gate):
             prior = artifacts.read(version)
         if defaults and not prior.meta.get("frozen_at"):
             raise with_diagnostics(SetRefused(f"{label}: expected a frozen set"),
                                    Diagnostic(label, "expected a frozen set"))
         sources.append((f"set version {version}", [(query.id, query.text) for query in prior.queries]))
-    for label, issue, name, version in references:
-        with _source_read(label, "required cases file", blind_gate=blind_gate):
+    for number, (label, issue, name, version) in enumerate(references, 1):
+        source = f"leave-out cases file {number}" if blind_gate and label != _DEFAULT_LEAVE_OUT_CASES else label
+        with _source_read(source, "required cases file", blind_gate=blind_gate):
             cases = SetArtifacts(issue, client=client)
             if name not in cases.files:
                 raise SetRefused(f"{issue}: no {name} file")
             data = cases.read_file(cases.files[name], version)
-        sources.append((label, case_wordings(data, label)))
+        sources.append((label, case_wordings(data, source)))
     return sources
 
 
@@ -621,8 +622,9 @@ def _gate(args):
         return sides
 
     whole = {mode: read_pair(mode, pair, "whole change") for mode, pair in whole_paths.items()}
-    steps = {name: {mode: read_pair(mode, pair, f"step {name}") for mode, pair in modes.items()}
-             for name, modes in step_paths.items()}
+    steps = {name: {mode: read_pair(mode, pair, f"step {index if blind_gate else name}")
+                    for mode, pair in modes.items()}
+             for index, (name, modes) in enumerate(step_paths.items(), 1)}
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs, blind_gate=blind_gate)
     inputs = _scoring_inputs(args, query_set, grading_artifacts, client, judging)

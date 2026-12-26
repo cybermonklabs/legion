@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
 from http.server import HTTPServer
 from pathlib import Path
@@ -616,7 +617,30 @@ class RunRefusalTest(JobFixture):
         self.assertNotIn("q1", json.dumps(records))
         expected = "search row 1 query <held-out>: request failed (HTTP 403)"
         self.assertEqual(search_errors, [(expected + "\n").encode("ascii")])
-        self.assertEqual(records[-1], {"kind": "error", "step": "search", "message": f"main full: {expected}"})
+        self.assertEqual(records[-1], {
+            "kind": "error", "step": "search", "message": f"build 1 full {expected}", "build_index": 1,
+            "search_mode": "full", "search_failure": [1, "<held-out>", 403],
+        })
+
+    def test_filtered_worker_does_not_wait_for_an_inherited_stderr_descriptor(self):
+        run = self.job()
+        release = self.scratch / "release"
+        script = (
+            "import os, sys, time\n"
+            "if os.fork() == 0:\n"
+            "    for _ in range(500):\n"
+            "        if os.path.exists(sys.argv[1]) or not os.path.isdir(os.path.dirname(sys.argv[1])): break\n"
+            "        time.sleep(0.02)\n"
+            "os._exit(0)\n"
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(run.command, [sys.executable, "-c", script, str(release)], blind_stderr=True)
+            try:
+                self.assertEqual(result.result(timeout=3), (0, ""))
+            except TimeoutError:
+                self.fail("worker waited for a descendant that inherited stderr")
+            finally:
+                release.touch()
 
     def test_frames_generic_failure_without_unrecognized_stderr(self):
         refusal = b"query q1: last try HTTPError 401"
