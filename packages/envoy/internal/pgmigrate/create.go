@@ -124,12 +124,7 @@ func (s *stmt) onTable(kind TableKind, i int) {
 		return
 	}
 	if kind == TableCreateTrigger {
-		if s.r.retained == nil {
-			s.r.retained = map[*sqlToken]bool{}
-		}
-		for i := range s.toks {
-			s.r.retained[&s.toks[i]] = true
-		}
+		s.r.retained = append(s.r.retained, statementRange{from: s.base, to: s.base + len(s.toks)})
 	}
 	s.emit(TableStatement{Kind: kind, Table: s.name(on + 1).name}, s.all())
 }

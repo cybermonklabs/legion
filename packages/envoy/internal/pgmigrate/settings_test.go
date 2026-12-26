@@ -51,3 +51,61 @@ func TestReadStatementsKeepsRoleSettingCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestRoleSettingCallsRemainDataEffectsInsideBodies(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		"begin perform set_config('role', 'postgres', true); end",
+		"begin perform set_config('session_authorization', 'postgres', true); end",
+		"declare selected text; begin selected := set_config('role', 'postgres', true); end",
+		"begin if set_config('role', 'postgres', true) = 'postgres' then null; end if; end",
+	} {
+		for _, sql := range []string{
+			"do $$ " + body + " $$",
+			"create function ib_role_body() returns void language plpgsql as $$ " + body + " $$",
+		} {
+			t.Run(sql, func(t *testing.T) {
+				readsAsLibpgQueryDoes(t, sql)
+				reading, err := ReadPieces(sql)
+				if err != nil || len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil {
+					t.Fatalf("ReadPieces = %+v, %v", reading, err)
+				}
+				found := false
+				for _, placed := range reading.Pieces[0].Placed {
+					setting, ok := placed.Statement.(NoTable)
+					if !ok || setting.Head != "set_config" {
+						continue
+					}
+					found = true
+					if !placed.InBody || !setting.ChangesRole {
+						t.Errorf("role setting lost its body effect: %+v", placed)
+					}
+					if why, _ := AnySizeRefusal(placed); why != "" {
+						t.Errorf("unguarded role-setting data call refused: %s", why)
+					}
+				}
+				if !found {
+					t.Fatal("role-setting metadata was not retained")
+				}
+			})
+		}
+	}
+	for _, argument := range []string{"'search_path'", "'enable_partition_pruning'", "current_setting('my.setting')", "E'role'"} {
+		t.Run(argument, func(t *testing.T) {
+			reading, err := ReadPieces("do $$ begin perform set_config(" + argument + ", 'public', true); end $$")
+			if err != nil || len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil {
+				t.Fatalf("ReadPieces = %+v, %v", reading, err)
+			}
+			refused := false
+			for _, placed := range reading.Pieces[0].Placed {
+				if setting, ok := placed.Statement.(NoTable); ok && setting.Head == "set_config" {
+					why, _ := AnySizeRefusal(placed)
+					refused = refused || why != ""
+				}
+			}
+			if !refused {
+				t.Fatal("guarded or nonplain setting call was admitted")
+			}
+		})
+	}
+}

@@ -173,3 +173,50 @@ func TestControlOnlyBodyKeepsItsCallsAndSettingRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestReadPlpgsqlConsumesExactSimpleControlTails(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		statement string
+		valid     bool
+	}{
+		{statement: "null", valid: true},
+		{statement: "commit", valid: true},
+		{statement: "commit and chain", valid: true},
+		{statement: "commit and no chain", valid: true},
+		{statement: "rollback", valid: true},
+		{statement: "rollback and chain", valid: true},
+		{statement: "rollback and no chain", valid: true},
+		{statement: "close c", valid: true},
+		{statement: `close "c"`, valid: true},
+		{statement: "null extra"},
+		{statement: "commit extra"},
+		{statement: "commit and"},
+		{statement: "commit and no"},
+		{statement: "commit and chain extra"},
+		{statement: "rollback extra"},
+		{statement: "rollback and no chain extra"},
+		{statement: "close"},
+		{statement: "close c extra"},
+		{statement: "close c.other"},
+	} {
+		t.Run(row.statement, func(t *testing.T) {
+			sql := "do $$ declare c refcursor; begin " + row.statement + "; end $$"
+			_, oracleErr := libpgQueryRead(sql)
+			if (oracleErr == nil) != row.valid {
+				t.Fatalf("libpg_query accepts=%t, want %t: %v", oracleErr == nil, row.valid, oracleErr)
+			}
+			statements, err := ReadStatements(sql)
+			if err != nil || len(statements) != 1 {
+				t.Fatalf("ReadStatements = %#v, %v, want one statement", statements, err)
+			}
+			if row.valid {
+				if _, ok := statements[0].(DML); !ok {
+					t.Fatalf("valid control reads as %#v, want DML", statements[0])
+				}
+			} else if _, ok := statements[0].(Unclassified); !ok {
+				t.Fatalf("invalid control reads as %#v, want Unclassified", statements[0])
+			}
+		})
+	}
+}

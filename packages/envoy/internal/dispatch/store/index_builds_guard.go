@@ -109,16 +109,8 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 	var statements []pgmigrate.Statement
 	for _, read := range reads {
 		for _, piece := range read.pieces {
-			for _, placed := range piece.placed {
-				statements = append(statements, placed.Statement)
-			}
-			for _, followed := range piece.followed {
-				statements = append(statements, followed.Statement)
-			}
-			if read.admitted {
-				for _, executed := range piece.executed {
-					statements = append(statements, executed.Statement)
-				}
+			for each := range piece.statements() {
+				statements = append(statements, each.statement)
 			}
 		}
 	}
@@ -187,9 +179,9 @@ func (r *runRelation) tree() []*runRelation {
 }
 
 type runNames struct {
-	relations, parts                           map[*runRelation]bool
-	types, functions                           map[string]bool
-	anyRelation, anyPart, anyType, anyFunction bool
+	relations, parts, identities                            map[*runRelation]bool
+	types, functions                                        map[string]bool
+	anyRelation, anyPart, anyIdentity, anyType, anyFunction bool
 }
 
 func add[K comparable](set *map[K]bool, key K) {
@@ -264,7 +256,7 @@ func (g *runGuard) lookup(n pgmigrate.RelationName) *runRelation {
 }
 
 func (g *runGuard) fromCatalog(n pgmigrate.RelationName, body *runNames) *runRelation {
-	if rel := g.lookup(n); !g.stale(rel, false, false, body) {
+	if rel := g.lookup(n); !g.identityStale(rel, body) {
 		return rel
 	}
 	return nil
@@ -412,6 +404,14 @@ func (g *runGuard) stale(rel *runRelation, tree, parts bool, body *runNames) boo
 	return false
 }
 
+func (g *runGuard) identityStale(rel *runRelation, body *runNames) bool {
+	if rel == nil {
+		return true
+	}
+	return g.named.anyIdentity || g.named.identities[rel] ||
+		body != nil && (body.anyIdentity || body.identities[rel])
+}
+
 func (g *runGuard) typeNamed(name string, body *runNames) bool {
 	return g.named.anyType || g.named.types[name] || body != nil && (body.anyType || body.types[name])
 }
@@ -421,41 +421,46 @@ func (g *runGuard) functionNamed(name string, body *runNames) bool {
 }
 
 func (g *runGuard) nameBody(into *runNames, piece pieceRead, except int) {
-	for i, p := range piece.placed {
-		if i != except && !p.Function && (p.InBody || p.Template) {
-			g.name(into, p.Statement)
+	for each := range piece.statements() {
+		if !each.effect || except >= 0 && each.placed == except {
+			continue
 		}
-	}
-	for _, followed := range piece.executed {
-		g.name(into, followed.Statement)
-	}
-	for _, followed := range piece.retained {
-		g.name(into, followed.Statement)
+		g.name(into, each.statement)
 	}
 }
 
 func (g *runGuard) name(into *runNames, st pgmigrate.Statement) {
 	for _, t := range pgmigrate.Touches(st) {
-		switch part := t.Kind == pgmigrate.TouchPart; {
-		case t.Kind == pgmigrate.TouchType && t.Reach == pgmigrate.TouchAny:
-			into.anyType = true
-		case t.Kind == pgmigrate.TouchType:
-			add(&into.types, t.Relation.Name)
-		case t.Kind == pgmigrate.TouchFunction && t.Reach == pgmigrate.TouchAny:
-			into.anyFunction = true
-		case t.Kind == pgmigrate.TouchFunction:
-			add(&into.functions, t.Relation.Name)
-		case t.Reach == pgmigrate.TouchAny && part:
-			into.anyPart = true
-		case t.Reach == pgmigrate.TouchAny:
-			into.anyRelation = true
+		switch t.Kind {
+		case pgmigrate.TouchType:
+			if t.Reach == pgmigrate.TouchAny {
+				into.anyType = true
+			} else {
+				add(&into.types, t.Relation.Name)
+			}
+		case pgmigrate.TouchFunction:
+			if t.Reach == pgmigrate.TouchAny {
+				into.anyFunction = true
+			} else {
+				add(&into.functions, t.Relation.Name)
+			}
 		default:
-			g.mark(into, g.lookup(t.Relation), part, t.Reach)
+			g.mark(into, g.lookup(t.Relation), t.Kind, t.Reach)
 		}
 	}
 }
 
-func (g *runGuard) mark(into *runNames, rel *runRelation, part bool, reach pgmigrate.TouchReach) {
+func (g *runGuard) mark(into *runNames, rel *runRelation, kind pgmigrate.TouchKind, reach pgmigrate.TouchReach) {
+	part, identity := kind == pgmigrate.TouchPart, kind == pgmigrate.TouchIdentity
+	if reach == pgmigrate.TouchAny {
+		if part {
+			into.anyPart = true
+		} else {
+			into.anyRelation = true
+			into.anyIdentity = into.anyIdentity || identity
+		}
+		return
+	}
 	if rel == nil {
 		return
 	}
@@ -467,14 +472,19 @@ func (g *runGuard) mark(into *runNames, rel *runRelation, part bool, reach pgmig
 		if target == nil {
 			continue
 		}
-		own := reach == pgmigrate.TouchOwn || reach == pgmigrate.TouchPartitions &&
-			target.kind != "" && !target.partitioned() && !g.stale(target, false, false, into)
+		own := reach == pgmigrate.TouchOwn ||
+			reach == pgmigrate.TouchPartitions && target.kind != "" && !target.partitioned() && !g.identityStale(target, into)
 		if own {
 			add(set, target)
-			continue
+		} else {
+			for _, member := range target.tree() {
+				add(set, member)
+			}
 		}
-		for _, member := range target.tree() {
-			add(set, member)
+	}
+	if identity {
+		for _, member := range rel.tree() {
+			add(&into.identities, member)
 		}
 	}
 }
@@ -647,6 +657,7 @@ func (g *runGuard) admit(read migrationRead) {
 		g.nameBody(&g.named, piece, -1)
 		if piece.unfollowed != nil {
 			g.named.anyRelation = true
+			g.named.anyIdentity = true
 		}
 	}
 }

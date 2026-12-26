@@ -903,3 +903,136 @@ func TestFollowRetainedCallsKeepsFutureEffectsDistinct(t *testing.T) {
 		t.Errorf("nested trigger registration lost its future effect: %+v", followed)
 	}
 }
+
+func TestFollowExecutedCallsUnionsEntryAndEveryExecutableCandidate(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"executed", "retained"} {
+		t.Run(mode, func(t *testing.T) {
+			outer := CreateFunction{Name: RelationName{Name: "ib_outer"}, Language: "plpgsql", Body: `begin
+				perform ib_target();
+				if false then
+					create or replace function ib_target() returns void language sql as $a$ truncate ib_branch_a $a$;
+				else
+					create or replace function ib_target() returns void language sql as $b$ truncate ib_branch_b $b$;
+				end if;
+				create function ib_dormant() returns void language plpgsql as $d$
+					begin create or replace function ib_target() returns void language sql as $hidden$ truncate ib_hidden $hidden$; end
+				$d$;
+			end`}
+			entry := CreateFunction{Name: RelationName{Name: "ib_target"}, Language: "sql", Body: "truncate ib_entry"}
+			define := func(call RelationName) []CreateFunction {
+				switch call.Name {
+				case "ib_outer":
+					return []CreateFunction{outer}
+				case "ib_target":
+					return []CreateFunction{entry}
+				}
+				return nil
+			}
+			var bodies FunctionBodies
+			follow := bodies.FollowExecutedCalls
+			if mode == "retained" {
+				follow = bodies.FollowRetainedCalls
+			}
+			followed, err := follow([]RelationName{outer.Name}, define)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tables []string
+			for _, next := range followed {
+				if truncated, ok := next.Statement.(Truncate); ok {
+					tables = append(tables, truncated.Table.Name)
+					if next.Retained != (mode == "retained") {
+						t.Errorf("wrong execution status: %+v", next)
+					}
+				}
+			}
+			slices.Sort(tables)
+			if !slices.Equal(tables, []string{"ib_branch_a", "ib_branch_b", "ib_entry"}) {
+				t.Fatalf("possible truncations = %v, want entry and both executable branches, not the dormant declaration", tables)
+			}
+		})
+	}
+}
+
+func TestFollowExecutedCallsRevisitsCallsAfterDiscoveringDefinitions(t *testing.T) {
+	t.Parallel()
+	target := CreateFunction{Name: RelationName{Name: "ib_target"}, Language: "sql", Body: "truncate ib_entry"}
+	maker := CreateFunction{Name: RelationName{Name: "ib_maker"}, Language: "plpgsql",
+		Body: "begin create or replace function ib_target() returns void language sql as $f$ truncate ib_later $f$; end"}
+	var bodies FunctionBodies
+	followed, err := bodies.FollowExecutedCalls([]RelationName{target.Name, maker.Name}, func(call RelationName) []CreateFunction {
+		switch call.Name {
+		case "ib_target":
+			return []CreateFunction{target}
+		case "ib_maker":
+			return []CreateFunction{maker}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for _, next := range followed {
+		if truncated, ok := next.Statement.(Truncate); ok {
+			tables = append(tables, truncated.Table.Name)
+		}
+	}
+	slices.Sort(tables)
+	if !slices.Equal(tables, []string{"ib_entry", "ib_later"}) {
+		t.Fatalf("possible truncations = %v, want both definitions", tables)
+	}
+}
+
+func TestFollowedRetainedCallsKeepsExecutableTriggerRoots(t *testing.T) {
+	t.Parallel()
+	outer := CreateFunction{Name: RelationName{Name: "ib_outer"}, Language: "plpgsql", Body: `begin
+		create trigger ib_hook before insert on ib_driver for each row execute function ib_future();
+		create function ib_dormant() returns void language plpgsql as $d$
+			begin create trigger ib_hidden_hook before insert on ib_driver for each row execute function ib_hidden(); end
+		$d$;
+	end`}
+	future := CreateFunction{Name: RelationName{Name: "ib_future"}, Language: "plpgsql",
+		Body: "begin create trigger ib_nested_hook before insert on ib_driver for each row execute function ib_nested(); return new; end"}
+	define := func(call RelationName) []CreateFunction {
+		switch call.Name {
+		case "ib_outer":
+			return []CreateFunction{outer}
+		case "ib_future":
+			return []CreateFunction{future}
+		}
+		return nil
+	}
+	var bodies FunctionBodies
+	roots, err := bodies.FollowedRetainedCalls([]RelationName{outer.Name}, define)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(roots, []RelationName{{Name: "ib_future"}, {Name: "ib_nested"}}) {
+		t.Fatalf("trigger roots = %v, want executable and transitively retained roots only", roots)
+	}
+}
+
+func TestReadPiecesRetainsTriggerCallsWithinEachTokenScope(t *testing.T) {
+	t.Parallel()
+	for _, sql := range []string{
+		"do $$ begin create trigger ib_hook before insert on ib_driver for each row execute function ib_future(); perform ib_live(); end $$",
+		"do $$ begin do $d$ begin create trigger ib_hook before insert on ib_driver for each row execute function ib_future(); end $d$; perform ib_live(); end $$",
+		"do $$ begin create trigger ib_hook before insert on ib_driver for each row execute function ib_future(); execute format('select ib_live()'); end $$",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			reading, err := ReadPieces(sql)
+			if err != nil || len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil {
+				t.Fatalf("ReadPieces = %+v, %v", reading, err)
+			}
+			piece := reading.Pieces[0]
+			if !slices.Equal(piece.RetainedCalls, []RelationName{{Name: "ib_future"}}) {
+				t.Errorf("retained calls = %v, want only ib_future", piece.RetainedCalls)
+			}
+			if !slices.Contains(piece.ExecutedCalls, RelationName{Name: "ib_live"}) || slices.Contains(piece.ExecutedCalls, RelationName{Name: "ib_future"}) {
+				t.Errorf("executed calls = %v, want ib_live but not ib_future", piece.ExecutedCalls)
+			}
+		})
+	}
+}

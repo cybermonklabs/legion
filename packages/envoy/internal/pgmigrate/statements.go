@@ -7,16 +7,17 @@ import (
 )
 
 // RelationName is the name of a table, an index, a type, a function or another schema object as a
-// statement writes it, each part as PostgreSQL reads it. A written public schema reads as empty, so
+// statement writes it, each part as PostgreSQL reads it. Placeholder marks an unknown template name;
+// Schema still keeps an explicit literal qualifier. A written public schema reads as empty, so
 // Same and a map key take a name of public alike with and without it.
 type RelationName struct {
 	Schema, Name string
 	Placeholder  string
 }
 
-// Known says whether n names an object: Placeholder is empty and Name is set. The reader sets
-// either Placeholder or Schema and Name, never both, and leaves all empty only for an unnamed
-// index, which is not Known, so Same never matches it.
+// Known says whether n names an object: Placeholder is empty and Name is set. A partial template
+// name can retain its explicit Schema alongside Placeholder, but is not Known. An unnamed index
+// has neither Name nor Placeholder and is not Known either, so Same never matches it.
 func (n RelationName) Known() bool { return n.Placeholder == "" && n.Name != "" }
 
 // Same says whether n and o are both known and equal: an unknown name matches no name, itself
@@ -505,7 +506,7 @@ func dataStatement(st Statement) bool {
 	case TableStatement:
 		return s.Kind == TableLock
 	case NoTable:
-		return s.role && s.refusal.why == ""
+		return (s.role || s.Head == "set_config" && s.ChangesRole) && s.refusal.why == ""
 	}
 	return false
 }
@@ -676,49 +677,86 @@ func (b *FunctionBodies) read(f CreateFunction) bodyReading {
 
 // FollowCalls is the package's FollowCalls, reading each body through b.
 func (b *FunctionBodies) FollowCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
-	return b.follow(calls, define, false, false)
+	followed, _, err := b.follow(calls, define, followAll)
+	return followed, err
 }
 
 // FollowExecutedCalls follows calls through b without entering dormant declarations. A trigger
 // registration's future effects are included with Retained set, not as immediate execution.
 func (b *FunctionBodies) FollowExecutedCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
-	return b.follow(calls, define, true, false)
+	followed, _, err := b.follow(calls, define, followExecuted)
+	return followed, err
 }
 
 // FollowRetainedCalls follows the possible future effects of registered trigger functions.
 func (b *FunctionBodies) FollowRetainedCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
-	return b.follow(calls, define, true, true)
+	followed, _, err := b.follow(calls, define, followRetained)
+	return followed, err
 }
 
-func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) []CreateFunction, executed, retained bool) ([]FollowedStatement, error) {
+// FollowedRetainedCalls returns the trigger roots registered by executable bodies reached from
+// calls, including registrations reached through those triggers' possible future calls.
+func (b *FunctionBodies) FollowedRetainedCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]RelationName, error) {
+	_, retained, err := b.follow(calls, define, followExecuted)
+	return retained, err
+}
+
+type followMode uint8
+
+const (
+	followAll followMode = iota
+	followExecuted
+	followRetained
+)
+
+func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) []CreateFunction, mode followMode) ([]FollowedStatement, []RelationName, error) {
 	var followed []FollowedStatement
+	var retainedRoots []RelationName
 	type visit struct {
 		function CreateFunction
-		retained bool
+		mode     followMode
+	}
+	type callVisit struct {
+		name RelationName
+		mode followMode
 	}
 	read := map[visit]bool{}
+	seenCalls := map[callVisit]bool{}
+	var allCalls []callVisit
 	var local Overloads
+	var candidates []CreateFunction
 	resolve := func(call RelationName) []CreateFunction {
 		found := define(call)
-		nested := local.Define(call)
-		if len(nested) != 0 {
-			found = slices.Clone(found)
-			for _, f := range nested {
-				if !slices.Contains(found, f) {
-					found = append(found, f)
-				}
+		nested := candidates
+		if mode == followAll {
+			nested = local.Define(call)
+		}
+		copied := false
+		for _, f := range nested {
+			if f.Name.Name != call.Name || call.Schema != "" && f.Name.Schema != "" && f.Name.Schema != call.Schema || slices.Contains(found, f) {
+				continue
 			}
+			if !copied {
+				found = slices.Clone(found)
+				copied = true
+			}
+			found = append(found, f)
 		}
 		return found
 	}
-	var follow func([]RelationName, bool) error
-	follow = func(calls []RelationName, retained bool) error {
+	var follow func([]RelationName, followMode) error
+	follow = func(calls []RelationName, current followMode) error {
 		for _, call := range calls {
 			if call.Placeholder != "" {
 				return fmt.Errorf("a call of a function an execute template names with %s, whose body no check can read", call.Placeholder)
 			}
+			key := callVisit{name: call, mode: current}
+			if !seenCalls[key] {
+				seenCalls[key] = true
+				allCalls = append(allCalls, key)
+			}
 			for _, f := range resolve(call) {
-				identity := visit{function: f, retained: retained}
+				identity := visit{function: f, mode: current}
 				if read[identity] {
 					continue
 				}
@@ -729,22 +767,31 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 				}
 				for i, st := range reading.statements {
 					if !reading.dormant[i] {
-						local.Read(st)
+						if mode == followAll {
+							local.Read(st)
+						} else if candidate, ok := st.(CreateFunction); ok && candidate.Name.Known() && !slices.Contains(candidates, candidate) {
+							candidates = append(candidates, candidate)
+						}
 					}
-					if executed && reading.dormant[i] {
+					if current != followAll && reading.dormant[i] {
 						continue
 					}
-					followed = append(followed, FollowedStatement{Function: f.Name, Statement: st, Template: reading.templated[i], Retained: retained})
+					followed = append(followed, FollowedStatement{Function: f.Name, Statement: st, Template: reading.templated[i], Retained: current == followRetained})
 				}
 				nextCalls := reading.calls
-				if executed {
+				if current != followAll {
 					nextCalls = reading.executedCalls
 				}
-				if err := follow(nextCalls, retained); err != nil {
+				if err := follow(nextCalls, current); err != nil {
 					return err
 				}
-				if executed {
-					if err := follow(reading.retainedCalls, true); err != nil {
+				if current != followAll {
+					for _, root := range reading.retainedCalls {
+						if !slices.Contains(retainedRoots, root) {
+							retainedRoots = append(retainedRoots, root)
+						}
+					}
+					if err := follow(reading.retainedCalls, followRetained); err != nil {
 						return err
 					}
 				}
@@ -752,16 +799,33 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 		}
 		return nil
 	}
-	if err := follow(calls, retained); err != nil {
-		return nil, err
+	if err := follow(calls, mode); err != nil {
+		return nil, nil, err
 	}
-	return followed, nil
+	if mode != followAll && len(candidates) != 0 {
+		for {
+			before := len(candidates)
+			for i := range allCalls {
+				call := allCalls[i]
+				if err := follow([]RelationName{call.name}, call.mode); err != nil {
+					return nil, nil, err
+				}
+			}
+			if len(candidates) == before {
+				break
+			}
+		}
+	}
+	return followed, retainedRoots, nil
 }
 
-// String is n as written: its placeholder, or its schema and name, with public left out.
+// String is n's schema and name or placeholder, with public left out.
 func (n RelationName) String() string {
 	switch {
 	case n.Placeholder != "":
+		if n.Schema != "" {
+			return n.Schema + "." + n.Placeholder
+		}
 		return n.Placeholder
 	case n.Schema != "":
 		return n.Schema + "." + n.Name

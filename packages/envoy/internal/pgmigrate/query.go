@@ -59,38 +59,110 @@ func (s *stmt) query(q *queryRead, a, b int, top bool) {
 	i := a
 	if s.is(i, "with") {
 		i = s.withList(q, i+1, b)
+		if i >= b || !(s.startsQuery(i) && !s.is(i, "with") ||
+			s.is(i, "insert") || s.is(i, "update") || s.is(i, "delete") || s.is(i, "merge")) {
+			q.unplaced = true
+			return
+		}
 	}
 	head, target := i, RelationName{}
-	write := func(at int) int {
-		if s.is(at, "only") {
-			at++
-		}
-		n := s.name(at)
-		if !n.ok {
-			return at
-		}
-		target = n.name
-		q.writes = append(q.writes, target)
-		if at = n.to; s.punct(at, "*") {
-			at++
-		}
-		return at
-	}
 	switch {
-	case s.is(head, "insert", "into"):
-		i = s.insertQuery(q, write(head+2), b)
-	case s.is(head, "delete", "from"), s.is(head, "merge", "into"):
-		i = write(head + 2)
-	case s.is(head, "update"):
-		i = write(head + 1)
+	case s.is(head, "insert"), s.is(head, "delete"), s.is(head, "merge"), s.is(head, "update"):
+		at := head + 1
+		if !s.is(head, "update") {
+			if s.is(head, "delete") {
+				if !s.is(at, "from") {
+					q.unplaced = true
+					return
+				}
+			} else if !s.is(at, "into") {
+				q.unplaced = true
+				return
+			}
+			at++
+		}
+		relation, end, ok := s.relationExpr(at)
+		if !ok || end > b || s.is(head, "insert") && (relation.only || s.punct(end-1, "*")) {
+			q.unplaced = true
+			return
+		}
+		target, i = relation.name, end
+		q.writes = append(q.writes, target)
+		i = s.queryAlias(q, i, b, s.is(head, "insert"))
+		if s.is(head, "insert") {
+			i = s.insertQuery(q, i, b)
+		}
+		if !s.queryTail(i, b, s.word(head)) {
+			q.unplaced = true
+			return
+		}
 	}
 	s.clauses(q, i, b, s.word(head), target, top)
 }
 
-func (s *stmt) insertQuery(q *queryRead, i, b int) int {
+func (s *stmt) queryAlias(q *queryRead, i, b int, insert bool) int {
 	if s.is(i, "as") {
-		i += 2
+		i++
+		if i >= b || !s.relationIdentifier(i) {
+			q.unplaced = true
+			return b
+		}
+		return i + 1
 	}
+	if !insert && s.relationIdentifier(i) && !s.is(i, "set") && !s.is(i, "using") {
+		return i + 1
+	}
+	return i
+}
+
+func (s *stmt) queryTail(i, b int, head string) bool {
+	if i >= b {
+		return head == "delete"
+	}
+	switch head {
+	case "insert":
+		return s.is(i, "default", "values") && i+2 <= b ||
+			s.is(i, "values") && i+1 < b && s.punct(i+1, "(") ||
+			s.startsQuery(i) && !s.is(i, "values")
+	case "update":
+		if !s.is(i, "set") || i+3 >= b {
+			return false
+		}
+		assignment := i + 1
+		if s.punct(assignment, "(") {
+			assignment = s.closing(assignment) + 1
+		} else {
+			if !s.relationIdentifier(assignment) {
+				return false
+			}
+			assignment++
+			for assignment < b {
+				switch {
+				case s.punct(assignment, ".") && s.relationIdentifier(assignment+1):
+					assignment += 2
+				case s.punct(assignment, "["):
+					assignment = s.closing(assignment) + 1
+				default:
+					return s.punct(assignment, "=") && assignment+1 < b
+				}
+			}
+		}
+		return s.punct(assignment, "=") && assignment+1 < b
+	case "delete":
+		return (s.is(i, "using") || s.is(i, "where") || s.is(i, "returning")) && i+1 < b
+	case "merge":
+		if !s.is(i, "using") || i+1 >= b {
+			return false
+		}
+		tail := *s
+		tail.toks = s.toks[:b]
+		on, when := tail.find(i+1, "on"), tail.find(i+1, "when")
+		return on > i+1 && on+1 < when && when+1 < b
+	}
+	return true
+}
+
+func (s *stmt) insertQuery(q *queryRead, i, b int) int {
 	if s.punct(i, "(") && !s.startsQuery(i) {
 		i = s.closing(i) + 1
 	}

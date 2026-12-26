@@ -27,7 +27,7 @@ ADDED_MIGRATIONS_PARTS = {
     ],
     "added_migrations_column_replay_test": [
         "TestAddedMigrationsFixtureRefusesAnotherSetBeforeColumnReplay",
-        "TestAddedMigrationsFixtureReplaysIndexedColumnRenamesLocally",
+        "TestAddedMigrationsFixtureTransfersIndexedColumnRenames",
         "TestAddedMigrationsFixtureRestoresBeforeAddedColumnRename",
     ],
     "added_migrations_column_role_isolation_test": [
@@ -90,6 +90,22 @@ ADDED_MIGRATIONS_PARTS = {
     "added_migrations_template_reuse_test": [
         "TestAddedMigrationsEmbeddedTemplateBuildAndReuse",
     ],
+    "added_migrations_transfer_gin_test": [
+        "TestAddedMigrationsFixtureRoutesDiscardedGINCleanup",
+        "TestAddedMigrationsFixtureTransfersDiscardedGINCleanup",
+    ],
+    "added_migrations_transfer_gin_isolation_test": [
+        "TestAddedMigrationsFixtureIsolatesUnprovedGINCleanup",
+    ],
+    "added_migrations_transfer_index_attributes_test": [
+        "TestAddedMigrationsFixtureTransfersOriginalIndexAttributes",
+    ],
+    "added_migrations_transfer_metadata_test": [
+        "TestAddedMigrationsFixtureRejectsMissingOrTamperedIndexMetadata",
+    ],
+    "added_migrations_transfer_opaque_test": [
+        "TestAddedMigrationsFixtureIsolatesOpaqueQueryCalls",
+    ],
     "added_migrations_transfer_extensions_test": [
         "TestAddedMigrationsFixtureTransfersPinnedExtensionsAndDefaults",
     ],
@@ -98,6 +114,9 @@ ADDED_MIGRATIONS_PARTS = {
     ],
     "added_migrations_transfer_tables_test": [
         "TestAddedMigrationsFixtureTransfersTableKindsAndRows",
+    ],
+    "added_migrations_transfer_toc_test": [
+        "TestAddedMigrationsFixtureTransfersTOCLikeIndexNames",
     ],
 }
 

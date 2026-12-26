@@ -245,19 +245,24 @@ func (w *libpgQueryWalk) parsing(text string) func() {
 
 func (w *libpgQueryWalk) name(parts ...string) RelationName {
 	parts = slices.DeleteFunc(parts, func(p string) bool { return p == "" })
+	var placeholder string
 	for _, part := range parts {
 		if kind, ok := w.placeholders[part]; ok {
-			return RelationName{Placeholder: kind}
+			placeholder = kind
+			break
 		}
 	}
 	if len(parts) == 0 {
 		return RelationName{}
 	}
-	n := RelationName{Name: parts[len(parts)-1]}
+	n := RelationName{Placeholder: placeholder}
+	if placeholder == "" {
+		n.Name = parts[len(parts)-1]
+	}
 	if len(parts) > 1 {
 		n.Schema = parts[len(parts)-2]
 	}
-	if n.Schema == "public" {
+	if _, unknown := w.placeholders[n.Schema]; unknown || n.Schema == "public" {
 		n.Schema = ""
 	}
 	return n

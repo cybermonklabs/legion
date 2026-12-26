@@ -21,7 +21,6 @@ func TestAddedMigrationsFixtureRouteUsesClosedTransferContracts(t *testing.T) {
 	for _, row := range []struct {
 		sql      string
 		isolated bool
-		replay   bool
 	}{
 		{sql: "set local role pg_database_owner", isolated: true},
 		{sql: "set session role pg_database_owner", isolated: true},
@@ -48,15 +47,19 @@ func TestAddedMigrationsFixtureRouteUsesClosedTransferContracts(t *testing.T) {
 		{sql: "alter table t set (fillfactor = 90)"},
 		{sql: "alter table t add column k integer"},
 		{sql: "alter default privileges grant select on tables to public", isolated: true},
-		{sql: "alter table t rename column c to renamed", replay: true},
-		{sql: "alter table t rename column c to renamed; set local role pg_database_owner", isolated: true, replay: true},
-		{sql: "alter table t rename column c to renamed; alter table t owner to current_user", isolated: true, replay: true},
-		{sql: "alter table t rename column c to renamed; create materialized view v as select 1", isolated: true, replay: true},
+		{sql: "alter table t rename column c to renamed"},
+		{sql: "alter table t rename column c to renamed; set local role pg_database_owner", isolated: true},
+		{sql: "alter table t rename column c to renamed; alter table t owner to current_user", isolated: true},
+		{sql: "alter table t rename column c to renamed; create materialized view v as select 1", isolated: true},
+		{sql: "select pg_catalog.query_to_xml('select 1', false, false, '')", isolated: true},
+		{sql: "create function opaque_query() returns xml language sql as $$ select query_to_xml('select 1', false, false, '') $$", isolated: true},
+		{sql: "create procedure opaque_query() language sql as $$ select pg_catalog.query_to_xml('select 1', false, false, '') $$", isolated: true},
+		{sql: "insert into t values (1); update t set c = 2; delete from t where c = 2"},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
 			got := templateMigrationRoutes.get(row.sql, readTemplateMigrationRoute)
-			if got.isolated != row.isolated || got.replay != row.replay {
-				t.Errorf("private replay=%t, database-local replay=%t; want %t, %t", got.isolated, got.replay, row.isolated, row.replay)
+			if got.isolated != row.isolated {
+				t.Errorf("private replay=%t; want %t", got.isolated, row.isolated)
 			}
 		})
 	}
@@ -64,7 +67,6 @@ func TestAddedMigrationsFixtureRouteUsesClosedTransferContracts(t *testing.T) {
 		pgmigrate.NoTable{}, pgmigrate.TableStatement{}, pgmigrate.Unclassified{},
 		pgmigrate.TableStatement{Kind: pgmigrate.TableComment, CommentScope: pgmigrate.CommentLocal},
 		pgmigrate.TableStatement{Kind: pgmigrate.TableComment, CommentScope: pgmigrate.CommentLocal, CommentTarget: "extension"},
-		pgmigrate.RenameColumn{},
 	} {
 		if templateStatementTransfers(pgmigrate.Placed{Statement: statement}, "") {
 			t.Errorf("an unproved field contract transferred: %#v", statement)
@@ -82,8 +84,8 @@ func TestAddedMigrationsFixtureRouteUsesClosedTransferContracts(t *testing.T) {
 			"-- pgmigrate:baseline\n-- pgmigrate:from " + strings.Repeat("a", 40) +
 				"\n-- pgmigrate:release " + strings.Repeat("b", 40) + "\n" +
 				pgmigrate.CoveredRecord(migrations[0]).Line() + "\ncreate table t (renamed integer);\n")}
-		if route := templateSetRoute(t, set); route.isolated || !route.replay {
-			t.Fatalf("the complete covered history selected private=%t, database-local=%t; want false, true", route.isolated, route.replay)
+		if route := templateSetRoute(t, set); route.isolated {
+			t.Fatal("the complete covered history did not admit dump restoration")
 		}
 	})
 }
@@ -189,16 +191,39 @@ func requireFixtureTransferState(t *testing.T, want fixtureTransferFacts, q pgmi
 	}
 }
 
-func requireFixtureDumpRoundTrip(t *testing.T, sql string) {
+type fixtureDumpRoundTripChecks struct {
+	setup func(*testing.T, *pgx.Conn)
+	check func(*testing.T, pgmigrate.Querier)
+}
+
+func requireFixtureDumpRoundTrip(t *testing.T, sql string, checks ...fixtureDumpRoundTripChecks) {
 	t.Helper()
 	set := craftedSet(map[string]string{"0001_transfer.up.sql": sql})
-	if route := templateSetRoute(t, set); route.isolated || route.replay {
+	if route := templateSetRoute(t, set); route.isolated {
 		t.Fatal("the admitted transfer proof did not select dump restoration")
 	}
 	admin := isolatedTemplateAdmin(t)
 	base := newFixtureBaseOn(t, admin, set, nil, false)
+	for _, callbacks := range checks {
+		if callbacks.setup != nil {
+			conn, err := pgx.Connect(t.Context(), databaseOn(admin, base.name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				defer conn.Close(context.Background())
+				callbacks.setup(t, conn)
+			}()
+		}
+	}
 	source := openCountingCopy(t, admin, base.name)
 	want := fixtureTransferState(t, source.Pool)
+	wantAttributes := fixtureIndexAttributeOrder(t, source.Pool)
+	for _, callbacks := range checks {
+		if callbacks.check != nil {
+			callbacks.check(t, source.Pool)
+		}
+	}
 	dump := dumpSeededFixture(t, base)
 	destination := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
 	u, err := url.Parse(destination)
@@ -212,6 +237,26 @@ func requireFixtureDumpRoundTrip(t *testing.T, sql string) {
 	}
 	defer conn.Close(context.Background())
 	requireFixtureTransferState(t, want, conn)
+	if got := fixtureIndexAttributeOrder(t, conn); got != wantAttributes {
+		t.Errorf("the transferred index attribute order differs:\nwant %s\ngot  %s", wantAttributes, got)
+	}
+	for _, callbacks := range checks {
+		if callbacks.check != nil {
+			callbacks.check(t, conn)
+		}
+	}
+}
+
+func fixtureIndexAttributeOrder(t *testing.T, q pgmigrate.Querier) string {
+	t.Helper()
+	var attributes string
+	if err := q.QueryRow(t.Context(), `select coalesce(jsonb_agg(jsonb_build_array(n.nspname, c.relname, a.attnum, a.attname,
+		format_type(a.atttypid, a.atttypmod)) order by n.nspname, c.relname, a.attnum), '[]'::jsonb)::text
+		from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and c.relkind in ('i', 'I') and a.attnum > 0 and not a.attisdropped`).Scan(&attributes); err != nil {
+		t.Fatalf("read the index attributes in ordinal order: %v", err)
+	}
+	return attributes
 }
 
 func TestAddedMigrationsFixtureTransfersTableKindsAndRows(t *testing.T) {
@@ -309,7 +354,7 @@ insert into transfer_vectors values (1, '[1,2,3]');
 do $$ begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s'); end $$;
 `,
 	})
-	if templateSetNeedsIsolation(t, set) {
+	if templateSetRoute(t, set).isolated {
 		t.Fatal("the pinned extension/default contract selected private replay")
 	}
 	admin := isolatedTemplateAdmin(t)
@@ -362,7 +407,7 @@ create table ib_ext_t (a integer);
 insert into ib_ext_t values (1);
 comment on table ib_ext_t is 'ib-required-table-comment';
 `})
-	if !templateSetNeedsIsolation(t, set) {
+	if !templateSetRoute(t, set).isolated {
 		t.Fatal("the extension comment selected reusable restoration")
 	}
 	source := newFixtureBaseOn(t, isolatedTemplateAdmin(t), set, nil, true)
@@ -400,7 +445,7 @@ create table ib_owner (a integer);
 reset role;
 insert into ib_owner values (1);
 `})
-	if !templateSetNeedsIsolation(t, set) {
+	if !templateSetRoute(t, set).isolated {
 		t.Fatal("the local role selected reusable restoration")
 	}
 	source := newFixtureBaseOn(t, isolatedTemplateAdmin(t), set, nil, true)
@@ -442,7 +487,7 @@ alter table transfer_t enable row level security;
 alter default privileges in schema public grant select on tables to pg_monitor;
 comment on table transfer_t is 'private policy table';
 `})
-	if !templateSetNeedsIsolation(t, set) {
+	if !templateSetRoute(t, set).isolated {
 		t.Fatal("the role-dependent privileges selected reusable restoration")
 	}
 	source := newFixtureBaseOn(t, isolatedTemplateAdmin(t), set, nil, true)

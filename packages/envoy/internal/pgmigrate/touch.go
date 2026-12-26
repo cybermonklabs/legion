@@ -4,14 +4,15 @@ package pgmigrate
 type TouchKind int
 
 const (
-	// TouchRelation is the relation itself, or what its name denotes: its name, its size, its
-	// partitions or inheritance children, or its indexes.
+	// TouchRelation changes storage or indexes while preserving relation kind and topology.
 	TouchRelation TouchKind = iota + 1
 	// TouchPart is a column or a constraint of the table and nothing else: no index is built,
 	// dropped or renamed, and the table keeps its name, its tree and its files.
 	TouchPart
 	TouchType
 	TouchFunction
+	// TouchIdentity also changes a relation's identity, kind, or partition/inheritance topology.
+	TouchIdentity
 )
 
 // TouchReach identifies which relations an effect can change.
@@ -35,9 +36,15 @@ type Touch struct {
 	Reach    TouchReach
 }
 
-// Touches gives each object st may change and how far its effect reaches. Consumers resolve a
-// partition reach from the catalog, conservatively keeping the inheritance tree when the relation's
-// kind is unknown or may have changed. A placeholder and TRUNCATE CASCADE have TouchAny reach.
+// Touches gives each object st may change, so a guard judging later statements from pre-run facts
+// knows which facts may no longer hold. TouchPart changes only a column or constraint, preserving
+// the relation's identity, tree, storage and indexes. TouchRelation changes storage or indexes;
+// TouchIdentity can also change the relation's identity, catalog kind or topology. Types and
+// domains give TouchType, and function and procedure definitions give TouchFunction. Data writes,
+// new types and other NoTable statements give no catalog effect. Each effect has its own reach:
+// an ordinary index's owning table alone, a partition tree, an inheritance tree or every relation.
+// Consumers resolve partition reach from unchanged catalog kinds and retain the inheritance tree
+// when that kind or topology is unknown. A placeholder and TRUNCATE CASCADE have TouchAny reach.
 func Touches(st Statement) []Touch {
 	var touches []Touch
 	onReach := func(kind TouchKind, reach TouchReach, names ...RelationName) {
@@ -53,33 +60,37 @@ func Touches(st Statement) []Touch {
 	}
 	on := func(kind TouchKind, names ...RelationName) {
 		reach := TouchOwn
-		if kind == TouchRelation || kind == TouchPart {
+		if kind == TouchRelation || kind == TouchIdentity || kind == TouchPart {
 			reach = TouchInheritance
 		}
 		onReach(kind, reach, names...)
 	}
 	switch s := st.(type) {
 	case CreateTable:
-		on(TouchRelation, s.Table, s.PartitionOf)
-		on(TouchRelation, s.Inherits...)
+		on(TouchIdentity, s.Table, s.PartitionOf)
+		on(TouchIdentity, s.Inherits...)
 	case NoTable:
 		switch s.DropKind {
 		case DropTable, DropView, DropMaterializedView, DropForeignTable, DropSequence:
-			on(TouchRelation, s.Dropped...)
+			on(TouchIdentity, s.Dropped...)
 		case DropType:
 			on(TouchType, s.Dropped...)
 		case DropFunction, DropProcedure, DropRoutine:
 			on(TouchFunction, s.Dropped...)
 		}
 	case RenameRelation:
-		on(TouchRelation, s.Relation, s.To)
+		on(TouchIdentity, s.Relation, s.To)
 	case RenameColumn:
 		on(TouchPart, s.Table)
 	case DropConstraint:
 		on(TouchRelation, s.Table)
 	case TableStatement:
-		if s.Kind == TableRename || s.Detached != (RelationName{}) || s.Index != (RelationName{}) || s.DropsColumn {
-			on(TouchRelation, s.Table, s.Detached)
+		if s.Detached != (RelationName{}) {
+			on(TouchIdentity, s.Table, s.Detached)
+			break
+		}
+		if s.Kind == TableRename || s.Index != (RelationName{}) || s.DropsColumn {
+			on(TouchRelation, s.Table)
 			break
 		}
 		on(TouchPart, s.Table)
@@ -112,7 +123,7 @@ func Touches(st Statement) []Touch {
 	case PlaceholderConstraint:
 		on(TouchRelation, s.Table)
 	case AttachPartition:
-		on(TouchRelation, s.Table, s.Partition)
+		on(TouchIdentity, s.Table, s.Partition)
 	case IndexBuildStatement:
 		reach := TouchPartitions
 		if s.Only {
@@ -121,13 +132,13 @@ func Touches(st Statement) []Touch {
 		onReach(TouchRelation, reach, s.Table)
 		onReach(TouchRelation, TouchOwn, s.Index)
 	case UnclassifiedAlter:
-		on(TouchRelation, s.Table, s.Inherits)
+		on(TouchIdentity, s.Table, s.Inherits)
 	case IndexDropStatement:
-		on(TouchRelation, s.Indexes...)
+		onReach(TouchRelation, TouchPartitions, s.Indexes...)
 	case ReindexIndex:
-		on(TouchRelation, s.Index)
+		onReach(TouchRelation, TouchPartitions, s.Index)
 	case AlterIndexOther:
-		on(TouchRelation, s.Index)
+		onReach(TouchRelation, TouchPartitions, s.Index)
 	case CreateFunction:
 		on(TouchFunction, s.Name)
 	case AlterFunction:

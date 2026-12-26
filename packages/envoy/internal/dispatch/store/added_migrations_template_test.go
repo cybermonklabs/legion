@@ -44,12 +44,13 @@ type madeKey struct {
 }
 
 type seededTemplateMade struct {
-	Set      string            `json:"set"`
-	Keys     []madeKey         `json:"keys"`
-	Isolated bool              `json:"isolated,omitempty"`
-	Settings []templateSetting `json:"settings,omitempty"`
-	Migrated time.Duration     `json:"migrated"`
-	Seeded   time.Duration     `json:"seeded"`
+	Set             string                   `json:"set"`
+	Keys            []madeKey                `json:"keys"`
+	Isolated        bool                     `json:"isolated,omitempty"`
+	Settings        []templateSetting        `json:"settings,omitempty"`
+	IndexAttributes *templateIndexAttributes `json:"index_attributes"`
+	Migrated        time.Duration            `json:"migrated"`
+	Seeded          time.Duration            `json:"seeded"`
 }
 
 func writeSeededTemplate(keys string) int {
@@ -132,27 +133,42 @@ func seedTemplateDatabase(ctx context.Context, keys string) error {
 
 func restoreSeededTemplate(t *testing.T, admin url.URL, name string, set fs.FS, dump string) (made map[uint32]string, migrated, seeded time.Duration) {
 	t.Helper()
+	made, migrated, seeded, err := restoreSeededTemplateError(t, admin, name, set, dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return made, migrated, seeded
+}
+
+func restoreSeededTemplateError(t *testing.T, admin url.URL, name string, set fs.FS, dump string) (map[uint32]string, time.Duration, time.Duration, error) {
+	t.Helper()
 	written := readSeededTemplateMade(t, dump)
 	if digest := migrationSetDigest(t, set); written.Set != digest {
-		t.Fatalf("%s is the seeded template of the set %s, not of %s", dump, written.Set, digest)
+		return nil, 0, 0, fmt.Errorf("%s is the seeded template of the set %s, not of %s", dump, written.Set, digest)
 	}
 	if written.Isolated {
-		t.Fatal("a role-dependent template requires an isolated migration, not a dump restore")
+		return nil, 0, 0, errors.New("a role-dependent template requires an isolated migration, not a dump restore")
 	}
-	restoreDump(t, databaseOn(admin, name), dump)
-	conn, err := pgx.Connect(t.Context(), databaseOn(admin, name))
+	databaseURL := databaseOn(admin, name)
+	if err := restoreDumpError(t, databaseURL, dump); err != nil {
+		return nil, 0, 0, err
+	}
+	conn, err := pgx.Connect(t.Context(), databaseURL)
 	if err != nil {
-		t.Fatalf("connect to the template restored from %s: %v", dump, err)
+		return nil, 0, 0, fmt.Errorf("connect to the template restored from %s: %w", dump, err)
 	}
 	defer conn.Close(context.Background())
+	if err := restoreTemplateIndexAttributes(t.Context(), conn, written.IndexAttributes); err != nil {
+		return nil, 0, 0, err
+	}
 	if err := applyTemplateSettings(t.Context(), conn, name, written.Settings); err != nil {
-		t.Fatalf("restore the seeded template's database-specific defaults: %v", err)
+		return nil, 0, 0, fmt.Errorf("restore the seeded template's database-specific defaults: %w", err)
 	}
-	made, err = madeKeyOIDs(t.Context(), conn, written.Keys)
+	made, err := madeKeyOIDs(t.Context(), conn, written.Keys)
 	if err != nil {
-		t.Fatalf("the template restored from %s: %v", dump, err)
+		return nil, 0, 0, fmt.Errorf("the template restored from %s: %w", dump, err)
 	}
-	return made, written.Migrated, written.Seeded
+	return made, written.Migrated, written.Seeded, nil
 }
 
 func restoreDump(t *testing.T, databaseURL, path string) {
@@ -174,7 +190,7 @@ func restoreDumpError(t *testing.T, databaseURL, path string) error {
 	}
 	var kept strings.Builder
 	for line := range strings.Lines(string(listed)) {
-		if !strings.Contains(line, " COMMENT - EXTENSION ") {
+		if !templateExtensionCommentEntry(line) {
 			kept.WriteString(line)
 		}
 	}
@@ -189,6 +205,32 @@ func restoreDumpError(t *testing.T, databaseURL, path string) error {
 		return fmt.Errorf("pg_restore of %s: %w\n%s", path, err, stderr.String())
 	}
 	return nil
+}
+
+func templateExtensionCommentEntry(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, ";") {
+		return false
+	}
+	for i := range 3 {
+		field, rest, ok := strings.Cut(line, " ")
+		if !ok || field == "" {
+			return false
+		}
+		if i == 0 {
+			if !strings.HasSuffix(field, ";") {
+				return false
+			}
+			field = strings.TrimSuffix(field, ";")
+		}
+		for _, digit := range field {
+			if digit < '0' || digit > '9' {
+				return false
+			}
+		}
+		line = strings.TrimLeft(rest, " ")
+	}
+	return strings.HasPrefix(line, "COMMENT - EXTENSION ")
 }
 
 func madeKeyNames(ctx context.Context, q pgmigrate.Querier, made map[uint32]string) ([]madeKey, error) {
@@ -280,8 +322,22 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		t.Run("restored", func(t *testing.T) {
 			t.Parallel()
 			template := seededEmbeddedTemplate(t, nil)
+			if runfilesPath(t, embeddedSeededTemplate) != "" && !template.restored {
+				t.Fatal("the embedded consumer did not restore its genuine writer dump")
+			}
+			dump := runfilesPath(t, embeddedSeededTemplate)
 			selectedRestored = template.restored
 			copied := openTemplateCopy(t, template.admin, template.name)
+			if dump != "" {
+				written := readSeededTemplateMade(t, dump)
+				writerMade, err := madeKeyOIDs(t.Context(), copied.Pool, written.Keys)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !maps.Equal(template.made, writerMade) {
+					t.Fatal("the restored consumer did not use the original writer's made-key metadata")
+				}
+			}
 			restored = factsOf(t, copied, databaseOn(template.admin, copied.Pool.Config().ConnConfig.Database), template.made)
 			missing := maps.Clone(template.made)
 			left = slices.Min(slices.Collect(maps.Keys(missing)))

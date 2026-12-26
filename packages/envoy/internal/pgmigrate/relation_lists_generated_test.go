@@ -3,10 +3,12 @@ package pgmigrate
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func TestReadStatementsConsumesRelationListsOrRefusesThem(t *testing.T) {
@@ -264,4 +266,233 @@ func generatedRelationLists() []string {
 		rows = append(rows, "/* leading */ "+strings.ReplaceAll(sql, " ", "\n/* between */ ")+"; -- trailing\n")
 	}
 	return rows
+}
+
+func TestReadStatementsConsumesDMLTargetsOrRefusesThem(t *testing.T) {
+	t.Parallel()
+	rows := generatedDMLRelationTargets()
+	var parsed, invalid, unsupported, inherited, only int
+	for i, sql := range rows {
+		t.Run(fmt.Sprintf("%04d", i), func(t *testing.T) {
+			tree, parseErr := parseTree(sql)
+			var want []Statement
+			supported := false
+			if parseErr != nil {
+				invalid++
+			} else {
+				parsed++
+				targets := relationListDMLASTTargets(tree)
+				if len(targets) == 0 {
+					t.Fatalf("libpg_query accepted generated DML without a write target: %s", sql)
+				}
+				supported = true
+				var writes []RelationName
+				for _, target := range targets {
+					name, ok := relationListASTName(target)
+					if !ok {
+						supported = false
+					}
+					writes = append(writes, name)
+					if target.GetInh() {
+						inherited++
+					} else {
+						only++
+					}
+				}
+				want = []Statement{DML{Writes: writes}}
+				if !supported {
+					unsupported++
+				}
+			}
+
+			got, err := ReadStatements(sql)
+			assertRelationListReading(t, sql, "ReadStatements", got, want, err, supported)
+
+			reading, err := ReadPieces(sql)
+			if err != nil {
+				assertRelationListReading(t, sql, "ReadPieces", nil, want, err, supported)
+				return
+			}
+			if len(reading.Pieces) != 1 {
+				t.Fatalf("ReadPieces(%q) placed %d pieces without an error; want one classified or refused piece", sql, len(reading.Pieces))
+			}
+			piece := reading.Pieces[0]
+			placed := make([]Statement, len(piece.Placed))
+			for j, p := range piece.Placed {
+				placed[j] = p.Statement
+			}
+			assertRelationListReading(t, sql, "ReadPieces", placed, want, piece.Err, supported)
+		})
+	}
+	if parsed == 0 || invalid == 0 || unsupported == 0 || inherited == 0 || only == 0 {
+		t.Fatalf("generator missed a DML target class: rows=%d parsed=%d invalid=%d unsupported=%d inherited=%d only=%d", len(rows), parsed, invalid, unsupported, inherited, only)
+	}
+	t.Logf("%d deterministic DML rows: %d parser-accepted (%d unsupported catalog-qualified forms), %d parser-refused; targets: %d inherited, %d non-inherited", len(rows), parsed, unsupported, invalid, inherited, only)
+}
+
+func relationListDMLASTTargets(tree *pg_query.ParseResult) []*pg_query.RangeVar {
+	if len(tree.GetStmts()) != 1 {
+		return nil
+	}
+	var targets []*pg_query.RangeVar
+	var visit func(protoreflect.Message)
+	visit = func(message protoreflect.Message) {
+		var target *pg_query.RangeVar
+		switch node := message.Interface().(type) {
+		case *pg_query.InsertStmt:
+			target = node.GetRelation()
+		case *pg_query.UpdateStmt:
+			target = node.GetRelation()
+		case *pg_query.DeleteStmt:
+			target = node.GetRelation()
+		case *pg_query.MergeStmt:
+			target = node.GetRelation()
+		}
+		if target != nil {
+			targets = append(targets, target)
+		}
+		message.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+			switch {
+			case field.IsList() && field.Message() != nil:
+				list := value.List()
+				for i := range list.Len() {
+					visit(list.Get(i).Message())
+				}
+			case !field.IsList() && !field.IsMap() && field.Message() != nil:
+				visit(value.Message())
+			}
+			return true
+		})
+	}
+	visit(tree.GetStmts()[0].GetStmt().ProtoReflect())
+	slices.SortStableFunc(targets, func(a, b *pg_query.RangeVar) int {
+		return int(a.GetLocation() - b.GetLocation())
+	})
+	return targets
+}
+
+func generatedDMLRelationTargets() []string {
+	names := []string{
+		"ib_things", "MiXeD", "cascade", "only", "identity", `"select"`,
+		"PUBLIC.Things", "public.only", "public.cascade", "ib_other.identity", "pg_temp.cascade",
+		`"Some Schema"."Mixed.Table"`, `"s""q"."t""q"`,
+	}
+	commands := []string{
+		"insert into %s (c) values (1)",
+		"update %s set c = 1",
+		"delete from %s where true",
+		"merge into %s using public.ib_source as source on true when matched then delete",
+	}
+	var rows []string
+	for _, name := range names {
+		for _, form := range []string{"%s", "%s *", "only %s", "only (%s)"} {
+			target := fmt.Sprintf(form, name)
+			for _, command := range commands {
+				sql := fmt.Sprintf(command, target)
+				rows = append(rows, sql, "with changed as ("+sql+" returning c) select * from changed")
+			}
+		}
+	}
+	for _, command := range commands {
+		for _, target := range []string{
+			"", "only", "only ()", "only (public.ib_things", "only (public.ib_things))",
+			"public.", "public..ib_things", "*", "(public.ib_things)",
+			"only public.ib_things *", "only (public.ib_things) *", "public.ib_things, public.ib_other",
+		} {
+			sql := fmt.Sprintf(command, target)
+			rows = append(rows, sql, "with changed as ("+sql+" returning c) select * from changed")
+		}
+		for _, target := range []string{"db.public.ib_things", `"db"."public"."cascade"`} {
+			sql := fmt.Sprintf(command, target)
+			rows = append(rows, sql, "with changed as ("+sql+" returning c) select * from changed")
+		}
+	}
+	rows = append(rows,
+		"insert", "insert into", "update", "delete", "delete from", "merge", "merge into",
+		"insert into public.ib_things", "insert into public.ib_things (c)",
+		"insert into public.ib_things values", "insert into public.ib_things default",
+		"update public.ib_things", "update public.ib_things set", "update public.ib_things set c =",
+		"update public.ib_things where true", "update public.ib_things (c) set c = 1",
+		"delete from public.ib_things where", "delete from public.ib_things using",
+		"delete from public.ib_things (c)",
+		"merge into public.ib_things", "merge into public.ib_things using",
+		"merge into public.ib_things using public.ib_source",
+		"merge into public.ib_things using public.ib_source on",
+		"merge into public.ib_things using public.ib_source on true",
+		"with changed as (delete from only () returning c) insert into public.ib_things select c from changed",
+		"with changed as (update only (ib_other.identity) set c = 1 returning c) insert into public.ib_things select c from changed",
+		"with changed as (insert into public.ib_things (c) values (1) returning c) update only (ib_other.identity) set c = 2",
+		"with changed as (delete from only (ib_other.identity) returning c), changed_again as (update public.ib_things * set c = 1 returning c) insert into public.ib_last select c from changed",
+		"insert into public.ib_last (c) with changed as (delete from only (ib_other.identity) returning c) select c from changed",
+	)
+	for _, sql := range []string{
+		"insert into public.cascade as target (c) values (1)",
+		"update only (ib_other.identity) as target set c = 1",
+		"delete from only (public.cascade) as target using public.ib_source where true",
+		"merge into only (ib_other.identity) as target using public.ib_source as source on true when matched then delete",
+	} {
+		rows = append(rows, "/* leading */ "+strings.ReplaceAll(sql, " ", "\n/* between */ ")+"; -- trailing\n")
+	}
+	return rows
+}
+
+func TestReadPiecesPreservesDMLTemplateQualifiers(t *testing.T) {
+	t.Parallel()
+	const identifier = "ib_generated_target"
+	for _, qualifier := range []string{"ib_other.", "pg_temp.", "public.", ""} {
+		for _, command := range []string{
+			"insert into %s (c) values (1)",
+			"update %s set c = 1",
+			"update only (%s) set c = 1",
+			"delete from %s * where true",
+			"delete from only (%s) where true",
+			"merge into %s using public.ib_source as source on true when matched then delete",
+			"merge into only (%s) using public.ib_source as source on true when matched then delete",
+		} {
+			format := fmt.Sprintf(command, qualifier+"%I")
+			for _, cte := range []bool{false, true} {
+				template := format
+				if cte {
+					template = "with changed as (" + template + " returning c) select * from changed"
+				}
+				t.Run(template, func(t *testing.T) {
+					concrete := strings.ReplaceAll(template, "%I", `"`+identifier+`"`)
+					tree, err := parseTree(concrete)
+					if err != nil {
+						t.Fatalf("libpg_query refuses the concrete generated template %q: %v", concrete, err)
+					}
+					targets := relationListDMLASTTargets(tree)
+					if len(targets) != 1 || targets[0].GetRelname() != identifier || targets[0].GetCatalogname() != "" {
+						t.Fatalf("libpg_query targets for %q = %v; want the single substituted identifier", concrete, targets)
+					}
+					target := targets[0]
+					schema := target.GetSchemaname()
+					refused := schema != "" && schema != "public"
+					if schema == "public" {
+						schema = ""
+					}
+					want := []RelationName{{Schema: schema, Placeholder: "%I"}}
+					sql := "do $$ begin execute format('" + template + "', '" + identifier + "'); end $$"
+					reading, err := ReadPieces(sql)
+					if err != nil {
+						t.Fatalf("ReadPieces(%q): %v", sql, err)
+					}
+					if len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil || len(reading.Pieces[0].Placed) != 1 {
+						t.Fatalf("ReadPieces(%q) = %#v; want one placed template", sql, reading)
+					}
+					placed := reading.Pieces[0].Placed[0]
+					dml, ok := placed.Statement.(DML)
+					if !ok || !placed.InBody || !placed.Template || !placed.NameTemplate {
+						t.Fatalf("ReadPieces(%q) placed %#v; want a data statement in a name template", sql, placed)
+					}
+					if !reflect.DeepEqual(dml.Writes, want) {
+						t.Errorf("ReadPieces(%q) writes %#v; want parser-derived placeholder targets %#v (inherits=%v)", sql, dml.Writes, want, target.GetInh())
+					}
+					if why, _ := AnySizeRefusal(placed); (why != "") != refused {
+						t.Errorf("AnySizeRefusal(%q) = %q; parser target schema %q requires refusal: %v", sql, why, target.GetSchemaname(), refused)
+					}
+				})
+			}
+		}
+	}
 }

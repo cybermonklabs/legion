@@ -23,7 +23,6 @@ var plTerminators = map[string]bool{"end": true, "elsif": true, "elseif": true, 
 
 var plSimple = map[string]bool{
 	"exit": true, "continue": true, "raise": true, "assert": true, "get": true, "fetch": true, "move": true,
-	"close": true, "null": true, "commit": true, "rollback": true,
 }
 
 var integerTypes = map[string]bool{"smallint": true, "integer": true, "int": true, "bigint": true}
@@ -34,6 +33,7 @@ func (r *statementReader) readPlpgsql(body string) error {
 }
 
 func (r *statementReader) readPlpgsqlBody(body string) (bool, error) {
+	defer r.callScope()()
 	tokens, err := significantTokens(body)
 	if err != nil {
 		return false, err
@@ -206,13 +206,50 @@ func (p *plBody) statement() error {
 	case head == "open":
 		p.controls = true
 		return p.open()
-	case head == "return", plSimple[head], p.assignment():
+	case p.assignment():
+		p.controls = true
+		p.skipStatement()
+	case head == "null", head == "commit", head == "rollback", head == "close":
+		p.simpleControl()
+	case head == "return", plSimple[head]:
 		p.controls = true
 		p.skipStatement()
 	default:
 		return p.sqlStatement()
 	}
 	return nil
+}
+
+func (p *plBody) simpleControl() {
+	from, end := p.at, p.endOf(p.at)
+	i := from + 1
+	switch p.word(from) {
+	case "commit", "rollback":
+		if p.is(i, "and") {
+			i++
+			if p.is(i, "no") {
+				i++
+			}
+			if p.is(i, "chain") {
+				i++
+			} else {
+				i = -1
+			}
+		}
+	case "close":
+		if i < end && identifierAt(p.sql, p.toks, i) != "" {
+			i++
+		} else {
+			i = -1
+		}
+	}
+	if i != end || !p.punct(end, ";") {
+		p.nonControl = true
+		(&stmt{r: p.r, sql: p.sql, toks: p.toks[from:end], base: from, pl: true}).unclassified()
+	} else {
+		p.controls = true
+	}
+	p.at = end + 1
 }
 
 func (p *plBody) declarations() map[string]bool {

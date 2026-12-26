@@ -66,13 +66,13 @@ func requireReplayIndexAttribute(t *testing.T, q pgmigrate.Querier) {
 	}
 }
 
-func TestAddedMigrationsFixtureReplaysIndexedColumnRenamesLocally(t *testing.T) {
+func TestAddedMigrationsFixtureTransfersIndexedColumnRenames(t *testing.T) {
 	t.Parallel()
 	for _, supplied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("supplied dump=%t", supplied), func(t *testing.T) {
 			set := indexedColumnReplaySet(randomDatabaseSuffix(t))
-			if route := templateSetRoute(t, set); route.isolated || !route.replay {
-				t.Fatalf("the indexed-column base selected private=%t, database-local=%t; want false, true", route.isolated, route.replay)
+			if route := templateSetRoute(t, set); route.isolated {
+				t.Fatal("the indexed-column base did not admit dump restoration")
 			}
 			source := newFixtureBaseOn(t, adminDatabaseURL(t), set, nil, false)
 			reference := openCountingCopy(t, source.admin, source.name)
@@ -86,8 +86,8 @@ func TestAddedMigrationsFixtureReplaysIndexedColumnRenamesLocally(t *testing.T) 
 				}
 			}
 			first := seededTemplateOf(t, "an indexed-column rename", set, dump, nil)
-			if first.isolated || first.restored || templateServerIdentity(t, first.admin) != templateServerIdentity(t, source.admin) {
-				t.Fatal("the indexed-column base did not replay on the ordinary cluster")
+			if first.isolated || first.restored != supplied || templateServerIdentity(t, first.admin) != templateServerIdentity(t, source.admin) {
+				t.Fatalf("the indexed-column base selected private=%t, restored=%t; want false, %t on the ordinary cluster", first.isolated, first.restored, supplied)
 			}
 			copy := openCountingCopy(t, first.admin, first.name)
 			requireFixtureTransferState(t, want, copy.Pool)
@@ -139,7 +139,7 @@ comment on table ib_column_replay is '` + randomDatabaseSuffix(t) + `';
 	if err != nil {
 		t.Fatal(err)
 	}
-	if route := templateSetRoute(t, set); route.isolated || route.replay {
+	if route := templateSetRoute(t, set); route.isolated {
 		t.Fatal("the base without a rename did not admit dump restoration")
 	}
 	template := seededTemplateOf(t, "a dump with a counting-copy-only rename", set, dump, head)
@@ -265,14 +265,11 @@ func TestAddedMigrationsEmbeddedTemplateBuildAndReuse(t *testing.T) {
 	}
 	key := migrationSetDigest(t, migrationFiles)
 	route := templateMigrationsRoute(migrations)
-	var private, replay []string
+	var private []string
 	for _, migration := range migrations {
 		read := templateMigrationRoutes.get(migration.SQL, readTemplateMigrationRoute)
 		if read.isolated {
 			private = append(private, migration.Name)
-		}
-		if read.replay {
-			replay = append(replay, migration.Name)
 		}
 	}
 	isolated := route.isolated
@@ -284,11 +281,14 @@ func TestAddedMigrationsEmbeddedTemplateBuildAndReuse(t *testing.T) {
 		}
 		isolated = isolated || written.Isolated
 	}
+	if route.isolated {
+		t.Fatal("the complete embedded set is not dump-eligible")
+	}
 	label := "ordinary dump restore"
 	switch {
 	case isolated:
 		label = "private consumer replay"
-	case route.replay || dump == "":
+	case dump == "":
 		label = "ordinary database-local replay"
 	}
 	seededTemplates.Lock()
@@ -297,8 +297,8 @@ func TestAddedMigrationsEmbeddedTemplateBuildAndReuse(t *testing.T) {
 	if cached {
 		t.Fatal("the embedded construction measurement requires its own public target/process; the set is already cached")
 	}
-	t.Logf("embedded fixture: %d migrations (%s); route=%s; private migrations=%v; database-local replay migrations=%v; complete route read took %v",
-		len(migrations), key, label, private, replay, time.Since(started))
+	t.Logf("embedded fixture: %d migrations (%s); route=%s; private migrations=%v; complete route read took %v",
+		len(migrations), key, label, private, time.Since(started))
 	if deadline, ok := t.Deadline(); ok {
 		t.Logf("embedded fixture: test process deadline=%s; remaining=%v; the public target retains its existing case and aggregate limits", deadline.Format(time.RFC3339Nano), time.Until(deadline))
 	}
@@ -308,9 +308,12 @@ func TestAddedMigrationsEmbeddedTemplateBuildAndReuse(t *testing.T) {
 	if first.isolated != isolated {
 		t.Fatalf("the first embedded consumer selected private=%t, want %t (%s)", first.isolated, isolated, label)
 	}
-	wantRestore := dump != "" && !route.replay && !isolated
+	wantRestore := dump != "" && !isolated
 	if first.restored != wantRestore {
 		t.Fatalf("the embedded consumer restored=%t, want %t for %s", first.restored, wantRestore, label)
+	}
+	if dump != "" && !first.restored {
+		t.Fatal("the embedded consumer did not consume its supplied genuine dump")
 	}
 	if !isolated {
 		admin := adminDatabaseURL(t)

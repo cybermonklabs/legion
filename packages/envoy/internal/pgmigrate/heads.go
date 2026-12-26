@@ -133,35 +133,60 @@ func (s *stmt) relationIdentifier(i int) bool {
 	return i < len(s.toks) && isNamePart(s.toks[i].kind) && !reservedKeywords[s.word(i)] && !relationNameKeywords[s.word(i)]
 }
 
-func (s *stmt) relationList(i int, columns bool) ([]relationTarget, int, bool) {
+func (s *stmt) relationExpr(i int) (relationTarget, int, bool) {
+	only := s.is(i, "only") && !s.punct(i+1, ".")
+	if only {
+		i++
+	}
+	parenthesized := only && s.punct(i, "(")
+	if parenthesized {
+		i++
+	}
+	n := s.name(i)
+	if !n.ok || len(n.parts) > 2 || !s.relationIdentifier(i) || s.punct(n.to, ".") {
+		return relationTarget{}, i, false
+	}
+	i = n.to
+	if parenthesized {
+		if !s.punct(i, ")") {
+			return relationTarget{}, i, false
+		}
+		i++
+	}
+	if s.punct(i, "*") {
+		if only {
+			return relationTarget{}, i, false
+		}
+		i++
+	}
+	return relationTarget{name: n.name, only: only}, i, true
+}
+
+func (s *stmt) relationExprs(i int) ([]relationTarget, int, bool) {
 	var targets []relationTarget
 	for {
-		only := s.is(i, "only") && !s.punct(i+1, ".")
-		if columns && only {
-			return nil, i, false
+		target, end, ok := s.relationExpr(i)
+		if !ok {
+			return nil, end, false
 		}
-		if only {
-			i++
+		targets = append(targets, target)
+		i = end
+		if !s.punct(i, ",") {
+			return targets, i, true
 		}
-		parenthesized := only && s.punct(i, "(")
-		if parenthesized {
-			i++
-		}
+		i++
+	}
+}
+
+func (s *stmt) vacuumRelations(i int) ([]relationTarget, int, bool) {
+	var targets []relationTarget
+	for {
 		n := s.name(i)
-		if !n.ok || len(n.parts) > 2 || !s.relationIdentifier(i) {
+		if !n.ok || len(n.parts) > 2 || !s.relationIdentifier(i) || s.punct(n.to, ".") {
 			return nil, i, false
 		}
 		i = n.to
-		if parenthesized {
-			if !s.punct(i, ")") {
-				return nil, i, false
-			}
-			i++
-		}
-		if !columns && !only && s.punct(i, "*") {
-			i++
-		}
-		if columns && s.punct(i, "(") {
+		if s.punct(i, "(") {
 			end := s.closing(i)
 			if end >= len(s.toks) || !s.punct(end, ")") {
 				return nil, i, false
@@ -180,7 +205,7 @@ func (s *stmt) relationList(i int, columns bool) ([]relationTarget, int, bool) {
 			}
 			i++
 		}
-		targets = append(targets, relationTarget{name: n.name, only: only})
+		targets = append(targets, relationTarget{name: n.name})
 		if !s.punct(i, ",") {
 			return targets, i, true
 		}
@@ -193,7 +218,7 @@ func (s *stmt) truncate() {
 	if s.is(i, "table") {
 		i++
 	}
-	targets, i, ok := s.relationList(i, false)
+	targets, i, ok := s.relationExprs(i)
 	if s.is(i, "restart", "identity") || s.is(i, "continue", "identity") {
 		i += 2
 	}
@@ -215,7 +240,7 @@ func (s *stmt) lock() {
 	if s.is(i, "table") {
 		i++
 	}
-	targets, i, ok := s.relationList(i, false)
+	targets, i, ok := s.relationExprs(i)
 	if s.is(i, "in") {
 		i++
 		switch {
@@ -350,7 +375,7 @@ func (s *stmt) analyze() {
 		s.emit(TableStatement{Kind: TableAnalyze}, s.all())
 		return
 	}
-	targets, end, ok := s.relationList(i, true)
+	targets, end, ok := s.vacuumRelations(i)
 	if !ok || end != len(s.toks) {
 		s.unclassified()
 		return

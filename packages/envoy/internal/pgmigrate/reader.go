@@ -11,7 +11,7 @@ type statementReader struct {
 	calls         []RelationName
 	executedCalls []RelationName
 	retainedCalls []RelationName
-	retained      map[*sqlToken]bool
+	retained      []statementRange
 	declarations  map[*sqlToken]int
 	functionDepth int
 	dormant       []statementRange
@@ -128,7 +128,14 @@ func (r *statementReader) readSQL(text string) error {
 	return r.readTokens(text, tokens)
 }
 
+func (r *statementReader) callScope() (done func()) {
+	outer := r.retained
+	r.retained = nil
+	return func() { r.retained = outer }
+}
+
 func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
+	defer r.callScope()()
 	skip := map[int]bool{}
 	for from := 0; from < len(tokens); {
 		to := statementEnd(text, tokens, from)
@@ -455,7 +462,14 @@ func (r *statementReader) nameAt(sql string, tokens []sqlToken, i int) nameRef {
 
 func nameOfParts(parts []string, placeholder string) RelationName {
 	if placeholder != "" {
-		return RelationName{Placeholder: placeholder}
+		n := RelationName{Placeholder: placeholder}
+		if len(parts) > 1 {
+			schema := parts[len(parts)-2]
+			if !strings.HasPrefix(schema, "\x01") && schema != "public" {
+				n.Schema = schema
+			}
+		}
+		return n
 	}
 	if len(parts) == 0 {
 		return RelationName{}
@@ -498,26 +512,16 @@ func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[i
 		}
 		n := r.nameAt(sql, tokens, i)
 		if punctAt(sql, tokens, n.to, "(") && !skip[i] {
-			live := r.functionDepth == 0 && i >= dormantUntil
-			retained := r.retained[&tokens[i]]
-			executed := live && !retained
-			switch {
-			case n.name.Placeholder != "":
-				if !relationWords[wordAt(sql, tokens, i-1)] {
-					r.calls = append(r.calls, n.name)
-					if executed {
-						r.executedCalls = append(r.executedCalls, n.name)
-					} else if live && retained {
-						r.retainedCalls = append(r.retainedCalls, n.name)
-					}
-				}
-			case len(n.parts) == 1 && tokens[i].kind == sqlWord && reservedKeywords[n.parts[0]]:
-			default:
+			ignored := n.name.Placeholder != "" && relationWords[wordAt(sql, tokens, i-1)] ||
+				len(n.parts) == 1 && tokens[i].kind == sqlWord && reservedKeywords[n.parts[0]]
+			if !ignored {
 				r.calls = append(r.calls, n.name)
-				if executed {
-					r.executedCalls = append(r.executedCalls, n.name)
-				} else if live && retained {
-					r.retainedCalls = append(r.retainedCalls, n.name)
+				if r.functionDepth == 0 && i >= dormantUntil {
+					if within(r.retained, i) {
+						r.retainedCalls = append(r.retainedCalls, n.name)
+					} else {
+						r.executedCalls = append(r.executedCalls, n.name)
+					}
 				}
 			}
 		}

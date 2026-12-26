@@ -93,12 +93,15 @@ func templateRoleDependencies(ctx context.Context, q pgmigrate.Querier) (seededT
 		return written, err
 	}
 	written.Settings, err = pgx.CollectRows(rows, pgx.RowToStructByPos[templateSetting])
+	if err != nil {
+		return written, err
+	}
+	written.IndexAttributes, err = readTemplateIndexAttributes(ctx, q)
 	return written, err
 }
 
 type templateRoute struct {
 	isolated      bool
-	replay        bool
 	addedIsolated bool
 }
 
@@ -109,31 +112,6 @@ func templateSetRoute(t *testing.T, set fs.FS) templateRoute {
 		t.Fatal(err)
 	}
 	return templateMigrationsRoute(migrations)
-}
-
-func templateSetNeedsIsolation(t *testing.T, set fs.FS) bool {
-	t.Helper()
-	return templateSetRoute(t, set).isolated
-}
-
-func addedSetNeedsIsolation(t *testing.T, base, executable []pgmigrate.Migration) bool {
-	t.Helper()
-	if templateMigrationsNeedIsolation(t, base) {
-		return true
-	}
-	present := make(map[int]string, len(base))
-	for _, migration := range base {
-		present[migration.Version] = migration.SQL
-	}
-	for _, migration := range executable {
-		if text, ok := present[migration.Version]; ok && text == migration.SQL {
-			continue
-		}
-		if templateMigrationRoutes.get(migration.SQL, readTemplateMigrationRoute).addedIsolated {
-			return true
-		}
-	}
-	return false
 }
 
 func clusterRoleStatement(statement pgmigrate.Statement) bool {
@@ -149,18 +127,22 @@ func clusterRoleStatement(statement pgmigrate.Statement) bool {
 	return false
 }
 
-func templateMigrationsNeedIsolation(t *testing.T, migrations []pgmigrate.Migration) bool {
-	t.Helper()
-	return templateMigrationsRoute(migrations).isolated
-}
-
-func templateMigrationsRoute(migrations []pgmigrate.Migration) templateRoute {
+func templateMigrationsRoute(base []pgmigrate.Migration, executable ...[]pgmigrate.Migration) templateRoute {
 	var route templateRoute
-	for _, migration := range migrations {
+	present := make(map[int]string, len(base))
+	for _, migration := range base {
+		present[migration.Version] = migration.SQL
 		read := templateMigrationRoutes.get(migration.SQL, readTemplateMigrationRoute)
 		route.isolated = route.isolated || read.isolated
-		route.replay = route.replay || read.replay
 		route.addedIsolated = route.addedIsolated || read.addedIsolated
+	}
+	for _, set := range executable {
+		for _, migration := range set {
+			if text, ok := present[migration.Version]; ok && text == migration.SQL {
+				continue
+			}
+			route.isolated = route.isolated || templateMigrationRoutes.get(migration.SQL, readTemplateMigrationRoute).addedIsolated
+		}
 	}
 	return route
 }
@@ -175,18 +157,23 @@ func readTemplateMigrationRoute(sql string) templateRoute {
 	if err != nil {
 		return templateRoute{isolated: true, addedIsolated: true}
 	}
+	queries := pgmigrate.QueryFunctions()
 	for _, piece := range reading.Pieces {
 		if piece.Err != nil || len(piece.Placed) == 0 {
 			route.isolated, route.addedIsolated = true, true
 			continue
 		}
+		for _, call := range piece.Calls {
+			if (call.Schema == "" || call.Schema == "pg_catalog") && slices.Contains(queries, call.Name) &&
+				(call.Name != "gin_clean_pending_list" || !templateGINCleanupTransfers(piece.Text)) {
+				route.isolated, route.addedIsolated = true, true
+			}
+		}
 		setting := templateDatabaseSetting.FindStringSubmatch(strings.TrimSpace(pgmigrate.WithoutComments(piece.Text)))
 		databaseSetting := setting != nil && setting[1] == setting[2]
 		for _, placed := range piece.Placed {
 			transfers := templateStatementTransfers(placed, piece.Text)
-			_, rename := placed.Statement.(pgmigrate.RenameColumn)
-			route.replay = route.replay || rename
-			if !databaseSetting && !rename && !transfers {
+			if !databaseSetting && !transfers {
 				route.isolated = true
 			}
 			_, noTable := placed.Statement.(pgmigrate.NoTable)
@@ -199,12 +186,60 @@ func readTemplateMigrationRoute(sql string) templateRoute {
 	return route
 }
 
+func templateGINCleanupTransfers(text string) bool {
+	statements, err := parsedStatements(text)
+	if err != nil || len(statements) != 1 {
+		return false
+	}
+	selected := statements[0].GetStmt().GetSelectStmt()
+	if selected == nil || len(selected.TargetList) != 1 || len(selected.DistinctClause) != 0 ||
+		selected.IntoClause != nil || len(selected.FromClause) != 0 || selected.WhereClause != nil ||
+		len(selected.GroupClause) != 0 || selected.GroupDistinct || selected.HavingClause != nil ||
+		len(selected.WindowClause) != 0 || len(selected.ValuesLists) != 0 || len(selected.SortClause) != 0 ||
+		selected.LimitOffset != nil || selected.LimitCount != nil || selected.LimitOption != pg_query.LimitOption_LIMIT_OPTION_DEFAULT ||
+		len(selected.LockingClause) != 0 || selected.WithClause != nil || selected.Op != pg_query.SetOperation_SETOP_NONE ||
+		selected.All || selected.Larg != nil || selected.Rarg != nil {
+		return false
+	}
+	target := selected.TargetList[0].GetResTarget()
+	if target == nil || target.Name != "" || len(target.Indirection) != 0 {
+		return false
+	}
+	call := target.Val.GetFuncCall()
+	if call == nil || !templateCatalogName(call.Funcname, "gin_clean_pending_list") || len(call.Args) != 1 ||
+		len(call.AggOrder) != 0 || call.AggFilter != nil || call.Over != nil || call.AggWithinGroup ||
+		call.AggStar || call.AggDistinct || call.FuncVariadic || call.Funcformat != pg_query.CoercionForm_COERCE_EXPLICIT_CALL {
+		return false
+	}
+	argument := call.Args[0]
+	if cast := argument.GetTypeCast(); cast != nil {
+		name := cast.TypeName
+		if name == nil || !templateCatalogName(name.Names, "regclass") || name.TypeOid != 0 ||
+			name.Setof || name.PctType || len(name.Typmods) != 0 || name.Typemod != -1 || len(name.ArrayBounds) != 0 {
+			return false
+		}
+		argument = cast.Arg
+	}
+	literal := argument.GetAConst()
+	return literal != nil && !literal.Isnull && literal.GetSval() != nil && literal.GetSval().Sval != ""
+}
+
+func templateCatalogName(names []*pg_query.Node, name string) bool {
+	switch len(names) {
+	case 1:
+		return names[0].GetString_().GetSval() == name
+	case 2:
+		return names[0].GetString_().GetSval() == "pg_catalog" && names[1].GetString_().GetSval() == name
+	}
+	return false
+}
+
 func templateStatementTransfers(placed pgmigrate.Placed, text string) bool {
 	switch s := placed.Statement.(type) {
 	case pgmigrate.DML, pgmigrate.CreateTable, pgmigrate.CreateFunction, pgmigrate.AddColumn,
 		pgmigrate.AlterColumnType, pgmigrate.AddIndexConstraint, pgmigrate.AttachPartition,
 		pgmigrate.IndexBuildStatement, pgmigrate.IndexDropStatement, pgmigrate.RenameRelation,
-		pgmigrate.DropConstraint, pgmigrate.Truncate:
+		pgmigrate.DropConstraint, pgmigrate.Truncate, pgmigrate.RenameColumn:
 		return true
 	case pgmigrate.TableRewrite:
 		return s.Kind == pgmigrate.RewriteSetExpression || s.Kind == pgmigrate.RewriteSetLogged
@@ -943,7 +978,7 @@ func TestAddedMigrationsIsolateEachRoleMutatingConsumer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !addedSetNeedsIsolation(t, baseSet, head) {
+			if !templateMigrationsRoute(baseSet, head).isolated {
 				t.Fatal("a cluster-wide privilege change selected the shared cluster")
 			}
 			var before bool
@@ -991,7 +1026,7 @@ func TestAddedMigrationsReuseRoleFreeSeededTemplates(t *testing.T) {
 		set := craftedSet(map[string]string{
 			"0001_t.up.sql": "create table t (c int);\ninsert into t values (1);\ncreate function ib_no_roles() returns int language sql as $$ select 1 $$;\n",
 		})
-		if templateSetNeedsIsolation(t, set) {
+		if templateSetRoute(t, set).isolated {
 			t.Error("a role-free executable base selected a private cluster")
 		}
 	})
@@ -1009,7 +1044,7 @@ func TestAddedMigrationsReuseRoleFreeSeededTemplates(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			set := craftedSet(map[string]string{"0001_probe.up.sql": row.sql})
-			if got := templateSetNeedsIsolation(t, set); got != row.isolated {
+			if got := templateSetRoute(t, set).isolated; got != row.isolated {
 				t.Errorf("the executable base requires isolation=%t, want %t", got, row.isolated)
 			}
 		})
@@ -1055,7 +1090,7 @@ func TestAddedMigrationsReuseRoleFreeSeededTemplates(t *testing.T) {
 						"0001_t.up.sql":      "create table t (c int);\ninsert into t values (1);\n",
 						"0003_effect.up.sql": body.sql,
 					})
-					if got := templateSetNeedsIsolation(t, base); got != row.base {
+					if got := templateSetRoute(t, base).isolated; got != row.base {
 						t.Errorf("the executable base requires isolation=%t, want %t", got, row.base)
 					}
 					baseSet, err := pgmigrate.LoadBuilt(base, "migrations")
@@ -1066,7 +1101,7 @@ func TestAddedMigrationsReuseRoleFreeSeededTemplates(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := addedSetNeedsIsolation(t, baseSet, head); got != row.base {
+					if got := templateMigrationsRoute(baseSet, head).isolated; got != row.base {
 						t.Errorf("the complete base with a lower-version addition requires isolation=%t, want %t", got, row.base)
 					}
 					base = craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int);\ninsert into t values (1);\n"})
@@ -1078,7 +1113,7 @@ func TestAddedMigrationsReuseRoleFreeSeededTemplates(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if got := addedSetNeedsIsolation(t, baseSet, head); got != row.added {
+					if got := templateMigrationsRoute(baseSet, head).isolated; got != row.added {
 						t.Errorf("the addition requires isolation=%t, want %t", got, row.added)
 					}
 				})
@@ -1136,7 +1171,7 @@ func TestAddedMigrationsIsolationFollowsRoleChangesInABaseFunction(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !addedSetNeedsIsolation(t, baseSet, head) {
+	if !templateMigrationsRoute(baseSet, head).isolated {
 		t.Error("a call into the base's role-mutating function selected the shared cluster")
 	}
 	t.Run("a trigger fired by an added update", func(t *testing.T) {
@@ -1324,7 +1359,7 @@ comment on role postgres is 'ib_required_role_comment';
 comment on database postgres is 'ib_required_database_comment';
 `,
 	})
-	if !templateSetNeedsIsolation(t, base) {
+	if !templateSetRoute(t, base).isolated {
 		t.Fatal("the executable base selected shared execution")
 	}
 	sharedAdmin := adminDatabaseURL(t)

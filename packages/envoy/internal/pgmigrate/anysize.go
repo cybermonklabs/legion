@@ -264,12 +264,14 @@ func temporarySchema(schema string) bool { return strings.HasPrefix(schema, "pg_
 
 func relationRefusal(how string, n RelationName, temporary bool) anySize {
 	switch {
-	case n.Placeholder != "" || n.Name == "":
+	case n.Placeholder == "" && n.Name == "":
 		return anySize{}
 	case temporary || temporarySchema(n.Schema):
 		return anySize{"a statement that " + how + " " + n.String() + ", a temporary relation, which hides public's relation of its name from a later statement", fixPublic}
 	case n.Schema != "":
 		return anySize{"a statement that " + how + " " + n.String() + ", a relation outside public", fixPublic}
+	case n.Placeholder != "":
+		return anySize{}
 	case catalogRelationNames[n.Name]:
 		return anySize{"a statement that " + how + " " + n.Name + ", which names pg_catalog's relation", fixPublic}
 	}

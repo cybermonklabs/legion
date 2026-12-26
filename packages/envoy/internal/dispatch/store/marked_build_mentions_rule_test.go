@@ -72,7 +72,7 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 		database, made = openTemplateCopy(t, template.admin, template.name), template.made
 	} else {
 		admin := adminDatabaseURL(t)
-		if templateMigrationsNeedIsolation(t, executable) {
+		if templateMigrationsRoute(executable).isolated {
 			admin = isolatedTemplateAdmin(t)
 		}
 		database, err = Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"))

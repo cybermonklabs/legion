@@ -3,6 +3,7 @@ package store
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -65,21 +66,62 @@ func TestAnUnrelatedTruncateKeepsThePreflightRefusal(t *testing.T) {
 func TestParenthesizedOnlyKeepsThePublicSchemaBoundary(t *testing.T) {
 	t.Parallel()
 	rig := newGuardRig(t)
-	for _, text := range []string{"truncate only (ib_other.t)", "truncate only ib_other.t", "lock table only (ib_other.t) in access share mode", "lock table only ib_other.t in access share mode"} {
+	for _, text := range []string{
+		"truncate only (ib_other.t)", "truncate only ib_other.t",
+		"lock table only (ib_other.t) in access share mode", "lock table only ib_other.t in access share mode",
+		"delete from only (ib_other.t)", "update only (ib_other.t) set a = 2",
+		"merge into only (ib_other.t) using (values (1)) as source(a) on true when matched then delete",
+	} {
 		t.Run(text, func(t *testing.T) {
 			row := guardRow{direct: []string{"create schema ib_other; create table ib_other.t (a integer); insert into ib_other.t values (1)"},
 				pending: []string{"create table marker_only (a integer)", text}, refused: []string{"ib_other"}}
 			outcome := rig.run(t, row)
-			var rows, versions int
+			var rows, versions, value int
 			if err := outcome.store.Pool.QueryRow(t.Context(), `select (select count(*) from ib_other.t),
-				(select count(*) from schema_migrations where version >= 200)`).Scan(&rows, &versions); err != nil {
+				(select count(*) from schema_migrations where version >= 200),
+				(select coalesce(sum(a), 0) from ib_other.t)`).Scan(&rows, &versions, &value); err != nil {
 				t.Fatal(err)
 			}
-			if rows != 1 || versions != 0 {
-				t.Errorf("schema-confined run left rows=%d versions=%d; want 1 and 0", rows, versions)
+			if rows != 1 || versions != 0 || value != 1 {
+				t.Errorf("schema-confined run left rows=%d versions=%d value=%d; want 1, 0, 1", rows, versions, value)
 			}
 			outcome.check(t, row)
 		})
+	}
+}
+
+func TestPartialTemplateQualifiersKeepThePublicSchemaBoundary(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	for _, schema := range []string{"ib_other.", "public.", ""} {
+		for _, command := range []string{"truncate only (%st)", "lock table only (%st) in access share mode"} {
+			text := strings.ReplaceAll(command, "%st", schema+"%I")
+			t.Run(text, func(t *testing.T) {
+				row := guardRow{direct: []string{`create schema ib_other;
+					create table ib_other.t (a integer); insert into ib_other.t values (1);
+					create table public.t (a integer); insert into public.t values (1)`},
+					pending: []string{"create table marker_template (a integer)", "do $$ begin execute format('" + text + "', 't'); end $$"}}
+				if schema == "ib_other." {
+					row.refused = []string{"ib_other"}
+				}
+				outcome := rig.run(t, row)
+				var rows, publicRows, versions int
+				if err := outcome.store.Pool.QueryRow(t.Context(), `select (select count(*) from ib_other.t),
+					(select count(*) from public.t), (select count(*) from schema_migrations where version >= 200)`).Scan(&rows, &publicRows, &versions); err != nil {
+					t.Fatal(err)
+				}
+				wantVersions, wantPublic := 2, 1
+				if schema == "ib_other." {
+					wantVersions = 0
+				} else if strings.HasPrefix(command, "truncate") {
+					wantPublic = 0
+				}
+				if rows != 1 || publicRows != wantPublic || versions != wantVersions {
+					t.Errorf("template run left off-schema rows=%d public rows=%d versions=%d; want 1, %d, %d", rows, publicRows, versions, wantPublic, wantVersions)
+				}
+				outcome.check(t, row)
+			})
+		}
 	}
 }
 
@@ -280,7 +322,7 @@ func TestRelationEffectsMatchPostgresTopology(t *testing.T) {
 						guard.named.relationNamed(guard.relations["ib_complement"], false, false) {
 						t.Error("the effect did not mark its owner alone apart from the complement")
 					}
-					if effect != "reindex index" && topology != "indexed table" {
+					if topology != "indexed table" {
 						wantDescendantNamed := effect == "truncate" || effect == "index" && topology == "partition tree"
 						if got := guard.named.relationNamed(guard.relations["ib_desc"], false, false); got != wantDescendantNamed {
 							t.Errorf("descendant marked=%t, want %t for PostgreSQL's observed effect", got, wantDescendantNamed)
@@ -336,28 +378,152 @@ func TestPendingCallsRegisterOnlyExecutingDefinitions(t *testing.T) {
 
 func TestIndexEffectReachUsesOnlyUnchangedCatalogKinds(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, kind                string
-		changed, only, descendant bool
-	}{
-		{name: "ordinary unchanged", kind: "r"},
-		{name: "partitioned", kind: "p", descendant: true},
-		{name: "unresolved kind", descendant: true},
-		{name: "ordinary name changed earlier", kind: "r", changed: true, descendant: true},
-		{name: "only partitioned", kind: "p", only: true},
+	rig := newGuardRig(t)
+	for _, first := range []string{
+		"truncate only ib_left; create index ib_left_a on ib_left (a)",
+		"create index ib_left_a on ib_left (a); create index ib_left_a2 on ib_left (a)",
+		"reindex index ib_existing",
+		"drop index ib_existing",
+		"alter index ib_existing set tablespace pg_default",
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			guard := newRunGuard(1, guardFacts{Relations: []catalogRelation{
-				{OID: 1, Name: "ib_parent", Public: true, Kind: row.kind},
-				{OID: 2, Name: "ib_descendant", Public: true, Kind: "r", Parents: []int64{1}},
-			}})
-			if row.changed {
-				add(&guard.named.relations, guard.relations["ib_parent"])
+		t.Run(first, func(t *testing.T) {
+			row := guardRow{before: []string{effectOverlap, "create index ib_existing on ib_left (a)"}, bound: guardBelowThings,
+				pending: []string{first, "alter table ib_right add column z integer generated always as (a * 2) stored"},
+				refused: []string{"add column z", "ib_right"}}
+			outcome := rig.run(t, row)
+			var versions, rows int
+			var indexed bool
+			if err := outcome.store.Pool.QueryRow(t.Context(), `select
+				(select count(*) from schema_migrations where version >= 200),
+				(select count(*) from things), to_regclass('ib_left_a') is not null`).Scan(&versions, &rows, &indexed); err != nil {
+				t.Fatal(err)
 			}
-			guard.name(&guard.named, pgmigrate.IndexBuildStatement{Table: pgmigrate.RelationName{Name: "ib_parent"}, Only: row.only})
-			if got := guard.named.relationNamed(guard.relations["ib_descendant"], false, false); got != row.descendant {
-				t.Errorf("descendant marked=%t, want %t", got, row.descendant)
+			if versions != 0 || rows != 100 || indexed {
+				t.Errorf("own-storage effects left versions=%d rows=%d index=%t; want 0, 100, false", versions, rows, indexed)
 			}
+			outcome.check(t, row)
 		})
 	}
+	for _, row := range []guardRow{
+		{name: "a renamed partitioned table replaces the catalog's ordinary name",
+			before: []string{effectOverlap, `create table ib_partitioned (a integer) partition by list (a);
+				create table ib_leaf partition of ib_partitioned for values in (1)`},
+			pending: []string{`alter table ib_left rename to ib_left_old;
+				alter table ib_partitioned rename to ib_left; create index ib_left_a on ib_left (a)`,
+				"alter table ib_right add column z integer generated always as (a * 2) stored"},
+			bound: guardBelowThings, refused: []string{"add column z", "ib_right"}, measured: true, applied: 1},
+		{name: "an inheritance change invalidates the catalog's topology",
+			before: []string{effectOverlap},
+			pending: []string{`alter table ib_left no inherit ib_parent; create index ib_left_a on ib_left (a)`,
+				"alter table ib_right add column z integer generated always as (a * 2) stored"},
+			bound: guardBelowThings, refused: []string{"add column z", "ib_right"}, measured: true, applied: 1},
+	} {
+		if strings.Contains(row.pending[0], "no inherit") {
+			row.admitted = pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, row.pending[0]), Landed: true,
+				Reason: "an already-landed topology change invalidates the pre-run tree"}}
+		}
+		t.Run(row.name, func(t *testing.T) {
+			outcome := rig.run(t, row)
+			outcome.check(t, row)
+		})
+	}
+}
+
+func TestAListedBodyKeepsEntryDefinitionsBeforePossibleReplacements(t *testing.T) {
+	t.Parallel()
+	const before = `create function ib_f() returns void language plpgsql as $f$ begin truncate ib_left; end $f$`
+	const replace = `create or replace function ib_f() returns void language plpgsql as $f$ begin null; end $f$`
+	const body = `do $d$ begin perform ib_f(); ` + replace + `; end $d$`
+	rig := newGuardRig(t)
+	for _, listed := range []bool{true, false} {
+		name := "a listed body can call its entry definition"
+		first := body
+		row := guardRow{before: []string{effectOverlap, before}, bound: guardBelowThings}
+		if listed {
+			row.admitted = pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, body), Reason: "the body may call its entry definition before replacing it"}}
+		} else {
+			name = "a deterministic top-level replacement hides the entry definition"
+			first = replace + "; select ib_f()"
+			row.refused = []string{"add column z", "ib_right"}
+		}
+		t.Run(name, func(t *testing.T) {
+			row.pending = []string{first, "alter table ib_right add column z integer generated always as (a * 2) stored"}
+			outcome := rig.run(t, row)
+			var rows, columns, versions int
+			if err := outcome.store.Pool.QueryRow(t.Context(), `select (select count(*) from things),
+				(select count(*) from pg_attribute where attrelid = 'things'::regclass and attname = 'z' and not attisdropped),
+				(select count(*) from schema_migrations where version >= 200)`).Scan(&rows, &columns, &versions); err != nil {
+				t.Fatal(err)
+			}
+			wantRows, wantColumns, wantVersions := 100, 0, 0
+			if listed {
+				wantRows, wantColumns, wantVersions = 0, 1, 2
+			}
+			if rows != wantRows || columns != wantColumns || versions != wantVersions {
+				t.Errorf("definition sequence left rows=%d columns=%d versions=%d; want %d, %d, %d", rows, columns, versions, wantRows, wantColumns, wantVersions)
+			}
+			outcome.check(t, row)
+		})
+	}
+}
+
+func TestRegisteredTriggerRootsFollowLaterFunctionDefinitions(t *testing.T) {
+	t.Parallel()
+	const before = `create table ib_driver (a integer);
+		create function ib_trigger() returns trigger language plpgsql as $f$ begin return new; end $f$`
+	const registration = `create trigger ib_driver_trigger before insert on ib_driver for each row execute function ib_trigger()`
+	const replace = `create or replace function ib_trigger() returns trigger language plpgsql as $f$ begin truncate things; return new; end $f$`
+	rig := newGuardRig(t)
+	for _, registered := range []bool{true, false} {
+		name, first := "a registered root follows the replacement", registration
+		row := guardRow{before: []string{before}, bound: guardBelowThings}
+		if !registered {
+			name, first = "an unregistered function remains dormant", "create table marker_unregistered (a integer)"
+			row.refused = []string{"add column z", "things"}
+		}
+		t.Run(name, func(t *testing.T) {
+			row.pending = []string{first, replace + "; insert into ib_driver values (1)",
+				"alter table things add column z integer generated always as (a * 2) stored"}
+			outcome := rig.run(t, row)
+			var rows, columns, versions int
+			if err := outcome.store.Pool.QueryRow(t.Context(), `select (select count(*) from things),
+				(select count(*) from pg_attribute where attrelid = 'things'::regclass and attname = 'z' and not attisdropped),
+				(select count(*) from schema_migrations where version >= 200)`).Scan(&rows, &columns, &versions); err != nil {
+				t.Fatal(err)
+			}
+			wantRows, wantColumns, wantVersions := 100, 0, 0
+			if registered {
+				wantRows, wantColumns, wantVersions = 0, 1, 3
+			}
+			if rows != wantRows || columns != wantColumns || versions != wantVersions {
+				t.Errorf("registered-root sequence left rows=%d columns=%d versions=%d; want %d, %d, %d", rows, columns, versions, wantRows, wantColumns, wantVersions)
+			}
+			outcome.check(t, row)
+		})
+	}
+}
+
+func TestLandedTriggerEffectsReadTheCatalogFactsTheyConsume(t *testing.T) {
+	t.Parallel()
+	const before = `create table ib_driver (a integer);
+		create function ib_trigger() returns trigger language plpgsql as $f$ begin truncate ib_left; return new; end $f$`
+	const body = `do $d$ begin
+		create trigger ib_driver_trigger before insert on ib_driver for each row execute function ib_trigger();
+		insert into ib_driver values (1);
+	end $d$`
+	row := guardRow{before: []string{effectOverlap, before}, bound: guardBelowThings,
+		pending: []string{body, "alter table ib_right add column z integer generated always as (a * 2) stored"},
+		admitted: pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, body), Landed: true,
+			Reason: "the landed body registers and fires a trigger whose effect needs an otherwise unnamed inheritance parent"}}}
+	outcome := newGuardRig(t).run(t, row)
+	var rows, columns, versions int
+	if err := outcome.store.Pool.QueryRow(t.Context(), `select (select count(*) from things),
+		(select count(*) from pg_attribute where attrelid = 'things'::regclass and attname = 'z' and not attisdropped),
+		(select count(*) from schema_migrations where version >= 200)`).Scan(&rows, &columns, &versions); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 || columns != 1 || versions != 2 {
+		t.Errorf("landed trigger effect left rows=%d columns=%d versions=%d; want 0, 1, 2", rows, columns, versions)
+	}
+	outcome.check(t, row)
 }

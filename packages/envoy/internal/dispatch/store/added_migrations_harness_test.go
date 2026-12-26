@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -157,6 +159,7 @@ type seededTemplate struct {
 	made     map[uint32]string
 	isolated bool
 	restored bool
+	metadata string
 }
 
 var seededTemplates = struct {
@@ -175,23 +178,25 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	route := templateMigrationsRoute(base)
+	route := templateMigrationsRoute(base, executable)
 	isolated := route.isolated
+	metadata := ""
 	if dump != "" {
 		written := readSeededTemplateMade(t, dump)
 		if written.Set != key {
 			t.Fatalf("%s is the seeded template of the set %s, not of %s", dump, written.Set, key)
 		}
 		isolated = isolated || written.Isolated
+		if !isolated {
+			encoded, err := json.Marshal(written.IndexAttributes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			metadata = string(encoded)
+		}
 	}
-	if !isolated {
-		isolated = addedSetNeedsIsolation(t, base, executable)
-	}
-	if isolated || route.replay {
+	if isolated {
 		dump = ""
-	}
-	if route.replay {
-		t.Logf("added migrations: the seeded template of %s (%s) requires database-local replay; isolated=%t", what, key, isolated)
 	}
 	if isolated {
 		template := seededTemplate{name: "dispatch_template_" + randomDatabaseSuffix(t), admin: isolatedTemplateAdmin(t), isolated: true}
@@ -205,9 +210,12 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string,
 		if made.failed {
 			t.Fatalf("the build of the seeded template of %s (%s) failed in the test that started it", what, key)
 		}
+		if metadata != "" && made.metadata != metadata {
+			t.Fatalf("the supplied seeded template's metadata differs from the cached template of %s (%s)", what, key)
+		}
 		return *made
 	}
-	template := &seededTemplate{built: make(chan struct{}), failed: true, name: "dispatch_template_" + randomDatabaseSuffix(t), admin: adminDatabaseURL(t)}
+	template := &seededTemplate{built: make(chan struct{}), failed: true, name: "dispatch_template_" + randomDatabaseSuffix(t), admin: adminDatabaseURL(t), metadata: metadata}
 	seededTemplates.sets[key] = template
 	seededTemplates.Unlock()
 	defer close(template.built)
@@ -225,13 +233,24 @@ func buildSeededTemplate(t *testing.T, template *seededTemplate, what string, se
 		migratedTemplates.mu.Unlock()
 	}
 	adminExec(t, template.admin, testdb.WithoutJIT(template.name))
-	if dump != "" && !readSeededTemplateMade(t, dump).Isolated {
+	if dump != "" {
 		start := time.Now()
-		var migrated, seeded time.Duration
-		template.made, migrated, seeded = restoreSeededTemplate(t, template.admin, template.name, set, dump)
-		template.restored = true
-		t.Logf("added migrations: the seeded template of %s (%s): its restore took %v; its Bazel action's migration took %v, its seed %v", what, key, time.Since(start), migrated, seeded)
-	} else {
+		made, migrated, seeded, err := restoreSeededTemplateError(t, template.admin, template.name, set, dump)
+		var topology *templateIndexTopologyError
+		switch {
+		case err == nil:
+			template.made, template.restored = made, true
+			t.Logf("added migrations: the seeded template of %s (%s): its restore took %v; its Bazel action's migration took %v, its seed %v", what, key, time.Since(start), migrated, seeded)
+		case errors.As(err, &topology):
+			t.Logf("added migrations: the seeded template of %s (%s) requires database-local replay: %v", what, key, topology)
+			adminExec(t, template.admin, "drop database "+template.name)
+			adminExec(t, template.admin, "create database "+template.name+" strategy file_copy")
+			adminExec(t, template.admin, testdb.WithoutJIT(template.name))
+		default:
+			t.Fatal(err)
+		}
+	}
+	if !template.restored {
 		ctx := context.Background()
 		store, err := Open(ctx, databaseOn(template.admin, template.name))
 		if err != nil {
@@ -329,7 +348,7 @@ type fixtureBase struct {
 func newFixtureBase(t *testing.T, base fstest.MapFS, admitted pgmigrate.AdmittedTexts) fixtureBase {
 	t.Helper()
 	admin := adminDatabaseURL(t)
-	isolated := templateSetNeedsIsolation(t, base)
+	isolated := templateSetRoute(t, base).isolated
 	if isolated {
 		admin = isolatedTemplateAdmin(t)
 	}
@@ -370,7 +389,7 @@ func requireAddedRow(t *testing.T, base fixtureBase, row addedRow) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if base.isolated || addedSetNeedsIsolation(t, baseSet, head) {
+	if base.isolated || templateMigrationsRoute(baseSet, head).isolated {
 		base = newFixtureBaseOn(t, isolatedTemplateAdmin(t), base.files, base.admitted, true)
 	}
 	store := openCountingCopy(t, base.admin, base.name)

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -165,6 +167,29 @@ type pieceRead struct {
 	unfollowed error
 }
 
+type pieceStatement struct {
+	statement pgmigrate.Statement
+	placed    int
+	effect    bool
+}
+
+func (p pieceRead) statements() iter.Seq[pieceStatement] {
+	return func(yield func(pieceStatement) bool) {
+		for i, placed := range p.placed {
+			if !yield(pieceStatement{placed.Statement, i, !placed.Function && (placed.InBody || placed.Template)}) {
+				return
+			}
+		}
+		for i, statements := range [3][]pgmigrate.FollowedStatement{p.followed, p.executed, p.retained} {
+			for _, followed := range statements {
+				if !yield(pieceStatement{followed.Statement, -1, i != 0}) {
+					return
+				}
+			}
+		}
+	}
+}
+
 func readPieces(pending []pgmigrate.Migration) []pgmigrate.Reading {
 	readings := make([]pgmigrate.Reading, len(pending))
 	onProcessors(len(pending), func(i int) {
@@ -203,6 +228,20 @@ func onProcessors(count int, read func(i int)) {
 
 func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted pgmigrate.AdmittedTexts) []migrationRead {
 	var bodies pgmigrate.FunctionBodies
+	var possible []pgmigrate.CreateFunction
+	var retainedRoots []pgmigrate.RelationName
+	define := func(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
+		found := overloads.define(call)
+		if !inPublic(call) {
+			return found
+		}
+		for _, candidate := range possible {
+			if candidate.Name == call && !slices.Contains(found, candidate) {
+				found = append(found, candidate)
+			}
+		}
+		return found
+	}
 	reads := make([]migrationRead, len(pending))
 	for i, reading := range readPieces(pending) {
 		entry, ok := admitted.EntryOf(pending[i].Version, reading.Checksum)
@@ -210,25 +249,67 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 		for _, piece := range reading.Pieces {
 			p := pieceRead{text: piece.Text, placed: piece.Placed, err: piece.Err}
 			if piece.Err == nil {
-				for _, placed := range piece.Placed {
-					if !placed.Function {
-						overloads.read(placed.Statement)
+				changed := false
+				candidate := func(st pgmigrate.Statement) {
+					if f, ok := st.(pgmigrate.CreateFunction); ok && inPublic(f.Name) {
+						if !slices.Contains(possible, f) {
+							possible = append(possible, f)
+							changed = true
+						}
+						return
 					}
+					overloads.read(st)
 				}
-				var executedErr, retainedErr error
-				p.executed, executedErr = bodies.FollowExecutedCalls(piece.ExecutedCalls, overloads.define)
+				for _, placed := range piece.Placed {
+					if placed.Function {
+						continue
+					}
+					if placed.InBody || placed.Template {
+						candidate(placed.Statement)
+						continue
+					}
+					if f, ok := placed.Statement.(pgmigrate.CreateFunction); ok {
+						possible = slices.DeleteFunc(possible, func(old pgmigrate.CreateFunction) bool { return old.Overload() == f.Overload() })
+						changed = true
+					}
+					overloads.read(placed.Statement)
+				}
+				var executedErr, rootsErr, retainedErr error
+				p.executed, executedErr = bodies.FollowExecutedCalls(piece.ExecutedCalls, define)
 				for _, followed := range p.executed {
 					if !followed.Retained {
-						overloads.read(followed.Statement)
+						candidate(followed.Statement)
 					}
 				}
-				p.retained, retainedErr = bodies.FollowRetainedCalls(piece.RetainedCalls, overloads.define)
+				roots, rootsErr := bodies.FollowedRetainedCalls(piece.ExecutedCalls, define)
+				var unknown []pgmigrate.RelationName
+				for _, root := range slices.Concat(roots, piece.RetainedCalls) {
+					switch {
+					case root.Placeholder != "":
+						unknown = append(unknown, root)
+					case !slices.Contains(retainedRoots, root):
+						retainedRoots = append(retainedRoots, root)
+						changed = true
+					}
+				}
+				if len(unknown) > 0 {
+					_, err := bodies.FollowRetainedCalls(unknown, define)
+					rootsErr = errors.Join(rootsErr, err)
+				}
+				if changed && len(retainedRoots) > 0 {
+					nested, err := bodies.FollowedRetainedCalls(retainedRoots, define)
+					rootsErr = errors.Join(rootsErr, err)
+					for _, root := range nested {
+						if !slices.Contains(retainedRoots, root) {
+							retainedRoots = append(retainedRoots, root)
+						}
+					}
+					p.retained, retainedErr = bodies.FollowRetainedCalls(retainedRoots, define)
+				}
 				if !read.admitted {
-					p.followed, p.unfollowed = bodies.FollowCalls(piece.Calls, overloads.define)
+					p.followed, p.unfollowed = bodies.FollowCalls(piece.Calls, define)
 				}
-				if p.unfollowed == nil {
-					p.unfollowed = errors.Join(executedErr, retainedErr)
-				}
+				p.unfollowed = errors.Join(p.unfollowed, executedErr, rootsErr, retainedErr)
 			}
 			read.pieces = append(read.pieces, p)
 		}
@@ -317,7 +398,7 @@ func readGuardFacts(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Lock
 	seenTypes := map[typeKey]bool{}
 	for _, statement := range statements {
 		for _, touch := range pgmigrate.Touches(statement) {
-			if n := touch.Relation; (touch.Kind == pgmigrate.TouchRelation || touch.Kind == pgmigrate.TouchPart) && inPublic(n) && !seen[n.Name] {
+			if n := touch.Relation; (touch.Kind == pgmigrate.TouchRelation || touch.Kind == pgmigrate.TouchPart || touch.Kind == pgmigrate.TouchIdentity) && inPublic(n) && !seen[n.Name] {
 				seen[n.Name] = true
 				request.Relations = append(request.Relations, n.Name)
 			}
