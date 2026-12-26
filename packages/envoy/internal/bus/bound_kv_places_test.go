@@ -77,6 +77,10 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 			return err
 		}},
 		{"Delete", keySubject, func(_ context.Context, kv KeyValue) error { return kv.Delete(kvPlaceKey) }},
+		{"DeleteWithin", keySubject, func(ctx context.Context, kv KeyValue) error { return kv.DeleteWithin(ctx, kvPlaceKey) }},
+		{"DeleteWithHeader", keySubject, func(ctx context.Context, kv KeyValue) error {
+			return kv.DeleteWithHeader(ctx, kvPlaceKey, 1, nats.Header{"Envoy-Holder-Epoch": []string{"1"}})
+		}},
 		{"Purge", keySubject, func(_ context.Context, kv KeyValue) error { return kv.Purge(kvPlaceKey) }},
 		{"Status", jsAPI("STREAM.INFO", stream), func(_ context.Context, kv KeyValue) error {
 			_, err := kv.Status()

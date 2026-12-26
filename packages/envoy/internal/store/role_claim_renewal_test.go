@@ -295,7 +295,7 @@ func registeredRow(t *testing.T, reg *Registry, sessionID string) Interest {
 
 func renewRoleClaims(t *testing.T, reg *Registry, sessionID, instance string) (RoleRenewal, error) {
 	t.Helper()
-	return reg.RenewRoleClaims(context.Background(), sessionID, instance, registeredRow(t, reg, sessionID), 0, nil, nil, nil)
+	return reg.RenewRoleClaims(context.Background(), sessionID, instance, registeredRow(t, reg, sessionID), 0, nil, HolderStatement{})
 }
 
 func TestARenewalFromTheProcessTheClaimNamesMovesTheRenewalAndNothingElse(t *testing.T) {
@@ -348,7 +348,7 @@ func TestARenewalIsStampedAtTheRegistrationTimeItsEntryWrote(t *testing.T) {
 	row := registeredRow(t, reg, holder)
 	renew := func(registered int64) RoleClaim {
 		t.Helper()
-		renewal, err := reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, registered, nil, nil, nil)
+		renewal, err := reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, registered, nil, HolderStatement{})
 		if err != nil || !slices.Equal(renewal.Renewed, []string{role}) {
 			t.Fatalf("the renewal of registration time %d renewed %v with %v, want [%s] and no error", registered, renewal.Renewed, err, role)
 		}
@@ -427,7 +427,7 @@ func TestARenewalMovesNoClaimTheRegisteringProcessDoesNotHold(t *testing.T) {
 			advance(beat)
 
 			row := Interest{SessionID: tc.session, Topics: []string{contracts.RoleTopicPrefix + role}}
-			renewal, err := reg.RenewRoleClaims(context.Background(), tc.session, tc.instance, row, 0, nil, nil, nil)
+			renewal, err := reg.RenewRoleClaims(context.Background(), tc.session, tc.instance, row, 0, nil, HolderStatement{})
 			if err != nil {
 				t.Fatalf("a renewal by %s of process %q: %v; want it to pass the claim over, not fail", tc.session, tc.instance, err)
 			}
@@ -479,6 +479,160 @@ func TestARenewalThatLosesItsCompareAndSwapWritesNothingAndIsNotRetried(t *testi
 		t.Fatalf("the winning claim was claimed at %d and renewed at %d, want its own single stamp: the renewal moved a claim it does not hold",
 			stored.ClaimedAt, stored.RenewedAt)
 	}
+}
+
+// A renewal refused as superseded answers, beside its role, the holder epoch of the claim that
+// refused it (SupersededRenewal), which the registration route logs as the refusal's
+// holder_epoch: the claim the renewal read, where that read already carries a later epoch than
+// the one stated, and the claim the leader holds once the renewal's write lost its
+// compare-and-swap to a grant made under it. Neither refusal writes the claim or is a failure.
+func TestARenewalRefusedAsSupersededAnswersTheStandingClaimsEpoch(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "renewal-superseded"
+		holder = "ses_renewal_superseded"
+		winner = "ses_renewal_superseded_winner"
+	)
+	t.Run("refused before its write", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+		granted := storedRoleClaim(t, reg, role)
+		stated := granted.HolderEpoch() - 1
+
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimInstance, registeredRow(t, reg, holder), 0, nil, NewHolderStatement(HolderEpochs{role: stated}, nil))
+
+		want := []SupersededRenewal{{Role: role, HolderEpoch: granted.HolderEpoch()}}
+		if err != nil || len(renewal.Renewed) != 0 || !slices.Equal(renewal.Superseded, want) {
+			t.Fatalf("the renewal stating epoch %d over the claim at %d renewed %v and refused %+v with %v, want %+v refused and no error",
+				stated, granted.HolderEpoch(), renewal.Renewed, renewal.Superseded, err, want)
+		}
+		if after := storedRoleClaim(t, reg, role); after.Revision != granted.Revision {
+			t.Fatalf("the refused renewal moved the claim from revision %d to %d, want it written by none", granted.Revision, after.Revision)
+		}
+		assertNoRenewalFailure(t, reg, role, holder)
+	})
+	t.Run("refused at the leader's read after its write lost", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+		granted := storedRoleClaim(t, reg, role)
+		racing := raceFirstMarkWith(reg, func() {
+			winning := RoleClaimRequest{SessionID: winner, MachineID: "example-host", ClientInstanceID: roleClaimSecondInstance, Role: role}
+			if _, _, err := reg.SetRoleWithPrevious(context.Background(), winning); err != nil {
+				t.Errorf("the grant that lands between the renewal's read and its write: %v", err)
+			}
+		})
+
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimInstance, registeredRow(t, reg, holder), 0, nil, NewHolderStatement(HolderEpochs{role: granted.HolderEpoch()}, nil))
+
+		won := storedRoleClaim(t, reg, role)
+		if racing.updates != 1 || won.HolderSessionID != winner || won.HolderEpoch() <= granted.HolderEpoch() {
+			t.Fatalf("UNKNOWN: the renewal made %d conditional updates and the leader holds %+v, not one update lost to %s's grant above epoch %d, so the row tests nothing",
+				racing.updates, won, winner, granted.HolderEpoch())
+		}
+		want := []SupersededRenewal{{Role: role, HolderEpoch: won.HolderEpoch()}}
+		if err != nil || len(renewal.Renewed) != 0 || !slices.Equal(renewal.Superseded, want) {
+			t.Fatalf("the renewal stating epoch %d whose write lost to the claim at %d renewed %v and refused %+v with %v, want %+v refused and no error",
+				granted.HolderEpoch(), won.HolderEpoch(), renewal.Renewed, renewal.Superseded, err, want)
+		}
+		assertNoRenewalFailure(t, reg, role, holder)
+	})
+}
+
+// A renewal asks its caller's rule (RenewRoleClaims' holds) once for each role it weighs, where it
+// weighs that role. A role it states an epoch for whose rule cannot be read is answered in
+// Unjudged and neither renewed nor written, while the same rule over a role stated with no epoch
+// leaves the renewal as it is, and the claim is renewed. Under a statement a renewal earlier in
+// the request judged (HolderStatement.JudgedBy), each refusal that renewal made is answered again
+// whether or not its role is in this renewal's set, which does not name it, once the rule is asked
+// of it: here another session took the role between the two renewals, so the role is in neither
+// source. With no rule, or one that holds the role, the refusal is answered again; one that
+// refuses the role drops it; one that cannot be read answers the role in Unjudged. Control: a
+// renewal that answers a refusal again only for a role of its set drops that refusal.
+func TestARenewalAsksItsRuleOnceForEachRoleItWeighs(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "renewal-rule"
+		holder = "ses_renewal_rule"
+		winner = "ses_renewal_rule_winner"
+	)
+	errRuleUnread := errors.New("the caller's rule could not be read")
+	unread := RoleRule(func(string) (bool, error) { return false, errRuleUnread })
+	counting := func(t *testing.T, rule RoleRule) RoleRule {
+		t.Helper()
+		if rule == nil {
+			return nil
+		}
+		calls := map[string]int{}
+		t.Cleanup(func() {
+			if len(calls) != 1 || calls[role] != 1 {
+				t.Errorf("the renewal asked its rule %v, want %s once", calls, role)
+			}
+		})
+		return func(key string) (bool, error) {
+			calls[key]++
+			return rule(key)
+		}
+	}
+	t.Run("a stated role whose rule cannot be read is unjudged and unwritten", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+		granted := storedRoleClaim(t, reg, role)
+
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimInstance, registeredRow(t, reg, holder), 0, counting(t, unread), NewHolderStatement(HolderEpochs{role: granted.HolderEpoch()}, nil))
+
+		if err != nil || !slices.Equal(renewal.Unjudged, []string{role}) || len(renewal.Set) != 0 || len(renewal.Renewed) != 0 || len(renewal.Superseded) != 0 {
+			t.Fatalf("the renewal stating %s's epoch under a rule that cannot be read answered %+v with %v, want %s unjudged alone and no error", role, renewal, err, role)
+		}
+		if after := storedRoleClaim(t, reg, role); after.Revision != granted.Revision {
+			t.Fatalf("the unjudged renewal moved the claim from revision %d to %d, want it written by none", granted.Revision, after.Revision)
+		}
+	})
+	t.Run("a role stated with no epoch is renewed under the same rule", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimInstance, registeredRow(t, reg, holder), 0, counting(t, unread), HolderStatement{})
+
+		if err != nil || !slices.Equal(renewal.Renewed, []string{role}) || renewal.Unjudged != nil {
+			t.Fatalf("the renewal stating no epoch under a rule that cannot be read answered %+v with %v, want %s renewed and no error", renewal, err, role)
+		}
+	})
+	t.Run("an earlier refusal of a role outside the set is answered again as the rule says", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+		ctx := testwait.Context(t)
+		granted := storedRoleClaim(t, reg, role)
+		stated := NewHolderStatement(HolderEpochs{role: granted.HolderEpoch() - 1}, nil)
+		first, err := reg.RenewRoleClaims(ctx, holder, roleClaimInstance, registeredRow(t, reg, holder), 0, nil, stated)
+		refused := []SupersededRenewal{{Role: role, HolderEpoch: granted.HolderEpoch()}}
+		if err != nil || !slices.Equal(first.Superseded, refused) {
+			t.Fatalf("UNKNOWN: the first renewal answered %+v with %v, not %+v refused, so the row tests nothing", first, err, refused)
+		}
+		winning := RoleClaimRequest{SessionID: winner, MachineID: "example-host", ClientInstanceID: roleClaimSecondInstance, Role: role}
+		if _, _, err := reg.SetRoleWithPrevious(ctx, winning); err != nil {
+			t.Fatalf("%s takes %s: %v", winner, role, err)
+		}
+		waitForHeld(t, reg, winner, role)
+		judged := stated.JudgedBy(first)
+		for _, row := range []struct {
+			name       string
+			holds      RoleRule
+			superseded []SupersededRenewal
+			unjudged   []string
+		}{
+			{name: "no rule", superseded: refused},
+			{name: "a rule that holds the role", holds: func(string) (bool, error) { return true, nil }, superseded: refused},
+			{name: "a rule that refuses the role", holds: func(string) (bool, error) { return false, nil }},
+			{name: "a rule that cannot be read", holds: unread, unjudged: []string{role}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				renewal, err := reg.RenewRoleClaims(ctx, holder, roleClaimInstance, Interest{SessionID: holder}, 0, counting(t, row.holds), judged)
+				if err != nil || len(renewal.Set) != 0 || !slices.Equal(renewal.Superseded, row.superseded) || !slices.Equal(renewal.Unjudged, row.unjudged) {
+					t.Errorf("under %s the renewal after the first answered %+v with %v, want no set, %+v refused, %v unjudged and no error", row.name, renewal, err, row.superseded, row.unjudged)
+				}
+			})
+		}
+	})
 }
 
 func TestNoRegistrationRenewsAClaimItsHolderHandedBack(t *testing.T) {

@@ -18,10 +18,15 @@ type Option func(*options)
 
 type options struct {
 	instance string
+	level    slog.Level
 }
 
 func WithInstance(instance string) Option {
 	return func(o *options) { o.instance = instance }
+}
+
+func WithLevel(level slog.Level) Option {
+	return func(o *options) { o.level = level }
 }
 
 func New(machineID string, opts ...Option) *Logger {
@@ -29,7 +34,7 @@ func New(machineID string, opts ...Option) *Logger {
 }
 
 func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
-	var o options
+	o := options{level: slog.LevelInfo}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -37,7 +42,7 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	if o.instance != "" {
 		ids = append(ids, slog.String("instance", o.instance))
 	}
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
+	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level})
 	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 

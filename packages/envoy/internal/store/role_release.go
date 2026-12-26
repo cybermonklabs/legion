@@ -15,8 +15,8 @@ import (
 type RoleReleaseAuthority struct {
 	ClientInstanceID string
 	Force            bool
-	HolderEpochs     HolderEpochs
-	HolderShown      HolderShown
+	Stated           HolderStatement
+	Rule             RoleRule
 	handsBack        bool
 }
 
@@ -29,29 +29,54 @@ func (a RoleReleaseAuthority) frees(claim RoleClaim, sessionID string) bool {
 	return a.Force || claim.HeldByProcess(a.ClientInstanceID)
 }
 
+func (a RoleReleaseAuthority) statementOf(role string) (roleEpochStatement, error) {
+	stated := a.Stated.of(role)
+	if !stated.named || a.Rule == nil {
+		return stated, nil
+	}
+	holds, err := a.Rule(role)
+	switch {
+	case err != nil:
+		return roleEpochStatement{}, fmt.Errorf("weigh the holder epoch stated for role %s: %w", DiagnosticName(role), err)
+	case !holds:
+		return roleEpochStatement{}, nil
+	}
+	return stated, nil
+}
+
 func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, []string, error) {
 	var kept, superseded []string
+	results := make(map[string]bool)
 	for _, topic := range topics {
 		role, ok := roleOfTopic(topic)
 		if !ok {
 			continue
 		}
-		stands, err := r.releaseRoleClaim(ctx, sessionID, role, release)
-		if errors.Is(err, errRoleEffectSuperseded) {
-			superseded = append(superseded, role)
-		} else if err != nil {
-			return nil, nil, err
+		stands, weighed := results[role]
+		if !weighed {
+			var err error
+			stands, err = r.releaseRoleClaim(ctx, sessionID, role, release)
+			if errors.Is(err, errRoleEffectSuperseded) {
+				superseded = append(superseded, role)
+			} else if err != nil {
+				return nil, nil, err
+			}
+			results[role] = stands
 		}
 		if stands {
 			kept = append(kept, topic)
 		}
 	}
 	slices.Sort(superseded)
-	return kept, slices.Compact(superseded), nil
+	return kept, superseded, nil
 }
 
 func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string, release RoleReleaseAuthority) (bool, error) {
-	claim, err := release.HolderEpochs.of(role, release.HolderShown).readClaim(ctx, r, role)
+	stated, err := release.statementOf(role)
+	if err != nil {
+		return false, err
+	}
+	claim, err := stated.readClaim(ctx, r, role)
 	if errors.Is(err, bus.ErrRefused) {
 		r.logger().Warn("role registry left a stored claim it cannot read to the role reaper", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
 		return false, nil
@@ -59,13 +84,12 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 	if err != nil {
 		return false, err
 	}
-	return r.releaseReadRoleClaim(ctx, sessionID, role, claim, release)
+	return r.releaseReadRoleClaim(ctx, sessionID, role, claim, release, stated)
 }
 
 const roleClaimReleaseAttempts = 3
 
-func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority) (bool, error) {
-	stated := release.HolderEpochs.of(role, release.HolderShown)
+func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority, stated roleEpochStatement) (bool, error) {
 	outcome, stood, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
@@ -193,9 +217,28 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 	if !answered || err != nil {
 		return nil, nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
 	}
-	for _, scanned := range claims {
-		role := scanned.Role
+	named := release.Stated.namedRoles()
+	for scannedIndex, namedIndex := 0, 0; scannedIndex < len(claims) || namedIndex < len(named); {
+		var role string
+		var scanned *scannedRoleClaim
+		if scannedIndex < len(claims) && (namedIndex == len(named) || claims[scannedIndex].Role <= named[namedIndex]) {
+			scanned = &claims[scannedIndex]
+			role = scanned.Role
+			scannedIndex++
+		} else {
+			role = named[namedIndex]
+		}
+		if namedIndex < len(named) && named[namedIndex] == role {
+			namedIndex++
+		}
 		if slices.Contains(weighed, role) {
+			continue
+		}
+		stated, err := release.statementOf(role)
+		if err != nil {
+			return nil, nil, err
+		}
+		if scanned == nil {
 			continue
 		}
 		if err := r.roles().RefusesRead(role); err != nil {
@@ -207,12 +250,13 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 			undecodable.met(role, scanned.Err)
 			continue
 		}
-		var err error
-		if release.HolderEpochs.of(role, release.HolderShown).named {
-			_, err = r.releaseRoleClaim(ctx, sessionID, role, release)
-		} else {
-			_, err = r.releaseReadRoleClaim(ctx, sessionID, role, scanned.Claim, release)
+		claim := scanned.Claim
+		if stated.named {
+			if claim, err = r.RoleClaimFromLeader(ctx, role); err != nil {
+				return nil, nil, err
+			}
 		}
+		_, err = r.releaseReadRoleClaim(ctx, sessionID, role, claim, release, stated)
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {

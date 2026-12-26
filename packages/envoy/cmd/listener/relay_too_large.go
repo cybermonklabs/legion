@@ -148,6 +148,7 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 		PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", named, noticeField(payload.OriginalTopic), payload.Size),
 		Payload:        string(encoded),
 		TraceID:        cmp.Or(carried.traceID, m.noticeID),
+		HolderEpoch:    carried.holderEpoch,
 		Role:           carried.role,
 	}
 	if err := notice.Validate(); err != nil {
@@ -171,6 +172,7 @@ func relayNoticeClaimed(data []byte) bool {
 
 type noticeTexts struct {
 	eventID, originalTopic, source, sourceSession, payloadSummary, repo, role, traceID string
+	holderEpoch                                                                        *int64
 	repoUnread                                                                         bool
 }
 
@@ -181,6 +183,7 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		source:         original.Source,
 		sourceSession:  original.SourceSession,
 		payloadSummary: original.PayloadSummary,
+		holderEpoch:    original.HolderEpoch,
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
@@ -203,6 +206,10 @@ func (held noticeTexts) carried(subject string) noticeTexts {
 	if role != held.role {
 		role = ""
 	}
+	var epoch *int64
+	if held.holderEpoch != nil && *held.holderEpoch >= 1 {
+		epoch = held.holderEpoch
+	}
 	return noticeTexts{
 		eventID:        noticeField(held.eventID),
 		originalTopic:  topic,
@@ -210,6 +217,7 @@ func (held noticeTexts) carried(subject string) noticeTexts {
 		sourceSession:  noticeField(held.sourceSession),
 		payloadSummary: noticeField(held.payloadSummary),
 		repo:           noticeRepo(held.repo),
+		holderEpoch:    epoch,
 		role:           role,
 		traceID:        noticeField(held.traceID),
 	}
@@ -227,6 +235,7 @@ func (held noticeTexts) cut(carried noticeTexts) []string {
 		{"source_session", held.sourceSession, carried.sourceSession, false},
 		{"payload_summary", held.payloadSummary, carried.payloadSummary, false},
 		{"repo", held.repo, carried.repo, held.repoUnread},
+		{"holder_epoch", epochText(held.holderEpoch), epochText(carried.holderEpoch), false},
 		{"role", held.role, carried.role, false},
 		{"trace_id", held.traceID, carried.traceID, false},
 	} {
@@ -235,6 +244,13 @@ func (held noticeTexts) cut(carried noticeTexts) []string {
 		}
 	}
 	return cut
+}
+
+func epochText(epoch *int64) string {
+	if epoch == nil {
+		return ""
+	}
+	return strconv.FormatInt(*epoch, 10)
 }
 
 func noticeField(text string) string {

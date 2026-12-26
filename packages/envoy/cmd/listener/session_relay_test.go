@@ -3559,3 +3559,24 @@ func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {
 		}
 	}
 }
+
+// decodeStoredEnvelope refuses a stored body whose holder_epoch is below 1, as the schema and
+// every other reader of the envelope do, so a frame a direct publisher stored with holder_epoch 0
+// or a negative number never reads as an epoch; a holder_epoch of 1 decodes.
+func TestDecodeStoredEnvelopeRefusesAHolderEpochBelowOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		epoch   string
+		refused bool
+	}{{"0", true}, {"-1", true}, {"1", false}} {
+		body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1","holder_epoch":` + row.epoch + `}`)
+		var item contracts.Envelope
+		err := decodeStoredEnvelope(body, &item)
+		switch {
+		case row.refused && err == nil:
+			t.Errorf("holder_epoch %s: decodeStoredEnvelope accepted %s; want it refused", row.epoch, body)
+		case !row.refused && (err != nil || item.HolderEpoch == nil || *item.HolderEpoch != 1):
+			t.Errorf("holder_epoch %s: decodeStoredEnvelope = %v, epoch carried %t; want the envelope decoded with epoch 1", row.epoch, err, item.HolderEpoch != nil)
+		}
+	}
+}

@@ -36,7 +36,7 @@ func parseEpochGrantID(grantID string) (epoch uint64, randomID string, ok bool) 
 	}
 	for i := range len(random) {
 		c := random[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return 0, "", false
 		}
 	}

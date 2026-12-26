@@ -34,9 +34,12 @@ func sendTextOfSize(t *testing.T, sessionID string, size int) string {
 	}, size)
 }
 
-func storeSized(t *testing.T, rig *relayRig, subject string, size int) (contracts.Envelope, uint64) {
+func storeSized(t *testing.T, rig *relayRig, subject string, size int, change ...func(*contracts.Envelope)) (contracts.Envelope, uint64) {
 	t.Helper()
 	item := listenerTestEnvelope(subject, "relay-too-large-"+id.New())
+	for _, apply := range change {
+		apply(&item)
+	}
 	fixed := len(marshalListenerEnvelope(t, item))
 	if size <= fixed {
 		t.Fatalf("UNKNOWN: an envelope of %d bytes is smaller than its fixed fields, %d bytes", size, fixed)
@@ -627,4 +630,34 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 		t.Fatalf("a role send one byte past that: status %d, want 413 naming the relay frame and the server's max payload; body %.300s", refused.Code, refused.Body.String())
 	}
 	rig.noneThroughMarker(t, standIn, holder)
+}
+
+// A role frame too large to publish reaches its holder as the relay's notice, and the notice
+// carries the frame's holder_epoch beside its role mark, as every role frame to a holder carries
+// the epoch of the claim it was forwarded under. No route stores such a frame for a waiting sender
+// (the row above answers it 413), and the stream keeps no role lane, so the row stores the forward
+// itself, of the server's max payload to the byte, where a forwarded role frame stands: on the
+// holder's own agent subject, on the role's lane, with the role mark and the epoch of the holder's
+// claim (envelopeHolderEpoch). The claim names the holder, so the relay sends the frame rather than
+// copy it away (takeOverFrame), and the publish refuses it for its size.
+func TestTheNoticeOfARoleFrameTooLargeToPublishCarriesItsHolderEpoch(t *testing.T) {
+	t.Parallel()
+	rig, _ := newRelayRigOnFakeClock(t)
+	withPublishRoute(t, rig.deps)
+	const holder, role = "ses_role_notice_epoch", "notice-epoch-holder"
+	topic := contracts.RoleTopicPrefix + role
+	standIn := startSessionStandIn(t, rig.url, holder, answerDone)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	rig.post(t, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+role+`"}`)
+	claim := epochLeaderClaim(t, rig.deps.registry, role)
+	requireClaimEpoch(t, claim, holder)
+
+	_, seq := storeSized(t, rig, contracts.LegacyAgentSubject(holder), int(rig.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) {
+		item.Topic, item.Role, item.HolderEpoch = topic, role, envelopeHolderEpoch(claim.HolderEpoch())
+	})
+	notice := requireEventuallyDelivered(t, standIn, noticeEventOf(t, rig, seq), listenerWaitBound(t))
+	if notice.item.Source != "envoy" || notice.item.Topic != topic || notice.item.Role != role {
+		t.Fatalf("the holder was handed %s's %s on %s with role mark %q, want envoy's notice on %s marked %s", notice.item.Source, notice.item.EventID, notice.item.Topic, notice.item.Role, topic, role)
+	}
+	requireFrameEpoch(t, "the notice of the role frame", notice.msg.Data, claim.HolderEpoch())
 }
