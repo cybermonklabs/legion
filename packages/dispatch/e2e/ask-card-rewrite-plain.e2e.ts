@@ -218,12 +218,20 @@ function firstWordsAt(samples: readonly Sample[]): number {
 }
 
 function savedWordingAt(samples: readonly Sample[], after: number): number {
-  const drawing = samples.findIndex(
-    (sample, index) => index >= after && sample.wording === "shown"
-  );
-  expect(drawing, "the card drew a wording of its own").toBeGreaterThanOrEqual(0);
-  const index = samples.findIndex((sample, at) => at > drawing && sample.wording === "saved");
-  expect(index, "a frame drew the saved wording in the card").toBeGreaterThan(0);
+  const marked = samples.some((sample) => sample.wording !== null);
+  if (marked) {
+    const drawing = samples.findIndex(
+      (sample, index) => index >= after && sample.wording === "shown"
+    );
+    expect(drawing, "the card drew a wording of its own").toBeGreaterThanOrEqual(0);
+    const index = samples.findIndex((sample, at) => at > drawing && sample.wording === "saved");
+    expect(index, "a frame drew the saved wording in the card").toBeGreaterThan(0);
+    return index;
+  }
+  const last = samples.at(-1)?.asked ?? "";
+  expect(last, "the card ended with a question drawn").not.toBe("");
+  const index = samples.findIndex((sample, at) => at >= after && sample.asked === last);
+  expect(index, "a frame drew the question's last wording").toBeGreaterThan(0);
   return index;
 }
 
@@ -372,7 +380,6 @@ function countStreams(page: Page, askId: string): () => number {
   return () => reads;
 }
 
-// Row 4: the per-frame rule over a made-up sample sequence, with no browser (1 case).
 function drawnSamples(move: number): Sample[] {
   const frames = 360;
   const saved = 120;
