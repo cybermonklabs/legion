@@ -141,6 +141,18 @@ web_test_shard(
 )
 
 bun_test(
+    name = "check_slow_rows_test",
+    size = "small",
+    srcs = ["e2e/tools/check-slow-rows.test.ts"],
+    bun_args = ["e2e/tools/check-slow-rows.test.ts"],
+    data = [
+        "e2e/tools/check-slow-rows.ts",
+        "web/src/__tests__/strip-comments.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "stub_recordings_test",
     size = "small",
     srcs = ["e2e/stub/recordings-contract.test.ts"],

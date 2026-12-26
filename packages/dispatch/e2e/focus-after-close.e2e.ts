@@ -1,18 +1,19 @@
 /**
- * @stack real each row holds the real server's write and the read after it while it reads where
- * the focus goes as the control that held it leaves
+ * @stack real rows read where focus goes as an editor closes or an Inbox write removes its control,
+ * including a held refusal that restores the last thread
  */
 import { inboxThreadRow } from "@legion/contracts";
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
+import { tabTo } from "./focus";
 import { holdRequests } from "./held-press";
 import { inboxList, inboxPane, inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
 
@@ -233,6 +234,85 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
       });
     }
   }
+}
+
+for (const reader of ["stays on the Inbox list", "leaves for New message"] as const) {
+  const label = `a refused last-thread e-key dismiss when the reader ${reader}`;
+  // SLOW(>=2s): Seed a real Inbox thread and hold its dismiss until the keyboard focus is observed.
+  test(`${label} preserves focus after restoration`, async ({ page }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+    const id = replyRowId(await seedCommentThread(issue.key, "How far back?", "One hour."));
+    const path = new RegExp(`${dismissPath}$`);
+    const gate = Promise.withResolvers<void>();
+    let sent = 0;
+    const refuse = async (route: Route) => {
+      if (route.request().method() !== "POST") {
+        await route.fallback();
+        return;
+      }
+      sent += 1;
+      await gate.promise;
+      await route.fulfill({ json: { error: "not found" }, status: 404 });
+    };
+    await page.route(path, refuse);
+    try {
+      await page.goto("/");
+      const rows = inboxList(page).locator("[data-inbox-row]");
+      const row = inboxRow(page, id);
+      const fallback = inboxList(page).and(
+        page.getByRole("region", { exact: true, name: "Inbox list" })
+      );
+      const newMessage = page.getByRole("button", { exact: true, name: "New message" });
+      await expect(rows, `${label}: the seeded thread is the only row`).toHaveCount(1);
+      await expect(row, `${label}: the seeded thread is present`).toHaveCount(1);
+      await selectRow(page, id);
+      await row.focus();
+      await expect(row, `${label}: the row itself has focus before e`).toBeFocused();
+      await page.mouse.move(0, 0);
+      await page.keyboard.press("e");
+      await expect
+        .poll(() => sent, { message: `${label}: e sends one dismiss`, timeout: 1000 })
+        .toBe(1);
+      await expect(row, `${label}: the thread leaves while the dismiss is pending`).toHaveCount(0, {
+        timeout: 1000,
+      });
+      await expect(rows, `${label}: the pending dismiss empties the list`).toHaveCount(0, {
+        timeout: 1000,
+      });
+      await expectHandoff(page, fallback, `${label} while pending`);
+      if (reader === "leaves for New message") {
+        await tabTo(page, newMessage, "New message", 12, "Shift+Tab");
+        await expect(newMessage, `${label}: the reader left before the refusal`).toBeFocused({
+          timeout: 1000,
+        });
+      }
+      const answered = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" && new URL(response.url()).pathname === dismissPath
+      );
+      gate.resolve();
+      const response = await answered;
+      expect(response.status(), `${label}: the dismiss is refused over HTTP`).toBe(404);
+      expect(await response.json(), `${label}: the refusal body reaches the browser`).toEqual({
+        error: "not found",
+      });
+      await expect(row, `${label}: the same thread is restored`).toHaveCount(1);
+      await expect(rows, `${label}: restoration leaves exactly the seeded thread`).toHaveCount(1);
+      await expect(
+        page.getByRole("alert").filter({ hasText: "not found" }),
+        `${label}: the refusal is shown`
+      ).toBeVisible();
+      const target = reader === "stays on the Inbox list" ? fallback : newMessage;
+      await expect(target, `${label}: the current focus target is connected`).toBeAttached();
+      await expectHandoff(page, target, `${label} after restoration`);
+      expect(sent, `${label}: restoration sends no second dismiss`).toBe(1);
+    } finally {
+      gate.resolve();
+      await page.unroute(path, refuse);
+    }
+  });
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {

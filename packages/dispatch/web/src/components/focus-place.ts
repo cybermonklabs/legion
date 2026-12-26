@@ -767,6 +767,26 @@ export function focusedOutOfSight(): boolean {
 
 const HELD = '[aria-disabled="true"], :disabled';
 
+const NATIVE_INTERACTIVE = [
+  "a[href]",
+  "audio[controls]",
+  "button",
+  "details",
+  "embed",
+  "iframe",
+  "img[usemap]",
+  'input:not([type="hidden"])',
+  "label",
+  "select",
+  "textarea",
+  "video[controls]",
+].join(", ");
+
+function nativePressTarget(target: Element): Element {
+  const nearest = target.closest(NATIVE_INTERACTIVE);
+  return nearest instanceof HTMLLabelElement ? (nearest.control ?? target) : target;
+}
+
 function isPress(event: Event): event is Event & { readonly target: Element } {
   const { target } = event;
   if (!(target instanceof Element)) return false;
@@ -845,13 +865,12 @@ export function armHandOff(
   root?: Element,
   rows?: () => readonly Element[]
 ): void {
-  const control = pressed.matches(ROW_CONTROL)
-    ? pressed
-    : (pressed.closest(ROW_CONTROL) ?? pressed);
+  const target = nativePressTarget(pressed);
+  const control = target.matches(ROW_CONTROL) ? target : (target.closest(ROW_CONTROL) ?? target);
   const before = armed;
   if (
     before !== null &&
-    (before.control === control || before.holds(pressed) || before.blankInBar(pressed))
+    (before.control === control || before.holds(target) || before.blankInBar(target))
   ) {
     if (root !== undefined) before.addRoot(root, rows);
     return;
@@ -1223,13 +1242,9 @@ function armPress(
     }
     return false;
   };
-  const onPointer = ({ target }: PointerEvent) => {
-    if (
-      !(
-        target instanceof Element &&
-        (control.contains(target) || holds(target) || blankInBar(target))
-      )
-    ) {
+  const onPointer = (event: PointerEvent) => {
+    const target = event.target instanceof Element ? nativePressTarget(event.target) : null;
+    if (target === null || !(control.contains(target) || holds(target) || blankInBar(target))) {
       end();
     } else if (control.contains(target) || blankInBar(target)) {
       pointed = null;

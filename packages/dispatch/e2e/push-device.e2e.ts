@@ -3,7 +3,7 @@ import { createECDH } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { expect, type Page, type Worker } from "@playwright/test";
+import { type BrowserContext, expect, type Page, type Route, type Worker } from "@playwright/test";
 import { devSignInPath } from "./api";
 import type { FakePushSubscription } from "./fake-push";
 import { tabTo } from "./focus";
@@ -21,9 +21,16 @@ import {
   subscriptionCount,
   waitForRegistration,
 } from "./push-browser-fixture";
-import { pushTest } from "./push-rig";
+import { type PushRig, pushTest } from "./push-rig";
 import { navigateInApp } from "./sends";
 import { failBuildScript } from "./shell";
+
+declare global {
+  interface Window {
+    __dispatchPushPermissionRequests?: number;
+    __dispatchPushSettingsLeft?: boolean;
+  }
+}
 
 pushTest.use({ channel: "chromium" });
 
@@ -565,6 +572,281 @@ pushTest(
   }
 );
 
+async function recordPushPermissionRequests(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    const ask = Notification.requestPermission.bind(Notification);
+    Notification.requestPermission = () => {
+      window.__dispatchPushPermissionRequests = (window.__dispatchPushPermissionRequests ?? 0) + 1;
+      return ask();
+    };
+  });
+}
+
+async function prepareSubscribeRefusal(context: BrowserContext, rig: PushRig) {
+  await context.grantPermissions(["notifications"], { origin: rig.origin });
+  await recordPushPermissionRequests(context);
+  await stubSubscribe(context, await newSubscription(rig.push));
+  const page = await context.newPage();
+  const url = /\/api\/v2\/me\/push-subscriptions$/;
+  const gate = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<number>();
+  const answers: Promise<void>[] = [];
+  let posts = 0;
+  const handler = (route: Route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts += 1;
+    held.resolve(performance.now());
+    const answer = gate.promise.then(() =>
+      route.fulfill({
+        status: 404,
+        json: { code: "PUSH_OFF", error: "Push is off on this server." },
+      })
+    );
+    answers.push(answer);
+    return answer;
+  };
+  await page.route(url, handler);
+  return {
+    page,
+    held: held.promise,
+    posts: () => posts,
+    permissionRequests: () => page.evaluate(() => window.__dispatchPushPermissionRequests ?? 0),
+    refuse: () => gate.resolve(),
+    release: async () => {
+      gate.resolve();
+      await page.unroute(url, handler);
+      await Promise.all(answers);
+    },
+  };
+}
+
+// SLOW(>=2s): Loads real Settings, holds its subscribe POST through a native label press, then observes refusal focus.
+pushTest(
+  "Notify me on this device keeps its press through a held label click and hands focus on when push is off",
+  async ({ browser, rig }, info) => {
+    const context = await signInAt(browser, rig.origin);
+    try {
+      const refusal = await prepareSubscribeRefusal(context, rig);
+      const { page } = refusal;
+      try {
+        await page.goto(`${rig.origin}${settings}`);
+        const toggle = page.getByRole("checkbox", {
+          name: "Notify me on this device",
+          exact: true,
+        });
+        const save = page.getByRole("button", { name: "Save Legion daemon", exact: true });
+        await expect(toggle).toBeEnabled();
+        await expect(toggle).not.toBeChecked();
+        await expect(save).toBeVisible();
+        await expect(save).toBeEnabled();
+        await expect(save).not.toHaveAttribute("aria-disabled", "true");
+        await save.scrollIntoViewIfNeeded();
+        const survivor = await captureControl(save, "Save Legion daemon");
+        await tabTo(page, toggle, "Notify me on this device", 40, "Shift+Tab");
+        const box = await captureControl(toggle, "Notify me on this device");
+        await page.keyboard.press("Space");
+        await expect.poll(refusal.posts, { message: "Space sends one subscribe POST" }).toBe(1);
+        const heldAt = await refusal.held;
+        await afterPress(page);
+        await expectRetainedFocus(box, "Notify me on this device while its subscribe runs");
+        await expect(toggle).toHaveAttribute("aria-disabled", "true");
+        await expect(toggle).toHaveAccessibleDescription("Turning on…");
+        expect(await box.evaluate((node) => node.matches(":disabled"))).toBe(false);
+        await expect(toggle).not.toBeChecked();
+        expect(await refusal.permissionRequests(), "Space makes one permission request").toBe(1);
+
+        const label = page.locator("label").filter({ has: toggle });
+        await expect(label).toHaveCount(1);
+        expect(
+          await label.evaluate(
+            (node, control) => node instanceof HTMLLabelElement && node.control === control,
+            box
+          ),
+          "the native label belongs to the captured checkbox"
+        ).toBe(true);
+        const hit = await label.evaluate((node, control) => {
+          const text = [...node.childNodes].find(
+            (child) =>
+              child.nodeType === Node.TEXT_NODE &&
+              child.textContent?.trim() === "Notify me on this device"
+          );
+          if (!text) throw new Error("The native label has no notification text node");
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const rect = [...range.getClientRects()].find(
+            (drawn) => drawn.width > 0 && drawn.height > 0
+          );
+          if (!rect) throw new Error("The native label text has no drawn rectangle");
+          const x = rect.x + rect.width / 2;
+          const y = rect.y + rect.height / 2;
+          const target = document.elementFromPoint(x, y);
+          return { x, y, onLabel: target === node, onCheckbox: target === control };
+        }, box);
+        expect(hit.onLabel, "the pointer hits the native label's text").toBe(true);
+        expect(hit.onCheckbox, "the pointer does not hit the checkbox").toBe(false);
+        await page.mouse.click(hit.x, hit.y);
+        await afterPress(page);
+        expect(
+          await toggle.evaluate((node, control) => node === control, box),
+          "the label press retains the captured checkbox"
+        ).toBe(true);
+        await expectRetainedFocus(box, "Notify me on this device after its held label press");
+        await expect(toggle).toHaveAttribute("aria-disabled", "true");
+        await expect(toggle).toHaveAccessibleDescription("Turning on…");
+        expect(await box.evaluate((node) => node.matches(":disabled"))).toBe(false);
+        await expect(toggle).not.toBeChecked();
+        expect(
+          await refusal.permissionRequests(),
+          "the held label press makes no new permission request"
+        ).toBe(1);
+        expect(refusal.posts(), "the held label press sends no second subscribe POST").toBe(1);
+        await expect(save).toBeInViewport();
+        const answered = page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname === "/api/v2/me/push-subscriptions"
+        );
+        const heldMs = performance.now() - heldAt;
+        refusal.refuse();
+        const response = await answered;
+        const responseMs = performance.now() - heldAt;
+        const body: unknown = await response.json();
+        await info.attach("push-off-refusal", {
+          body: JSON.stringify({
+            heldMs,
+            responseMs,
+            status: response.status(),
+            body,
+          }),
+          contentType: "application/json",
+        });
+        expect(heldMs, "the POST is refused before its 15,000 ms deadline").toBeLessThan(15_000);
+        expect(responseMs, "the browser receives PUSH_OFF before its write deadline").toBeLessThan(
+          15_000
+        );
+        expect(response.status()).toBe(404);
+        expect(body).toEqual({ code: "PUSH_OFF", error: "Push is off on this server." });
+        await expect(toggle).toHaveCount(0);
+        expect(
+          await box.evaluate((node) => node.isConnected),
+          "the pressed checkbox detaches"
+        ).toBe(false);
+        await expect(page.getByRole("heading", { name: "Phone notifications" })).toHaveCount(0);
+        await afterPress(page);
+        await expect(save).toBeVisible();
+        await expect(save).toBeInViewport();
+        await expect(save).toBeEnabled();
+        await expect(save).not.toHaveAttribute("aria-disabled", "true");
+        expect(await save.evaluate((node, control) => node === control, survivor)).toBe(true);
+        await expect
+          .poll(
+            () => survivor.evaluate((node) => node.isConnected && node === document.activeElement),
+            { message: "PUSH_OFF hands focus to the captured Save Legion daemon control" }
+          )
+          .toBe(true);
+        expect(await refusal.permissionRequests(), "only one permission request was made").toBe(1);
+        expect(refusal.posts(), "only one subscribe POST was sent").toBe(1);
+        expect(await subscriptionCount(rig)).toBe("0");
+      } finally {
+        await refusal.release();
+      }
+    } finally {
+      await context.close();
+    }
+  }
+);
+
+// SLOW(>=2s): Loads real Settings and observes the held subscribe refusal and focus hand-off.
+pushTest(
+  "Notify me on this device hands focus on when its subscribe is refused as off",
+  async ({ browser, rig }, info) => {
+    const context = await signInAt(browser, rig.origin);
+    try {
+      const refusal = await prepareSubscribeRefusal(context, rig);
+      const { page } = refusal;
+      try {
+        await page.goto(`${rig.origin}${settings}`);
+        const toggle = page.getByRole("checkbox", {
+          name: "Notify me on this device",
+          exact: true,
+        });
+        const save = page.getByRole("button", { name: "Save Legion daemon", exact: true });
+        await expect(toggle).toBeEnabled();
+        await expect(toggle).not.toBeChecked();
+        await expect(save).toBeVisible();
+        await expect(save).toBeEnabled();
+        await expect(save).not.toHaveAttribute("aria-disabled", "true");
+        await save.scrollIntoViewIfNeeded();
+        const survivor = await captureControl(save, "Save Legion daemon");
+        await tabTo(page, toggle, "Notify me on this device", 40, "Shift+Tab");
+        const box = await captureControl(toggle, "Notify me on this device");
+        await page.keyboard.press("Space");
+        await expect.poll(refusal.posts, { message: "Space sends one subscribe POST" }).toBe(1);
+        const heldAt = await refusal.held;
+        await afterPress(page);
+        await expectRetainedFocus(box, "Notify me on this device while its subscribe runs");
+        await expect(toggle).toHaveAttribute("aria-disabled", "true");
+        await expect(toggle).toHaveAccessibleDescription("Turning on…");
+        expect(await box.evaluate((node) => node.matches(":disabled"))).toBe(false);
+        await expect(toggle).not.toBeChecked();
+        expect(await refusal.permissionRequests(), "Space makes one permission request").toBe(1);
+        expect(refusal.posts(), "Space sends no second subscribe POST").toBe(1);
+        await expect(save).toBeInViewport();
+        const answered = page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname === "/api/v2/me/push-subscriptions"
+        );
+        const heldMs = performance.now() - heldAt;
+        refusal.refuse();
+        const response = await answered;
+        const responseMs = performance.now() - heldAt;
+        const body: unknown = await response.json();
+        await info.attach("push-off-refusal", {
+          body: JSON.stringify({
+            heldMs,
+            responseMs,
+            status: response.status(),
+            body,
+          }),
+          contentType: "application/json",
+        });
+        expect(heldMs, "the POST is refused before its 15,000 ms deadline").toBeLessThan(15_000);
+        expect(responseMs, "the browser receives PUSH_OFF before its write deadline").toBeLessThan(
+          15_000
+        );
+        expect(response.status()).toBe(404);
+        expect(body).toEqual({ code: "PUSH_OFF", error: "Push is off on this server." });
+        await expect(toggle).toHaveCount(0);
+        expect(
+          await box.evaluate((node) => node.isConnected),
+          "the pressed checkbox detaches"
+        ).toBe(false);
+        await expect(page.getByRole("heading", { name: "Phone notifications" })).toHaveCount(0);
+        await afterPress(page);
+        await expect(save).toBeVisible();
+        await expect(save).toBeInViewport();
+        await expect(save).toBeEnabled();
+        await expect(save).not.toHaveAttribute("aria-disabled", "true");
+        expect(await save.evaluate((node, control) => node === control, survivor)).toBe(true);
+        await expect
+          .poll(
+            () => survivor.evaluate((node) => node.isConnected && node === document.activeElement),
+            { message: "PUSH_OFF hands focus to the captured Save Legion daemon control" }
+          )
+          .toBe(true);
+        expect(await refusal.permissionRequests(), "only one permission request was made").toBe(1);
+        expect(refusal.posts(), "only one subscribe POST was sent").toBe(1);
+        expect(await subscriptionCount(rig)).toBe("0");
+      } finally {
+        await refusal.release();
+      }
+    } finally {
+      await context.close();
+    }
+  }
+);
+
 // SLOW(>=2s): Holds the subscribe request while Settings is left and opened again, and walks the keyboard to the box twice.
 pushTest(
   "Notify me on this device, pressed by Space while its subscribe request is held, keeps the focus, says Turning on… and stays held when Settings is opened again",
@@ -572,20 +854,11 @@ pushTest(
     const context = await signInAt(browser, rig.origin);
     try {
       await context.grantPermissions(["notifications"], { origin: rig.origin });
-      await context.addInitScript(() => {
-        const ask = Notification.requestPermission.bind(Notification);
-        Notification.requestPermission = () => {
-          Reflect.set(
-            window,
-            "changesStarted",
-            Number(Reflect.get(window, "changesStarted") ?? 0) + 1
-          );
-          return ask();
-        };
-      });
+      await recordPushPermissionRequests(context);
       await stubSubscribe(context, await newSubscription(rig.push));
       const page = await context.newPage();
-      const changesStarted = () => page.evaluate(() => Reflect.get(window, "changesStarted") ?? 0);
+      const permissionRequests = () =>
+        page.evaluate(() => window.__dispatchPushPermissionRequests ?? 0);
       await page.goto(`${rig.origin}${settings}`);
       const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
       await expect(toggle).toBeEnabled();
@@ -595,30 +868,37 @@ pushTest(
         const box = await captureControl(toggle, "Notify me on this device");
         await page.keyboard.press("Space");
         await expect.poll(held.count, { message: "Space sends one subscribe request" }).toBe(1);
-        expect(await changesStarted(), "Space starts one change").toBe(1);
+        expect(await permissionRequests(), "Space makes one permission request").toBe(1);
         await afterPress(page);
         await expectRetainedFocus(box, "Notify me on this device while its change runs");
         await expect(toggle).toHaveAttribute("aria-disabled", "true");
         await expect(toggle).toHaveAccessibleDescription("Turning on…");
         await page.keyboard.press("Space");
         await afterPress(page);
-        expect(await changesStarted(), "a second Space starts no change").toBe(1);
+        expect(await permissionRequests(), "a second Space makes no new permission request").toBe(
+          1
+        );
         await expectRetainedFocus(box, "Notify me on this device after its second Space");
 
-        await page.evaluate(() => Reflect.set(window, "settingsLeft", true));
+        await page.evaluate(() => {
+          window.__dispatchPushSettingsLeft = true;
+        });
         await navigateInApp(page, "/");
         await expect(toggle).toHaveCount(0);
         await page.goBack();
         await expect(toggle).toHaveAttribute("aria-disabled", "true");
         expect(
-          await page.evaluate(() => Reflect.get(window, "settingsLeft")),
+          await page.evaluate(() => window.__dispatchPushSettingsLeft),
           "Settings is opened again in the same document"
         ).toBe(true);
         await expect(toggle).toHaveAccessibleDescription("Turning on…");
-        await tabTo(page, toggle, "the box opened again", 40, "Shift+Tab");
+        await tabTo(page, toggle, "the box opened again", 40);
         await page.keyboard.press("Space");
         await afterPress(page);
-        expect(await changesStarted(), "Space on the box opened again starts no change").toBe(1);
+        expect(
+          await permissionRequests(),
+          "Space on the box opened again makes no new permission request"
+        ).toBe(1);
       } finally {
         await held.release();
       }

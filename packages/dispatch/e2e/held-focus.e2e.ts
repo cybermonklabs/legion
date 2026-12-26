@@ -32,6 +32,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { openAskRecipients } from "./ask-card";
+import { openBoardPages } from "./board-seed";
 import { blockId } from "./editor";
 import {
   expiredCredentialRequest,
@@ -1377,30 +1378,9 @@ test("Margin issue Retry keeps keyboard focus and says it is busy while retrying
 test("Board Load more keeps keyboard focus and says it is busy while it reads the next page", async ({
   page,
 }) => {
-  await createProject({ key: "PAGE", name: "Board pages" });
-  await sql(`
-    insert into issues (key, project_key, number, title, status, created_by, rank)
-    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
-           lpad(n::text, 7, '0')
-      from generate_series(1, 52) n
-  `);
-  await page.addInitScript(() =>
-    localStorage.setItem("dispatch.project.issue-view:alice", "board")
-  );
-  await page.goto("/projects/PAGE/issues");
-  const todo = page
-    .getByRole("region", { name: "Project board", exact: true })
-    .getByRole("region", { name: "Todo", exact: true });
-  await expect(todo.getByRole("article"), "Board Load more: the first page is drawn").toHaveCount(
-    50
-  );
+  const { holdPageAt, todo } = await openBoardPages(page, 52);
   const label = "Board Load more";
-  const held = await holdRequests(
-    page,
-    "GET",
-    /\/api\/v2\/projects\/PAGE\/issues\?/,
-    (request) => new URL(request.url()).searchParams.get("offset") === "50"
-  );
+  const held = await holdPageAt(50);
   try {
     const control = await captureControl(button(todo, "Load more Todo cards"), label);
     await control.focus();

@@ -1,12 +1,19 @@
 import { expect, mock, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
-import { pressIsArmedOwn } from "./focus-place";
+import {
+  ARM_ON_PRESS,
+  pressIsArmedOwn,
+  pressLive,
+  pressOfWrite,
+  pressWriteOut,
+  type WritePress,
+} from "./focus-place";
 import {
   heldChoice,
   heldField,
@@ -253,6 +260,150 @@ test.each([
   } finally {
     disarm();
     view.unmount();
+  }
+});
+
+function HeldLabelChoice({
+  answer,
+  association,
+  child,
+  write,
+}: {
+  readonly answer: Promise<void>;
+  readonly association: "implicit" | "explicit";
+  readonly child: boolean;
+  readonly write: (press: WritePress) => void;
+}): ReactNode {
+  const id = useId();
+  const [pending, setPending] = useState(false);
+  const [done, setDone] = useState(false);
+  const held = useHeldThroughAnswer(pending);
+  const choiceProps = {
+    ...heldChoice(held, () => {
+      const press = pressOfWrite();
+      const writeOut = pressWriteOut(press);
+      write(press);
+      setPending(true);
+      void answer.then(() => {
+        setPending(false);
+        setDone(true);
+        writeOut();
+      });
+    }),
+    "aria-label": "Include",
+    checked: false,
+    id,
+    type: "checkbox",
+  } as const;
+  const text = child ? <span>Include</span> : "Include";
+  return (
+    <main {...ARM_ON_PRESS}>
+      <button type="button">Back</button>
+      <input aria-label="Notes" />
+      {done ? null : association === "implicit" ? (
+        <label>
+          <input {...choiceProps} />
+          {text}
+        </label>
+      ) : (
+        <>
+          <input {...choiceProps} />
+          <label htmlFor={id}>{text}</label>
+        </>
+      )}
+    </main>
+  );
+}
+
+test.each([
+  [
+    "heldChoice keeps its write's original press through a repeated input click in a label",
+    "implicit",
+    "input",
+  ],
+  [
+    "heldChoice keeps its write's original press through an implicit label click",
+    "implicit",
+    "label",
+  ],
+  [
+    "heldChoice keeps its write's original press through an explicit label click",
+    "explicit",
+    "label",
+  ],
+  [
+    "heldChoice keeps its write's original press through a noninteractive child of its label",
+    "implicit",
+    "child",
+  ],
+] as const)("%s", async (_name, association, hit) => {
+  const answer = Promise.withResolvers<void>();
+  const writes: WritePress[] = [];
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <HeldLabelChoice
+      answer={answer.promise}
+      association={association}
+      child={hit === "child"}
+      write={(press) => writes.push(press)}
+    />
+  );
+  const clicks: (EventTarget | null)[] = [];
+  const captureClick = ({ target }: Event) => {
+    clicks.push(target);
+  };
+  view.container.addEventListener("click", captureClick, true);
+  try {
+    const back = screen.getByRole("button", { name: "Back" });
+    const box = screen.getByRole("checkbox", { name: "Include" });
+    const label = view.container.querySelector("label");
+    if (label === null) throw new Error("the held choice needs its native label");
+    expect(label.control).toBe(box);
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(box);
+    await user.keyboard(" ");
+    await afterFrameAndTasks();
+    expect(writes).toHaveLength(1);
+    const press = writes[0];
+    expect(press).not.toBeNull();
+    expect(pressOfWrite()).toBe(press);
+    expect(pressLive(press)).toBe(true);
+    expect(pressIsArmedOwn(box)).toBe(true);
+    expect(box).toHaveAttribute("aria-disabled", "true");
+    expect(box).not.toBeDisabled();
+    expect(box).not.toBeChecked();
+    clicks.length = 0;
+    const target =
+      hit === "input"
+        ? box
+        : hit === "child"
+          ? screen.getByText("Include", { selector: "span" })
+          : label;
+    await user.click(target);
+    expect(clicks).toEqual(hit === "input" ? [box] : [target, box]);
+    expect(pressOfWrite()).toBe(press);
+    expect(pressLive(press)).toBe(true);
+    expect(pressIsArmedOwn(box)).toBe(true);
+    expect(writes).toHaveLength(1);
+    expect(box).not.toBeChecked();
+    expect(document.activeElement).toBe(box);
+    await afterFrameAndTasks();
+    expect(pressLive(press)).toBe(true);
+    expect(writes).toHaveLength(1);
+    expect(box).not.toBeChecked();
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    expect(box).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(back);
+  } finally {
+    await act(async () => answer.resolve());
+    view.container.removeEventListener("click", captureClick, true);
+    disarm();
+    view.unmount();
+    stopFocusFixup();
   }
 });
 

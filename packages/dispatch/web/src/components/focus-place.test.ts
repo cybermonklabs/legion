@@ -29,7 +29,9 @@ import {
   holdHandOff,
   landNearest,
   pressArmed,
+  pressLive,
   pressOfWrite,
+  pressWriteOut,
   returnFromPlaceOf,
   scrollToNearest,
   useFocusLossOwner,
@@ -1027,6 +1029,113 @@ test("another key, a pointer press or a Tab out of the press's region disarms it
     "a pointer press on the page": "the page",
     "another key": "the page",
     "nothing after the press": "Before",
+  });
+});
+
+test.each([
+  [
+    "a pointer press on a held input keeps its original press",
+    '<label><input id="held" type="checkbox" data-press>Include</label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on an implicit label keeps its held input's original press",
+    '<label data-press><input id="held" type="checkbox">Include</label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on an explicit label keeps its held input's original press",
+    '<input id="held" type="checkbox"><label for="held" data-press>Include</label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on an implicit label's noninteractive child keeps its held input's original press",
+    '<label><input id="held" type="checkbox"><span data-press>Include</span></label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on an explicit label's noninteractive child keeps its held input's original press",
+    '<input id="held" type="checkbox"><label for="held"><span data-press>Include</span></label>',
+    "held",
+    true,
+  ],
+  [
+    "a pointer press on a wrapping label whose for names another control ends the held input's original press",
+    '<input id="other" type="checkbox"><label for="other" data-press><input id="held" type="checkbox">Other</label>',
+    "other",
+    false,
+  ],
+  [
+    "a pointer press on an unassociated label ends the held input's original press",
+    '<input id="held" type="checkbox"><label data-press>Unassociated</label>',
+    null,
+    false,
+  ],
+  [
+    "a pointer press on another control's label ends the held input's original press",
+    '<input id="held" type="checkbox"><input id="other" type="checkbox"><label for="other" data-press>Other</label>',
+    "other",
+    false,
+  ],
+  [
+    "a pointer press on a label's tabindex=-1 link ends the held input's original press",
+    '<label><input id="held" type="checkbox"><a href="#elsewhere" tabindex="-1" data-press>Elsewhere</a></label>',
+    "held",
+    false,
+  ],
+  [
+    "a pointer press on a label's tabindex=-1 link's child ends the held input's original press",
+    '<label><input id="held" type="checkbox"><a href="#elsewhere" tabindex="-1"><span data-press>Elsewhere</span></a></label>',
+    "held",
+    false,
+  ],
+  [
+    "a pointer press on a label's tabindex=-1 button ends the held input's original press",
+    '<label><input id="held" type="checkbox"><button type="button" tabindex="-1" data-press>Other</button></label>',
+    "held",
+    false,
+  ],
+  [
+    "a pointer press on a label's tabindex=-1 button's child ends the held input's original press",
+    '<label><input id="held" type="checkbox"><button type="button" tabindex="-1"><span data-press>Other</span></button></label>',
+    "held",
+    false,
+  ],
+] as const)("%s", async (_name, markup, associated, kept) => {
+  await inMain(["Back"], async (main) => {
+    const host = document.createElement("div");
+    host.innerHTML = markup;
+    main.append(host);
+    const control = host.querySelector<HTMLInputElement>("#held");
+    const label = host.querySelector("label");
+    const target = host.querySelector<HTMLElement>("[data-press]");
+    if (control === null || label === null || target === null) {
+      throw new Error("the label fixture needs its held input, label and pointer target");
+    }
+    expect(label.control?.id ?? null).toBe(associated);
+    control.focus();
+    armHeldControl(control);
+    const press = pressOfWrite();
+    const answered = pressWriteOut(press);
+    try {
+      control.setAttribute("aria-disabled", "true");
+      await frameAndTasks();
+      expect(press).not.toBeNull();
+      expect(pressLive(press)).toBe(true);
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      expect(pressLive(press)).toBe(kept);
+      expect(pressOfWrite()).toBe(kept ? press : null);
+      expect(causedByReader(control)).toBe(kept);
+      control.remove();
+      await frameAndTasks();
+      expect(landing()).toBe(kept ? "Back" : "the page");
+    } finally {
+      answered();
+    }
   });
 });
 

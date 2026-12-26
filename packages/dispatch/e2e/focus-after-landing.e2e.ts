@@ -18,6 +18,7 @@ import {
   snoozeAsk,
   withOpenedAsk,
 } from "./api";
+import { openBoardPages } from "./board-seed";
 import { row } from "./dismissed-view";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import {
@@ -232,33 +233,6 @@ test("Margin issue Retry of a first failed read hands focus on when its error di
     await held.release();
   }
 });
-
-async function openBoardPages(page: Page, cards: number) {
-  await createProject({ key: "PAGE", name: "Board pages" });
-  await sql(`
-    insert into issues (key, project_key, number, title, status, created_by, rank)
-    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
-           lpad(n::text, 7, '0')
-      from generate_series(1, ${cards}) n
-  `);
-  await page.addInitScript(() =>
-    localStorage.setItem("dispatch.project.issue-view:alice", "board")
-  );
-  await page.goto("/projects/PAGE/issues");
-  const todo = page
-    .getByRole("region", { name: "Project board", exact: true })
-    .getByRole("region", { name: "Todo", exact: true });
-  await expect(todo.getByRole("article"), "the Board draws its first page").toHaveCount(50);
-  const more = todo.getByRole("button", { name: /Load(?:ing)? more Todo cards/ });
-  const holdPageAt = (offset: number) =>
-    holdRequests(
-      page,
-      "GET",
-      /\/api\/v2\/projects\/PAGE\/issues\?/,
-      (request) => new URL(request.url()).searchParams.get("offset") === String(offset)
-    );
-  return { holdPageAt, more, todo };
-}
 
 async function tabFromLastCardToLoadMore(page: Page, todo: Locator, more: Locator) {
   const last = todo.getByRole("article").last();

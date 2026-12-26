@@ -1251,6 +1251,15 @@ server for every row of its stack, so the project sets `default: false`, `worker
 
 ## The tools that measure the suite
 
+`bun e2e/tools/check-slow-rows.ts <whole-file-report.json>` checks the [browser-row speed rule](../../../docs/testing/a-dispatch-browser-row.md): a row at or above 2,000 ms needs a `// SLOW(>=2s): <why>` marker.
+At the default threshold, a marker is stale when every row it covers ran below 1,500 ms.
+The checker recognizes direct `test` calls, local aliases from `test.extend` and `stubbed`, and the local named value import of `pushTest` from exactly `./push-rig`, including `as` renames and multiline imports.
+Type-only imports and imports from other sources do not make test aliases.
+A marker covers its test call or describe block, not an adjacent call outside it.
+Use a whole-file report for every file it includes: a filtered report omits rows but still judges all markers in each included file, falsely marking omitted rows stale.
+The deterministic fixtures in `bun run test:harness e2e/tools/check-slow-rows.test.ts`, also owned by `//packages/dispatch:check_slow_rows_test`, prove marker pairing and threshold boundaries, not actual browser speed.
+Judge actual durations with the whole-file browser report; fix missing or stale markers under the browser-row rule rather than suppressing the checker.
+
 For a current commit, run the Bazel targets that own the browser tests on a Linux x86_64 build machine or submit those labels to the [build service](../../../docs/testing/running-tests-with-bazel.md). The targets declare their tools and inputs; there is no separate browser runtime setup.
 `bun e2e/tools/lane-cost.ts --records <dir>` counts fresh browser rows from the saved target outputs and Bazel `TestResult` events. Add `--population <json>` with the index from the same run to check completeness or group by stack. A merged `--report` without records cannot satisfy either row-seconds budget. See [What a spec costs the browser lane](../../../docs/testing/what-a-spec-costs-the-browser-lane.md).
 With `--requests`, the tool joins each fresh row to its worker's request log. The legacy seed figures use navigation start, not first page load. They are diagnostic and do not satisfy the first-hook-to-first-load seed check; a browser archive without a page-load receipt leaves that interval unknown.

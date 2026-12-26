@@ -16,6 +16,8 @@ const testPattern = /^\s*test[.(]/u;
 const titlePattern = /^\s*test(?:\.[A-Za-z]+)*\(\s*(?<title>"(?:[^"\\]|\\.)*")/u;
 const aliasPattern = /^\s*const\s+(?<name>\w+)\s*=\s*(?:test\.extend|stubbed)\s*[<(]/u;
 const calleePattern = /^\s*(?<name>\w+)[.(]/u;
+const pushImportPattern = /^\s*import\s*\{([^}]+)\}\s*from\s*["']\.\/push-rig["']/gmu;
+const pushBindingPattern = /^\s*pushTest(?:\s+as\s+(?<name>\w+))?\s*$/u;
 
 export interface Row {
   readonly project: string;
@@ -100,8 +102,15 @@ function asTestCall(line: string, aliases: ReadonlySet<string>): string {
 export function markersIn(file: string, source: string): readonly Marker[] {
   const lines = source.split("\n");
   if (!lines.some((line) => markerPattern.test(line))) return [];
-  const code = stripComments(source, file).split("\n");
+  const stripped = stripComments(source, file);
+  const code = stripped.split("\n");
   const aliases = new Set(code.flatMap((line) => aliasPattern.exec(line)?.groups?.name ?? []));
+  for (const [, bindings] of stripped.matchAll(pushImportPattern)) {
+    for (const binding of bindings.split(",")) {
+      const imported = pushBindingPattern.exec(binding);
+      if (imported !== null) aliases.add(imported.groups?.name ?? "pushTest");
+    }
+  }
   const markers: Marker[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     const reason = markerPattern.exec(lines[index])?.groups?.reason;

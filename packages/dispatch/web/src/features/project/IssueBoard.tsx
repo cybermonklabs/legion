@@ -177,7 +177,7 @@ const BoardColumnView = memo(function BoardColumnView({
       {read.hasMore ? (
         // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
         <button
-          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+          // biome-ignore lint/plugin/literal-style: a rounded-xl corner outside the scale; the shared design's migration replaces it
           className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
           data-board-next
           {...heldPress(read.reading !== undefined, () => {
