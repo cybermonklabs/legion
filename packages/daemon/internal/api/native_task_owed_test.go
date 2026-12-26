@@ -26,7 +26,7 @@ func (a *taskOwedAuthority) WorkflowSnapshot(_ context.Context, issue string) (d
 func TestClaimOwedFollowsNativeTaskLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	h := newPauseHarness(t, pauseCapable())
+	h := newPauseHarness(t)
 	const issue, task, attempt = "LEGION-208", "check", "209db86a-35ed-4f17-a283-25dc38cccd76"
 	seedIssueAt(t, h.harness, issue, phase.Admitted)
 	worker := newLiveClaim(t, h.harness, issue, claim.RoleTester)
@@ -146,7 +146,7 @@ func TestClaimOwedFollowsNativeTaskLaunch(t *testing.T) {
 func TestClaimOwedReadsAnImportedLaunchWithoutPendingDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	h := newPauseHarness(t, pauseCapable())
+	h := newPauseHarness(t)
 	const issue, importID = "LEGION-209", "9d774929-dd26-4dee-b6ea-32ea949b3da7"
 	seedIssueAt(t, h.harness, issue, phase.Admitted)
 	worker := newLiveClaim(t, h.harness, issue, claim.RoleTester)
