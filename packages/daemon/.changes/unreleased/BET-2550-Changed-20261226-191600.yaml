@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  CI records disk blocks and inodes during pressure without interrupting builds. The candidate observer retains a before-build reading and reports available directory measurements with explicit gaps when evidence or publication is unavailable.
-time: 2026-12-26T19:16:00Z
-custom:
-  Issue: BET-2550
