@@ -76,6 +76,25 @@ case $command in
     esac
     ;;
   build) ;;
+  cquery)
+    # The configured graph's answer: one `<label>\t<file Bazel runs>` a line, which for these
+    # rules is the target's own path. The fault `cquery-fails` answers as a refused query does.
+    [ "$STUB_FAULT" != cquery-fails ] || { echo "stub bazel: the cquery is refused" >&2; exit 2; }
+    for argument in "$@"; do
+      case $argument in
+        --query_file=*)
+          python3 - "${argument#*=}" <<'PY'
+import re
+import sys
+
+for label in re.findall(r"//[^\s()]+", open(sys.argv[1]).read()):
+    package, _, name = label[2:].partition(":")
+    print(f"{label}\t{package}/{name}")
+PY
+          ;;
+      esac
+    done
+    ;;
   test)
     labels=()
     for argument in "$@"; do
@@ -296,6 +315,8 @@ check "complete: the undeclared outputs of a directory are copied" \
   "$(is "$(cat "$out/run-lists/__demo_alpha_test.txt")" "$(printf 'TestOne\nTestTwo')")"
 check "complete: the undeclared outputs of an archive are copied" \
   "$(is "$(cat "$out/run-lists/__demo_beta_test.shard.txt")" TestOne)"
+check "complete: the file Bazel runs for each target is gathered" \
+  "$(is "$(cat "$out/executables.tsv")" "$(printf '//demo:alpha_test\tdemo/alpha_test\n//demo:beta_test\tdemo/beta_test')")"
 check "complete: a request is written for each Go target" \
   "$(is "$(wc -l < "$out/census.jsonl")" 2)"
 check "complete: the cases scan reads the same requests" \
@@ -331,6 +352,10 @@ check "complete: the sharded listing sets the shard as the wrapper does" \
 
 cli_log=$(cat "$STUB_CLI_LOG")
 check "complete: the plan is made from the saved rules" "$(contains "$cli_log" "plan --rules $out/rules.jsonl")"
+check "complete: the plan reads the file Bazel runs for each target" \
+  "$(contains "$cli_log" "plan .*--executables $out/executables.tsv")"
+check "complete: the configured graph is asked with the flags of the run" \
+  "$(contains "$log" 'cquery --config=ci --nocache_test_results --test_arg=-test.v --output=starlark')"
 check "complete: the inventory reads every gathered file" \
   "$(contains "$cli_log" "build .*--census $out/census.jsonl.*--lists $out/lists")"
 check "complete: the inventory reads the hand-written list" \
@@ -372,6 +397,14 @@ check "listing-fails: the other listing is still written" \
   "$(test -s "$work/out-listing-fails/lists/__demo_alpha_test.txt" && echo true || echo false)"
 check "listing-fails: the inventory is still built" \
   "$(test -f "$work/out-listing-fails/inventory.json" && echo true || echo false)"
+
+collect cquery-fails 2 //demo:alpha_test //demo:beta_test
+check "cquery-fails: the refused query is named" \
+  "$(contains "$(cat "$work/out-cquery-fails/unknown.txt")" 'bazel cquery of the test executables failed')"
+check "cquery-fails: the plan is given no answer of the configured graph" \
+  "$(is "$(grep -c '^plan ' "$STUB_CLI_LOG") $(grep -c '^plan .*--executables' "$STUB_CLI_LOG" || true)" '1 0')"
+check "cquery-fails: no empty answer is left behind" \
+  "$(test ! -e "$work/out-cquery-fails/executables.tsv" && echo true || echo false)"
 
 collect nothing 2 //demo:alpha_test
 check "nothing: the run says it gathered nothing" \

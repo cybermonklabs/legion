@@ -1006,5 +1006,49 @@ class UnreadTargetTests(unittest.TestCase):
                          if "the target is UNKNOWN" in row["detail"]])
 
 
+class ReportWriterTests(unittest.TestCase):
+    """Bazel writes a report only where the test wrote none, so a run whose reports came from
+    another writer than the inventory's did not report the same thing, whatever names it holds.
+    Each run is held to it, the reference as well as the run under test."""
+
+    def documents(self, inventory_writer, writers):
+        held = inventory(evidence_run="reference-run-invocation")
+        held["targets"] = [{"label": "//p:shell_test", "runner": "target", "status": "complete",
+                            "writer": inventory_writer, "executable": "p/shell_test", "tests": [
+                                {"name": "p/shell_test", "kind": "target",
+                                 "evidence": ["graph", "run"]}]}]
+        rows = []
+        for names in writers:
+            row = target("//p:shell_test", [("p/shell_test", "pass")])
+            row["writers"] = names
+            rows.append(row)
+        return held, rows
+
+    def test_a_run_of_the_other_writer_is_a_finding(self):
+        held, (row,) = self.documents("bazel", [["test"]])
+        document = compare.compare(held, [observations([row])],
+                                   references=[observations([row], run="reference-run",
+                                                            role="reference")])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(kinds(document) & {"observation-writer", "reference-writer"},
+                         {"observation-writer", "reference-writer"})
+
+    def test_a_run_of_the_writer_the_inventory_names_passes(self):
+        held, (row,) = self.documents("bazel", [["bazel"]])
+        document = compare.compare(held, [observations([row])],
+                                   references=[observations([row], run="reference-run",
+                                                            role="reference")])
+        self.assertEqual(document["verdict"], "pass", document["findings"])
+
+    def test_a_run_that_says_nothing_of_its_writer_is_a_finding(self):
+        held, (row,) = self.documents("bazel", [[]])
+        del row["writers"]
+        document = compare.compare(held, [observations([row])],
+                                   references=[observations([row], run="reference-run",
+                                                            role="reference")])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("observation-writer", kinds(document))
+
+
 if __name__ == "__main__":
     unittest.main()

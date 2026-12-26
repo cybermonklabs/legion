@@ -862,6 +862,14 @@ class ReportWriterTests(unittest.TestCase):
     def test_a_report_the_test_wrote_is_the_tests(self):
         self.assertEqual(self.writer(TEST_WROTE), "test")
 
+    def test_a_report_of_one_case_with_no_run_status_is_the_tests(self):
+        """Bazel's own report carries the status of the whole run on its one case. A writer that
+        names its suite after its one case and gives it no status is no Bazel, and its name is
+        the test's own, which no rule of the graph gives."""
+        self.assertEqual(self.writer(
+            '<testsuites><testsuite name="p/shell_test" tests="1">'
+            '<testcase name="p/shell_test" time="1"/></testsuite></testsuites>'), "test")
+
     def test_a_go_report_of_one_case_is_the_tests(self):
         """One case and one suite is not enough: the case of Bazel's own report carries the run
         status of the whole test and no class name, and a converter's does neither."""
