@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "actor",
+    "at"
+  ],
+  "type": "object"
+}

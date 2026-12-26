@@ -1,0 +1,127 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+  annotations:
+    dispatch-loadtest/tier: __PG_TIER__
+spec:
+  serviceName: postgres
+  replicas: 1
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      dispatch-loadtest/run: __RUN_ID__
+      dispatch-loadtest/role: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __RUN_ID__
+        dispatch-loadtest/role: postgres
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        dispatch-loadtest/tier: __PG_TIER__
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: __PG_IMAGE__
+          args:
+            - -c
+            - max_connections=__PG_MAX_CONNECTIONS__
+            - -c
+            - shared_buffers=__PG_SHARED_BUFFERS__
+            - -c
+            - effective_cache_size=__PG_EFFECTIVE_CACHE_SIZE__
+            - -c
+            - work_mem=__PG_WORK_MEM__
+            - -c
+            - maintenance_work_mem=__PG_MAINTENANCE_WORK_MEM__
+            - -c
+            - max_wal_size=__PG_MAX_WAL_SIZE__
+            - -c
+            - track_commit_timestamp=on
+            - -c
+            - log_lock_waits=on
+            - -c
+            - jit=off
+            - -c
+            - pg_textsearch.compress_segments=off
+          env:
+            - name: POSTGRES_USER
+              value: dispatch
+            - name: POSTGRES_DB
+              value: dispatch
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/copy/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, dispatch, -d, dispatch, -h, 127.0.0.1]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: "__PG_CPU__"
+              memory: __PG_MEMORY__
+              ephemeral-storage: 2Gi
+            limits:
+              cpu: "__PG_CPU__"
+              memory: __PG_MEMORY__
+              ephemeral-storage: 2Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/copy
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/part-of: dispatch-loadtest
+          dispatch-loadtest/run: __RUN_ID__
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: __STORAGE_CLASS__
+        resources:
+          requests:
+            storage: __PG_VOLUME__

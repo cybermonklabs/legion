@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/me/reviews` now answers `carries_version` on a review that Dispatch carried forward to a later version: the version of the approval the person gave, the value `GET /api/v1/artifacts/{id}/reviews` answers for the same review.
+  Before, every row answered `carries_version: null`, a carried review included.
+  A review that is no carry still answers `null`.
+time: 2026-12-10T04:38:40Z
+custom:
+    Issue: INFRA-8072

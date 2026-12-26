@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `envoy-dispatch delivery-audit` runs the comment delivery audit from the image, with no psql:
+  `delivery-audit comments --from <RFC 3339> --to <RFC 3339>` writes `comments.sql`'s rows for the
+  half-open window, and `delivery-audit trace --comment <uuid>` writes `trace.sql`'s five results.
+  It reads the database `DATABASE_URL` names in one read-only transaction, migrates nothing, and
+  writes CSV in the bytes `psql --csv` writes, so `report.ts` and `tq receipts` read its output as
+  they read psql's. It exits 2 on a usage error (`--help` prints the usage) and 1 when
+  `DATABASE_URL` is missing or the database cannot be reached or read, with no password in what it
+  prints. The psql form in `internal/dispatch/deliveryaudit/README.md` stays.
+time: 2026-12-02T15:12:50Z
+custom:
+    Issue: delivery-audit-subcommand

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Under `Dispatch-Trees: 1`, the Inbox thread routes (`GET /api/v1/me/replies` and
+  `GET /api/v2/me/threads`) send `subject_piece: true` beside `subject_tree` when the subject is a
+  first line after the start of the root's text. The person routes
+  (`GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes`) send `title_piece: true` beside
+  `title_tree` in the same case. A U+FEFF at the start of such a line is text, not a byte order
+  mark, so the dashboard reads the line's references the same way as its tree. Before, the
+  dashboard read every subject and title as the start of its text, so a piece that began with
+  U+FEFF and then an issue key started a summary read of that key and drew no link. A request
+  without the header gets the same bytes as before. A dashboard reading an older server finds no
+  member and reads each line as whole, as before.
+time: 2026-12-13T09:55:00Z
+custom:
+    Issue: subject-extent

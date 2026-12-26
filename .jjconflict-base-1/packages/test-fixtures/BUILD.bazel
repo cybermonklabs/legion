@@ -1,0 +1,37 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    data = [
+        ":srcs",
+        "//packages/test-fixtures/sleep-rule:check-package.ts",
+        "//packages/test-fixtures/sleep-rule:check-policy.ts",
+        "//packages/test-fixtures/sleep-rule:list.ts",
+        "//packages/test-fixtures/sleep-rule:listed.ts",
+    ],
+    tools = ["node"],
+)
+
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**/*.ts"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [
+        "ARCHITECTURE.md",
+        "package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+all_files()

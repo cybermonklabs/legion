@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An earlier release matched a released claim's stalled wake by claim token rather than only by
+  issue and role, so one numbered agent's stalled wake did not mark another as stranded. The
+  current daemon no longer releases live claims for idle time or reports stranded claims.
+time: 2026-12-10T11:33:43Z
+custom:
+  Issue: pr6145

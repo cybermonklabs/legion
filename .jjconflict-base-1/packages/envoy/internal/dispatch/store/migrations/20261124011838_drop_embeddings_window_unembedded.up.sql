@@ -1,0 +1,37 @@
+-- 20261124011838_drop_embeddings_window_unembedded.up.sql
+-- replaces: 20261124011838_drop_embeddings_window_unembedded.up.sql sha256:f3d6d412c3566ec3c9688e7feb03561561a71ecfac400262492692f34ce8a938
+-- embeddings_window_unembedded, `embeddings (kind)` over the window rows with no vector of their
+-- current text (20261118011258), was one of the two indexes the coverage statement read the window
+-- kinds through until embeddings_window_unembedded_since (20261124011835), `embeddings (kind,
+-- dead, pending_since)` under the same predicate word for word, took its place. The coverage route
+-- reads kept counts now and probes the new index for the oldest lacking age, so the old index
+-- serves nothing and is write cost on every embed and window write.
+--
+-- Dropping it in the same release as the new index is safe while the release before this one
+-- still serves: its coverage statement ORs the two halves' predicates, which the two new indexes
+-- carry word for word, so the planner proves them as it proved the old two and reads the window
+-- rows through a BitmapOr of the new ones (embedqueue's planCoverage says why that is the one path
+-- it has). An index is not a shape the running code reads, so neither release loses an answer.
+--
+-- `drop index` takes ACCESS EXCLUSIVE on embeddings for the instant it unlinks the index, inside
+-- the runner's transaction; it reads and rewrites no row. RESTRICT, the default, drops no dependent
+-- object, and the catalog unlink's work does not grow with the table.
+--
+-- ACCESS EXCLUSIVE waits for every reader, so the drop sets its own SQL-local lock_timeout.
+-- Retries use the run's shared budget and selective reader-holding lock watch, as documented
+-- in internal/pgmigrate/doc.go and 20261120222733_drop_block_refs_to.up.sql.
+-- A stopped caller can leave a statement running at PostgreSQL; the drop waits while such a
+-- conflicting holder remains.
+-- The bound's cost is the one 20261120222733 names: under Recreate nothing serves while the drop
+-- waits, and where two builds serve at once its queued lock holds off the earlier build's reads
+-- and writes of embeddings for as long as it waits.
+--
+-- This is one of the four migrations that replace both coverage window indexes: both replacements
+-- are built before the old indexes are dropped in the same release.
+-- Building or dropping an index refuses and rewrites no row.
+-- replaces: 20261124011838_drop_embeddings_window_unembedded.up.sql sha256:bb91055fd7931c3186cd8b4134f191742844648a36108d962f04d693c8fcc5fd
+-- replaces: 20261124011838_drop_embeddings_window_unembedded.up.sql sha256:29cd725a8e7618352c3ce6ed68be1e123b75d63424865911c7a814ba258280fd
+--
+-- `coverageRead` in `internal/dispatch/embedqueue` defined the coverage read paths.
+set local lock_timeout = '120s';
+drop index embeddings_window_unembedded;

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    The phase reminder tells a stalled worker's architect at the threshold again on Oh My Pi
+    18.18.6-sami.20261204-164134. That release's `pi.sendMessage` resolves only once the turn it
+    starts ends, and the plugin's reminder sender handed that promise to the runner, which awaits
+    the sender before it tells the architect: the notice waited for the reminder's own turn, which
+    had reset the count by then, so no architect was told. The sender now sends the reminder and
+    returns nothing; a host whose promise means delivery, such as the Claude bridge, is still
+    awaited.
+time: 2026-12-04T20:45:00Z
+custom:
+    Issue: LINUX-2309

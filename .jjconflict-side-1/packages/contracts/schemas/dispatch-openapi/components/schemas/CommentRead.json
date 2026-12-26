@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "comment": {
+      "$ref": "#/components/schemas/CommentWithTrees"
+    },
+    "replaced_session": {
+      "type": "string"
+    },
+    "replies": {
+      "items": {
+        "$ref": "#/components/schemas/CommentWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "comment",
+    "replies"
+  ],
+  "type": "object"
+}

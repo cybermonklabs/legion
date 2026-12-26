@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `internal/bus` gains the guard of a write that expects its subject to be empty:
+  `bus.ReadSubject` reads the subject from the stream leader's filtered STREAM.INFO and, where it
+  is listed, its last message with STREAM.MSG.GET, and `bus.CreateIfAbsent` writes at 0 where the
+  subject is not listed and at the marker's sequence over a KV delete or purge marker, answers
+  `bus.ErrSubjectExists` over a value, and writes nothing over a record the leader lists but cannot
+  read (nats-io/nats-server#9072), which it answers as `bus.ErrUnreadableSubject` and counts on
+  `envoy_unreadable_subject_total{stream,writer}`. Where the leader finds no message on a listed
+  subject, the guard reads the index and then the message once more, so a subject that left or was
+  written between its reads is answered as it now stands and is not counted. A caller registers its
+  stream and writer at its start (`JetStreamAPI.RegisterUnreadableSeries`), so the series is
+  exported at 0 from then on.
+time: 2026-12-20T19:53:49Z
+custom:
+  Issue: INFRA-8633

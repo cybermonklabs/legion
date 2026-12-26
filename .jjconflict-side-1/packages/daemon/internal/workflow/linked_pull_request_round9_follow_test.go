@@ -1,0 +1,42 @@
+package workflow
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func TestANextChangeFollowsTheSnapshotItsClearKeepsAtEqualMergeTimes(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.fact(linksOf(waitRoot, 2, "retro", deployLink))
+	rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
+	rig.mergeRoot()
+	linked := deployMerged
+	linked.MergedAt = waitMergedAt
+	rig.fact(linked)
+	if got := rig.issue(waitRoot); got.Phase != phase.Verifying || got.Merge.Repo != deployLink.Repo || got.Merge.Number != deployLink.Number {
+		t.Fatalf("premise: equal-time merges applied own then linked left %+v, want verifying at the linked merge applied last", got)
+	}
+
+	rig.read(waitRoot, answerOf(waitRoot, nil, inRepository(failing("c-after", linked.MergeSHA), linked.Repo)))
+	rig.started(waitRoot, changeGeneration, 1)
+	read := linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "fix/deploy")
+	read.MergedAt, read.Cleared = waitMergedAt, true
+	rig.fact(read)
+	retained := rig.issue(waitRoot)
+	if retained.Merge.Repo != waitRepo || retained.Merge.Number != waitRootNumber {
+		t.Fatalf("premise: the clear kept %+v, want the own merge, which breaks the equal-time tie", retained.Merge)
+	}
+
+	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitRootNumber, Branch: "legion/" + waitRoot, Base: "main", HeadSHA: headOne})
+	rig.mergeRoot()
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", retained.Merge.SHA)))
+	if got := rig.issue(waitRoot); got.NextChange != 0 || got.Phase != phase.Verifying {
+		t.Fatalf("the change with no new pull request did not end after its retained merge's checks passed: phase=%s change=%d snapshot=%s#%d follow=%s#%d; the clear's retained merge must also be the merge the change follows",
+			got.Phase, got.NextChange, got.Merge.Repo, got.Merge.Number, got.NextChangeFollowsRepo, got.NextChangeFollows)
+	}
+}

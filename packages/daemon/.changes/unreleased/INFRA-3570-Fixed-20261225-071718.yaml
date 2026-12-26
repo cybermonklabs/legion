@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Include the two 34.1.0 hotfix migrations in main so fresh and upgraded PostgreSQL stores reach the same schema.
+time: 2026-12-25T07:17:18Z
+custom:
+  Issue: INFRA-3570

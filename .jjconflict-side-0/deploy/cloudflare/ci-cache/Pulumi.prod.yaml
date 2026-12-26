@@ -1,0 +1,12 @@
+secretsprovider: awskms://alias/pulumi-secrets?region=us-east-1&awssdk=v2&profile=personal
+encryptedkey: AQICAHiEoHE1F53CTgw6HHRl74I+wPar+SGlbLwy4ZyoSuqlUAEm1lV9UHETZh90a3BsWXeLAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQM5yk7xBsKBK3D9ZjCAgEQgDtHu+SsMPfWMboDfiftDx5mF8EqPkCcmmGurE9tM1W5wUwRdhs+Ok6e4ItmWE8t5hpT/uaKxPSYUUpQ3A==
+config:
+  legion-ci-cache-r2:unpublished:
+    bucket:
+      secure: v1:AmzTrqFnm2lnsXvo:VhA7fvb6OXxYcB7yvw2fG3BvweT3W4en5eNppcXC1g==
+    accountId:
+      secure: v1:cp+macKDOUHovqNm:FMJpgwq2/Bm+3ykLfURTrQRH42/fhRAPuCR8lEVSQ/+3nXBm7xJialKZHIrIZe1Y
+    ciAccessKeyId:
+      secure: v1:8x8UdNe5j+jPuDlS:Py4//Hgw060BS772j0mOUtmj/WnafD9m8JkDP1yfxUy4+1/tCxI/oP9a6uIdWtTh
+    ciSecretAccessKey:
+      secure: v1:1jzdw2XQYcFZ/Aa/:lSibMmIYzj20FHstr7h2KtpBqaSvnVAqA2Io5I8V5GolLXPDmZVKruYv5yjRoZ6ywlFbazy6dz7ZdOU7i5mFIVIhWqf5YyDWm2jSD/9r98E=

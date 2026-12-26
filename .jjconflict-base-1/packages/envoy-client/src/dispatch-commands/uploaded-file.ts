@@ -1,0 +1,91 @@
+import type { Artifact } from "@legion/contracts";
+import type { AsOfRead, DispatchClient } from "../dispatch-http";
+import { shownPictureLine } from "../dispatch-picture-tools";
+import {
+  oversizePictureText,
+  PICTURE_SHOWN_MAX_BYTES,
+  sniffPictureType,
+  toolImage,
+} from "../dispatch-pictures";
+import type { DispatchToolResult } from "./context";
+
+export function newestVersion<T extends { readonly number: number }>(
+  versions: readonly T[]
+): T | undefined {
+  let newest: T | undefined;
+  for (const version of versions) {
+    if (newest === undefined || version.number > newest.number) newest = version;
+  }
+  return newest;
+}
+
+export async function readUploadedFile(
+  client: DispatchClient,
+  artifact: Artifact,
+  details: Record<string, unknown>,
+  requested: number | undefined,
+  owner: string,
+  shown: Set<string> | undefined,
+  read: AsOfRead = {},
+  notes: readonly string[] = []
+): Promise<DispatchToolResult> {
+  const versions = artifact.versions ?? [];
+  const latest = newestVersion(versions)?.number ?? 0;
+  const number = requested ?? latest;
+  const of = number === latest ? "" : ` of ${latest}`;
+  const bytesRoute = `GET /api/v1/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
+  const stated = versions.find((version) => version.number === number);
+  const hashLine =
+    (requested === undefined
+      ? stated?.token === undefined
+        ? ""
+        : `\nDocument token: ${stated.token}`
+      : stated?.sha256 === undefined
+        ? ""
+        : `\nContent: sha256:${stated.sha256}`) + notes.map((note) => `\n${note}`).join("");
+  const tooLarge = (mime: string, bytes: number): DispatchToolResult => ({
+    text:
+      `${oversizePictureText(artifact.name, bytes)}, so dispatch doc-read cannot show this ` +
+      `uploaded ${mime} picture (version ${number}${of}). ${bytesRoute}${hashLine}`,
+    details,
+  });
+  if (
+    artifact.kind === "image" &&
+    stated?.size !== undefined &&
+    stated.size > PICTURE_SHOWN_MAX_BYTES
+  ) {
+    return tooLarge(stated.mime ?? "image", stated.size);
+  }
+  const file = await client.fileVersion(artifact.id, number, read);
+  const size = `${file.bytes.length.toLocaleString("en-US")} bytes`;
+  if (artifact.kind === "image") {
+    const image = toolImage(file.bytes);
+    if (image !== undefined) {
+      const address = `dispatch://${owner}/artifact/${artifact.slug}@v${number}`;
+      shown?.add(address);
+      return {
+        text:
+          `Picture ${artifact.name}: ${image.mimeType}, version ${number}${of}, ${size}.${hashLine}\n` +
+          shownPictureLine(1, address, artifact.name, image.mimeType, file.bytes.length),
+        details,
+        images: [image],
+      };
+    }
+    if (sniffPictureType(file.bytes) !== undefined) return tooLarge(file.mime, file.bytes.length);
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(file.bytes);
+  } catch {
+    return {
+      text:
+        `${artifact.name} is an uploaded ${file.mime} file (version ${number}${of}, ${size}) that is not ` +
+        `UTF-8 text, so dispatch doc-read cannot show it. ${bytesRoute}${hashLine}`,
+      details,
+    };
+  }
+  return {
+    text: `File ${artifact.name}: ${file.mime}, version ${number}${of}, ${size}.${hashLine}\n\n${text}`,
+    details,
+  };
+}

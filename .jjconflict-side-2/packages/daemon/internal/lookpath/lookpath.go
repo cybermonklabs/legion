@@ -1,0 +1,132 @@
+package lookpath
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"syscall"
+)
+
+func On(searchPath, name string) (string, bool) {
+	for _, dir := range filepath.SplitList(searchPath) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+func CompiledOn(searchPath, name string) string {
+	for _, dir := range filepath.SplitList(searchPath) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		if _, compiled, err := Kind(path); err == nil && compiled {
+			return path
+		}
+	}
+	return ""
+}
+
+type Found struct {
+	Index int
+	Path  string
+	Info  os.FileInfo
+}
+
+func Others(searchPath, name, own string) (found []Found, ownAt int) {
+	ownInfo, ownErr := os.Stat(own)
+	ownAt = -1
+	for i, entry := range filepath.SplitList(searchPath) {
+		if entry == "" {
+			continue
+		}
+		if ownErr == nil {
+			if info, err := os.Stat(entry); err == nil && os.SameFile(info, ownInfo) {
+				if ownAt < 0 {
+					ownAt = i
+				}
+				continue
+			}
+		}
+		candidate := entry + string(filepath.Separator) + name
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			found = append(found, Found{Index: i, Path: candidate, Info: info})
+		}
+	}
+	return found, ownAt
+}
+
+func Kind(path string) (script, compiled bool, err error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, false, err
+	}
+	defer file.Close()
+	head := make([]byte, 4)
+	n, err := io.ReadFull(file, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return false, false, err
+	}
+	head = head[:n]
+	switch string(head) {
+	case "\x7fELF", "\xfe\xed\xfa\xce", "\xfe\xed\xfa\xcf", "\xce\xfa\xed\xfe", "\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe":
+		compiled = true
+	}
+	return len(head) >= 2 && string(head[:2]) == "#!", compiled, nil
+}
+
+func ResolveSessionAgent(path string) (string, error) {
+	agent, err := filepath.EvalSymlinks(path)
+	if err != nil || filepath.Base(agent) != "omp" {
+		return agent, err
+	}
+	wrapper, err := os.Stat(agent)
+	if err != nil {
+		return "", err
+	}
+	if !wrapper.Mode().IsRegular() {
+		return "", fmt.Errorf("OMP entry %s is not a regular file", agent)
+	}
+	entry, err := os.Open(agent)
+	if err != nil {
+		return "", err
+	}
+	defer entry.Close()
+	const marker = "#!/bin/sh\n# agent-session omp wrapper:"
+	var header [len(marker)]byte
+	if _, err := io.ReadFull(entry, header[:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return agent, nil
+		}
+		return "", err
+	}
+	if string(header[:]) != marker {
+		return agent, nil
+	}
+
+	backing := agent + ".real"
+	binary, err := os.Lstat(backing)
+	if err != nil {
+		return "", err
+	}
+	wrapperStat, wrapperOK := wrapper.Sys().(*syscall.Stat_t)
+	binaryStat, binaryOK := binary.Sys().(*syscall.Stat_t)
+	if !wrapperOK || !binaryOK || wrapperStat.Uid != binaryStat.Uid ||
+		wrapper.Mode().Perm()&0o022 != 0 || binary.Mode().Perm()&0o022 != 0 ||
+		!binary.Mode().IsRegular() || binary.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("installed OMP wrapper %s must name a regular executable of the same owner at %s; neither file may be group- or world-writable", agent, backing)
+	}
+	return backing, nil
+}

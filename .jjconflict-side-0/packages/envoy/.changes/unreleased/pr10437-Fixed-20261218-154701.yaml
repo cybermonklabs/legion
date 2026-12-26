@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `envoy nats connected` and `envoy nats reconnected` lines now say the server is
+  `unknown: the client no longer reports it` when the connection was no longer connected as the
+  line read its server, where they said `one the cluster advertised`, a server the client had not
+  reached.
+time: 2026-12-18T15:47:01Z
+custom:
+    Issue: pr10437

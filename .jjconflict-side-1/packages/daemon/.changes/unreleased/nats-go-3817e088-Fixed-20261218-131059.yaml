@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The daemon uses `github.com/nats-io/nats.go` at v1.56.1-0.20261214110948-3817e088bf1f, the merge
+  of nats-io/nats.go#2310, in place of v1.55.0. A JetStream request whose send fails no longer
+  leaves a pending reply entry on the connection until the connection closes or is forced to
+  reconnect. The version also brings v1.56.0's TLS fixes: a TLS configuration now always asks for
+  TLS, and a client that starts TLS after the server's first INFO no longer adds the servers that
+  plaintext INFO lists to its server list.
+time: 2026-12-18T13:10:59Z
+custom:
+    Issue: nats-go-3817e088

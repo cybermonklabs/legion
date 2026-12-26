@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Block schema 21 advertises when `plan_task.needs` can name a task in another
+  issue of the same parent tree. The structured writer remains off until schema
+  24, provisionally: it moves to the writer raise that lands with its daemon reader.
+time: 2026-12-21T08:25:24Z
+custom:
+  Issue: INFRA-3570

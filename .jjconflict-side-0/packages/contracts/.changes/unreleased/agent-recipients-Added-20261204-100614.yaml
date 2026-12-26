@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The generated Dispatch API types include named ask recipients, explicitly unassigned issues,
+  and the people directory's names and emails.
+time: 2026-12-04T10:06:14Z
+custom:
+  Issue: agent-recipients

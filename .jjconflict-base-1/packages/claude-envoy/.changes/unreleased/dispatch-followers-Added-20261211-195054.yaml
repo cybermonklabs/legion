@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The bundled `dispatch` command gets `dispatch followers`, which lists the sessions a comment
+  thread reaches or the sessions subscribed to an issue without changing Dispatch, and the Codex
+  plugin's `dispatch` tool runs it.
+time: 2026-12-11T19:50:54Z
+custom:
+  Issue: dispatch-followers

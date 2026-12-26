@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `dispatch proxy` no longer sends part of an answer that Dispatch broke off before its turn came,
+  while it waited behind an earlier answer on a pipelined connection and had sent fewer bytes than
+  the response's high water mark: such an answer's bytes now go out two turns of the event loop
+  after its turn comes, so the tool reads the earlier answer, then the close, and nothing of the cut
+  one. One that had sent more is read as cut, as before. An answer that is not cut still streams;
+  an answer that waits behind no other is given back as before.
+time: 2026-12-20T22:13:18Z
+custom:
+    Issue: INFRA-7852

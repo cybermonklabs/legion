@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A turn that ends in OpenAI's cyber-policy refusal of the session's content (Oh My Pi's
+    `prompt_result` code `cyber_policy`) goes on the provider-error ladder whatever HTTP status
+    came with it, a 400 included: the claim does not fail, and the task goes to the same session
+    again. The re-sent prompt and the controller's notice name the refusal instead of "a provider
+    error". A turn that ends at the session's cost cap (code `cost_cap`) goes on the ladder too,
+    unless it came with a 4xx other than 401, 403, 408 and 429, and the re-sent prompt and the
+    controller's notice name the cost cap. Before, the worker stream dropped the code.
+time: 2026-11-25T00:42:42Z
+custom:
+    Issue: cyber-policy-holds-the-issue

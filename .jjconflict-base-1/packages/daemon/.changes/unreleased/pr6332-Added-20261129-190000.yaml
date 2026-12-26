@@ -1,0 +1,5 @@
+kind: Added
+body: 'The worker image carries Debian trixie''s `xz-utils`, `bzip2`, `pigz` and `zstd`, so `xz`, `unxz`, `lzma`, `bzip2`, `pigz`, `unpigz`, `zstd` and `unzstd` are on every role''s `PATH`, and a test that calls them runs in a pod as it does in CI. The image''s own toolchain step runs `xz --version`, `pigz --version`, `zstd --version` and `bzip2 --version`, so a build that lacks one of them fails.'
+time: 2026-11-29T19:00:00Z
+custom:
+    Issue: pr6332

@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The agent-secrets helper now publishes each launcher credential it installs (a machine login, a
+  login it resumes at start, an identity trade), with its issued state and the wake of the
+  sessions that wait for a credential, in one step. Before, a session registered just after an
+  install, between the install reading as issued and its wake, took the wake of the install that
+  had already given it its credential, so its first enroll retry came at once and restarted its
+  backoff. A session registered after an install now waits out its retry as it should, and one
+  registered before the install is still woken by it.
+
+  A session's watch of its process now ends as soon as the session ends. Before, it waited on the
+  process in slices of one second and looked at the session's end only between them, so the watch
+  of each session that ended ran on for up to a second. The watch now also closes the descriptor
+  of the session's process, once its wait has ended. Before, the end of a session closed that
+  descriptor while the watch could still be waiting on it, so the descriptor's number could be
+  given to another file under the wait.
+time: 2026-11-30T17:25:02Z
+custom:
+    Issue: INFRA-6805

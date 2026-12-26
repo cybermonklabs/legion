@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A project's state events no longer slow down as their backlog grows. The state lane now lists
+  only its head row, the next event in sequence, rather than reading every queued event to find
+  it, and it reads the events that committed in the head's transaction through a new index on
+  the outbox.
+time: 2026-12-11T09:36:21Z
+custom:
+    Issue: INFRA-6648

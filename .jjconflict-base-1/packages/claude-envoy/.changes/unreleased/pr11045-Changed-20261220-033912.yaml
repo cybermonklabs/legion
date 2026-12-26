@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The dispatch-writing-specs skill says a role's own guidance supplies its approval and planning
+  responsibilities, where it said "approval gate". The legion-stalled-work skill in the
+  architect's Legion plugin reads "many rounds" in its advice row for a long-open pull request,
+  where it said "many review rounds": the skill counts each test fail as a round as well as each
+  request for changes.
+time: 2026-12-20T03:39:12Z
+custom:
+  Issue: pr11045

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The boot listing names the person whose own status change it reads in an issue's Dispatch event log, as that change's own event names them: a request it takes on a closed issue keeps that person as who asked, so only that person's done ends it with no pull request, and a done or a backlog it shows is that person's. A session's change, and a listing whose log shows no person's change, still name nobody.
+time: 2026-12-14T13:30:13Z
+custom:
+  Issue: pr6106

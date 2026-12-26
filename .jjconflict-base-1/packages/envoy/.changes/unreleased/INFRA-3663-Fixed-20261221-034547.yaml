@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The GitHub listener sends the force flag when GitHub supplies it. The merge window rereads a pull request's file list when its base branch is force-pushed, deleted, or created, even if the pull request head has not changed.
+
+  Deploy the listener first. Stop the old Dispatch intake and let its file reads drain before the new Dispatch migrates. Keep the listener and durable subscription in place. Pull requests whose saved lists need catch-up wait for fresh lists before they can join merge groups.
+
+  An older listener's push that changes a branch tip without a force flag marks its saved lists unread and charges their recovery to the shared catch-up allowance. Do not roll the listener back while this Dispatch serves the merge window. Before returning to a Dispatch build that ignores these marks, suspend merge-window decisions and restore cache freshness before resuming them.
+time: 2026-12-21T03:45:47Z
+custom:
+  Issue: INFRA-3663

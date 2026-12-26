@@ -1,0 +1,20 @@
+# proxy-graphql-names-unused-variables: the chooser reads owner, repo, login and node ids from
+# every variable of a GraphQL request, though GitHub ignores the ones its document does not
+# declare, so a variable no document uses names the account the call goes under.
+# must fail: TestVariablesTheDocumentDoesNotUseNameNoAccount
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index 4515db40bca..d88dae0a668 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -330,7 +330,8 @@ func parseGitHubGraphQL(body []byte) githubGraphQL {
+ 			named[graphql.tokens[i+1].text] = true
+ 		}
+ 	}
+-	maps.DeleteFunc(graphql.variables, func(name string, _ any) bool { return !named[name] })
++	// MUTANT: every variable is read, whether or not the document names it.
++	maps.DeleteFunc(graphql.variables, func(name string, _ any) bool { return false && !named[name] })
+ 	return graphql
+ }
+ 

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  `testnats.UpdateStream` no longer returns while its own stream update can still reach the
+  server, on a stream that already holds every setting of the update but the server's own `_nats.`
+  metadata keys. Its read-back leaves out those keys, so on such a stream a read could end the
+  wait before the update landed, and the calling test's next step, a watch of the stream's writes
+  among them, then saw that late update as a write of the code under test. The helper now reads
+  the stream before it sends: when the stream already holds the update, only the update's own
+  answer ends the wait, and an error that leaves open whether the update lands later fails the
+  test, naming the stream and the error, with no second send. On a stream that does not hold the
+  update yet, a read that holds it still ends the wait, and a second send after a leader-unknown
+  503 can still be in flight then.
+time: 2026-12-11T14:00:52Z
+custom:
+    Issue: LINUX-3537

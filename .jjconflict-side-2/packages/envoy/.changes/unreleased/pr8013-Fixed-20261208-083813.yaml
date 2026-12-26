@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Queue-cap wait summaries account for every place before a pull request.
+  They name the places taken first and the pull requests that hold them.
+  They also name the places given to earlier heads and the places the waiting head needs.
+  These figures explain why a pull request waits when the queue's recorded length is below its cap.
+  Admission decisions and wait titles are unchanged.
+time: 2026-12-08T08:38:13Z
+custom:
+    Issue: pr8013

@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "conclusion": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "head_branch": {
+      "type": "string"
+    },
+    "head_sha": {
+      "type": "string"
+    },
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "attempt",
+    "head_sha",
+    "head_branch",
+    "created_at",
+    "started_at",
+    "status",
+    "conclusion",
+    "url"
+  ],
+  "type": "object"
+}

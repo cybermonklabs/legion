@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `ENVOY_STARTUP_TURN_CAP_MS` lets a test shorten the cap on a sent start-turn mark's hold of the startup card's wake, 30 s by default, for a test whose daemon stand-in never delivers the controller's start. It takes a whole number of milliseconds from 1 to 30 000 written in digits; any other value, an empty one aside, leaves 30 s with one warning naming it, and no value lengthens the cap. No deployment sets it.
+time: 2026-12-12T13:00:00Z
+custom:
+  Issue: INFRA-7799

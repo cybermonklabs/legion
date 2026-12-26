@@ -1,0 +1,5 @@
+{
+  "action": "queued",
+  "repository": { "full_name": "unknown/repository" },
+  "workflow_job": { "id": 2 }
+}

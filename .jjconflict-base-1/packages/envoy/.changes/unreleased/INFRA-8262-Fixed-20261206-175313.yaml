@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+    The listener's kept-role sweep no longer holds its walk at a copy that left the stream at its
+    72-hour age while the pass ran. After its last lane-head read, the pass compares held copies
+    with the stream's first sequence. A copy below that sequence holds no walk and raises no
+    warning. A copy the stream still holds past its lane's cursor continues to hold the walk.
+    The warning stays at WARN. Its threshold is two hours for a copy kept an hour or less,
+    and an hour past the end of a longer keep.
+    `envoy_role_kept_sweep_passes_total` counts completed passes separately from copies walked.
+    A failed walk or a cancelled pass does not raise it.
+
+    A kept copy's one-write end now carries an `end_id`. If the stream stores that terminal cursor
+    write but loses its acknowledgement, the walk reads back the first cursor write after the
+    sequence it expected. It reports its own write once, and does not report another listener's
+    write as its own. This covers copies ended without a publish and dead letters refused before
+    their publish.
+time: 2026-12-06T17:53:13Z
+custom:
+    Issue: INFRA-8262

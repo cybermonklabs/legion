@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A document route that names its document by slug now reads only the documents of the owner its
+  path names: under `/api/v1/issues/{key}/artifacts/{slug}` an issue's documents, and under
+  `/api/v1/projects/{key}/artifacts/{slug}` the project's own documents, which no issue holds. A
+  path whose key is of the other kind, a project's key under `/issues` or an issue's key under
+  `/projects`, now answers as a missing document does, with the same status, body and headers.
+  Such a path read and wrote the other owner's document before, and the check that hides a private
+  project's documents let it through, since the key named no owner of the path's kind. This holds
+  for the read, `/text`, `/blocks`, `/summary` and `/versions/{number}`, and for
+  `POST .../edits` and `POST .../versions`.
+time: 2026-12-16T16:40:52.539758666Z
+custom:
+    Issue: artifact-slug-owner-kind

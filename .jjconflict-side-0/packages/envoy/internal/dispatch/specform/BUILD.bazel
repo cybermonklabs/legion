@@ -1,0 +1,105 @@
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
+
+# The test that builds this package's tests again with coverage counters, with the declared Go SDK
+# in the checkout (counted_work_test.go's countedBinary): specform_counted_test.
+# keep
+COUNTED = ["TestTheWorkOfAJudgmentGrowsInProportionToItsText"]
+
+go_library(
+    name = "specform",
+    srcs = [
+        "extract.go",
+        "footnotes.go",
+        "instructions.go",
+        "message.go",
+        "rings.go",
+        "rules.go",
+        "sentences.go",
+        "specform.go",
+        "terms.go",
+    ],
+    embedsrcs = ["instruction-verbs.txt"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/specform",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/specform/ste",
+        "//packages/envoy/internal/dispatch/text",
+        "@org_golang_x_text//cases",
+        "@org_golang_x_text//unicode/norm",
+    ],
+)
+
+go_test(
+    name = "specform_test",
+    srcs = [
+        "boundary_test.go",
+        "check_attributes_test.go",
+        "check_test.go",
+        "counted_work_test.go",
+        "extract_test.go",
+        "findings_test.go",
+        "listing_test.go",
+        "path_class_red_test.go",
+        "procedure_test.go",
+        "race_disabled_test.go",
+        "race_enabled_test.go",
+        "reader_test.go",
+        "remote_target_test.go",
+        "sentences_test.go",
+        "specform_test.go",
+        "terms_test.go",
+        "visible_test.go",
+        "work_test.go",
+    ],
+    # The counted row is specform_counted_test's.
+    args = [
+        "-test.skip",
+        anchored(COUNTED),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specform/specform_test.tsv",
+    data = glob(["testdata/**"]),
+    embed = [":specform"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+        "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "specform_counted_test",
+    size = "small",
+    timeout = "short",
+    of = "specform_test",
+    args = [
+        "-test.run",
+        anchored(COUNTED),
+    ],
+    data = glob(["testdata/**"]) + [":specform_counted_binary"],
+    env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
+)
+
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    testonly = True,
+    deps = [":specform_test"],
+)
+
+# keep
+go_coverage_test_binary(
+    name = "specform_counted_binary",
+    testonly = True,
+    srcs = [
+        ":counted_go_srcs",
+        "//:go_work",
+    ],
+    modules = "specform_counted_modules.txt",
+)

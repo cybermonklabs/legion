@@ -1,0 +1,28 @@
+{
+  "repo": "cybermonklabs/legion",
+  "day": "2026-12-09",
+  "default_branch": "main",
+  "groups": [
+    {
+      "id": "g1",
+      "pass_at": "2026-12-09T12:00:00Z",
+      "left_out": [
+        { "number": 101, "head": "aaa", "reason": "check_not_passed", "check": "private-names" }
+      ]
+    }
+  ],
+  "bases": {
+    "101": {
+      "base_ref_name": "stack",
+      "events": [
+        {
+          "__typename": "BaseRefChangedEvent",
+          "createdAt": "2026-12-09T11:58:00Z",
+          "previousRefName": "main",
+          "currentRefName": "stack"
+        }
+      ]
+    }
+  },
+  "check_runs": { "aaa": [] }
+}

@@ -1,0 +1,92 @@
+import { afterEach, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { forgetBrokerClients } from "../broker-credential";
+import type { EnvoyEnvironment } from "../envoy-settings";
+import { brokerNatsCredential } from "../nats-credential";
+
+afterEach(forgetBrokerClients);
+
+const servers: { stop: (closeActive?: boolean) => void }[] = [];
+afterEach(() => {
+  for (const server of servers.splice(0)) server.stop(true);
+});
+
+const tempDir = temporaryDirectories("nats-switch-unregistered");
+
+const UNREGISTERED = "ses_b_unregistered";
+const REGISTERED = "ses_a_registered";
+
+function registrationBroker() {
+  const trades: string[] = [];
+  const minted = new Map<string, string>();
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      const session = new URLSearchParams(await request.text()).get("session") ?? "";
+      trades.push(session);
+      if (session === UNREGISTERED) {
+        return Response.json(
+          {
+            error: "invalid_grant",
+            error_description: `pod_session_not_registered: No registration says this pod may write under the session name '${session}'. A pod writes under a session name its deployment registered for it.`,
+          },
+          { status: 400 }
+        );
+      }
+      const token = fixtureSecret("tok");
+      minted.set(token, session);
+      return Response.json({
+        access_token: token,
+        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        token_type: "DPoP",
+        expires_in: 600,
+      });
+    },
+  });
+  servers.push(server);
+  return { url: `http://127.0.0.1:${server.port}`, trades, minted };
+}
+
+function podEnvironment(brokerUrl: string): EnvoyEnvironment {
+  const tokenFile = path.join(tempDir(), "token");
+  writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
+  return {
+    HOME: tempDir(),
+    ENVOY_NATS_URL: "nats://nats.internal.example:4222",
+    AGENT_SECRETS_URL: brokerUrl,
+    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+    AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+  };
+}
+
+test("a session back from a session whose registration is missing takes its own token again", async () => {
+  const broker = registrationBroker();
+  let session = UNREGISTERED;
+  const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+  const away = credential.renew().then(
+    () => "renewed",
+    () => "refused"
+  );
+  await until("the renewal for the unregistered session in flight", () =>
+    broker.trades.includes(UNREGISTERED)
+  );
+  session = REGISTERED;
+  const back = await settled(
+    "the renewal for the session the host is back on",
+    credential.renew().then(
+      () => "renewed",
+      (error: unknown) => `refused: ${error instanceof Error ? error.message : String(error)}`
+    )
+  );
+  expect(broker.trades[0]).toBe(UNREGISTERED);
+  expect(back).toBe("renewed");
+  expect(broker.trades).toContain(REGISTERED);
+  const presented = (credential.authenticator("bm9uY2U") as { auth_token: string }).auth_token;
+  expect(broker.minted.get(presented)).toBe(REGISTERED);
+  void away;
+});

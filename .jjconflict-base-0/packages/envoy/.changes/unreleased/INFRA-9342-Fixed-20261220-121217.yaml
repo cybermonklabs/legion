@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A KV watcher's stop (`bus.KeyWatcher.Stop`) that nats.go refuses while it reconnects now fails
+  as `bus: NATS is reconnecting` (`bus.ErrReconnecting`), and the error still unwraps to nats.go's
+  refusal. Before, the stop returned nats.go's raw `nats: outbound buffer limit exceeded`, so the
+  listener's line for a scan's stop, `could not stop the <what> watch of the bucket`, read as a
+  client that sent too much. Every call through a bucket handle now names that refusal at one
+  place, `watchedOn`: a bucket handle open that nats.go refuses while it reconnects now leaves a
+  start's read limit as it was, where before it set the limit as for an answer.
+time: 2026-12-20T12:12:17Z
+custom:
+    Issue: INFRA-9342

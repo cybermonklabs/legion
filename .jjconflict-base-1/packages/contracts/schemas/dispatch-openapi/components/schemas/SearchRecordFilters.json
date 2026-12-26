@@ -1,0 +1,38 @@
+{
+  "properties": {
+    "as_of": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string"
+    },
+    "kinds": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "number_project": {
+      "type": "string"
+    },
+    "project_count": {
+      "type": "integer"
+    },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "since": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "until": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    An earlier release gave a released merger's queued sign-off start priority over delivery and workflow wakes. The current daemon no longer releases live claims for idle time.
+time: 2026-12-11T07:53:04Z
+custom:
+    Issue: pr8909

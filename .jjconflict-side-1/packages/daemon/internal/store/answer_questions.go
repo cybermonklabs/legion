@@ -1,0 +1,325 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
+)
+
+type QuestionState string
+
+const (
+	QuestionReceived   QuestionState = "received"
+	QuestionGenerating QuestionState = "generating"
+	QuestionAppended   QuestionState = "appended"
+	QuestionPosted     QuestionState = "posted"
+	QuestionPassedOn   QuestionState = "passed_on"
+	QuestionForwarded  QuestionState = "forwarded"
+	QuestionWoken      QuestionState = "woken"
+	QuestionDropped    QuestionState = "dropped"
+)
+
+type AnswerQuestion struct {
+	ID               string
+	Project          string
+	Identity         string
+	Session          string
+	Token            claim.Token
+	Issue            string
+	Role             claim.Role
+	Kind             string
+	MayAskNothing    bool
+	Handoff          json.RawMessage
+	State            QuestionState
+	ReplyKind        string
+	ReplyText        string
+	PassReason       string
+	ForwardDelivered bool
+	Wake             bool
+	HoldsDecision    bool
+	DecisionRelayed  bool
+	Deliveries       int
+	ReceivedAt       time.Time
+	LastSeenAt       time.Time
+	UpdatedAt        time.Time
+}
+
+const questionColumns = `id, project, identity, session, token, issue, role, kind, may_ask_nothing, handoff, state, reply_kind,
+	reply_text, pass_reason, forward_delivered, wake, holds_decision, decision_relayed, deliveries, received_at, last_seen_at, updated_at`
+
+var ErrQuestionMoved = errors.New("the question is no longer in the state the update expects")
+
+func (s *Store) ReceiveQuestion(ctx context.Context, q AnswerQuestion) (AnswerQuestion, bool, error) {
+	var found []AnswerQuestion
+	var inserted bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `insert into answer_questions (id, project, identity, session, token, issue, role, kind,
+				may_ask_nothing, handoff, wake, holds_decision, decision_relayed, state, received_at, last_seen_at, updated_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'received', $14, $14, $14)
+			on conflict (project, identity, token) do update set deliveries = answer_questions.deliveries + 1,
+				last_seen_at = excluded.last_seen_at
+			returning `+questionColumns+`, xmax = 0`,
+			q.ID, q.Project, q.Identity, q.Session, string(q.Token), q.Issue, string(q.Role), q.Kind, q.MayAskNothing, []byte(q.Handoff), q.Wake,
+			q.HoldsDecision, q.DecisionRelayed, q.ReceivedAt)
+		if err != nil {
+			return err
+		}
+		found, err = scanQuestions(rows, &inserted)
+		return err
+	})
+	if err != nil {
+		return AnswerQuestion{}, false, fmt.Errorf("record the question %s: %w", q.Identity, err)
+	}
+	if len(found) != 1 {
+		return AnswerQuestion{}, false, fmt.Errorf("record the question %s: %d rows written, want 1", q.Identity, len(found))
+	}
+	return found[0], inserted, nil
+}
+
+func (s *Store) Question(ctx context.Context, id string) (AnswerQuestion, bool, error) {
+	var found []AnswerQuestion
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select `+questionColumns+` from answer_questions where id = $1`, id)
+		if err != nil {
+			return err
+		}
+		found, err = scanQuestions(rows, nil)
+		return err
+	})
+	if err != nil {
+		return AnswerQuestion{}, false, fmt.Errorf("read the question %s: %w", id, err)
+	}
+	if len(found) == 0 {
+		return AnswerQuestion{}, false, nil
+	}
+	return found[0], true, nil
+}
+
+func (s *Store) OpenQuestions(ctx context.Context, project string) ([]AnswerQuestion, error) {
+	var found []AnswerQuestion
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select `+questionColumns+` from answer_questions
+			where project = $1 and (state in ('received', 'generating', 'appended') or (state = 'forwarded' and not forward_delivered))
+			order by received_at, id`, project)
+		if err != nil {
+			return err
+		}
+		found, err = scanQuestions(rows, nil)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the open questions of %s: %w", project, err)
+	}
+	return found, nil
+}
+
+func (s *Store) UpdateQuestion(ctx context.Context, q AnswerQuestion, from ...QuestionState) error {
+	return s.updateQuestion(ctx, q, nil, from...)
+}
+
+func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice workerevent.Event, from ...QuestionState) error {
+	return s.updateQuestion(ctx, q, &notice, from...)
+}
+
+func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, notice *workerevent.Event, from ...QuestionState) error {
+	states := make([]string, len(from))
+	for i, state := range from {
+		states[i] = string(state)
+	}
+	var queue func(context.Context, pgx.Tx, workerevent.Event) error
+	if loaded := s.workerEvents.Load(); notice != nil && loaded != nil && claim.IsIssueKey(notice.Issue) {
+		queue = *loaded
+	}
+	var updated bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		delivered := false
+		if queue != nil {
+			if err := tx.QueryRow(ctx, `select forward_delivered from answer_questions where id = $1 for update`, q.ID).
+				Scan(&delivered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, `update answer_questions set state = $2, reply_kind = $3, reply_text = $4, pass_reason = $5,
+				forward_delivered = $6, wake = $7, updated_at = $8
+			where id = $1 and state = any($9)`,
+			q.ID, string(q.State), q.ReplyKind, q.ReplyText, q.PassReason, q.ForwardDelivered, q.Wake, q.UpdatedAt, states)
+		if err != nil {
+			return err
+		}
+		updated = tag.RowsAffected() != 0
+		if !updated || queue == nil || delivered || !q.ForwardDelivered {
+			return nil
+		}
+		return queue(ctx, tx, *notice)
+	})
+	if err != nil {
+		return fmt.Errorf("move the question %s to %s: %w", q.ID, q.State, err)
+	}
+	if !updated {
+		return fmt.Errorf("move the question %s to %s from %v: %w", q.ID, q.State, from, ErrQuestionMoved)
+	}
+	return nil
+}
+
+func (s *Store) AnswerToolCalls(ctx context.Context, question string) ([]AnswerToolCall, error) {
+	var calls []AnswerToolCall
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select `+toolCallColumns+` from answer_tool_calls where question = $1 order by seq`, question)
+		if err != nil {
+			return err
+		}
+		calls, err = scanToolCalls(rows)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the tool calls of %s: %w", question, err)
+	}
+	return calls, nil
+}
+
+func AnswerToolCallArgsTx(ctx context.Context, tx pgx.Tx, questions []string) (map[string][]AnswerToolCall, error) {
+	rows, err := tx.Query(ctx, `select question, seq, tool, args, owner, exit from answer_tool_calls where question = any($1) order by question, seq`, questions)
+	if err != nil {
+		return nil, fmt.Errorf("read the tool calls of %d questions: %w", len(questions), err)
+	}
+	defer rows.Close()
+	byQuestion := make(map[string][]AnswerToolCall)
+	for rows.Next() {
+		var call AnswerToolCall
+		var args []byte
+		if err := rows.Scan(&call.Question, &call.Seq, &call.Tool, &args, &call.Owner, &call.Exit); err != nil {
+			return nil, fmt.Errorf("read the tool calls of %d questions: %w", len(questions), err)
+		}
+		if err := json.Unmarshal(args, &call.Args); err != nil {
+			return nil, fmt.Errorf("%s call %s.%d: decode its arguments: %w", call.Tool, call.Question, call.Seq, err)
+		}
+		byQuestion[call.Question] = append(byQuestion[call.Question], call)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the tool calls of %d questions: %w", len(questions), err)
+	}
+	return byQuestion, nil
+}
+
+const toolCallColumns = `question, seq, tool, args, app, owner, started_at, result, exit, finished_at`
+
+func scanToolCalls(rows pgx.Rows) ([]AnswerToolCall, error) {
+	defer rows.Close()
+	var calls []AnswerToolCall
+	for rows.Next() {
+		var call AnswerToolCall
+		var args []byte
+		if err := rows.Scan(&call.Question, &call.Seq, &call.Tool, &args, &call.App, &call.Owner, &call.StartedAt, &call.Result, &call.Exit, &call.FinishedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(args, &call.Args); err != nil {
+			return nil, fmt.Errorf("%s call %s.%d: decode its arguments: %w", call.Tool, call.Question, call.Seq, err)
+		}
+		calls = append(calls, call)
+	}
+	return calls, rows.Err()
+}
+
+func (s *Store) AnswerSpend(ctx context.Context, project string, at time.Time) (float64, error) {
+	var usd float64
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select usd from answer_spend where project = $1 and day = $2`, project, utcDay(at)).Scan(&usd)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read the answer spend of %s: %w", project, err)
+	}
+	return usd, nil
+}
+
+func (s *Store) AddAnswerSpend(ctx context.Context, project string, at time.Time, usd float64) error {
+	if usd < 0 {
+		return fmt.Errorf("add %f USD to the answer spend of %s: a spend is never negative", usd, project)
+	}
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into answer_spend (project, day, usd) values ($1, $2, $3)
+			on conflict (project, day) do update set usd = answer_spend.usd + excluded.usd`, project, utcDay(at), usd)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("add to the answer spend of %s: %w", project, err)
+	}
+	return nil
+}
+
+func utcDay(at time.Time) time.Time {
+	y, m, d := at.UTC().Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+const QuestionPassedSource = "agent-question"
+
+type PassedQuestion struct {
+	ID         string
+	Issue      string
+	Role       claim.Role
+	Session    string
+	Handoff    json.RawMessage
+	PassReason string
+	PassedAt   time.Time
+}
+
+func (s *Store) PassedQuestionsTx(ctx context.Context, tx pgx.Tx, project string, since time.Time, limit int) ([]PassedQuestion, error) {
+	rows, err := tx.Query(ctx, `select id, issue, role, session, handoff, pass_reason, processed_at
+		from answer_questions join processed_events on source = $1 and event_id = id
+		where project = $2 and processed_at >= $3
+		order by processed_at desc, id desc limit $4`, QuestionPassedSource, project, since, limit)
+	if err != nil {
+		return nil, fmt.Errorf("read the questions %s passed to the controller: %w", project, err)
+	}
+	defer rows.Close()
+	var passed []PassedQuestion
+	for rows.Next() {
+		var p PassedQuestion
+		var role string
+		var handoff []byte
+		if err := rows.Scan(&p.ID, &p.Issue, &role, &p.Session, &handoff, &p.PassReason, &p.PassedAt); err != nil {
+			return nil, fmt.Errorf("read the questions %s passed to the controller: %w", project, err)
+		}
+		p.Role, p.Handoff = claim.Role(role), handoff
+		passed = append(passed, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the questions %s passed to the controller: %w", project, err)
+	}
+	return passed, nil
+}
+
+func scanQuestions(rows pgx.Rows, inserted *bool) ([]AnswerQuestion, error) {
+	defer rows.Close()
+	var found []AnswerQuestion
+	for rows.Next() {
+		var q AnswerQuestion
+		var token, role, state string
+		var handoff []byte
+		dest := []any{&q.ID, &q.Project, &q.Identity, &q.Session, &token, &q.Issue, &role, &q.Kind, &q.MayAskNothing, &handoff,
+			&state, &q.ReplyKind, &q.ReplyText, &q.PassReason, &q.ForwardDelivered, &q.Wake, &q.HoldsDecision, &q.DecisionRelayed, &q.Deliveries,
+			&q.ReceivedAt, &q.LastSeenAt, &q.UpdatedAt}
+		if inserted != nil {
+			dest = append(dest, inserted)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		q.Token, q.Role, q.State, q.Handoff = claim.Token(token), claim.Role(role), QuestionState(state), handoff
+		found = append(found, q)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
+}

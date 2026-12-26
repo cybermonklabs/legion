@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  `agent-secrets` on Linux: a gcloud call still running when the command is killed by SIGKILL now
+  ends with the command behind a setuid or file-capability launcher too, such as a snap install's
+  `/snap/bin/gcloud`, and so does what gcloud started in its process group. The kernel clears the
+  parent-death signal gcloud started with at such a launcher's exec, so that gcloud ran on to its
+  own end, and a child it started in its group always did. The command now starts gcloud under a
+  small supervisor, a second run of its own binary that leads gcloud's process group, kills that
+  whole group when the command is gone, and gives gcloud a parent-death signal of its own, so a
+  gcloud that a launcher moves into a session or process group of its own (`setsid`, `setpgid`)
+  without a fork ends too. A gcloud ended by a signal now reads as exit status 128 plus the
+  signal's number, as a shell reports one. The supervisor passes the child command through private
+  arguments without copying or changing the command's inherited or explicit environment.
+time: 2026-12-09T09:01:11Z
+custom:
+    Issue: pr8398

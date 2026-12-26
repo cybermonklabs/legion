@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `legion claude-bridge` starts Claude Code under a `TMPDIR` of any length. The bridge made its
+  inbox socket under `TMPDIR`, and from a `TMPDIR` of 72 bytes the socket's path could pass the 107
+  bytes a unix socket's address holds on Linux (from 81 bytes it always did), so the bridge exited
+  with `listen on the inbox: … bind: invalid argument` before it started Claude Code and the pane
+  closed. Where `TMPDIR` leaves no room for the inbox's longest path, the bridge now makes the
+  inbox's private directory under `/tmp`, and `LEGION_CLAUDE_INBOX` names the socket there.
+time: 2026-12-22T23:59:41Z
+custom:
+  Issue: INFRA-8089

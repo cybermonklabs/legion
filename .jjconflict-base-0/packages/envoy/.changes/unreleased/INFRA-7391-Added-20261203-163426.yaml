@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `envoy-dispatch operating-limits` prints the Dispatch server's operating limits (pool sizes,
+  leases, intervals, windows, timeouts and the attribution candidate bound), each with its value
+  from the code and what it bounds. Each package that owns a limit declares it in its own
+  `operating_limits.go` (`oplimit`), and the docs site generates the Operating limits
+  reference page from the command. `envoy-dispatch mounted-paths` prints the paths the server
+  mounts outside the route table, which each package declares in its own `mounted_paths.go`
+  (`internal/dispatch/platform/routing`). The server README no longer copies the route list or
+  the settings table: it links the generated HTTP API, configuration and operating limits pages,
+  and envoy-go-build refuses a pull request that adds a route, a test hook, a mounted path or a
+  setting and also edits the README. No server test reads a number from Markdown any more.
+time: 2026-12-03T16:34:26Z
+custom:
+    Issue: INFRA-7391

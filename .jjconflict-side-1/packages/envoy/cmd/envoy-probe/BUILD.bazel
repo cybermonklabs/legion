@@ -1,0 +1,114 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:build_tags envoy_observation_test
+
+go_library(
+    name = "envoy-probe_lib",
+    srcs = [
+        "clock_observation.go",
+        "clock_real.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-probe",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/cmd/envoy-probe/probe",
+    ],
+)
+
+go_binary(
+    name = "envoy-probe",
+    embed = [":envoy-probe_lib"],
+    visibility = ["//visibility:public"],
+)
+
+_OBSERVATION_DEFS = {
+    "observation": [],
+    "observation_heartbeat": [("github.com/sjawhar/envoy/cmd/envoy-probe/probe.heartbeatBuild", "1s")],
+    "observation_max_window": [("github.com/sjawhar/envoy/internal/metrics.maxWindowBuild", "10s")],
+}
+
+# keep
+[
+    go_binary(
+        name = "probe_test_" + name,
+        embed = [":envoy-probe_lib"],
+        gotags = ["envoy_observation_test"],
+        race = "off",
+        x_defs = dict(defs),
+    )
+    for name, defs in _OBSERVATION_DEFS.items()
+]
+
+_LISTENER = "//packages/envoy/cmd/listener:listener_test_default"
+
+_ENVOY_TEST_BINARIES = json.encode([
+    {
+        "command": "envoy-probe",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :envoy-probe)",
+        }] + [
+            {
+                "flags": [
+                    "-tags",
+                    "envoy_observation_test",
+                ] + ([
+                    "-ldflags",
+                    " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
+                ] if defs else []),
+                "path": "$(rlocationpath :probe_test_%s)" % name,
+            }
+            for name, defs in _OBSERVATION_DEFS.items()
+        ],
+    },
+    {
+        "command": "envoy-listener",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath %s)" % _LISTENER,
+        }],
+    },
+])
+
+go_test(
+    name = "envoy-probe_test",
+    size = "small",
+    srcs = [
+        "probe_live_test.go",
+        "probe_process_test.go",
+        "rig_test.go",
+    ],
+    data = [
+        ":envoy-probe",  # keep
+        _LISTENER,  # keep
+    ] + [":probe_test_" + name for name in _OBSERVATION_DEFS] + glob(["testdata/**"]),
+    embed = [":envoy-probe_lib"],
+    env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/cmd/envoy-probe/probe",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
+    ],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)

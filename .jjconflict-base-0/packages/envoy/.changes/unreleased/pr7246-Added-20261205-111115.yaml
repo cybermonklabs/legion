@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  On issue and project documents, insert a table from the insert menu and add or delete its rows and columns.
+  Add pictures by paste, drop or file choice, with a pending picture while each upload runs.
+  Undo keeps another reader's edits, and empty table cells accept taps on phones.
+time: 2026-12-05T11:11:15Z
+custom:
+    Issue: pr7246

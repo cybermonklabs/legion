@@ -1,0 +1,5 @@
+kind: Changed
+body: The `legion` tool's text says that a `rerun_child` is also refused with `409 ISSUE_CHANGED`, writing nothing, while another status write holds the child at the sequence the daemon read, and that the caller then reads the child again, decides again and calls `rerun_child` again.
+time: 2026-12-14T10:15:33Z
+custom:
+    Issue: pr6106

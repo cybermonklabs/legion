@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/core/agentsession/step.go
++++ b/packages/daemon/internal/core/agentsession/step.go
+@@ -264,9 +264,6 @@ func afterClose(s State) (State, []Effect) {
+ 	if s.Phase != Running || s.Calling || anyOpen(s.Calls) {
+ 		return s, nil
+ 	}
+-	if s.Cancel != CancelNone {
+-		return endTurn(s, s.Code)
+-	}
+ 	if by, ok := endsBy(s.Calls, s.Turn); ok {
+ 		return endTurnBy(s, CodeDone, by)
+ 	}

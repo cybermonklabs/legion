@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The architect role prompts no longer send a child that does not belong in its tree to the
+    controller to be re-filed as a new root. The child leaves the tree when its architect clears
+    its parent, and nobody files a copy of it; a released child stays in the daemon's tree, and runs
+    as a child, until the daemon follows a change of parent. The `children-first` notice and the
+    architect prompt's `children-first` paragraph no longer tell the architect to ask a person after
+    it moves a child out, and no longer hold a sign-off until the person answers.
+time: 2026-11-29T04:41:24Z
+custom:
+    Issue: pr6198

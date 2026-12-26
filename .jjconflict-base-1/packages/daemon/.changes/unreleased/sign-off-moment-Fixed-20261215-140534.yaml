@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    The owner's sign-off moves an issue out of accepting when the sign-off waits for the task's
+    attestation. A sign-off now keeps the moment it was made (`step_sign_offs.signed_at`, store
+    migration 20261217084900), and the workflow core reads that sign-off as the acceptance step's
+    completed work. Before, the core read the acceptance as work not done, so the issue stayed in
+    accepting after its attestation was complete.
+time: 2026-12-15T14:05:34Z
+custom:
+    Issue: INFRA-3570

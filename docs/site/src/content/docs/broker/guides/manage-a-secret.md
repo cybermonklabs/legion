@@ -323,7 +323,7 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   last of the two tags, and `show` prints `rollback_guard: yes` and the list without it
   ([Rolling back past the project tags](/legion/broker/operate/#rolling-back-past-the-project-tags)).
 - **`--project-channels slack`** is optional, and `slack` is its one value. It marks a Slack bot
-  token, such as `LEGION_SLACK_BOT_TOKEN`, whose use a private project's owner limits. A session or
+  token, such as the one a deployment names for its posts, whose use a private project's owner limits. A session or
   pod whose credential names a private Dispatch project spends such a secret only through the
   airlock ([The airlock](/legion/broker/concepts/#the-airlock)), and only to post with
   `POST /api/chat.postMessage`, carrying `channel`, `thread_ts` and `text`, to a channel id the

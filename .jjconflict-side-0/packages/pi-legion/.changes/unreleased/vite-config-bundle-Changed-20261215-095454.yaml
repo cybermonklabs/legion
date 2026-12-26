@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Nothing in the plugin changed. This release comes from a new dependency patch, `patches/vite@5.4.21.patch`, which the plugin does not bundle: every change under `patches/` releases the plugin. The patch makes Vite 5.4.21, which builds the Dispatch dashboard, write the bundled copy of its config in a directory of its own under the system's temporary directory rather than beside the config.
+time: 2026-12-15T09:54:54Z
+custom:
+    Issue: vite-config-bundle

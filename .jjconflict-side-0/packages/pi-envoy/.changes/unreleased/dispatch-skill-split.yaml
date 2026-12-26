@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Add using-dispatch for work records and delivery answers, and asking-well for questions that
+  need a person's decision. The injected dispatch-first now contains four routing points.
+  Spec guidance complements brainstorming, and plain-words covers cold readers, links and
+  evidence for causes. Envoy messages no longer ask their writers to introduce themselves.
+  Keep dispatch, outside-message and approval-review available for existing callers.
+  A spec states outcomes, the plan holds the steps, and a check exists only for a real failure.
+time: 2026-12-06T12:13:10Z
+custom:
+  Issue: dispatch-skill-split

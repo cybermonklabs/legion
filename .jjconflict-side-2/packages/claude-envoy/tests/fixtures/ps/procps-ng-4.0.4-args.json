@@ -1,0 +1,14 @@
+{
+  "ps": "ps from procps-ng 4.0.4",
+  "command": "LC_ALL=C TZ=UTC /usr/bin/ps -o args= -p <pid>",
+  "captures": {
+    "sharedAppServer": {
+      "argv": ["sh", "-c", "read line; :", "app-server"],
+      "stdout": "sh -c read line; : app-server\n"
+    },
+    "ownProcess": {
+      "argv": ["sh", "-c", "read line; :"],
+      "stdout": "sh -c read line; :\n"
+    }
+  }
+}

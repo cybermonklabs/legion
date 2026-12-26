@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The secrets broker's mint, the model loop its judge runs (`agentloop`), and the broker helper's
+  refresh read a wait longer than an hour as one hour. This includes a `Retry-After` of 9999999999
+  seconds or an `X-RateLimit-Reset` of 9223372036854775807. They read a negative `Retry-After` as
+  no wait. They read `Retry-After` in seconds or as an HTTP date, and `X-RateLimit-Reset` when
+  `X-RateLimit-Remaining` is `0`.
+
+  If an endpoint asks for more time than a model run has left, the loop does not make the call
+  again in that run. The broker helper's refresh waits at most one minute after a 429 that asks for
+  longer.

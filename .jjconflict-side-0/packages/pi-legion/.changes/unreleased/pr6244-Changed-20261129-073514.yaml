@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The worker merge gate and result instructions exclude the post-approval
+  merge-window check from review, test, acceptance and fix decisions. An
+  architect enqueues a pull request no merger merges only when that check, read
+  as the merger reads it, does not hold the head.
+time: 2026-11-29T07:35:14Z
+custom:
+    Issue: pr6244

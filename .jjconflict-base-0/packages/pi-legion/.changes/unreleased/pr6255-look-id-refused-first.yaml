@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+    The `legion` tool's `handoff_complete` refuses a call that gives `look_id` and no
+    `check_opened_at` for its look id before it refuses a `return_to` without the verdict `fail`,
+    a pending verdict or a wake, in the order the daemon refuses such a call
+    (`CHECK_LOOK_ID_UNEXPECTED` first). A call that sends `look_id` with
+    `verdict: "pending"`, with `wake_at`, or with `return_to` and no verdict `fail`, and no
+    `check_opened_at`, now gets the look id's refusal where it got one of the others. Three checks
+    of the tool's still come before it: the form of each field, such as a `return_to` below 1, a
+    root architect's completion, and the `issue` the call names, which the tool never sends.
+time: 2026-11-29T08:38:59.000000000Z
+custom:
+    Issue: pr6255

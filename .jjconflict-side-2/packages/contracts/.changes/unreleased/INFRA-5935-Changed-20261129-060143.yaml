@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dedupeKeyNamesItsEvent` no longer counts a `ghostwispr` envelope whose dedupe key is `ghostwispr.<source_event_id>` as naming its event: the listener's Ghost Wispr webhook, the one producer of that key, is gone. Ghost Wispr's recorder publishes through the listener's publish route, whose `publish.<key>` dedupe key still names its event. The `ghostwispr` source and the `notifications.ghostwispr.>` topics do not change.
+time: 2026-11-29T06:01:43Z
+custom:
+    Issue: INFRA-5935

@@ -1,0 +1,130 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "closeWait.pullRequests",
+        "closeWait.pullRequests.*",
+        "closeWait.pullRequests.*.hold",
+        "closeWait.pullRequests.*.number",
+        "closeWait.pullRequests.*.repo",
+        "closeWait.pullRequests.*.since",
+        "pullRequests",
+        "pullRequests.*",
+        "pullRequests.*.head",
+        "pullRequests.*.linked",
+        "pullRequests.*.mergeState",
+        "pullRequests.*.number",
+        "pullRequests.*.repo",
+        "pullRequests.*.reviewDecision",
+        "pullRequests.*.state",
+        "pullRequests.*.task"
+      ],
+      "addValues": {
+        "pullRequests.*.mergeState": [
+          "behind",
+          "blocked",
+          "clean",
+          "dirty",
+          "draft",
+          "has_hooks",
+          "unknown",
+          "unstable"
+        ],
+        "pullRequests.*.state": [
+          "closed",
+          "merged",
+          "open"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.closeWait.pullRequests",
+        "issues.*.closeWait.pullRequests.*",
+        "issues.*.closeWait.pullRequests.*.hold",
+        "issues.*.closeWait.pullRequests.*.number",
+        "issues.*.closeWait.pullRequests.*.repo",
+        "issues.*.closeWait.pullRequests.*.since",
+        "issues.*.pullRequests",
+        "issues.*.pullRequests.*",
+        "issues.*.pullRequests.*.head",
+        "issues.*.pullRequests.*.linked",
+        "issues.*.pullRequests.*.mergeState",
+        "issues.*.pullRequests.*.number",
+        "issues.*.pullRequests.*.repo",
+        "issues.*.pullRequests.*.reviewDecision",
+        "issues.*.pullRequests.*.state",
+        "issues.*.pullRequests.*.task"
+      ],
+      "addValues": {
+        "issues.*.pullRequests.*.mergeState": [
+          "behind",
+          "blocked",
+          "clean",
+          "dirty",
+          "draft",
+          "has_hooks",
+          "unknown",
+          "unstable"
+        ],
+        "issues.*.pullRequests.*.state": [
+          "closed",
+          "merged",
+          "open"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.pullRequests.*.state",
+      "values": [
+        "closed",
+        "merged",
+        "open"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.pullRequests.*.mergeState",
+      "values": [
+        "behind",
+        "blocked",
+        "clean",
+        "dirty",
+        "draft",
+        "has_hooks",
+        "unknown",
+        "unstable"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "pullRequests.*.state",
+      "values": [
+        "closed",
+        "merged",
+        "open"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "pullRequests.*.mergeState",
+      "values": [
+        "behind",
+        "blocked",
+        "clean",
+        "dirty",
+        "draft",
+        "has_hooks",
+        "unknown",
+        "unstable"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  The Define popover shows which words are being defined and displays a failure's reason as text.
+  Its pending write stays out of Pending changes and ends after 145 seconds at the latest.
+  A second press of the same words in the same place and document version joins the pending Define.
+  An ambiguous proxy failure retries under the same key to recover a committed definition, while
+  an explicit Dispatch refusal ends the Define without repeating its model call.
+  Define's request context expires after 150 seconds instead of the keyed layer's ten minutes.
+  Its reads, model call and transaction use that context, and an expired uncommitted write
+  rolls back and answers `500`. Post-commit side-question settlement remains independent of
+  that deadline so it can record a delivery even after the request ends.
+  A keyed Define commits its definition's id as its key's recovery point, in the transaction that
+  commits the definition. A repeat under the same key whose first answer was lost is answered
+  `201` with that definition, with no second model call and no second definition, where it was
+  answered `409 KEY_COMMITTED`.
+  A keyed Define that fails after its model call answers every repeat under its key that
+  failure, replayed, or the definition where it committed before the failure, with no second
+  model call, where each repeat ran the Define again.
+  A model call the provider answered with an error status gives the definition the failure
+  `the model gave no definition: the model's provider answered 429 Too Many Requests` (or the
+  status it got), where it read `provider_error`, and never the provider's own text.
+  `agentloop.Result.Status` carries the error status the final attempt of a run's last model call
+  got, where the run ended on `provider_error` for it.
+time: 2026-12-09T23:40:00Z
+custom:
+    Issue: define-ends

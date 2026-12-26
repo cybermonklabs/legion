@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The shared conflict-worker client removes the request's fetch credential before clipping an HTTP error reason.
+  This fixes credential fragments in errors from the merge window's existing conflict reads and from forward-merge reads.
+  A failed read of the HTTP error body returns the worker's status without partial body data.
+  A truncated forward-merge worker error names the worker, not GitHub.
+  An error from the worker call itself carries no fetch credential, and a cut error reason stays valid UTF-8 when the request has no credential.
+time: 2026-12-08T22:22:26Z
+custom:
+    Issue: conflict-worker-error-redaction

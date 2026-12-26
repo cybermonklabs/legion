@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Dispatch auto-deployer pulls and starts the digest it checked on `latest`, instead of resolving the mutable commit tag again. It saves the same digest-qualified reference for restart and rollback.
+time: 2026-12-21T10:20:22.000000000Z
+custom:
+    Issue: pr11569

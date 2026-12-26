@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Dispatch can hold a session at the secrets broker: `internal/dispatch/brokertokens` trades the
+  identity token of Dispatch's purpose account for a broker session served as `dispatch-writer`,
+  asks it for one profile of App 5341240 per request (`GITHUB_MERGE_BOT_STAGE`,
+  `GITHUB_MERGE_BOT_LAND`, their `_WORKFLOWS` profiles, `GITHUB_DISPATCH_CHECKS` and
+  `GITHUB_MERGE_WINDOW_LABEL`), and sends a call through the airlock proxy with the grant's
+  placeholder. The session code lives in `internal/cipherclient` (`AccountSession`).
+  `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the broker,
+  its proxy and the proxy's authority, all three or none, and the `gcp:Dispatch` inputs
+  `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` render them. The conflict worker's stage,
+  ref delete and forward merge take an optional proxy URL and authority for their git calls.
+  Dispatch reads and checks the settings at startup, and refuses a broker URL that is plain http
+  on the network; the merge bot does not write with them yet.
+time: 2026-12-18T04:55:00Z
+custom:
+    Issue: pr10323

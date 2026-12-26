@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A delivery intake's take-over no longer keeps a durable that resumed the deleted durable's
+  state. nats-server v2.15.1 removes a deleted consumer's store directory only after it has taken
+  the consumer out of the stream, and a create of the same name in between loads the old state:
+  the new durable then ignores the take-over's start and holds each message the old one had
+  pending until its ack wait. The take-over's delete lets a create into that gap when a try gives
+  up waiting for its delete's answer and the next try answers "consumer not found". When the
+  create's answer reports a delivery, the take-over now deletes that durable, waits for the
+  delete's answer, and creates it again, so the message the stopped holder handed back reaches
+  the process that took the durable over.
+time: 2026-12-01T16:49:41Z
+custom:
+    Issue: pr5999

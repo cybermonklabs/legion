@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The daemon merger role prompt checks deployment instructions for the pull request's repository and base branch before any native direct merge or native merge-queue enqueue.
+  When deployment instructions designate another merge route, the merger keeps pre-merge checks and exact-head binding, avoids direct merge or native enqueue on that base, and waits until GitHub reports the pull request merged before completing.
+  Default direct-merge, native merge-queue, queued-conflict, and refusal rules stay unchanged where no deployment override applies.
+time: 2026-12-11T13:39:03Z
+custom:
+  Issue: pr8964

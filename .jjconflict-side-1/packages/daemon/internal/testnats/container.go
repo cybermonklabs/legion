@@ -1,0 +1,217 @@
+package testnats
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/rpc"
+	"net/rpc/jsonrpc"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const Release = "2.15.4"
+
+const imageHelperEnv = "LEGION_TEST_NATS_IMAGE_HELPER"
+
+const endTimeout = 2 * time.Minute
+
+type ContainerServer struct {
+	release    string
+	id         string
+	url        string
+	monitorURL string
+	log        string
+}
+
+func (s *ContainerServer) Logs() (string, error) {
+	text, err := os.ReadFile(s.log)
+	if err != nil {
+		return "", fmt.Errorf("read the log of nats-server %s: %w", s.release, err)
+	}
+	return string(text), nil
+}
+
+func StartContainer(t testing.TB, release string, users ...NkeyUser) (*ContainerServer, string) {
+	t.Helper()
+	if os.Getenv("LEGION_TEST_IMAGE_HELPER_ABSENT") == "not-run" && os.Getenv(imageHelperEnv) == "" {
+		t.Attr("legion.not_run", "image-helper-absent")
+		t.Skip("needs the NATS image helper")
+	}
+	config := ""
+	if len(users) > 0 {
+		config = nkeyConfig(users)
+	}
+	server, err := startContainer(release, config, filepath.Join(t.TempDir(), "nats-server.log"))
+	if err != nil {
+		t.Fatalf("start nats-server %s: %v", release, err)
+	}
+	t.Cleanup(func() {
+		if err := server.stop(); err != nil {
+			t.Errorf("remove %s's own nats-server: %v", t.Name(), err)
+		}
+	})
+	if len(users) > 0 {
+		answering(t, server.url)
+	} else {
+		ctx, cancel := context.WithTimeout(t.Context(), readinessTimeout)
+		defer cancel()
+		conn, _, err := dialReady(ctx, server.url, t.Name())
+		if err != nil {
+			t.Fatalf("wait for nats-server %s at %s to answer within %s: %v", release, server.url, readinessTimeout, err)
+		}
+		conn.Close()
+	}
+	armServerLeakCheck(t, func() ([]Connection, error) { return connectionsAt(server.monitorURL) })
+	return server, server.url
+}
+
+func nkeyConfig(users []NkeyUser) string {
+	entries := make([]string, 0, len(users))
+	for _, user := range users {
+		entry := fmt.Sprintf("{ nkey: %q", user.Public)
+		if user.Permissions != "" {
+			entry += ", permissions: " + user.Permissions
+		}
+		entries = append(entries, entry+" }")
+	}
+	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", strings.Join(entries, ", "))
+}
+
+func startContainer(release, config, log string) (*ContainerServer, error) {
+	helper, err := imageHelperClient()
+	if err != nil {
+		return nil, err
+	}
+	var answer helperStarted
+	if err := helper.Call("Helper.Start", helperStart{Release: release, Config: config, Log: log}, &answer); err != nil {
+		return nil, fmt.Errorf("start nats-server %s: %w", release, err)
+	}
+	server := &ContainerServer{release: release, id: answer.Container, url: answer.URL, monitorURL: answer.Monitor, log: log}
+	ctx, cancel := context.WithTimeout(context.Background(), readinessTimeout)
+	defer cancel()
+	varz, err := readVarz(ctx, server.monitorURL)
+	var reported struct {
+		Version string `json:"version"`
+	}
+	if err == nil {
+		err = json.Unmarshal(varz, &reported)
+	}
+	switch {
+	case err != nil:
+		return nil, errors.Join(fmt.Errorf("read the version of nats-server %s at %s/varz: %w", release, server.monitorURL, err), server.stop())
+	case reported.Version != release:
+		return nil, errors.Join(fmt.Errorf("the container started as nats-server %s reports version %q at %s/varz: the image helper names another release's image for it", release, reported.Version, server.monitorURL), server.stop())
+	}
+	return server, nil
+}
+
+func (s *ContainerServer) stop() error {
+	helper, err := imageHelperClient()
+	if err == nil {
+		var removed bool
+		err = helper.Call("Helper.Stop", s.id, &removed)
+	}
+	if err != nil {
+		return fmt.Errorf("remove the container of nats-server %s at %s: %w", s.release, s.url, err)
+	}
+	return nil
+}
+
+type helperStart struct {
+	Release string
+	Config  string
+	Log     string
+}
+
+type helperStarted struct {
+	Container string
+	URL       string
+	Monitor   string
+}
+
+var imageHelper struct {
+	mu      sync.Mutex
+	started bool
+	cmd     *exec.Cmd
+	client  *rpc.Client
+	err     error
+}
+
+func imageHelperClient() (*rpc.Client, error) {
+	imageHelper.mu.Lock()
+	defer imageHelper.mu.Unlock()
+	if !imageHelper.started {
+		imageHelper.started = true
+		imageHelper.cmd, imageHelper.client, imageHelper.err = startImageHelper()
+	}
+	return imageHelper.client, imageHelper.err
+}
+
+func endImageHelper() error {
+	imageHelper.mu.Lock()
+	cmd, client := imageHelper.cmd, imageHelper.client
+	imageHelper.mu.Unlock()
+	if client == nil {
+		return nil
+	}
+	if err := client.Close(); err != nil {
+		return fmt.Errorf("close the NATS image helper's input: %w", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		if err != nil {
+			return fmt.Errorf("the NATS image helper, removing its containers, exited: %w", err)
+		}
+		return nil
+	case <-time.After(endTimeout):
+		return fmt.Errorf("the NATS image helper did not exit within %s of its input closing", endTimeout)
+	}
+}
+
+func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
+	path := os.Getenv(imageHelperEnv)
+	if path == "" {
+		return nil, nil, fmt.Errorf("%s names no NATS image helper: a target whose tests start a nats-server container holds //packages/envoy/internal/testnats/cmd/natsimage in its data and names its runfiles path there, and one whose tests take only the pool's server names the nats_jetstream service instead (bazel/go/services.bzl)", imageHelperEnv)
+	}
+	if !filepath.IsAbs(path) {
+		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+		if root == "" {
+			return nil, nil, fmt.Errorf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", imageHelperEnv, path)
+		}
+		path = filepath.Join(root, filepath.FromSlash(path))
+	}
+	cmd := exec.Command(path)
+	cmd.Env = append(os.Environ(), "TESTCONTAINERS_RYUK_DISABLED=true")
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("open the NATS image helper's input: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("open the NATS image helper's output: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("start the NATS image helper %s: %w", cmd.Path, err)
+	}
+	return cmd, jsonrpc.NewClient(helperPipes{stdout, stdin}), nil
+}
+
+type helperPipes struct {
+	io.Reader
+	input io.WriteCloser
+}
+
+func (p helperPipes) Write(b []byte) (int, error) { return p.input.Write(b) }
+func (p helperPipes) Close() error                { return p.input.Close() }

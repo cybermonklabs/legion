@@ -1,0 +1,56 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ci_runs": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectCIRun"
+      },
+      "type": "array"
+    },
+    "computed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "days": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "failing_jobs": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectCIJob"
+      },
+      "type": "array"
+    },
+    "lead_times": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectLeadTime"
+      },
+      "type": "array"
+    },
+    "project": {
+      "type": "string"
+    },
+    "slowest_jobs": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectCIJob"
+      },
+      "type": "array"
+    },
+    "telemetry": {
+      "$ref": "#/components/schemas/TelemetryStatus"
+    }
+  },
+  "required": [
+    "project",
+    "days",
+    "computed_at",
+    "telemetry",
+    "ci_runs",
+    "slowest_jobs",
+    "failing_jobs",
+    "lead_times"
+  ],
+  "type": "object"
+}

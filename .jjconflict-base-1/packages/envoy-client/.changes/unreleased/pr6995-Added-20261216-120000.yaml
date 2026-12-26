@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    `readInboundCard` now reads, off a Dispatch event's card, who wrote the event
+    (`dispatchActor`: its id and kind, and a session's stamped title) and the issue or document it
+    is on (`dispatchOwner`), as the renderer wrote them at delivery, so a host names a card's sender
+    without parsing the card itself.
+time: 2026-12-16T12:00:00Z
+custom:
+    Issue: pr6995

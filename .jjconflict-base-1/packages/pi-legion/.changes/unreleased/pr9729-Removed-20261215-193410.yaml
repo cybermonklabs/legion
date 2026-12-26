@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The skill-scenarios rig no longer has an `askgate` scenario: `rig.sh run askgate`, its cases,
+  `SKILL_SCENARIOS_ASKGATE_CASE` and `SKILL_SCENARIOS_ASKGATE_MODE`, `seed.ts`'s `askgate` and
+  `capture-askgate` modes and `score.ts`'s AskGate scoring are gone, since AskGate is removed. A
+  label's profile no longer has to set `extensionHandlers.toolCallTimeoutMs`, and the rig's model
+  route no longer writes it.
+time: 2026-12-15T19:34:10Z
+custom:
+  Issue: pr9729

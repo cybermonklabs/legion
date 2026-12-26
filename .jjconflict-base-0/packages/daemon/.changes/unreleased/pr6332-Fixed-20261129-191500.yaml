@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The issue pod''s test login may now `set session_replication_role = replica`: `legion-testpg` grants it `SET` on that one parameter on every start, so a test that writes with triggers off runs in a pod as it does in CI rather than failing with `permission denied to set parameter "session_replication_role"` (SQLSTATE 42501). The login stays a non-superuser. The image''s own build sets that parameter as that login, so an image whose script lacks the grant fails its build. The pod''s test server also runs with `max_prepared_transactions=10`, as CI''s Postgres does, so a test that prepares a transaction runs in a pod rather than skipping.'
+time: 2026-11-29T19:15:00Z
+custom:
+    Issue: pr6332

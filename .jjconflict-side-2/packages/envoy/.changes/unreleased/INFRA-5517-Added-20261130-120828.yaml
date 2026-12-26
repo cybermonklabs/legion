@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Issues now hold an optional `due_date`, a calendar day (`YYYY-MM-DD`, `0001-01-01` to `9999-12-31`, or `null`), stored in the new nullable `issues.due_date` (`date`) column and returned on every issue read, listing row, and `issue.*` event payload (`to_char(due_date, 'YYYY-MM-DD')`).
+
+  `POST` and `PATCH` on `/api/v1/issues` and `/api/v2/issues` accept `due_date` (including days in the past) and clear it on JSON `null`, refusing any other value with `400 DUE_DATE_INPUT` without writing or appending an event. On a closed issue, `due_date` is refused with `409 ISSUE_CLOSED` until a reopen; on `PATCH /api/v2/issues/{key}`, `due_date` beside a status-change option is refused with `400 STATUS_CHANGE_INPUT`. Reads at a past time (`as_of`) answer the due date the issue's event payloads carry at the cut. Payloads written before the field existed, and payloads the previous release writes while it serves the migrated database (during the roll or after a rollback), carry no `due_date`, so a read at a cut after such an event answers null, as it does for `repo`.
+time: 2026-11-30T12:08:28Z
+custom:
+    Issue: INFRA-5517

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A session's write on an issue no longer reads the issue's events whole, or every event of the
+  table, to answer `session_writes_since_human` in its advice. The count reads the issue's newest
+  event by a person through a new partial index, `events_issue_person_events` (migration
+  `20261210003351`), and the session's messages, comments and asks after it, newest first,
+  through another, `events_issue_session_writes` (migration `20261210003352`). It stops at 100,
+  so the field now counts up to 100, and 100 means 100 or more; below 100 the answer does not
+  change. On an issue of 5,000 events with no person's event, the count read 196,275 shared
+  blocks under the plan made for its values, 70.6 s with a cold cache and 1.37 s warm, and now
+  reads 106, 53 ms cold and 0.35 ms warm. Both indexes are built concurrently as the server
+  starts.
+time: 2026-12-10T00:48:52Z
+custom:
+    Issue: INFRA-8532

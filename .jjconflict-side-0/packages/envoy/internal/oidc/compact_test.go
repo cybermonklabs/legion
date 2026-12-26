@@ -1,0 +1,115 @@
+package oidc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func jwsJSON(t *testing.T, compact string) string {
+	t.Helper()
+	parts := strings.Split(compact, ".")
+	envelope, err := json.Marshal(map[string]string{"protected": parts[0], "payload": parts[1], "signature": parts[2]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(envelope)
+}
+
+func TestOnlyTheCompactSerializationVerifies(t *testing.T) {
+	issuer := oidctest.New(t)
+	signing := oidctest.NewKey(t, "signing-key")
+	issuer.Publish(signing)
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
+	if err != nil {
+		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
+	}
+	compact := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
+	asJSON := jwsJSON(t, compact)
+
+	payload, err := keySet{keys: keys}.VerifySignature(context.Background(), compact)
+	if err != nil || !strings.Contains(string(payload), testSubject) {
+		t.Fatalf("the compact form: payload %q, err %v; want the verified payload naming %s", payload, err, testSubject)
+	}
+	if _, err := (keySet{keys: keys}).VerifySignature(context.Background(), asJSON); err == nil {
+		t.Fatalf("the key set verified the JWS JSON serialization of a token: %s", asJSON)
+	}
+
+	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
+	if _, err := verifier.Verify(context.Background(), compact); err != nil {
+		t.Fatalf("Verify of the compact form: %v", err)
+	}
+	if _, err := verifier.Verify(context.Background(), asJSON); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Verify of the JWS JSON serialization: err = %v, want %v", err, ErrMalformed)
+	}
+}
+
+func TestVerifyClaimsReadsTheVerifiedPayload(t *testing.T) {
+	issuer := oidctest.New(t)
+	signing := oidctest.NewKey(t, "signing-key")
+	issuer.Publish(signing)
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
+	if err != nil {
+		t.Fatalf("NewKeys: %v", err)
+	}
+	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
+	claims := issuer.Claims(testSubject, testAudience)
+	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": "example-pod-uid"}}
+	var private struct {
+		Kubernetes struct {
+			Pod struct {
+				UID string `json:"uid"`
+			} `json:"pod"`
+		} `json:"kubernetes.io"`
+	}
+	var registered struct {
+		IssuedAt int64 `json:"iat"`
+	}
+	got, err := verifier.VerifyClaims(context.Background(), issuer.Mint(t, signing, claims), &private, &registered)
+	if err != nil {
+		t.Fatalf("VerifyClaims: %v", err)
+	}
+	if got.Subject != testSubject || private.Kubernetes.Pod.UID != "example-pod-uid" || registered.IssuedAt == 0 {
+		t.Fatalf("VerifyClaims = %+v, pod uid %q, iat %d; want the subject, the pod uid and the issue time", got, private.Kubernetes.Pod.UID, registered.IssuedAt)
+	}
+}
+
+func whiteSpaced(compact string) map[string]string {
+	dot := strings.IndexByte(compact, '.') + 5
+	last := strings.LastIndexByte(compact, '.') + 5
+	return map[string]string{
+		"a trailing LF":                   compact + "\n",
+		"a trailing CRLF":                 compact + "\r\n",
+		"a space inside the payload":      compact[:dot] + " " + compact[dot:],
+		"a tab inside the signature":      compact[:last] + "\t" + compact[last:],
+		"a no-break space before the end": compact + "\u00a0",
+	}
+}
+
+func TestTheSignInVerifierTakesOnlyTheCompactSerialization(t *testing.T) {
+	issuer := oidctest.New(t)
+	signing := oidctest.NewKey(t, "signing-key")
+	issuer.Publish(signing)
+	discovered, err := discoverCodeFlow(testwait.Context(t), issuer.URL(), testAudience, "client-secret", testwait.BoundArm(t))
+	if err != nil {
+		t.Fatalf("discoverCodeFlow(%s): %v", issuer.URL(), err)
+	}
+	verifier := discovered.verifier
+	compact := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
+	if claims, err := verifier.Verify(context.Background(), compact); err != nil || claims.Subject != testSubject {
+		t.Fatalf("the compact form: claims %+v, err %v; want it verified", claims, err)
+	}
+	if _, err := verifier.Verify(context.Background(), jwsJSON(t, compact)); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("the JWS JSON serialization: err = %v, want %v", err, ErrMalformed)
+	}
+	for name, raw := range whiteSpaced(compact) {
+		if claims, err := verifier.Verify(context.Background(), raw); err != nil || claims.Subject != testSubject {
+			t.Errorf("%s: claims %+v, err %v; want it verified as the compact token is", name, claims, err)
+		}
+	}
+}

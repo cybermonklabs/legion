@@ -1,0 +1,411 @@
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote: a refusal's line, a call's line, a joined
+// connection's line, a cut call's line, an upstream failure's line and net/http's own line on the
+// proxy port each fit one Cloud Logging entry, 262,144 bytes, whatever the caller sends, because
+// each text field the caller wrote is cut to its first 256 bytes where it enters the line
+// (answer.ClipFields; ca-refusal-record, Verification v19). Each row sends, through one field the
+// caller chose, text that writes that line at about 300 KB uncut, on the real proxy of the rig:
+//
+//   - of a refusal's line, the method, the host, the path and the X-Correlation-Id of a request
+//     that is no proxy request, and the reason in both its forms that quote the host - a CONNECT
+//     target that is no host and port (r.Host), and a name that does not resolve
+//     (checkedAddresses' error), on a CONNECT and on a plain proxy request;
+//   - of a call's line (callFields), the method of a call whose grant read did not happen and the
+//     path of a call the proxy carried, and the route of a call to the GitHub API host, which
+//     keeps each segment of the path no rule makes a placeholder (githubRoute);
+//   - of a joined connection's line (cutCarried, through callFields), the method of an upgrade
+//     whose entry allows any method (Allow nil) and the path of one under the allowed prefix,
+//     each joined and then closed by a grant that stopped carrying it;
+//   - of a cut call's line (cutCarried, through callFields), the method and the path of a call
+//     whose answer streams, under the same two entries, each cut by a grant that stopped
+//     carrying it;
+//   - of a tunnel's line (logTunnel, through dialFields), the host of a CONNECT whose name
+//     resolves to an address the proxy may dial and a service answers on, so the tunnel opens;
+//   - of a failed dial's line (logDialFailure, through dialFields), the host and the reason of a
+//     CONNECT to a name that resolves nowhere, the reason being the proxy's own words around that
+//     host;
+//   - of the upstream failure's line (badGateway), the path and the host of a plain proxy request
+//     whose service cannot be reached, and the error of one whose name answers the check and
+//     nothing to the transport's own lookup, which quotes that host;
+//   - of net/http's own line (slogWriter, the ErrorLog of both servers), the error of a TLS
+//     handshake that failed on a bound connection, whose ClientHello offers only cipher suites
+//     the proxy does not speak, which crypto/tls's error lists in hex with no quotation mark, so
+//     the line holds it past the peer bytes it hides (logmask.HidePeerBytes).
+//
+// The cut is for the caller's text, never for the server's own. One row more panics a handler of
+// the inner server (serveBound, through the clock the rig hands the proxy, whose first reading
+// panics: panicsOnce), which net/http recovers and logs with the stack of the goroutine that
+// panicked. That line is the one record of where the panic happened, so it holds the first line
+// of net/http's text as its error, cut as every other error is, and the stack after it whole in
+// its stack field, which must name the handler that panicked; net/http bounds the stack it
+// writes, so the line still fits the entry. No other row's line holds a stack. That reading is
+// the one the read of the grant's values takes before it locks the proxy's held values
+// (valuesFor), so the row then makes a second call to the bound host, which must be answered: a
+// clock that panicked under that lock would leave it held, and every later call behind it.
+//
+// Each row writes its line through the broker's own JSON handler (logging.NewCloudHandler), reads
+// its length, and reads the field back as the first answer.FieldBytes bytes of the text it held,
+// which for a reason or an error is the proxy's words around the host, for net/http's error its
+// words around the client's address and the cipher suites it offered, and for the panic's error,
+// which is shorter, its whole first line: the client's address and the value the clock panicked
+// with. Every row but the panic's holds more than answer.FieldBytes bytes, so each reads a field
+// the cut shortened. The table records which field of which line it drove, and fails when it
+// drove fewer than all of them.
+//
+// The named reverts: let one field pass answer.ClipFields uncut, slogWriter's among them; that
+// field's row writes a field past answer.FieldBytes bytes and fails, and all but net/http's a line
+// of about 300 KB. Or pass net/http's whole text through answer.ClipFields as its error with no
+// stack field, as slogWriter did before Verification v19; the panic row then fails, since the
+// first 256 bytes of that text end inside the runtime's frames, before any of the handler's.
+// If this test fails because it is brittle, delete it.
+func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
+	const entryLimit = 256 << 10
+	sent := strings.Repeat("abcdefghij", 30000)
+	public := netip.MustParseAddr("93.184.216.37")
+	notAProxyRequest := func(t *testing.T, r *rig, edit func(*http.Request)) *http.Response {
+		t.Helper()
+		request := r.healthzRequest(t)
+		edit(request)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("a request to the proxy port: %v", err)
+		}
+		bodyOf(t, response)
+		return response
+	}
+	bound := func(r *rig, method, path string) *http.Response {
+		response, _ := r.do(r.client(workerPlaceholder), method, "https://"+boundHost+path, "", "Authorization", "Bearer "+workerPlaceholder)
+		return response
+	}
+	connect := func(target string) func(t *testing.T, r *rig) *http.Response {
+		return func(_ *testing.T, r *rig) *http.Response {
+			response, _, _ := r.connectRaw(target, basic(workerPlaceholder))
+			return response
+		}
+	}
+	join := func(method, path string) func(t *testing.T, r *rig) *http.Response {
+		return func(t *testing.T, r *rig) *http.Response {
+			_, conn, reader, upgraded := joinedThroughPath(t, r, method, path)
+			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+			r.watchTick(t)
+			waitClosed(t, conn, reader)
+			return upgraded
+		}
+	}
+	cut := func(method, path string) func(t *testing.T, r *rig) *http.Response {
+		return func(t *testing.T, r *rig) *http.Response {
+			streamStandIn(r)
+			request, err := http.NewRequestWithContext(testwait.Context(t), method, "https://"+boundHost+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+			response, err := r.client(workerPlaceholder).Do(request)
+			if err != nil {
+				t.Fatalf("the streamed call through the proxy: %v", err)
+			}
+			defer response.Body.Close()
+			reader := bufio.NewReader(response.Body)
+			if _, err := reader.ReadString('\n'); err != nil {
+				t.Fatalf("the stream's first line: %v", err)
+			}
+			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+			r.watchTick(t)
+			_ = streamEnd(t, "the stream to end once the watcher read its ended grant", reader)
+			return response
+		}
+	}
+	anyMethod := proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind(workerKind, []string{boundHost}, "authorization")},
+		Names: []proxyrules.Binding{swapBinding(workerName, workerKind)},
+	}
+	suites := make([]uint16, 4000)
+	for i := range suites {
+		suites[i] = 0x2000 + uint16(i)
+	}
+	var handshakeError string
+	const panicked = "the clock the panic row hands the proxy panicked"
+	var panicError string
+	fields := map[string][]string{
+		answer.RefusalMessage: {"method", "host", "path", "correlation_id", "reason"},
+		callMessage:           {"method", "path", "route"},
+		joinMessage:           {"method", "path"},
+		cutMessage:            {"method", "path"},
+		tunnelMessage:         {"host"},
+		dialFailedMessage:     {"host", "reason"},
+		upstreamMessage:       {"path", "host", "error"},
+		netHTTPMessage:        {"error"},
+	}
+	drove := map[string]bool{}
+	driven := 0
+	for _, row := range []struct {
+		name string
+		// message is the line's, field the field the caller's text goes into, and held what that
+		// field holds before the cut.
+		message, field, held string
+		// heldBy, where set, answers held once send has run, for a field whose text names what
+		// only the row's own dial picks.
+		heldBy func() string
+		// frame, where set, is the function the line's stack must name: the handler that
+		// panicked. A row that sets none writes a line with no stack.
+		frame  string
+		status int
+		// options is the rig's; the zero value is the plain rig every other row drives. rules is
+		// the rig's airlock rules, and the zero value is testRules.
+		options Options
+		rules   proxyrules.Rules
+		send    func(t *testing.T, r *rig) *http.Response
+	}{
+		{name: "a refusal's method", message: answer.RefusalMessage, field: "method", held: sent, status: http.StatusBadRequest,
+			send: func(t *testing.T, r *rig) *http.Response {
+				return notAProxyRequest(t, r, func(request *http.Request) { request.Method = sent })
+			}},
+		{name: "a refusal's host", message: answer.RefusalMessage, field: "host", held: sent, status: http.StatusBadRequest,
+			send: func(t *testing.T, r *rig) *http.Response {
+				return notAProxyRequest(t, r, func(request *http.Request) { request.Host = sent })
+			}},
+		{name: "a refusal's path", message: answer.RefusalMessage, field: "path", held: "/" + sent, status: http.StatusBadRequest,
+			send: func(t *testing.T, r *rig) *http.Response {
+				return notAProxyRequest(t, r, func(request *http.Request) { request.URL.Path = "/" + sent })
+			}},
+		{name: "a refusal's X-Correlation-Id", message: answer.RefusalMessage, field: "correlation_id", held: sent, status: http.StatusBadRequest,
+			send: func(t *testing.T, r *rig) *http.Response {
+				return notAProxyRequest(t, r, func(request *http.Request) { request.Header.Set("X-Correlation-Id", sent) })
+			}},
+		{name: "a refusal's reason: a CONNECT target that is no host and port", message: answer.RefusalMessage, field: "reason",
+			held: sent + "] is no host and port", status: http.StatusBadRequest, send: connect(sent + "]")},
+		{name: "a refusal's reason: a CONNECT target that does not resolve", message: answer.RefusalMessage, field: "reason",
+			held: "cannot resolve " + sent + ": no such host", status: http.StatusForbidden, send: connect(sent + ":443")},
+		{name: "a refusal's reason: a plain proxy request to a host that does not resolve", message: answer.RefusalMessage, field: "reason",
+			held: "cannot resolve " + sent + ": no such host", status: http.StatusForbidden,
+			send: func(_ *testing.T, r *rig) *http.Response {
+				response, _ := r.get(r.client(workerPlaceholder), "http://"+sent+"/")
+				return response
+			}},
+		{name: "a call's method", message: callMessage, field: "method", held: sent, status: http.StatusServiceUnavailable,
+			send: func(_ *testing.T, r *rig) *http.Response {
+				r.grants.refuseValues(databaseDown)
+				return bound(r, sent, "/v1/things")
+			}},
+		{name: "a call's path", message: callMessage, field: "path", held: "/v1/" + sent, status: http.StatusOK,
+			send: func(_ *testing.T, r *rig) *http.Response {
+				return bound(r, http.MethodGet, "/v1/"+sent)
+			}},
+		{name: "a call's route: a call to the GitHub API host", message: callMessage, field: "route", held: "/v1/" + sent, status: http.StatusOK,
+			options: Options{GitHubAPIHost: boundHost},
+			send: func(_ *testing.T, r *rig) *http.Response {
+				return bound(r, http.MethodGet, "/v1/"+sent)
+			}},
+		{name: "a joined connection's method", message: joinMessage, field: "method", held: sent, status: http.StatusSwitchingProtocols,
+			options: Options{Clock: fakeClock()}, rules: anyMethod, send: join(sent, upgradePath)},
+		{name: "a joined connection's path", message: joinMessage, field: "path", held: "/v1/" + sent, status: http.StatusSwitchingProtocols,
+			options: Options{Clock: fakeClock()}, send: join(http.MethodGet, "/v1/"+sent)},
+		{name: "a cut call's method", message: cutMessage, field: "method", held: sent, status: http.StatusOK,
+			options: Options{Clock: fakeClock()}, rules: anyMethod, send: cut(sent, "/v1/stream")},
+		{name: "a cut call's path", message: cutMessage, field: "path", held: "/v1/" + sent, status: http.StatusOK,
+			options: Options{Clock: fakeClock()}, send: cut(http.MethodGet, "/v1/"+sent)},
+		{name: "a tunnel's host: a CONNECT to a name the proxy may dial that a service answers", message: tunnelMessage, field: "host",
+			held: sent, status: http.StatusOK,
+			send: func(_ *testing.T, r *rig) *http.Response {
+				r.addresses[sent] = []netip.Addr{public}
+				r.dialTo[net.JoinHostPort(public.String(), "443")] = r.dialTo[net.JoinHostPort(echoHost, "443")]
+				response, _, _ := r.connectRaw(sent+":443", basic(workerPlaceholder))
+				return response
+			}},
+		{name: "a failed dial's host: a CONNECT to a name that resolves nowhere", message: dialFailedMessage, field: "host",
+			held: sent, status: http.StatusForbidden, send: connect(sent + ":443")},
+		{name: "a failed dial's reason: a CONNECT to a name that resolves nowhere", message: dialFailedMessage, field: "reason",
+			held: "cannot resolve " + sent + ": no such host", status: http.StatusForbidden, send: connect(sent + ":443")},
+		{name: "an upstream failure's path: a plain proxy request whose service cannot be reached", message: upstreamMessage, field: "path",
+			held: "/" + sent, status: http.StatusBadGateway,
+			send: func(_ *testing.T, r *rig) *http.Response {
+				response, _ := r.get(r.client(workerPlaceholder), "http://"+echoHost+"/"+sent)
+				return response
+			}},
+		{name: "an upstream failure's host: a plain proxy request to a name that resolves and answers nothing", message: upstreamMessage, field: "host",
+			held: sent, status: http.StatusBadGateway,
+			send: func(_ *testing.T, r *rig) *http.Response {
+				r.addresses[sent] = []netip.Addr{public}
+				response, _ := r.get(r.client(workerPlaceholder), "http://"+sent+"/")
+				return response
+			}},
+		{name: "an upstream failure's error: a name that answers the check and nothing the transport's own lookup", message: upstreamMessage, field: "error",
+			held: sent + " resolves to no address", status: http.StatusBadGateway,
+			send: func(_ *testing.T, r *rig) *http.Response {
+				r.answers[sent] = [][]netip.Addr{{public}, {}}
+				response, _ := r.get(r.client(workerPlaceholder), "http://"+sent+"/")
+				return response
+			}},
+		{name: "Go's HTTP server's error: a TLS handshake on a bound connection whose ClientHello offers no cipher suite the proxy speaks", message: netHTTPMessage, field: "error",
+			heldBy: func() string { return handshakeError }, status: http.StatusOK,
+			send: func(t *testing.T, r *rig) *http.Response {
+				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
+				handshakeError = fmt.Sprintf("http: TLS handshake error from %s: tls: no cipher suite supported by both client and server; client offered: %x",
+					conn.LocalAddr(), suites)
+				conn.SetDeadline(readDeadline(t))
+				if _, err := conn.Write(clientHelloOffering(suites)); err != nil {
+					t.Fatalf("write the ClientHello: %v", err)
+				}
+				io.Copy(io.Discard, conn)
+				return response
+			}},
+		{name: "Go's HTTP server's error: a handler of the inner server that panics, whose stack the line keeps whole", message: netHTTPMessage, field: "error",
+			heldBy: func() string { return panicError }, frame: "github.com/sjawhar/envoy/internal/cipher/proxy.(*Server).serveBound(",
+			status: http.StatusOK, options: Options{Clock: &panicsOnce{Clock: clock.Real(), value: panicked}},
+			send: func(t *testing.T, r *rig) *http.Response {
+				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
+				panicError = fmt.Sprintf("http: panic serving %s: %s", conn.LocalAddr(), panicked)
+				client := tls.Client(conn, &tls.Config{ServerName: boundHost, RootCAs: r.trust})
+				call := "GET /v1/things HTTP/1.1\r\nHost: " + boundHost + "\r\nAuthorization: Bearer " + workerPlaceholder + "\r\n\r\n"
+				if _, err := client.Write([]byte(call)); err != nil {
+					t.Fatalf("write the call on the bound connection: %v", err)
+				}
+				if answered, err := http.ReadResponse(bufio.NewReader(client), nil); err == nil {
+					t.Fatalf("the call whose handler panicked was answered %d; want the connection closed with no answer", answered.StatusCode)
+				}
+				if again := bound(r, http.MethodGet, "/v1/things"); again.StatusCode != http.StatusOK {
+					t.Fatalf("the call after the panic was answered %d; want 200: a clock that panicked left the proxy's held values locked", again.StatusCode)
+				}
+				return response
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			driven++
+			drove[row.message+" "+row.field] = true
+			rules := row.rules
+			if rules.Kinds == nil {
+				rules = testRules()
+			}
+			r := newRuledRig(t, rules, row.options)
+			response := row.send(t, r)
+			id := response.Header.Get(answer.Header)
+			if response.StatusCode != row.status || id == "" {
+				t.Fatalf("the answer is %d with answer id %q, want %d with one", response.StatusCode, id, row.status)
+			}
+			lines := testwait.Until(t, fmt.Sprintf("the answer's %q line naming its answer id", row.message), func() ([]string, bool) {
+				var lines []string
+				for _, record := range r.logs.Records() {
+					named, carries := false, false
+					record.Attrs(func(a slog.Attr) bool {
+						carries = carries || a.Key == "answer_id"
+						named = named || (a.Key == "answer_id" && a.Value.String() == id)
+						return true
+					})
+					if record.Message != row.message || ((carries || row.message == answer.RefusalMessage) && !named) {
+						continue
+					}
+					out := &logtest.Buffer{}
+					if err := logging.NewCloudHandler(out).Handle(context.Background(), record); err != nil {
+						t.Fatalf("write the line: %v", err)
+					}
+					lines = append(lines, out.String())
+				}
+				return lines, len(lines) != 0
+			})
+			if len(lines) != 1 {
+				t.Fatalf("the answer wrote %d lines under %q naming its answer id, or none, want 1", len(lines), row.message)
+			}
+			if size := len(lines[0]); size >= entryLimit {
+				t.Fatalf("the line is %d bytes, want under the %d bytes of one Cloud Logging entry", size, entryLimit)
+			}
+			var written map[string]any
+			if err := json.Unmarshal([]byte(lines[0]), &written); err != nil {
+				t.Fatalf("the line is not one JSON object: %v", err)
+			}
+			stack, _ := written["stack"].(string)
+			_, stacked := written["stack"]
+			switch {
+			case row.frame == "" && stacked:
+				t.Fatalf("the line has a stack of %d bytes, want none: no handler panicked", len(stack))
+			case row.frame != "" && !strings.Contains(stack, row.frame):
+				t.Fatalf("the line names no frame %s, the handler that panicked: its stack is %d bytes and its error %q",
+					row.frame, len(stack), written["error"])
+			}
+			held := row.held
+			if row.heldBy != nil {
+				held = row.heldBy()
+			}
+			if row.frame == "" && len(held) <= answer.FieldBytes {
+				t.Fatalf("the row's text is %d bytes, no more than the cut's %d, so the row tests no cut: %.80q", len(held), answer.FieldBytes, held)
+			}
+			want := held[:min(len(held), answer.FieldBytes)]
+			if kept, _ := written[row.field].(string); kept != want {
+				t.Fatalf("the line's %s is %d bytes, want the first %d of the %d it held: %.80q", row.field, len(kept), len(want), len(held), kept)
+			}
+		})
+	}
+	var missing []string
+	for message, named := range fields {
+		for _, field := range named {
+			if !drove[message+" "+field] {
+				missing = append(missing, message+" "+field)
+			}
+		}
+	}
+	if driven != 22 || len(missing) != 0 {
+		t.Fatalf("the table drove %d rows, want 22; it never drove %v", driven, missing)
+	}
+}
+
+// clientHelloOffering is one TLS record holding a TLS 1.2 ClientHello that offers suites, and
+// null compression, with no session and no extension, as RFC 5246 section 7.4.1.2 lays one out:
+// crypto/tls's client offers only the suites it speaks, so a row that offers others writes its
+// own bytes.
+func clientHelloOffering(suites []uint16) []byte {
+	hello := []byte{3, 3}
+	hello = append(hello, make([]byte, 32)...)
+	hello = append(hello, 0)
+	hello = binary.BigEndian.AppendUint16(hello, uint16(2*len(suites)))
+	for _, suite := range suites {
+		hello = binary.BigEndian.AppendUint16(hello, suite)
+	}
+	hello = append(hello, 1, 0)
+	message := append([]byte{1, byte(len(hello) >> 16), byte(len(hello) >> 8), byte(len(hello))}, hello...)
+	record := []byte{22, 3, 1}
+	record = binary.BigEndian.AppendUint16(record, uint16(len(message)))
+	return append(record, message...)
+}
+
+// panicsOnce is the panic row's clock: the clock under it, but for its first reading of the time,
+// which panics with value. On a bound call the proxy's first reading is the one valuesFor takes
+// before it locks the proxy's held values, so it is a handler of the inner server that panics,
+// and every later reading, a second call's among them, is the clock's own.
+type panicsOnce struct {
+	clock.Clock
+	value    any
+	panicked atomic.Bool
+}
+
+func (c *panicsOnce) Now() time.Time {
+	if c.panicked.CompareAndSwap(false, true) {
+		panic(c.value)
+	}
+	return c.Clock.Now()
+}

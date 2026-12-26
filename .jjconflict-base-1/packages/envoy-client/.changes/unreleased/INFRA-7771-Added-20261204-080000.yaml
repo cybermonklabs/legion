@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `@legion/envoy-client/stale-asks` decides, for the Oh My Pi, Claude Code and Codex CLI plugins,
+  whether a turn's end continues once with a reminder that lists the session's open asks and tells
+  the agent to check each old one, and keeps the ledger that names an ask left open again only one
+  span later. An ask is old at 24 hours by default; `ENVOY_STALE_ASK_HOURS` sets that age in hours,
+  and `0` turns the check off.
+time: 2026-12-04T08:00:00Z
+custom:
+    Issue: INFRA-7771

@@ -1,0 +1,61 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:build_tags smoke
+
+_SMOKE_ARCHIVE = "//packages/envoy:smoke_image_test_tar"
+
+_SYSTEMROOTS = "//packages/envoy/internal/smoke/systemroots"
+
+_EMBEDDED_LICENSE = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
+
+go_test(
+    name = "smoke_test",
+    size = "medium",  # keep
+    srcs = [
+        "archive_test.go",
+        "envoyinfra_test.go",
+        "listener_test.go",
+        "rdsbundle_test.go",
+    ],
+    args = ["-test.v"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/smoke/smoke_test.tsv",
+    data = [
+        "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        "//packages/envoy:smoke_image_notices",  # keep
+        _SMOKE_ARCHIVE,  # keep
+        _SYSTEMROOTS,  # keep
+        _EMBEDDED_LICENSE,  # keep
+    ],
+    deadline = 300,  # keep
+    env = {
+        "ENVOY_SMOKE_ARCHIVE": "$(rlocationpath %s)" % _SMOKE_ARCHIVE,
+        "ENVOY_SMOKE_EMBEDDED_LICENSE": "$(rlocationpath %s)" % _EMBEDDED_LICENSE,
+        "ENVOY_SMOKE_RDS_BUNDLE": "$(rlocationpath //packages/envoy:docker/rds-global-bundle.pem)",
+        "ENVOY_SMOKE_SYSTEMROOTS": "$(rlocationpath %s)" % _SYSTEMROOTS,
+    },  # keep
+    services = ["nats_jetstream"],  # keep
+    tagged = "smoke",  # keep
+    tags = [
+        "x86_64",
+    ],  # keep
+    tools = [
+        "crane",
+        "tar",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testimage",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//exec",
+        "@com_github_testcontainers_testcontainers_go//network",
+        "@com_github_testcontainers_testcontainers_go//wait",
+        "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
+    ],
+)

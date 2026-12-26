@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  The Codex plugin's `dispatch` tool, which Codex runs outside its sandbox with no approval, runs
+  only the `dispatch` subcommands an explicit list in `src/codex/codex-server.ts` names, and
+  refuses any other, a new one included, with a tool error that runs nothing. It refuses
+  `dispatch proxy`, which started a command of the caller's on the host, `dispatch login`, which
+  replaced the sign-in every session of the machine trades, `dispatch api --method`, whose body
+  could name another session as its actor, and `dispatch result --project`, a CI job's record. The
+  command acts only as the thread Codex names in the call's `_meta.threadId`: a call that names
+  none is refused, the session record and `x-codex-turn-metadata` no longer stand in for it, and
+  the command gets that thread as `CODEX_THREAD_ID` and none of the other variables a `dispatch`
+  command reads a session from, so no argument, standard input or file of the call writes as
+  another session. Its Dispatch server and credential come only from the server's configuration:
+  a checkout's `.envoy/envoy.json` cannot replace them, and Bun reads neither the checkout's
+  `.env` files nor its `bunfig.toml` preloads. Relative credential and sign-in paths keep the
+  server's working directory rather than reading a file of the same name in the checkout. The
+  command drops empty and relative `PATH` entries, so its working directory cannot select a
+  `tmux`, `jj` or `git` through those entries. Where
+  the machine's identity is a device login, an allowed command still refreshes that existing
+  sign-in in its one shared file, as before. Run `proxy` and `login` from a terminal with the
+  package's `bin/dispatch`.
+  Envoy tool calls on the shared app server also require `_meta.threadId` instead of alternate turn
+  metadata.
+time: 2026-12-09T04:28:45Z
+custom:
+    Issue: LINUX-2709

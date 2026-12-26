@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "days": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryTimingDay"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "total": {
+      "$ref": "#/components/schemas/DeliveryTimingCell"
+    }
+  },
+  "required": [
+    "days",
+    "total"
+  ],
+  "type": "object"
+}

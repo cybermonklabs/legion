@@ -1,0 +1,15 @@
+*
+!packages/envoy
+packages/envoy/**/*_test.go
+**/testdata/**
+packages/envoy/internal/integration/
+packages/envoy/internal/smoke/
+packages/envoy/deploy/
+packages/envoy/.changes/
+packages/envoy/infra/frontdoor-tailscale/
+**/node_modules
+**/dist
+**/build
+**/coverage
+**/.env
+**/.env.*

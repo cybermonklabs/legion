@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+    A completion of the phase its task stands at is taken only from the task's own current run at
+    the place the task stands at; any other is refused `409 HANDOFF_NOT_CURRENT_STEP`, unspent, and
+    changes nothing (daemon API contract entry `20261220024424`). Before, the workflow core read such
+    a completion by its phase alone, and at a step of the deployment's roles by any task running the
+    role. So a completion of a run at another place of the task in the same phase was charged to the
+    step the task stands at (a fail returned the task with its pass raised, a pass moved it on), or,
+    at a step where no task ran the role, was refused `HANDOFF_NOT_CURRENT_PHASE`, spent, or recorded
+    as a late report of a place left. A completion from a role the task's line gives no place (from
+    a claim with a run of that role or with none), or of a task waiting for its agent, was taken
+    alike. Each is now refused `HANDOFF_NOT_CURRENT_STEP`, unspent, with words that tell the worker
+    to end its turn without completing. The owed answer tells the claim of a plan's task it owes
+    nothing where its completion would be refused this way, or refused `HANDOFF_RUN_SUPERSEDED`
+    because a start the deployment refused supersedes its run; before, it said the claim owed its
+    step phase, and the reminder asked again at every turn's end.
+time: 2026-12-20T02:47:18Z
+custom:
+    Issue: pr11248

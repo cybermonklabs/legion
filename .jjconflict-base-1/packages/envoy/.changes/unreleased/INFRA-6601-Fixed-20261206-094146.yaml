@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Meaning search reuses a short vector-index walk when it already covers all qualifying
+  rows. A bounded metadata count distinguishes a small scope from an incomplete walk,
+  without scoring the vectors a second time. The exact fallback computes each row's
+  distance once, including the related-item check's cross-project answered questions.
+time: 2026-12-06T09:41:46Z
+custom:
+    Issue: INFRA-6601

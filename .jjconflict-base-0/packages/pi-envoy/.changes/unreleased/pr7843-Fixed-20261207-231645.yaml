@@ -1,0 +1,43 @@
+kind: Fixed
+body: |-
+    A gated `dispatch` call can name a file with a `local://` URL or the session's own `artifact://` URL.
+    AskGate reviews the file that the command reads.
+    Its dry run and marker use that same path, so the call can post in block mode.
+    A `--path` upload uses the mapped name's extension for its type, or the mapped path when that extension is absent.
+    This includes encoded extensions and non-Markdown aliases to Markdown files.
+    A mapped `--name` URL's target supplies no reviewed bytes and no file digest.
+    AskGate reads and digests the upload source and every other `--<field>-file` operand.
+
+    An unavailable mapping of an upload's `--name` URL follows the unreadable policy, including inline content.
+    Other internal URL file operands remain unreadable.
+    When the bash tool maps a URL but AskGate cannot, the refusal suggests the path from `realpath <URL>`.
+    This covers other file-backed schemes, a missing session mapping, and paths with empty, `.` or `..` segments.
+    URLs of a scheme no handler declares file-backed, which the bash tool leaves unchanged, receive a separate refusal.
+    AskGate reads each scheme's file-backing declaration from Oh My Pi's URL router.
+
+    Every argument of a gated call must agree with what the CLI receives before the review, not only its file operands and an upload's `--name`.
+    An ordinary argument whose value is a `local://` URL or the session's own `artifact://` URL, such as `--question local://q.md`, is reviewed, dry-run and marked as the host path that the bash tool gives the command.
+    When AskGate cannot resolve an internal URL in an ordinary argument, the call follows the unreadable policy before any model review.
+    Block mode refuses such a call, and warn mode runs it with an unreviewed note.
+    The note names the URL and suggests a value that is not an Oh My Pi internal URL.
+    An upload's other arguments take this check once its dry run shows a Markdown document, so a non-Markdown upload takes none.
+    A URL of a scheme no handler declares file-backed, such as `https://`, stays as written in an ordinary argument.
+
+    A name whose scheme no handler declares file-backed, such as `https://example.com/rows.jsonl`, reaches the CLI unchanged and decides the type as written.
+    A `--path` upload with that name stays ungated, whatever its source file, without a model role.
+    Inline `--content` and `--content-file` uploads remain gated.
+    When `--path` is an upload's only file operand, a mapped upload is classified from its dry run before AskGate checks its source file.
+    This lets a mapped `.txt` name over `/dev/null` pass without source-file checks or a model role.
+    The `--name` word and each file operand must resolve before that classification.
+    When the upload has any other file operand, AskGate checks the files first.
+    With a model role, a missing, unavailable or failed mapping of the `--name` word or a file operand still follows the unreadable policy.
+    Block mode refuses such a call, and warn mode runs it with an unreviewed note.
+    A failed lookup mints no marker.
+    Without a model role, a call with such a mapping is refused.
+
+    After a leading shell `cd /`, with any number of slashes, AskGate reads a relative file operand from the filesystem root, where the command reads it.
+    The review reads that source and the marker binds its sha256, whether or not the bash call supplies a `cwd`.
+    An explicit bash-tool `cwd` containing only slashes selects the session's directory as the command's starting directory.
+time: 2026-12-07T23:16:45Z
+custom:
+    Issue: pr7843

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch logs one ERROR after it builds a bm25 search index over a search_items table that holds
+  rows: pg_textsearch 1.5.1 can then leave a query word out of some rows' multi-word index scores
+  after a segment merge. The line names the index, the upstream defect, and the store README
+  section with the pg_repack command that rebuilds every index over a rewritten table.
+time: 2026-12-17T11:45:41Z
+custom:
+  Issue: INFRA-8556

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The pre-push hook refuses a push when its source moves during the leak checks or the trusted push step.
+    It rereads each source after those checks as git's push resolves it: the local refs git's push matches first, refs such as `refs/heads/HEAD` or one named like an object ID included, then the object name with replace refs.
+    The trusted push step now runs as a child of the hook, so the reread follows it; a signal before the step starts no step, and a signal to the hook during the step is sent on to the step.
+    A source can still move between that reread and the transport sending the push, after the hook exits.
+time: 2026-12-12T07:41:18Z
+custom:
+    Issue: INFRA-9071

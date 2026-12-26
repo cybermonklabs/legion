@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "confirmed": {
+      "type": "integer"
+    },
+    "pending": {
+      "type": "integer"
+    },
+    "rate": {
+      "format": "double",
+      "type": "number"
+    },
+    "rejected": {
+      "type": "integer"
+    },
+    "reverts": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "confirmed",
+    "pending",
+    "rejected",
+    "reverts",
+    "total",
+    "rate"
+  ],
+  "type": "object"
+}

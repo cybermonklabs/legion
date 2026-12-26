@@ -1,0 +1,72 @@
+{
+  "markdown": ":::plan_task{#f owner=\"architect\"}\nShip the parser.\n:::\n\n:::plan_task{#f1 parent=\"dispatch://ACME-1/artifact/plan-md#b-f\"}\nRead the grammar.\n:::\n\n:::plan_task{#f2 parent=\"dispatch://ACME-1/artifact/plan-md#b-f\"}\nWrite the parser.\n:::\n",
+  "number": 1,
+  "named": false,
+  "summary": null,
+  "authors": [
+    {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    }
+  ],
+  "created_at": "2026-11-28T21:37:27.514614Z",
+  "size": 234,
+  "sha256": "f8a4030d42ec40b66360569b67bf6f22fd6c3fcac74543f0904d4203441bdf41",
+  "blocks": [
+    {
+      "id": "f",
+      "type": "plan_task",
+      "from": 0,
+      "to": 55,
+      "token": "sha256:288cafa4b7f5144e2fb331ba30f48ff040c77244effeadd5ade1740ce93e26fb",
+      "references": {
+        "comments": 0,
+        "asks": 0
+      },
+      "attributes": [
+        {
+          "name": "owner",
+          "value": "architect",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "f1",
+      "type": "plan_task",
+      "from": 57,
+      "to": 144,
+      "token": "sha256:e82e6d60934eca590a645f1c2e83dddafa97fee8fb3a612cdea6069fa937b561",
+      "references": {
+        "comments": 0,
+        "asks": 0
+      },
+      "attributes": [
+        {
+          "name": "parent",
+          "value": "dispatch://ACME-1/artifact/plan-md#b-f",
+          "kind": "block[]"
+        }
+      ]
+    },
+    {
+      "id": "f2",
+      "type": "plan_task",
+      "from": 146,
+      "to": 233,
+      "token": "sha256:320bf9d2fd70f6876cb8356d1baf3152ee2b77769512f4e7d53f09dcf95d0437",
+      "references": {
+        "comments": 0,
+        "asks": 0
+      },
+      "attributes": [
+        {
+          "name": "parent",
+          "value": "dispatch://ACME-1/artifact/plan-md#b-f",
+          "kind": "block[]"
+        }
+      ]
+    }
+  ]
+}

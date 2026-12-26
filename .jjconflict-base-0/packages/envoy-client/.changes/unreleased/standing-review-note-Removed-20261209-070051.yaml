@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  `dispatch ask` no longer prints the review of the issue's spec under the question, nor the line
+  "Say what changed since that review in a reply on this ask." It ignores a `standing_review` that
+  an earlier Dispatch server still sends.
+time: 2026-12-09T07:00:51Z
+custom:
+  Issue: standing-review-note

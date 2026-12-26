@@ -1,0 +1,343 @@
+package cistore
+
+import (
+	"maps"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+)
+
+const (
+	heldLine      = "checks held a head"
+	publishedLine = "checks settlement published"
+	heldBound     = 10 * time.Minute
+	heldDebounce  = 20 * time.Millisecond
+)
+
+func suiteObservation(h head, id, appID, status, conclusion, observedAt string) contracts.CIObservation {
+	return contracts.CIObservation{
+		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+		SuiteID: id, AppID: appID, Status: status, Conclusion: conclusion, ObservedAt: observedAt,
+	}
+}
+
+func cachedAsStored(t *testing.T, s *Store, h head) State {
+	t.Helper()
+	stored := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	waitCached(t, s, h.key(), func(st State) bool {
+		return st.Hash() == stored.Hash() && st.LastEventAt == stored.LastEventAt &&
+			st.Generation == stored.Generation && st.Overflowed == stored.Overflowed &&
+			(st.Claim == nil) == (stored.Claim == nil)
+	})
+	return stored
+}
+
+type heldRig struct {
+	t      *testing.T
+	store  *Store
+	z      *summarizer
+	pub    *recPub
+	logs   *logtest.Buffer
+	logger *logging.Logger
+}
+
+func newHeldRig(t *testing.T, options ...Option) *heldRig {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn, options...)
+	logs := &logtest.Buffer{}
+	return &heldRig{
+		t:      t,
+		store:  store,
+		z:      testSummarizer(store, heldDebounce),
+		pub:    &recPub{},
+		logs:   logs,
+		logger: logging.NewWithWriter("test", logs),
+	}
+}
+
+func newHeldRigOnFake(t *testing.T) (*heldRig, *clocktest.Fake) {
+	t.Helper()
+	fake := clocktest.New(time.Date(2026, 11, 19, 16, 0, 0, 0, time.UTC))
+	return newHeldRig(t, WithClock(fake)), fake
+}
+
+func (r *heldRig) record(observations ...contracts.CIObservation) {
+	r.t.Helper()
+	for _, observation := range observations {
+		if err := record(r.store, observation); err != nil {
+			r.t.Fatalf("record %+v: %v", observation, err)
+		}
+	}
+}
+
+func (r *heldRig) pass(now int64) int {
+	held, _, _ := r.z.pass(r.t.Context(), r.pub, r.logger, now)
+	return held
+}
+
+func (r *heldRig) heldLines() []map[string]any {
+	return warnings(r.logs, heldLine)
+}
+
+func (r *heldRig) wantHeldLines(n int, what string) []map[string]any {
+	r.t.Helper()
+	lines := r.heldLines()
+	if len(lines) != n {
+		r.t.Fatalf("%s: %d held lines, want %d:\n%s", what, len(lines), n, r.logs.String())
+	}
+	return lines
+}
+
+func assertHeldLine(t *testing.T, line map[string]any, level string, h head, st State, fields map[string]any) {
+	t.Helper()
+	want := map[string]any{
+		"level": level, "owner": h.owner, "repo": h.repo, "number": h.number, "sha": h.sha,
+		"generation": float64(st.Generation),
+	}
+	maps.Copy(want, fields)
+	for field, value := range want {
+		if !reflect.DeepEqual(line[field], value) {
+			t.Fatalf("the held line has %s %#v, want %#v: %v", field, line[field], value, line)
+		}
+	}
+}
+
+func heldFields(checks int, running, suites []any, flags ...string) map[string]any {
+	fields := map[string]any{
+		"checks": float64(checks), "running": running, "running_count": float64(len(running)), "suites": suites,
+		"overflowed": false, "no_run_id": false, "legacy": false, "claimed": false,
+	}
+	for _, flag := range flags {
+		fields[flag] = true
+	}
+	return fields
+}
+
+func finishedChecks(h head) []contracts.CIObservation {
+	return []contracts.CIObservation{
+		h.check("build", 9101, "completed", "success", "2026-11-19T15:50:00Z"),
+		h.check("lint", 9102, "completed", "success", "2026-11-19T15:51:00Z"),
+		h.check("test", 9103, "completed", "failure", "2026-11-19T15:52:00Z"),
+	}
+}
+
+func actionsSuites(h head) []contracts.CIObservation {
+	return []contracts.CIObservation{
+		suiteObservation(h, "120620605801", "15368", "completed", "success", "2026-11-19T15:53:00Z"),
+		suiteObservation(h, "120620605802", "15368", "completed", "success", "2026-11-19T15:53:00Z"),
+		suiteObservation(h, "120620605803", "15368", "completed", "failure", "2026-11-19T15:53:00Z"),
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
+	const day = int64(24 * time.Hour / time.Millisecond)
+	queuedApp := "120620537894 app=15368 status=queued"
+	for _, tc := range []struct {
+		name   string
+		h      head
+		record func(r *heldRig, h head)
+		level  string
+		held   int
+		fields map[string]any
+	}{
+		{
+			name: "every check finished and an Actions suite queued with no run",
+			h:    head{"example-org", "example-repo", "42", "5e1d000000000000000000000000000000000001"},
+			record: func(r *heldRig, h head) {
+				r.record(finishedChecks(h)...)
+				r.record(actionsSuites(h)...)
+				r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+			},
+			level:  "WARN",
+			fields: heldFields(3, []any{}, []any{queuedApp}),
+		},
+		{
+			name: "an Actions suite with no run and a suite of no App name both in one line",
+			h:    head{"example-org", "example-repo", "42", "5e1d000000000000000000000000000000000002"},
+			record: func(r *heldRig, h head) {
+				r.record(finishedChecks(h)...)
+				r.record(actionsSuites(h)...)
+				r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+				r.record(suiteObservation(h, "120620537895", "", "requested", "", "2026-11-19T15:56:08Z"))
+			},
+			level:  "WARN",
+			fields: heldFields(3, []any{}, []any{queuedApp, "120620537895 app= status=requested"}),
+		},
+		{
+			name: "a check still in progress",
+			h:    head{"example-org", "example-repo", "43", "5e1d000000000000000000000000000000000003"},
+			record: func(r *heldRig, h head) {
+				r.record(h.check("build", 9201, "completed", "success", "2026-11-19T15:50:00Z"))
+				r.record(h.check("deploy", 9202, "in_progress", "", "2026-11-19T15:51:00Z"))
+				r.record(actionsSuites(h)[0])
+			},
+			level:  "INFO",
+			fields: heldFields(2, []any{"deploy:in_progress"}, []any{}),
+		},
+		{
+			name: "a check still in progress beside another App's queued suite, which the line does not name",
+			h:    head{"example-org", "example-repo", "43", "5e1d00000000000000000000000000000000000b"},
+			record: func(r *heldRig, h head) {
+				r.record(h.check("build", 9211, "completed", "success", "2026-11-19T15:50:00Z"))
+				r.record(h.check("deploy", 9212, "in_progress", "", "2026-11-19T15:51:00Z"))
+				r.record(actionsSuites(h)[0])
+				r.record(suiteObservation(h, "120620537897", "5789269", "queued", "", "2026-11-19T15:56:07Z"))
+			},
+			level:  "INFO",
+			fields: heldFields(2, []any{"deploy:in_progress"}, []any{}),
+		},
+		{
+			name: "no check with a run id",
+			h:    head{"example-org", "example-repo", "44", "5e1d000000000000000000000000000000000004"},
+			record: func(r *heldRig, h head) {
+				r.record(h.check("build", 0, "completed", "success", "2026-11-19T15:50:00Z"))
+			},
+			level:  "WARN",
+			fields: heldFields(1, []any{}, []any{}, "no_run_id"),
+		},
+		{
+			name: "a head-gated listener's ready record held back past its handover band",
+			h:    head{"example-org", "example-repo", "45", "5e1d000000000000000000000000000000000005"},
+			record: func(r *heldRig, h head) {
+				putHeadGatedRecord(r.t, r.store, h, time.Now().UnixMilli(), nil)
+			},
+			level:  "WARN",
+			held:   1,
+			fields: heldFields(1, []any{}, []any{}, "legacy"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newHeldRig(t)
+			tc.record(r, tc.h)
+			st := cachedAsStored(t, r.store, tc.h)
+			bound := st.LastEventAt + heldBound.Milliseconds()
+
+			if held := r.pass(bound - 1); held != tc.held {
+				t.Fatalf("the pass before the bound held back %d records, want %d", held, tc.held)
+			}
+			r.wantHeldLines(0, "a millisecond before the bound")
+			if held := r.pass(bound); held != tc.held {
+				t.Fatalf("the pass at the bound held back %d records, want %d", held, tc.held)
+			}
+			fields := maps.Clone(tc.fields)
+			fields["every_check_finished"] = tc.level == "WARN"
+			assertHeldLine(t, r.wantHeldLines(1, "at the bound")[0], tc.level, tc.h, st, fields)
+
+			r.pass(bound)
+			for i := int64(1); i <= 100; i++ {
+				if held := r.pass(bound + i*day/100); held != tc.held {
+					t.Fatalf("pass %d over the day held back %d records, want %d", i, held, tc.held)
+				}
+			}
+			setLastEventAt(t, r.store, tc.h.owner, tc.h.repo, tc.h.number, tc.h.sha, st.LastEventAt-time.Hour.Milliseconds())
+			r.pass(bound + day + 1)
+			r.wantHeldLines(1, "a second pass, a hundred over a day and a record filed again unchanged")
+			if got := r.pub.count(); got != 0 {
+				t.Fatalf("the held record published %d settlements, want none", got)
+			}
+		})
+	}
+
+	t.Run("a new event and a second bound log it again", func(t *testing.T) {
+		r := newHeldRig(t)
+		h := head{"example-org", "example-repo", "47", "5e1d000000000000000000000000000000000007"}
+		r.record(finishedChecks(h)...)
+		r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+		first := cachedAsStored(t, r.store, h)
+		bound := first.LastEventAt + heldBound.Milliseconds()
+		r.pass(bound - 1)
+		r.pass(bound)
+		r.wantHeldLines(1, "at the first bound")
+
+		r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "in_progress", "", "2026-11-19T16:10:00Z"))
+		second := cachedAsStored(t, r.store, h)
+		next := second.LastEventAt + heldBound.Milliseconds()
+		r.pass(next - 1)
+		r.wantHeldLines(1, "a millisecond before the second bound")
+		r.pass(next)
+		lines := r.wantHeldLines(2, "at the second bound")
+		assertHeldLine(t, lines[1], "WARN", h, second, heldFields(3, []any{}, []any{"120620537894 app=15368 status=in_progress"}, "every_check_finished"))
+		r.pass(next + day)
+		r.wantHeldLines(2, "a day after the second bound")
+	})
+
+	t.Run("an overflowed record, and its claim taken later", func(t *testing.T) {
+		r := newHeldRig(t)
+		h := head{"example-org", "example-repo", "48", "5e1d000000000000000000000000000000000008"}
+		r.record(finishedChecks(h)...)
+		r.record(actionsSuites(h)...)
+		cachedAsStored(t, r.store, h)
+		if err := r.store.markOverflowed(h.key()); err != nil {
+			t.Fatalf("mark the record overflowed: %v", err)
+		}
+		st := cachedAsStored(t, r.store, h)
+		bound := st.LastEventAt + heldBound.Milliseconds()
+		r.pass(bound - 1)
+		r.wantHeldLines(0, "a millisecond before the bound")
+		r.pass(bound)
+		fields := heldFields(3, []any{}, []any{}, "overflowed", "every_check_finished")
+		assertHeldLine(t, r.wantHeldLines(1, "at the bound")[0], "WARN", h, st, fields)
+
+		setClaim(t, r.store, h.owner, h.repo, h.number, h.sha, &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: time.Now().UnixMilli()})
+		claimed := cachedAsStored(t, r.store, h)
+		if claimed.Hash() != st.Hash() {
+			t.Fatalf("the claim moved the snapshot from %s to %s; the row needs a hold change alone", st.Hash(), claimed.Hash())
+		}
+		r.pass(bound + 1)
+		fields["claimed"] = true
+		assertHeldLine(t, r.wantHeldLines(2, "after the claim was taken")[1], "WARN", h, claimed, fields)
+		r.pass(bound + day)
+		r.wantHeldLines(2, "a day after the claim was taken")
+	})
+
+	t.Run("a record that settles logs none", func(t *testing.T) {
+		r := newHeldRig(t)
+		settles := head{"example-org", "example-repo", "49", "5e1d000000000000000000000000000000000009"}
+		r.record(finishedChecks(settles)...)
+		r.record(actionsSuites(settles)...)
+		st := cachedAsStored(t, r.store, settles)
+		r.pass(st.LastEventAt + heldDebounce.Milliseconds())
+		if got := r.pub.count(); got != 1 {
+			t.Fatalf("the ready record published %d settlements, want 1", got)
+		}
+		cached := cachedAsStored(t, r.store, settles)
+		if !cached.SettledEmitted {
+			t.Fatalf("the ready record was not marked settled: %+v", cached)
+		}
+		bound := st.LastEventAt + heldBound.Milliseconds()
+		r.pass(bound)
+		r.pass(bound + day)
+		r.wantHeldLines(0, "a settled record at the bound and a day after it")
+
+		later := head{"example-org", "example-repo", "50", "5e1d00000000000000000000000000000000000a"}
+		r.record(finishedChecks(later)...)
+		r.record(suiteObservation(later, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+		held := cachedAsStored(t, r.store, later)
+		heldAt := max(held.LastEventAt+heldBound.Milliseconds(), bound+day+1)
+		r.pass(heldAt)
+		r.wantHeldLines(1, "the held record at its bound")
+		r.record(suiteObservation(later, "120620537894", contracts.GithubActionsAppID, "completed", "success", "2026-11-19T16:20:00Z"))
+		cachedAsStored(t, r.store, later)
+		r.pass(heldAt + 1)
+		if got := r.pub.count(); got != 2 {
+			t.Fatalf("the record that stopped being held published %d settlements in all, want 2", got)
+		}
+		cachedAsStored(t, r.store, later)
+		r.pass(heldAt + 2)
+		r.z.mu.Lock()
+		remembered := len(r.z.heldLogged)
+		r.z.mu.Unlock()
+		if remembered != 0 {
+			t.Fatalf("the summarizer remembers %d held lines after the records settled, want none", remembered)
+		}
+		r.wantHeldLines(1, "after the held record settled")
+	})
+}

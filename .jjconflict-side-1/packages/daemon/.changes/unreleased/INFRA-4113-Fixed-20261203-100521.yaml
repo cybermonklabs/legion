@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    A person's todo on a root held for its stopped task, or a later version of the plan that changes that task, now starts the role of the task's first step when that step is a role the deployment defines; before, it started no worker, and the task stood at its first step with nothing running.
+time: 2026-12-03T10:05:21Z
+custom:
+    Issue: INFRA-4113

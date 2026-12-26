@@ -1,0 +1,159 @@
+import { primarySpec } from "../../api/issue-cache";
+import type {
+  CheckBlock,
+  CheckResult,
+  DisplayTree,
+  IssueCoverage,
+  IssueDetails,
+} from "../../api/types";
+import { newestTimeFirst } from "../../lib/timestamps";
+import { parseNodeReference } from "../refs/routes";
+import type { CheckState, StatementState } from "./page-words";
+
+export function blockNodeId(slug: string, blockId: string): string {
+  return `${slug}#b-${blockId}`;
+}
+
+export function nodeIdOf(
+  issue: Pick<IssueDetails, "artifacts" | "key" | "primary_artifact_id">
+): (reference: string) => string | undefined {
+  const key = issue.key;
+  const specSlug = primarySpec(issue)?.slug ?? "";
+  return (reference: string): string | undefined => {
+    const route = parseNodeReference(reference);
+    if (route === undefined || !("key" in route) || route.key !== key) return undefined;
+    const block = "block" in route ? route.block : undefined;
+    if (route.kind === "spec") {
+      return block === undefined ? specSlug : blockNodeId(specSlug, block.id);
+    }
+    if (route.kind === "artifact") {
+      return block === undefined ? route.slug : blockNodeId(route.slug, block.id);
+    }
+    if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
+      return route.id;
+    }
+    return route.kind === "issue" ? key : undefined;
+  };
+}
+
+export function coverageStatements(
+  issue: Pick<IssueDetails, "artifacts" | "key" | "primary_artifact_id">,
+  coverage: IssueCoverage | undefined
+): (reference: string) => boolean {
+  const specSlug = primarySpec(issue)?.slug ?? "";
+  const statements = new Set(
+    (coverage?.requirements ?? []).map((requirement) => blockNodeId(specSlug, requirement.block_id))
+  );
+  const nodeIdOfReference = nodeIdOf(issue);
+  return (reference: string): boolean => {
+    const id = nodeIdOfReference(reference);
+    return id !== undefined && statements.has(id);
+  };
+}
+
+function checkState(check: CheckStateReads, standing: readonly CheckResult[]): CheckState {
+  if (!(check.results ?? []).some(countsForSomething)) return "no-result";
+  if (check.pass_stands === undefined) return "unreadable";
+  if (check.pass_stands.answer === "yes") return "passed";
+  if (check.pass_stands.answer === "unknown") return "unmarked";
+  const newest = standing[0];
+  if (newest === undefined) return "retracted";
+  if (newest.check_words_moved === true) return "older";
+  return newest.commit_stands?.answer === "other_commit" ? "older" : "failed";
+}
+
+export type CheckStateReads = Pick<CheckBlock, "results" | "when"> & {
+  readonly pass_stands?: CheckBlock["pass_stands"];
+  readonly subject?: CheckBlock["subject"];
+};
+
+export interface CheckStanding {
+  readonly state: CheckState;
+  readonly stands?: CheckResult;
+}
+
+export function checkStanding(check: CheckStateReads): CheckStanding {
+  if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
+    return liveStanding(check);
+  }
+  const standing = newestFirst(standingResults(check));
+  const here = check.pass_stands === undefined ? undefined : standing.find(standsAtBasis);
+  if (here !== undefined) {
+    return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
+  }
+  const state = checkState(check, standing);
+  const stands = state === "passed" ? undefined : standing[0];
+  return { state, ...(stands === undefined ? {} : { stands }) };
+}
+
+function readsTheLiveDeploy(check: CheckStateReads): boolean {
+  return (
+    (check.subject === "production" || check.subject === "graph") &&
+    (check.when === "after_merge" || check.when === "default_branch")
+  );
+}
+
+function liveStanding(check: CheckStateReads): CheckStanding {
+  const answer = check.pass_stands;
+  if (answer === undefined) return { state: "unreadable" };
+  if (answer.answer === "unknown") return { state: "unmarked" };
+  const named = answer.results?.[0];
+  const stands = (check.results ?? []).find((result) => result.id === named);
+  const state = answer.answer === "yes" ? "passed" : "failed";
+  return { state, ...(stands === undefined ? {} : { stands }) };
+}
+
+export function speaksForTheCheckNow(result: CheckResult): boolean {
+  return countsForSomething(result) && result.check_words_moved !== true;
+}
+
+export function standsAtBasis(result: CheckResult): boolean {
+  return speaksForTheCheckNow(result) && result.commit_stands?.answer === "at_basis";
+}
+
+export function countsForSomething(result: CheckResult): boolean {
+  return (result.not_counted ?? "") === "";
+}
+
+export function standsAsEvidence(result: CheckResult): boolean {
+  return result.retracted === undefined && countsForSomething(result);
+}
+
+export function standingResults(check: CheckStateReads): readonly CheckResult[] {
+  return (check.results ?? []).filter(standsAsEvidence);
+}
+
+export function newestFirst(results: readonly CheckResult[]): readonly CheckResult[] {
+  return [...results].sort((first, second) => newestTimeFirst(first.created_at, second.created_at));
+}
+
+export function namedCommit(checks: readonly CheckStateReads[]): string | undefined {
+  const named = checks.flatMap((check) =>
+    standingResults(check).filter(
+      (result) => result.commit_sha !== "" && speaksForTheCheckNow(result)
+    )
+  );
+  return newestFirst(named)[0]?.commit_sha;
+}
+
+export function stateAtCommit(standing: CheckStanding, commit: string | undefined): CheckState {
+  if (commit === undefined) return standing.state;
+  if (standing.state !== "passed" && standing.state !== "failed") return standing.state;
+  return standing.stands?.commit_sha === commit ? standing.state : "older";
+}
+
+export function statementState(
+  checks: readonly { readonly atCommit?: CheckState }[]
+): StatementState {
+  if (checks.length === 0) return "unknown";
+  if (checks.every((check) => check.atCommit === "passed")) return "met";
+  if (checks.some((check) => check.atCommit === "failed")) return "not_met";
+  return "unknown";
+}
+
+export function titleReading(title: string): DisplayTree {
+  return {
+    content: [{ content: [{ text: title, type: "text" }], type: "paragraph" }],
+    type: "doc",
+  };
+}

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch records an `issue.pull_request_closed` event with the pull request, the rule that made it eligible, and the comment explaining how to keep it.
+time: 2026-12-02T07:56:46Z
+custom:
+  Issue: INFRA-7096

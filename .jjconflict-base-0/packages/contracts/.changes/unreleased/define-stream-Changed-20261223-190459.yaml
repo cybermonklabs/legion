@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  POST /definitions returns the saved request before the model finishes. Read the draft at
+  GET /definitions/{id}/stream and the result at GET /definitions/{id}. A definition's state is
+  defining, defined, or failed. The stream is private to the person who requested it.
+time: 2026-12-23T19:04:59Z
+custom:
+  Issue: INFRA-3231

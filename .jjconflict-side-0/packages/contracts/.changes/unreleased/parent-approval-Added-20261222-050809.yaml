@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch document reviews identify a parent architect's approval and the parent issue that authorized it.
+time: 2026-12-22T05:08:09Z
+custom:
+    Issue: INFRA-3570

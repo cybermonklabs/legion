@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "age_ms": {
+      "type": "integer"
+    },
+    "expires_in_ms": {
+      "type": "integer"
+    },
+    "github_user_id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "visibility",
+        "proof",
+        "denial",
+        "token",
+        "pending_link",
+        "read_claim"
+      ],
+      "type": "string"
+    },
+    "person": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

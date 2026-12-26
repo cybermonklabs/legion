@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `gcp:Dispatch` takes `eventStore`, the ClickHouse of Legion's event store, so Dispatch applies the
+  event schema there: an object of type `gcp:DispatchEventStore` whose `url` (the base URL of
+  ClickHouse's HTTP interface), `schemaUser` and `schemaPassword` (a secret, the empty string for a
+  user with no password) are all required and may come from another resource's outputs. The app's
+  `envoy-dispatch` container gets `DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER`,
+  and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from a new key of that name in the Secret
+  `<hostname>-dispatch`. Once each value resolves, the component refuses what Dispatch refuses at
+  its start, naming the field and never quoting a URL or the password: a URL that is not an
+  absolute http(s) URL or that carries a user, a password, a query or a fragment, a blank user, and
+  a value holding an nkey seed. `clusterOnly` refuses the input. Unset, the component renders what
+  it rendered before.
+time: 2026-12-22T06:16:20Z
+custom:
+    Issue: INFRA-979

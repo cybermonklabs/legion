@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A question-map read of a document version the process has read before, at the same stamp, reads
+  no markdown and parses nothing: each process keeps the parsed question blocks of every version it
+  reads by document and version number, stamped by the version's kept revision, which an insert, a
+  delete, a renumber or a markdown rewrite of the version moves, and serves the cache's size as the
+  gauges `envoy_dispatch_question_blocks_cache_entries` and
+  `envoy_dispatch_question_blocks_cache_bytes`. A comment's scope is one recursive statement at any
+  reply depth, where it was one statement for each reply hop, and a document its reader may not
+  see still ends the walk as none.
+time: 2026-12-03T22:04:06Z
+custom:
+    Issue: question-map-read-cost

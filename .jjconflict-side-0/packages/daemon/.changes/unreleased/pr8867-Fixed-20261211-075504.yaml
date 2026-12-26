@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The daemon retries its boot catch-up when the attempt reaches its own one-hour bound while
+    the daemon still runs, resuming after the roots it finished instead of exiting. A stop still
+    ends boot, and a TLS refusal joined with that deadline still refuses it.
+time: 2026-12-11T07:55:04Z
+custom:
+    Issue: pr8867

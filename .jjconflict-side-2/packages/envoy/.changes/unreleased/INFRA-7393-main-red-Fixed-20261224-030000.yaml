@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The delivery package builds again under the Dispatch boundary rule: `window_repair.go`
+  declares its use of the bus and of `bus.Client.JS`, as the package's other files do. The broker
+  reference generates again: `BROKER_RESTRICTED_POD_SERVICES` has the comment that documents it.
+  The Go files whose gofmt tests failed are formatted as gofmt writes them, and the web test
+  setup's import order and the models manifest take Biome's form, so Biome's whole-tree check
+  finds no error.
+time: 2026-12-24T03:00:00Z
+custom:
+  Issue: INFRA-7393

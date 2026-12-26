@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `using-dispatch` skill tells a session that an existing issue is no reason to leave a
+  defect unfixed, and that it fixes the defect in any repository its credentials reach.
+time: 2026-12-12T04:26:26Z
+custom:
+    Issue: pr8858

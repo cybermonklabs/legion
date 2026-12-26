@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  A document page no longer loses typing when its socket closes with 4409 or 4410 or when it
+  switches to the deleted-document page. Before the editor closes, it takes the input it has not
+  read yet, an open input-method composition among it, and after a socket close the page waits
+  until that input is a saved row. An edit that the browser refused to save (its quota, say), or
+  that a browser with no store holds, and that Dispatch has not confirmed, now shows as not saved,
+  with its text and Copy text, beside the document and on its deleted page, until the page is
+  left or reloaded. The update notice's Reload, a retired build's own reload and the reload after
+  a page chunk failed to download now wait, for at most five seconds, until each open document's
+  input is a saved row or shows as not saved. A page left by a reload, a navigation away or a tab
+  close also keeps the input no store is known to hold in localStorage, and the next load makes it
+  a saved row before the document opens, or before any list of kept edits reads, so it shows on a
+  deleted document's page too. A browser with no IndexedDB holds that input in the page instead
+  and sends it again once its document opens: it leaves localStorage only once Dispatch confirms
+  it or the person discards it, and an edit that no longer fits the document is listed with the
+  unsent edits, with Copy text and Discard. A Reload a person presses - the update notice's, the
+  one beside "Live updates are not reaching this page", and an error's Reload Dispatch - waits the
+  same way, and does not reload while the page shows input not saved, input a closed connection
+  left included: the input stays shown with Copy text, and a second press reloads. Leaving the
+  page keeps that input in localStorage too. Kept input the store refuses at the next load shows
+  as not saved on its document's page, to the login that typed it alone, and stays kept.
+time: 2026-12-16T08:41:15.000000000Z
+custom:
+    Issue: pr11021

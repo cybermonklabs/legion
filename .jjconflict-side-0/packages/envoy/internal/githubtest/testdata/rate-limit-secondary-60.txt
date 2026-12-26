@@ -1,0 +1,12 @@
+# Constructed from GitHub documentation; not a capture of a live rate limit.
+HTTP/1.1 403 Forbidden
+Content-Type: application/json; charset=utf-8
+Date: Thu, 03 Dec 2026 08:20:42 GMT
+Retry-After: 60
+X-RateLimit-Limit: 15000
+X-RateLimit-Remaining: 14959
+X-RateLimit-Reset: 1796289592
+X-RateLimit-Resource: core
+X-RateLimit-Used: 41
+
+{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits"}

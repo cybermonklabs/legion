@@ -1,0 +1,106 @@
+namespaceOverride: __NAMESPACE__
+global:
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+
+config:
+  cluster:
+    enabled: true
+    replicas: 3
+    noAdvertise: true
+  jetstream:
+    enabled: true
+    fileStore:
+      pvc:
+        size: 20Gi
+        storageClassName: __STORAGE_CLASS__
+        merge:
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: dispatch-loadtest
+              dispatch-loadtest/run: __RUN_ID__
+      maxSize: 18Gi
+    memoryStore:
+      enabled: false
+  monitor:
+    enabled: true
+    port: 8222
+
+container:
+  resources:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+      ephemeral-storage: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+      ephemeral-storage: 1Gi
+
+reloader:
+  merge:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+        ephemeral-storage: 256Mi
+      limits:
+        cpu: 50m
+        memory: 64Mi
+        ephemeral-storage: 256Mi
+
+statefulSet:
+  merge:
+    spec:
+      persistentVolumeClaimRetentionPolicy:
+        whenDeleted: Delete
+        whenScaled: Retain
+
+podTemplate:
+  topologySpreadConstraints:
+    topology.kubernetes.io/zone:
+      maxSkew: 1
+      whenUnsatisfiable: DoNotSchedule
+      minDomains: 3
+  merge:
+    metadata:
+      labels:
+        dispatch-loadtest/role: nats
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      automountServiceAccountToken: false
+
+podDisruptionBudget:
+  enabled: false
+
+serviceAccount:
+  enabled: false
+
+natsBox:
+  enabled: true
+  container:
+    merge:
+      resources:
+        requests:
+          cpu: 500m
+          memory: 512Mi
+          ephemeral-storage: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+          ephemeral-storage: 256Mi
+  podTemplate:
+    merge:
+      metadata:
+        labels:
+          dispatch-loadtest/role: nats-box
+          theorem.dev/omp-session: __OMP_SESSION__
+        annotations:
+          cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+      spec:
+        automountServiceAccountToken: false
+  serviceAccount:
+    enabled: false

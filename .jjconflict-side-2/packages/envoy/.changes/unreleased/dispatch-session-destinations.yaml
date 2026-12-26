@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch refuses ask and comment-thread follows that name invalid session IDs, including IDs with control characters. It skips invalid stored destinations without interrupting delivery to other recipients.
+time: 2026-12-23T02:38:07Z
+custom:
+  Issue: INFRA-1159

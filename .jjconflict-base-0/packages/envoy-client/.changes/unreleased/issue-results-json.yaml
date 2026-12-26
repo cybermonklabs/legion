@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  `dispatch results --issue <issue> --json` prints the full results response as JSON.
+  Without `--json`, the command still prints text.
+time: 2026-12-01T19:28:03Z

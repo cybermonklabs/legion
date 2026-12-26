@@ -1,0 +1,12 @@
+-- The outbox reads whether a wake brought a claim back (store.WokenClaim) when the listener answers
+-- a role message to a launched claim with no holder: any resume of the claim that no close ended,
+-- whether a first turn stamped it or not. pod_resumes_one_open_per_claim holds only the resumes no
+-- first turn has stamped, so without this index that read scans the project's resumes.
+--
+-- Way back: the preceding daemon does not need this index. With the daemon stopped:
+--
+-- begin;
+-- drop index if exists pod_resumes_woken_claim;
+-- delete from schema_version where version = 20261215160039;
+-- commit;
+create index pod_resumes_woken_claim on pod_resumes (project, issue, claim) where closed_at is null;

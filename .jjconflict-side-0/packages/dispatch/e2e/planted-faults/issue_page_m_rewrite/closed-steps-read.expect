@@ -1,0 +1,10 @@
+{
+  "runner": "bun",
+  "target": "//packages/dispatch:bun_test_web_main",
+  "tests": [
+    {
+      "id": "web/src/__tests__/issue-page-m-claims.test.tsx › History makes no steps read while Details is shut",
+      "assertion": "the runs were read with Details shut"
+    }
+  ]
+}

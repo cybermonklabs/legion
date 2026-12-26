@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The review assignment contract no longer refuses a pull request that an issue records or links,
+  or an assignment made while the reviewing issue's own pull request is open.
+  The built-in reviewer's active assignment supplies the head for a named review of the same pull request.
+  The daemon clears the matching assignment in the transaction that records or returns the confirmed review.
+  The request and response shapes do not change. Daemon API contract entry 20261223001920.
+time: 2026-12-23T00:19:24Z
+custom:
+  Issue: INFRA-3570

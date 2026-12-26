@@ -1,0 +1,68 @@
+kind: Changed
+body: |-
+  `.omp-pin` moves from `v18.18.6-sami.20261218-162745` to Oh My Pi `v18.18.6-sami.20261219-064046`
+  (`e0e4177f`) of cybermonklabs/oh-my-pi, for worker images. The release between them,
+  `20261218-232750` (`a1537cc7`), pins Bun 1.4.5, the Bun `…162745` was built with, and changes
+  tests and CI only. What `…064046` changes for a worker, in the words of Oh My Pi's own changelogs
+  at the tag (`packages/<package>/CHANGELOG.md`):
+
+  - coding-agent: "An OpenAI `cyber_policy` refusal ends the request it answers, and that same
+    request's fallback walk skips its remaining OpenAI candidates and the chat candidates whose
+    family the catalog cannot tell (a web search engine and an on-device model are not skipped:
+    they never reach OpenAI), going on to a candidate of another family if it has one, else
+    returning the refusal. […] Nothing is kept for any other request: a later turn, a later
+    compaction method, a tool's model call and a sibling session go to the model they ask for.
+    […] The refused request is not retried or replayed, and the refusal cools no route […]. RPC
+    reports such an error with `retryable: false` and `code: "cyber_policy"`."
+  - coding-agent: "The reply of a call a model-call guard held is no refusal wherever omp reads it
+    again: […] an RPC `prompt_result` names no `cyber_policy` code for it, and the session file
+    keeps its mark (`heldByModelCallGuard`)". pi-legion reads such a reply as no refusal
+    (`classifyProviderTurn`, `packages/pi-shared/src/provider-refusal.ts`).
+  - coding-agent: "An extension message sent with `deliverAs: "aside"` and `triggerTurn: true` now
+    gets its turn even when you interrupt after sending it".
+  - catalog: "a proxy offers an authored seed row […] only when it lists it". At a redirected
+    endpoint, `listedOnlySeedIds` (`packages/catalog/src/discovery/own-prefix.ts`, new at this tag)
+    holds OpenAI's ten authored seed models (`packages/catalog/src/compat/rules.json`,
+    `.providers.openai.seed.models`: `gpt-5.6-cyber`, `daybreak-blue-latest`,
+    `daybreak-red-latest`, and the transcription, embedding and decisions models) to the
+    endpoint's list: every seed where each declared model carries its own `baseUrl`, and only the
+    seeds of the provider-level `api` where the block declares no models and names one
+    (`baseUrlApis`, `packages/coding-agent/src/config/model-registry.ts`). Against the rig's stand-in
+    gateway, which answers `GET /v1/models` with 404, scored-job.sh's GPT profile lists 73 models
+    where `…162745` listed 83, when omp reaches the network; with no network, as CI's Bazel sandbox
+    runs it, this build lists 63 (the rig's roster row, `rig.test.ts`).
+  - mnemopi and coding-agent: memory stores and prompt history read through new indexes; "an
+    existing memory store builds [them] the first time it opens while no other process is
+    writing it, or else at a later open", and "an existing history is indexed in the background
+    after the first start, which keeps today's search until it is done".
+  - agent: "The agent loop asks again at most three times in a row after an output-limit
+    (`length`) turn whose tool calls were cut." ai: at a `max_output_tokens` cut, OpenAI Responses
+    and Codex turns run their tool calls only when each call's own stream events prove it
+    finished and no two calls share an item id, a call id or an output index.
+  - coding-agent: "An empty or whitespace `baseUrl` in models.yml or a runtime provider
+    registration now means unset".
+
+  Known limits of `…064046`, measured:
+
+  - `openai/gpt-5.6-cyber:xhigh`, one of OpenAI's seed models above at the level INFRA's security
+    agents name, does not start when `models.yml` does not declare the model (agent-infra's live
+    `legion-operator-route` block, against a gateway stand-in that lists it): it exits `Model
+    "openai/gpt-5.6-cyber:xhigh" not found` in a fresh agent directory and in one whose model cache
+    `…014014` filled, and `openai/gpt-5.6-cyber` with no level sends its request in both. With the
+    model declared, `:xhigh` sends its request in both
+    (dispatch://INFRA-9170/comment/2ac9582c-97da-478a-b7b0-2c33ad033828 and the build-cluster Jobs
+    it names; the no-level rows, Job `builds/legion-rt-djc7c`). INFRA-8499's check found the
+    same for a model known only from the gateway's list, `openai/gpt-6.3-astra:high`
+    (dispatch://INFRA-8499/artifact/listed-model-startup-check-md).
+  - Storing a Mnemopi fact again leaves stale postings in that store's `fts_facts_trigram` index,
+    which FTS5's integrity check reports as malformed; a repair that rebuilds the index on open is
+    approved for a later release (dispatch://INFRA-7951/comment/21647fde-c0da-4977-af3c-cd63cc57b7a0,
+    dispatch://INFRA-7951/comment/f0b05925-d170-440c-aeb5-ea46b99b37c1).
+
+  The SQL session store is unchanged from the previous pin (`sql-session-storage.ts` and
+  `docs/session.md` are the same at `…162745` and `…064046`), so a deployment already on
+  `18.18.6-sami.20261218-162745` needs no run of the session database's owner login before this
+  one.
+time: 2026-12-19T18:46:58Z
+custom:
+  Issue: pr10933

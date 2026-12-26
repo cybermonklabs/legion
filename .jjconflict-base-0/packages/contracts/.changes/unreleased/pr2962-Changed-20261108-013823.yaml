@@ -1,0 +1,5 @@
+kind: Changed
+body: The `dispatch_results` tool describes when a result stands for each kind of check.
+time: 2026-11-08T01:38:23.409381136Z
+custom:
+    Issue: pr2962

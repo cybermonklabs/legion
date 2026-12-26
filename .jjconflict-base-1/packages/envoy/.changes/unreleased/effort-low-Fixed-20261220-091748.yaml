@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A model group with no reasoning (effort `off`) on an Anthropic service now asks for effort `low`
+  beside thinking disabled, and Define, which asks for effort `off`, stops thinking before it
+  answers. claude-opus-5-5 always thinks: the operator's LiteLLM gateway drops `thinking: disabled`
+  for it, so the call ran adaptive thinking at the model's default effort, `medium`. Effort `low`
+  limits that thinking, and the reply text too. In replays of one captured Define call through the
+  gateway, five tries each way, the calls used 0 thinking tokens on that prompt, which low effort
+  does not promise on every prompt, and Define's first text came at a median of 1.0 s where it took
+  2.7 s. Rewrite, which shares Define's model group, still asks for thinking disabled alone, as
+  before: at effort low its rewrites were clearly worse in a blind, paired grading of 94 asks.
+time: 2026-12-20T09:17:48Z
+custom:
+    Issue: INFRA-1588

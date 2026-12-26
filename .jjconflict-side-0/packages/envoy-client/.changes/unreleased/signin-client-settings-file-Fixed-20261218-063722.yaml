@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The broker credential of a caller whose person signed in on its machine, and whose environment names no sign-in client, reads the client from the machine's settings file `~/.config/agent-secrets/config` under the `HOME` that environment names (`AGENT_SECRETS_SIGNIN_CLIENT_ID` and `AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE`, and `AGENT_SECRETS_SIGNIN_ISSUER` where the environment names none), as `agent-secrets` reads it. A caller refused for want of a client is asked again at its next call, so a file written after a process started reaches it with no restart. `tradeFailureReason` prints whole that refusal, the refusal of a sign-in client named by half, with a secret file that cannot be read or with an issuer that is no URL, and a settings file's refusal: their words are fixed, naming the file as `~/.config/agent-secrets/config`, the line at fault and the settings to set, and no person, HOME, value or line of the file.
+time: 2026-12-18T06:37:22Z
+custom:
+    Issue: signin-client-settings-file

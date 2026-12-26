@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "at": {
+      "type": "string"
+    },
+    "edited_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "previous": {
+      "$ref": "#/components/schemas/AskEditPreviousWithTrees"
+    }
+  },
+  "required": [
+    "previous",
+    "edited_by",
+    "at"
+  ],
+  "type": "object"
+}
