@@ -123,3 +123,37 @@ if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work
   exit 1
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"
+
+# The recorder: a run's commit and run id are taken off before the inner sees them, a binary that
+# wrote raw files has them converted, and one that wrote none calls no converter.
+cat >"$work/record-inner" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" > "$WRAPPER_TEST_WORK/record-args"
+if [ -n "${WRAPPER_TEST_WRITES_RAW:-}" ]; then
+  printf '{"kind":"test"}\n' > "$LEGION_RECORD_RAW/1234.jsonl"
+fi
+printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
+SH
+cat >"$work/converter" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" > "$WRAPPER_TEST_WORK/converter-args"
+SH
+chmod +x "$work/record-inner" "$work/converter"
+
+record_wrapper() {
+  env TEST_TIMEOUT=30 TEST_TMPDIR="$work" LEGION_RECORD_CONVERTER=converter \
+    LEGION_RECORD_TARGET=//fixture:go_test "$@" \
+    "$wrapper" "$work/record-inner" -test.count=1 \
+    --legion-record-commit=abc --legion-record-run=run-1 --legion-record-writer=who
+}
+
+rm -rf "$work/converter-args" "$work/outputs/reuse"
+record_wrapper
+[ "$(cat "$work/record-args")" = -test.count=1 ] || { echo 'a recorder argument reached the inner' >&2; exit 1; }
+[ ! -e "$work/converter-args" ] || { echo 'a run that recorded nothing called the converter' >&2; exit 1; }
+
+rm -rf "$work/converter-args" "$work/outputs/reuse"
+record_wrapper WRAPPER_TEST_WRITES_RAW=1
+printf '%s\n' -store "$work/outputs/reuse/store" -target //fixture:go_test \
+  -run run-1 -commit abc -writer who "$work/outputs/reuse/raw" > "$work/converter-expected"
+cmp "$work/converter-expected" "$work/converter-args"

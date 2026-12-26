@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
@@ -66,6 +67,18 @@ alias(
 config_setting(
     name = "race",
     flag_values = {"@rules_go//go/config:race": "true"},
+)
+
+bool_flag(
+    name = "record",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "recording",
+    flag_values = {":record": "True"},
+    visibility = ["//visibility:public"],
 )
 
 _COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [

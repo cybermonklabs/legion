@@ -95,6 +95,7 @@ load(
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
+load("//bazel/go:record.bzl", "RECORD_CONVERTER", "record_selects", "recorded_binary", "records_itself")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
@@ -340,7 +341,10 @@ def _cgo_cdeps(name, kwargs):
 
 def go_library(name, srcs = [], embedsrcs = [], **kwargs):
     all_files()
-    _go_library(name = name, **(_cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)))
+    attrs = _cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)
+    if not records_itself():
+        attrs = attrs | record_selects(name, attrs["srcs"], kwargs.get("deps", []), importpath = kwargs.get("importpath"))
+    _go_library(name = name, **attrs)
 
 def go_binary(**kwargs):
     all_files()
@@ -357,7 +361,7 @@ def _with_package_test_files(data):
 
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, shard_check_tags = [], race_memory_limit_kb = None, package_test_files = True, case_caps = None, fixture_binary = False, control_sources = False, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, shard_check_tags = [], race_memory_limit_kb = None, package_test_files = True, case_caps = None, fixture_binary = False, control_sources = False, record = False, **kwargs):
     """A Go test. Set package_test_files = False when data lists its runtime fixtures.
 
     The public shell test runs one ci-inner Go test. case_caps is a target-local fragment label;
@@ -382,6 +386,10 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh).
     shard_check_tags applies to that check alone, not to the test shards.
 
+    record = True gives the test a second public target, `<name>_record`, which runs the same
+    tests from a binary built with the recorder's rewrite on (bazel/go/record.bzl). It is tagged
+    manual, so only a run that names it builds it, and it writes one record of each test it ran.
+
     control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
     test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
     its parts and tagged tests, which compile those sources, take the same patch. A test without it
@@ -402,6 +410,10 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         return
     if control_sources:
         kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
+    if not records_itself():
+        named = _record_naming(kwargs)
+        if named:
+            kwargs.update(record_selects(name, kwargs.get("srcs", []), kwargs.get("deps", []), external = True, **named))
     _go_test_or_wrapper(
         name = name,
         data = data,
@@ -419,6 +431,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         keep_inner_args = not shared_inner,
         shard_check_tags = shard_check_tags,
         shards = shards,
+        record = record,
     )
 
 def go_analysis_test(name, tools = [], **kwargs):
@@ -462,7 +475,19 @@ def model_go_case_cap(name, case_caps):
         case_caps,
     )
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, shard_check_tags = [], race_memory_limit_kb = None, case_caps = None):
+def _record_naming(attrs):
+    """What names the declarations of a test's sources: its import path, or the library it embeds.
+
+    The library carries its import path in its provider, so the order of the rules in a BUILD
+    file decides nothing. A test that names neither records nothing: the recorder would have no
+    name for its declarations, and a wrong name is worse than none.
+    """
+    if attrs.get("importpath"):
+        return {"importpath": attrs["importpath"]}
+    embed = attrs.get("embed") or []
+    return {"library": embed[0]} if len(embed) == 1 else {}
+
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, shard_check_tags = [], race_memory_limit_kb = None, case_caps = None, record = False):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
     if shards != None and (type(shards) != "int" or shards < 2):
         fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
@@ -500,7 +525,17 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     keep_inner_args = keep_inner_args and not shards
     _go_test_binary(name = inner, data = data, tags = ["ci-inner"], testonly = True, **(attrs if keep_inner_args else {key: value for key, value in attrs.items() if key != "args"}))
 
+    if not records_itself() and _record_naming(attrs):
+        data = merge_data(data, [RECORD_CONVERTER])
+        public["env"] = dict(public["env"], **{
+            "LEGION_RECORD_CONVERTER": "$(rlocationpath %s)" % RECORD_CONVERTER,
+            "LEGION_RECORD_TARGET": _label(name),
+        })
     public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
+    if record:
+        recorded = inner + "_record"
+        recorded_binary(name = recorded, binary = ":" + inner, testonly = True, tags = ["manual", "ci-inner"], visibility = ["//visibility:private"])
+        public_tests(name + "_record", recorded, list(attrs.get("args", [])), data, list(tags) + ["manual"], deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
     if shards:
         # Listing runs TestMain, so it needs the same command-line tools as the shards.
         checker = "//bazel/go:shard-partition-check.sh"

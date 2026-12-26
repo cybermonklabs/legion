@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "recordfixture",
+    srcs = ["fixture.go"],
+    importpath = "github.com/sjawhar/legion/tools/recordfixture",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "recordfixture_test",
+    size = "small",
+    srcs = ["fixture_test.go"],
+    embed = [":recordfixture"],
+    record = True,  # keep
+)

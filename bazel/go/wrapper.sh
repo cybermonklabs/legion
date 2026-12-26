@@ -76,6 +76,23 @@ fi
 inner=$1
 shift
 
+# A build Job gives a run no test environment of its own, so the run and commit a record belongs
+# to arrive as test arguments. They are taken off here, before any count of the inner's arguments,
+# so that a run that records passes them to every test and only a recording test reads them.
+record_commit='' record_run='' record_writer=unverified
+rest=$#
+while [ "$rest" -gt 0 ]; do
+  arg=$1
+  shift
+  rest=$((rest - 1))
+  case $arg in
+    --legion-record-commit=*) record_commit=${arg#*=} ;;
+    --legion-record-run=*) record_run=${arg#*=} ;;
+    --legion-record-writer=*) record_writer=${arg#*=} ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
+
 find_run_filter() {
   count=${LEGION_GO_TARGET_ARG_COUNT:-0}
   [ "$#" -gt "$count" ] || return 0
@@ -178,6 +195,36 @@ fi
 # converter opens the report exclusively and writes its XML before returning.
 record=$outputs/casecap/go-$$.jsonl
 [ ! -e "$record" ] || case_error "$target: stale report $record"
+
+# A test binary built with the recorder's rewrite on (//bazel/go:record) writes one raw file for
+# each process of its run; one built without it writes none. So the directory is always offered
+# and what the binary wrote decides whether this run has records to convert. The converter, which
+# turns those files into the records of tools/reuse, is a runfile the target declares.
+record_raw='' record_store=''
+if [ -n "${LEGION_RECORD_CONVERTER:-}" ]; then
+  converter=$runfiles/$LEGION_RECORD_CONVERTER
+  [ -x "$converter" ] || case_error "$target: missing converter runfile $converter"
+  record_raw=$outputs/reuse/raw
+  record_store=$outputs/reuse/store
+  mkdir -p "$record_raw"
+  LEGION_RECORD_RAW=$record_raw
+  export LEGION_RECORD_RAW
+fi
+
+write_records() {
+  [ -n "$record_raw" ] || return 0
+  set -- "$record_raw"/*.jsonl
+  [ -e "$1" ] || return 0
+  [ -n "$record_commit" ] && [ -n "$record_run" ] ||
+    case_error "$target recorded its run: give it --test_arg=--legion-record-commit=<commit> and --test_arg=--legion-record-run=<run>"
+  mkdir -p "$record_store"
+  set -- -store "$record_store" -target "$LEGION_RECORD_TARGET" \
+    -run "$record_run" -commit "$record_commit" -writer "$record_writer"
+  [ -z "$shards" ] || set -- "$@" -shard "$((shard + 1))"
+  # The converter can itself be a recorded build; it must not add a file to the run it reads.
+  LEGION_RECORD_RAW= "$converter" "$@" "$record_raw"
+}
+
 # Catch TERM rather than ignoring it: the converter gets the default disposition.
 trap : TERM
 run_inner() {
@@ -206,7 +253,10 @@ check_case_records() {
 }
 
 if [ -z "$check" ]; then
-  run_inner "$@" || exit "$?"
+  inner_status=0
+  run_inner "$@" || inner_status=$?
+  write_records || exit "$?"
+  [ "$inner_status" -eq 0 ] || exit "$inner_status"
   if [ -n "$shard_filter" ]; then
     check_case_records
     exit $?
@@ -225,6 +275,7 @@ tee_status=0
   printf '%s\n' "$status" > "$status_file"
 ) 2>&1 | (trap '' TERM; exec tee "$log") || tee_status=$?
 read -r status < "$status_file" || case_error "$target: could not read Go converter status"
+write_records || exit "$?"
 [ "$status" -eq 0 ] || exit "$status"
 [ "$tee_status" -eq 0 ] || exit "$tee_status"
 check_case_records
