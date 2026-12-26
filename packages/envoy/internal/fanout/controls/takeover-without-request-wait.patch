@@ -6,12 +6,13 @@ It must fail TestATakeoverWhoseOwnerKeyWriteIsDroppedOnceStillActivates:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -384,7 +384,7 @@
+@@ -409,8 +409,8 @@
  			return err
  		}
  		var written uint64
 -		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
 +		write, cancel := context.WithCancel(ctx)
+ 		attemptedWrite = true
  		if revision == 0 {
  			written, err = c.createKey(write, key, value)
  		} else {

@@ -181,6 +181,7 @@ The five share one module, which pins their dependency versions, and one image; 
 - A rebuild's registration markers must remain new after restoring a duplicate window, so their ids include the rebuild's recovery ids and distinguish the registration's own place from the rebuild's end.
   Held sessions persist the owed end phase and write it in source order when released.
   `docs/architecture.md`, "Restoring fan-out's stores", states the boundary and unresolved-registration exceptions.
+
 - Fan-out recovers structurally valid saved context metadata before hydrating mutable authority or topic keys: incomplete registered hydration holds only its session nonforwarding and keeps durable historical replay state (`State`/`Context`) separate from reconstructed live heads (`CurrentState`/`CurrentContext`) without inferring retirement or `StatusLost` from absent keys.
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.

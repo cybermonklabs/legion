@@ -7,15 +7,16 @@ It must fail TestATakeoverThatMeetsAnOwnerKeyWriteInProcessWaitsAndActivates:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -317,7 +317,6 @@
+@@ -334,8 +334,7 @@
  		go func() { free <- c.livenessFree(ctx) }()
  	}
  	var moved, unanswered error
+ 	attemptedWrite := false
 -	attemptAt := c.clock().Now()
  	for attempt := 0; attempt < maxAttempts; {
  		var current listenerwire.FanoutOwner
  		var revision uint64
-@@ -411,12 +410,7 @@
+@@ -437,12 +436,7 @@
  			return ctx.Err()
  		case errors.Is(err, bus.ErrUnreadableSubject):
  			return keyUnavailable(logger(c.cfg), stateStream, key, err)
@@ -29,7 +30,7 @@ It must fail TestATakeoverThatMeetsAnOwnerKeyWriteInProcessWaitsAndActivates:
  			moved, unanswered = nil, err
  		case errors.Is(err, jetstream.ErrKeyRevisionMismatch), revision == 0 && (errors.Is(err, bus.ErrSubjectExists) || errors.As(err, &refused)):
  			moved, unanswered = err, nil
-@@ -424,7 +418,6 @@
+@@ -450,7 +444,6 @@
  			return fmt.Errorf("store: write partition %d's owner key at term %d: %w", c.cfg.Partition, record.Term, err)
  		}
  		attempt++

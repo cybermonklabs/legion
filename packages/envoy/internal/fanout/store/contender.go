@@ -316,8 +316,8 @@ func (c *Contender) TakeOwnerKey(ctx context.Context) error { return c.takeOwner
 
 // TakeOwnerKeyIfFree is TakeOwnerKey for a replica that read the partition's liveness key with no
 // value: its first attempt checks the key again (livenessFree) while it reads the owner key and
-// both fences, so the check goes out with those reads rather than before them, and it writes
-// nothing unless the key holds no value. A live owner refuses it (ErrLiveOwner).
+// both fences. Each later write checks liveness after reading the current owner and fences, since
+// an owner may have become live since the earlier write. A live owner refuses it (ErrLiveOwner).
 func (c *Contender) TakeOwnerKeyIfFree(ctx context.Context) error { return c.takeOwnerKey(ctx, true) }
 
 func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
@@ -334,6 +334,7 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 		go func() { free <- c.livenessFree(ctx) }()
 	}
 	var moved, unanswered error
+	attemptedWrite := false
 	attemptAt := c.clock().Now()
 	for attempt := 0; attempt < maxAttempts; {
 		var current listenerwire.FanoutOwner
@@ -386,6 +387,10 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 				return err
 			}
 			free = nil
+		} else if ifFree && attemptedWrite {
+			if err := c.livenessFree(ctx); err != nil {
+				return err
+			}
 		}
 		record := listenerwire.FanoutOwner{
 			Term:    term + 1,
@@ -405,6 +410,7 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 		}
 		var written uint64
 		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
+		attemptedWrite = true
 		if revision == 0 {
 			written, err = c.createKey(write, key, value)
 		} else {

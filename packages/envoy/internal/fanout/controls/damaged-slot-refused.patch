@@ -9,9 +9,10 @@ TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -342,6 +342,18 @@
+@@ -389,6 +389,18 @@
+ 			if err := c.livenessFree(ctx); err != nil {
+ 				return err
  			}
- 			free = nil
  		}
 +		// Control damaged-slot-refused: a contender refuses an owner key in the phase damaged until
 +		// a read finds the damage ended, writing nothing.

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Fan-out rechecks liveness before each conditional owner-key retry, including retries of a write
+  still in process. A contender whose earlier write was refused or unanswered no longer replaces
+  an owner that became live before the retry.
+time: 2026-12-26T04:00:00Z
+custom:
+  Issue: fanout-conditional-owner-retry

@@ -1,0 +1,36 @@
+Control conditional-owner-one-shot-liveness of fanout-v-engine: a conditional owner acquisition
+checks liveness only before its first owner-key write. After an unanswered write, a CAS refusal
+or a same-number 10164 retry, it reads the new owner revision and writes without renewing absence.
+It must fail TestAConditionalOwnerKeyRetryDoesNotReplaceANewLiveOwner with
+"conditional retry displaced the live owner", not a setup, build or timeout failure:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAConditionalOwnerKeyRetryDoesNotReplaceANewLiveOwner$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -334,7 +334,6 @@
+ 		go func() { free <- c.livenessFree(ctx) }()
+ 	}
+ 	var moved, unanswered error
+-	attemptedWrite := false
+ 	attemptAt := c.clock().Now()
+ 	for attempt := 0; attempt < maxAttempts; {
+ 		var current listenerwire.FanoutOwner
+@@ -387,10 +386,6 @@
+ 				return err
+ 			}
+ 			free = nil
+-		} else if ifFree && attemptedWrite {
+-			if err := c.livenessFree(ctx); err != nil {
+-				return err
+-			}
+ 		}
+ 		record := listenerwire.FanoutOwner{
+ 			Term:    term + 1,
+@@ -410,7 +405,6 @@
+ 		}
+ 		var written uint64
+ 		write, cancel := context.WithTimeout(ctx, takeoverRequestWait)
+-		attemptedWrite = true
+ 		if revision == 0 {
+ 			written, err = c.createKey(write, key, value)
+ 		} else {
