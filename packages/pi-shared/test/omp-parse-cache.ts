@@ -1,13 +1,13 @@
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import * as path from "node:path";
-import { holdLock, nativesCache } from "./omp-natives";
+import { holdLock, nativesCache, parseCachePath } from "./omp-natives";
 
 const PARSE_CACHE = path.join(".omp", "cache", "legacy-pi-extension-cache.db");
 
 export async function keptParseCache(binary: string): Promise<string> {
-  return `${await nativesCache(binary)}.parse-cache.db`;
+  return parseCachePath(await nativesCache(binary));
 }
 
 export async function seedParseCache(kept: string, home: string): Promise<void> {
@@ -15,23 +15,50 @@ export async function seedParseCache(kept: string, home: string): Promise<void> 
   const into = path.join(home, PARSE_CACHE);
   await mkdir(path.dirname(into), { recursive: true, mode: 0o755 });
   await copyFile(kept, into);
+  await chmod(into, 0o644);
 }
 
 export async function keepParseCache(kept: string, home: string): Promise<void> {
+  await snapshotParseCache(
+    kept,
+    home,
+    () => keptAnswers(kept),
+    async (staging, count) => {
+      const release = await holdLock(`${kept}.lock`);
+      try {
+        if (count > (await keptAnswers(kept))) await rename(staging, kept);
+      } finally {
+        await release();
+      }
+    }
+  );
+}
+
+/** Snapshots into one Bazel action's exclusively owned output, not a shared runtime cache. */
+export async function snapshotPrivateBuildParseCache(kept: string, home: string): Promise<void> {
+  await snapshotParseCache(
+    kept,
+    home,
+    async () => 0,
+    (staging) => rename(staging, kept)
+  );
+}
+
+async function snapshotParseCache(
+  kept: string,
+  home: string,
+  keptCount: () => Promise<number>,
+  publish: (staging: string, count: number) => Promise<void>
+): Promise<void> {
   const from = path.join(home, PARSE_CACHE);
   if (!(await exists(from))) return;
   const staging = `${kept}.${process.pid}.${randomUUID()}.tmp`;
   const database = new Database(from);
   try {
     const count = answers(database);
-    if (count <= (await keptAnswers(kept))) return;
+    if (count <= (await keptCount())) return;
     database.run("VACUUM INTO ?", [staging]);
-    const release = await holdLock(`${kept}.lock`);
-    try {
-      if (count > (await keptAnswers(kept))) await rename(staging, kept);
-    } finally {
-      await release();
-    }
+    await publish(staging, count);
   } finally {
     database.close();
     await rm(staging, { force: true });

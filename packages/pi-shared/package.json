@@ -105,6 +105,10 @@
       "types": "./src/claim-first-turn-bound.ts",
       "bun": "./src/claim-first-turn-bound.ts"
     },
+    "./register-retry-budget": {
+      "types": "./src/register-retry-budget.ts",
+      "bun": "./src/register-retry-budget.ts"
+    },
     "./role-claim-retry-delay": {
       "types": "./src/role-claim-retry-delay.ts",
       "bun": "./src/role-claim-retry-delay.ts"
@@ -176,6 +180,10 @@
     "./test/omp-natives": {
       "types": "./test/omp-natives.ts",
       "bun": "./test/omp-natives.ts"
+    },
+    "./test/omp-parse-cache": {
+      "types": "./test/omp-parse-cache.ts",
+      "bun": "./test/omp-parse-cache.ts"
     },
     "./test/skills-guard": {
       "types": "./test/skills-guard.ts",
