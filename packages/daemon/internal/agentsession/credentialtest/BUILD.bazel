@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load(":defs.bzl", "CGROUP_PROBE_ENV", "CGROUP_PROBE_IMAGES")
 
 # gazelle:exclude slice_a_test.go
+# gazelle:exclude cgroup_probe_test.go
 exports_files(
     ["slice_a_test.go"],
     visibility = ["//packages/daemon:__subpackages__"],
@@ -19,12 +21,38 @@ go_library(
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//exec",
+        "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )
 
 go_test(
     name = "credentialtest_test",
     size = "small",
-    srcs = ["guest_output_test.go"],
+    srcs = [
+        "container_test.go",
+        "guest_output_test.go",
+    ],
     embed = [":credentialtest"],
+    deps = [
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)
+
+# Two real containers, no executor, database, or N4 dependency.
+# keep
+go_test(
+    name = "cgroup_probe_test",
+    size = "small",
+    srcs = ["cgroup_probe_test.go"],
+    data = ["//packages/daemon/internal/agentsession/credentialtest/cgroupprobe:guest"],
+    deadline = 60,
+    embed = [":credentialtest"],
+    env = CGROUP_PROBE_ENV | {
+        "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath //packages/daemon/internal/agentsession/credentialtest/cgroupprobe:guest)",
+    },
+    images = CGROUP_PROBE_IMAGES,
+    tags = ["requires-docker"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

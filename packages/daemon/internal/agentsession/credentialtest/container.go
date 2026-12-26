@@ -13,12 +13,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
+	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 // GuestDir is the working directory of the guest test. Copy package-relative
@@ -32,12 +34,60 @@ type File struct {
 	Mode                   int64
 }
 
+// Option changes only the test-owned credential container. Privilege is opt-in.
+type Option func(*testcontainers.ContainerRequest)
+
+// WithCgroups enables cgroup operations in the container's private cgroup
+// namespace. Use only with the isolated CI test Docker, never a production daemon.
+func WithCgroups() Option {
+	return func(req *testcontainers.ContainerRequest) {
+		modify := req.HostConfigModifier
+		req.HostConfigModifier = func(cfg *container.HostConfig) {
+			modify(cfg)
+			cfg.CgroupnsMode = "private"
+			cfg.Privileged = true
+		}
+	}
+}
+
+// WithSystemdInit boots an image containing systemd and systemd-sysv, then
+// requires a running system manager. It does not grant privileges by itself.
+func WithSystemdInit() Option {
+	return func(req *testcontainers.ContainerRequest) {
+		req.Cmd = []string{"/sbin/init"}
+		req.Env = map[string]string{"container": "docker"}
+		req.Tmpfs = map[string]string{"/run": "rw,nosuid,nodev,mode=755"}
+		req.WaitingFor = wait.ForExec([]string{"systemctl", "is-system-running", "--wait"}).
+			WithResponseMatcher(func(body io.Reader) bool {
+				out, err := io.ReadAll(body)
+				return err == nil && strings.TrimSpace(string(out)) == "running"
+			})
+	}
+}
+
+func containerRequest(image string, files []testcontainers.ContainerFile, opts []Option) testcontainers.ContainerRequest {
+	req := testcontainers.ContainerRequest{
+		Image: image,
+		Cmd:   []string{"sleep", "infinity"},
+		Files: files,
+		HostConfigModifier: func(cfg *container.HostConfig) {
+			cfg.NetworkMode = "host"
+			cfg.Resources.NanoCPUs = 2_000_000_000
+			cfg.Resources.Memory = 2 << 30
+		},
+	}
+	for _, option := range opts {
+		option(&req)
+	}
+	return req
+}
+
 // Run copies the guest test executable and its files into the declared image,
 // creates a non-root tool account, then runs the matching top-level test as root. The guest
 // gets the account name in LEGION_TEST_TOOL_USER and switches only its tool to
 // that account. Each name in leaves is relative to the top-level test and must
 // start and pass; a skipped, missing, or failing guest case fails the outer test.
-func Run(t *testing.T, guest string, leaves []string, files []File, env ...string) {
+func Run(t *testing.T, guest string, leaves []string, files []File, env []string, opts ...Option) {
 	t.Helper()
 	report := openGuestReport(t)
 	image := os.Getenv("LEGION_TEST_CREDENTIAL_IMAGE")
@@ -58,17 +108,8 @@ func Run(t *testing.T, guest string, leaves []string, files []File, env ...strin
 	start, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	ctr, err := testcontainers.GenericContainer(start, testcontainers.GenericContainerRequest{
-		Started: true,
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image: image,
-			Cmd:   []string{"sleep", "infinity"},
-			Files: dst,
-			HostConfigModifier: func(cfg *container.HostConfig) {
-				cfg.NetworkMode = "host"
-				cfg.Resources.NanoCPUs = 2_000_000_000
-				cfg.Resources.Memory = 2 << 30
-			},
-		},
+		Started:          true,
+		ContainerRequest: containerRequest(image, dst, opts),
 	})
 	if ctr != nil {
 		testcontainers.CleanupContainer(t, ctr, testcontainers.StopTimeout(0))
