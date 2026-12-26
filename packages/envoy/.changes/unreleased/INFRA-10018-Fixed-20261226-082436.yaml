@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Share the unchanged pull-request attribution parser through the public `prtext` package, so Dispatch and webhook normalization use one implementation without an internal-package boundary exception. Declare the kept-attribution row read as a data-reading lock that retains the ordinary statement timeout. Include both parser layouts in pmdoc's comparison snapshots for historical bases and the public head.
+time: 2026-12-26T08:24:36Z
+custom:
+  Issue: INFRA-10018
