@@ -912,6 +912,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	}
 	switch value := payload.(type) {
 	case record.StatusWrite:
+		if value.Kind == record.PersonHandoverStatusRow && (value.ObservedStatus == "backlog" || value.ObservedStatus == "icebox") {
+			return nil
+		}
 		return r.status(ctx, row, value)
 	case record.MessagePost:
 		return r.message(ctx, row, value)

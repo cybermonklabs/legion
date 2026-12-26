@@ -13,8 +13,7 @@ import (
 
 func TestAcceptanceUpgradeRemovesLegacyAnswerFromCarriedAndShimNews(t *testing.T) {
 	t.Parallel()
-	st := emptyStore(t)
-	migrateThrough(t, st, 20261225012813)
+	st := migratedStore(t)
 	ctx := t.Context()
 	exec := func(query string, args ...any) {
 		t.Helper()
@@ -118,6 +117,8 @@ func TestAcceptanceUpgradeRemovesLegacyAnswerFromCarriedAndShimNews(t *testing.T
 		}
 	}
 	check(false)
-	migrateThrough(t, st, parkedAnswerCopiesRetiredVersion)
+	if err := st.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
+		t.Fatal(err)
+	}
 	check(true)
 }

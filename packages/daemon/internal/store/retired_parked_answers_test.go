@@ -4,24 +4,30 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const (
-	parkedAnswerCopiesRetiredVersion = 20261225151321
-	parkedAnswerCopiesRetiredRelease = "the release that keeps no copy of a parked root's answer"
-)
-
-func TestTheUpgradeRetiresStoredParkedAnswerCopies(t *testing.T) {
+func TestEachProjectRetiresItsOwnStoredParkedAnswerCopies(t *testing.T) {
 	t.Parallel()
 	t.Run("upgrade", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		st := emptyStore(t)
-		migrateThrough(t, st, parkedAnswerCopiesRetiredVersion-1)
+		all, err := migrations.All()
+		if err != nil {
+			t.Fatal(err)
+		}
+		const oldApprovalRetirement = 20261222185553
+		const oldAnswerRetirement = 20261225151321
+		base := slices.DeleteFunc(all, func(m migrations.Migration) bool {
+			return m.Version == oldApprovalRetirement || m.Version == oldAnswerRetirement
+		})
+		if _, err := st.migrate(ctx, base); err != nil {
+			t.Fatal(err)
+		}
 		exec := func(sql string, args ...any) {
 			t.Helper()
 			if _, err := st.Pool().Exec(ctx, sql, args...); err != nil {
@@ -144,7 +150,54 @@ func TestTheUpgradeRetiresStoredParkedAnswerCopies(t *testing.T) {
 			where d.claim_token = 'legion-legion-legion-302-architect'`
 		ordinaryBefore := rowsAsText(t, st, ordinaryRows)
 
-		migrateThrough(t, st, parkedAnswerCopiesRetiredVersion)
+		const approvalWrite = `{"kind":"person-handover","status":"todo","observedStatus":"backlog"}`
+		const triageWrite = `{"kind":"person-handover","status":"todo","observedStatus":"triage"}`
+		parkedApproval := queue("dispatch_status", "LEGION-301", approvalWrite, "")
+		triageLabel := queue("dispatch_status", "LEGION-301", triageWrite, "")
+		exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('CIVIC-301', 'CIVIC-301', 'CIVIC', 'A separate project', 'admitted', 2, 'todo', 'A', 1)`)
+		exec(`insert into outbox (issue, kind, payload, attempts, next_at, last_error, first_publish)
+			select 'CIVIC-301', kind, payload, attempts, next_at, last_error, first_publish
+			from outbox where id in ($1, $2, $3, $4, $5, $6)`, parkedCopy, nearby, start, frozen, parkedApproval, triageLabel)
+		exec(`insert into parked_decisions (issue, ref, decision, actor, at)
+			select 'CIVIC-301', ref, decision, actor, at from parked_decisions where issue = 'LEGION-301'`)
+		const peerClaim = "legion-civic-civic-301-architect"
+		exec(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'civic', 'CIVIC-301', 'CIVIC-301', 'architect', 1, '', '', 'idle', 0, 0, 0, 0)`, peerClaim)
+		news := asJSON(map[string]any{"task": answered + " " + approval + "\n\n" + rest})
+		exec(`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, kept_decisions, design_news, carried_news, shim_record)
+			select $1, delivery_id, task, queued_at, generation, kept_decisions, design_news, $2::text::jsonb,
+				jsonb_build_object('news', encode(convert_to($2::text, 'UTF8'), 'base64'))
+			from pending_task_deliveries where claim_token = 'legion-legion-legion-301-architect'`, peerClaim, news)
+		exec(`insert into phases (issue, role, claim, handoff_commit, verdict, entry, entry_task, entry_given_task)
+			select 'CIVIC-301', role, claim, handoff_commit, verdict, entry, entry_task, entry_task
+			from phases where issue = 'LEGION-301'`)
+		exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, entry_task, given_task, branch, role)
+			select 'CIVIC-301', generation, task, kind, place, starts, $1, started_at, run, entry, entry_task, given_task, branch, role
+			from step_starts where issue = 'LEGION-301'`, peerClaim)
+		const peerRows = `select to_jsonb(o)::text from outbox o where project = 'CIVIC'
+			union all select to_jsonb(d)::text from parked_decisions d where issue = 'CIVIC-301'
+			union all select to_jsonb(d)::text from pending_task_deliveries d where claim_token = 'legion-civic-civic-301-architect'
+			union all select to_jsonb(p)::text from phases p where issue = 'CIVIC-301'
+			union all select to_jsonb(s)::text from step_starts s where issue = 'CIVIC-301'
+			order by 1`
+		peerBefore := rowsAsText(t, st, peerRows)
+		if len(peerBefore) != 10 {
+			t.Fatalf("the other project has %d seeded rows, want 10", len(peerBefore))
+		}
+		if _, err := st.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := rowsAsText(t, st, peerRows); !slices.Equal(got, peerBefore) {
+			t.Fatalf("schema upgrade changed the other project: got %q, want %q", got, peerBefore)
+		}
+		if err := st.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
+			t.Fatal(err)
+		}
+		if got := rowsAsText(t, st, peerRows); !slices.Equal(got, peerBefore) {
+			t.Errorf("first project's cutover changed the other project: got %q, want %q", got, peerBefore)
+		}
 
 		expect := func(what, query string, want []string, args ...any) {
 			t.Helper()
@@ -152,8 +205,10 @@ func TestTheUpgradeRetiresStoredParkedAnswerCopies(t *testing.T) {
 				t.Errorf("%s = %q; want %q", what, got, want)
 			}
 		}
-		expect("parked_decisions after the upgrade", `select (to_regclass('parked_decisions') is null)::text`, []string{"true"})
-		expect("the controller's copy", `select id::text from outbox where id = $1`, nil, parkedCopy)
+		expect("parked decisions of the upgraded project", `select ref from parked_decisions where issue = 'LEGION-301'`, nil)
+		expect("the controller's copy and parked approval's todo", `select id::text from outbox where id = any($1)`, nil, []int64{parkedCopy, parkedApproval})
+		expect("the triage label's todo", `select (payload = $2::jsonb)::text from outbox where id = $1`,
+			[]string{"true"}, triageLabel, triageWrite)
 		expect("the mixed catch-up frozen before send",
 			`select (kind = 'notice' and issue = 'LEGION-301' and attempts = 1
 				and payload = $2::jsonb and first_publish->>'message' = 'architect catch-up'
@@ -203,29 +258,16 @@ func TestTheUpgradeRetiresStoredParkedAnswerCopies(t *testing.T) {
 			[]string{rest + " | " + rest})
 		expect("the readmitted approval", `select concat_ws(' ', issue, step, artifact, approved_version, latest_version) from readmitted_approvals`,
 			[]string{"LEGION-301 spec spec-301 2 3"})
-	})
-	t.Run("way back", func(t *testing.T) {
-		t.Parallel()
-		st := emptyStore(t)
-		migrateThrough(t, st, parkedAnswerCopiesRetiredVersion-1)
-		block := wayBackOf(t, parkedAnswerCopiesRetiredVersion, parkedAnswerCopiesRetiredRelease)
-		backExtra, backMissing, againExtra, againMissing := roundTrip(t, st, parkedAnswerCopiesRetiredVersion, block)
-		if len(backExtra)+len(backMissing) != 0 {
-			t.Errorf("after the way back the database holds %q it did not before, and lacks %q", backExtra, backMissing)
+		if err := st.RetireObsoleteWorkAtBoot(ctx, "CIVIC"); err != nil {
+			t.Fatal(err)
 		}
-		if len(againExtra)+len(againMissing) != 0 {
-			t.Errorf("after the migration up again the database holds %q it did not after the first, and lacks %q", againExtra, againMissing)
-		}
-	})
-	t.Run("control: a way back that leaves out the truncate fence", func(t *testing.T) {
-		t.Parallel()
-		_, missing := brokenWayBack(t, parkedAnswerCopiesRetiredVersion, parkedAnswerCopiesRetiredRelease,
-			"create or replace trigger parked_decisions_truncate_fence before truncate on parked_decisions\n"+
-				"  for each statement execute function legion_tree_fence();\n")
-		if !slices.ContainsFunc(missing, func(line string) bool {
-			return strings.HasPrefix(line, "trigger CREATE TRIGGER parked_decisions_truncate_fence ")
-		}) {
-			t.Fatalf("the broken way back left the database lacking %q, want the truncate fence of parked_decisions reported", missing)
-		}
+		expect("the other project's retired controller and status writes after its own cutover",
+			`select payload->>'kind' from outbox where project = 'CIVIC'
+				and (payload->>'kind' = 'parked-decision' or payload->>'observedStatus' = 'backlog')`, nil)
+		expect("the other project's retired stored answer after its own cutover",
+			`select ref from parked_decisions where issue = 'CIVIC-301'`, nil)
+		expect("the other project's ordinary controller notice and triage write",
+			`select kind from outbox where project = 'CIVIC' and kind in ('controller_notice','dispatch_status') order by kind`,
+			[]string{"controller_notice", "dispatch_status"})
 	})
 }
