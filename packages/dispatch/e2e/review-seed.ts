@@ -14,7 +14,7 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { blockId } from "./editor";
 import { uploadFixture } from "./file-kinds";
 import { awaitFact } from "./local-instance-support";
@@ -605,14 +605,11 @@ export async function seedReviewRoutes({
   if (video.slug !== "clip-webm") {
     throw new Error(`seedReviewRoutes: unexpected video slug ${video.slug}`);
   }
-  await seedDeliveryFixture();
-  await seedPipelineRows();
 
   await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`
+    `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
   );
+  await seedDeliverySettings();
 
   const requirements = await createIssueArtifact(issue, {
     content: REQUIREMENTS,
@@ -704,7 +701,6 @@ Each page is read once it is drawn.
 
   return {
     broadcast: workspace.broadcast.id,
-    deliveryQuery: TIMELINE_FIXTURE_QUERY,
     issue,
     issueArtifactSlug: requirements.artifact.slug,
     machine: firstMachine(),
