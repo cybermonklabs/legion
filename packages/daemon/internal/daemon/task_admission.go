@@ -46,7 +46,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if summary.Status == record.DoneStatus {
 			if err := w.applyCommittedTaskFold(ctx, issue, summary.LastSeq); err != nil {
 				w.log.Warn("could not reconcile a committed child fold", "issue", summary.Key, "error", err)
-				w.wakeIssueReconcile(summary.Key)
+				if w.taskIssues != nil {
+					w.taskIssues.deferRead(intake.IssueHint{Issue: summary.Key, Revision: summary.LastSeq, Reload: true})
+				}
 			}
 		}
 		if issue != nil && issue.Project == w.dispatchProject && !record.OutOfWorkflow(issue.Status) {

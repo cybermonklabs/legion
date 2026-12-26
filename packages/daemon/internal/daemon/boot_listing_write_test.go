@@ -816,6 +816,7 @@ func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T)
 	t.Parallel()
 	events := []json.RawMessage{commentEvent(2), committedFoldEvent(), editEvent(4, "person", record.DoneStatus)}
 	w, client, _ := writeBoard(t, record.DoneStatus, 4, events, nil)
+	w.taskIssues = &taskIssueQueue{work: w}
 	other := closedWriteChild()
 	other.Key, other.Title = writeTodo, writeTodo
 	other.Status, other.DispatchStatus = "in_progress", "in_progress"
@@ -840,8 +841,9 @@ func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T)
 	}
 	requireFoldedChild(t, w, 4, check, task, defect)
 	kept := readIssue(t, w.pool, writeTodo)
-	if kept == nil || kept.Status != other.Status || !w.issueReconcileOwed.issues[writeTodo] {
-		t.Fatalf("the unreadable close should owe an issue-local retry without projecting status: %+v", kept)
+	if kept == nil || kept.Status != other.Status || w.taskIssues.retryReads[writeTodo] != 2 || w.owesIssueReconcile() {
+		t.Fatalf("the unreadable close should owe only a timed retry without projecting status: issue %+v, timed retries %v, immediate retry %t",
+			kept, w.taskIssues.retryReads, w.owesIssueReconcile())
 	}
 }
 
