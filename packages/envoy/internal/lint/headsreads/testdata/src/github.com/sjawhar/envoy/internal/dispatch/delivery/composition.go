@@ -27,7 +27,7 @@ func sharedHeadRepoOwnerHelper() string { return SharedHeadRepo() }
 func CallSharedHeadRepoHelper() string { return sharedHeadRepoOwnerHelper() }
 
 // OrdinaryCanonicalWrapper calls the canonical owner, which remains valid.
-func OrdinaryCanonicalWrapper() string { return HeadStoredAt(HeadAnswers{}) }
+func OrdinaryCanonicalWrapper() string { return storedAtRead(HeadAnswers{}) }
 
 // ShortcutSharedHeadRepo bypasses the registered owner.
 func ShortcutSharedHeadRepo() string { // want `^headsreads: ShortcutSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:` `^headsreads: ShortcutSharedHeadRepo runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
@@ -231,7 +231,7 @@ func mixedCompositionOwner() string { // want `^headsreads: mixedCompositionOwne
 
 func MixedOwnerCanonical() string { return mixedCompositionOwner() }
 
-const privateCanonicalColumns = "head"
+var privateCanonicalColumns, storedAtRead = "head", HeadStoredAt
 
 var privateCanonicalQuery = "select " + privateCanonicalColumns + " from pull_request_heads where private_owner = $1"
 
@@ -259,4 +259,164 @@ func CallPrivateDerivedOwner() string { return privateDerivedOwner() }
 
 func PrivateDerivedCanonical() string { // want `^headsreads: PrivateDerivedCanonical does not run privateDerivedCanonicalQuery, the one statement of the read PrivateDerivedCanonical$`
 	return privateDerivedOwner()
+}
+
+var pairedVarDerivedQuery, pairedVarOtherDerivedQuery = "select head from (" + headStoredAtWriterRead + ") paired_var_heads",
+	"select repo from (" + headStoredAtWriterRead + ") paired_var_other_heads"
+
+func PairedVarDerived() string { return pairedVarDerivedQuery }
+
+func PairedVarOtherDerived() string { return pairedVarOtherDerivedQuery }
+
+const pairedConstColumns, pairedConstCanonicalQuery = "head", "select head from pull_request_heads where paired_const = $1"
+
+var pairedConstPrivateQuery = "select " + pairedConstColumns + " from pull_request_heads where paired_const_private = $1"
+
+func pairedConstPrivateStatement() string { return pairedConstPrivateQuery }
+
+func pairedConstPrivateOwner() string { return pairedConstPrivateStatement() }
+
+func CallPairedConstPrivate() string { return pairedConstPrivateOwner() }
+
+func PairedConstCanonical() string { return pairedConstCanonicalQuery }
+
+const pairedConstDerivedQuery, pairedConstOtherDerivedQuery = "select head from (" + pairedConstCanonicalQuery + ") paired_const_heads",
+	"select head from (" + pairedConstCanonicalQuery + ") paired_const_other_heads"
+
+func PairedConstDerived() string { return pairedConstDerivedQuery }
+
+func PairedConstOtherDerived() string { return pairedConstOtherDerivedQuery }
+
+const inheritedCanonicalQuery = "select head from pull_request_heads where inherited_const = $1"
+
+const (
+	inheritedTemplateQuery, inheritedTemplateColumns = "select head from (" + inheritedCanonicalQuery + ") inherited_heads", "head"
+	inheritedDerivedQuery, inheritedColumns
+	inheritedBypassQuery, inheritedBypassColumns
+	inheritedResetTemplate = "head"
+	inheritedResetColumns
+)
+
+func InheritedCanonical() string { return inheritedCanonicalQuery }
+
+func InheritedDerived() string { return inheritedDerivedQuery }
+
+func InheritedConstColumns() string { return inheritedColumns }
+
+func InheritedResetColumns() string { return inheritedResetColumns }
+
+func InheritedConstBypass() string { // want `^headsreads: InheritedConstBypass runs inheritedCanonicalQuery, the one statement of the read InheritedCanonical, and not through InheritedCanonical:`
+	return inheritedBypassQuery
+}
+
+const unpairedCanonicalQuery = "select head from pull_request_heads where unpaired = $1"
+
+func unpairedStatements() (string, string) { return unpairedCanonicalQuery, "head" }
+
+var unpairedQuery, unpairedColumns = unpairedStatements()
+
+func UnpairedCanonical() string { return unpairedCanonicalQuery }
+
+func UnpairedStatementBypass() string { // want `^headsreads: UnpairedStatementBypass runs unpairedCanonicalQuery, the one statement of the read UnpairedCanonical, and not through UnpairedCanonical:`
+	return unpairedQuery
+}
+
+func UnpairedSiblingBypass() string { // want `^headsreads: UnpairedSiblingBypass runs unpairedCanonicalQuery, the one statement of the read UnpairedCanonical, and not through UnpairedCanonical:`
+	return unpairedColumns
+}
+
+const mixedFieldCanonicalQuery = "select head from pull_request_heads where mixed_field = $1"
+
+var mixedFieldDerivedQuery = "select head from (" + mixedFieldCanonicalQuery + ") mixed_field_heads"
+
+type readHolder struct{ selected headsStatement }
+
+var configured = readHolder{selected: headsStatement{writer: mixedFieldDerivedQuery}}
+var unconfigured = readHolder{selected: headsStatement{}}
+
+func mixedFieldOwner(direct bool) string { // want `^headsreads: mixedFieldOwner reaches its composed statement mixedFieldDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
+	if direct {
+		return mixedFieldDerivedQuery
+	}
+	return configured.selected.query(HeadAnswers{})
+}
+
+func MixedFieldCanonical() string { return mixedFieldOwner(true) }
+
+const reverseMixedFieldCanonicalQuery = "select head from pull_request_heads where reverse_mixed_field = $1"
+
+var reverseMixedFieldDerivedQuery = "select head from (" + reverseMixedFieldCanonicalQuery + ") reverse_mixed_field_heads"
+
+type reverseReadHolder struct{ reverseSelected headsStatement }
+
+var reverseUnconfigured = reverseReadHolder{reverseSelected: headsStatement{}}
+var reverseConfigured = reverseReadHolder{reverseSelected: headsStatement{writer: reverseMixedFieldDerivedQuery}}
+
+func reverseMixedFieldOwner(direct bool) string { // want `^headsreads: reverseMixedFieldOwner reaches its composed statement reverseMixedFieldDerivedQuery indirectly, so it cannot own that composition\. Refer to the statement directly, with no indirect path$`
+	if direct {
+		return reverseMixedFieldDerivedQuery
+	}
+	return reverseConfigured.reverseSelected.query(HeadAnswers{})
+}
+
+func ReverseMixedFieldCanonical() string { return reverseMixedFieldOwner(true) }
+
+const underlyingFieldCanonicalQuery = "select head from pull_request_heads where underlying_field = $1"
+
+var underlyingFieldDerivedQuery = "select head from (" + underlyingFieldCanonicalQuery + ") underlying_field_heads"
+
+type underlyingReadHolder struct{ underlyingSelected headsStatement }
+
+var underlyingConfigured = underlyingReadHolder{underlyingSelected: headsStatement{writer: underlyingFieldCanonicalQuery}}
+var underlyingUnconfigured = underlyingReadHolder{underlyingSelected: headsStatement{}}
+
+func UnderlyingFieldCanonical() string { return underlyingFieldCanonicalQuery }
+
+func UnderlyingFieldOwner(direct bool) string { // want `^headsreads: UnderlyingFieldOwner runs underlyingFieldCanonicalQuery, the one statement of the read UnderlyingFieldCanonical, and not through UnderlyingFieldCanonical:`
+	if direct {
+		return underlyingFieldDerivedQuery
+	}
+	return underlyingConfigured.underlyingSelected.query(HeadAnswers{})
+}
+
+const reverseUnderlyingFieldCanonicalQuery = "select head from pull_request_heads where reverse_underlying_field = $1"
+
+var reverseUnderlyingFieldDerivedQuery = "select head from (" + reverseUnderlyingFieldCanonicalQuery + ") reverse_underlying_field_heads"
+
+type reverseUnderlyingReadHolder struct{ reverseUnderlyingSelected headsStatement }
+
+var reverseUnderlyingUnconfigured = reverseUnderlyingReadHolder{reverseUnderlyingSelected: headsStatement{}}
+var reverseUnderlyingConfigured = reverseUnderlyingReadHolder{reverseUnderlyingSelected: headsStatement{writer: reverseUnderlyingFieldCanonicalQuery}}
+
+func ReverseUnderlyingFieldCanonical() string { return reverseUnderlyingFieldCanonicalQuery }
+
+func ReverseUnderlyingFieldOwner(direct bool) string { // want `^headsreads: ReverseUnderlyingFieldOwner runs reverseUnderlyingFieldCanonicalQuery, the one statement of the read ReverseUnderlyingFieldCanonical, and not through ReverseUnderlyingFieldCanonical:`
+	if direct {
+		return reverseUnderlyingFieldDerivedQuery
+	}
+	return reverseUnderlyingConfigured.reverseUnderlyingSelected.query(HeadAnswers{})
+}
+
+const privatePlainCanonicalQuery = "select head from pull_request_heads where private_plain = $1"
+
+func privatePlainCanonicalOwner() string { return privatePlainCanonicalQuery }
+
+func CallPrivatePlainCanonicalOwner() string { return privatePlainCanonicalOwner() }
+
+const omittedOwnerCanonicalQuery = "select head from pull_request_heads where omitted_owner = $1"
+
+const omittedOwnerDerivedQuery = "select head from (" + omittedOwnerCanonicalQuery + ") omitted_owner_heads"
+
+const (
+	omittedOwnerRawTemplate = omittedOwnerCanonicalQuery
+	omittedOwnerRaw
+)
+
+func OmittedOwnerCanonical() string { return omittedOwnerCanonicalQuery }
+
+func OmittedOwnerComposition(raw bool) string { // want `^headsreads: OmittedOwnerComposition runs omittedOwnerCanonicalQuery, the one statement of the read OmittedOwnerCanonical, and not through OmittedOwnerCanonical:`
+	if raw {
+		return omittedOwnerRaw
+	}
+	return omittedOwnerDerivedQuery
 }

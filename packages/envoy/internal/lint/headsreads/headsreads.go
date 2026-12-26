@@ -356,23 +356,34 @@ func readSource(files []*ast.File) *source {
 				s.functions = append(s.functions, packageFunction{key: key, decl: declaration})
 				s.declare(declaration.Name.Name, key, declaration.Body)
 			case *ast.GenDecl:
+				var inherited *ast.ValueSpec
 				for _, spec := range declaration.Specs {
 					spec, ok := spec.(*ast.ValueSpec)
 					if !ok {
 						continue
 					}
-					for _, name := range spec.Names {
+					initializers := spec
+					if declaration.Tok == token.CONST {
+						if len(spec.Values) > 0 {
+							inherited = spec
+						} else if inherited != nil {
+							initializers = inherited
+						}
+					}
+					for index, name := range spec.Names {
 						if name.Name == "_" {
 							continue
 						}
 						s.values[name.Name] = true
-						if len(spec.Names) == 1 && len(spec.Values) == 1 {
-							expr := ast.Unparen(spec.Values[0])
+						node := ast.Node(initializers)
+						if len(spec.Names) == len(initializers.Values) {
+							expr := ast.Unparen(initializers.Values[index])
+							node = expr
 							if binary, ok := expr.(*ast.BinaryExpr); ok && binary.Op == token.ADD {
 								s.composed[name.Name] = hasSQLText(expr)
 							}
 						}
-						s.declare(name.Name, name.Name, spec)
+						s.declare(name.Name, name.Name, node)
 					}
 				}
 			}
@@ -457,8 +468,14 @@ func startsSQLStatement(text string) bool {
 }
 
 func (s *source) declare(name, key string, node ast.Node) {
-	s.declared[name] = append(s.declared[name], key)
-	refers := map[string]bool{}
+	if !slices.Contains(s.declared[name], key) {
+		s.declared[name] = append(s.declared[name], key)
+	}
+	refers := s.refers[key]
+	if refers == nil {
+		refers = map[string]bool{}
+		s.refers[key] = refers
+	}
 	if node != nil {
 		var visit func(ast.Node) bool
 		visit = func(node ast.Node) bool {
@@ -486,7 +503,6 @@ func (s *source) declare(name, key string, node ast.Node) {
 		}
 		ast.Inspect(node, visit)
 	}
-	s.refers[key] = refers
 }
 
 func (s *source) holdsHeadsStatement(typeName, field string) bool {
