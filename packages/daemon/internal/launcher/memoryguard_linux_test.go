@@ -355,8 +355,8 @@ const (
 	controllerShellCommand = "held=$(head -c %d /dev/zero | tr '\\0' x); echo ready; read line"
 )
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
+	t.Parallel()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skipf("no python3 to start the agent's Python kernel with: %v", err)
@@ -708,8 +708,8 @@ func untilStdinEnds() {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (useRoleLayout, through startPeerGeneration), which parallel tests read (roleCoverFlags).
 func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
+	t.Parallel()
 	if !inMicroVMStage(t) {
 		return
 	}

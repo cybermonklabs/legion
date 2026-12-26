@@ -17,7 +17,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -252,9 +251,7 @@ func (r *listenerRelay) release(t *testing.T, publisher *natsgo.Conn) {
 	if err := publisher.PublishRequest(request.Subject, request.Reply, request.Data); err != nil {
 		t.Fatalf("replay held request for %s: %v", request.Subject, err)
 	}
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-	defer cancel()
-	if err := publisher.FlushWithContext(ctx); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the replay of the held request for %s: %v", request.Subject, err)
 	}
 }
@@ -326,8 +323,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		t.Fatalf("subscribe as %s: %v", holderID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	flushCtx, release := clock.WithShownDeadline(ctx)
-	defer release()
+	flushCtx := testnats.Context(t)
 	if err := holder.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription as %s: %v", holderID, err)
 	}

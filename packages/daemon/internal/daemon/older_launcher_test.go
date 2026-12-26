@@ -764,9 +764,9 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 	var texts []text
 	posted := r.dispatch.messages
 	if len(posted) != 1 {
-		t.Fatalf("the outbox posted %d messages on the issue; want the forget's one", len(posted))
+		t.Fatalf("the outbox posted %d comments on the issue; want the forget's one", len(posted))
 	}
-	texts = append(texts, text{"the message posted on the issue", posted[0]})
+	texts = append(texts, text{"the comment posted on the issue", posted[0]})
 	architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
 	if published := r.publishedOn(controllerRoleTopic); len(published) != 0 {
 		t.Errorf("the outbox published %d times on the controller's role topic; want nothing: the forget is the architect's", len(published))

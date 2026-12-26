@@ -763,34 +763,29 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 		t.Fatalf("the child in the role's namespaces: %v", err)
 	}
 	ended := make(chan error, 1)
-	go func() { ended <- child.Wait() }()
+	go func() {
+		ended <- child.Wait()
+		close(ended)
+	}()
 	t.Cleanup(func() {
 		_ = child.Process.Kill()
 		<-ended
 	})
 
 	markers := []string{filepath.Join(tree.Ready, "opener"), filepath.Join(tree.Ready, "runner"), filepath.Join(tree.Ready, "mapper"), filepath.Join(tree.Root, "chrooted")}
-	deadline := time.Now().Add(waitBound(t))
-	for ready := false; !ready; {
-		ready = true
-		for _, marker := range markers {
-			if _, err := os.Stat(marker); err != nil {
-				ready = false
-			}
-		}
-		if ready {
-			break
-		}
+	testwait.Eventually(t, "the four processes' ready markers", func() bool {
 		select {
 		case err := <-ended:
 			t.Fatalf("the child in the role's namespaces ended before its processes were ready: %v\n%s", err, output.String())
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the four processes were not ready under the test's hang guard\n%s", output.String())
+		for _, marker := range markers {
+			if _, err := os.Stat(marker); err != nil {
+				return false
+			}
 		}
-		time.Sleep(testwait.Poll)
-	}
+		return true
+	})
 
 	used := readUsedPaths("/proc", []string{dir}, os.Getpid())
 	if len(used.paths) == 0 {

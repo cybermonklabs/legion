@@ -469,7 +469,8 @@ type Deps struct {
 	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
 	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
-	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
+	// (searchEmbedTimeout), a hedged search's hedge and its keyword read's deadline
+	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
 	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
@@ -1020,6 +1021,7 @@ type server struct {
 	// commentLists keeps each comment list a read built, so the next build reads only the comments
 	// written since (comment_list_rows.go).
 	commentLists *commentListCache
+	serverGoingState
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState

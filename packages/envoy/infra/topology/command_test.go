@@ -166,13 +166,13 @@ func (h *commandHub) watchWrites(t *testing.T) *writeWatch {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 	}
-	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, w.conn.FlushWithContext(testnats.Context(t)))
 	return w
 }
 
 func (w *writeWatch) take(t *testing.T) []string {
 	t.Helper()
-	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, w.conn.FlushWithContext(testnats.Context(t)))
 	var subjects []string
 	for {
 		select {

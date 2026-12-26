@@ -288,6 +288,7 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 	listener := listenForLauncher(t, tokens...)
 	stderr := &logtest.Buffer{}
 	cfg.Connect, cfg.PodUID, cfg.Stdout, cfg.Stderr, cfg.StopGrace = "tcp://"+listener.Addr().String(), "pod-1", stderr, stderr, 2*time.Second
+	cfg = launcherFor(t, cfg)
 	pids := &pidGuard{}
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
@@ -340,8 +341,8 @@ func (r *guardRig) baseStay() {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		reviewer uint64
@@ -389,8 +390,8 @@ func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKi
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestANewLauncherMeetingAnOlderDaemonEndsNoAgentAndKeepsItsOtherKills(t *testing.T) {
+	t.Parallel()
 	older := defaultsAck()
 	if line, err := json.Marshal(older); err != nil || strings.Contains(string(line), "agentKills") {
 		t.Fatalf("the older daemon's acknowledgement encodes as %s (%v), want no agentKills member", line, err)

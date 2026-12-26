@@ -690,6 +690,7 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 }
 
 func TestMetadataSuppliesCloudSDKDiscoveryFromConfiguredValues(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (servedMetadata).
 	t.Setenv("LEGION_METADATA_PROJECT_NUMBER", "123456789")
 	t.Setenv("LEGION_METADATA_INSTANCE_ID", "987654321")
 	t.Setenv("LEGION_METADATA_INSTANCE_ZONE", "projects/123456789/zones/us-central1-b")
@@ -710,6 +711,7 @@ func TestMetadataSuppliesCloudSDKDiscoveryFromConfiguredValues(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (servedMetadata).
 func TestMetadataDoesNotInventUnconfiguredInstanceValues(t *testing.T) {
 	for _, name := range []string{"LEGION_METADATA_PROJECT_NUMBER", "LEGION_METADATA_INSTANCE_ID", "LEGION_METADATA_INSTANCE_ZONE"} {
 		t.Setenv(name, "")

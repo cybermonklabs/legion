@@ -97,7 +97,7 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInOnTheSquashMergedHeadForItsOwnRe
 				t.Fatalf("the reviewer started in pod %s after %d suspensions, want one suspension and a pod in P's place, %s", reviewerLoc.Sandbox.PodUID, suspensions(t, g, name), pod)
 			}
 			took.want(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
-				Repository: workerSpec(t).Repository.String(), Work: runtime.WorkspaceWork{Head: squashMergedHead, PodUID: pod}}, "not bound", "")
+				Repository: workerSpec(t).Repository.String(), Work: runtime.WorkspaceWork{Head: squashMergedHead, PodUID: pod, SideHeadsRead: true}}, "not bound", "")
 		})
 	}
 }

@@ -26,9 +26,28 @@ import (
 
 func useContainerInit(t *testing.T, first bool) {
 	t.Helper()
-	previous := containerInit
-	containerInit = func() bool { return first }
-	t.Cleanup(func() { containerInit = previous })
+	withLauncher(t, func(cfg *Config) { cfg.containerInit = func() bool { return first } })
+}
+
+func wrapMemoryGuard(t *testing.T, wrap func(built func(memoryguard.Config) *memoryguard.Guard) func(memoryguard.Config) *memoryguard.Guard) {
+	t.Helper()
+	withLauncher(t, func(cfg *Config) {
+		previous := *cfg
+		cfg.newMemoryGuard = wrap(previous.buildMemoryGuard)
+	})
+}
+
+func wrapGuest(t *testing.T, wrap func(built func(memoryguard.GuestConfig) *memoryguard.Guest) func(memoryguard.GuestConfig) *memoryguard.Guest) {
+	t.Helper()
+	withLauncher(t, func(cfg *Config) {
+		previous := *cfg
+		cfg.newGuest = wrap(previous.buildGuest)
+	})
+}
+
+func holdPodTrimmer(t *testing.T) {
+	t.Helper()
+	withLauncher(t, func(cfg *Config) { cfg.podTrimmer = func(ctx context.Context, _ *trimmer) { <-ctx.Done() } })
 }
 
 var inMicroVMStage = func(t *testing.T) bool {
@@ -326,24 +345,29 @@ func useGuardPod(t *testing.T, pod *guardPod, roles map[int]string) *guardRig {
 func useGuardPodKilling(t *testing.T, pod *guardPod, roles map[int]string, signal *guardSignal) *guardRig {
 	t.Helper()
 	useContainerInit(t, true)
-	previousTrimmer := podTrimmer
-	podTrimmer = func(ctx context.Context, _ *trimmer) { <-ctx.Done() }
-	t.Cleanup(func() { podTrimmer = previousTrimmer })
-	rig := &guardRig{t: t, pod: pod, clock: newGuardClock(), signal: signal, classified: map[int]int{}}
-	previous := newMemoryGuard
-	newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
-		cfg.Proc, cfg.Cgroup, cfg.Clock = pod.proc, pod.cgroup, rig.clock
-		if signal != nil {
-			cfg.Signal = signal
+	holdPodTrimmer(t)
+	withLauncher(t, func(launcher *Config) {
+		launcher.newCensus = func(cfg memoryguard.CensusConfig) *memoryguard.Census {
+			cfg.Proc, cfg.Clock = pod.proc, stillClock{at: time.Now()}
+			cfg.Logf = nil
+			return memoryguard.NewCensus(cfg)
 		}
-		cfg.Classify, cfg.Logf = rig.counting(withRoles(cfg.Classify, roles)), rig.keep(cfg.Logf)
-		guard := memoryguard.New(cfg)
-		rig.mu.Lock()
-		rig.guard = guard
-		rig.mu.Unlock()
-		return guard
-	}
-	t.Cleanup(func() { newMemoryGuard = previous })
+	})
+	rig := &guardRig{t: t, pod: pod, clock: newGuardClock(), signal: signal, classified: map[int]int{}}
+	withLauncher(t, func(launcher *Config) {
+		launcher.newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
+			cfg.Proc, cfg.Cgroup, cfg.Clock = pod.proc, pod.cgroup, rig.clock
+			if signal != nil {
+				cfg.Signal = signal
+			}
+			cfg.Classify, cfg.Logf = rig.counting(withRoles(cfg.Classify, roles)), rig.keep(cfg.Logf)
+			guard := memoryguard.New(cfg)
+			rig.mu.Lock()
+			rig.guard = guard
+			rig.mu.Unlock()
+			return guard
+		}
+	})
 	return rig
 }
 
@@ -356,21 +380,19 @@ func (r *guardRig) classifiedWith(pid int) int {
 func useGuestPod(t *testing.T, pod *guardPod, roles map[int]string) *guardRig {
 	t.Helper()
 	useContainerInit(t, true)
-	previousTrimmer := podTrimmer
-	podTrimmer = func(ctx context.Context, _ *trimmer) { <-ctx.Done() }
-	t.Cleanup(func() { podTrimmer = previousTrimmer })
+	holdPodTrimmer(t)
 	rig := &guardRig{t: t, pod: pod, clock: newGuardClock()}
-	previous := newGuest
-	newGuest = func(cfg memoryguard.GuestConfig) *memoryguard.Guest {
-		cfg.Proc, cfg.Cgroup, cfg.Clock = pod.proc, pod.cgroup, rig.clock
-		cfg.Classify, cfg.Logf = withRoles(cfg.Classify, roles), rig.keep(cfg.Logf)
-		guest := memoryguard.NewGuest(cfg)
-		rig.mu.Lock()
-		rig.guest = guest
-		rig.mu.Unlock()
-		return guest
-	}
-	t.Cleanup(func() { newGuest = previous })
+	withLauncher(t, func(launcher *Config) {
+		launcher.newGuest = func(cfg memoryguard.GuestConfig) *memoryguard.Guest {
+			cfg.Proc, cfg.Cgroup, cfg.Clock = pod.proc, pod.cgroup, rig.clock
+			cfg.Classify, cfg.Logf = withRoles(cfg.Classify, roles), rig.keep(cfg.Logf)
+			guest := memoryguard.NewGuest(cfg)
+			rig.mu.Lock()
+			rig.guest = guest
+			rig.mu.Unlock()
+			return guest
+		}
+	})
 	return rig
 }
 
@@ -926,8 +948,8 @@ func TestMemoryGuardGivesNoRoleByAPIDNamespaceTheLauncherShares(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
+	t.Parallel()
 	exe := launcherExe(t)
 	launcher := os.Getpid()
 	const roleInit, shim, agent, command, test = 300, 301, 302, 303, 304
@@ -946,7 +968,7 @@ func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	_, own := log.writers("tester")
 	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, Config{RolesDir: t.TempDir()}, []*manager{tester}, &pidGuard{})
+	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir()}), []*manager{tester}, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -993,8 +1015,8 @@ func guardLines(log *logtest.Buffer, what string) []string {
 	return lines
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleetDialedOf), which parallel tests read.
 func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
+	t.Parallel()
 	const early, held = 400, 401
 	pod := newGuardPod(t)
 	pod.add(
@@ -1050,14 +1072,10 @@ func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.T) {
+	t.Parallel()
 	useContainerInit(t, false)
-	previous := newMemoryGuard
-	newMemoryGuard = func(memoryguard.Config) *memoryguard.Guard {
-		panic("a launcher that is not the container's first process built a memory guard")
-	}
-	t.Cleanup(func() { newMemoryGuard = previous })
+	noGuard(t, "a launcher that is not the container's first process built a memory guard")
 	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second}, "tester", "reviewer")
 	f.role("tester").acknowledgeWith(memoryGuardAck(90, 20, 7, 250))
 	f.role("reviewer").acknowledgeWith(defaultsAck())
@@ -1072,7 +1090,7 @@ func TestMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	select {
-	case <-serveMemoryGuard(ctx, Config{RolesDir: t.TempDir()}, managers, &pidGuard{}):
+	case <-serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir()}), managers, &pidGuard{}):
 	default:
 		t.Fatal("serveMemoryGuard left something running in a launcher that runs no guard")
 	}
@@ -1084,15 +1102,12 @@ func TestMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.T) {
 }
 
 func TestMemoryGuardAndTheGitLockSweepRunOnlyInTheContainersFirstProcess(t *testing.T) {
+	t.Parallel()
 	useContainerInit(t, false)
-	previous := newMemoryGuard
-	newMemoryGuard = func(memoryguard.Config) *memoryguard.Guard {
-		panic("a launcher that is not the container's first process built a memory guard")
-	}
-	t.Cleanup(func() { newMemoryGuard = previous })
+	noGuard(t, "a launcher that is not the container's first process built a memory guard")
 	c := newLockClone(t)
 	stale := c.lock("index.lock", "stale", time.Hour)
-	t.Chdir(c.dir)
+	useLauncherWorkDir(t, c.dir)
 	f := newFleet(t, 2*time.Second, "tester", "reviewer")
 	guardOff := fmt.Sprintf("launcher: memory guard: off reason=the launcher is pid %d, not the container's first process, so it neither sees nor owns every process of the container",
 		os.Getpid())
@@ -1115,7 +1130,8 @@ func TestMemoryGuardAndTheGitLockSweepRunOnlyInTheContainersFirstProcess(t *test
 	}
 
 	log := &roleLog{stderr: &logtest.Buffer{}}
-	managers := []*manager{{role: "tester", log: log}, {role: "reviewer", log: log}}
+	cfg := launcherFor(t, Config{})
+	managers := []*manager{{cfg: cfg, role: "tester", log: log}, {cfg: cfg, role: "reviewer", log: log}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	select {
@@ -1159,8 +1175,8 @@ func (g *roleConn) noMemoryKill(what string) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleetDialedOf), which parallel tests read.
 func TestMemoryGuardReportsAKillOnTheConnectionOfTheProcesssRoleAlone(t *testing.T) {
+	t.Parallel()
 	const none, testers, reviewers = 700, 701, 702
 	pod := newGuardPod(t)
 	pod.add(
@@ -1212,8 +1228,8 @@ func (f *fleet) dropConnection(role string) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardHoldsAReportWhileTheConnectionIsDown(t *testing.T) {
+	t.Parallel()
 	const sent, dropped = 800, 801
 	pod := newGuardPod(t)
 	pod.add(
@@ -1247,8 +1263,8 @@ func TestMemoryGuardHoldsAReportWhileTheConnectionIsDown(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardKeepsThirtyTwoWaitingReportsAndDropsTheOldest(t *testing.T) {
+	t.Parallel()
 	const first = 900
 	kills := maxWaitingMemoryKills + 1
 	roles := map[int]string{}
@@ -1438,7 +1454,7 @@ func serveControllerGuard(t *testing.T, m *manager, pids *pidGuard) {
 func serveControllerGuardOf(t *testing.T, cfg Config, m *manager, pids *pidGuard) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, cfg, []*manager{m}, pids)
+	done := serveMemoryGuard(ctx, launcherFor(t, cfg), []*manager{m}, pids)
 	t.Cleanup(func() {
 		cancel()
 		testwait.Receive(t, "the memory guard's return after its context ended", done)
@@ -1465,16 +1481,16 @@ func guestControllerTree(t *testing.T) *guardPod {
 func askedGuest(t *testing.T) func() memoryguard.GuestConfig {
 	t.Helper()
 	asked := make(chan memoryguard.GuestConfig, 1)
-	built := newGuest
-	newGuest = func(cfg memoryguard.GuestConfig) *memoryguard.Guest {
-		select {
-		case asked <- cfg:
-		default:
-			t.Error("the launcher built a second guest watch")
+	wrapGuest(t, func(built func(memoryguard.GuestConfig) *memoryguard.Guest) func(memoryguard.GuestConfig) *memoryguard.Guest {
+		return func(cfg memoryguard.GuestConfig) *memoryguard.Guest {
+			select {
+			case asked <- cfg:
+			default:
+				t.Error("the launcher built a second guest watch")
+			}
+			return built(cfg)
 		}
-		return built(cfg)
-	}
-	t.Cleanup(func() { newGuest = built })
+	})
 	return func() memoryguard.GuestConfig {
 		t.Helper()
 		select {
@@ -1490,16 +1506,16 @@ func askedGuest(t *testing.T) func() memoryguard.GuestConfig {
 func askedGuard(t *testing.T) func() memoryguard.Config {
 	t.Helper()
 	asked := make(chan memoryguard.Config, 1)
-	built := newMemoryGuard
-	newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
-		select {
-		case asked <- cfg:
-		default:
-			t.Error("the launcher built a second memory guard")
+	wrapMemoryGuard(t, func(built func(memoryguard.Config) *memoryguard.Guard) func(memoryguard.Config) *memoryguard.Guard {
+		return func(cfg memoryguard.Config) *memoryguard.Guard {
+			select {
+			case asked <- cfg:
+			default:
+				t.Error("the launcher built a second memory guard")
+			}
+			return built(cfg)
 		}
-		return built(cfg)
-	}
-	t.Cleanup(func() { newMemoryGuard = built })
+	})
 	return func() memoryguard.Config {
 		t.Helper()
 		select {
@@ -1523,6 +1539,7 @@ func runControllerLauncherOf(t *testing.T, cfg Config) *rig {
 	listener := listenForLauncher(t, token)
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &rig{t: t, listener: listener, private: shortTempDir(t), cancel: cancel, result: make(chan error, 1), stderr: &logtest.Buffer{}}
+	cfg = launcherFor(t, cfg)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-controller"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "controller", "pod-1", g.private, g.stderr
 	go func() {
@@ -1622,8 +1639,8 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardNeverEndsItsOwnProcessesEvenWhereOneIsTheLargest(t *testing.T) {
+	t.Parallel()
 	sizes := map[int]uint64{
 		os.Getpid(): 2000 * guardMiB, ctlShim: 1950 * guardMiB, ctlOmp: 1900 * guardMiB, ctlRenewer: 1850 * guardMiB,
 		ctlKeygen: 1800 * guardMiB, ctlBroker: 1750 * guardMiB, ctlMux: 1700 * guardMiB, ctlHeld: 1650 * guardMiB,
@@ -1663,8 +1680,8 @@ func TestControllerPodMemoryGuardNeverEndsItsOwnProcessesEvenWhereOneIsTheLarges
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardReadsAnonPagesAndNotAMappedFile(t *testing.T) {
+	t.Parallel()
 	const reader = 1550
 	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB, ctlKernel: 600 * guardMiB})
 	pod.add(guardProcess{pid: reader, ppid: ctlCommand, exe: "/usr/bin/sqlite3", args: []string{"sqlite3", "/var/lib/legion/big.db"},
@@ -1702,8 +1719,8 @@ func TestControllerPodMemoryGuardReadsAnonPagesAndNotAMappedFile(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall(t *testing.T) {
+	t.Parallel()
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlEval: 900 * guardMiB, ctlKernel: 700 * guardMiB, ctlCommand: 500 * guardMiB})
 	rig := useGuardPod(t, pod, nil)
 	m, log := controllerManager()
@@ -1731,8 +1748,8 @@ func TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall(t *
 	step("at the mark after the reading has been below it", guardHigh, 0, ctlEval, ctlKernel, ctlCommand)
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
+	t.Parallel()
 	const off = "launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process"
 	t.Run("in a microVM", func(t *testing.T) {
 		pod := guestControllerTree(t)
@@ -1791,11 +1808,11 @@ func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
 	t.Run("under gVisor", func(t *testing.T) {
 		pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlEval: 900 * guardMiB, ctlKernel: 700 * guardMiB})
 		rig := useGuardPod(t, pod, nil)
-		previous := newGuest
-		newGuest = func(memoryguard.GuestConfig) *memoryguard.Guest {
-			panic("a gVisor controller pod's launcher built the guest watch")
-		}
-		t.Cleanup(func() { newGuest = previous })
+		withLauncher(t, func(cfg *Config) {
+			cfg.newGuest = func(memoryguard.GuestConfig) *memoryguard.Guest {
+				panic("a gVisor controller pod's launcher built the guest watch")
+			}
+		})
 		m, _ := controllerManager()
 		serveControllerGuard(t, m, &pidGuard{})
 		rig.started()
@@ -1860,8 +1877,8 @@ func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardNamesInItsStoppedLineEachProcessItCouldNotReadAndEndsNone(t *testing.T) {
+	t.Parallel()
 	const private, threads = 1760, 1761
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 3 * guardGiB, ctlEval: 100 * guardMiB, ctlKernel: 100 * guardMiB})
 	pod.add(
@@ -1890,8 +1907,8 @@ func TestControllerPodMemoryGuardNamesInItsStoppedLineEachProcessItCouldNotReadA
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardStopsWhereNothingFallsOrNothingMayBeEnded(t *testing.T) {
+	t.Parallel()
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlEval: 900 * guardMiB, ctlKernel: 300 * guardMiB, ctlCommand: 100 * guardMiB})
 	rig := useGuardPod(t, pod, nil)
 	m, log := controllerManager()
@@ -1937,8 +1954,8 @@ func TestControllerPodMemoryGuardStopsWhereNothingFallsOrNothingMayBeEnded(t *te
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsTenProgramsUnderTheFloorOneAtATime(t *testing.T) {
+	t.Parallel()
 	const firstProgram, programs = 1600, 10
 	const program = 395 * guardMiB
 	if floor := guardLimit / 100 * uint64(memoryguard.ControllerDefaults().FloorPercent); program >= floor {
@@ -1976,8 +1993,8 @@ func TestControllerPodMemoryGuardEndsTenProgramsUnderTheFloorOneAtATime(t *testi
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsNothingForARiseThatIsOhMyPisOwn(t *testing.T) {
+	t.Parallel()
 	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB, ctlEval: 120 * guardMiB, ctlKernel: 100 * guardMiB, ctlCommand: 80 * guardMiB})
 	rig := useGuardPod(t, pod, nil)
 	m, log := controllerManager()
@@ -2004,8 +2021,8 @@ func TestControllerPodMemoryGuardEndsNothingForARiseThatIsOhMyPisOwn(t *testing.
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsSharedBlock(t *testing.T) {
+	t.Parallel()
 	const pool, block = 1700, 800 * guardMiB
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
 	for i := range 4 {
@@ -2035,8 +2052,8 @@ func TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsS
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsAtTheMarkTheProcessTheBandsReadsNameThoughAReadThereWouldNameAnother(t *testing.T) {
+	t.Parallel()
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlCommand: 400 * guardMiB})
 	rig := useGuardPod(t, pod, nil)
 	m, log := controllerManager()
@@ -2080,8 +2097,8 @@ func TestControllerPodMemoryGuardEndsAtTheMarkTheProcessTheBandsReadsNameThoughA
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardReadsAgainAtTheMarkTheGrowersTheBandSawAndNotTheSleepingWorkers(t *testing.T) {
+	t.Parallel()
 	const pool, block, grower = 1700, 1536 * guardMiB, 1710
 	for _, tc := range []struct {
 		name string
@@ -2136,8 +2153,8 @@ func TestControllerPodMemoryGuardReadsAgainAtTheMarkTheGrowersTheBandSawAndNotTh
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardOrdersByTheBandsLastWindowWhereItsReadingsCome200MillisecondsApart(t *testing.T) {
+	t.Parallel()
 	const pool, block, grower = 1700, 1536 * guardMiB, 1710
 	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
 	worker := func(i int, anon uint64) guardProcess {
@@ -2180,8 +2197,8 @@ func TestControllerPodMemoryGuardOrdersByTheBandsLastWindowWhereItsReadingsCome2
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsAGrowerStartedSinceTheBandsLastReadingBeforeTheSleepingWorkers(t *testing.T) {
+	t.Parallel()
 	const pool, block, grower = 1700, 1536 * guardMiB, 1710
 	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
 	for i := range 4 {
@@ -2254,8 +2271,8 @@ var (
 	guardGrowArgs     = []string{"/usr/bin/python3", "-c", "import time; b=[]; [(b.append(bytearray(64<<20)), time.sleep(0.25)) for _ in iter(int, 1)]"}
 )
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram(t *testing.T) {
+	t.Parallel()
 	const parent = 1700
 	for _, run := range []guardLatepoolRun{
 		{
@@ -2490,12 +2507,12 @@ func replayGuardLatepool(t *testing.T, run guardLatepoolRun) {
 	pod.setAnon(at(run.band[0].hundredths))
 	rig := useGuardPod(t, pod, nil)
 	var stall atomic.Int64
-	built := newMemoryGuard
-	newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
-		cfg.Observe = func(time.Time, uint64, uint64) { rig.clock.advance(time.Duration(stall.Load())) }
-		return built(cfg)
-	}
-	t.Cleanup(func() { newMemoryGuard = built })
+	wrapMemoryGuard(t, func(built func(memoryguard.Config) *memoryguard.Guard) func(memoryguard.Config) *memoryguard.Guard {
+		return func(cfg memoryguard.Config) *memoryguard.Guard {
+			cfg.Observe = func(time.Time, uint64, uint64) { rig.clock.advance(time.Duration(stall.Load())) }
+			return built(cfg)
+		}
+	})
 	m, log := controllerManager()
 	serveControllerGuard(t, m, &pidGuard{})
 	rig.started()
@@ -2574,8 +2591,8 @@ func replayGuardLatepool(t *testing.T, run guardLatepoolRun) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill(t *testing.T) {
+	t.Parallel()
 	const limit = 8 * guardGiB
 	latepool := []guardEnded{
 		{1715, "new", "search", 0}, {1714, "grew", "reading", 0}, {1713, "grew", "reading", 0},
@@ -2669,8 +2686,8 @@ func guardHeldBeside(t *testing.T, started ...guardProcess) (*guardRig, *logtest
 	return rig, log
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardReadsAtTheMarkTheNewWithMemoryOfTheirOwnThenTheStartedSinceThenTheForks(t *testing.T) {
+	t.Parallel()
 	withOwn := guardProcess{pid: 1710, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "worker.py"}, anon: 100 * guardMiB}
 	fork := guardProcess{pid: 1701, ppid: 1700, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: guardGiB}
 	started := guardProcess{pid: 1730, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 50 * guardMiB}
@@ -2697,12 +2714,12 @@ func TestControllerPodMemoryGuardReadsAtTheMarkTheNewWithMemoryOfTheirOwnThenThe
 			pod.add(guardProcess{pid: 1700, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: guardGiB})
 			rig := useGuardPod(t, pod, nil)
 			var stall atomic.Int64
-			built := newMemoryGuard
-			newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
-				cfg.Observe = func(time.Time, uint64, uint64) { rig.clock.advance(time.Duration(stall.Load())) }
-				return built(cfg)
-			}
-			t.Cleanup(func() { newMemoryGuard = built })
+			wrapMemoryGuard(t, func(built func(memoryguard.Config) *memoryguard.Guard) func(memoryguard.Config) *memoryguard.Guard {
+				return func(cfg memoryguard.Config) *memoryguard.Guard {
+					cfg.Observe = func(time.Time, uint64, uint64) { rig.clock.advance(time.Duration(stall.Load())) }
+					return built(cfg)
+				}
+			})
 			m, log := controllerManager()
 			serveControllerGuard(t, m, &pidGuard{})
 			rig.started()
@@ -2727,8 +2744,8 @@ func TestControllerPodMemoryGuardReadsAtTheMarkTheNewWithMemoryOfTheirOwnThenThe
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardRanksANewProcessThatRunsAProgramOfItsOwnByItsWholeSize(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		exe  string
@@ -2769,8 +2786,8 @@ func guardEndedFields(line string) []string {
 	return strings.Fields(before)
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardRanksAHeldProcessThatHasRunAnotherProgramSinceTheBandReadItByItsWholeSize(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		args    []string
@@ -2812,8 +2829,8 @@ func TestControllerPodMemoryGuardRanksAHeldProcessThatHasRunAnotherProgramSinceT
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper(t *testing.T) {
+	t.Parallel()
 	const parent, block = 1700, 1536 * guardMiB
 	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
 	pod.add(guardProcess{pid: parent, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: guardLatepoolArgs, anon: block})
@@ -2843,8 +2860,8 @@ func TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeA
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIntervalAndEndsTheLargestItRead(t *testing.T) {
+	t.Parallel()
 	const pool, block, older, newer = 1700, 1536 * guardMiB, 1710, 1711
 	for _, tc := range []struct {
 		name string
@@ -2866,12 +2883,12 @@ func TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIn
 			}
 			rig := useGuardPod(t, pod, nil)
 			var atMark atomic.Int64
-			built := newMemoryGuard
-			newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
-				cfg.Observe = func(time.Time, uint64, uint64) { rig.clock.advance(time.Duration(atMark.Load())) }
-				return built(cfg)
-			}
-			t.Cleanup(func() { newMemoryGuard = built })
+			wrapMemoryGuard(t, func(built func(memoryguard.Config) *memoryguard.Guard) func(memoryguard.Config) *memoryguard.Guard {
+				return func(cfg memoryguard.Config) *memoryguard.Guard {
+					cfg.Observe = func(time.Time, uint64, uint64) { rig.clock.advance(time.Duration(atMark.Load())) }
+					return built(cfg)
+				}
+			})
 			m, log := controllerManager()
 			serveControllerGuard(t, m, &pidGuard{})
 			rig.started()
@@ -2898,8 +2915,8 @@ func TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIn
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWiderApartThanTheWindow(t *testing.T) {
+	t.Parallel()
 	const pool, block = 1700, 1536 * guardMiB
 	pod := controllerTree(t, map[int]uint64{ctlOmp: guardGiB})
 	for i := range 4 {
@@ -2946,8 +2963,8 @@ func TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWid
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardMeasuresGrowthSinceAKillOnHeldSizesFromTheSizesTheDecisionRead(t *testing.T) {
+	t.Parallel()
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
 	sizes := map[int]uint64{1710: 200 * guardMiB, 1711: 210 * guardMiB, 1712: 220 * guardMiB}
 	put := func() {
@@ -3002,8 +3019,8 @@ func TestControllerPodMemoryGuardMeasuresGrowthSinceAKillOnHeldSizesFromTheSizes
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill(t *testing.T) {
+	t.Parallel()
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
 	command := func(pid int, program string, anon uint64) guardProcess {
 		return guardProcess{pid: pid, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", program}, anon: anon}
@@ -3036,8 +3053,8 @@ func TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTh
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies(t *testing.T) {
+	t.Parallel()
 	const first, idle, grower, newer, newest = 1700, 1701, 1710, 1720, 1721
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
 	command := func(pid int, anon uint64) guardProcess {
@@ -3081,8 +3098,8 @@ func TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALarger
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsOneKernelForARiseThatIsOhMyPisOwn(t *testing.T) {
+	t.Parallel()
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 2000 * guardMiB, ctlEval: 600 * guardMiB, ctlKernel: 500 * guardMiB})
 	rig := useGuardPod(t, pod, nil)
 	m, log := controllerManager()
@@ -3123,8 +3140,8 @@ func TestControllerPodMemoryGuardEndsOneKernelForARiseThatIsOhMyPisOwn(t *testin
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardTurnsOffWhereItCannotReadThePod(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		spoil  func(pod *guardPod) error
@@ -3162,14 +3179,10 @@ func TestControllerPodMemoryGuardTurnsOffWhereItCannotReadThePod(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.T) {
+	t.Parallel()
 	useContainerInit(t, false)
-	previous := newMemoryGuard
-	newMemoryGuard = func(memoryguard.Config) *memoryguard.Guard {
-		panic("a launcher that is not the container's first process built a memory guard")
-	}
-	t.Cleanup(func() { newMemoryGuard = previous })
+	noGuard(t, "a launcher that is not the container's first process built a memory guard")
 	g := runControllerLauncher(t)
 	g.acceptController(memoryGuardAck(70, 10, 5, 100))
 	g.stop(1)
@@ -3184,7 +3197,7 @@ func TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	select {
-	case <-serveMemoryGuard(ctx, Config{}, []*manager{m}, &pidGuard{}):
+	case <-serveMemoryGuard(ctx, launcherFor(t, Config{}), []*manager{m}, &pidGuard{}):
 	default:
 		t.Fatal("serveMemoryGuard left something running in a launcher that runs no guard")
 	}
@@ -3196,8 +3209,8 @@ func TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.T) {
+	t.Parallel()
 	const first, second, third = 1650, 1651, 1652
 	pod := newGuardPod(t)
 	pod.add(
@@ -3263,8 +3276,8 @@ func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSetting
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardTurnsOffOnAnAcknowledgementWithNoSettings(t *testing.T) {
+	t.Parallel()
 	const grower = 1660
 	pod := newGuardPod(t)
 	pod.add(guardProcess{pid: grower, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 900 * guardMiB})
@@ -3318,10 +3331,10 @@ func rolesDirController(t *testing.T, token, connect string) (Config, []*manager
 		t.Fatal(err)
 	}
 	stderr := &logtest.Buffer{}
-	cfg := Config{
+	cfg := launcherFor(t, Config{
 		Connect: connect, Sandbox: "legion-legion-controller", PodUID: "pod-1",
 		RolesDir: rolesDir, Roles: []string{"controller"}, Stdout: stderr, Stderr: stderr, StopGrace: 2 * time.Second,
-	}
+	})
 	pids := &pidGuard{}
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
@@ -3334,8 +3347,8 @@ func rolesDirController(t *testing.T, token, connect string) (Config, []*manager
 	return cfg, managers, pids, stderr
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		start  memoryguard.Settings
@@ -3403,8 +3416,8 @@ func TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings(t *testing.T) {
+	t.Parallel()
 	pod := rolesDirControllerTree(t)
 	rig := useGuardPod(t, pod, nil)
 	token := ownToken("launcher-token-controller")
@@ -3467,23 +3480,23 @@ func TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSetting
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn(t *testing.T) {
+	t.Parallel()
 	const grower = 1670
 	pod := newGuardPod(t)
 	pod.add(guardProcess{pid: grower, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 900 * guardMiB})
 	rig := useGuardPod(t, pod, nil)
 	var panicking atomic.Bool
-	built := newMemoryGuard
-	newMemoryGuard = func(cfg memoryguard.Config) *memoryguard.Guard {
-		cfg.Observe = func(time.Time, uint64, uint64) {
-			if panicking.Load() {
-				panic("a test's Observe panics")
+	wrapMemoryGuard(t, func(built func(memoryguard.Config) *memoryguard.Guard) func(memoryguard.Config) *memoryguard.Guard {
+		return func(cfg memoryguard.Config) *memoryguard.Guard {
+			cfg.Observe = func(time.Time, uint64, uint64) {
+				if panicking.Load() {
+					panic("a test's Observe panics")
+				}
 			}
+			return built(cfg)
 		}
-		return built(cfg)
-	}
-	t.Cleanup(func() { newMemoryGuard = built })
+	})
 	g := runControllerLauncher(t)
 	rig.started()
 	g.acceptController(controllerDefaultsAck())
@@ -3554,7 +3567,7 @@ func servedManager(t *testing.T, token string, cfg Config, reports ...shimwire.L
 	listener := listenForLauncher(t, token)
 	stderr := &logtest.Buffer{}
 	cfg.Connect, cfg.PodUID, cfg.Stdout, cfg.Stderr, cfg.StopGrace = "tcp://"+listener.Addr().String(), "pod-1", stderr, stderr, 2*time.Second
-	managers, err := newManagers(cfg, &pidGuard{})
+	managers, err := newManagers(launcherFor(t, cfg), &pidGuard{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3628,13 +3641,13 @@ func TestAMicroVMLauncherSendsItsKillReportsOnKernelKillsAndAGVisorLauncherOnGua
 
 func noGuard(t *testing.T, why string) {
 	t.Helper()
-	previous := newMemoryGuard
-	newMemoryGuard = func(memoryguard.Config) *memoryguard.Guard { panic(why) }
-	t.Cleanup(func() { newMemoryGuard = previous })
+	withLauncher(t, func(cfg *Config) {
+		cfg.newMemoryGuard = func(memoryguard.Config) *memoryguard.Guard { panic(why) }
+	})
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStartingScore(t *testing.T) {
+	t.Parallel()
 	exe := launcherExe(t)
 	launcher := os.Getpid()
 	const omp = "/opt/omp/bin/omp"
@@ -3663,7 +3676,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 	_, own := log.writers("tester")
 	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, Config{RolesDir: t.TempDir(), MicroVM: true}, []*manager{tester}, &pidGuard{})
+	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), MicroVM: true}), []*manager{tester}, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -3697,8 +3710,8 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 	}
 }
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testing.T) {
+	t.Parallel()
 	const testers, reviewers, outside = 750, 751, 752
 	pod := newGuardPod(t)
 	pod.add(

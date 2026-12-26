@@ -420,6 +420,69 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	}
 }
 
+func TestAReadAtTheMergeHeadAskedForAnUnknownCheckCarriesAScopedChecksFailure(t *testing.T) {
+	t.Parallel()
+	const mergeHead = "1111111111111111111111111111111111111111"
+	const otherHead = "3333333333333333333333333333333333333333"
+	for _, reason := range []string{dispatch.PassStandsReasonReadFailed, "not_recorded"} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			since := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+			now := since.Add(time.Minute)
+			clock := func() time.Time { return now }
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			putOutboxIssue(t, pool, records, issue)
+			merge := record.Merge{Repo: issue.Repo, Number: 70, Base: "main", MergedAt: since, Head: mergeHead,
+				SHA: "4444444444444444444444444444444444444444"}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
+				return err
+			}); err != nil {
+				t.Fatalf("store the merge snapshot: %v", err)
+			}
+			subject := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: otherHead, Merged: true}
+			bases := []dispatch.CheckBasis{subject, {Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Merged: true}}
+			passingSubject := []dispatch.PassStandsSubject{{Basis: subject, Answer: dispatch.PassStandsYes}}
+			unknown := dispatch.CheckBlock{BlockID: "c-unknown", When: dispatch.CheckBeforeMerge, ComparedWith: bases,
+				PassStands: dispatch.PassStands{Answer: dispatch.PassStandsUnknown, Reason: reason, Subjects: passingSubject}}
+			scoped := dispatch.CheckBlock{BlockID: "c-scoped", When: dispatch.CheckBeforeMerge, CIRepo: issue.Repo, ComparedWith: bases,
+				PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes, Subjects: passingSubject}}
+			board := &closeReadBoard{outboxDispatch: &outboxDispatch{},
+				results: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{unknown, scoped}},
+				atHead: dispatch.IssueResults{Issue: issue.Key, Checks: []dispatch.CheckBlock{{BlockID: "c-scoped", When: dispatch.CheckBeforeMerge,
+					ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead}},
+					PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonFail,
+						Results: []string{"r-scoped-fail"}, Commit: mergeHead}}}}}
+			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Linger: time.Hour, Clock: clock},
+				quietLogger(), workflowtest.Core)
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
+				handlers: []intake.Handler{engine}, now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now))
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("execute the close read: %v", err)
+			}
+			if !slices.Equal(board.askedAt, []string{mergeHead}) {
+				t.Fatalf("the close read asked the results at %q, want once at the merge head %s, which c-scoped reads", board.askedAt, mergeHead)
+			}
+			var defects []record.Defect
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				defects, err = records.Defects(ctx, tx, issue.Key)
+				return err
+			}); err != nil {
+				t.Fatalf("read the reasons of %s: %v", issue.Key, err)
+			}
+			if len(defects) != 1 || defects[0].Kind != record.DefectKindCheck || defects[0].Check != "c-scoped" ||
+				defects[0].Result != "r-scoped-fail" || defects[0].Head != mergeHead {
+				t.Fatalf("the reasons of %s = %+v, want c-scoped's fail at the merge head %s as a reason of the next change",
+					issue.Key, defects, mergeHead)
+			}
+		})
+	}
+}
+
 func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

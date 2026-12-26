@@ -38,10 +38,23 @@ const leakCheckPin = "leak-check-v15"
 
 func pinLeakCheck(t *testing.T, tag string) {
 	t.Helper()
+	withLauncher(t, func(cfg *Config) { cfg.leakCheckTag = tag })
+	requireUnset(t, append([]string{leakguard.TagVariable}, leakCheckGitHubVariables...)...)
+}
+
+func pinLeakCheckInEnvironment(t *testing.T, tag string) {
+	t.Helper()
 	t.Setenv(leakguard.TagVariable, tag)
-	for _, name := range []string{"LEGION_GH_OWNERS_DIR", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"} {
+	requireUnset(t, leakCheckGitHubVariables...)
+}
+
+var leakCheckGitHubVariables = []string{"LEGION_GH_OWNERS_DIR", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"}
+
+func requireUnset(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
 		if value, ok := os.LookupEnv(name); ok {
-			t.Fatalf("the test process carries %s=%q, through which an install could read GitHub", name, value)
+			t.Fatalf("the test process carries %s=%q, through which an install could read GitHub or its pin", name, value)
 		}
 	}
 }
@@ -231,10 +244,15 @@ func TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
+// The launcher names its own pin in every hello, so the daemon knows to push it the check; a
+// launcher whose environment names no pin says nothing of a check at all, and refuses a check
+// pushed to it anyway, writing nothing.
+//
+//nolint:paralleltest // it sets the process's leak-check pin environment variable.
 func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
+	// Not parallel: it sets the variable a launcher reads its pin from, leakguard.TagVariable, in
 	t.Run("a pin", func(t *testing.T) {
-		pinLeakCheck(t, leakCheckPin)
+		pinLeakCheckInEnvironment(t, leakCheckPin)
 		g := newSessionRig(t, Config{LeakCheckDir: filepath.Join(t.TempDir(), "leak-check")})
 		if g.hello.LeakCheckTag != leakCheckPin || g.hello.LeakCheckInstalled {
 			t.Fatalf("the hello names leakCheckTag %q installed=%v, want the pin %s not yet installed",
@@ -242,7 +260,7 @@ func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
 		}
 	})
 	t.Run("no pin", func(t *testing.T) {
-		pinLeakCheck(t, "")
+		pinLeakCheckInEnvironment(t, "")
 		parent := t.TempDir()
 		g := newSessionRig(t, Config{LeakCheckDir: filepath.Join(parent, "leak-check")})
 		if g.hello.LeakCheckTag != "" || g.hello.LeakCheckInstalled {
@@ -260,8 +278,8 @@ func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheSingleRoleLauncherInstallsThePushedCheckOnce(t *testing.T) {
+	t.Parallel()
 	pinLeakCheck(t, leakCheckPin)
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	runs := filepath.Join(t.TempDir(), "help-runs")
@@ -296,8 +314,8 @@ func TestTheSingleRoleLauncherInstallsThePushedCheckOnce(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestANewLauncherProcessInstallsOverTheInstallItFinds(t *testing.T) {
+	t.Parallel()
 	pinLeakCheck(t, leakCheckPin)
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	runs := filepath.Join(t.TempDir(), "help-runs")
@@ -325,8 +343,8 @@ func TestANewLauncherProcessInstallsOverTheInstallItFinds(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheRolesOfOneContainerInstallTheCheckOnce(t *testing.T) {
+	t.Parallel()
 	pinLeakCheck(t, leakCheckPin)
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	runs := filepath.Join(t.TempDir(), "help-runs")
@@ -483,11 +501,11 @@ func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches(t *testing.T) {
+	t.Parallel()
 	pinLeakCheck(t, leakCheckPin)
 	private := t.TempDir()
-	single, err := newManagers(Config{Token: "launcher-token", Role: "tester", PrivateDir: private, Stdout: io.Discard, Stderr: io.Discard}, &pidGuard{})
+	single, err := newManagers(launcherFor(t, Config{Token: "launcher-token", Role: "tester", PrivateDir: private, Stdout: io.Discard, Stderr: io.Discard}), &pidGuard{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,8 +514,8 @@ func TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches(t *testing.T) {
 	}
 	rolesDir := testerRolesDir(t)
 	homes := filepath.Join(rolesDir, RoleHomesDir)
-	managers, err := newManagers(Config{RolesDir: rolesDir, Roles: []string{"tester"}, Stdout: io.Discard, Stderr: io.Discard,
-		LeakCheckDir: filepath.Join(t.TempDir(), "leak-check")}, &pidGuard{})
+	managers, err := newManagers(launcherFor(t, Config{RolesDir: rolesDir, Roles: []string{"tester"}, Stdout: io.Discard, Stderr: io.Discard,
+		LeakCheckDir: filepath.Join(t.TempDir(), "leak-check")}), &pidGuard{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,8 +534,8 @@ func TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestARefusedLeakCheckLeavesTheDirectoryAsItWas(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		frames func(t *testing.T, runs string) []shimwire.LauncherLeakCheck
@@ -684,16 +702,16 @@ func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) pro
 
 var deadlinePassed sync.Map
 
-//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *testing.T) {
+	t.Parallel()
 	pinLeakCheck(t, leakCheckPin)
 	marks := t.TempDir()
 	pidFile, release := filepath.Join(marks, "pid"), filepath.Join(marks, "release")
 	check := "echo $$ >" + shellprefix.Literal(pidFile) + "\nwhile [ ! -e " + shellprefix.Literal(release) + " ]; do sleep 0.01; done\n" + leakguardtest.AnswersHelp(os.DevNull)
 	frames := slicedLeakCheck(t, leakCheckPin, packedLeakCheck(t, check))
 	guard := &pidGuard{}
-	managers, err := newManagers(Config{RolesDir: testerRolesDir(t), Roles: []string{"tester"}, Stdout: io.Discard, Stderr: io.Discard,
-		LeakCheckDir: filepath.Join(t.TempDir(), "leak-check")}, guard)
+	managers, err := newManagers(launcherFor(t, Config{RolesDir: testerRolesDir(t), Roles: []string{"tester"}, Stdout: io.Discard, Stderr: io.Discard,
+		LeakCheckDir: filepath.Join(t.TempDir(), "leak-check")}), guard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -764,7 +782,7 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	rolesDir := testerRolesDir(t)
 	reaperLog := &logtest.Buffer{}
 	guard := &pidGuard{}
-	managers, err := newManagers(Config{RolesDir: rolesDir, Roles: []string{"tester"}, Stdout: reaperLog, Stderr: reaperLog}, guard)
+	managers, err := newManagers(launcherFor(t, Config{RolesDir: rolesDir, Roles: []string{"tester"}, Stdout: reaperLog, Stderr: reaperLog}), guard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -785,7 +803,7 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	var refused []string
 	for index := range installsUnderReaper {
 		dir := filepath.Join(installs, fmt.Sprintf("install-%d", index))
-		installers, err := newManagers(Config{RolesDir: rolesDir, Roles: []string{"tester"}, LeakCheckDir: dir}, guard)
+		installers, err := newManagers(launcherFor(t, Config{RolesDir: rolesDir, Roles: []string{"tester"}, LeakCheckDir: dir}), guard)
 		if err != nil {
 			stop()
 			t.Fatal(err)

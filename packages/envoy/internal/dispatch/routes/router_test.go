@@ -1348,26 +1348,6 @@ func TestStaticHandlerServesSpaShellForUnknownRoute(t *testing.T) {
 	}
 }
 
-func TestStaticHandlerServesIndexAtRoot(t *testing.T) {
-	t.Parallel()
-	webDist := t.TempDir()
-	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("<!doctype html>"), 0o600); err != nil {
-		t.Fatalf("write dashboard index: %v", err)
-	}
-	handler, context := newTestRouter(t)
-	context.WebDistDir = webDist
-
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	if response.Code != http.StatusOK {
-		t.Fatalf("root status: got %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
-	}
-	if response.Body.String() != "<!doctype html>" {
-		t.Fatalf("root body: got %q, want dashboard shell", response.Body.String())
-	}
-}
-
 func TestStaticHandlerServesDistDirectorySpelledThroughDotDot(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()

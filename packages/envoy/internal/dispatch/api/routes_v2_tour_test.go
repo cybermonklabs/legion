@@ -41,6 +41,7 @@ type tourStep struct {
 	NoCredential      apicode.Code
 	ReplayMoves       []string
 	RefusesUndeclared bool
+	UndeclaredCode    apicode.Code
 }
 
 func (step tourStep) setup(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
@@ -221,13 +222,14 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				request.Body = withUndeclaredMember(t, body)
 				if step.RefusesUndeclared {
+					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
 					awaitBackgroundWrites(t, tour.served)
 					before := databaseFingerprint(t, tour.database)
 					response := tour.send(t, route, request, "")
-					if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
+					if code, text := refusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
 						!strings.Contains(text, "zz_undeclared") {
-						t.Fatalf("with a member the route does not declare: answered %d %s, want 400 INVALID_JSON naming zz_undeclared",
-							response.Code, response.Body.String())
+						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
+							response.Code, response.Body.String(), want.Status(), want.Name())
 					}
 					awaitBackgroundWrites(t, tour.served)
 					assertUnchanged(t, step.name()+" with an undeclared member", before, databaseFingerprint(t, tour.database))

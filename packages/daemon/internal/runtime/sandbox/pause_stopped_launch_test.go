@@ -273,7 +273,7 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInForItsOwnReasonOnlyOverACleanRea
 					took.want(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod), Repository: repo}, "not live", "not live")
 				case tc.stopAt == stopBefore:
 					want := readTaken(otherToken, pod, runtime.PodAct(pod), repo)
-					want.Work = runtime.WorkspaceWork{Head: stoppedHead, PodUID: pod}
+					want.Work = runtime.WorkspaceWork{Head: stoppedHead, PodUID: pod, SideHeadsRead: true}
 					took.want(t, want, "not bound", "")
 				default:
 					took.want(t, readTaken(otherToken, pod, runtime.PodAct(pod), repo), "not bound", "")

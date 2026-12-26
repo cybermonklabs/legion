@@ -111,7 +111,7 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []byte("stored delivery"), stored.Data)
 	}
-	require.NoError(t, receiver.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, receiver.FlushWithContext(testnats.Context(t)))
 	select {
 	case err := <-errs:
 		t.Fatalf("the receiver's call was refused: %v", err)
@@ -127,7 +127,7 @@ func intakePublishRefused(t *testing.T, conn *nats.Conn, errs <-chan error, subj
 	body, err := json.Marshal(value)
 	require.NoError(t, err)
 	require.NoError(t, conn.Publish(subject, body))
-	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	for {
 		err := testwait.Receive(t, "a publish violation for "+subject, errs)
 		if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Publish to "`+subject+`"`) {

@@ -19,8 +19,8 @@ type stillClock struct{ at time.Time }
 func (c stillClock) Now() time.Time                     { return c.at }
 func (stillClock) After(time.Duration) <-chan time.Time { return nil }
 
-//nolint:paralleltest // it writes the package variables containerInit (useContainerInit), newMemoryGuard (useGuardPod) and newCensus, which every launcher reads.
 func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
+	t.Parallel()
 	t.Run("an issue pod", func(t *testing.T) {
 		exe := launcherExe(t)
 		launcher := os.Getpid()
@@ -43,19 +43,19 @@ func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
 		rig := useGuardPod(t, pod, nil)
 		at := time.Date(2026, 12, 19, 23, 13, 0, 0, time.UTC)
 		built := 0
-		previous := newCensus
-		newCensus = func(cfg memoryguard.CensusConfig) *memoryguard.Census {
-			built++
-			cfg.Proc, cfg.Clock = pod.proc, stillClock{at: at}
-			return previous(cfg)
-		}
-		t.Cleanup(func() { newCensus = previous })
+		withLauncher(t, func(launcher *Config) {
+			launcher.newCensus = func(cfg memoryguard.CensusConfig) *memoryguard.Census {
+				built++
+				cfg.Proc, cfg.Clock = pod.proc, stillClock{at: at}
+				return memoryguard.NewCensus(cfg)
+			}
+		})
 		stderr := &logtest.Buffer{}
 		log := &roleLog{stderr: stderr}
 		_, own := log.writers("tester")
 		tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
 		ctx, cancel := context.WithCancel(context.Background())
-		done := serveMemoryGuard(ctx, Config{RolesDir: t.TempDir()}, []*manager{tester}, &pidGuard{})
+		done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir()}), []*manager{tester}, &pidGuard{})
 		t.Cleanup(func() {
 			cancel()
 			testwait.Receive(t, "the memory guard's and the census's return after their context ended", done)
@@ -81,12 +81,12 @@ func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
 	t.Run("the controller's pod", func(t *testing.T) {
 		pod := controllerTree(t, nil)
 		rig := useGuardPod(t, pod, nil)
-		previous := newCensus
-		newCensus = func(memoryguard.CensusConfig) *memoryguard.Census {
-			t.Error("the controller pod's launcher built a process census")
-			return previous(memoryguard.CensusConfig{Proc: pod.proc})
-		}
-		t.Cleanup(func() { newCensus = previous })
+		withLauncher(t, func(launcher *Config) {
+			launcher.newCensus = func(memoryguard.CensusConfig) *memoryguard.Census {
+				t.Error("the controller pod's launcher built a process census")
+				return memoryguard.NewCensus(memoryguard.CensusConfig{Proc: pod.proc})
+			}
+		})
 		m, _ := controllerManager()
 		serveControllerGuard(t, m, &pidGuard{})
 		rig.started()

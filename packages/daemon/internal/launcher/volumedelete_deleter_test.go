@@ -64,8 +64,8 @@ func TestTheDeletersRemovalFollowsNoLinkWithNoContainment(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen, which parallel tests read.
 func TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen(t *testing.T) {
+	t.Parallel()
 	for _, swap := range []struct {
 		name string
 		put  func(t *testing.T, path, bait string)
@@ -89,7 +89,7 @@ func TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen(t *testing.T)
 			}
 			defer held.Close()
 			swapped := 0
-			betweenUnlinkAndOpen = func(name string) {
+			remover := &treeRemoval{names: make([]byte, volumeRemovalNamesBytes), betweenUnlinkAndOpen: func(name string) {
 				if name != "entry" || swapped > 0 {
 					return
 				}
@@ -98,10 +98,9 @@ func TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen(t *testing.T)
 					t.Fatal(err)
 				}
 				swap.put(t, entry, bait)
-			}
-			t.Cleanup(func() { betweenUnlinkAndOpen = nil })
+			}}
 
-			removal := removeEntryAt(held, "entry", make([]byte, volumeRemovalNamesBytes))
+			removal := remover.removeAt(held, "entry")
 
 			if swapped != 1 {
 				t.Fatalf("the swap was made %d times, want the once the removal reached the window: the case staged nothing", swapped)
@@ -120,8 +119,8 @@ func TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen(t *testing.T)
 	}
 }
 
-//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which parallel tests read.
 func TestARemovalOfADirectoryStillBeingWrittenInEnds(t *testing.T) {
+	t.Parallel()
 	const filledTries = 20
 	dir := t.TempDir()
 	held, err := os.Open(dir)
@@ -144,8 +143,8 @@ func TestARemovalOfADirectoryStillBeingWrittenInEnds(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen, which parallel tests read.
 func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.T) {
+	t.Parallel()
 	const passes = 2
 	dir := t.TempDir()
 	held, err := os.Open(dir)
@@ -156,7 +155,7 @@ func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.
 	entry := filepath.Join(dir, "entry")
 	mkdirFixture(t, filepath.Join(entry, "n1"))
 	reached := 0
-	betweenUnlinkAndOpen = func(name string) {
+	remover := &treeRemoval{names: make([]byte, volumeRemovalNamesBytes), betweenUnlinkAndOpen: func(name string) {
 		if !strings.HasPrefix(name, "n") {
 			return
 		}
@@ -164,10 +163,9 @@ func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.
 		if err := os.Mkdir(filepath.Join(entry, fmt.Sprintf("n%d", reached+1)), 0o755); err != nil {
 			t.Error(err)
 		}
-	}
-	t.Cleanup(func() { betweenUnlinkAndOpen = nil })
+	}}
 
-	removal := removeEntryAt(held, "entry", make([]byte, volumeRemovalNamesBytes))
+	removal := remover.removeAt(held, "entry")
 
 	if !errors.Is(removal, errStillFilling) {
 		t.Fatalf("the removal answered %v, want %v for a directory a new name appeared in at every pass", removal, errStillFilling)
@@ -177,8 +175,8 @@ func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.
 	}
 }
 
-//nolint:paralleltest // it writes the package variable beforeRemoveDir, which parallel tests read.
 func TestARemovalOfADirectoryRefilledBeforeItsRmdirReadsItAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		refill     func(t *testing.T, entry string, rmdir int) error
@@ -229,16 +227,15 @@ func TestARemovalOfADirectoryRefilledBeforeItsRmdirReadsItAgain(t *testing.T) {
 			entry := filepath.Join(dir, "entry")
 			mkdirFixture(t, entry)
 			rmdirs := 0
-			beforeRemoveDir = func(name string) error {
+			remover := &treeRemoval{names: make([]byte, volumeRemovalNamesBytes), beforeRemoveDir: func(name string) error {
 				if name != "entry" {
 					return nil
 				}
 				rmdirs++
 				return tc.refill(t, entry, rmdirs)
-			}
-			t.Cleanup(func() { beforeRemoveDir = nil })
+			}}
 
-			removal := removeEntryAt(held, "entry", make([]byte, volumeRemovalNamesBytes))
+			removal := remover.removeAt(held, "entry")
 
 			text := ""
 			if removal != nil {
@@ -264,8 +261,8 @@ func writeLate(t *testing.T, entry string, n int) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable beforeRemoveDir, which parallel tests read.
 func TestARemovalOfANameItCannotRemoveAnswersThatNamesErrorBeforeAnyRmdir(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root unlinks in a directory whatever its mode, so a directory made 0500 is no failure that lasts for it")
 	}
@@ -277,13 +274,12 @@ func TestARemovalOfANameItCannotRemoveAnswersThatNamesErrorBeforeAnyRmdir(t *tes
 	defer held.Close()
 	lockedDirHolding(t, filepath.Join(dir, "entry", "locked"), "kept")
 	var rmdirs []string
-	beforeRemoveDir = func(name string) error {
+	remover := &treeRemoval{names: make([]byte, volumeRemovalNamesBytes), beforeRemoveDir: func(name string) error {
 		rmdirs = append(rmdirs, name)
 		return nil
-	}
-	t.Cleanup(func() { beforeRemoveDir = nil })
+	}}
 
-	removal := removeEntryAt(held, "entry", make([]byte, volumeRemovalNamesBytes))
+	removal := remover.removeAt(held, "entry")
 
 	if !errors.Is(removal, syscall.EACCES) || errors.Is(removal, errStillFilling) {
 		t.Errorf("the removal answered %v, want the %v its unremovable name failed with", removal, syscall.EACCES)
@@ -308,8 +304,8 @@ func lockedDirHolding(t *testing.T, dir, name string) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 }
 
-//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which parallel tests read.
 func TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root unlinks in a directory whatever its mode, so a directory made 0500 is no failure that lasts for it")
 	}
@@ -331,8 +327,8 @@ func TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet(t *testing.T)
 	}
 }
 
-//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which parallel tests read.
 func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root unlinks in a directory whatever its mode, so a directory made 0500 is no failure that lasts for it")
 	}
@@ -390,8 +386,7 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string, orderNames 
 	var reached atomic.Int64
 	overrun := make(chan struct{})
 	var overrunOnce sync.Once
-	previous := betweenUnlinkAndOpen
-	betweenUnlinkAndOpen = func(name string) {
+	remover := &treeRemoval{names: make([]byte, volumeRemovalNamesBytes), orderNames: orderNames, betweenUnlinkAndOpen: func(name string) {
 		if !isFillingName(name) {
 			return
 		}
@@ -402,17 +397,14 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string, orderNames 
 		if reached.Add(1) > 3*fillingLead {
 			overrunOnce.Do(func() { close(overrun) })
 		}
-	}
+	}}
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	var stopOnce sync.Once
 	stopWriter := func() {
 		stopOnce.Do(func() { close(stop) })
 		<-stopped
 	}
-	t.Cleanup(func() {
-		stopWriter()
-		betweenUnlinkAndOpen = previous
-	})
+	t.Cleanup(stopWriter)
 	go func() {
 		defer close(stopped)
 		for n := 0; ; n++ {
@@ -437,8 +429,7 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string, orderNames 
 	own := os.NewFile(uintptr(fd), held.Name())
 	answered := make(chan error, 1)
 	go func() {
-		r := treeRemoval{names: make([]byte, volumeRemovalNamesBytes), orderNames: orderNames}
-		removal := r.remove(int(own.Fd()), "entry")
+		removal := remover.removeAt(own, "entry")
 		_ = own.Close()
 		answered <- removal
 	}()
@@ -640,8 +631,7 @@ func TestASweepsOwnDeleterIsNoHoldHelper(t *testing.T) {
 	}
 	start := inProcessRemovals
 	if sweep != ownHoldInProcess {
-		useContainedDeleter(t)
-		start = startRemover(&pidGuard{}, false)
+		start = startRemover(&pidGuard{}, false, useContainedDeleter(t))
 	}
 	f := newTrimFixture(t, 0)
 	f.cover = coverUnder(t, namespaceScratch(t, ""))
@@ -729,12 +719,12 @@ func holdOpen(t *testing.T, dir string) {
 	})
 }
 
-//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
+//nolint:paralleltest // its reaper waits on every exited child of the process.
 func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
+	// Not parallel: the reaper waits on every exited child of the whole process, so it would take
 	requireRoleNamespaces(t)
-	useContainedDeleter(t)
 	guard := &pidGuard{}
-	remover, err := startContainedRemover(guard, false, coverUnder(t, namespaceScratch(t, "")), nil)
+	remover, err := startContainedRemover(guard, false, useContainedDeleter(t), coverUnder(t, namespaceScratch(t, "")), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -773,12 +763,11 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheMemoryGuardSparesTheSweepsRunningDeleter(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
-	useContainedDeleter(t)
 	guard := &pidGuard{}
-	remover, err := startContainedRemover(guard, false, coverUnder(t, namespaceScratch(t, "")), nil)
+	remover, err := startContainedRemover(guard, false, useContainedDeleter(t), coverUnder(t, namespaceScratch(t, "")), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -799,11 +788,11 @@ func TestTheMemoryGuardSparesTheSweepsRunningDeleter(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	requireLongNameRefusal(t)
-	useContainedDeleter(t)
+	deleter := useContainedDeleter(t)
 	dir := t.TempDir()
 	handle, err := openVolumeDir(dir)
 	if err != nil {
@@ -811,7 +800,7 @@ func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = handle.Close() })
 	listed := &sweepDir{root: ReclaimableRoot{Path: dir}, handle: handle}
-	remover, err := startContainedRemover(&pidGuard{}, false, coverUnder(t, namespaceScratch(t, "")), []*sweepDir{listed})
+	remover, err := startContainedRemover(&pidGuard{}, false, deleter, coverUnder(t, namespaceScratch(t, "")), []*sweepDir{listed})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,21 +9,28 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -31,6 +38,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -533,10 +542,7 @@ func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
 
 func servedVersion(t *testing.T, name string, status int, artifactID string) (dispatch.DocumentVersion, error) {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks", name))
-	if err != nil {
-		t.Fatalf("read the fixture %s: %v", name, err)
-	}
+	body := dispatchtest.VersionBlocksFixture(t, name)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -573,31 +579,42 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "PLAN_UNREADABLE",
 		"Dispatch gave version 1 of "+planDoc+" without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. "+
 			"Nothing was recorded; give the plan again once Dispatch is upgraded")
-	assertReadFailure := func(cause string) {
+	const privateCode = "SYNTHETIC_TEST_CREDENTIAL_UPSTREAM_CODE"
+	const privateBody = "SYNTHETIC-TEST-CREDENTIAL-UPSTREAM-BODY"
+	assertReadFailure := func(causes ...string) {
 		t.Helper()
 		before := logs.Len()
 		refusal := refused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED")
-		for _, part := range []string{planDoc + " at version 1", cause} {
+		for _, part := range append([]string{planDoc + " at version 1", "retry", "register_plan"}, causes...) {
 			if !strings.Contains(refusal, part) {
 				t.Errorf("the refusal %q does not name %q", refusal, part)
 			}
 		}
 		logged := logs.String()[before:]
-		for _, part := range []string{cause, `"artifact":"` + planDoc + `"`, `"version":1`} {
+		if got := strings.Count(logged, `"level":"WARN"`); got != 1 {
+			t.Errorf("the failed read wrote %d warnings, want one", got)
+		}
+		for _, part := range append([]string{`"artifact":"` + planDoc + `"`, `"version":1`}, causes...) {
 			if !strings.Contains(logged, part) {
 				t.Errorf("the log %q does not name %q", logged, part)
 			}
 		}
-		if strings.Contains(refusal, "fixture-password") || strings.Contains(logged, "fixture-password") {
-			t.Error("the Dispatch read failure exposed URL credentials")
+		for _, private := range []string{"fixture-password", privateCode, privateBody} {
+			if strings.Contains(refusal, private) || strings.Contains(logged, private) {
+				t.Error("the Dispatch read failure exposed a synthetic credential")
+			}
 		}
 	}
+	statuses.planErr = &dispatch.TransientError{Err: syscall.ECONNRESET}
+	assertReadFailure("connection reset")
 	statuses.planErr = fmt.Errorf("GET https://fixture-user:fixture-password@example.test/version: %w", context.DeadlineExceeded)
 	assertReadFailure("context deadline exceeded")
+	statuses.planErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: privateCode, Message: privateBody}
+	assertReadFailure("503")
 	if _, statuses.planErr = servedVersion(t, "older-build-newer-content.json", http.StatusConflict, planDoc); statuses.planErr == nil {
 		t.Fatal("the real client read the older build's refusal as a version")
 	}
-	assertReadFailure("DOC_NEWER_CONTENT")
+	assertReadFailure("409", "DOC_NEWER_CONTENT")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("unreadable documents recorded %#v, want nothing", got)
 	}
@@ -694,21 +711,357 @@ func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 
 func TestAVersionWithElementsAnswersItsOneTask(t *testing.T) {
 	t.Parallel()
-	const acmeDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
-	document, err := servedVersion(t, "plan-with-parent.json", http.StatusOK, acmeDoc)
-	if err != nil {
-		t.Fatalf("read the fixture's version through the client: %v", err)
-	}
-	h, facts, statuses := planHarness(t)
-	seedIssueAt(t, h, "ACME-1", phase.Admitted)
-	architect := newLiveClaim(t, h, "ACME-1", claim.RoleArchitect)
-	statuses.documents[acmeDoc] = "ACME-1"
-	statuses.approvals[acmeDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "plan-md"}
-	statuses.plans[planVersion(acmeDoc, 1)] = document
+	checkRegisterPlanDispatchReads(t, true)
+}
 
-	taken := registerPlan(h, architect.grant(t), "ACME-1", acmeDoc, 1)
-	if want := `{"plan":{"version":1,"added":[],"tasks":[{"id":"default","steps":[],"needs":[]}]}}`; taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != want {
-		t.Fatalf("register version 1 = %d %s, want 200 %s: t1, t2 and t3 are elements of default", taken.Code, taken.Body, want)
+func TestRegisterPlanReadsItsDispatchDocument(t *testing.T) {
+	t.Parallel()
+	checkRegisterPlanDispatchReads(t, false)
+	checkRegisterPlanOwnershipReads(t)
+}
+
+func checkRegisterPlanOwnershipReads(t *testing.T) {
+	t.Helper()
+	const (
+		issue        = "LEGION-209"
+		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
+		approvalRead = "GET /api/v1/artifacts/" + planDoc
+		versionRead  = approvalRead + "/versions/1?blocks=true&task-identities=true"
+		listRead     = "GET /api/v1/issues?project=LEGION"
+		marker       = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
+	)
+	const versionBody = `{"number":1,"markdown":":::plan_task{#default}\nShip the parser.\n:::","blocks":[{"id":"default","type":"plan_task","from":0,"to":43}]}`
+	for _, row := range []struct {
+		name        string
+		listStatus  int
+		issueInList bool
+	}{
+		{name: "issue read fails and project list omits the issue", listStatus: http.StatusOK},
+		{name: "issue read and project list both fail", listStatus: http.StatusBadGateway},
+		{name: "the project listing supplies the issue and the plan registers", listStatus: http.StatusOK, issueInList: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []string
+			httpServer := registrationDispatchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				request := r.Method + " " + r.URL.RequestURI()
+				mu.Lock()
+				requests = append(requests, request)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch request {
+				case issueRead:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				case listRead:
+					if row.listStatus == http.StatusOK {
+						if row.issueInList {
+							_, _ = w.Write([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`))
+							return
+						}
+						_, _ = w.Write([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`))
+						return
+					}
+					w.WriteHeader(row.listStatus)
+				case approvalRead:
+					_, _ = w.Write([]byte(`{"issue_key":"LEGION-209","slug":"plan-md","approval":{"state":"draft","latest_version":1}}`))
+					return
+				case versionRead:
+					_, _ = w.Write([]byte(versionBody))
+					return
+				default:
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(`{"error":"upstream fixture included a credential ` + marker + `"}`))
+			})
+			var logged lockedLog
+			log := slog.New(slog.NewTextHandler(&logged, nil))
+			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport), dispatch.Logs(log))
+			h, facts, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+				opts.Dispatch, opts.Log = client, log
+			})
+			seedTree(t, h, "LEGION-208")
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			if kept := readIssue(t, h, issue); kept != nil {
+				t.Fatalf("the ownership fallback needs an unrecorded issue, found %s", issue)
+			}
+			answer := registerPlan(h, architect.grant(t), issue, planDoc, 1)
+
+			assertDispatchValueOmitted(t, answer, &logged, marker)
+			mu.Lock()
+			gotRequests := slices.Clone(requests)
+			mu.Unlock()
+			wantRequests := []string{issueRead, listRead}
+			if row.issueInList {
+				wantRequests = append(wantRequests, approvalRead, versionRead, approvalRead)
+			}
+			if !slices.Equal(gotRequests, wantRequests) {
+				t.Errorf("Dispatch requests = %q, want %q", gotRequests, wantRequests)
+			}
+			issueCause := regexp.QuoteMeta(issueRead) + `[^0-9]*\b503\b`
+			if row.issueInList {
+				if answer.Code != http.StatusOK {
+					t.Errorf("registration = %d %s, want HTTP 200 after the ownership fallback", answer.Code, answer.Body)
+				}
+				got := facts.recorded()
+				if len(got) != 1 {
+					t.Errorf("the registration applied %d facts, want one", len(got))
+				} else if fact, ok := got[0].(intake.PlanGiven); !ok || fact.Issue != issue {
+					t.Errorf("the registration applied %#v, want a plan for %s", got[0], issue)
+				}
+				warnings := logged.lines("level=WARN")
+				if len(warnings) != 1 || !strings.Contains(warnings[0], "register_plan") || !regexp.MustCompile(issueCause).MatchString(warnings[0]) {
+					t.Errorf("warnings = %q, want one with the failed ownership GET and its 503 status", warnings)
+				}
+				return
+			}
+			want := []string{`\bregister_plan\b`, issueCause}
+			if row.listStatus != http.StatusOK {
+				want = append(want, regexp.QuoteMeta(listRead)+`[^0-9]*\b502\b`)
+			}
+			assertRegistrationReadFailure(t, answer, &logged, want...)
+			if got := facts.recorded(); len(got) != 0 {
+				t.Errorf("the registration applied %d facts, want none", len(got))
+			}
+		})
+	}
+}
+
+func registrationDispatchServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	server := httptest.NewUnstartedServer(handler)
+	_ = server.Listener.Close()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	return server
+}
+
+func assertRegistrationReadFailure(t *testing.T, answer *httptest.ResponseRecorder, logged *lockedLog, want ...string) {
+	t.Helper()
+	refusal := refused(t, answer, http.StatusBadGateway, "DISPATCH_FAILED")
+	check := func(surface, text string) {
+		t.Helper()
+		for _, pattern := range want {
+			if !regexp.MustCompile(pattern).MatchString(text) {
+				t.Errorf("%s lacks %s: %q", surface, pattern, text)
+			}
+		}
+	}
+	check("response", refusal)
+	if warnings := logged.lines("level=WARN"); len(warnings) != 1 {
+		t.Errorf("Dispatch failure warnings = %d, want one", len(warnings))
+	} else {
+		check("warning", warnings[0])
+	}
+}
+
+func assertDispatchValueOmitted(t *testing.T, answer *httptest.ResponseRecorder, logged *lockedLog, marker string) {
+	t.Helper()
+	if strings.Contains(answer.Body.String(), marker) || strings.Contains(fmt.Sprint(answer.Header()), marker) {
+		t.Error("the response exposed the synthetic credential")
+	}
+	if strings.Contains(logged.String(), marker) {
+		t.Error("the log exposed the synthetic credential")
+	}
+}
+
+func checkRegisterPlanDispatchReads(t *testing.T, successOnly bool) {
+	t.Helper()
+	const (
+		issue         = "ACME-1"
+		artifact      = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
+		artifactPath  = "/api/v1/artifacts/" + artifact
+		versionPath   = artifactPath + "/versions/1"
+		versionTarget = versionPath + "?blocks=true&task-identities=true"
+		approval      = `{"id":"` + artifact + `","issue_key":"ACME-1","slug":"plan-md","approval":{"state":"none","latest_version":1}}`
+		fakeSecret    = "SYNTHETIC-TEST-CREDENTIAL-plan-response"
+		requestBudget = 10 * time.Second
+	)
+	versionBody := dispatchtest.VersionBlocksFixture(t, "plan-with-parent.json")
+	for _, tc := range []struct {
+		name       string
+		failedRead int
+		path       string
+		status     int
+		cause      string
+		attachment bool
+		truncated  bool
+	}{
+		{name: "registers a version with elements", failedRead: -1},
+		{name: "version read reaches its deadline", failedRead: 1, path: versionPath, cause: `\bdeadline (exceeded|expired)\b`},
+		{name: "approval read returns a stored file", failedRead: 0, path: artifactPath, status: http.StatusOK, cause: `(?i)\bstored[ -]file\b`, attachment: true},
+		{name: "approval read returns 504 with a truncated body", failedRead: 0, path: artifactPath, status: http.StatusGatewayTimeout, cause: `\b504\b`, truncated: true},
+		{name: "version read returns 503", failedRead: 1, path: versionPath, status: http.StatusServiceUnavailable, cause: `\b503\b`},
+		{name: "artifact metadata read returns 500", failedRead: 2, path: artifactPath, status: http.StatusInternalServerError, cause: `\b500\b`},
+	} {
+		if (tc.failedRead < 0) != successOnly {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			wantRequests := []string{"GET " + artifactPath, "GET " + versionTarget, "GET " + artifactPath}
+			if tc.failedRead >= 0 {
+				wantRequests = wantRequests[:tc.failedRead+1]
+			}
+			deadline := tc.failedRead >= 0 && tc.status == 0
+			start := time.Now()
+			requestClock := clocktest.New(start)
+			canceled := make(chan error, 1)
+			wait := testwait.Context(t)
+			var mu sync.Mutex
+			var requests []string
+			dispatchServer := registrationDispatchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				target := r.URL.Path
+				if query := r.URL.Query().Encode(); query != "" {
+					target += "?" + query
+				}
+				request := r.Method + " " + target
+				mu.Lock()
+				index := len(requests)
+				requests = append(requests, request)
+				mu.Unlock()
+				if index >= len(wantRequests) || request != wantRequests[index] {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case index == tc.failedRead && deadline:
+					if armed := requestClock.Armed(); len(armed) != 1 || !armed[0].Equal(start.Add(requestBudget)) {
+						t.Errorf("Dispatch version request armed %v, want a single deadline ten seconds after %s", armed, start)
+						canceled <- nil
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					requestClock.Advance(requestBudget)
+					select {
+					case <-r.Context().Done():
+					case <-wait.Done():
+					}
+					canceled <- r.Context().Err()
+				case index == tc.failedRead:
+					body := `{"error":"backend authentication failed with token ` + fakeSecret + `"}`
+					if tc.attachment {
+						w.Header().Set("Content-Disposition", `attachment; filename="synthetic-fixture.md"`)
+						body = approval
+					}
+					if tc.truncated {
+						w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+						body = strings.TrimSuffix(body, `"}`)
+					}
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(body))
+				case target == versionTarget:
+					_, _ = w.Write(versionBody)
+				default:
+					_, _ = w.Write([]byte(approval))
+				}
+			})
+			var logged lockedLog
+			logger := slog.New(slog.NewTextHandler(&logged, nil))
+			client := dispatch.New(dispatchServer.URL, DaemonAPIVersion(),
+				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport), dispatch.Logs(logger),
+				dispatch.WithRequestClock(func(method, path string) clock.Clock {
+					if deadline && method == http.MethodGet && strings.HasPrefix(path, versionPath+"?") {
+						return requestClock
+					}
+					return nil
+				}))
+			h, _, facts := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()}, func(opts *Options) {
+				opts.Dispatch = client
+				opts.Log = logger
+			})
+			seedIssueAt(t, h, issue, phase.Admitted)
+			architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+			answer := registerPlan(h, architect.grant(t), issue, artifact, 1)
+
+			mu.Lock()
+			gotRequests := slices.Clone(requests)
+			mu.Unlock()
+			if !slices.Equal(gotRequests, wantRequests) {
+				t.Fatalf("Dispatch requests = %q, want %q", gotRequests, wantRequests)
+			}
+			if deadline {
+				if err := testwait.Receive(t, "the Dispatch version request to disconnect", canceled); !errors.Is(err, context.Canceled) {
+					t.Errorf("the Dispatch stub observed %v, want the version request canceled", err)
+				}
+			}
+			var storedArtifact string
+			var storedVersion int
+			readErr := h.store.Pool().QueryRow(t.Context(), `select artifact_id, version from issue_plans
+				where issue = $1 and generation = 1`, issue).Scan(&storedArtifact, &storedVersion)
+			if tc.failedRead < 0 {
+				assertRegistrationWithElements(t, answer, facts)
+				if readErr != nil || storedArtifact != artifact || storedVersion != 1 {
+					t.Errorf("stored plan = %q version %d, error %v, want %q version 1", storedArtifact, storedVersion, readErr, artifact)
+				}
+				return
+			}
+
+			assertDispatchValueOmitted(t, answer, &logged, fakeSecret)
+			message := refused(t, answer, http.StatusBadGateway, "DISPATCH_FAILED")
+			path := `(^|[[:space:]"'=])` + regexp.QuoteMeta(tc.path) + `([?[:space:]"',:]|$)`
+			type diagnosticFact struct{ name, pattern string }
+			diagnostic := []diagnosticFact{
+				{"artifact", regexp.QuoteMeta(artifact)},
+				{"version 1", `\b(version["=: ]+|versions/)1\b`},
+				{"HTTP method", `\bGET\b`},
+				{"Dispatch request path", path},
+				{"upstream cause", tc.cause},
+			}
+			if tc.path == versionPath {
+				diagnostic = append(diagnostic,
+					diagnosticFact{"block query", `[?&]blocks=true\b`},
+					diagnosticFact{"task identity query", `[?&]task-identities=true\b`})
+			}
+			if deadline {
+				diagnostic = append(diagnostic, diagnosticFact{"ten-second request budget", `\b10[[:space:]]*s(ec(ond)?s?)?\b`})
+			}
+			if tc.truncated {
+				diagnostic = append(diagnostic,
+					diagnosticFact{"incomplete response body", `(?i)\b(EOF|truncat\w*|incomplete|closed\b.+\b(response|body))\b`})
+			}
+			assertDiagnostic := func(surface, text string) {
+				t.Helper()
+				for _, fact := range diagnostic {
+					if !regexp.MustCompile(fact.pattern).MatchString(text) {
+						t.Errorf("%s omits %s (%s): %q", surface, fact.name, fact.pattern, text)
+					}
+				}
+			}
+			assertDiagnostic("response", message)
+			if lines := logged.lines("level=WARN"); len(lines) != 1 {
+				t.Errorf("got %d Dispatch failure warnings for %s, want one", len(lines), artifact)
+			} else {
+				assertDiagnostic("log record", lines[0])
+			}
+			if !errors.Is(readErr, pgx.ErrNoRows) {
+				t.Errorf("a failed Dispatch read left %q version %d, database read error %v, want no plan", storedArtifact, storedVersion, readErr)
+			}
+		})
+	}
+}
+
+func assertRegistrationWithElements(t *testing.T, answer *httptest.ResponseRecorder, facts *factRecorder) {
+	t.Helper()
+	if answer.Code != http.StatusOK {
+		t.Fatalf("register version 1 = %d %s, want 200", answer.Code, answer.Body)
+	}
+	body := answer.Body.String()
+	var registered PlanRegisterResponse
+	decodeInto(t, answer, &registered)
+	added, needs := []string{"default"}, []string{}
+	if want := (RegisteredPlan{
+		Version: 1,
+		Added:   &added,
+		Tasks:   []RegisteredTask{{ID: "default", Steps: []string{}, Needs: &needs}},
+	}); !reflect.DeepEqual(registered.Plan, want) {
+		t.Errorf("registered plan = %s, want version 1 adding one task default with no steps or needs", body)
 	}
 	got := facts.recorded()
 	if len(got) != 1 {
@@ -716,8 +1069,8 @@ func TestAVersionWithElementsAnswersItsOneTask(t *testing.T) {
 	}
 	given, ok := got[0].(intake.PlanGiven)
 	want := []plan.Element{{ID: "t1", Of: "default", Under: "default"}, {ID: "t2", Of: "default", Under: "default"}, {ID: "t3", Of: "default", Under: "default"}}
-	if !ok || len(given.Plan.Tasks) != 1 || given.Plan.Tasks[0].ID != plan.DefaultTask || given.Plan.Tasks[0].Text != "Ship the parser." || !reflect.DeepEqual(given.Plan.Elements, want) {
-		t.Fatalf("the fact of version 1 = %#v, want the one task default, its own text alone, and the elements %+v", got[0], want)
+	if !ok || len(given.Plan.Tasks) != 1 || given.Plan.Tasks[0].ID != "default" || given.Plan.Tasks[0].Text != "Ship the parser." || !reflect.DeepEqual(given.Plan.Elements, want) {
+		t.Errorf("the fact of version 1 = %#v, want the one task default, its own text alone, and the elements %+v", got[0], want)
 	}
 }
 
@@ -787,6 +1140,7 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 }
 
 func TestRegisterPlanRequiresPreparationBeforeADependentReviewer(t *testing.T) {
+	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
 	const child = "LEGION-209"
@@ -864,6 +1218,7 @@ func TestRegisterPlanNamesTheTasksItsVersionAdds(t *testing.T) {
 }
 
 func TestRegisterPlanCanAddAndRetextAnImplementerWithoutAReader(t *testing.T) {
+	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
 	a := taskBlock("a", "implementer reviewer")

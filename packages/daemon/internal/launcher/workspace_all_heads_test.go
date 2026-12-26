@@ -5,11 +5,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
@@ -32,10 +34,20 @@ type allHeadsDisk struct {
 
 func requireAllHeadsGit(t *testing.T) {
 	t.Helper()
-	if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
-		testskip.SkipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %v: %s",
-			err, strings.TrimSpace(string(out)))
+	allHeadsGit.once.Do(func() {
+		if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
+			allHeadsGit.refusal = fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+	})
+	if allHeadsGit.refusal != "" {
+		testskip.SkipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %s",
+			allHeadsGit.refusal)
 	}
+}
+
+var allHeadsGit struct {
+	once    sync.Once
+	refusal string
 }
 
 func newAllHeadsDisk(t *testing.T) *allHeadsDisk {
