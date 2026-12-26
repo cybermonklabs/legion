@@ -15,6 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +
 			"Send a summary and the verdict, commit, return_to and failed_tasks where the role calls for them. " +
 			"A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. " +
+			"Fields shown as Markdown, including text entries in proof, obey the body limits and cannot contain an ask block. " +
 			"Dispatch writes the receipt, any handoff, and one workflow.report.accepted event together. An identical report returns the same receipt " +
 			"even after the launch ends or the Idempotency-Key expires. An accepted or applied report cannot be replaced. " +
 			"After a return, the current launch can submit a correction with after_receipt set to the returned receipt's ID.",
@@ -23,6 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		BodyLimit: handoffBodyLimit, Scope: scopeProject, ProjectOf: projectPathIssue, NoCommand: "program-only:run-report",
 		Replay: replayRecovered(s, s.replayRunReport),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
-			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal},
+			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal,
+			valuePastBoundRefusal, bodyDecisionBlockRefusal},
 	}
 })

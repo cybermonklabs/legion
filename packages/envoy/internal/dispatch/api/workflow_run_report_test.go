@@ -88,7 +88,11 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	const session = "ses-reporting-worker"
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	const ordinaryBody = "{\n  \"summary\": \"An ordinary handoff, not a completion\"\n}"
-	const reportBody = "{\n  \"summary\": \"Ready for review\",\n  \"waits_for\": [\"readiness review\"]\n}"
+	const reportBody = `{
+  "summary": "Ready for review",
+  "waits_for": ["readiness review"],
+  "proof": [{"example":":::ask{urgency=\"med\"}\nWhich input should we use?\n:::"}]
+}`
 	worker := newBrokerCaller(t)
 	workerToken := liveNamedToken(worker.jkt)
 	workerToken.Session = session
@@ -194,6 +198,19 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		if got.Code != refused.status {
 			t.Errorf("%s: status=%d body=%s, want %d", refused.name, got.Code, got.Body.String(), refused.status)
 		}
+	}
+	for _, blockedBody := range []string{
+		`{"summary":":::ask{urgency=\"med\"}\nWhich input should we use?\n:::"}`,
+		`{"proof":[{"title":"Build log"},":::ask{urgency=\"med\"}\nWhich input should we use?\n:::"]}`,
+	} {
+		reply := wantStatus(t, "refuse an ask block in rendered handoff text",
+			writeReport(path, withFields(report, map[string]any{"body": blockedBody}), ""), http.StatusBadRequest)
+		if got := decodeBody[refusalAnswer](t, reply).Code; got != "DECISION_BLOCK_IN_BODY" {
+			t.Fatalf("report refusal = %q, want DECISION_BLOCK_IN_BODY: %s", got, reply.Body.String())
+		}
+	}
+	if got := reportEvents(); got != 0 {
+		t.Fatalf("refused reports appended %d acceptance events, want 0", got)
 	}
 	if got := rig.serve(reportRequest(other, "other-worker", path, report, "")); got.Code != http.StatusForbidden {
 		t.Errorf("another proven worker's report: status=%d body=%s, want 403", got.Code, got.Body.String())
