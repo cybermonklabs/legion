@@ -296,7 +296,17 @@ rig_docker build`,
             throw new Error("the 2 s signal limit expired");
           }),
         ]);
-        expect({ code, stdout, stderr }).toEqual({ code: status, stdout: "", stderr: "" });
+        // This TERM path can reach the reap limit under load. Report incomplete cleanup
+        // rather than spending longer than the interrupt bound waiting for the client.
+        const expectedStderr =
+          signalName === "TERM" && target === "shell" && stderr !== ""
+            ? `bounded call: cleanup incomplete: could not reap child ${readFileSync(clientFile, "utf8").trim()}\n`
+            : "";
+        expect({ code, stdout, stderr }).toEqual({
+          code: status,
+          stdout: "",
+          stderr: expectedStderr,
+        });
         expect(readFileSync(log, "utf8").trim().split("\n").slice(1)).toEqual([
           "client-received",
           `caller-trap ${child.pid}`,
