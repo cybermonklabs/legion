@@ -2,7 +2,7 @@
   "sources": {
     "packages/contracts/scripts/gen-daemon-schema-key-paths.ts": "4142d6ff8a8c1627",
     "packages/contracts/src/legion-api-key-paths.ts": "71b5b69f4446e1ba",
-    "packages/contracts/src/legion-api.ts": "50d79a5dee2c52cb",
+    "packages/contracts/src/legion-api.ts": "ac2a471bc2a0bb13",
     "packages/contracts/src/legion-claim-recovery.ts": "388035738d7a0cdf"
   },
   "answers": {
