@@ -174,6 +174,53 @@ func TestRequestGateComparesAllowAppScope(t *testing.T) {
 	}
 }
 
+// The gate builds its request cases for the host the stack serves, so that a proxied profile's
+// cases reach a decision instead of stopping at its kind's host check. A local stack binds a
+// stand-in host, and until Inputs.RequestHost existed the cases always named api.github.com: on
+// such a stack every case of such a profile answered 403 AIRLOCK_NOT_ALLOWED on both sides, which
+// agrees without either side deciding anything. The empty value is the production default and
+// must keep naming api.github.com.
+func TestRequestGateBuildsItsCasesForTheServedHost(t *testing.T) {
+	const stand = "api.github.test"
+	fixture := func(t *testing.T, host string) Inputs {
+		t.Helper()
+		in := requestFixture(t, "FIRST_APP")
+		s := in.Set.Secrets["FIRST_APP_READ"]
+		s.Proxy = "github"
+		in.Profiles = policytest.Profiles(t, policytest.KindsFileOf(`[{"name":"github","hosts":["`+stand+`"],"ways":["mint"]}]`))
+		s.Profile.Allow = []proxyrules.Allow{{Method: "GET", PathPrefix: "/repos/"}}
+		in.Set.Secrets[s.Name] = s
+		in.RequestHost = host
+		return in
+	}
+	// The kind binds the stand-in alone, so the default host is refused by the rules before
+	// either side reads a policy: both answers are the same refusal and the gate reports none.
+	blind := requestGateReport(t, fixture(t, ""), nil, requestPrincipal)
+	if blind.ExitCode() != 0 || len(blind.Differences) != 0 {
+		t.Fatalf("the default host against a stand-in kind: %+v", blind)
+	}
+	// With the served host the same cases are admitted, so a converted fault has somewhere to
+	// show. Without this, reverting the host would change nothing any case observes.
+	served := fixture(t, stand)
+	if r := requestGateReport(t, served, nil, requestPrincipal); r.ExitCode() != 0 || len(r.Differences) != 0 {
+		t.Fatalf("the served host, equivalent fixture: %+v", r)
+	}
+	r := requestGateReport(t, served, func(rows *policyrev.Rows) {
+		changeProfile(t, rows, "FIRST_APP_READ", func(p *policyrev.ProfileRow) { p.Allow = json.RawMessage(`[]`) })
+	}, requestPrincipal)
+	if r.ExitCode() != 1 || !slices.ContainsFunc(r.Differences, func(d Difference) bool {
+		return d.Case.Variant == "repository" && d.Case.Request.Host == stand && strings.Contains(d.After, "not allowed by the profile")
+	}) {
+		t.Fatalf("a converted fault on the served host went unreported: %+v", r)
+	}
+	// The same fault with the default host is invisible, which is the whole finding.
+	if blindFault := requestGateReport(t, fixture(t, ""), func(rows *policyrev.Rows) {
+		changeProfile(t, rows, "FIRST_APP_READ", func(p *policyrev.ProfileRow) { p.Allow = json.RawMessage(`[]`) })
+	}, requestPrincipal); blindFault.ExitCode() != 0 || len(blindFault.Differences) != 0 {
+		t.Fatalf("the default host saw a fault it cannot reach: %+v", blindFault)
+	}
+}
+
 func TestRequestGateOwnerOnlyRoute(t *testing.T) {
 	in := requestFixture(t, "FIRST_APP")
 	r := requestGateReport(t, in, func(rows *policyrev.Rows) {
