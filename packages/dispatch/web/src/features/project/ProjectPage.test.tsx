@@ -586,6 +586,19 @@ test("an old Delivery or Pipeline tab address opens on Issues, even with an arch
   }
 });
 
+test("the Overview tab opens the Overview for this project", async () => {
+  const user = userEvent.setup();
+  const page = renderPage("/projects/CORE/issues");
+  try {
+    await user.click(await screen.findByRole("tab", { name: "Overview" }));
+    expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/overview");
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "Overview" })).toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
 test("any other failure of the source lookup is shown, never silently turned into Issues", async () => {
   const page = renderPage("/projects/CORE", undefined, "alice", 0, new ApiError(500, {}));
   try {

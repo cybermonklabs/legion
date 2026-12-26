@@ -1,13 +1,25 @@
-import type { ReactNode } from "react";
+import { Button, Field, Input } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
+import { type FormEvent, type ReactNode, useState } from "react";
 
+import { projectsQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { ShowMore } from "../../components/ShowMore";
+import { useAddressParams, useAddressUpdate } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault, linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  calloutWarningBg,
+  calloutWarningBorder,
+  calloutWarningText,
+  linkHoverText,
+  linkText,
+  textPrimaryOnCanvas,
+} from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { Claimed, Gaps, pageGaps, unsaidGaps } from "./claims";
+import { Claimed, pageGaps, unsaidGaps } from "./claims";
 import { useOverviewRead } from "./overview-reads";
 import type { Coverage, IssueRow, OverviewRead } from "./overview-shape";
 
@@ -27,13 +39,24 @@ function UtcTime({ at }: { at: string }): ReactNode {
   const parsed = Date.parse(at);
   if (Number.isNaN(parsed)) return <span>{at}</span>;
   return (
-    <time dateTime={at} title={`${new Date(parsed).toISOString().replace("T", " ").slice(0, 19)} UTC`}>
+    <time
+      dateTime={at}
+      title={`${new Date(parsed).toISOString().replace("T", " ").slice(0, 19)} UTC`}
+    >
       {MINUTE.format(parsed)} UTC
     </time>
   );
 }
 
 function Period({ from, to }: { from: string; to: string }): ReactNode {
+  const start = Date.parse(from);
+  const end = Date.parse(to);
+  if (
+    Number.isFinite(start) &&
+    Number.isFinite(end) &&
+    Math.floor(start / 60_000) === Math.floor(end / 60_000)
+  )
+    return <UtcTime at={to} />;
   return (
     <span>
       <UtcTime at={from} /> to <UtcTime at={to} />
@@ -41,17 +64,88 @@ function Period({ from, to }: { from: string; to: string }): ReactNode {
   );
 }
 
-/** One state card: its label, its figure, and under it what that figure's own card adds. */
+function CheckpointControl({
+  at,
+  end,
+  selected,
+  apply,
+}: {
+  at: string;
+  end: string;
+  selected: boolean;
+  apply: (since: string | null) => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState("");
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value = new FormData(event.currentTarget).get("since");
+    const since = typeof value === "string" && value !== "" ? Date.parse(`${value}Z`) : NaN;
+    if (!Number.isFinite(since) || since >= Date.parse(end)) {
+      setError("Enter a UTC time before the end of the selected period.");
+      return;
+    }
+    apply(new Date(since).toISOString());
+    setOpen(false);
+  }
+  return (
+    <div className="max-w-full">
+      <Button
+        aria-expanded={open}
+        onClick={() => {
+          setOpen(!open);
+          setError("");
+        }}
+        type="button"
+      >
+        Edit checkpoint
+      </Button>
+      {open && (
+        <form
+          className={`mt-2 space-y-2 rounded-md border p-3 text-sm ${borderDefault}`}
+          onSubmit={submit}
+        >
+          <Field label="Checkpoint (UTC)">
+            <Input
+              defaultValue={new Date(at).toISOString().slice(0, 23)}
+              name="since"
+              required
+              step="0.001"
+              type="datetime-local"
+            />
+          </Field>
+          {error && <p role="alert">{error}</p>}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" type="submit">
+              Apply checkpoint
+            </Button>
+            {selected && (
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  apply(null);
+                  setOpen(false);
+                }}
+              >
+                Use default
+              </Button>
+            )}
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
 function Card({
-  detail,
+  children,
   href,
   label,
-  value,
 }: {
-  detail?: ReactNode;
+  children: ReactNode;
   href?: string;
   label: string;
-  value: ReactNode;
 }): ReactNode {
   return (
     <div className={`rounded-lg border p-4 ${borderDefault}`} data-overview-card={label}>
@@ -64,77 +158,72 @@ function Card({
           </a>
         )}
       </dt>
-      <dd className={`mt-1 text-[15px] font-semibold ${textPrimaryOnCanvas}`}>
-        {value}
-        {detail !== undefined && (
-          <div className={`mt-1 text-sm font-normal ${textMutedOnCanvas}`}>{detail}</div>
-        )}
-      </dd>
+      <dd className={`mt-1 text-sm font-semibold ${textPrimaryOnCanvas}`}>{children}</dd>
     </div>
   );
 }
 
-/**
- * Section one: the five state cards, in this order — Done since the checkpoint, In production,
- * Not merged, Open work, Should move and does not. Each card holds its figure's totals, and no
- * other card or list repeats one of its numbers.
- */
+function CardDetail({ children }: { children: ReactNode }): ReactNode {
+  return <div className={`mt-1 text-sm font-normal ${textMutedOnCanvas}`}>{children}</div>;
+}
+
 function StateCards({ read, said }: { read: OverviewRead; said: readonly string[] }): ReactNode {
   const { asOf, checkpoint, claims } = read;
-  const productionGap = unsaidGaps(claims.production, said);
+  const productionGap =
+    claims.production.state === "unknown"
+      ? [claims.production.detail].filter((detail) => detail !== null)
+      : unsaidGaps(claims.production, said);
   return (
     <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3" data-overview-cards="">
-      <Card
-        detail={<Period from={checkpoint} to={asOf} />}
-        href="#overview-done"
-        label="Done since the checkpoint"
-        value={
-          <Claimed claim={claims.merged} figure="merged" value={read.done}>
-            {({ finished, merged }) =>
-              `${COUNT.format(merged)} pull requests merged, ${COUNT.format(finished)} issues done`
-            }
+      <Card href="#overview-done" label="Done since the checkpoint">
+        <Claimed claim={claims.merged} figure="merged" value={read.done}>
+          {({ finished, merged }) =>
+            `${COUNT.format(merged)} pull request${merged === 1 ? "" : "s"} merged, ${COUNT.format(finished)} issue${finished === 1 ? "" : "s"} done`
+          }
+        </Claimed>
+      </Card>
+      <Card label="In production">
+        <Claimed
+          claim={claims.production}
+          figure="production"
+          reasonInline={false}
+          value={read.production}
+        >
+          {({ inProduction, partly, waiting }) =>
+            `${COUNT.format(inProduction)} merges live, ${COUNT.format(partly)} partly, ${COUNT.format(waiting)} waiting for a deploy`
+          }
+        </Claimed>
+        <CardDetail>
+          <Claimed claim={claims.production} figure="production" quiet value={read.production}>
+            {({ newestDeployAt, notKnown, reasons }) => (
+              <>
+                of the merges <Period from={checkpoint} to={asOf} />
+                {newestDeployAt !== null && (
+                  <>
+                    {" "}
+                    · newest deploy <UtcTime at={newestDeployAt} />
+                  </>
+                )}
+                {notKnown > 0 && (
+                  <p data-production-not-known={notKnown}>
+                    Not known for {COUNT.format(notKnown)}:{" "}
+                    {(reasons ?? [])
+                      .map(({ merges, reason }) => `${reason} (${COUNT.format(merges)})`)
+                      .join("; ")}
+                    .
+                  </p>
+                )}
+              </>
+            )}
           </Claimed>
-        }
-      />
-      <Card
-        detail={
-          <>
-            <Claimed claim={claims.production} figure="production" quiet value={read.production}>
-              {({ newestDeployAt, notKnown, reasons }) => (
-                <>
-                  of the merges <Period from={checkpoint} to={asOf} />
-                  {newestDeployAt !== null && (
-                    <>
-                      {" · newest deploy "}
-                      <UtcTime at={newestDeployAt} />
-                    </>
-                  )}
-                  {notKnown > 0 && (
-                    <p data-production-not-known={notKnown}>
-                      Not known for {COUNT.format(notKnown)}:{" "}
-                      {(reasons ?? [])
-                        .map(({ merges, reason }) => `${reason} (${COUNT.format(merges)})`)
-                        .join("; ")}
-                      .
-                    </p>
-                  )}
-                </>
-              )}
-            </Claimed>
-            {productionGap.length > 0 && <p data-production-gap="">{productionGap.join(" ")}</p>}
-          </>
-        }
-        label="In production"
-        value={
-          <Claimed claim={claims.production} figure="production" value={read.production}>
-            {({ inProduction, partly, waiting }) =>
-              `${COUNT.format(inProduction)} merges live, ${COUNT.format(partly)} partly, ${COUNT.format(waiting)} waiting for a deploy`
-            }
-          </Claimed>
-        }
-      />
-      <Card
-        detail={
+          {productionGap.length > 0 && <p data-production-gap="">{productionGap.join(" ")}</p>}
+        </CardDetail>
+      </Card>
+      <Card href="#overview-not-merged" label="Not merged">
+        <Claimed claim={claims.openPulls} figure="openPulls" value={read.notMerged}>
+          {({ total }) => `${COUNT.format(total)} open pull requests`}
+        </Claimed>
+        <CardDetail>
           <Claimed claim={claims.openPulls} figure="openPulls" quiet value={read.notMerged}>
             {({ groups }) => (
               <ul aria-label="Why the open pull requests are not merged">
@@ -153,28 +242,22 @@ function StateCards({ read, said }: { read: OverviewRead; said: readonly string[
               </ul>
             )}
           </Claimed>
-        }
-        href="#overview-not-merged"
-        label="Not merged"
-        value={
-          <Claimed claim={claims.openPulls} figure="openPulls" value={read.notMerged}>
-            {({ total }) => `${COUNT.format(total)} open pull requests`}
-          </Claimed>
-        }
-      />
-      <Card
-        detail={<UtcTime at={asOf} />}
-        label="Open work"
-        value={
-          <Claimed claim={claims.counts} figure="counts" value={read.openWork}>
-            {({ blocked, open }) =>
-              `${COUNT.format(open)} open issues with recorded activity, ${COUNT.format(blocked)} blocked`
-            }
-          </Claimed>
-        }
-      />
-      <Card
-        detail={
+        </CardDetail>
+      </Card>
+      <Card label="Open work">
+        <Claimed claim={claims.counts} figure="counts" value={read.openWork}>
+          {({ blocked, open }) =>
+            `${COUNT.format(open)} open issues with recorded activity, ${COUNT.format(blocked)} blocked`
+          }
+        </Claimed>
+      </Card>
+      <Card label="Should move, does not">
+        <Claimed claim={claims.shouldMove} figure="shouldMove" value={read.shouldMove}>
+          {({ count }) =>
+            `${COUNT.format(count)} critical or high issue${count === 1 ? "" : "s"} nobody moves`
+          }
+        </Claimed>
+        <CardDetail>
           <Claimed claim={claims.shouldMove} figure="shouldMove" quiet value={read.shouldMove}>
             {({ unclaimed }) => (
               <>
@@ -183,19 +266,45 @@ function StateCards({ read, said }: { read: OverviewRead; said: readonly string[
               </>
             )}
           </Claimed>
-        }
-        label="Should move, does not"
-        value={
-          <Claimed claim={claims.shouldMove} figure="shouldMove" value={read.shouldMove}>
-            {({ count }) => `${COUNT.format(count)} critical or high issues nobody moves`}
-          </Claimed>
-        }
-      />
+        </CardDetail>
+      </Card>
     </dl>
   );
 }
 
 const FOLDED_TITLES = 3;
+
+function PullLink({
+  href,
+  number,
+  repository,
+  title,
+}: {
+  href: string;
+  number: number;
+  repository: string;
+  title: string | null;
+}): ReactNode {
+  const identity = `${repository} #${number}`;
+  return (
+    <>
+      <a className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`} href={href}>
+        {title || identity}
+      </a>
+      {title && (
+        <>
+          {" "}
+          <span
+            className={`text-xs [overflow-wrap:anywhere] ${textMutedOnCanvas}`}
+            data-pull-number=""
+          >
+            {identity}
+          </span>
+        </>
+      )}
+    </>
+  );
+}
 
 /**
  * One issue row: its key and title, its own merges and their newest time, its own open pull
@@ -203,13 +312,7 @@ const FOLDED_TITLES = 3;
  * folded after the third. Every number is the row's own; the cards keep the totals, and each
  * number is rendered through its figure's claim rather than from a missing value.
  */
-function Row({
-  claims,
-  row,
-}: {
-  claims: OverviewRead["claims"];
-  row: IssueRow;
-}): ReactNode {
+function Row({ claims, row }: { claims: OverviewRead["claims"]; row: IssueRow }): ReactNode {
   // The server sends a list it did not read as null, so the row reads through it rather
   // than dereferencing it: a merge row leaves openByReason unset, which arrives as null.
   const pulls = row.pulls ?? [];
@@ -222,9 +325,14 @@ function Row({
         </a>
         {row.title !== null && ` · ${row.title}`}
       </p>
-      <p className={`text-sm ${textMutedOnCanvas}`}>
-        <Claimed claim={claims.finished} figure="finished" quiet value={row.done === true ? true : null}>
-          {() => <>done · </>}
+      <p className={`flex flex-wrap gap-x-2 text-sm ${textMutedOnCanvas}`}>
+        <Claimed
+          claim={claims.finished}
+          figure="finished"
+          quiet
+          value={row.done === true ? true : null}
+        >
+          {() => (row.merges !== null && claims.merged.state !== "unknown" ? "done ·" : "done")}
         </Claimed>
         <Claimed claim={claims.merged} figure="merged" quiet value={row.merges}>
           {(merges) => (
@@ -240,9 +348,7 @@ function Row({
           )}
         </Claimed>
         {claims.agentHours.state !== "unknown" && row.agentMs === null ? (
-          <span data-row-hours="none">
-            {" · agent hours not known: no agent records for this tree in the window"}
-          </span>
+          <span data-row-hours="none">Agent hours not known for this issue</span>
         ) : (
           <Claimed
             claim={claims.agentHours}
@@ -250,12 +356,7 @@ function Row({
             quiet={claims.agentHours.state === "unknown"}
             value={row.agentMs}
           >
-            {(ms) => (
-              <span data-row-hours={ms}>
-                {" · "}
-                {HOURS.format(ms / 3_600_000)} agent hours
-              </span>
-            )}
+            {(ms) => <span data-row-hours={ms}>{HOURS.format(ms / 3_600_000)} agent hours</span>}
           </Claimed>
         )}
       </p>
@@ -276,9 +377,7 @@ function Row({
         <ul className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           {pulls.slice(0, FOLDED_TITLES).map((pull) => (
             <li data-merged-pull={`${pull.repository}#${pull.number}`} key={pull.href}>
-              <a className={`${linkText} ${linkHoverText}`} href={pull.href}>
-                {pull.title ?? `${pull.repository} #${pull.number}`}
-              </a>
+              <PullLink {...pull} />
             </li>
           ))}
         </ul>
@@ -286,13 +385,13 @@ function Row({
       {rest.length > 0 && (
         <details data-row-more={row.key}>
           {/* The line above gives the whole count, so this names only the titles it hides. */}
-          <summary className={`text-sm ${linkText}`}>{`Show ${COUNT.format(rest.length)} more`}</summary>
+          <summary
+            className={`text-sm ${linkText}`}
+          >{`Show ${COUNT.format(rest.length)} more`}</summary>
           <ul className={`text-sm ${textMutedOnCanvas}`}>
             {rest.map((pull) => (
               <li data-merged-pull={`${pull.repository}#${pull.number}`} key={pull.href}>
-                <a className={`${linkText} ${linkHoverText}`} href={pull.href}>
-                  {pull.title ?? `${pull.repository} #${pull.number}`}
-                </a>
+                <PullLink {...pull} />
               </li>
             ))}
           </ul>
@@ -306,17 +405,23 @@ function Row({
 function IssueRows({ read, onMore }: { onMore: () => void; read: OverviewRead }): ReactNode {
   return (
     <section aria-label="What the agents worked on since the checkpoint" id="overview-rows">
-      <h2 className={`mt-6 text-[17px] font-semibold ${textPrimaryOnCanvas}`}>
+      <h2 className={`mt-6 text-xl font-semibold ${textPrimaryOnCanvas}`}>
         What the agents worked on since the checkpoint
       </h2>
       <p className={`text-sm ${textMutedOnCanvas}`}>
-        <Claimed claim={read.claims.agentHours} figure="agentHours" value={read.checkpoint}>
-          {(at) => (
-            <>
-              Agent hours of each tree, <Period from={at} to={read.asOf} />.
-            </>
-          )}
-        </Claimed>
+        {read.claims.agentHours.state === "unknown" && read.claims.agentHours.detail !== null ? (
+          <span data-claim="unknown" data-figure="agentHours">
+            {read.claims.agentHours.detail}
+          </span>
+        ) : (
+          <Claimed claim={read.claims.agentHours} figure="agentHours" value={read.checkpoint}>
+            {(at) => (
+              <>
+                Agent hours of each tree, <Period from={at} to={read.asOf} />.
+              </>
+            )}
+          </Claimed>
+        )}
       </p>
       {/* Null is "nothing read this list", which the claim explains; an empty list is a source
           that answered and named no row. The two must not read the same. */}
@@ -346,7 +451,7 @@ function Lists({ read, onMore }: { onMore: () => void; read: OverviewRead }): Re
   return (
     <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
       <section aria-label="Done" id="overview-done">
-        <h2 className={`text-[17px] font-semibold ${textPrimaryOnCanvas}`}>Done</h2>
+        <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Done</h2>
         {read.doneByIssue === null ? (
           <p className={`text-sm ${textMutedOnCanvas}`} data-done-list="unread">
             The Done list was not read.
@@ -387,8 +492,14 @@ function Lists({ read, onMore }: { onMore: () => void; read: OverviewRead }): Re
         <ShowMore fetching={false} hasMore={read.doneHaveMore} onFetch={onMore} />
       </section>
       <section aria-label="Not merged" id="overview-not-merged">
-        <h2 className={`text-[17px] font-semibold ${textPrimaryOnCanvas}`}>Not merged</h2>
-        <Claimed block claim={read.claims.openPulls} figure="openPulls" quiet value={read.notMerged}>
+        <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Not merged</h2>
+        <Claimed
+          block
+          claim={read.claims.openPulls}
+          figure="openPulls"
+          quiet
+          value={read.notMerged}
+        >
           {({ groups }) =>
             (groups ?? []).length === 0 ? (
               <EmptyState
@@ -415,12 +526,8 @@ function Lists({ read, onMore }: { onMore: () => void; read: OverviewRead }): Re
                           data-open-pull={`${pull.repository}#${pull.number}`}
                           key={pull.href}
                         >
-                          <a className={`${linkText} ${linkHoverText}`} href={pull.href}>
-                            {pull.title ?? `${pull.repository} #${pull.number}`}
-                          </a>
-                          {pull.hold !== null && (
-                            <span className={textMutedOnCanvas}> · {pull.hold}</span>
-                          )}
+                          <PullLink {...pull} />
+                          {pull.hold && <span className={textMutedOnCanvas}> · {pull.hold}</span>}
                         </li>
                       ))}
                     </ul>
@@ -436,29 +543,111 @@ function Lists({ read, onMore }: { onMore: () => void; read: OverviewRead }): Re
   );
 }
 
-/** The claims the page shows, in page order, so it can state each gap once. */
-export function shownClaims(read: OverviewRead): Coverage[] {
-  const { claims } = read;
-  // Production is left out on purpose: its card states its own gap, so the line would repeat it.
-  return [claims.merged, claims.finished, claims.openPulls, claims.counts, claims.shouldMove, claims.agentHours];
-}
+const countingNotes = [
+  "A merge counts under the issue it belongs to now, even if it belonged to another issue when it merged.",
+  "An issue that inherits its priority is not counted under Should move.",
+];
 
-/** The page, from one read: the state cards, the issue rows, then Done beside Not merged. */
-export function OverviewView({ onMore, read }: { onMore: () => void; read: OverviewRead }): ReactNode {
-  const shown = shownClaims(read);
+export function OverviewView({
+  onMore,
+  read,
+  projectName,
+  inProject = false,
+  selected = false,
+  onCheckpoint,
+}: {
+  onMore: () => void;
+  read: OverviewRead;
+  projectName?: string;
+  inProject?: boolean;
+  selected?: boolean;
+  onCheckpoint?: (since: string | null) => void;
+}): ReactNode {
+  const { claims } = read;
+  const shown: Coverage[] = [
+    claims.merged,
+    claims.finished,
+    claims.openPulls,
+    claims.counts,
+    claims.shouldMove,
+    claims.agentHours,
+  ];
+  const gaps = pageGaps(shown);
+  const notes = gaps.filter((gap) => countingNotes.includes(gap));
+  const notices = gaps.filter(
+    (gap) => !countingNotes.includes(gap) && !gap.startsWith("Issues as of ")
+  );
+  const Heading = inProject ? "h2" : "h1";
+  const stale = notices.find((notice) => notice.startsWith("The issue data is out of date"));
+  const otherNotices = notices.filter((notice) => notice !== stale);
   return (
     <section aria-label="Overview" data-overview-ready="">
-      <StateCards read={read} said={pageGaps(shown)} />
-      <Gaps claims={shown} />
+      <header className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <Heading className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Overview</Heading>
+          <p className={`text-sm ${textMutedOnCanvas}`} data-overview-period="">
+            {projectName && <>{projectName} · </>}
+            <Period from={read.checkpoint} to={read.asOf} />
+          </p>
+        </div>
+        {onCheckpoint && (
+          <CheckpointControl
+            at={read.checkpoint}
+            end={read.asOf}
+            selected={selected}
+            apply={onCheckpoint}
+          />
+        )}
+      </header>
+      <StateCards read={read} said={gaps} />
+      {claims.counts.through !== null && (
+        <p className={`mt-3 text-sm ${textMutedOnCanvas}`}>
+          Issues as of <UtcTime at={claims.counts.through} />.
+          {claims.openPulls.state !== "unknown" && " Pull requests are read when the page loads."}
+        </p>
+      )}
+      {stale && (
+        <p
+          className={`mt-3 rounded-md border px-3 py-2 text-sm ${calloutWarningBg} ${calloutWarningBorder} ${calloutWarningText}`}
+          role="alert"
+        >
+          {stale}
+        </p>
+      )}
+      {otherNotices.length > 0 && (
+        <p className={`mt-2 text-sm ${textMutedOnCanvas}`} data-gaps={otherNotices.length}>
+          {otherNotices.join(" ")}
+        </p>
+      )}
+      {notes.length > 0 && (
+        <details className={`mt-2 text-sm ${textMutedOnCanvas}`}>
+          <summary className="cursor-pointer">How these are counted</summary>
+          <ul className="ml-4 mt-1 list-disc">
+            {notes.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
+        </details>
+      )}
       <IssueRows onMore={onMore} read={read} />
       <Lists onMore={onMore} read={read} />
     </section>
   );
 }
 
-export function OverviewPage(): ReactNode {
-  useDocumentTitle("Overview · Dispatch");
-  const { data, error, isError, isPending, project, refetch } = useOverviewRead();
+export function OverviewPage({ project: projectTab }: { project?: string } = {}): ReactNode {
+  useDocumentTitle("Overview · Dispatch", projectTab === undefined);
+  const { data, error, isError, isPending, project, refetch } = useOverviewRead(projectTab);
+  const params = useAddressParams();
+  const update = useAddressUpdate();
+  const projects = useQuery({
+    ...projectsQuery(),
+    enabled: projectTab === undefined && project !== "",
+  });
+  const projectName =
+    projectTab === undefined
+      ? (projects.data?.find((candidate) => candidate.key === project)?.name ?? project)
+      : undefined;
   if (project === "") {
     return (
       <EmptyState
@@ -477,5 +666,20 @@ export function OverviewPage(): ReactNode {
       />
     );
   }
-  return <OverviewView onMore={() => void refetch()} read={data} />;
+  return (
+    <OverviewView
+      inProject={projectTab !== undefined}
+      onCheckpoint={(since) =>
+        update((current) => {
+          if (since === null) current.delete("since");
+          else current.set("since", since);
+          return current;
+        })
+      }
+      onMore={() => void refetch()}
+      {...(projectName === undefined ? {} : { projectName })}
+      read={data}
+      selected={params.has("since")}
+    />
+  );
 }

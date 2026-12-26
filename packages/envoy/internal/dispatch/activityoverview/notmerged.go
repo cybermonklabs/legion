@@ -67,7 +67,11 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 	// A pull can be attributed to one issue and linked from another whose prerequisite
 	// still blocks it. Keep both associations while counting the pull once.
 	var refs []delivery.PullRequestRef
-	byIssue := map[delivery.PullRequestRef][]string{}
+	type pullEvidence struct {
+		issues []string
+		title  *string
+	}
+	evidence := map[delivery.PullRequestRef]*pullEvidence{}
 	for _, key := range keys {
 		heads, err := o.Source.HeadsAttributedTo(ctx, o.Tables.queryer(), key, delivery.HeadAnswers{}, nil, nil)
 		if err != nil {
@@ -78,10 +82,13 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 				continue
 			}
 			ref := delivery.PullRequestRef{Repo: strings.ToLower(head.Repo), Number: head.Number}
-			if _, counted := byIssue[ref]; !counted {
+			pull := evidence[ref]
+			if pull == nil {
+				pull = &pullEvidence{title: pullTitle(head.Title)}
+				evidence[ref] = pull
 				refs = append(refs, ref)
 			}
-			byIssue[ref] = append(byIssue[ref], key)
+			pull.issues = append(pull.issues, key)
 		}
 	}
 	var reasons map[delivery.PullRequestRef]delivery.Held
@@ -91,10 +98,12 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 		}
 	}
 	for _, ref := range refs {
-		reason, hold := o.reasonOf(ref, byIssue[ref], blocked, reasons)
+		pull := evidence[ref]
+		reason, hold := o.reasonOf(ref, pull.issues, blocked, reasons)
 		groups[reason] = append(groups[reason], OpenPull{
 			Repository: ref.Repo,
 			Number:     ref.Number,
+			Title:      pull.title,
 			Href:       fmt.Sprintf("https://github.com/%s/pull/%d", ref.Repo, ref.Number),
 			Reason:     reason,
 			Hold:       &hold,

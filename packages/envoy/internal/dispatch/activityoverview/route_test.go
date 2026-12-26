@@ -158,6 +158,57 @@ func TestOverviewReadsDraftAndUnreadPullFacts(t *testing.T) {
 	}
 }
 
+func TestOverviewShowsPullTitlesOnlyForVisibleIssues(t *testing.T) {
+	database := storetest.Open(t)
+	seedOverviewRoute(t, database, `
+		insert into projects (key, name, default_assignee) values
+			('ROUTE', 'Visible project', $1), ('VAULT', 'Private project', 'vault-owner')`, overviewReader)
+	seedOverviewRoute(t, database, `
+		update projects set visibility = 'private', owner = 'vault-owner' where key = 'VAULT';
+		insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('ROUTE-1', 'ROUTE', 1, 'Visible issue', 'open', '{"kind":"user","id":"seed"}', 'a'),
+			('VAULT-1', 'VAULT', 1, 'Private issue', 'open', '{"kind":"user","id":"seed"}', 'a');
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key, title, event_at, checked_at, merged_at)
+		values ('acme/widgets', 61, 'head-61', 'merged', 'ROUTE-1', 'Public merged title', now(), now(), now()),
+		       ('acme/widgets', 62, 'head-62', 'open', 'ROUTE-1', 'Public open title', now(), now(), null),
+		       ('acme/widgets', 63, 'head-63', 'open', 'ROUTE-1', '', now(), now(), null),
+		       ('acme/widgets', 64, 'head-64', 'merged', 'VAULT-1', 'Private merged title', now(), now(), now()),
+		       ('acme/widgets', 65, 'head-65', 'open', 'VAULT-1', 'Private open title', now(), now(), null);
+		insert into pull_request_window_facts (repo, number, head_sha, draft)
+		values ('acme/widgets', 62, 'head-62', false), ('acme/widgets', 63, 'head-63', false),
+		       ('acme/widgets', 65, 'head-65', false);`)
+	fillOverview(t, database)
+	handler := mountOverview(t, database)
+	answer := readOverview(t, handler, "")
+	if answer.Rows == nil || len(*answer.Rows) != 1 || len((*answer.Rows)[0].Pulls) != 1 {
+		t.Fatalf("rows = %v, want the visible issue and its one merged pull", answer.Rows)
+	}
+	merged := (*answer.Rows)[0].Pulls[0]
+	if merged.Number != 61 || merged.Title == nil || *merged.Title != "Public merged title" {
+		t.Errorf("merged pull = %+v, want #61 with its stored title", merged)
+	}
+	if answer.NotMerged == nil || answer.NotMerged.Total != 2 {
+		t.Fatalf("open pulls = %v, want two visible pulls", answer.NotMerged)
+	}
+	open := make(map[int]*string)
+	for _, group := range answer.NotMerged.Groups {
+		for _, pull := range group.Rows {
+			open[pull.Number] = pull.Title
+		}
+	}
+	if title := open[62]; title == nil || *title != "Public open title" {
+		t.Errorf("open pull #62 title = %v, want its stored title", title)
+	}
+	if title, exists := open[63]; !exists || title != nil {
+		t.Errorf("untitled pull #63 = %v (%v), want a visible pull with no title", title, exists)
+	}
+	hidden := overviewRequest(t, handler, http.MethodGet, "/api/v2/overview?project=VAULT", "")
+	if hidden.Code != http.StatusNotFound || strings.Contains(hidden.Body.String(), "Private merged title") ||
+		strings.Contains(hidden.Body.String(), "Private open title") {
+		t.Errorf("private project answered %d %s, want 404 without pull titles", hidden.Code, hidden.Body.String())
+	}
+}
+
 type overviewPassTrace struct {
 	storetest.StatementGate
 	committed chan struct{}
@@ -312,6 +363,9 @@ func TestOverviewReportsRealCompletionsAndReopens(t *testing.T) {
 			if row.Done == nil || *row.Done || row.Merges == nil || *row.Merges != 1 {
 				t.Errorf("reopened issue = %+v, want one merge and done=false", row)
 			}
+			if row.Title == nil || *row.Title != "Merged and reopened" {
+				t.Errorf("reopened issue title = %v, want the title from its issue row", row.Title)
+			}
 		default:
 			t.Errorf("unexpected Overview row %s", row.Key)
 		}
@@ -379,8 +433,12 @@ func TestOverviewKeepsDependentFiguresUnknownUntilItsPopulationIsKnown(t *testin
 			return pass, pass.Behind
 		})
 		answer := readOverview(t, handler, "")
+		if counts := answer.Claims.Counts; counts.Detail == nil || counts.Through == nil ||
+			!strings.Contains(*counts.Detail, "is out of date (last updated "+counts.Through.UTC().Format("2 Jan 15:04")+" UTC)") {
+			t.Errorf("issue freshness = %+v, want a stale-data warning with its last update time", counts)
+		}
 		for label, claim := range overviewDependentClaims(answer) {
-			if claim.State == activityoverview.Complete || claim.Detail == nil || !strings.Contains(*claim.Detail, "last pass did not finish") {
+			if claim.State == activityoverview.Complete || claim.Detail == nil || !strings.Contains(*claim.Detail, "latest refresh failed") {
 				t.Errorf("%s = %+v, want the failed pass reflected in the claim", label, claim)
 			}
 		}

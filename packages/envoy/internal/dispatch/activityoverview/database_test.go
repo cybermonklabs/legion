@@ -563,8 +563,8 @@ func TestAFigureStatesTheAgeOfItsRowsRatherThanAssumingFreshness(t *testing.T) {
 		t.Errorf("claims.counts = %q over rows 90 minutes old, want partial: complete would claim the loop had just succeeded",
 			claim.State)
 	}
-	if claim.Detail == nil || !strings.Contains(*claim.Detail, "no deadline") {
-		t.Errorf("detail = %v, want it to say that no deadline makes the next pass sooner", claim.Detail)
+	if claim.Detail == nil || !strings.Contains(*claim.Detail, "Issues as of "+moment(passAt)) {
+		t.Errorf("detail = %v, want the last issue update time %s", claim.Detail, moment(passAt))
 	}
 	// The figure still carries its numbers: a stated age is not a silence.
 	if answer.OpenWork == nil || answer.OpenWork.Open != 1 {

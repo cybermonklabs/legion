@@ -70,7 +70,7 @@ func (p *pass) run(ctx context.Context) (backlog bool) {
 			slog.Error(passFailedLine, "timeout", PassTimeout.String(), "error", err)
 		}
 		p.behind = true
-		if noted := p.tables.recordFailure(ctx, saw, "its last pass did not finish", time.Now().UTC()); noted != nil {
+		if noted := p.tables.recordFailure(ctx, saw, "the latest refresh failed", time.Now().UTC()); noted != nil {
 			slog.Error("dispatch: the Overview could not record its failed pass", "error", noted)
 		}
 	default:

@@ -119,7 +119,7 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 var mergeInQuery = `
 	select ` + mergedColumns + ` from (
 		select distinct h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha,
-			h.merged_at, h.attribution_rule
+			h.merged_at, h.attribution_rule, h.title
 		from linked_pulls l
 		` + linkedHeadJoin + `
 		where lower(l.repo) = lower($2) and h.state = 'merged'

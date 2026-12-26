@@ -276,13 +276,9 @@ type HoursReader interface {
 // Reasons a figure is unknown where this deployment has no source of it. Each names what is
 // missing rather than leaving a zero that reads as a fact.
 const (
-	// pullsAbsent says why, not only that: the rows exist, in a store this server does not read.
-	pullsAbsent = "no source in Dispatch: the pull requests credited to these issues, what holds each open one " +
-		"and which running builds hold each merge are rows of the event store that this server does not read yet"
-	// hoursAbsent says why, not only that: an unexplained unknown reads as a fault, and the next
-	// reader goes looking for a reader of the transcript store that Dispatch does not have.
-	hoursAbsent = "no source in Dispatch: agent session times are in the transcript store, " +
-		"another database, which Dispatch's server does not read"
+	pullsAbsent      = "Pull request data is not available in Dispatch yet."
+	productionAbsent = "Dispatch cannot tell yet which merged changes are running."
+	hoursAbsent      = "Agent hours are not available in Dispatch yet."
 	// completionsAbsent says why the Done card shows nothing where no source of the completion
 	// evidence is configured: the figure is unknown, which an answered empty list is not.
 	completionsAbsent = "no source in Dispatch yet: what reached done in the period is read from the " +
@@ -368,12 +364,8 @@ func (r *Reader) assemble(ctx context.Context, selection Selection, pass Source,
 		return answer
 	}
 	issueData := gap(pass, "The issue data", time.Time{}, selection.To)
-	if pass.Observed.Before(selection.To) {
-		if issueData != "" {
-			issueData += " "
-		}
-		issueData += fmt.Sprintf("The issue data is what the pass of %s read. A change since then reaches these rows "+
-			"when the next pass commits, and no deadline makes that sooner.", moment(pass.Observed))
+	if pass.Observed.Before(selection.To) && issueData == "" {
+		issueData = fmt.Sprintf("Issues as of %s.", moment(pass.Observed))
 	}
 	answer.Claims.Counts = figure("Dispatch issues", selection.To, []Source{pass}, "", []string{issueData})
 	answer.OpenWork = &OpenWork{Open: counts.Open, Blocked: counts.Blocked}
@@ -485,7 +477,7 @@ func (r *Reader) readOpen(ctx context.Context, selection Selection, pass Source,
 		answer.NotMerged = &open
 	}
 	if r.Deploys == nil {
-		answer.Claims.Production = figure("deploy records", selection.To, nil, pullsAbsent, nil)
+		answer.Claims.Production = figure("deploy records", selection.To, nil, productionAbsent, nil)
 		return
 	}
 	production, err := r.Deploys.Production(ctx, selection)

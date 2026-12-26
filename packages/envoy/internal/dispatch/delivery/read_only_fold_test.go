@@ -211,6 +211,9 @@ func foldStoredAtWants() map[string][]foldStoredAt {
 }
 
 func foldHistories() []foldHistory {
+	sameHead := timed(credited(merged(head(5, sha("1")), "release", sha("m")), foldIssue), at(5), read(20))
+	retitled := sameHead
+	retitled.Title = "A new title on the same head"
 	return []foldHistory{
 		{"a writer's row and no answer", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
@@ -225,6 +228,11 @@ func foldHistories() []foldHistory {
 		{"an answer over a writer's read-through row of the same event", []foldStep{
 			readThrough(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
 			answered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(20))),
+		}},
+		{"a title change after two otherwise equal answers", []foldStep{
+			answered(sameHead),
+			answered(sameHead),
+			answered(retitled),
 		}},
 		{"an answer whose attribution was incomplete over a row attributed to an issue", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldLinkingIssue), at(1), read(10))),
@@ -563,8 +571,8 @@ func foldAnswerRuns(steps []foldStep) int {
 		}
 		for _, head := range step.pulls.Heads {
 			pull := fmt.Sprintf("%s#%d", strings.ToLower(head.Repo), head.Number)
-			answer := fmt.Sprintf("%s %s %s %s %s %t %s", head.Repo, head.HeadSHA, head.BaseRef, head.State,
-				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt))
+			answer := fmt.Sprintf("%s %s %s %s %s %t %s %q", head.Repo, head.HeadSHA, head.BaseRef, head.State,
+				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt), head.Title)
 			current, known := runs[pull]
 			switch {
 			case !known || current.answer != answer:

@@ -88,7 +88,8 @@ function read(change: Partial<OverviewRead> = {}): OverviewRead {
   };
 }
 
-const show = (value: OverviewRead) => render(<OverviewView onMore={() => undefined} read={value} />).container;
+const show = (value: OverviewRead) =>
+  render(<OverviewView onMore={() => undefined} read={value} />).container;
 
 const numbers = (text: string | null) =>
   (text?.match(/\d[\d,]*/g) ?? []).map((found) => found.replaceAll(",", ""));
@@ -105,10 +106,15 @@ describe("the Overview route's claim rules", () => {
       "Open work",
       "Should move, does not",
     ]);
-    const order = ["[data-overview-cards]", "#overview-rows", "#overview-done", "#overview-not-merged"].map(
-      (selector) => container.querySelector(selector) ?? expect.unreachable()
-    );
-    for (const [before, after] of order.slice(0, -1).map((node, i) => [node, order[i + 1]] as const)) {
+    const order = [
+      "[data-overview-cards]",
+      "#overview-rows",
+      "#overview-done",
+      "#overview-not-merged",
+    ].map((selector) => container.querySelector(selector) ?? expect.unreachable());
+    for (const [before, after] of order
+      .slice(0, -1)
+      .map((node, i) => [node, order[i + 1]] as const)) {
       expect(before.compareDocumentPosition(after as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
         Node.DOCUMENT_POSITION_FOLLOWING
       );
@@ -117,12 +123,87 @@ describe("the Overview route's claim rules", () => {
     expect(container.querySelectorAll('[role="tab"], [role="tablist"]')).toHaveLength(0);
   });
 
+  test("the period and figure explanations are readable at a glance", () => {
+    const base = read();
+    const container = show(
+      read({
+        checkpoint: "2026-12-26T01:58:01.000Z",
+        asOf: "2026-12-26T01:58:22.000Z",
+        claims: {
+          ...base.claims,
+          agentHours: {
+            ...base.claims.agentHours,
+            state: "unknown",
+            detail: "Agent hours are not available in Dispatch yet.",
+          },
+          merged: {
+            ...base.claims.merged,
+            state: "partial",
+            detail:
+              "A merge counts under the issue it belongs to now, even if it belonged to another issue when it merged.",
+          },
+          production: {
+            ...base.claims.production,
+            state: "unknown",
+            detail: "Dispatch cannot tell yet which merged changes are running.",
+          },
+        },
+        done: { merged: 2, finished: 1 },
+        production: null,
+        shouldMove: { count: 1, unclaimed: 2 },
+      })
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Overview");
+    expect(container.querySelector("[data-overview-period]")?.textContent).toBe(
+      "26 Dec, 01:58 UTC"
+    );
+    expect(container.textContent).toContain("2 pull requests merged, 1 issue done");
+    expect(container.textContent).toContain("1 critical or high issue nobody moves");
+    expect(container.querySelector('[data-figure="production"]')?.textContent).toBe("Unknown");
+    expect(container.querySelector("[data-production-gap]")?.textContent).toBe(
+      "Dispatch cannot tell yet which merged changes are running."
+    );
+    expect(container.querySelector('[data-figure="agentHours"]')?.textContent).toBe(
+      "Agent hours are not available in Dispatch yet."
+    );
+    expect(container.querySelector("details:has(> summary) > summary")?.textContent).toBe(
+      "How these are counted"
+    );
+    expect(container.querySelector("details")?.open).toBe(false);
+    expect(container.querySelector("details")?.textContent).toContain(
+      "A merge counts under the issue it belongs to now"
+    );
+  });
+
+  test("an empty hold does not add punctuation after a pull link", () => {
+    const base = read();
+    const open = base.notMerged ?? expect.unreachable();
+    const group = open.groups[0] ?? expect.unreachable();
+    const pull = group.rows[0] ?? expect.unreachable();
+    const container = show(
+      read({ notMerged: { ...open, groups: [{ ...group, rows: [{ ...pull, hold: "" }] }] } })
+    );
+    expect(container.querySelector("[data-open-pull]")?.textContent).toBe(
+      "Change one example/one #1"
+    );
+    const untitled = show(
+      read({
+        notMerged: { ...open, groups: [{ ...group, rows: [{ ...pull, hold: "", title: null }] }] },
+      })
+    );
+    expect(untitled.querySelector("[data-open-pull] a")?.textContent).toBe("example/one #1");
+    expect(untitled.querySelector("[data-open-pull] [data-pull-number]")).toBeNull();
+  });
+
   test("an unknown figure says Unknown and its reason, with no number and no time", () => {
     const detail = "The pull request data is not ready: its refresh failed.";
     const base = read();
     const container = show(
       read({
-        claims: { ...base.claims, openPulls: { ...base.claims.openPulls, detail, state: "unknown" } },
+        claims: {
+          ...base.claims,
+          openPulls: { ...base.claims.openPulls, detail, state: "unknown" },
+        },
         notMerged: null,
       })
     );
@@ -138,7 +219,9 @@ describe("the Overview route's claim rules", () => {
     const detail = "The work data is from 26 Dec 01:00 UTC: its refresh failed.";
     const base = read();
     const container = show(
-      read({ claims: { ...base.claims, counts: { ...base.claims.counts, detail, state: "partial" } } })
+      read({
+        claims: { ...base.claims, counts: { ...base.claims.counts, detail, state: "partial" } },
+      })
     );
     expect(container.querySelector("[data-gaps]")?.textContent).toContain(detail);
     expect((container.textContent ?? "").split(detail).length - 1).toBe(1);
@@ -151,7 +234,10 @@ describe("the Overview route's claim rules", () => {
     const base = read();
     const container = show(
       read({
-        claims: { ...base.claims, production: { ...base.claims.production, detail, state: "partial" } },
+        claims: {
+          ...base.claims,
+          production: { ...base.claims.production, detail, state: "partial" },
+        },
       })
     );
     expect(container.querySelector("[data-production-gap]")?.textContent).toBe(detail);
@@ -165,7 +251,7 @@ describe("the Overview route's claim rules", () => {
       read({ rows: [{ ...(base.rows?.[0] ?? expect.unreachable()), agentMs: null }] })
     );
     const cell = container.querySelector('[data-row-hours="none"]') ?? expect.unreachable();
-    expect(cell.textContent).toContain("agent hours");
+    expect(cell.textContent?.toLowerCase()).toContain("agent hours");
     expect(cell.textContent).toContain("not known");
     expect(cell.textContent).not.toMatch(/\d/);
     expect(container.textContent).not.toContain("0 agent hours");
@@ -175,7 +261,9 @@ describe("the Overview route's claim rules", () => {
     const container = show(read());
     const row = container.querySelector("[data-issue-row]") ?? expect.unreachable();
     expect(row.querySelector("[data-row-open]")?.textContent).toContain("Draft 4");
-    expect(row.querySelector('[data-row-hours="5400000"]')?.textContent).toContain("1.5 agent hours");
+    expect(row.querySelector('[data-row-hours="5400000"]')?.textContent).toContain(
+      "1.5 agent hours"
+    );
     const shown = row.querySelectorAll("[data-merged-pull]");
     const folded = row.querySelector("details")?.querySelectorAll("[data-merged-pull]") ?? [];
     expect(shown).toHaveLength(5);
@@ -217,6 +305,34 @@ describe("the Overview route's claim rules", () => {
     // none on a page whose lower cards carry no digit by design.
     expect(linked).toBeGreaterThan(1);
     expect(checked).toBeGreaterThan(1);
+  });
+  test("pull titles keep their searchable number and stale data is a warning", () => {
+    const base = read();
+    const container = show(
+      read({
+        claims: {
+          ...base.claims,
+          counts: {
+            ...base.claims.counts,
+            state: "partial",
+            detail:
+              "The issue data is out of date (last updated 26 Dec 01:00 UTC) because the latest refresh failed.",
+          },
+        },
+      })
+    );
+    const merged = container.querySelector("[data-merged-pull]") ?? expect.unreachable();
+    expect(merged.querySelector("a")?.textContent).toBe("Change 1");
+    expect(merged.querySelector("[data-pull-number]")?.textContent).toBe("example/one #1");
+    const open = container.querySelector("[data-open-pull]") ?? expect.unreachable();
+    expect(open.querySelector("a")?.textContent).toBe("Change one");
+    expect(open.querySelector("[data-pull-number]")?.textContent).toBe("example/one #1");
+    expect(container.querySelector("[data-issue-row] p:nth-child(2)")?.textContent).toContain(
+      "done ·"
+    );
+    const warning = container.querySelector('[role="alert"]') ?? expect.unreachable();
+    expect(warning.textContent).toContain("out of date (last updated 26 Dec 01:00 UTC)");
+    expect(warning.className).toContain("bg-callout-warning");
   });
   test("an unread list says it was not read; an empty one says there is nothing", () => {
     // Null is "nothing read this list"; an empty list is a source that answered and named no

@@ -100,7 +100,15 @@ export type InputProps = Omit<
   ComponentPropsWithRef<"input">,
   "aria-describedby" | "aria-invalid" | "children" | "className" | "id" | "style" | "type"
 > & {
-  readonly type?: "text" | "search" | "email" | "url" | "number" | "date" | "password";
+  readonly type?:
+    | "text"
+    | "search"
+    | "email"
+    | "url"
+    | "number"
+    | "date"
+    | "datetime-local"
+    | "password";
 };
 
 function assign<T>(ref: Ref<T> | undefined, node: T | null): void {

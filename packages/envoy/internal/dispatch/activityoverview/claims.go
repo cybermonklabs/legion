@@ -70,7 +70,7 @@ func gap(source Source, data string, from, to time.Time) string {
 	}
 	var parts []string
 	if source.Behind {
-		parts = append(parts, fmt.Sprintf("%s is from %s: %s.", data, moment(source.Observed), source.Reason))
+		parts = append(parts, fmt.Sprintf("%s is out of date (last updated %s) because %s.", data, moment(source.Observed), source.Reason))
 	}
 	if at := source.CompleteFrom; at != nil && at.After(from) {
 		if at.After(to) {

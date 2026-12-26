@@ -11,13 +11,7 @@ import (
 // `issues.claimed_by` is the session or person working it now.
 const shouldMoveTopPriority = 1
 
-// inheritedPriorityGap is the one limit of this read. The Activity rule reads the resolved
-// priority - the one an issue inherits where its own row sets none - and Dispatch carries that
-// only in its events (`issue.updated`'s moved fields), not as a column of `issues`. So an issue
-// whose priority is inherited rather than set on its own row is not counted here.
-const inheritedPriorityGap = "An issue counts by the priority its own row holds. Dispatch carries the " +
-	"resolved priority, the one an issue inherits where its row sets none, in its events and not as a column, " +
-	"so an issue of inherited priority 0 or 1 is not counted here."
+const inheritedPriorityGap = "An issue that inherits its priority is not counted under Should move."
 
 // ShouldMoveReader answers the card from this module's own rows.
 type ShouldMoveReader struct{ Tables *Tables }

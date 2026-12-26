@@ -11,8 +11,7 @@ import type { OverviewRead } from "./overview-shape";
  * parameter rule: `?project=INFRA&since=…&to=…`. The query key carries them, so moving the
  * checkpoint reads again rather than serving the cached answer.
  */
-export function overviewQuery(params: URLSearchParams) {
-  const project = params.get("project") ?? "";
+export function overviewQuery(params: URLSearchParams, project = params.get("project") ?? "") {
   const since = params.get("since") ?? undefined;
   const to = params.get("to") ?? undefined;
   return {
@@ -30,7 +29,8 @@ export function overviewQuery(params: URLSearchParams) {
   };
 }
 
-export function useOverviewRead() {
+export function useOverviewRead(projectKey?: string) {
   const params = useAddressParams();
-  return { ...useQuery(overviewQuery(params)), project: params.get("project") ?? "" };
+  const project = projectKey ?? params.get("project") ?? "";
+  return { ...useQuery(overviewQuery(params, project)), project };
 }

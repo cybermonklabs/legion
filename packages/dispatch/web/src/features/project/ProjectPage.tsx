@@ -45,6 +45,12 @@ import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
 
+const Overview = lazy(() =>
+  importWhenOnline(() => import("../overview/OverviewPage")).then((module) => ({
+    default: module.OverviewPage,
+  }))
+);
+
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
     default: module.IssuesTable,
@@ -55,6 +61,7 @@ const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: 
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
   { id: "documents", label: "Documents" },
+  { id: "overview", label: "Overview" },
   { id: "access", label: "Access" },
 ];
 
@@ -324,6 +331,20 @@ export function ProjectPage(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "documents" ? <DocumentList project={route.project} /> : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "overview"}
+        aria-labelledby="project-overview-tab"
+        className="mt-3"
+        hidden={activeTab !== "overview"}
+        id="project-overview-panel"
+        role="tabpanel"
+      >
+        {activeTab === "overview" ? (
+          <Suspense fallback={<p className={textMutedOnCanvas}>Loading the Overview…</p>}>
+            <Overview project={route.project} />
+          </Suspense>
+        ) : null}
       </div>
       <div
         aria-hidden={activeTab !== "access"}

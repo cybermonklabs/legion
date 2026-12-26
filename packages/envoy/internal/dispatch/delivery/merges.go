@@ -23,6 +23,7 @@ import (
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
+	Title           string
 	BaseRef         string
 	HeadSHA         string
 	MergeCommitSHA  string
@@ -36,7 +37,7 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
-const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule`
+const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule, title`
 
 // NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
 // A higher pull request number breaks a time tie, then the repository breaks a number tie,
@@ -60,7 +61,7 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what,
 	for rows.Next() {
 		var pull MergedPullRequest
 		if err := rows.Scan(&pull.Repo, &pull.Number, &pull.BaseRef, &pull.HeadSHA, &pull.MergeCommitSHA,
-			&pull.MergedAt, &pull.AttributionRule); err != nil {
+			&pull.MergedAt, &pull.AttributionRule, &pull.Title); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		merged = append(merged, pull)

@@ -813,7 +813,7 @@ func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
 	_ = tx.Rollback(rollback)
 }
 
-const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, read_via`
+const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, read_via, title`
 
 type headComparisons struct {
 	headColumn, stateColumn, merged string
@@ -867,6 +867,7 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead strin
 		rule,
 		complete,
 		readVia,
+		"excluded.title",
 	}, guard, facts
 }
 
@@ -942,7 +943,6 @@ var upsertHeadQuery = `
 		ci_read_version = case when ` + upsertHeadPush + ` then null else stored.ci_read_version end,
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
-		title = excluded.title,
 		url = excluded.url,
 		head_before_sha = case when ` + upsertHeadReplaced + ` then stored.head_before_sha
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
@@ -1067,6 +1067,7 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 type AttributedHead struct {
 	Repo            string
 	Number          int
+	Title           string
 	HeadSHA         string
 	HeadRef         string
 	BaseRef         string
@@ -1258,11 +1259,11 @@ type heldRun struct {
 }
 
 type answerColumns struct {
-	repo, headSHA, baseRef, state, headRef, mergeCommit, readVia []string
-	number, attributionRule, headCode, stateCode                 []int32
-	issueKey                                                     []*string
-	complete, hasMerge, hasReadVia                               []bool
-	eventAt, checkedAt, mergedAt                                 moments
+	repo, headSHA, baseRef, state, headRef, mergeCommit, readVia, title []string
+	number, attributionRule, headCode, stateCode                        []int32
+	issueKey                                                            []*string
+	complete, hasMerge, hasReadVia                                      []bool
+	eventAt, checkedAt, mergedAt                                        moments
 }
 
 type answerArray struct {
@@ -1279,6 +1280,7 @@ var answerArrays = [...]answerArray{
 	{"attribution_rule", "integer", ""}, {"has_merge_commit", "boolean", ""},
 	{"head_code", "integer", ""}, {"state_code", "integer", ""},
 	{"read_via", "text", "has_read_via"}, {"has_read_via", "boolean", ""},
+	{"title", "text", ""},
 }
 
 var headStates = [...]string{"open", "closed", "merged"}
@@ -1379,6 +1381,7 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 		c.stateCode = append(c.stateCode, headStateCode(head.State))
 		c.readVia = append(c.readVia, head.ReadVia)
 		c.hasReadVia = append(c.hasReadVia, head.ReadVia != "")
+		c.title = append(c.title, head.Title)
 	}
 }
 
@@ -1387,7 +1390,7 @@ func (c *answerColumns) equalsButCheckedAt(place int, head PullRequestHead) bool
 		c.state[place] == head.State && c.headRef[place] == head.HeadRef && c.mergeCommit[place] == head.MergeCommitSHA &&
 		sameText(c.issueKey[place], head.IssueKey) && c.complete[place] == head.AttributionComplete &&
 		sameMoment(c.mergedAt.at(place), head.MergedAt) &&
-		sameMoment(c.eventAt.at(place), head.EventAt) && c.readVia[place] == head.ReadVia
+		sameMoment(c.eventAt.at(place), head.EventAt) && c.readVia[place] == head.ReadVia && c.title[place] == head.Title
 }
 
 func sameText(left, right *string) bool {
@@ -1442,24 +1445,25 @@ func (a HeadAnswers) args() []any {
 		c.eventAt.present, c.checkedAt.present,
 		c.headRef, c.mergeCommit, c.mergedAt.times, c.mergedAt.present, c.attributionRule, c.hasMerge,
 		c.headCode, c.stateCode, c.readVia, c.hasReadVia,
+		c.title,
 	}
 }
 
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
-		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo from (
+		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, title from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
-			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule
+			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, title
 		from (
 			select coalesce(h.read_via, h.repo) as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
-				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule
+				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule, h.title
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at, h.event_at, l.repo, '',
-				h.merged_at, h.attribution_rule
+				h.merged_at, h.attribution_rule, h.title
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
@@ -1563,7 +1567,7 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo); err != nil {
+			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.Title); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)

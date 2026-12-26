@@ -239,8 +239,8 @@ func TestTheMergeFigureStatesItsCreditGapAndNeverReadsComplete(t *testing.T) {
 			gapped.Claims.Merged.State)
 	}
 	detail := gapped.Claims.Merged.Detail
-	if detail == nil || !strings.Contains(*detail, "credited to when it merged") {
-		t.Errorf("detail = %v, want it to name the credit at merge", detail)
+	if detail == nil || !strings.Contains(*detail, "belongs to now, even if it belonged to another issue when it merged") {
+		t.Errorf("detail = %v, want it to explain current and historical attribution", detail)
 	}
 	if gapped.Done == nil || gapped.Done.Merged != 4 {
 		t.Errorf("done = %+v, want the merge count beside the gap: a stated limit is not a silence", gapped.Done)
@@ -348,19 +348,10 @@ func TestShouldMoveShowsNoCountWhenItsReaderHasNoEvidence(t *testing.T) {
 	}
 }
 
-// A gap must say why in words our own rows support. "The moves are recorded" was such a claim
-// and it was wrong: pull_request_attribution_moves is one row per pull request, a second move
-// replaces it, and no writer fills it. The gap names the attribution events instead, which are
-// what carries the credit at merge.
-func TestTheMergedGapNamesTheEventsAndClaimsNoRecordedMoves(t *testing.T) {
-	if !strings.Contains(creditMovedGap, "issue.pull_request_attribution_changed") {
-		t.Errorf("the gap is %q; it must name the events that carry the credit at merge", creditMovedGap)
-	}
-	if strings.Contains(creditMovedGap, "the moves are recorded") {
-		t.Errorf("the gap is %q; our rows do not support that claim: no writer fills the moves table", creditMovedGap)
-	}
-	if !strings.Contains(creditMovedGap, "no read of them is exported") {
-		t.Errorf("the gap is %q; it must say why the credit at merge is not read here", creditMovedGap)
+func TestTheMergedGapExplainsCurrentAttributionWithoutImplementationDetails(t *testing.T) {
+	const want = "A merge counts under the issue it belongs to now, even if it belonged to another issue when it merged."
+	if creditMovedGap != want {
+		t.Errorf("the gap is %q, want %q", creditMovedGap, want)
 	}
 }
 

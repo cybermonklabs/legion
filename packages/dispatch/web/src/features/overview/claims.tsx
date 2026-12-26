@@ -22,6 +22,7 @@ export function Claimed<T>({
   claim,
   figure,
   quiet = false,
+  reasonInline = true,
   value,
 }: {
   block?: boolean;
@@ -29,6 +30,7 @@ export function Claimed<T>({
   claim: Coverage;
   figure: string;
   quiet?: boolean;
+  reasonInline?: boolean;
   value: T | null | undefined;
 }): ReactNode {
   const Element = block ? "div" : "span";
@@ -37,7 +39,9 @@ export function Claimed<T>({
     return (
       <Element data-claim="unknown" data-figure={figure}>
         Unknown
-        {claim.detail !== null && <span className={textMutedOnCanvas}> {claim.detail}</span>}
+        {reasonInline && claim.detail !== null && (
+          <span className={textMutedOnCanvas}> {claim.detail}</span>
+        )}
       </Element>
     );
   }
@@ -54,7 +58,9 @@ export function Claimed<T>({
  */
 export function pageGaps(claims: readonly Coverage[]): string[] {
   const said = new Set(
-    claims.flatMap(({ detail, state }) => (state === "unknown" && detail ? detail.split(SENTENCE) : []))
+    claims.flatMap(({ detail, state }) =>
+      state === "unknown" && detail ? detail.split(SENTENCE) : []
+    )
   );
   const gaps: string[] = [];
   for (const { detail, state } of claims) {
@@ -73,15 +79,4 @@ export function pageGaps(claims: readonly Coverage[]): string[] {
 export function unsaidGaps(claim: Coverage, said: readonly string[]): string[] {
   if (claim.state !== "partial" || claim.detail === null) return [];
   return claim.detail.split(SENTENCE).filter((text) => !said.includes(text));
-}
-
-/** The one line under the cards that states each gap of the page's partial figures once. */
-export function Gaps({ claims }: { claims: readonly Coverage[] }): ReactNode {
-  const gaps = pageGaps(claims);
-  if (gaps.length === 0) return null;
-  return (
-    <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-gaps={gaps.length}>
-      {gaps.join(" ")}
-    </p>
-  );
 }

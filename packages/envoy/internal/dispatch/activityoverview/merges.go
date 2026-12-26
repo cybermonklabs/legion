@@ -3,6 +3,9 @@ package activityoverview
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,21 +33,7 @@ type Merges struct {
 	Tables *Tables
 }
 
-// creditMovedGap is the one gap this figure states. delivery.MergedPullRequest carries the
-// attribution the row holds now, and pull_request_heads.issue_key is the issue the pull request
-// is attributed to today, not the one it was credited to when it merged.
-//
-// The credit at merge is carried by the attribution events, issue.pull_request_attribution_changed
-// (delivery.AttributionEventType), which delivery appends on each issue of a move. Those are rows
-// of Dispatch's event log, not of delivery, and no read of them is exported. The one table that
-// names moves, pull_request_attribution_moves, is not a history and cannot stand in: its key is
-// one row per pull request, a second move before its events replaces the row's to_key rather than
-// adding to it, and no writer fills it yet - a reader built on it would answer "no move recorded"
-// for every pull request, which reads as a credit that never moved.
-const creditMovedGap = "A merge is counted under the issue it is attributed to now, not the issue it was " +
-	"credited to when it merged: the credit at merge is carried by the attribution events " +
-	"(issue.pull_request_attribution_changed) and no read of them is exported, so a merge whose credit moved " +
-	"since it merged is under its new issue here."
+const creditMovedGap = "A merge counts under the issue it belongs to now, even if it belonged to another issue when it merged."
 
 // mergedRows are the merges of the selection's issues in (checkpoint, cut], newest merge first,
 // with the issue each is attributed to. The merge time is the row's own merged_at, which is when
@@ -76,6 +65,7 @@ func (m *Merges) mergedRows(ctx context.Context, selection Selection) (map[strin
 			byIssue[key] = append(byIssue[key], MergedPull{
 				Repository: pull.Repo,
 				Number:     pull.Number,
+				Title:      pullTitle(pull.Title),
 				Href:       fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repo, pull.Number),
 				MergedAt:   at,
 			})
@@ -85,12 +75,24 @@ func (m *Merges) mergedRows(ctx context.Context, selection Selection) (map[strin
 	return byIssue, total, nil
 }
 
+func pullTitle(title string) *string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil
+	}
+	return &title
+}
+
 // Merged is the merge count of the period and one row for each issue that merged something,
 // newest merge first within a row.
 func (m *Merges) Merged(ctx context.Context, selection Selection) (int, []IssueRow, error) {
 	byIssue, total, err := m.mergedRows(ctx, selection)
 	if err != nil {
 		return 0, nil, err
+	}
+	titles, err := m.Tables.issueTitles(ctx, slices.Collect(maps.Keys(byIssue)))
+	if err != nil {
+		return 0, nil, fmt.Errorf("read the titles of issues with merges: %w", err)
 	}
 	rows := make([]IssueRow, 0, len(byIssue))
 	for key, pulls := range byIssue {
@@ -103,6 +105,7 @@ func (m *Merges) Merged(ctx context.Context, selection Selection) (int, []IssueR
 		}
 		rows = append(rows, IssueRow{
 			Key:         key,
+			Title:       titles[key],
 			Href:        issueHref(key),
 			Merges:      &merges,
 			NewestMerge: &newest,
@@ -165,3 +168,25 @@ func (t *Tables) issueKeys(ctx context.Context, selection Selection) ([]string, 
 // MergedGap is the limit of this source, which the merge figure states: the credit at merge is
 // not read here, so the figure is partial rather than silent about it.
 func (m *Merges) MergedGap() string { return creditMovedGap }
+
+func (t *Tables) issueTitles(ctx context.Context, keys []string) (map[string]*string, error) {
+	titles := make(map[string]*string, len(keys))
+	if len(keys) == 0 {
+		return titles, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, passTimeout)
+	defer cancel()
+	rows, err := t.queryer().Query(ctx, `select key, title from issues where key = any($1)`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, title string
+		if err := rows.Scan(&key, &title); err != nil {
+			return nil, err
+		}
+		titles[key] = &title
+	}
+	return titles, rows.Err()
+}
