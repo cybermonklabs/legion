@@ -830,6 +830,7 @@ type FixtureFault =
   | "build"
   | "timeout"
   | "output-base"
+  | "missing-output"
   | "missing-env"
   | "missing-binding"
   | "empty-binding"
@@ -837,7 +838,18 @@ type FixtureFault =
   | "non-executable"
   | "missing-override"
   | "valid-override"
+  | "relative-quality-override"
+  | "absolute-quality-override"
   | "directory-output";
+
+const step2FixtureVariables: Partial<Record<FixtureFault, string>> = {
+  "non-executable": "LEGION_TEST_BUILT_LEGION",
+  "missing-override": "LEGION_TEST_BUILT_LEGION",
+  "valid-override": "LEGION_TEST_BUILT_LEGION",
+  "relative-quality-override": "QUALITY_TEST_BINARY_RUNFILE",
+  "absolute-quality-override": "QUALITY_TEST_BINARY_RUNFILE",
+  "directory-output": "DISPATCH_MIGRATION_BASE_STATE",
+};
 
 async function runJobSteps({
   routeDamage,
@@ -870,11 +882,18 @@ async function runJobSteps({
   mkdirSync(lib, { recursive: true });
   mkdirSync(join(root, "packages/envoy/scripts"), { recursive: true });
   writeFileSync(join(root, "packages/envoy/scripts/database-skips.sh"), "");
-  const override =
+  const legionOverride =
     fixtureFault === "missing-override"
       ? join(root, "missing-legion")
       : fixtureFault === "valid-override"
         ? join(root, "chosen-legion")
+        : undefined;
+  const qualityFile = join(root, "packages/envoy/step2/chosen-quality");
+  const qualityOverride =
+    fixtureFault === "relative-quality-override"
+      ? "chosen-quality"
+      : fixtureFault === "absolute-quality-override"
+        ? qualityFile
         : undefined;
   const fixtureScript = join(lib, "daemon-go-job-fixtures.py");
   if (fixtureFault === "timeout") {
@@ -898,8 +917,8 @@ else:
   } else {
     symlinkSync(fixtureReader, fixtureScript);
   }
-  if (fixtureFault === "valid-override" && override !== undefined) {
-    writeFileSync(override, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  if (fixtureFault === "valid-override" && legionOverride !== undefined) {
+    writeFileSync(legionOverride, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   }
   symlinkSync(
     join(import.meta.dir, "daemon_go_job_test_selection.py"),
@@ -913,17 +932,16 @@ else:
     writeFileSync(join(root, pkg, "BUILD.bazel"), "");
     const attrs = [];
     if (n === 2 && fixtureFault) {
+      const fixtureName = qualityOverride ? "quality" : "postgres_fixture";
+      if (qualityOverride) {
+        writeFileSync(qualityFile, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      }
       attrs.push({
         name: "env",
         stringDictValue: [
           {
-            key:
-              fixtureFault === "non-executable" || override !== undefined
-                ? "LEGION_TEST_BUILT_LEGION"
-                : fixtureFault === "directory-output"
-                  ? "DISPATCH_MIGRATION_BASE_STATE"
-                  : "LEGION_TEST_POSTGRES16",
-            value: "$(rlocationpath :postgres_fixture)",
+            key: step2FixtureVariables[fixtureFault] ?? "LEGION_TEST_POSTGRES16",
+            value: `$(rlocationpath :${fixtureName})`,
           },
           ...(fixtureFault === "missing-binding" || fixtureFault === "empty-binding"
             ? [{ key: "LEGION_TEST_PGBOUNCER", value: "$(rlocationpath :postgres_fixture)" }]
@@ -931,7 +949,7 @@ else:
         ],
       });
       if (fixtureFault !== "undeclared-data") {
-        attrs.push({ name: "data", stringListValue: [postgresFixture] });
+        attrs.push({ name: "data", stringListValue: [`//${pkg}:${fixtureName}`] });
       }
     }
     if (n === 3 && step3Fixture) {
@@ -1029,6 +1047,7 @@ case "$1" in
         '${postgresFixture}')
           if [[ \${FIXTURE_FAULT:-} == build ]]; then exit 1; fi
           if [[ \${FIXTURE_FAULT:-} == timeout ]]; then exec cat build-hold; fi
+          if [[ \${FIXTURE_FAULT:-} == missing-output ]]; then continue; fi
           if [[ \${FIXTURE_FAULT:-} == directory-output ]]; then
             mkdir -p bazel-bin/postgres
           else
@@ -1078,12 +1097,18 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
     config,
     JSON.stringify({
       ref,
-      env: { LEGION_BASE_SHA: requestedBase, LEGION_TEST_BUILT_LEGION: override },
+      env: {
+        LEGION_BASE_SHA: requestedBase,
+        LEGION_TEST_BUILT_LEGION: legionOverride,
+        QUALITY_TEST_BINARY: qualityOverride,
+      },
       steps: (multipleSteps ? [1, 2, 3] : [1]).map((n) => ({
         dir: "packages/envoy",
         packages: [`./step${n}`],
         tests: n === 3 ? ["TestStep3", "TestUnprovided"] : [`TestStep${n}`],
-        ...(n === 2 && override !== undefined ? { whole_package: true, pg_stat_tests: [] } : {}),
+        ...(n === 2 && (legionOverride || qualityOverride)
+          ? { whole_package: true, pg_stat_tests: [] }
+          : {}),
       })),
       nats: false,
       timeout: "30s",
@@ -1093,19 +1118,22 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
     join(bin, "go"),
     `#!${bash}
 set -euo pipefail
-case "$3" in
+printf '%s\\n' "\${3-\${1-no-args}}" >>"$TEST_ROOT/go-commands"
+case "\${3-}" in
   mod) printf '%s\\n' '{"Module":{"Path":"example.test/job"}}' ;;
   test)
     package=\${!#}
     n=\${package#./step}
     printf '%s\\t%s\\t%s\\n' "$n" "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/go-env"
     if [[ $n == 2 ]]; then
-      printf '%s\\n' "\${LEGION_TEST_BUILT_LEGION-unset}" >>"$TEST_ROOT/step2-fixture"
+      fixture=\${QUALITY_TEST_BINARY-\${LEGION_TEST_BUILT_LEGION-unset}}
       if [[ " $* " == *" -list "* ]]; then
+        printf 'inventory\\t%s\\n' "$fixture" >>"$TEST_ROOT/step2-fixture"
         printf '%s\\n' '{"Action":"start","Package":"example.test/job/step2"}' \\
           '{"Action":"output","Package":"example.test/job/step2","Output":"TestStep2\\n"}'
         exit 0
       fi
+      printf 'execution\\t%s\\n' "$fixture" >>"$TEST_ROOT/step2-fixture"
     fi
     printf 'output from step %s\\n' "$n" >"$LEGION_GO_JOB_ARTIFACTS/step-$n.txt"
     if [[ $n == 1 ]]; then
@@ -1357,6 +1385,11 @@ for (const [name, routeDamage, reason] of [
 for (const [fixtureFault, reason, failStep] of [
   ["build", "Bazel build", undefined],
   ["output-base", "execution root and output base", undefined],
+  [
+    "missing-output",
+    "Bazel did not produce the required files for LEGION_TEST_POSTGRES16",
+    undefined,
+  ],
   ["missing-env", "2.env", 3],
   ["missing-binding", "LEGION_TEST_PGBOUNCER", undefined],
   ["empty-binding", "LEGION_TEST_PGBOUNCER", undefined],
@@ -1375,6 +1408,7 @@ for (const [fixtureFault, reason, failStep] of [
   stepGate.test(`stops only the dependent step on a ${fixtureFault} fixture error`, async () => {
     const { exitCode, stderr, root, out, remote } = await runJobSteps({ fixtureFault, failStep });
     expect(exitCode).toBe(3);
+    expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
     expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
     const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
     expect(run.steps[1]).toMatchObject({ setup_failed: true, tests: ["TestStep2"] });
@@ -1424,6 +1458,7 @@ stepGate.test(
     const { exitCode, root, out, remote } = await runJobSteps({ fixtureFault: "timeout" });
     expect(existsSync(join(root, "bazel-bin/postgres"))).toBe(true);
     expect(exitCode).toBe(3);
+    expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
     expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
     const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
     expect(run.steps[1].setup_failed).toBe(true);
@@ -1436,6 +1471,7 @@ stepGate.test(
 stepGate.test("refuses a missing executable override before inventory or execution", async () => {
   const { exitCode, root, out, remote } = await runJobSteps({ fixtureFault: "missing-override" });
   expect(exitCode).toBe(3);
+  expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
   expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
   const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
   expect(run.steps[1].setup_failed).toBe(true);
@@ -1447,10 +1483,43 @@ stepGate.test("refuses a missing executable override before inventory or executi
   expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
 });
 
-stepGate.test("uses a valid executable override for inventory and execution", async () => {
-  const { exitCode, root, remote } = await runJobSteps({ fixtureFault: "valid-override" });
-  expect(exitCode).toBe(0);
-  const chosen = join(root, "chosen-legion");
-  expect(readFileSync(join(root, "step2-fixture"), "utf8")).toBe(`${chosen}\n${chosen}\n`);
-  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toContain("2\tTestStep2\tPASS\t");
+stepGate.test("refuses an existing relative Quality override before invoking Go", async () => {
+  const { exitCode, root, out, remote } = await runJobSteps({
+    fixtureFault: "relative-quality-override",
+  });
+  expect(existsSync(join(root, "packages/envoy/step2/chosen-quality"))).toBe(true);
+  expect(exitCode).toBe(3);
+  expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
+  expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
+  const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+  expect(run.steps[1].setup_failed).toBe(true);
+  expect(run.step_exit_codes).toEqual([0, null, 0]);
+  const failure = readFileSync(join(remote, "artifacts/step-2.setup_failed"), "utf8");
+  expect(failure).toContain("QUALITY_TEST_BINARY='chosen-quality' must be an absolute path");
+  expect(failure).toContain("//packages/envoy/step2:quality");
+  expect(existsSync(join(out, "step-2.log"))).toBe(false);
+  expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
 });
+
+for (const [name, fixtureFault, fixturePath] of [
+  [
+    "uses a valid executable override for inventory and execution",
+    "valid-override",
+    "chosen-legion",
+  ],
+  [
+    "uses an absolute Quality override for inventory and execution",
+    "absolute-quality-override",
+    "packages/envoy/step2/chosen-quality",
+  ],
+] as const) {
+  stepGate.test(name, async () => {
+    const { exitCode, root, remote } = await runJobSteps({ fixtureFault });
+    expect(exitCode).toBe(0);
+    const chosen = join(root, fixturePath);
+    expect(readFileSync(join(root, "step2-fixture"), "utf8")).toBe(
+      `inventory\t${chosen}\nexecution\t${chosen}\n`
+    );
+    expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toContain("2\tTestStep2\tPASS\t");
+  });
+}

@@ -286,6 +286,9 @@ def step_env(binding, paths, root, errors, daemon_helper):
     for key, labels in binding.variables.items():
         mode = os.R_OK if key in NON_EXECUTABLE else os.X_OK
         if (supplied := binding.supplied.get(key)) is not None:
+            if key == "QUALITY_TEST_BINARY" and not Path(supplied.value).is_absolute():
+                errors.append(f"The supplied {key}={supplied.value!r} must be an absolute path ({', '.join(labels)}).")
+                continue
             runfiles_root = root or Path.cwd()
             candidates = supplied_fixture_paths(key, supplied.value, supplied.packages, runfiles_root)
             if not candidates or not all(path.is_file() and os.access(path, mode) for path in candidates):

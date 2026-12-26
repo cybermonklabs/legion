@@ -106,7 +106,7 @@ Before the steps run, the Job reads the Go test rules of those packages in the t
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 It also builds the change-base migration fixtures of the Dispatch store (`DISPATCH_MIGRATION_BASE_STATE`) and the daemon store (`DAEMON_MIGRATION_BASE_STATE`), and the Legion executable declared by the stream tests.
 The runner sets three declared Bazel runfile variables itself: `LEGION_PREPUSH_STRACE` (above), `LEGION_TEST_NATS_IMAGE_HELPER` (below), and `TESTNATS_SERVER_<release>` for the staged nats-server release (below).
-The Job leaves runfile variables outside its supported fixture bindings unset.
+The fixture builder leaves unsupported runfile variables unset unless the caller supplies them with `--env`.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
 Fixture builds keep the downloader configuration that the tested checkout's root `.bazelrc` sets on a plain `common` or `build` line, not on a `build:<config>` line or in an imported file.
 Otherwise the Job passes its own staged copy of `downloader.cfg` to Bazel `build` and `cquery`, so older commits still use the shared mirrors.
@@ -122,6 +122,7 @@ At that limit the Job interrupts the Bazel client, kills it if it does not stop 
 The fixture step runs every Bazel command in Bazel's batch mode, so its builds start no Bazel server.
 Each later Bazel command of the fixture step stops after 5 minutes.
 To supply a fixture directly, pass its variable and path with `--env`.
+`QUALITY_TEST_BINARY` takes an absolute path to the Quality executable.
 The Job checks that the path names a file with the access the fixture needs before running any Go test command for that step, including whole-package inventory.
 The Job streams fixture progress to the test container's log.
 It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
