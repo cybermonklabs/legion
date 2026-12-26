@@ -3818,10 +3818,10 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
         missing.push(`${error.message.slice("UNKNOWN: ".length)} ${when}`);
       });
     };
+    await checkStorage("after the restore");
     const missingOpenSockets = await checkNoLifecycleCloses(document.id);
     if (missingOpenSockets !== undefined) missing.push(missingOpenSockets);
     await rowsStay(page, document.id, rows, "the saved rows stay while still open");
-    await checkStorage("after the restore");
     if (missing.length > 0) unknown(missing.join("; "));
 
     await context.setOffline(true);
