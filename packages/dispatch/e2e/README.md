@@ -132,11 +132,11 @@ The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA
 
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
-It still expects the rows of the committed `conversation-kinds.frames.json`, the file whose SHA-256 the evidence must carry.
+It still expects the rows the spec's `ROWS` table writes out for the committed `conversation-kinds.frames.json`, the file whose SHA-256 the evidence must carry.
 Each expected row gets its own soft verdict live and after the reload, an absent row included, with no wait of its own, and the row attaches each phase's verdicts as `codex host frames, live` and `codex host frames, after a reload`.
 The run is a proof only when the page's own live socket carried exactly the evidence's frames and then its replay, less Dispatch's `relayedAt` stamp, with no end or refusal of the view, and the page then drew one row of each message it took and no other, with no body waiting for its parse and no uncaught error.
 A run short of that, or evidence that does not read, fails with an error that starts `invalid proof`, which is no result of the control.
-A merge base's own web runs the row from the head's copy of that spec and of `conversation-kinds.frames.json`:
+A merge base's own web runs the row from the head's copy of that spec, of `conversation-kinds.frames.json` and of each `e2e/` module the spec imports that the merge base lacks, such as `held-turns.ts`:
 
 ```bash
 cd packages/dispatch
@@ -2123,8 +2123,10 @@ tolerance are as before.
 
 `visualProjects`:
 The visual review: one row per page of `e2e/review-routes.ts`'s shot set, each
-comparing that page against a committed baseline in light and in dark, and the pages a phone
-width rearranges once more in that viewport (e2e/visual.e2e.ts).
+comparing that page against a committed baseline in light and in dark, the pages a phone width
+rearranges once more in that viewport, and the live view's parts page, a session's replay that
+holds every part (`e2e/agent-view-parts.frames.ts`), shot in each state of its last turn in a
+390 px pane and on a phone (e2e/visual.e2e.ts).
 Both projects run that one spec and split its rows by the ` @phone` tag its phone rows carry,
 the tag the suite already selects phone rows by (`phoneTagged` in `e2e/playwright.config.ts`): `visual-phone` greps
 it and `visual` inverts it, so every row runs under exactly one project and reads the

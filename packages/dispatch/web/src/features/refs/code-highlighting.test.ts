@@ -7,7 +7,7 @@ import {
   requestCodeHighlighting,
   resetCodeHighlighting,
 } from "./code-highlighting";
-import type { HighlightReply, HighlightRequest } from "./code-highlighting.worker";
+import type { HighlightReply, HighlightRequest, HighlightToken } from "./code-highlighting.worker";
 import { drawnSources } from "./drawn-sources";
 
 class FakeWorker {
@@ -75,8 +75,14 @@ function preview(...texts: string[]): HTMLElement {
   return root;
 }
 
-const tokensFor = (text: string): CodeToken[] => [
-  { from: 0, to: text.length, style: "--code-light:#123456;--code-dark:#abcdef" },
+const tokensFor = (text: string): HighlightToken[] => [
+  {
+    dark: "#abcdef",
+    from: 0,
+    light: "#123456",
+    style: "--code-light:#123456;--code-dark:#abcdef",
+    to: text.length,
+  },
 ];
 const colours = (root: HTMLElement) =>
   Array.from(root.querySelectorAll(".proof-code-token"), (span) => span.textContent);

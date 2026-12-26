@@ -1,20 +1,16 @@
-/** @stack real the row streams a session's frames to an open live view one at a time over the
- *  relay, then answers the view's replay with the same frames after a reload */
+/** @stack real the first case streams a session's frames to an open live view one at a time over
+ *  the relay, then answers the view's replay with the same frames after a reload; the second
+ *  stores a message from another person and answers the view's replay with frames that name it */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import {
-  type AgentStreamFrame,
-  type AgentStreamMessage,
-  type AgentStreamPart,
-  type AgentStreamToolResult,
-  DELIVERY_CAPABILITIES,
-} from "@legion/contracts";
+import { type AgentStreamFrame, DELIVERY_CAPABILITIES } from "@legion/contracts";
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 import { type FakeSession, setLiveSessions } from "./agents";
-import { publishAgentStreamFrame } from "./api";
+import { createAgentMessage, publishAgentStreamFrame } from "./api";
+import { bringNear } from "./held-turns";
 import { isLiveSocket } from "./live-socket-watch";
 import { frontLiveView } from "./live-views";
 import { settledState, settledValue } from "./settled";
@@ -28,22 +24,20 @@ const FRAMES_FILE = new URL(
 const FRAMES_BYTES = readFileSync(FRAMES_FILE);
 const FRAMES: readonly AgentStreamFrame[] = JSON.parse(FRAMES_BYTES.toString("utf8"));
 
-const EVENT_ID_PREFIX = "e:";
-
-const TOOL_DONE = "done";
-const TOOL_RUNNING = "running…";
-const TOOL_FAILED = "failed";
-const NO_ARGUMENTS = "(no arguments)";
+const RUN_TIME = "<run time>";
+const RUN_TIME_SHAPE = / (?:\d+ms|\d+(?:\.\d)?s|\d+m \d{2}s|\d+h \d{2}m)$/;
 
 interface ToolCard {
   readonly args: string | null;
   readonly header: string;
   readonly output: string | null;
+  readonly printed: string | null;
 }
 
 type Row =
   | {
       readonly body: string | null;
+      readonly eventKind: string | null;
       readonly id: string;
       readonly kind: "agent-message-event";
       readonly source: string;
@@ -65,92 +59,6 @@ interface Expected {
   readonly row: Row;
 }
 
-function collapse(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
-function texts(parts: readonly AgentStreamPart[]): string[] {
-  return parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
-}
-
-function toolCard(
-  call: Extract<AgentStreamPart, { type: "tool-call" }>,
-  result: AgentStreamToolResult | undefined
-): ToolCard {
-  const failed = result?.isError === true ? [TOOL_FAILED] : [];
-  const outcome = result === undefined ? TOOL_RUNNING : TOOL_DONE;
-  return {
-    args: call.argsText === "" ? NO_ARGUMENTS : call.argsText,
-    header: [call.toolName, ...failed, outcome].join(" "),
-    output: result === undefined || result.output === "" ? null : result.output,
-  };
-}
-
-function expectedOf(
-  message: AgentStreamMessage,
-  results: ReadonlyMap<string, AgentStreamToolResult>
-): Expected {
-  if (message.role === "assistant") {
-    const calls = message.parts.flatMap((part) => (part.type === "tool-call" ? [part] : []));
-    const reasoning = message.parts.flatMap((part) =>
-      part.type === "reasoning" ? [collapse(part.text)] : []
-    );
-    const what = [
-      ...(reasoning.length > 0 ? ["reasoning"] : []),
-      ...calls.map((call) => `a ${call.toolName} call`),
-    ];
-    return {
-      label: `${message.id} (the model${what.length > 0 ? `: ${what.join(", ")}` : ""})`,
-      row: {
-        id: message.id,
-        kind: "agent-message-assistant",
-        model: message.model ?? null,
-        reasoning,
-        tools: calls.map((call) => toolCard(call, results.get(call.toolCallId))),
-        words: collapse(texts(message.parts).join("\n")),
-      },
-    };
-  }
-  if (message.id.startsWith(EVENT_ID_PREFIX)) {
-    const [heading, ...rest] = message.parts;
-    if (heading?.type !== "text") {
-      throw new Error(`${message.id}: an event's first part must be its source heading`);
-    }
-    const body = texts(rest).join("\n");
-    return {
-      label: `${message.id} (an event from ${heading.text})`,
-      row: {
-        body: body === "" ? null : body,
-        id: message.id,
-        kind: "agent-message-event",
-        source: heading.text,
-      },
-    };
-  }
-  const sender =
-    message.dispatchMessageId === undefined
-      ? "a person"
-      : `a person, through Dispatch message ${message.dispatchMessageId}`;
-  return {
-    label: `${message.id} (${sender})`,
-    row: {
-      id: message.id,
-      kind: "agent-message-user",
-      words: collapse(texts(message.parts).join("\n")),
-    },
-  };
-}
-
-function expectedRows(frames: readonly AgentStreamFrame[]): Expected[] {
-  const messages = new Map<string, AgentStreamMessage>();
-  const results = new Map<string, AgentStreamToolResult>();
-  for (const frame of frames) {
-    if (frame.kind === "message") messages.set(frame.message.id, frame.message);
-    if (frame.kind === "tool-result") results.set(frame.result.toolCallId, frame.result);
-  }
-  return [...messages.values()].map((message) => expectedOf(message, results));
-}
-
 function changedRow(frame: AgentStreamFrame, before: readonly AgentStreamFrame[]): string | null {
   if (frame.kind === "message") return frame.message.id;
   if (frame.kind !== "tool-result") return null;
@@ -167,8 +75,8 @@ function changedRow(frame: AgentStreamFrame, before: readonly AgentStreamFrame[]
   throw new Error(`the result of ${frame.result.toolCallId} names no call published before it`);
 }
 
-function readRows(rows: Locator): Promise<ShownRow[]> {
-  return rows.evaluateAll((elements) => {
+async function readRows(rows: Locator): Promise<ShownRow[]> {
+  const shown = await rows.evaluateAll((elements) => {
     const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
     return elements.map((element): ShownRow => {
       const row = element as HTMLElement;
@@ -181,13 +89,18 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
       if (kind === "agent-message-event") {
         return {
           body: part("agent-event-body")?.textContent ?? null,
+          eventKind: row.dataset.eventKind ?? null,
           id,
           kind,
           source: part("agent-event-source")?.textContent ?? "",
         };
       }
       if (kind === "agent-message-assistant") {
-        const words = [...row.children].filter((child) => !child.hasAttribute("data-testid"));
+        const words = [...row.querySelectorAll(":scope > [data-turn-part]")].filter(
+          (part) =>
+            ![...part.children].some((child) => child.hasAttribute("data-testid")) &&
+            part.querySelector('[data-testid="agent-tool-call"]') === null
+        );
         return {
           id,
           kind,
@@ -196,9 +109,14 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
             collapse(reasoning.querySelector<HTMLElement>(".dispatch-markdown")?.innerText ?? "")
           ),
           tools: parts("agent-tool-call").map((card) => ({
-            args: card.querySelector("pre:not([data-testid])")?.textContent ?? null,
-            header: collapse(card.querySelector("button")?.innerText ?? ""),
+            args: card.querySelector('[data-slot="tool-fallback-args"] pre')?.textContent ?? null,
+            header: collapse(
+              card.querySelector<HTMLElement>(
+                '[data-testid="agent-tool-header"] [data-row-part="words"]'
+              )?.innerText ?? ""
+            ),
             output: card.querySelector('[data-testid="agent-tool-result"]')?.textContent ?? null,
+            printed: card.querySelector('[data-testid="agent-terminal"] pre')?.textContent ?? null,
           })),
           words: collapse(words.map((child) => (child as HTMLElement).innerText).join("\n")),
         };
@@ -206,6 +124,17 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
       return { id, kind, words: collapse(row.innerText) };
     });
   });
+  return shown.map((row) =>
+    "tools" in row
+      ? {
+          ...row,
+          tools: row.tools.map((tool) => ({
+            ...tool,
+            header: tool.header.replace(RUN_TIME_SHAPE, ` ${RUN_TIME}`),
+          })),
+        }
+      : row
+  );
 }
 
 function rowIds(rows: Locator): Promise<string[]> {
@@ -214,18 +143,37 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
+const FOLD_DEPTH = 3;
+
 async function openFolds(rows: Locator, what: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
-  const folds = await settledValue(`${what}: its closed folds`, () => closed.count());
-  for (let left = folds; left > 0; left -= 1) await closed.first().click();
+  for (let pass = 0; ; pass += 1) {
+    const folds = await settledValue(`${what}: its closed folds`, () => closed.count());
+    if (folds === 0) return;
+    if (pass === FOLD_DEPTH) {
+      throw new Error(`${what}: ${folds} folds are still closed after ${pass} passes`);
+    }
+    for (let left = folds; left > 0; left -= 1) await closed.first().click();
+  }
 }
 
 const softly = expect.configure({ soft: true });
+
+async function readEachNear(rows: Locator, when: string): Promise<ShownRow[]> {
+  const shown: ShownRow[] = [];
+  for (const [index, id] of (await rowIds(rows)).entries()) {
+    const row = rows.nth(index);
+    await bringNear(row, `${when}: ${id}`);
+    shown.push(...(await readRows(row)));
+  }
+  return shown;
+}
 
 async function expectRow(view: Locator, expected: Expected, when: string): Promise<void> {
   const label = `${when}: ${expected.label}`;
   const row = view.locator(`[data-message-id="${expected.row.id}"]`);
   await expect(row, `${label} is drawn`).toHaveCount(1);
+  await bringNear(row, label);
   await openFolds(row, label);
   const own = view.locator(
     `[data-message-id="${expected.row.id}"][data-testid="${expected.row.kind}"]`
@@ -355,13 +303,19 @@ async function settledThread(
   const drawnIds = async () => (await rowIds(rows)).sort();
   const undrawn = `invalid proof, ${when}: the rows are not one of each message the page took`;
   await expect.poll(drawnIds, { message: undrawn }).toEqual(carriedIds);
-  await openFolds(rows, `${when}: the thread`);
-  const parsing = `invalid proof, ${when}: a body still waits for its parse`;
-  await expect(
-    rows.locator("[data-markdown-pending]:not([data-markdown-held])"),
-    parsing
-  ).toHaveCount(0);
-  return settledValue(`${when}: the thread`, () => readRows(rows));
+  const shown: ShownRow[] = [];
+  for (const [index, id] of (await rowIds(rows)).entries()) {
+    const row = rows.nth(index);
+    await bringNear(row, `invalid proof, ${when}: ${id}`);
+    await openFolds(row, `${when}: ${id}`);
+    const parsing = `invalid proof, ${when}: ${id}: a body still waits for its parse`;
+    await expect(
+      row.locator("[data-markdown-pending]:not([data-markdown-held])"),
+      parsing
+    ).toHaveCount(0);
+    shown.push(...(await settledValue(`${when}: ${id}`, () => readRows(row))));
+  }
+  return shown;
 }
 
 function verdictOf(drawn: readonly ShownRow[], expected: Row, others: readonly ShownRow[]): string {
@@ -417,7 +371,6 @@ async function showHostFrames(
     type: "codex host frames",
   });
   const rows = view.locator("[data-message-id]");
-  const all = expectedRows(FRAMES);
   const ended = "invalid proof: Dispatch ended or refused the page's view";
 
   const live = transport.events.length;
@@ -432,7 +385,7 @@ async function showHostFrames(
   const liveIds = messageIds(host.live);
   const drawnLive = await settledThread(rows, liveIds, "live");
   const liveFacts = { frames: host.live.length, host: host.host, messages: liveIds.length };
-  await expectThread(drawnLive, all, "live", liveFacts);
+  await expectThread(drawnLive, ROWS, "live", liveFacts);
 
   const reloaded = transport.events.length;
   const answer = replay(host.replay);
@@ -447,10 +400,539 @@ async function showHostFrames(
   const replayIds = messageIds(host.replay);
   const drawnReplay = await settledThread(rows, replayIds, "after a reload");
   const replayFacts = { frames: host.replay.length, host: host.host, messages: replayIds.length };
-  await expectThread(drawnReplay, all, "after a reload", replayFacts);
+  await expectThread(drawnReplay, ROWS, "after a reload", replayFacts);
 }
 
-// SLOW(>=2s): every frame of the committed file is published live one at a time and its row
+function event(
+  id: string,
+  source: string,
+  body: string | null,
+  eventKind: "notice" | "compaction" = "notice"
+): Expected {
+  return {
+    label: `${id} (an event from ${source})`,
+    row: { body, eventKind, id, kind: "agent-message-event", source },
+  };
+}
+
+function person(id: string, words: string, via?: string): Expected {
+  return {
+    label: `${id} (a person${via === undefined ? "" : `, through Dispatch message ${via}`})`,
+    row: { id, kind: "agent-message-user", words },
+  };
+}
+
+function turn(
+  id: string,
+  fields: {
+    readonly model?: string;
+    readonly reasoning?: readonly string[];
+    readonly tools?: readonly ToolCard[];
+    readonly words?: string;
+  }
+): Expected {
+  return {
+    label: `${id} (the model)`,
+    row: {
+      id,
+      kind: "agent-message-assistant",
+      model: fields.model ?? null,
+      reasoning: fields.reasoning ?? [],
+      tools: fields.tools ?? [],
+      words: fields.words ?? "",
+    },
+  };
+}
+
+const ROWS: readonly Expected[] = [
+  event(
+    "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0",
+    "Codex instructions:",
+    "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name, description, and a short path that can be expanded into an absolute path using the skill roots table.\n### Sk…"
+  ),
+  event(
+    "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:1",
+    "Codex instructions:",
+    "<permissions instructions>\nFilesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.\nApproval policy is currently never. Do not provide the `sandbox_permissions` for any …"
+  ),
+  event(
+    "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:2",
+    "Codex instructions:",
+    "<collaboration_mode># Collaboration Mode: Default\n\nYou are now in Default mode. Any previous instructions for other modes (e.g. Plan mode) are no longer active.\n\nYour active mode changes only when new developer instructions with a different `<collaboration_mode>...</collaboration_mode>` change it; u…"
+  ),
+  event(
+    "e:msg_01a1d759-e45d-7e00-b915-a2868e26c863",
+    "Codex environment:",
+    '<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-11-13</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root><root>[local path]</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></fil…'
+  ),
+  event(
+    "e:msg_01a1d759-e4cc-7ae2-a401-0be28b98a243",
+    "senders not recorded: a hook, a person, another session, Dispatch or a notice:",
+    "PROBE CONTEXT FROM HOOK"
+  ),
+  event(
+    "e:session-start",
+    "Codex hook:",
+    "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands off the network. Wherever a skill shows `dispatch <command> <flags>`, call the `dispatch` tool with `args` set to the words after `dispatch`, as a list, and `stdin` set to what the command would read on standard input (a here-document's text). It runs the same command, as this session, and answers with what the command prints and its exit code.\n\nDispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents."
+  ),
+  person("01a1d759-e543-7e92-aa9f-558cabe49b7b", "2"),
+  event(
+    "e:msg_01a1d759-e548-7ce2-a13e-af962b7523f8",
+    "senders not recorded: a hook, a person, another session, Dispatch or a notice:",
+    "PROBE UPS INJECT\n"
+  ),
+  turn("msg_18", { model: "openai/standin-model", words: "ECHO: 2" }),
+  event("e:apps", "Codex instructions:", "Apps can read [local path] and [local path]."),
+  event("e:plugins", "Codex instructions:", "Use the installed plugins."),
+  event("e:plugins-usage", "Codex instructions:", "Plugin usage instructions."),
+  event("e:environments", "Codex instructions:", "Environment tools are available."),
+  event(
+    "e:skills-catalog",
+    "Codex instructions:",
+    "<skills_instructions>Available skills</skills_instructions>"
+  ),
+  event("e:orchestrator-skills", "Codex instructions:", "Orchestrator skills are available."),
+  event("e:model-switch:0", "Codex instructions changed:", null),
+  event(
+    "e:model-switch:1",
+    "Codex instructions:",
+    "<permissions instructions>\nApproval policy is currently on-request.\n</permissions instructions>"
+  ),
+  event(
+    "e:model-switch:2",
+    "Codex instructions:",
+    "<collaboration_mode># Collaboration Mode: Plan\n\nYou are now in Plan mode.</collaboration_mode>"
+  ),
+  event(
+    "e:personality:0",
+    "Codex instructions:",
+    "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow.\n</skills_instructions>"
+  ),
+  event(
+    "e:personality:1",
+    "Codex instructions:",
+    "<permissions instructions>\nApproval policy is currently never.\n</permissions instructions>"
+  ),
+  event("e:personality:2", "Codex instructions changed:", null),
+  event("e:multi-mode", "Codex instructions:", "Work in multi-agent mode."),
+  event("e:multi-role", "Codex instructions:", "You are the explorer."),
+  event("e:multi-hint", "Codex instructions:", "Ask a subagent for independent research."),
+  event("e:budget-window", "Codex instructions:", "Context window: 258400 tokens."),
+  event("e:budget-guidance", "Codex instructions:", "Keep relevant context."),
+  event("e:budget-reminder", "Codex instructions:", "Token budget reminder."),
+  event("e:auto-fallback", "Codex instructions:", "Summarize the context before continuing."),
+  event("e:current-time", "Codex instructions:", "Current time: 2026-11-13T23:59:16Z."),
+  event("e:rollout-budget", "Codex instructions:", "Rollout budget remaining: 10000."),
+  event("e:realtime-start", "Codex instructions:", "Start realtime conversation."),
+  event("e:realtime-custom", "Codex instructions:", "Custom realtime instructions."),
+  event("e:realtime-end", "Codex instructions:", "End realtime conversation."),
+  event("e:guardian-policy", "Codex instructions:", "Review risky actions."),
+  event("e:guardian-node-policy", "Codex instructions:", "Node REPL review policy."),
+  event("e:guardian-action", "Codex instructions:", "This action was approved."),
+  event("e:guardian-followup", "Codex instructions:", "Review the follow-up action."),
+  event("e:approved-prefix", "Codex instructions:", "Approved command prefix saved."),
+  event("e:network-rule", "Codex instructions:", "Network proxy rule saved."),
+  event("e:resize", "Codex instructions:", "Input image was resized."),
+  event("e:persistent", "Codex instructions:", "Persistent mode instructions."),
+  event("e:managed", "Codex instructions:", "Managed developer instructions."),
+  event("e:generic", "Codex instructions:", "Generic developer instructions."),
+  event(
+    "e:external-developer",
+    "Codex instructions:",
+    "<client>Client developer context.</client>"
+  ),
+  event("e:deferred-tools", "Codex instructions:", "Deferred tool namespaces are available."),
+  event(
+    "e:agents-md",
+    "Codex AGENTS.md instructions:",
+    "# AGENTS.md instructions for [local path]\n\n<INSTRUCTIONS>\nFollow the project guide.\n</INSTRUCTIONS>"
+  ),
+  event(
+    "e:idle-envoy",
+    "Envoy message from peer-session:",
+    "Idle Envoy words\n\nnote: sender note\n\nbody_note: body note"
+  ),
+  event(
+    "e:hook-prompt",
+    "Codex hook prompt:",
+    '<hook_prompt hook_run_id="hook-run-1">Retry with tests in [local path].</hook_prompt>'
+  ),
+  event(
+    "e:shell-command",
+    "Codex shell command:",
+    "<user_shell_command>\n<command>\npwd\n</command>\n<result>\nExit code: 0\nDuration: 0.0001 seconds\nOutput:\n[local path]\n</result>\n</user_shell_command>"
+  ),
+  event(
+    "e:interrupted",
+    "Codex turn interrupted:",
+    "<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>"
+  ),
+  event(
+    "e:subagent",
+    "Codex agent message:",
+    '<subagent_notification>\n{"agent_path":"explorer","status":{"completed":"Found the file"}}\n</subagent_notification>'
+  ),
+  event(
+    "e:skill",
+    "Codex context:",
+    "<skill>\n<name>testing</name>\n<path>[local path]/skills/testing/SKILL.md</path>\nRun focused tests.\n</skill>"
+  ),
+  event("e:external-user", "Codex context:", "<external_client>Client context.</external_client>"),
+  event(
+    "e:internal-context",
+    "Codex context:",
+    '<codex_internal_context source="goal">\nKeep the goal in view.\n</codex_internal_context>'
+  ),
+  event(
+    "e:recommendations",
+    "Codex context:",
+    "<recommended_plugins>\nUse the project plugin.\n</recommended_plugins>"
+  ),
+  event("e:codex-line-65", "Codex compaction:", null, "compaction"),
+  event(
+    "e:realtime-delegation",
+    "sender not recorded: a realtime delegation or an app-server input:",
+    "<realtime_delegation>\n  <input>Answer the delegated realtime question about [local path].</input>\n  <transcript_delta>user: What changed in [local path]?</transcript_delta>\n</realtime_delegation>"
+  ),
+  event(
+    "e:inter-agent-fragment",
+    "Codex agent message from /root/explorer:",
+    "Message Type: MESSAGE\nTask name: /root\nSender: /root/explorer\nPayload:\nFound [local path]."
+  ),
+  event(
+    "e:inter-agent-completion",
+    "Codex agent message from /root/explorer:",
+    "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/explorer\nPayload:\nResearch complete."
+  ),
+  turn("context-remaining", {
+    tools: [
+      {
+        args: "{}",
+        header: "Tool get_context_remaining completed <run time>",
+        output: "You have 10000 tokens left in this context window.",
+        printed: null,
+      },
+    ],
+  }),
+  event(
+    "e:communication",
+    "Codex agent message from explorer:",
+    "Inter-agent words about [local path]."
+  ),
+  event("e:agent-message", "Codex agent message from tester:", "Agent message about [local path]."),
+  event(
+    "e:dispatch-environment",
+    "Codex environment:",
+    '<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-11-13</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root><root>[local path]</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></filesystem>\n</environment_context>'
+  ),
+  person("idle-dispatch", "Idle Dispatch words", "dispatch-idle"),
+  turn("fc_20", {
+    tools: [
+      {
+        args: '{\n  "cmd": "echo step"\n}',
+        header: "Run echo step completed <run time>",
+        output: null,
+        printed: "step",
+      },
+    ],
+  }),
+  person(
+    "inbox-wrapper:0",
+    "Mid-turn Dispatch words A person wrote to you from Dispatch (message quoted): Not an item boundary envoy: is a word here The sentence envoy: is not a card.",
+    "dispatch-hook"
+  ),
+  event(
+    "e:inbox-wrapper:1",
+    "Envoy message from dispatch:",
+    "envoy:\n  from: dispatch\n  dispatch:\n    type: issue.updated\n    payload:\n      issue_key: EXAMPLE-1\n      body: Mid-turn card about /work/new-project"
+  ),
+  turn("custom", {
+    tools: [
+      {
+        args: '"*** Begin Patch\\n*** End Patch"',
+        header: "Edit apply_patch completed <run time>",
+        output: "No files changed.",
+        printed: null,
+      },
+    ],
+  }),
+  turn("local-shell", {
+    tools: [
+      {
+        args: '{\n  "type": "exec",\n  "command": [\n    "/bin/sh",\n    "-lc",\n    "printf shell"\n  ],\n  "timeout_ms": 1000,\n  "working_directory": "/work/new-project",\n  "env": {},\n  "user": null\n}',
+        header: "Run printf shell completed <run time>",
+        output: null,
+        printed: "shell",
+      },
+    ],
+  }),
+  turn("tool-search", {
+    tools: [
+      {
+        args: '{\n  "execution": "client",\n  "arguments": {\n    "query": "find the project tool"\n  }\n}',
+        header: "Search find the project tool completed <run time>",
+        output:
+          '{"status":"completed","execution":"client","tools":[{"type":"function","name":"project_lookup","description":"Look up a project.","parameters":{"type":"object","properties":{}}}]}',
+        printed: null,
+      },
+    ],
+  }),
+  turn("web-search", {
+    tools: [
+      {
+        args: '{\n  "type": "search",\n  "query": "Codex rollout format"\n}',
+        header: "Fetch Codex rollout format completed <run time>",
+        output: "completed",
+        printed: null,
+      },
+    ],
+  }),
+  turn("image-generation", {
+    tools: [
+      {
+        args: '{\n  "revised_prompt": "A tiny blue square"\n}',
+        header: "Tool A tiny blue square completed <run time>",
+        output: "[image]",
+        printed: null,
+      },
+    ],
+  }),
+  turn("reasoning-summary", { reasoning: ["Check the result before replying."] }),
+  event(
+    "e:codex-line-95",
+    "Codex compaction:",
+    "Compacted the work in [local path] and [local path].",
+    "compaction"
+  ),
+  event("e:compaction", "Codex compaction:", null, "compaction"),
+  event("e:context-compaction", "Codex compaction:", null, "compaction"),
+  event(
+    "e:codex-2026-11-13T23:59:18.872Z-9f2cc0104ab3cd95",
+    "Codex configuration update:",
+    "Reasoning effort: high"
+  ),
+  turn("final", { model: "openai/standin-model", words: "Finished the three turns." }),
+  event(
+    "e:user-bundle:0",
+    "Codex AGENTS.md instructions:",
+    "# AGENTS.md instructions for [local path]\n\n<INSTRUCTIONS>\nRun the focused tests before you finish.\n</INSTRUCTIONS>"
+  ),
+  event(
+    "e:user-bundle:1",
+    "Codex environment:",
+    '<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-11-13</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root><root>[local path]</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></filesystem>\n</environment_context>'
+  ),
+  event(
+    "e:image-error-input:1",
+    "Codex context:",
+    "image content omitted because remote image URLs are not supported"
+  ),
+  person("image-error", "Describe this picture."),
+  event(
+    "e:audio-error-input:1",
+    "Codex context:",
+    "audio content omitted because its format is not supported; use wav, mp3, m4a, webm, or ogg"
+  ),
+  person("audio-error", "Transcribe this recording."),
+  event(
+    "e:local-image-unread-input:1",
+    "Codex context:",
+    "Codex could not read the local image at `[local path]`: No such file or directory (os error 2)"
+  ),
+  person("local-image-unread", "What is in this picture?"),
+  event(
+    "e:local-audio-unread-input:1",
+    "Codex context:",
+    "Codex could not read the local audio at `[local path]`: No such file or directory (os error 2)"
+  ),
+  person("local-audio-unread", "Transcribe this voice note."),
+  event(
+    "e:local-audio-format-input:1",
+    "Codex context:",
+    "Codex cannot attach audio at `[local path]`: unsupported audio format; use wav, mp3, m4a, webm, or ogg."
+  ),
+  person("local-audio-format", "Transcribe this FLAC recording."),
+  person(
+    "01a28853-92c9-7170-a813-77e4ccba9404",
+    "Write a to-do list of three items with your plan tool: read a.txt, count its letters, report. Mark each item as you go. Then start one subagent with your subagent tool and ask it to print the date with a shell command; wait for it. Reply DONE."
+  ),
+  turn("fc_0eac7406cc65c6c4016b24f29c588c87d290af681cce8c422d", {
+    tools: [
+      {
+        args: '{\n  "objective": "To-do: 1. read a.txt; 2. count its letters; 3. report the result."\n}',
+        header:
+          "Tool To-do: 1. read a.txt; 2. count its letters; 3. report the result. completed <run time>",
+        output:
+          '{"goal":{"threadId":"01a1d759-d095-7453-9f17-07e18e58c9be","objective":"To-do: 1. read a.txt; 2. count its letters; 3. report the result.","status":"active","tokensUsed":0,"timeUsedSeconds":0,"createdAt":1794614362,"updatedAt":1794614362},"remainingTokens":null,"completionBudgetReport":null}',
+        printed: null,
+      },
+    ],
+  }),
+  event(
+    "e:fco_01a28853-b463-7010-8651-6be8fe1bbeea",
+    "Codex goal:",
+    "To-do: 1. read a.txt; 2. count its letters; 3. report the result."
+  ),
+  turn("fc_0eac7406cc65c6c4016b24f29eebfc87d29ad06e466c7678fe", {
+    tools: [
+      {
+        args: '{\n  "cmd": "sed -n \'1,200p\' a.txt",\n  "workdir": "/work/new-project",\n  "yield_time_ms": 10000,\n  "max_output_tokens": 20000\n}',
+        header: "Run sed -n '1,200p' a.txt completed <run time>",
+        output: null,
+        printed: "alpha",
+      },
+    ],
+  }),
+  turn("fc_0eac7406cc65c6c4016b24f29eec0c87d2aa9fc3cae28774cf", {
+    tools: [
+      {
+        args: '{\n  "message": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",\n  "fork_context": false\n}',
+        header: "",
+        output: '{"agent_id":"01a28853-bd72-7e81-abef-00f93d2243c0","nickname":"Aquinas"}',
+        printed: null,
+      },
+    ],
+  }),
+  turn("fc_0eac7406cc65c6c4016b24f2a1629c87d2bb21cdf9b7193ae0", {
+    tools: [
+      {
+        args: '{\n  "targets": [\n    "01a28853-bd72-7e81-abef-00f93d2243c0"\n  ],\n  "timeout_ms": 120000\n}',
+        header: "Subagent wait_agent completed <run time>",
+        output:
+          '{"status":{"01a28853-bd72-7e81-abef-00f93d2243c0":{"completed":"`date` output:\\n\\n```text\\nFri Dec 18 08:45:20 UTC 2026\\n```"}},"timed_out":false}',
+        printed: null,
+      },
+    ],
+  }),
+  turn("fc_09817813a7b9076c016b24f235884487d0a98243d4b7cd43a2", {
+    tools: [
+      {
+        args: '{\n  "target": "01a28853-bd72-7e81-abef-00f93d2243c0"\n}',
+        header: "Subagent 01a28853-bd72-7e81-abef-00f93d2243c0 completed <run time>",
+        output:
+          '{"previous_status":{"completed":"`date` output:\\n\\n```text\\nFri Dec 18 08:45:20 UTC 2026\\n```"}}',
+        printed: null,
+      },
+    ],
+  }),
+  turn("ctc_02e116ec3b49f5cb016b160f8e778c87d2b55c1f8df931e278", {
+    tools: [
+      {
+        args: '"text(await tools.exec_command({cmd:\\"printf \'tool-%s-0.171.0\' 42\\"}))\\n"',
+        header: "Tool exec completed <run time>",
+        output:
+          'Script completed\nWall time 0.1 seconds\nOutput:\n\n{"chunk_id":"061626","wall_time_seconds":0.000021742,"exit_code":0,"original_token_count":4,"output":"tool-42-0.171.0"}',
+        printed: null,
+      },
+    ],
+  }),
+  turn("exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034", {
+    tools: [
+      {
+        args: '{\n  "command": "printf \'tool-%s-0.171.0\' 42",\n  "cwd": "/work"\n}',
+        header: "Run printf 'tool-%s-0.171.0' 42 completed <run time>",
+        output: null,
+        printed: "tool-42-0.171.0",
+      },
+    ],
+  }),
+  turn("fc_pinned_ask", {
+    tools: [
+      {
+        args: '{\n  "questions": [\n    {\n      "id": "report_format",\n      "header": "Report",\n      "question": "How should I report the letter count?",\n      "options": [\n        {\n          "label": "One line (Recommended)",\n          "description": "Reply with the count alone."\n        },\n        {\n          "label": "Table",\n          "description": "Show each letter and its count."\n        }\n      ]\n    }\n  ]\n}',
+        header:
+          "Question from the agent How should I report the letter count? completed <run time>",
+        output: '{"answers":{"report_format":{"answers":["One line (Recommended)"]}}}',
+        printed: null,
+      },
+    ],
+  }),
+  turn("fc_pinned_view", {
+    tools: [
+      {
+        args: '{\n  "path": "/work/new-project/dot.png"\n}',
+        header: "Read /work/new-project/dot.png completed <run time>",
+        output: null,
+        printed: null,
+      },
+    ],
+  }),
+  turn("ctc_02795eeaf0b47d42016b2510de582c87d0954c8ad8d4e2df0e", {
+    tools: [
+      {
+        args: '"*** Begin Patch\\n*** Update File: a.txt\\n@@\\n-alpha\\n+beta\\n*** End Patch\\n"',
+        header: "Edit a.txt completed <run time>",
+        output: null,
+        printed: null,
+      },
+    ],
+  }),
+  turn("msg_pinned_done", { model: "openai/standin-model", words: "DONE" }),
+  event(
+    "e:msg_01a2895a-97e1-71f1-a7a1-9da9781523ce",
+    "A person's Codex goal:",
+    'User set the goal: "Count the letters of a.txt"\nUser set goal status: "active".'
+  ),
+  event(
+    "e:at_01a24e2c-9594-7013-a50a-6b05cc69879e",
+    "Codex tools:",
+    "Added tools: exec, wait, request_user_input, request_user_input_async, send_message_to_user_async, sleep, followup_task, interrupt_agent, list_agents, send_message, spawn_agent, wait_agent."
+  ),
+  event(
+    "e:msg_01a2895a-9b79-7303-b57a-cd71fce346f5",
+    "Codex model:",
+    "The current model is gpt-5.6-terra."
+  ),
+  event(
+    "e:msg_01a2895a-9e36-7be3-893f-66c487b0a36f",
+    "Codex instructions changed:",
+    "The current model is gpt-5.6-luna."
+  ),
+  event(
+    "e:msg_01a2895a-9988-7e03-bf0e-d586466b2586",
+    "A person's Codex goal:",
+    "User set the goal: [objective omitted; exceeds the evidence limit]."
+  ),
+  event(
+    "e:msg_01a2895a-9abd-7800-a8ec-fc9769d5a506",
+    "A person's Codex goal:",
+    "User cleared the goal."
+  ),
+  event(
+    "e:compaction-summary",
+    "Codex compaction:",
+    "Summary of the work so far: a.txt was read and its letters counted; the report is next.",
+    "compaction"
+  ),
+  event(
+    "e:world-state-0171:0",
+    "Codex instructions:",
+    "<model_catalog>gpt-6.2-astra: the default model.</model_catalog>"
+  ),
+  event(
+    "e:world-state-0171:1",
+    "Codex instructions:",
+    "<tool_updates>Added tools: wait_agent.</tool_updates>"
+  ),
+  event(
+    "e:world-state-0171:2",
+    "Codex instructions:",
+    "<removed_tools>Removed tools: list_agents.</removed_tools>"
+  ),
+  event(
+    "e:world-state-0171:3",
+    "Codex instructions:",
+    "<command_sessions>No command sessions are open.</command_sessions>"
+  ),
+  event("e:world-state-0171:4", "Codex instructions:", "Keep answers within the content policy."),
+  event(
+    "e:world-state-0171:5",
+    "Codex instructions:",
+    "<side_conversation>Answer side questions briefly.</side_conversation>"
+  ),
+];
+
+// SLOW(>=2s): every frame of the committed file is published live one at a time, each row drawn
 test("a Codex session's live view shows each kind of its conversation under its sender, in the host's order, live and after a reload", async ({
   browser,
 }) => {
@@ -488,32 +970,116 @@ test("a Codex session's live view shows each kind of its conversation under its 
       return;
     }
     const rows = view.locator("[data-message-id]");
-
+    const published = new Set<string>();
     for (const [index, frame] of FRAMES.entries()) {
       await publishAgentStreamFrame(codex.session_id, { ...frame });
       const changed = changedRow(frame, FRAMES.slice(0, index));
       if (changed === null) continue;
-      const expected = expectedRows(FRAMES.slice(0, index + 1));
-      const row = expected.find((candidate) => candidate.row.id === changed);
-      if (row === undefined) throw new Error(`frame ${index + 1} changes ${changed}, no row`);
-      await expectRow(view, row, `live, frame ${index + 1}`);
-      softly(await rowIds(rows), `live, frame ${index + 1}: the rows, in order`).toEqual(
-        expected.map((candidate) => candidate.row.id)
+      published.add(changed);
+      const when = `live, frame ${index + 1}`;
+      const row = view.locator(`[data-message-id="${changed}"]`);
+      await expect(row, `${when}: ${changed} is drawn`).toHaveCount(1);
+      softly(await rowIds(rows), `${when}: the rows, in order`).toEqual(
+        ROWS.flatMap((expected) => (published.has(expected.row.id) ? [expected.row.id] : []))
       );
     }
-    const all = expectedRows(FRAMES);
-    softly(await readRows(rows), "live: every row once the last frame is in").toEqual(
-      all.map((expected) => expected.row)
-    );
+    for (const expected of ROWS) await expectRow(view, expected, "live, every frame in");
+    softly(
+      await readEachNear(rows, "live, every frame in"),
+      "live: every row once the last frame is in"
+    ).toEqual(ROWS.map((expected) => expected.row));
 
     await publishAgentStreamFrame(codex.session_id, replay(FRAMES), "replay");
     await page.reload();
-    await expect(rows, "after a reload: every row is drawn").toHaveCount(all.length);
+    await expect(rows, "after a reload: every row is drawn").toHaveCount(ROWS.length);
     softly(await rowIds(rows), "after a reload: the rows, in order").toEqual(
-      all.map((expected) => expected.row.id)
+      ROWS.map((expected) => expected.row.id)
     );
-    for (const expected of all) await expectRow(view, expected, "after a reload");
+    for (const expected of ROWS) await expectRow(view, expected, "after a reload");
     expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+function committedMessage(id: string): Extract<AgentStreamFrame, { kind: "message" }> {
+  const frame = [...FRAMES]
+    .reverse()
+    .find((each) => each.kind === "message" && each.message.id === id);
+  if (frame?.kind !== "message") throw new Error(`the committed frames hold no message ${id}`);
+  return frame;
+}
+
+function committedResult(toolCallId: string): Extract<AgentStreamFrame, { kind: "tool-result" }> {
+  const frame = [...FRAMES]
+    .reverse()
+    .find((each) => each.kind === "tool-result" && each.result.toolCallId === toolCallId);
+  if (frame?.kind !== "tool-result") throw new Error(`no committed result of ${toolCallId}`);
+  return frame;
+}
+
+// SLOW(>=2s): a message stored and delivered through the API, then a page load that reads the
+test("a Codex call with no title shows its tool's name, and a Codex turn tagged with a stored message shows that message's author", async ({
+  browser,
+}) => {
+  const codex: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/codex",
+    last_seen: Date.now() - 5_000,
+    machine_id: "codex-host",
+    roles: [],
+    session_id: "01a0e0c1-0000-7000-8000-00000000c0df",
+    title: "Codex",
+  };
+  await setLiveSessions([codex]);
+  const words = "Idle Dispatch words";
+  const stored = await createAgentMessage(
+    codex.session_id,
+    { body: words, delivery: "steer" },
+    { login: "bob" }
+  );
+  const asked = committedMessage("context-remaining");
+  const untitled: AgentStreamFrame = {
+    ...asked,
+    message: {
+      ...asked.message,
+      parts: asked.message.parts.map((part) => {
+        if (part.type !== "tool-call" || part.toolCallId !== "context-remaining-call") return part;
+        const { title: _title, ...older } = part;
+        return older;
+      }),
+    },
+  };
+  const tagged = committedMessage("idle-dispatch");
+  const frames: AgentStreamFrame[] = [
+    untitled,
+    committedResult("context-remaining-call"),
+    { ...tagged, message: { ...tagged.message, dispatchMessageId: stored.id } },
+  ];
+  await publishAgentStreamFrame(
+    codex.session_id,
+    { frames, session_id: codex.session_id, v: 1 },
+    "replay"
+  );
+
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${codex.session_id}/live`);
+    const view = frontLiveView(page);
+    const header = view
+      .locator('[data-tool-call-id="context-remaining-call"]')
+      .getByTestId("agent-tool-header");
+    await expect(header.locator('[data-row-part="title"]')).toHaveText("Tool");
+    await expect(header.locator('[data-slot="tool-fallback-title"]')).toHaveText(
+      "get_context_remaining"
+    );
+
+    const row = view.locator(`[data-message-id="dispatch:${stored.id}"]`);
+    await expect(row).toHaveAttribute("data-testid", "agent-message-other");
+    await expect(row.getByTestId("agent-event-source")).toContainText("bob");
+    await expect(row).toContainText(words);
+    await expect(view.getByText(words, { exact: true })).toHaveCount(1);
   } finally {
     await context.close();
   }

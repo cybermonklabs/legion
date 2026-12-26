@@ -1,0 +1,74 @@
+kind: Fixed
+body: |-
+  A Claude Code call whose work runs on in the background no longer reads "completed" the moment it
+  returns. A `Bash` command run with `run_in_background` reads in progress until Claude Code's task
+  notification of it, then as that notification says, at its time; a subagent Claude Code launched
+  to run on (`async_launched`) reads as its child does, in progress while the child runs. Work the
+  session's process outlives reads incomplete: in a session taken up later, the work a record
+  dated before the Claude Code process started began, until a record says how it ended, so a
+  subagent that had finished reads completed and a restart of the plugin ends nothing. A task
+  notification Claude Code queues as a command mid-turn, as for a task a person stopped, or stores
+  with no origin or as text blocks, now ends the background subagent it names, so a child stopped
+  mid-turn reads incomplete and its file is no longer followed. A background subagent the session
+  stops with `TaskStop` reads incomplete from that call's result, its call too, though Claude Code
+  hands the session its notice of the stop only once the session's next call returns, and the
+  rows the subagent writes as it stops do not run it again. A question call now sends every
+  question of its form, not only the first, with a count of the choices and questions past their
+  caps. A subagent's task-list entry no longer takes the task of the session's own create of the
+  same subject. A pane row is named as a
+  person's Send only when its whole text is that Send under this plugin's own name, never another
+  plugin's prompt or one that quotes the Send's words; and a line a program writes to the bridge's
+  inbox under the id of a line this plugin wrote shows as "sender not recorded", while the first row
+  of that id keeps its sender. The edit diff cap and the rule for which subagents a long list leaves
+  out are now the ones every Legion publisher shares: a diff stops at its first line past the cap,
+  and the list drops ended children before running ones and counts every child it leaves out, so a
+  child of an earlier session process that no record ended can now be dropped before a running one.
+  A child it left out is counted once: neither its meta file nor its call's result brings it back,
+  in a Claude Code session or, for a later record of its start, a Codex one. A background subagent
+  now ends only with Claude Code's task notification that says it finished, failed or was stopped:
+  one that stops with background work of its own still running, such as a `Monitor` watch or a
+  `Bash` command Claude Code moved to the background, at its timeout, by the person or to hand the
+  subagent a message, reads running, and its call in progress, through each notification that says
+  it waits, where that notification, its final response and its meta file's `finished` drew it
+  "completed" and dropped it from the pinned subagents; the work it does after a final response
+  is drawn. A background subagent a `SendMessage` call resumes after it finished now runs again as
+  that call's work, from the resume, and its later rows are drawn; the call that started it keeps
+  its first end and still lists the child, as it is now, and the `SendMessage` call lists none,
+  where the starting call read the later run's time as its own; a subagent whose only end is a
+  restart's, with no start and no file of its own read, is not taken over by such a call, so a
+  later record of its run still reaches the call that started it. A call now starts at the time
+  of the row that holds its own call, live,
+  after a reload, on a page, in a session taken up later and on a subagent's page, where it read
+  the time its response began, seconds early after a long thought or the calls written before it
+  in one response; a subagent's pinned row starts with its call. A result now ends at the time of
+  its own row live too, where the live view read the time the plugin handled that row.
+  A subagent run in the foreground ends with its call's result. Each background call of a
+  subagent's own, and a `Bash` or `Monitor` of the session's own, reads in progress until the notice
+  that ends it, a `TaskStop` call that names its task, for which Claude Code writes no notice, or
+  the end of the subagent that started it, where a subagent's call could read running until the
+  session ended. A subagent's foreground `Bash` runs on in the background only where its result
+  opens with Claude Code's words that it does, so a command whose output holds those words on a
+  later line reads completed at its result. A stop, by a `TaskStop` call or a notification whose
+  status is `killed` or `stopped`, ends its work as incomplete, not completed or failed. A subagent
+  the list leaves out while it runs is now counted as running beside the ones it lists, until a
+  record of its end or the end of the session's process, where it was counted as ended; an ended
+  one left out leaves the count at the session's next turn, a child Claude Code's restart cut
+  ends at the earlier process's end, or at the notice Claude Code writes at the resume that it
+  didn't finish, and stays pinned until the person's next prompt, and the row of its call keeps a
+  child left out as it showed it then. A call
+  with no result reads incomplete once Claude Code's own records show its turn ended - a response
+  that ends the turn, the row a stop that interrupts the turn writes, or the end of the Claude Code
+  process that ran it - in the live view, in a session taken up later and on a page of earlier
+  turns; a prompt, a delivery or a task notification that comes while a call runs ends no turn,
+  even one whose words are those of the row a stop writes. A subagent's call with no result reads
+  incomplete on its page once the subagent ended. A subagent a subagent starts in
+  the background is now listed under that subagent's call, with its own row and page, and drawn
+  there on its parent's page, and ends with Claude Code's notice of it, also one its parent took
+  mid-turn, where it was only a job of its parent's; and an image a subagent's own row holds now
+  goes out on its page with a cursor that answers its bytes, where the page showed `[image]` alone.
+  A result that left the live replay, one an earlier page drew or one a watching viewer was sent,
+  goes out again when the work its call started ends, so a viewer holding it draws the new status
+  and end.
+time: 2026-12-18T23:30:00Z
+custom:
+  Issue: LINUX-2501

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's live view of an agent keeps every turn it has loaded in the page, so the browser's
+  find reaches every word of them. A turn that has not yet come near the reader draws in a light
+  held form, in its own frame, with all its words as plain text and no formatting or controls;
+  it is drawn in full as it comes near and stays full. A page of earlier turns lands at once,
+  its turns held until they come near.
+time: 2026-12-23T01:30:00Z
+custom:
+  Issue: LINUX-2501

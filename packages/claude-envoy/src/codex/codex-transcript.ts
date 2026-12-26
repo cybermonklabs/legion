@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto"
-import { type FSWatcher, type Stats, watch } from "node:fs"
-import { type FileHandle, open } from "node:fs/promises"
+import { open } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamDeliveredMessage,
@@ -9,19 +8,35 @@ import {
 } from "@legion/contracts"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
-import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
 import {
   type CodexDeliveries,
   type CodexInboxItem,
   type CodexQueuedDelivery,
   NO_DELIVERIES,
+  QUEUED_UNDER_REUSED_ID,
+  uuidV7Time,
 } from "./codex-inbox"
+import { contentText, finite, type Json, record, text } from "./codex-json"
+import { type CodexImage, dataImage, outputImages } from "./codex-pictures"
+import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-spill"
 import { threadIdShape } from "./codex-thread-id"
+import { type CodexToolItem, subagentActivity, toolItem } from "./codex-tool-items"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
-  | { readonly kind: "turn-ended"; readonly turnId: string | undefined; readonly at: number }
+  | {
+      readonly kind: "turn-ended"
+      readonly turnId: string | undefined
+      readonly at: number
+      readonly aborted?: true
+      readonly failed?: true
+    }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
+  | {
+      readonly kind: "history"
+      readonly paginated: boolean
+    }
+  | { readonly kind: "agent"; readonly nickname: string }
   | {
       readonly kind: "settings"
       readonly model: string
@@ -38,6 +53,7 @@ export type CodexTranscriptEvent =
       readonly take?: TakenMessage
       readonly texts?: readonly string[]
       readonly attachments?: readonly CodexLocalAttachment[]
+      readonly images?: readonly CodexImage[]
     }
   | {
       readonly kind: "attachment-notes"
@@ -52,6 +68,8 @@ export type CodexTranscriptEvent =
       readonly card?: true
       readonly paths?: readonly string[]
       readonly take?: TakenMessage
+      readonly eventKind?: "compaction"
+      readonly agentPath?: string
       readonly at: number
     }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
@@ -61,13 +79,23 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly callId: string
       readonly name: string
+      readonly namespace?: string
       readonly arguments: string
+      readonly plaintextArguments?: true
       readonly at: number
     }
   | {
       readonly kind: "tool-result"
       readonly callId: string
       readonly output: string
+      readonly at: number
+      readonly id?: string
+      readonly images?: readonly CodexImage[]
+    }
+  | {
+      readonly kind: "tool-item"
+      readonly id: string
+      readonly item: CodexToolItem
       readonly at: number
     }
 
@@ -90,34 +118,12 @@ export interface CodexAttachmentNote {
   readonly closing: string
 }
 
-type Json = Record<string, unknown>
-
-function record(value: unknown): Json | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Json)
-    : undefined
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined
-}
-
-function contentText(content: unknown): string {
-  if (typeof content === "string") return content
-  if (!Array.isArray(content)) return ""
-  const pieces: string[] = []
-  for (const part of content) {
-    const piece = text(record(part)?.["text"])
-    if (piece !== undefined) pieces.push(piece)
-  }
-  return pieces.join("\n")
-}
-
-function outputText(output: unknown): string {
+function outputText(output: unknown, images?: readonly CodexImage[]): string {
   if (typeof output === "string") return output
+  const pictures = images === undefined ? undefined : new Set(images.map((image) => image.part))
   const asRecord = record(output)
-  if (asRecord !== undefined) return contentText(asRecord["content"] ?? asRecord["body"])
-  return contentText(output)
+  if (asRecord !== undefined) return contentText(asRecord["content"] ?? asRecord["body"], pictures)
+  return contentText(output, pictures)
 }
 
 const UNDATED_LINE_AT = 0
@@ -240,6 +246,27 @@ function legacyContextOrigin(words: string): string | undefined {
   return undefined
 }
 
+const SUBAGENT_NOTIFICATION_OPEN = "<subagent_notification>"
+const SUBAGENT_NOTIFICATION_CLOSE = "</subagent_notification>"
+
+function notifiedAgentPath(words: string): string | undefined {
+  const trimmed = words.trim()
+  if (
+    !trimmed.startsWith(SUBAGENT_NOTIFICATION_OPEN) ||
+    !trimmed.endsWith(SUBAGENT_NOTIFICATION_CLOSE)
+  ) {
+    return undefined
+  }
+  try {
+    const body: unknown = JSON.parse(
+      trimmed.slice(SUBAGENT_NOTIFICATION_OPEN.length, -SUBAGENT_NOTIFICATION_CLOSE.length),
+    )
+    return text(record(body)?.["agent_path"])
+  } catch {
+    return undefined
+  }
+}
+
 function agentOrigin(author: unknown): string {
   return typeof author === "string" && author !== ""
     ? `Codex agent message from ${author}`
@@ -252,6 +279,65 @@ function isRealtimeDelegation(words: string): boolean {
 }
 
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
+
+const QUEUED_SENDER_NOT_RECORDED =
+  "sender not recorded: a person, another session, Dispatch or a notice"
+
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+
+const PLUGIN_HOOK = "Codex hook"
+
+const TURN_ERROR = "Codex"
+
+const PERSON_GOAL = "A person's Codex goal"
+const isPersonGoal = (kind: string | undefined): boolean =>
+  kind === "user.goal" || kind === "user.goal.omitted"
+const PERSON_GOAL_OPEN = '<codex_internal_context source="user_goal">'
+const PERSON_GOAL_CLOSE = "</codex_internal_context>"
+
+function personGoalWords(words: string): string {
+  const trimmed = words.trim()
+  return trimmed.startsWith(PERSON_GOAL_OPEN) && trimmed.endsWith(PERSON_GOAL_CLOSE)
+    ? trimmed.slice(PERSON_GOAL_OPEN.length, -PERSON_GOAL_CLOSE.length).trim()
+    : trimmed
+}
+
+const BASE_INSTRUCTIONS_CHANGED = [
+  "The following instructions replace the previous base instructions:",
+  "The previous base instructions no longer apply. No replacement base instructions are active.",
+]
+const CURRENT_MODEL = "The current model is "
+const MODEL_INSTRUCTIONS_TAG = "<model_instructions>"
+
+function modelInstructionsRow(words: string, id: string, at: number): CodexTranscriptEvent {
+  const start = words.trimStart()
+  const body = (
+    start.startsWith(MODEL_INSTRUCTIONS_TAG) ? start.slice(MODEL_INSTRUCTIONS_TAG.length) : start
+  ).trimStart()
+  const first = body.split("\n", 1)[0] ?? ""
+  const changed = BASE_INSTRUCTIONS_CHANGED.some((notice) => body.includes(notice))
+  return {
+    at,
+    id,
+    kind: "event",
+    origin: changed ? "Codex instructions changed" : "Codex model",
+    ...(first.startsWith(CURRENT_MODEL) && { content: first }),
+  }
+}
+
+function declaredToolNames(tools: unknown): string[] {
+  if (!Array.isArray(tools)) return []
+  return tools.flatMap((tool) => {
+    const declared = record(tool)
+    if (Array.isArray(declared?.["tools"])) return declaredToolNames(declared["tools"])
+    const name = text(declared?.["name"])
+    return name === undefined ? [] : [name]
+  })
+}
 
 function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTranscriptEvent {
   const card = agentStreamCard(words)
@@ -287,12 +373,15 @@ function cardSend(
 }
 
 function deliveredRow(
-  delivery: Pick<CodexQueuedDelivery, "cardDispatchMessageId" | "dispatchMessageId">,
+  delivery: Pick<CodexQueuedDelivery, "cardDispatchMessageId" | "dispatchMessageId" | "start">,
   words: string,
   id: string,
   at: number,
   ending = "",
 ): CodexTranscriptEvent {
+  if (delivery.start) {
+    return { at, content: `${words}${ending}`, id, kind: "event", origin: PLUGIN_HOOK }
+  }
   const person =
     delivery.dispatchMessageId === undefined
       ? cardSend(delivery.cardDispatchMessageId, words)
@@ -314,8 +403,9 @@ function queuedEvent(
   content: unknown,
   id: string,
   at: number,
+  deliveries: CodexDeliveries,
 ): CodexTranscriptEvent {
-  const cut = queued.cut === true ? readSpilledEnding(words) : undefined
+  const cut = queued.cut === true ? readSpilledEnding(words) : deliveries.spilled(words)
   const start = cut === undefined ? words : words.slice(0, cut.start)
   const whole =
     cut !== undefined &&
@@ -426,11 +516,16 @@ export function attachmentNote(
   return undefined
 }
 
-function userInput(content: unknown): { texts: string[]; attachments: CodexLocalAttachment[] } {
+function userInput(content: unknown): {
+  texts: string[]
+  attachments: CodexLocalAttachment[]
+  images?: CodexImage[]
+} {
   const texts: string[] = []
   const attachments: CodexLocalAttachment[] = []
-  for (const part of Array.isArray(content) ? content : []) {
-    const item = record(part)
+  const images: CodexImage[] = []
+  for (const [part, value] of (Array.isArray(content) ? content : []).entries()) {
+    const item = record(value)
     const type = item?.["type"]
     if (type === "text") {
       const words = text(item?.["text"])
@@ -440,9 +535,12 @@ function userInput(content: unknown): { texts: string[]; attachments: CodexLocal
       if (path !== undefined) {
         attachments.push({ media: type === "local_image" ? "image" : "audio", path })
       }
+    } else if (type === "image") {
+      const image = dataImage(item?.["image_url"])
+      if (image !== undefined) images.push({ bytes: image.bytes, mimeType: image.mimeType, part })
     }
   }
-  return { attachments, texts }
+  return { attachments, texts, ...(images.length > 0 && { images }) }
 }
 
 const XML_ESCAPES: Readonly<Record<string, string>> = {
@@ -523,6 +621,7 @@ function contextEvents(
   id: string,
   at: number,
   deliveries: CodexDeliveries,
+  start: number | undefined,
 ): CodexTranscriptEvent[] {
   const items: readonly unknown[] =
     typeof content === "string" ? [{ text: content }] : Array.isArray(content) ? content : []
@@ -531,6 +630,11 @@ function contextEvents(
     const kind = kinds?.[index]
     const words = text(record(item)?.["text"])
     const itemId = items.length === 1 ? id : `${id}:${index}`
+    if (role === "user" && isPersonGoal(kind)) {
+      return words === undefined
+        ? []
+        : [{ at, content: personGoalWords(words), id: itemId, kind: "event", origin: PERSON_GOAL }]
+    }
     if (kind?.startsWith("user.") && kind !== "user.audio") {
       return role === "user" &&
         kind === "user.text" &&
@@ -540,6 +644,9 @@ function contextEvents(
         : []
     }
     if (words === undefined) return []
+    if (role === "developer" && kind === "model.instructions") {
+      return [modelInstructionsRow(words, itemId, at)]
+    }
     if (holdsPrompt(role, words, kind)) {
       return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
     }
@@ -550,20 +657,38 @@ function contextEvents(
       ) {
         named.push(...permissionsPaths(words))
       }
-      const origin = kind === "hooks.additional_context" ? "Codex hook" : "Codex instructions"
       const delivered =
-        kind === "hooks.additional_context" || kind === undefined
-          ? deliveries.context(words)
+        start !== undefined && (kind === "hooks.additional_context" || kind === undefined)
+          ? deliveries.context(words, start)
           : undefined
-      return delivered === undefined
-        ? [{ at, content: words, id: itemId, kind: "event", origin }]
-        : hookEvents(delivered, itemId, at)
+      if (delivered === "start") {
+        return [{ at, content: words, id: itemId, kind: "event", origin: PLUGIN_HOOK }]
+      }
+      if (delivered !== undefined) return hookEvents(delivered, itemId, at)
+      const origin =
+        kind === "hooks.additional_context"
+          ? HOOK_SENDERS_NOT_RECORDED
+          : kind === undefined
+            ? DEVELOPER_SENDERS_NOT_RECORDED
+            : "Codex instructions"
+      return [{ at, content: words, id: itemId, kind: "event", origin }]
     }
     const origin =
       kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
-    return [{ at, content: words, id: itemId, kind: "event", origin }]
+    const agentPath = origin === "Codex agent message" ? notifiedAgentPath(words) : undefined
+    return [
+      {
+        at,
+        content: words,
+        id: itemId,
+        kind: "event",
+        origin,
+        ...(kind === "compaction.summary" && { eventKind: "compaction" as const }),
+        ...(agentPath !== undefined && { agentPath }),
+      },
+    ]
   })
   const carried =
     named.length === 0
@@ -575,20 +700,51 @@ function contextEvents(
 
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,
-): (raw: string) => CodexTranscriptEvent[] {
-  return (raw) => lineEvents(raw, deliveries)
+): (raw: string, start?: number) => CodexTranscriptEvent[] {
+  let first = true
+  let ownFrom: number | undefined
+  return (raw, start) => {
+    const line = parsedLine(raw)
+    if (line === undefined) return []
+    if (first) {
+      first = false
+      if (line["type"] === "session_meta") {
+        ownFrom = finite(record(line["payload"])?.["subagent_history_start_ordinal"])
+      }
+    } else if (ownFrom !== undefined) {
+      const ordinal = finite(line["ordinal"])
+      if (ordinal !== undefined && ordinal < ownFrom) return []
+    }
+    return lineEvents(raw, line, deliveries, start)
+  }
 }
 
-function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEvent[] {
-  let parsed: unknown
+function parsedLine(raw: string): Json | undefined {
   try {
-    parsed = JSON.parse(raw)
+    return record(JSON.parse(raw))
   } catch {
-    return []
+    return undefined
   }
-  const line = record(parsed)
-  const payload = record(line?.["payload"])
-  if (line === undefined || payload === undefined) return []
+}
+
+const BUDGET_STOP = "Goal budget reached - the turn was stopped."
+
+function turnError(kind: "task_complete" | "turn_aborted", payload: Json): string | undefined {
+  const error = text(record(payload["error"])?.["message"])
+  if (kind === "task_complete") return error
+  const reason = text(payload["reason"])
+  if (reason === undefined || reason === "interrupted") return undefined
+  return error ?? (reason === "budget_limited" ? BUDGET_STOP : reason)
+}
+
+function lineEvents(
+  raw: string,
+  line: Json,
+  deliveries: CodexDeliveries,
+  start: number | undefined,
+): CodexTranscriptEvent[] {
+  const payload = record(line["payload"])
+  if (payload === undefined) return []
   const at = lineTime(line)
   let entryId = text(payload["id"])
   const id = (): string =>
@@ -596,29 +752,103 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
       typeof line["ordinal"] === "number"
         ? `codex-line-${line["ordinal"]}`
         : `codex-${text(line["timestamp"]) ?? "undated"}-${createHash("sha256").update(raw).digest("hex").slice(0, 16)}`)
-  const event = (origin: string, content?: string): CodexTranscriptEvent[] => [
-    { at, id: id(), kind: "event", origin, ...(content === undefined ? {} : { content }) },
+  const event = (
+    origin: string,
+    content?: string,
+    eventKind?: "compaction",
+  ): CodexTranscriptEvent[] => [
+    {
+      at,
+      id: id(),
+      kind: "event",
+      origin,
+      ...(content === undefined ? {} : { content }),
+      ...(eventKind === undefined ? {} : { eventKind }),
+    },
   ]
+  const agentEvent = (author: unknown, content: string | undefined): CodexTranscriptEvent[] => {
+    const from = text(author)
+    return [
+      {
+        at,
+        id: id(),
+        kind: "event",
+        origin: agentOrigin(author),
+        ...(content === undefined ? {} : { content }),
+        ...(from === undefined ? {} : { agentPath: from }),
+      },
+    ]
+  }
   const kind = text(payload["type"])
   switch (line["type"]) {
-    case "session_meta":
-      return [{ kind: "paths", values: [payload["cwd"]] }]
+    case "session_meta": {
+      const spawned = record(record(record(payload["source"])?.["subagent"])?.["thread_spawn"])
+      const nickname = text(payload["agent_nickname"]) ?? text(spawned?.["agent_nickname"])
+      return [
+        { kind: "paths", values: [payload["cwd"]] },
+        { kind: "history", paginated: payload["history_mode"] === "paginated" },
+        ...(nickname === undefined ? [] : [{ kind: "agent" as const, nickname }]),
+      ]
+    }
     case "event_msg": {
       if (kind === "task_started") {
         const turnId = text(payload["turn_id"])
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
+      if (kind === "sub_agent_activity") {
+        const activityId = text(payload["event_id"])
+        const occurred = finite(payload["occurred_at_ms"])
+        const endedAt = occurred !== undefined && occurred > 0 ? occurred : at
+        const tool = subagentActivity(payload, endedAt === UNDATED_LINE_AT ? {} : { endedAt })
+        return activityId === undefined || tool === undefined
+          ? []
+          : [{ at, id: activityId, item: tool, kind: "tool-item" }]
+      }
       if (kind === "task_complete" || kind === "turn_aborted") {
-        return [{ at, kind: "turn-ended", turnId: text(payload["turn_id"]) }]
+        const turnId = text(payload["turn_id"])
+        const words = turnError(kind, payload)
+        const end: CodexTranscriptEvent = {
+          at,
+          kind: "turn-ended",
+          turnId,
+          ...(kind === "turn_aborted" && { aborted: true }),
+          ...(words !== undefined &&
+            text(payload["reason"]) !== "budget_limited" && { failed: true }),
+        }
+        return words === undefined ? [end] : [...event(TURN_ERROR, words), end]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
-        if (item?.["type"] !== "UserMessage") return []
+        if (item === undefined) return []
+        if (item["type"] !== "UserMessage") {
+          const itemId = text(item["id"])
+          const tool =
+            itemId === undefined
+              ? undefined
+              : toolItem(item, payload, at === UNDATED_LINE_AT ? undefined : at)
+          return itemId === undefined || tool === undefined
+            ? []
+            : [{ at, id: itemId, item: tool, kind: "tool-item" }]
+        }
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
         const clientId = text(item["client_id"])
-        const queued = deliveries.queued(words, clientId)
-        if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
+        const queued = start === undefined ? undefined : deliveries.queued(words, clientId, start)
+        if (queued !== undefined && queued !== QUEUED_UNDER_REUSED_ID) {
+          return [queuedEvent(queued, words, item["content"], itemId, at, deliveries)]
+        }
+        const made = clientId === undefined ? undefined : uuidV7Time(clientId)
+        if (
+          queued === QUEUED_UNDER_REUSED_ID ||
+          (made !== undefined && !deliveries.followed(made))
+        ) {
+          const spill = deliveries.spilled(words)
+          const content =
+            spill === undefined
+              ? words
+              : `${words.slice(0, spill.start)}${spilledEnding(spill.bytes, "[local path]")}`
+          return [{ at, content, id: itemId, kind: "event", origin: QUEUED_SENDER_NOT_RECORDED }]
+        }
         if (clientId === undefined && isRealtimeDelegation(words)) {
           return [{ at, content: words, id: itemId, kind: "event", origin: NO_RECORDED_SENDER }]
         }
@@ -641,15 +871,15 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
       return [paths, { at, effort, kind: "settings", model }]
     }
     case "inter_agent_communication":
-      return event(agentOrigin(payload["author"]), text(payload["content"]))
+      return agentEvent(payload["author"], text(payload["content"]))
     case "compacted":
-      return event("Codex compaction", text(payload["message"]))
+      return event("Codex compaction", text(payload["message"]), "compaction")
     case "response_item": {
       if (kind === "message") {
         const kinds = contentKinds(payload)
         const role = payload["role"]
         if (role === "developer" || role === "user") {
-          return contextEvents(role, payload["content"], kinds, id(), at, deliveries)
+          return contextEvents(role, payload["content"], kinds, id(), at, deliveries, start)
         }
         if (role !== "assistant") return []
         const words = contentText(payload["content"])
@@ -660,15 +890,19 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
               kind === "multi_agent.inter_agent_completion_message",
           )
         ) {
-          return event(agentOrigin(payload["author"]), words)
+          return agentEvent(payload["author"], words)
         }
         return [{ at, id: id(), kind: "assistant", text: words }]
       }
       if (kind === "agent_message") {
-        return event(agentOrigin(payload["author"]), contentText(payload["content"]))
+        return agentEvent(payload["author"], contentText(payload["content"]))
       }
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
-        return event("Codex compaction")
+        return event("Codex compaction", undefined, "compaction")
+      }
+      if (kind === "additional_tools") {
+        const names = declaredToolNames(payload["tools"])
+        return names.length === 0 ? [] : event("Codex tools", `Added tools: ${names.join(", ")}.`)
       }
       if (kind === "configuration_update") {
         const effort = text(record(payload["reasoning"])?.["effort"])
@@ -685,6 +919,8 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         const callId = text(payload["call_id"])
         if (callId === undefined) return []
         const args = payload["arguments"] ?? payload["input"]
+        const namespace = text(payload["namespace"])
+        const sealed = payload["encrypted_function_args"]
         return [
           {
             arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
@@ -693,6 +929,8 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
             id: id(),
             kind: "tool-call",
             name: text(payload["name"]) ?? "tool",
+            ...(namespace !== undefined && { namespace }),
+            ...(Array.isArray(sealed) && sealed.length === 0 && { plaintextArguments: true }),
           },
         ]
       }
@@ -733,7 +971,12 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         kind === "tool_search_output"
       ) {
         const callId = text(payload["call_id"])
-        if (callId === undefined) return []
+        if (callId === undefined) {
+          if (kind !== "function_call_output") return []
+          const origin = payload["name"] === "goal_objective" ? "Codex goal" : "Codex tool output"
+          return event(origin, outputText(payload["output"]))
+        }
+        const images = kind === "tool_search_output" ? undefined : outputImages(payload["output"])
         const output =
           kind === "tool_search_output"
             ? JSON.stringify({
@@ -741,228 +984,23 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
                 execution: payload["execution"],
                 tools: payload["tools"],
               })
-            : outputText(payload["output"])
-        return [{ at, callId, kind: "tool-result", output }]
+            : outputText(payload["output"], images)
+        return [
+          {
+            at,
+            callId,
+            id: id(),
+            kind: "tool-result",
+            output,
+            ...(images !== undefined && { images }),
+          },
+        ]
       }
       return []
     }
     default:
       return []
   }
-}
-
-export interface TranscriptFollower {
-  stop(): void
-  read(signal?: AbortSignal): Promise<void>
-  withFile<T>(use: (file: FileHandle) => Promise<T>): Promise<T | undefined>
-}
-
-const TRANSCRIPT_POLL_MS = 500
-
-export interface TranscriptLineAt {
-  readonly start: number
-  readonly body: Uint8Array
-  readonly file: { readonly dev: number; readonly ino: number }
-}
-
-export function followTranscript(
-  path: string,
-  onLine: (line: string, at: TranscriptLineAt) => void,
-  options: {
-    readonly pollMs?: number
-    readonly warn?: (text: string) => void
-    readonly name?: string
-  } = {},
-): TranscriptFollower {
-  const pollMs = options.pollMs ?? TRANSCRIPT_POLL_MS
-  let offset = 0
-  let partial: Uint8Array[] = []
-  let lineStart = 0
-  let stopped = false
-  let reading = false
-  let again = false
-  let opened: HeldFile | undefined
-  let lastLine: Uint8Array | undefined
-  const release = (): void => {
-    letGo(opened)
-    opened = undefined
-  }
-  const restart = (at: number): void => {
-    offset = at
-    lineStart = at
-    partial = []
-  }
-  let watcher: FSWatcher | undefined
-  let requested = 0
-  const readers = new Map<number, () => void>()
-  const finishRead = (through: number): void => {
-    for (const [request, resolve] of readers) {
-      if (request > through) break
-      readers.delete(request)
-      resolve()
-    }
-  }
-  const decoder = new TextDecoder()
-
-  const handOver = async (handle: FileHandle, file: Stats): Promise<void> => {
-    const { size } = file
-    if (size < offset) restart(0)
-    while (offset < size && !stopped) {
-      const buffer = new Uint8Array(Math.min(size - offset, 1 << 20))
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
-      if (bytesRead === 0) break
-      const chunk = buffer.subarray(0, bytesRead)
-      const chunkStart = offset
-      offset += bytesRead
-      let from = 0
-      for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, from)) {
-        const piece = chunk.subarray(from, end)
-        const body = partial.length === 0 ? piece : Buffer.concat([...partial, piece])
-        const start = lineStart
-        partial = []
-        lineStart = chunkStart + end + 1
-        from = end + 1
-        const line = decoder.decode(body)
-        if (line.trim() !== "" && !stopped) {
-          lastLine = body
-          onLine(line, { body, file, start })
-        }
-      }
-      if (from < chunk.length) partial.push(chunk.subarray(from))
-    }
-    if (lastLine !== undefined && lastLine.byteLength * 2 < lastLine.buffer.byteLength) {
-      lastLine = lastLine.slice()
-    }
-  }
-
-  const read = async (): Promise<void> => {
-    if (stopped) return
-    if (reading) {
-      again = true
-      return
-    }
-    reading = true
-    try {
-      do {
-        again = false
-        const through = requested
-        const fresh = await open(path, "r").catch(() => undefined)
-        let file: Stats | undefined
-        if (fresh !== undefined) {
-          let moved: { readonly at: number; readonly file: Stats } | undefined
-          try {
-            const found = await fresh.stat()
-            if (opened !== undefined && opened.dev === found.dev && opened.ino === found.ino) {
-              file = found
-            } else {
-              if (opened !== undefined) await handOver(opened.handle, await opened.handle.stat())
-              const at =
-                opened === undefined || lastLine === undefined
-                  ? 0
-                  : await afterLine(fresh, found.size, lastLine)
-              moved = { at, file: found }
-            }
-          } finally {
-            if (moved === undefined) await fresh.close().catch(() => undefined)
-          }
-          if (moved !== undefined) {
-            letGo(opened)
-            opened = { handle: fresh, dev: moved.file.dev, ino: moved.file.ino, holds: 1 }
-            restart(moved.at)
-            file = moved.file
-          }
-        }
-        if (opened === undefined) return
-        const { handle } = opened
-        await handOver(handle, file ?? (await handle.stat()))
-        finishRead(through)
-        if (watcher === undefined && !stopped) {
-          try {
-            watcher = watch(path, () => void read())
-            watcher.on("error", () => undefined)
-          } catch {}
-        }
-      } while (again && !stopped)
-    } catch (error) {
-      options.warn?.(
-        `could not read the ${options.name ?? "Codex"} transcript ${path}: ${String(error)}`,
-      )
-    } finally {
-      reading = false
-      if (stopped) release()
-    }
-  }
-
-  const timer = setInterval(() => void read(), pollMs)
-  timer.unref?.()
-  void read()
-  return {
-    read: (signal) => {
-      if (signal?.aborted) return Promise.reject(signal.reason)
-      if (stopped) return Promise.resolve()
-      const request = ++requested
-      const result = Promise.withResolvers<void>()
-      const abort = (): void => {
-        readers.delete(request)
-        result.reject(signal?.reason)
-      }
-      readers.set(request, result.resolve)
-      signal?.addEventListener("abort", abort, { once: true })
-      void read()
-      return result.promise.finally(() => signal?.removeEventListener("abort", abort))
-    },
-    withFile: async (use) => {
-      const held = opened
-      if (held === undefined) return undefined
-      held.holds += 1
-      try {
-        return await use(held.handle)
-      } finally {
-        letGo(held)
-      }
-    },
-    stop: () => {
-      stopped = true
-      clearInterval(timer)
-      watcher?.close()
-      if (!reading) release()
-      finishRead(requested)
-    },
-  }
-}
-
-interface HeldFile {
-  readonly handle: FileHandle
-  readonly dev: number
-  readonly ino: number
-  holds: number
-}
-
-function letGo(held: HeldFile | undefined): void {
-  if (held === undefined) return
-  held.holds -= 1
-  if (held.holds === 0) void held.handle.close().catch(() => undefined)
-}
-
-async function afterLine(handle: FileHandle, size: number, line: Uint8Array): Promise<number> {
-  const chunk = new Uint8Array(Math.min(size, 1 << 20))
-  const candidate = new Uint8Array(line.length)
-  let lineFrom = 0
-  for (let at = 0; at < size; ) {
-    const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - at), at)
-    if (bytesRead === 0) break
-    const read = chunk.subarray(0, bytesRead)
-    for (let end = read.indexOf(10); end !== -1; end = read.indexOf(10, end + 1)) {
-      const newline = at + end
-      if (newline - lineFrom === line.length) {
-        const { bytesRead: got } = await handle.read(candidate, 0, line.length, lineFrom)
-        if (got === line.length && Buffer.compare(candidate, line) === 0) return newline + 1
-      }
-      lineFrom = newline + 1
-    }
-    at += bytesRead
-  }
-  return 0
 }
 
 const TURN_CWD_CHUNK_BYTES = 256 * 1024

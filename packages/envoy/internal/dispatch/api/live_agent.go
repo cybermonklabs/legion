@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +32,7 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 		return nil, &refusal
 	}
 	if view.Window != nil || view.Query != nil || view.At != nil {
-		refusal := liveRefusal(sub, "INVALID_FRAME", "an agent view names its kind and its session_id and nothing else")
+		refusal := liveRefusal(sub, "INVALID_FRAME", "an agent view names its kind, its session_id and the state frames it reads, and nothing else")
 		return nil, &refusal
 	}
 	raw := ""
@@ -41,6 +44,11 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 		refusal := liveRefusal(sub, apicode.SessionIDInput.V1Name(), problem)
 		return nil, &refusal
 	}
+	frames, problem := agentViewStateFrames(view.Frames)
+	if problem != "" {
+		refusal := liveRefusal(sub, "INVALID_FRAME", problem)
+		return nil, &refusal
+	}
 	if s.deps.AgentStream == nil {
 		refusal := liveRefusal(sub, apicode.StreamUnavailable.V1Name(), "this deployment has no agent conversation relay (it needs NATS)")
 		return nil, &refusal
@@ -50,16 +58,37 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 		refusal := liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees")
 		return nil, &refusal
 	}
-	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil
+	return s.startAgentSubscription(ctx, stream, sub, sessionID, frames), nil
 }
 
-func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+const agentViewStateFrameLimit = 16
+
+func agentViewStateFrames(raw json.RawMessage) ([]string, string) {
+	if len(raw) == 0 {
+		return nil, ""
+	}
+	var names []string
+	if err := json.Unmarshal(raw, &names); err != nil || len(names) > agentViewStateFrameLimit {
+		return nil, fmt.Sprintf("an agent view's frames is a list of at most %d names", agentViewStateFrameLimit)
+	}
+	var kept []string
+	for _, name := range names {
+		if slices.Contains(contracts.AgentStreamStateFrames, name) && !slices.Contains(kept, name) {
+			kept = append(kept, name)
+		}
+	}
+	return kept, ""
+}
+
+func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string, stateFrames []string) liveSubscription {
+	running := runSubscription(ctx, func(ctx context.Context) {
+		s.relayAgentConversation(ctx, stream, sub, sessionID, stateFrames)
+	})
 	running.agentExit = &s.natsExit
 	return running
 }
 
-func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
+func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string, stateFrames []string) {
 	source := s.deps.AgentStream
 	queue := newAgentStreamQueue()
 	lost := source.Disconnected()
@@ -106,7 +135,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		}
 		return stream.SendWait(ctx, frame) == nil
 	}
-	replay := s.replayAgentStream(ctx, source, sessionID)
+	replay := s.replayAgentStream(ctx, source, sessionID, stateFrames)
 	state := replay.state
 	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
 		return
@@ -196,7 +225,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 						out <- retryReply{err: err}
 						return
 					}
-					out <- retryReply{replay: s.replayAgentStream(readerCtx, source, sessionID)}
+					out <- retryReply{replay: s.replayAgentStream(readerCtx, source, sessionID, stateFrames)}
 				}(replies)
 			}
 			continue

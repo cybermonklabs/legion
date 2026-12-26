@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A Claude Code row the plugin reports before Claude Code writes it, and that goes out before the
+  transcript gives it a place, now stands where it arrived: below every step that started after
+  the report. Before, it went out after the newest row shown, so when the reply's first step went
+  out before the row's 750 ms bound passed, as for a bridge prompt in a session whose transcript
+  had not come, the page drew the reply above its own prompt. The arrival place holds for each way
+  such a row goes out early: the bound, more than 512 rows waiting, a later reported row read, a
+  session move, the end of the session's events and a stop of the transcript follower. A row that
+  went out early still moves once to its transcript place when Claude Code writes it.
+time: 2026-12-18T15:07:02Z
+custom:
+    Issue: LINUX-2501

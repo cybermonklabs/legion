@@ -142,6 +142,32 @@ function MarkedExample({ id, mark }: { readonly id: string; readonly mark: RowMa
   );
 }
 
+const STACKED = ["One", "Two", "Three"] as const;
+
+function StackedExample() {
+  const [open, setOpen] = useState<readonly string[]>([]);
+  return (
+    <div data-testid="stacked-rows">
+      {STACKED.map((name) => (
+        <Row
+          fold={{
+            expanded: open.includes(name),
+            label: open.includes(name) ? `Fold ${name}` : `Unfold ${name}`,
+            onToggle: () =>
+              setOpen((shown) =>
+                shown.includes(name) ? shown.filter((each) => each !== name) : [...shown, name]
+              ),
+          }}
+          href="#row"
+          key={name}
+          mark={{ bullet: true }}
+          title={`Read ${name}`}
+        />
+      ))}
+    </div>
+  );
+}
+
 const COMPACT_ROWS = [
   {
     id: "issue",
@@ -380,6 +406,9 @@ export function Page() {
           title="Decision leaf"
         />
         <Row data-testid="leaf-bullet" mark={{ bullet: true }} title="Bullet leaf" />
+      </Section>
+      <Section heading="Stacked fold rows">
+        <StackedExample />
       </Section>
     </div>
   );

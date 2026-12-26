@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AGENT_STREAM_STATE_FRAMES } from "@legion/contracts/agent-stream-tools";
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
@@ -32,6 +33,7 @@ import {
 import { seedDeliveryFixture } from "./delivery-seed";
 import { listTrigger, pickFromList } from "./filters";
 import { entryChunkOf, webDistOf } from "./harness-processes";
+import { expectSettledNear } from "./held-turns";
 import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
 import {
   ensureLegacyPre6421WebDist,
@@ -239,7 +241,11 @@ test("a tab holds one live socket for every live view @webkit @firefox", async (
     const views = () =>
       sockets.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view] : []));
     await expect.poll(views).toContainEqual({ kind: "events" });
-    await expect.poll(views).toContainEqual({ kind: "agent", session_id: agent.session_id });
+    await expect.poll(views).toContainEqual({
+      frames: AGENT_STREAM_STATE_FRAMES,
+      kind: "agent",
+      session_id: agent.session_id,
+    });
     await expect.poll(views).toContainEqual(expect.objectContaining({ kind: "timeline" }));
     expect(sockets.opened).toHaveLength(1);
   } finally {
@@ -618,6 +624,7 @@ test("an agent live view survives a rotation in place", async ({ browser }) => {
     await page.getByText("Turn 12:", { exact: false }).evaluate((element) => {
       element.scrollIntoView({ block: "start" });
     });
+    await expectSettledNear(page.getByTestId("agent-thread"));
     const before = await topTurn(page);
 
     await publishAgentStreamFrame(
@@ -649,6 +656,7 @@ test("an agent live view survives a rotation in place", async ({ browser }) => {
     });
     await expect(page.getByText("After the rotation", { exact: true })).toBeVisible();
     await expect(page.getByText("Before the rotation", { exact: true })).toBeVisible();
+    await expectSettledNear(page.getByTestId("agent-thread"));
     const after = await topTurn(page);
     expect(after.id).toBe(before.id);
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);

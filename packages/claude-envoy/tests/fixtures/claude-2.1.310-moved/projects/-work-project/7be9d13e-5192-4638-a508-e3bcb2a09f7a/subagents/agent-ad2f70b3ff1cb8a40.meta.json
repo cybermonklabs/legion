@@ -1,0 +1,11 @@
+{
+  "agentType": "general-purpose",
+  "isBuiltIn": true,
+  "launchedWithDefaults": true,
+  "description": "Wait for ready2 file with timeout retries",
+  "toolUseId": "toolu_01Tda9VfhAiMsu7fqzbjXbMG",
+  "spawnDepth": 1,
+  "requestShape": "background",
+  "requestNonInteractive": true,
+  "finished": true
+}

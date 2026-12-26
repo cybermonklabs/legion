@@ -28,6 +28,8 @@ const MOD_SOCKET_HOME_CONFIG = "/.claude"
 
 export const MOD_PLUGIN_NAME = "claude-envoy"
 
+export const MOD_PLUGIN_PROMPT_FRAME = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
+
 const MOD_SOCKET_DIRECTORY = MOD_PLUGIN_NAME
 
 const MOD_HASH_PRIME_HIGH = 0x0100
@@ -267,6 +269,7 @@ export type ModEvent =
       readonly message: ModAppendMessage
       readonly wrote?: "message" | "pointer"
       readonly dispatchMessageId?: string
+      readonly person?: true
       readonly submitted?: true
     }
   | { readonly kind: "model"; readonly model: string }

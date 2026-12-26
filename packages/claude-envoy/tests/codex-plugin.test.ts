@@ -145,7 +145,9 @@ describe("the built Codex plugin", () => {
       "SessionEnd",
       "SessionStart",
       "Stop",
+      "UserPromptSubmit",
     ])
+    expect(hooks.hooks["UserPromptSubmit"]).toEqual(hooks.hooks["PostToolUse"])
     const stopHooks = (
       hooks.hooks["Stop"] as { hooks: { type: string; command: string; timeout: number }[] }[]
     ).flatMap((group) => group.hooks)

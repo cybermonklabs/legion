@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { HistoryProbeResponse } from "./lib/live-conversation-browser";
+import type { ConversationPage, HistoryProbeResponse } from "./lib/live-conversation-browser";
 import type { Report } from "./lib/live-conversation-check";
 import { OLD_HOST_FRAME_SHAPE } from "./lib/live-conversation-codex";
 import {
@@ -21,7 +21,7 @@ import {
 } from "./lib/live-conversation-native-pi";
 import { type Rig, waitFor } from "./lib/live-conversation-runtime";
 
-const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
+const mainRevision = "b29a7d9a77a56035638243b50edeec6829a8f2cc";
 const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
 const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
 const copiedRowsMainRevision = "47db61791228a58a99b917bcb3a630bedf5d3ede";
@@ -34,21 +34,31 @@ async function drive(): Promise<number> {
       chromium: { type: "string" },
       "claude-commands": { type: "boolean" },
       "claude-stop": { type: "boolean" },
+      "codex-bin": { type: "string" },
       "codex-history": { type: "boolean" },
       "codex-old-plugin": { type: "boolean" },
+      "codex-stages": { type: "string" },
+      "codex-thread": { type: "string" },
+      "codex-tmux": { type: "string" },
       "codex-reference": { type: "string" },
       "copied-rows": { type: "boolean" },
+      control: { type: "string" },
+      dispatch: { type: "string" },
       help: { short: "h", type: "boolean" },
       "history-page": { type: "boolean" },
-      "main-reference": { type: "string" },
+      listener: { type: "string" },
+      "main-web": { type: "string" },
       "native-attachments": { type: "string" },
       "native-codex": { type: "string" },
       "older-dispatch": { type: "boolean" },
+      person: { type: "string" },
+      "pi-ask": { type: "boolean" },
       "plugins-from": { type: "string" },
       "send-order": { type: "boolean" },
       "send-order-case": { type: "string" },
       "sender-origin": { type: "boolean" },
       "web-dist": { type: "string" },
+      "web-revision": { type: "string" },
     },
   });
   if (values.help) {
@@ -56,7 +66,9 @@ async function drive(): Promise<number> {
                                        [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page --copied-rows
                                         | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
-                                       [--older-dispatch] [--main-reference FILE]
+                                       [--older-dispatch [--web-revision REV] [--control NAME]] [--main-web DIR [--control NAME] [--pi-ask]]
+       bun scripts/e2e/live-conversation.ts --codex-stages DIR --dispatch URL --listener URL --codex-thread ID
+                                       --codex-tmux "TMUX -S SOCKET" --codex-bin PATH [--person NAME] [--chromium PATH]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
 --claude-stop: only the step that presses the live view's Stop on a Claude Code turn.
 --claude-commands: only a Send in a command-output shape and a model pick, each from Dispatch.
@@ -76,7 +88,7 @@ steps. --sender-origin's --baseline defaults to ${orderBaseRevision}, --codex-hi
 merge base, git merge-base origin/main HEAD with main fetched from origin first; a baseline of
 --codex-history with --sender-origin names --plugins-from.
 --send-order's --baseline names --plugins-from and --web-dist, the head and its patched web.
---sender-origin uses unmodified native Codex 0.154.0, the installed plugin and a local scripted
+--sender-origin uses the unmodified native Codex release .codex-pin names, the installed plugin and a local scripted
 Responses/realtime backend. --native-codex PATH (or SESSION_DELIVERY_NATIVE_CODEX,
 LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps' stand-in.
 --codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host built from that merge base
@@ -84,25 +96,79 @@ LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps'
 another revision. With --older-dispatch it records the rows the merge base's own Dispatch and web
 draw; with --codex-reference FILE, that run's report, it requires each of those rows. Each run
 that derives the merge base prints it and records it in its report (mergeBase).
---older-dispatch: explicitly names a web that predates event rows (c-old-clients step 2 or
-the original-main omission control). Expect its legacy person style while retaining every
+--older-dispatch: explicitly names a web older than the head (c-old-clients step 2 or the
+original-main omission control). Where that web predates event rows, built from a revision that
+f048df29 is no ancestor of, expect its legacy person style for an event, while retaining every
 sender, word, identity and order check. Omit it for the head web, even with old plugins.
 Without --baseline (step 2), a head plugin's event must be drawn once, under its frame's id, from
 its exact frame, its first line the source heading; that web renders markdown, so its words are
 not compared with the frame's, and it keeps its own place for a Send. Dispatch's log must hold
 no error, no warning about an agent, a frame or a stream, and no 4xx or 5xx answer.
---main-reference FILE: with --baseline on the head's web (c-old-clients step 1), FILE is the
-report of the --baseline --older-dispatch run of the same plugins. Each case must be drawn as
-that run drew it: once, in its style and words, and none lost or added, but for a row not the
-person's that this web draws as an event row, and a Send at its journal place.
+--web-revision REV: with --older-dispatch and --web-dist, the revision the web app --web-dist
+names was built from, taken on the caller's word, since a dist that bun run build:web writes
+records no revision of its own. A web the stack builds itself is built from the plugins'
+revision, and --codex-old-plugin's is the merge base's, so neither takes it.
+--main-web DIR: with --baseline --plugins-from and --web-dist on the head's web (c-old-clients
+step 1), DIR is main's web app, which main's envoy-dispatch, SESSION_DELIVERY_MAIN_DISPATCH_BIN,
+serves beside the head's Dispatch on the same stack. Both views read the same sessions; each
+observation reads main's page, then the head's, judged against it, then main's page again: each
+case drawn as main's view drew it, once, from the same frames, in its style and words, and none
+lost or added, but for a row not the person's that this web draws as an event row, and a Send at
+its journal place. main's view's reports are written to main-view.json beside report.json.
+main's web is taken as built from --plugins-from's revision.
+--control NAME: with --main-web, the run is the step 1 control NAME of
+scripts/e2e/testdata/old-clients-step1-controls.json, and passes only with the verdict and the
+failure of a case that table names. A control whose row names piAsk is one of the Oh My Pi ask's
+and runs with --pi-ask; any other runs without it. With --older-dispatch --web-dist and no
+--baseline, Codex step, focused step or native profile, the run is the step 2 control NAME of
+scripts/e2e/testdata/old-clients-step2-controls.json, from a checkout with its patch applied, and
+passes only with the verdict and exit that table names, by the failures of the reports it names
+alone.
+--pi-ask: with --main-web, only c-old-clients step 1's interactive Oh My Pi ask: in an Oh My Pi
+terminal with its built-in tools, a call that fails, then an ask form read while the person
+leaves it open, live and after a reload, then answered at the terminal; the head's page must
+also draw the open ask's question notice and each call's state. main's view must hold the ask's
+cases, none failing, or the run is invalid proof.
 The exposure guard still judges a legacy person's row of an event frame as that event.
 --send-order-case 1|3: with --send-order --baseline, the one case that baseline must fail. Case 1's
 control is the head with each accepted Send kept at its press place until a reload; case 3's is the
 head with the restored Send placed at its stored time. The guide's patch makes each, on its own
 web.
-Exit 0: head passed, a reference recorded, or the drawing matched the reference. Exit 1: baseline
-omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
+The regular run asks a Claude Code terminal's model for an AskUserQuestion form and answers it in
+the terminal; --sender-origin's head run pastes its blocks into a Claude Code terminal and an
+interactive Oh My Pi (SESSION_DELIVERY_OMP), and --pi-ask asks such an Oh My Pi for an ask form.
+Those terminals run on the served model: ANTHROPIC_BASE_URL, SESSION_DELIVERY_MODEL_KEY_FILE and
+SESSION_DELIVERY_MODEL, as the stack's sessions do. A turn any session's model refused for its
+window fails the run.
+Exit 0: head passed, a Codex reference recorded, or the head's view drawn as main's view draws.
+Exit 1: baseline omissions, misattribution and ordering defects proved, or the head's view drawn
+otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its table names.`);
     return 0;
+  }
+  if (values["codex-stages"] !== undefined) {
+    const named = (flag: string, value: string | undefined) => {
+      if (!value)
+        throw new Error(`--codex-stages needs --${flag}, as the served stack's banner names it`);
+      return value;
+    };
+    const scratch = process.env.TMPDIR;
+    if (!scratch) throw new Error("Set TMPDIR to the evidence volume");
+    const { runCodexStages } = await import("./lib/live-conversation-codex-stages");
+    return runCodexStages(
+      {
+        work: resolve(values["codex-stages"]),
+        dispatch: named("dispatch", values.dispatch),
+        person: values.person ?? "live-delivery",
+        thread: named("codex-thread", values["codex-thread"]),
+        listener: named("listener", values.listener),
+        tmux: named("codex-tmux", values["codex-tmux"])
+          .split(" ")
+          .filter((part) => part !== ""),
+        codex: named("codex-bin", values["codex-bin"]),
+      },
+      await realpath(scratch),
+      values.chromium ?? process.env.SESSION_SETTINGS_CHROMIUM
+    );
   }
   const profile = values["native-attachments"];
   if (
@@ -172,15 +238,52 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     );
   }
   if (
-    values["main-reference"] !== undefined &&
+    values["main-web"] !== undefined &&
     (!values.baseline ||
       values["older-dispatch"] ||
+      values["plugins-from"] === undefined ||
+      values["web-dist"] === undefined ||
+      !process.env.SESSION_DELIVERY_MAIN_DISPATCH_BIN ||
       focused.length > 0 ||
       profile !== undefined ||
       codexStack)
   ) {
     throw new Error(
-      "--main-reference goes with --baseline alone, the regular cases on the head's web"
+      "--main-web goes with --baseline --plugins-from --web-dist and SESSION_DELIVERY_MAIN_DISPATCH_BIN alone, the regular cases on the head's web beside main's"
+    );
+  }
+  const stepTwo =
+    values["older-dispatch"] === true &&
+    values["web-dist"] !== undefined &&
+    !values.baseline &&
+    !codexStack &&
+    focused.length === 0 &&
+    profile === undefined;
+  if (values.control !== undefined && values["main-web"] === undefined && !stepTwo) {
+    throw new Error(
+      "--control names a control of c-old-clients step 1, which runs with --main-web, or of step 2, which runs with --older-dispatch --web-dist and no --baseline, Codex step, focused step or native profile"
+    );
+  }
+  const piAsk = values["pi-ask"] === true;
+  if (piAsk && values["main-web"] === undefined) {
+    throw new Error("--pi-ask runs c-old-clients step 1's Oh My Pi ask with --main-web");
+  }
+  if (
+    values["older-dispatch"] &&
+    values["web-dist"] !== undefined &&
+    !oldPlugin &&
+    values["web-revision"] === undefined
+  ) {
+    throw new Error(
+      "--older-dispatch with --web-dist names a web older than the head: give the revision it was built from with --web-revision"
+    );
+  }
+  if (
+    values["web-revision"] !== undefined &&
+    (!values["older-dispatch"] || values["web-dist"] === undefined || oldPlugin)
+  ) {
+    throw new Error(
+      "--web-revision names the revision of the web --web-dist names on an --older-dispatch run, outside --codex-old-plugin, whose web is the merge base's"
     );
   }
   if (
@@ -195,14 +298,22 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     );
   }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
-  if ((profile === "normal" || focused.includes("copied-rows")) && !isAbsolute(omp)) {
+  if (
+    (profile === "normal" ||
+      piAsk ||
+      focused.includes("copied-rows") ||
+      (codexSteps.includes("sender-origin") && !values.baseline)) &&
+    !isAbsolute(omp)
+  ) {
     throw new Error("Set SESSION_DELIVERY_OMP to the absolute path of the Oh My Pi in .omp-pin");
   }
   const scratch = process.env.TMPDIR;
   if (!scratch) throw new Error("Set TMPDIR to the evidence and build volume");
   const label =
     oldPlugin && values["older-dispatch"] ? "reference" : values.baseline ? "baseline" : "head";
-  const steps = oldPlugin ? ["codex-old-plugin"] : [...focused, ...codexSteps];
+  const steps = oldPlugin
+    ? ["codex-old-plugin"]
+    : [...focused, ...codexSteps, ...(piAsk ? ["pi-ask"] : [])];
   const evidenceName =
     profile !== undefined
       ? `${label}-native-${profile}`
@@ -213,6 +324,9 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   const web = values["web-dist"] === undefined ? undefined : await realpath(values["web-dist"]);
   if (web !== undefined && !web.startsWith(`${temp}/`))
     throw new Error("Keep --web-dist under TMPDIR");
+  const mainWeb = values["main-web"] === undefined ? undefined : await realpath(values["main-web"]);
+  if (mainWeb !== undefined && !mainWeb.startsWith(`${temp}/`))
+    throw new Error("Keep --main-web under TMPDIR");
   let reference: { path: string; report: Record<string, unknown> } | undefined;
   if (values["codex-reference"] !== undefined) {
     const path = await realpath(values["codex-reference"]);
@@ -229,12 +343,29 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   }
   const [
     { withBrowser },
-    { claudeCommandScenario, claudeStopScenario, historyPageScenario, scenarios },
+    {
+      builtFromOrAfter,
+      claudeCommandScenario,
+      claudeStopScenario,
+      historyPageScenario,
+      scenarios,
+      servesHistoryPages,
+    },
     { codexHistoryScenario, codexOldPluginScenario, driverMergeBase },
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, historyProbeExcused, MainReference },
+    { dispatchLogRefusals, EVENT_ROWS_FIRST, sessionWindows },
+    {
+      OLD_CLIENTS_CONTROLS,
+      OLD_CLIENTS_STEP2_CONTROLS,
+      readControl,
+      readStepTwoControl,
+      reportLines,
+      runVerdict,
+    },
+    { claudeQuestionScenario },
+    { askMainViewFailures, piAskScenario },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
     import("./lib/live-conversation-scenarios"),
@@ -243,7 +374,23 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     import("./lib/live-conversation-send-order"),
     import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
+    import("./lib/live-conversation-verdict"),
+    import("./lib/live-conversation-terminal-cases"),
+    import("./lib/live-conversation-pi-ask"),
   ]);
+  const control =
+    values.control === undefined
+      ? undefined
+      : values["main-web"] !== undefined
+        ? await readControl(OLD_CLIENTS_CONTROLS, values.control)
+        : await readStepTwoControl(OLD_CLIENTS_STEP2_CONTROLS, values.control);
+  if (control?.step === 1 && control.piAsk !== piAsk) {
+    throw new Error(
+      control.piAsk
+        ? `--control ${control.name} is a control of the Oh My Pi ask: run it with --pi-ask`
+        : `--control ${control.name} is no control of the Oh My Pi ask: run it without --pi-ask`
+    );
+  }
   const mergeBase = await driverMergeBase(
     {
       oldPlugin,
@@ -266,15 +413,26 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   if (profile !== undefined && values.baseline && rev !== mainRevision) {
     throw new Error(`The native attachment baseline uses ${mainRevision}`);
   }
-  let mainReference: InstanceType<typeof MainReference> | undefined;
-  if (values["main-reference"] !== undefined) {
-    const path = await realpath(values["main-reference"]);
-    mainReference = new MainReference(path, JSON.parse(await readFile(path, "utf8")));
-    const named = rev !== undefined && /^[0-9a-f]{7,40}$/.test(rev);
-    if (named && !mainReference.revision.startsWith(rev)) {
-      throw new Error(`${path} records the plugins of ${mainReference.revision}, not ${rev}`);
-    }
-  }
+  const claudeHistory =
+    !values.baseline ||
+    (rev !== undefined &&
+      (focused.includes("claude-stop") || focused.includes("claude-commands")) &&
+      (await servesHistoryPages(rev, historyMainRevision, resolve(import.meta.dir, "../.."))));
+  const predatesEventRows = async (revision: string) =>
+    !(await builtFromOrAfter(
+      revision,
+      EVENT_ROWS_FIRST,
+      resolve(import.meta.dir, "../.."),
+      `whether the web built from ${revision} draws event rows`
+    ));
+  const webRevision = oldPlugin
+    ? mergeBase
+    : (values["web-revision"] ?? (web === undefined ? rev : undefined));
+  const headPredates =
+    values["older-dispatch"] === true &&
+    webRevision !== undefined &&
+    (await predatesEventRows(webRevision));
+  const mainPredates = mainWeb !== undefined && rev !== undefined && (await predatesEventRows(rev));
   const checksDispatchLog = values["older-dispatch"] === true && !values.baseline && !oldPlugin;
   let dispatchRefusals: string[] | undefined;
   const evidence = await mkdtemp(join(temp, "live-conv."));
@@ -302,6 +460,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         SESSION_DELIVERY_EVIDENCE_DIR: work,
         SESSION_DELIVERY_OMP: process.env.SESSION_DELIVERY_OMP ?? process.env.LEGION_OMP_PATH,
         ...(web === undefined ? {} : { SESSION_DELIVERY_WEB_DIST: web }),
+        ...(mainWeb === undefined ? {} : { SESSION_DELIVERY_MAIN_WEB_DIST: mainWeb }),
       },
       stderr: "inherit",
       stdin: "ignore",
@@ -330,6 +489,8 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   let rig: Rig | undefined;
   let webDigest: string | undefined;
   let cases: Report[] = [];
+  let mainPage: ConversationPage | undefined;
+  let mainDispatchLog: string | undefined;
   let browserErrors: string[] = [];
   let historyProbeErrors: string[] = [];
   let historyProbeResponses: HistoryProbeResponse[] = [];
@@ -397,8 +558,14 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       }
       if (!(await stat(codex.fifo)).isFIFO()) throw new Error("The Codex input is not a FIFO");
     }
-    if (mainReference !== undefined && rig.plugins.split(" ", 1)[0] !== mainReference.revision) {
-      throw new Error(`${mainReference.path} is a run of other plugins than ${rig.plugins}`);
+    if (mainWeb !== undefined) {
+      const parsed = new URL(rig.mainUrl ?? "");
+      if (
+        parsed.protocol !== "http:" ||
+        parsed.hostname !== "127.0.0.1" ||
+        parsed.origin !== rig.mainUrl
+      )
+        throw new Error("main's view must be an HTTP loopback origin beside the head's");
     }
     const checkedRig = { ...rig, ccInbox: inbox };
     cases = await withBrowser(
@@ -413,6 +580,19 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         historyProbeResponses = view.historyProbeResponses;
         historyProbeFailures = view.historyProbeFailures;
         view.olderDispatch = values["older-dispatch"] === true;
+        view.predatesEventRows = headPredates;
+        if (view.beside !== undefined) {
+          view.beside.olderDispatch = true;
+          view.beside.predatesEventRows = mainPredates;
+          view.beside.recordsReference = true;
+          mainPage = view.beside;
+        }
+        const claudeTerminal = {
+          scratch: temp,
+          cli: join(work, "bin/claude"),
+          plugin: join(work, "claude-envoy"),
+          envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
+        };
         if (oldPlugin) {
           if (mergeBase === undefined) throw new Error("The older Codex host has no merge base");
           return codexOldPluginScenario(view, checkedRig, reference, mergeBase);
@@ -422,11 +602,26 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           const reports: Report[] = [];
           if (codexSteps.includes("sender-origin")) {
             reports.push(
-              ...(await senderOriginScenario(view, checkedRig, baseline, {
-                scratch: temp,
-                evidence: join(evidence, "native-sender-origin"),
-                cli: values["native-codex"],
-              }))
+              ...(await senderOriginScenario(
+                view,
+                checkedRig,
+                baseline,
+                {
+                  scratch: temp,
+                  evidence: join(evidence, "native-sender-origin"),
+                  cli: values["native-codex"],
+                },
+                {
+                  claude: claudeTerminal,
+                  pi: {
+                    scratch: temp,
+                    omp,
+                    plugin: join(work, "pi-envoy/dist/envoy.js"),
+                    envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
+                  },
+                  evidence: join(evidence, "terminal-senders"),
+                }
+              ))
             );
           }
           if (codexSteps.includes("send-order")) {
@@ -441,7 +636,14 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         if (focused.length > 0) {
           const reports: Report[] = [];
           if (focused.includes("claude-stop")) {
-            reports.push(...(await claudeStopScenario(view, checkedRig, values.baseline === true)));
+            reports.push(
+              ...(await claudeStopScenario(
+                view,
+                checkedRig,
+                values.baseline === true,
+                claudeHistory
+              ))
+            );
           }
           if (focused.includes("history-page")) {
             reports.push(
@@ -465,13 +667,40 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           }
           if (focused.includes("claude-commands")) {
             reports.push(
-              ...(await claudeCommandScenario(view, checkedRig, values.baseline === true))
+              ...(await claudeCommandScenario(
+                view,
+                checkedRig,
+                values.baseline === true,
+                claudeHistory
+              ))
             );
           }
           return reports;
         }
+        if (piAsk) {
+          return piAskScenario(
+            view,
+            values.baseline === true,
+            {
+              scratch: temp,
+              omp,
+              plugin: join(work, "pi-envoy/dist/envoy.js"),
+              envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
+            },
+            join(evidence, "pi-ask")
+          );
+        }
         if (profile === undefined) {
-          return scenarios(view, checkedRig, values.baseline === true, mainReference);
+          const regular = await scenarios(view, checkedRig, values.baseline === true);
+          regular.push(
+            ...(await claudeQuestionScenario(
+              view,
+              values.baseline === true,
+              claudeTerminal,
+              join(evidence, "claude-question")
+            ))
+          );
+          return regular;
         }
         const terminalOptions = checkedRig.nativeModelUrl
           ? {
@@ -525,7 +754,10 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           result.cases.push(...pi.cases);
         }
         return result.cases;
-      }
+      },
+      mainWeb !== undefined && rig.mainUrl !== undefined
+        ? { url: rig.mainUrl, trace: join(evidence, `${evidenceName}-main-trace.zip`) }
+        : undefined
     );
     signal.throwIfAborted();
     if (checksDispatchLog) {
@@ -533,6 +765,9 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       if (dispatchRefusals.length > 0) {
         failures.push(`Dispatch's log refused or failed: ${dispatchRefusals[0]}`);
       }
+    }
+    if (mainPage !== undefined && rig.mainDispatchLog !== undefined) {
+      mainDispatchLog = await readFile(rig.mainDispatchLog, "utf8");
     }
     webDigest = new Bun.CryptoHasher("sha256")
       .update(await Bun.file(join(rig.web, "index.html")).arrayBuffer())
@@ -558,15 +793,17 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       process.removeListener("SIGTERM", interrupt);
     }
   }
-  if (signal.aborted && failures.length === 0) failures.push("Conversation proof interrupted");
-  if (mainReference !== undefined && mainReference.untaken() > 0) {
-    failures.push(
-      `${mainReference.path} records ${mainReference.untaken()} cases this run did not make`
-    );
+  const windows = await sessionWindows(join(work, "sessions")).catch((error: unknown) => {
+    failures.push(`The sessions' transcripts could not be read: ${String(error)}`);
+    return [];
+  });
+  for (const { transcript, refusals } of windows) {
+    for (const refusal of refusals) failures.push(`${transcript}: ${refusal}`);
   }
+  if (signal.aborted && failures.length === 0) failures.push("Conversation proof interrupted");
   if (
     values.baseline &&
-    mainReference === undefined &&
+    mainWeb === undefined &&
     !cases.some(
       (item) =>
         item.verdict === "omission witnessed" ||
@@ -585,28 +822,28 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   ) {
     failures.push("No row was drawn above a pending Send while the reader was scrolled up");
   }
-  const probeErrorsExcused = historyProbeExcused({
-    errors: browserErrors,
-    historyProbeErrors,
-    historyProbeResponses,
-    historyProbeFailures,
-  });
+  if (piAsk) failures.push(...askMainViewFailures(mainPage?.recorded ?? []));
   const historyControl =
     values.baseline === true && codexSteps.length === 1 && codexSteps[0] === "codex-history";
-  const valid =
-    cases.length > 0 &&
-    cases.every((item) => item.failures.length === 0) &&
-    (label === "reference" || historyControl ? probeErrorsExcused : browserErrors.length === 0) &&
-    failures.length === 0;
-  const verdict = !valid
-    ? "invalid proof"
-    : mainReference !== undefined
-      ? "drawn as main draws"
-      : values.baseline
-        ? "negative control proved"
-        : label === "reference"
-          ? "reference recorded"
-          : "head passed";
+  const judged = runVerdict({
+    cases,
+    failures,
+    browserErrors,
+    ...((label === "reference" || historyControl) && {
+      excused: { historyProbeErrors, historyProbeResponses, historyProbeFailures },
+    }),
+    ...(mainPage !== undefined && { main: { view: mainPage, log: mainDispatchLog } }),
+    ...(control !== undefined && { control }),
+    proves:
+      mainWeb !== undefined
+        ? "drawn as main draws"
+        : values.baseline
+          ? "negative control proved"
+          : label === "reference"
+            ? "reference recorded"
+            : "head passed",
+  });
+  const { verdict } = judged;
   const attachmentCases = cases.flatMap(({ nativeAttachment }) => nativeAttachment ?? []);
   await Bun.write(
     join(
@@ -625,14 +862,15 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         historyProbeResponses,
         historyProbeFailures,
         cases,
-        failures,
+        failures: judged.failures,
         label,
-        mainReference: mainReference?.path,
+        mainView: mainWeb === undefined ? undefined : "main-view.json",
         mergeBase,
         olderDispatch: values["older-dispatch"] === true,
         plugins: rig?.plugins,
         nativePiProvider,
         nativeMentionProvider,
+        sessionWindows: windows,
         ...(profile !== undefined && {
           nativeAttachments: {
             profile,
@@ -657,15 +895,33 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     )}\n`,
     { mode: 0o600 }
   );
+  if (mainWeb !== undefined) {
+    await Bun.write(
+      join(evidence, "main-view.json"),
+      `${JSON.stringify(
+        {
+          plugins: rig?.plugins,
+          pluginsRevision: rig?.pluginsRevision,
+          dispatchSha256: rig?.mainDispatchSha256,
+          web: mainWeb,
+          webSha256: rig?.mainWebSha256,
+          url: rig?.mainUrl,
+          cases: mainPage?.recorded ?? [],
+        },
+        null,
+        2
+      )}\n`,
+      { mode: 0o600 }
+    );
+  }
   for (const item of cases) {
     const expectation =
-      values.baseline && mainReference === undefined ? `; baseline expects ${item.baseline}` : "";
-    console.log(`${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`);
-    for (const failure of item.failures) console.log(`  ${failure}`);
+      values.baseline && mainWeb === undefined ? `; baseline expects ${item.baseline}` : "";
+    for (const line of reportLines(item, expectation)) console.log(line);
   }
-  for (const failure of [...browserErrors, ...failures]) console.error(failure);
+  for (const failure of [...browserErrors, ...judged.failures]) console.error(failure);
   console.log(`Conversation proof: ${verdict}`);
-  return verdict === "invalid proof" ? 2 : verdict === "negative control proved" ? 1 : 0;
+  return judged.exitCode;
 }
 
 try {

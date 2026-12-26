@@ -425,9 +425,11 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "agent-live",
     pattern: "/agents/:sessionId/live",
     reason:
-      "Its content arrives over a live socket as stream frames and the view auto-scrolls as " +
-      "they land, so neither a scan nor a shot would read the same page twice " +
-      "(e2e/agent-view.e2e.ts).",
+      "The review corpus streams no session, so a row of this table would read the view empty. " +
+      "Rows of its own read it over a session's replay that holds every part: " +
+      "e2e/agent-view-parts.e2e.ts scans it in light and dark at the desktop width, in a 390 px " +
+      "pane and on a phone, and the parts rows of e2e/visual.e2e.ts shoot it against baselines " +
+      "in a 390 px pane and on a phone.",
   },
   {
     kind: "excluded",

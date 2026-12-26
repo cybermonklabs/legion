@@ -15,26 +15,19 @@ import { settled as settledBeforeDeadline } from "@legion/test-fixtures/wait"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
 import * as codexInbox from "../src/codex/codex-inbox"
-import {
-  codexInboxDirectory,
-  discardWaiting,
-  HOOK_CONTEXT_MAX_BYTES,
-  inboxContext,
-  inboxDeliveries,
-  putInbox,
-  QUEUE_RUN_MAX_MS,
-  recordQueued,
-  takeInbox,
-  takenBy,
-} from "../src/codex/codex-inbox"
+import { codexInboxDirectory, putInbox, takeInbox, takenBy } from "../src/codex/codex-inbox"
 import { settled } from "./channel-session-harness"
 
 const { putInbox: realPutInbox, takeInbox: realTakeInbox, takenBy: realTakenBy } = codexInbox
 
 const root = temporaryDirectory("codex-delivery")
 let count = 0
-function inbox(): string {
-  const directory = codexInboxDirectory(join(root, String(count++)), "session/1")
+const SESSION = "session/1"
+function pluginState(): string {
+  return join(root, String(count++))
+}
+function inbox(state: string = pluginState()): string {
+  const directory = codexInboxDirectory(state, SESSION)
   mkdirSync(directory, { recursive: true })
   return directory
 }
@@ -54,128 +47,6 @@ async function untilWaiting(directory: string): Promise<void> {
     await Bun.sleep(5)
   }
 }
-
-describe("the Codex inbox", () => {
-  test("a message is taken once, by whichever taker renames it first, oldest first", async () => {
-    const directory = inbox()
-    const first = await putInbox(directory, { content: "one" })
-    const second = await putInbox(directory, { content: "two", eventId: "ev-2" })
-    expect(await takenBy(directory, first)).toBeUndefined()
-    const hook = await takeInbox(directory, "hook")
-    expect(hook.map(({ item }) => item)).toEqual([
-      { content: "one" },
-      { content: "two", eventId: "ev-2" },
-    ])
-    expect(await takeInbox(directory, "server")).toEqual([])
-    expect(await takenBy(directory, first)).toBe("hook")
-    expect(await takenBy(directory, second)).toBe("hook")
-  })
-
-  test("a hook takes only what fits under Codex's cap, and leaves the rest waiting in order", async () => {
-    const directory = inbox()
-    await putInbox(directory, { content: "short one" })
-    const long = await putInbox(directory, { content: "x".repeat(HOOK_CONTEXT_MAX_BYTES) })
-    const after = await putInbox(directory, { content: "short two" })
-    const hook = await takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES)
-    expect(hook.map(({ item }) => item.content)).toEqual(["short one"])
-    expect(Buffer.byteLength(inboxContext(hook.map(({ item }) => item)))).toBeLessThanOrEqual(
-      HOOK_CONTEXT_MAX_BYTES,
-    )
-    expect(await takenBy(directory, long)).toBeUndefined()
-    expect(await takenBy(directory, after)).toBeUndefined()
-    const server = await takeInbox(directory, "server")
-    expect(server.map(({ item }) => item.content)).toEqual([
-      "x".repeat(HOOK_CONTEXT_MAX_BYTES),
-      "short two",
-    ])
-  })
-
-  test("a server that binds drops the lines an earlier one left, except those it waits on", async () => {
-    const directory = inbox()
-    const left = await putInbox(directory, { content: "left behind" })
-    const mine = await putInbox(directory, { content: "this process's" })
-    expect(await discardWaiting(directory, (name) => name === mine)).toBe(1)
-    expect((await takeInbox(directory, "hook")).map(({ name }) => name)).toEqual([mine])
-    expect(await takenBy(directory, left)).toBeUndefined()
-    expect(await discardWaiting(join(root, "missing"))).toBe(0)
-  })
-
-  // If this test fails because it is brittle, delete it.
-  test("the session id is one path segment, whatever it holds", () => {
-    expect(codexInboxDirectory("/state", "a/../b")).toBe("/state/codex-inbox/a%2F..%2Fb")
-  })
-
-  test("an empty or missing inbox yields nothing", async () => {
-    expect(await takeInbox(join(root, "missing"), "hook")).toEqual([])
-  })
-
-  // If this test fails because it is brittle, delete it.
-  test("the hook's context quotes every message whole, in order", () => {
-    expect(inboxContext([{ content: "one" }, { content: "two\nlines" }])).toBe(
-      "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\none\n\ntwo\nlines",
-    )
-  })
-
-  test("the hook's take keeps the messages of the context it hands Codex, and the server's take keeps none", async () => {
-    const directory = inbox()
-    await putInbox(directory, { content: "one", dispatchMessageId: "m1" })
-    await putInbox(directory, { content: "envoy:\n  message: two", eventId: "ev-2" })
-    const taken = (await takeInbox(directory, "hook")).map(({ item }) => item)
-    const context = inboxContext(taken)
-    const deliveries = inboxDeliveries(directory)
-    expect(deliveries.context(context)).toEqual([
-      { content: "one", dispatchMessageId: "m1" },
-      { content: "envoy:\n  message: two", eventId: "ev-2" },
-    ])
-    expect(deliveries.context(`${context} `)).toBeUndefined()
-    await putInbox(directory, { content: "three" })
-    const swept = (await takeInbox(directory, "server")).map(({ item }) => item)
-    expect(deliveries.context(inboxContext(swept))).toBeUndefined()
-    expect(inboxDeliveries(inbox()).context(context)).toBeUndefined()
-  })
-
-  test("what codex queue was handed names only the message of that text whose version-7 client id falls inside its run", () => {
-    const directory = inbox()
-    const at = 1_794_614_400_000
-    const made = (ms: number): string => {
-      const time = ms.toString(16).padStart(12, "0")
-      return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
-    }
-    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "first" }, at)
-    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "second" }, at + 60_000)
-    const deliveries = inboxDeliveries(directory)
-    expect(deliveries.queued("yes", made(at))).toEqual({ dispatchMessageId: "first" })
-    expect(deliveries.queued("yes", made(at + QUEUE_RUN_MAX_MS))).toEqual({
-      dispatchMessageId: "first",
-    })
-    expect(deliveries.queued("yes", made(at + 60_040))).toEqual({ dispatchMessageId: "second" })
-    for (const clientId of [
-      made(at - 1),
-      made(at + QUEUE_RUN_MAX_MS + 1),
-      "8b73ada1-99dd-4315-9f41-a8da79cae2a5",
-      undefined,
-    ]) {
-      expect(deliveries.queued("yes", clientId)).toBeUndefined()
-    }
-    expect(deliveries.queued("no", made(at))).toBeUndefined()
-    recordQueued(directory, "cut start", { content: "the whole text", eventId: "ev" }, at)
-    expect(deliveries.queued("cut start", made(at))).toEqual({ cut: true, eventId: "ev" })
-  })
-
-  test("two messages of the same text queued within one run's window each name their own message", () => {
-    const directory = inbox()
-    const at = 1_794_614_400_000
-    const made = (ms: number): string => {
-      const time = ms.toString(16).padStart(12, "0")
-      return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
-    }
-    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "first" }, at)
-    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "second" }, at + 2_000)
-    const deliveries = inboxDeliveries(directory)
-    expect(deliveries.queued("yes", made(at + 10))).toEqual({ dispatchMessageId: "first" })
-    expect(deliveries.queued("yes", made(at + 2_010))).toEqual({ dispatchMessageId: "second" })
-  })
-})
 
 describe("createCodexDelivery", () => {
   function harness(
@@ -237,7 +108,8 @@ describe("createCodexDelivery", () => {
       `${JSON.stringify({ payload: { turn_id: turn, type }, timestamp: "2026-12-19T00:00:00.000Z", type: "event_msg" })}\n`
     writeFileSync(transcript, row("task_started", "t1"))
     const writer = openSync(transcript, "a")
-    const directory = inbox()
+    const state = pluginState()
+    const directory = inbox(state)
     const queued: string[] = []
     const turns: string[] = []
     const delivery = createCodexDelivery({
@@ -255,7 +127,6 @@ describe("createCodexDelivery", () => {
       warn: () => undefined,
     })
     const follower = followRollout({
-      inboxDirectory: directory,
       onEvent: (event) => {
         if (event.kind === "turn-started") {
           turns.push(`started ${event.turnId}`)
@@ -267,6 +138,8 @@ describe("createCodexDelivery", () => {
       },
       path: transcript,
       pollMs: 20,
+      sessionId: SESSION,
+      stateDirectory: state,
       stream: undefined,
       warn: () => undefined,
     })
@@ -459,6 +332,95 @@ describe("createCodexDelivery", () => {
     expect(queued).toEqual(["late"])
     expect(failures).toBe(0)
     delivery.stop()
+  })
+
+  test("a waiting line no write waits on whose queue fails waits again for the next sweep, with every line after it", async () => {
+    const directory = inbox()
+    const names = [
+      await putInbox(directory, { content: "the rest", start: true }, "0-rest.start.json"),
+      await putInbox(
+        directory,
+        { content: "the rest, continued", start: true },
+        "1-rest.start.json",
+      ),
+    ]
+    const queued: string[] = []
+    let failures = 1
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      pollMs: 3_600_000,
+      queue: async ({ content }) => {
+        if (failures-- > 0) throw new Error("codex queue exited 1")
+        queued.push(content)
+      },
+      sessionId: () => SESSION,
+      warn: () => undefined,
+    })
+    try {
+      await delivery.turnEnded()
+      expect(queued).toEqual([])
+      for (const name of names) expect(await takenBy(directory, name)).toBeUndefined()
+      await delivery.turnEnded()
+      expect(queued).toEqual(["the rest", "the rest, continued"])
+    } finally {
+      await delivery.stop()
+    }
+  })
+
+  async function strandedLines(directory: string) {
+    await putInbox(directory, { content: "the rest", start: true }, "0-rest.start.json")
+    await putInbox(directory, { content: "the rest, continued", start: true }, "1-rest.start.json")
+    const waiting = join(directory, "waiting")
+    const queued: string[] = []
+    const warnings: string[] = []
+    let failures = 1
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      pollMs: 3_600_000,
+      queue: async ({ content }) => {
+        if (failures-- > 0) {
+          rmSync(waiting, { recursive: true })
+          writeFileSync(waiting, "not a directory")
+          throw new Error("codex queue exited 1")
+        }
+        queued.push(content)
+      },
+      sessionId: () => SESSION,
+      warn: (text) => warnings.push(text),
+    })
+    await delivery.turnEnded()
+    return { delivery, queued, unblock: () => rmSync(waiting), warnings }
+  }
+
+  test("a waiting line no write waits on whose queue and put-back both fail is kept, and the next sweep queues it before every line after it", async () => {
+    const directory = inbox()
+    const { delivery, queued, unblock, warnings } = await strandedLines(directory)
+    try {
+      expect(queued).toEqual([])
+      expect(warnings.filter((text) => text.includes("kept to wait again"))).toHaveLength(2)
+      await delivery.turnEnded()
+      expect(queued).toEqual([])
+      unblock()
+      await delivery.turnEnded()
+      expect(queued).toEqual(["the rest", "the rest, continued"])
+    } finally {
+      await delivery.stop()
+    }
+  })
+
+  test("a stop puts a kept line back to wait for the session's next server, and says it is lost where it cannot", async () => {
+    const back = inbox()
+    const kept = await strandedLines(back)
+    kept.unblock()
+    await kept.delivery.stop()
+    expect(waitingLines(back)).toBe(2)
+    expect(kept.warnings.some((text) => text.includes("are lost"))).toBe(false)
+
+    const lost = await strandedLines(inbox())
+    await lost.delivery.stop()
+    expect(lost.warnings.filter((text) => text.includes("are lost"))).toEqual([
+      expect.stringContaining("2 waiting message(s)"),
+    ])
   })
 
   test("closed sessions refuse delivery before reading an unavailable transcript", async () => {

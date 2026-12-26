@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A session's replay (`AgentStreamReplay`) carries `dispatchCards: true` where the session streams
+  the card delivering a person's Dispatch message as a frame naming that message; a replay that
+  lacks it says nothing of the session's cards, and a viewer that does not know the field reads
+  the replay as before. `DELIVERY_ACCEPT_WINDOW_MS` is how long after an attempt opens Dispatch
+  still lets its session accept it as the session's own turn.
+time: 2026-12-21T11:15:00Z
+custom:
+    Issue: LINUX-2501

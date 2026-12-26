@@ -246,9 +246,9 @@ async function bridgeWaits(runner: Runner): Promise<number> {
 
 export type PaneHeld = { accepted_as: unknown; accepted_at: string; bridgeWaiting: string[] };
 
-export function paneHolds(log: string, peerEvent: string, attempt: Fields): PaneHeld | undefined {
+export function paneHolds(log: string, peerLine: string, attempt: Fields): PaneHeld | undefined {
   const waiting = bridgeWaiting(log);
-  if (!waiting.includes(peerEvent) || typeof attempt.accepted_at !== "string") return undefined;
+  if (!waiting.includes(peerLine) || typeof attempt.accepted_at !== "string") return undefined;
   return {
     accepted_as: attempt.accepted_as,
     accepted_at: attempt.accepted_at,
@@ -501,45 +501,60 @@ export function namedOrder(
   return { at, rowFailures, orderFailures, failures: [...rowFailures, ...orderFailures] };
 }
 
-const heldPrompt = "read -r _ < ./local-order-case2";
+const caseTwoGate = "local-order-case2";
+const heldPrompt = `read -r _ < ./${caseTwoGate}`;
 
-export type CardBound = { id: string; line: number };
-export type CardBounds = { above?: CardBound; below?: CardBound; unkeyed: string[] };
+type CardCase = {
+  stored: StoredSend;
+  peer: string;
+  peerLine: number | undefined;
+  after: (row: Row) => boolean;
+  lines: ReadonlyMap<string, number>;
+  card: number;
+};
 
-export function cardBounds(
-  rows: readonly Row[],
-  stored: StoredSend,
-  peer: string,
-  peerLine: number | undefined,
-  after: (row: Row) => boolean,
-  lines: ReadonlyMap<string, number>,
-  card: number
-): CardBounds {
+const heldName = "the held turn's prompt";
+const peerName = "the peer's Envoy message";
+const afterName = "the row written after the card";
+
+type CardBound = { id: string; line: number } | { by: string; id?: string; line?: number };
+type CardBounds = { above: CardBound; below: CardBound; unkeyed: string[] };
+
+export function cardBounds(rows: readonly Row[], c: CardCase): CardBounds {
   const held = holding(heldPrompt);
-  const isPeer = holding(peer);
-  const isSend = sendRow(stored);
-  let above: CardBound | undefined;
-  let first: (CardBound & { driver: boolean }) | undefined;
+  const isPeer = holding(c.peer);
+  const isSend = sendRow(c.stored);
+  let last: { id: string; line: number } | undefined;
+  let next: { id: string; line: number; driver: boolean } | undefined;
   for (const row of rows) {
-    const line = lines.get(row.id);
+    const line = c.lines.get(row.id);
     if (line === undefined) continue;
-    if (line < card) {
-      if (held(row) || isPeer(row) || (peerLine !== undefined && line <= peerLine)) continue;
-      if (above === undefined || line > above.line) above = { id: row.id, line };
-    } else if (line > card && (first === undefined || line < first.line)) {
-      first = { id: row.id, line, driver: after(row) };
+    if (line < c.card) {
+      if (held(row) || isPeer(row) || (c.peerLine !== undefined && line <= c.peerLine)) continue;
+      if (last === undefined || line > last.line) last = { id: row.id, line };
+    } else if (line > c.card && (next === undefined || line < next.line)) {
+      next = { id: row.id, line, driver: c.after(row) };
     }
   }
+  const named = (by: string, matches: (row: Row) => boolean, line?: number): CardBound => {
+    const id = rows.find(matches)?.id;
+    return { by, id, line: line ?? (id === undefined ? undefined : c.lines.get(id)) };
+  };
+  const above =
+    last ??
+    (c.peerLine === undefined ? named(heldName, held) : named(peerName, isPeer, c.peerLine));
   const below =
-    first === undefined || first.driver ? undefined : { id: first.id, line: first.line };
+    next === undefined || next.driver
+      ? named(afterName, c.after)
+      : { id: next.id, line: next.line };
   const top = rows.findIndex(held);
-  const bottom = rows.findIndex(after);
+  const bottom = rows.findIndex(c.after);
   const unkeyed =
     top === -1 || bottom === -1
       ? []
       : rows
           .slice(top + 1, bottom)
-          .filter((row) => !isSend(row) && !isPeer(row) && !lines.has(row.id))
+          .filter((row) => !isSend(row) && !isPeer(row) && !c.lines.has(row.id))
           .map((row) => row.id);
   return { above, below, unkeyed };
 }
@@ -553,25 +568,18 @@ export function cardBoundProblems(when: string, bounds: CardBounds): string[] {
   ];
 }
 
-export function cardTakeOrder(
-  stored: StoredSend,
-  peer: string,
-  peerLine: number | undefined,
-  after: (row: Row) => boolean,
-  lines: ReadonlyMap<string, number>,
-  card: number
-): (rows: readonly Row[]) => Named[] {
+export function cardTakeOrder(c: CardCase): (rows: readonly Row[]) => Named[] {
   return (rows) => {
-    const { above, below } = cardBounds(rows, stored, peer, peerLine, after, lines, card);
-    const bound = (name: string, side: CardBound | undefined): Named[] =>
-      side === undefined ? [] : [[name, (row: Row) => row.id === side.id]];
+    const { above, below } = cardBounds(rows, c);
+    const bound = (name: string, side: CardBound): Named[] =>
+      "by" in side ? [] : [[name, (row: Row) => row.id === side.id]];
     return [
-      ["the held turn's prompt", holding(heldPrompt)],
-      ...(peerLine === undefined ? [] : [["the peer's Envoy message", holding(peer)] as const]),
+      [heldName, holding(heldPrompt)],
+      ...(c.peerLine === undefined ? [] : [[peerName, holding(c.peer)] as const]),
       ...bound("the last row the session wrote before the card", above),
-      ["the Send", sendRow(stored)],
+      ["the Send", sendRow(c.stored)],
       ...bound("the first row the session wrote after the card", below),
-      ["the row written after the card", after],
+      [afterName, c.after],
     ];
   };
 }
@@ -942,24 +950,27 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
   let restarted = false;
   let held: Held | undefined;
   try {
-    held = await holdTurn(
-      runner,
-      view,
-      "local-order-case2",
-      `${prefix}-HELD`,
-      `${prefix}-HELD-ACK`
-    );
+    held = await holdTurn(runner, view, caseTwoGate, `${prefix}-HELD`, `${prefix}-HELD-ACK`);
     const heldLine = held.call.line;
     const peer = `${prefix}-PEER`;
+    const waitsBefore = runner.label === "cc" ? await bridgeWaits(runner) : 0;
     const peerEvent = text((await envoySend(rig, runner.runtime, peer, signal)).event_id);
     evidence.peerEvent = peerEvent;
+    let peerLine = "";
     if (runner.label === "cc") {
-      await waitFor(
+      peerLine = await waitFor(
         "the bridge's line that the peer's message waits for the next step",
-        async () => (bridgeWaiting(await bridgeLog(runner)).includes(peerEvent) ? true : undefined),
+        async () => bridgeWaiting(await bridgeLog(runner))[waitsBefore],
         60000,
         signal
       );
+      evidence.peerLine = peerLine;
+      const waiting = bridgeWaiting(await bridgeLog(runner));
+      if (waiting.length !== waitsBefore + 1) {
+        throw new Error(
+          `the bridge logged ${waiting.length - waitsBefore} waiting lines after the peer's card, not one: ${waiting.slice(waitsBefore).join(", ")}`
+        );
+      }
     }
     const pressed = (await runner.journal.read()).length;
     const send = await press(view, runner, `Reply ${reply}. Do not call tools.`, "steer", false);
@@ -988,7 +999,7 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
         async () =>
           paneHolds(
             await bridgeLog(runner),
-            peerEvent,
+            peerLine,
             await attemptTo(rig, send.stored, runner.runtime.id)
           ),
         60000,
@@ -1034,29 +1045,24 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     const lines = await nativeLines(runner, await rowsAfter(runner, 0));
     const landing = peerLanding(taken.peer.line, pressed, card.line);
     failures.push(...landing);
-    const peerLine = landing.length === 0 ? taken.peer.line : undefined;
-    const judge = async (when: string, withPeer: number | undefined) => {
-      const observed = await drawnOrder(
-        view,
-        when,
-        cardTakeOrder(send.stored, peer, withPeer, after.drawn, lines, card.line)
-      );
-      const bounds = cardBounds(
-        observed.rows,
-        send.stored,
-        peer,
-        withPeer,
-        after.drawn,
-        lines,
-        card.line
-      );
+    const c: CardCase = {
+      stored: send.stored,
+      peer,
+      peerLine: landing.length === 0 ? taken.peer.line : undefined,
+      after: after.drawn,
+      lines,
+      card: card.line,
+    };
+    const judge = async (when: string) => {
+      const observed = await drawnOrder(view, when, cardTakeOrder(c));
+      const bounds = cardBounds(observed.rows, c);
       failures.push(...observed.failures, ...cardBoundProblems(when, bounds));
       return { at: observed.at, bounds };
     };
-    const live = await judge("live", peerLine);
-    if (peerLine !== undefined) {
+    const live = await judge("live");
+    if (c.peerLine !== undefined) {
       await view.reload();
-      const reloaded = await judge("after a reload", peerLine);
+      const reloaded = await judge("after a reload");
       evidence.order = { live: live.at, reload: reloaded.at };
       evidence.bounds = { live: live.bounds, reload: reloaded.bounds };
     } else {

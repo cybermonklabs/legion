@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A Codex session's live view draws each tool call by its kind, with its title, view, status and
+  times from the record Codex completes for it; shows a code-mode script's nested commands, the
+  subagents the session starts (each followed in its own rollout, with a cursor for its rows),
+  the thread goal's objective and other outputs Codex writes with no call, and compactions; and
+  carries a cursor for each picture's bytes. A goal a person sets, pauses or clears through
+  Codex's goal API shows in its place under "A person's Codex goal"; the tools Codex declares
+  show as "Added tools: …" under "Codex tools"; and a change of model or of base instructions
+  shows the model's name, with no word of the instructions.
+time: 2026-12-18T10:58:31Z
+custom:
+    Issue: LINUX-2501

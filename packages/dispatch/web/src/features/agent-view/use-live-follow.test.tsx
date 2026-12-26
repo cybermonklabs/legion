@@ -6,6 +6,7 @@ import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { thePageLeftItThere } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
+import { HELD_LAYOUT_ATTRIBUTE, TURN_PART_ATTRIBUTE } from "./readers-line";
 import {
   atLiveEnd,
   LIVE_SCROLL_FLOOR,
@@ -19,6 +20,7 @@ const TURN_SELECTOR = "[data-message-id]";
 const VIEWPORT_HEIGHT = 300;
 const VIEWPORT_TESTID = "live-viewport";
 const VIEWPORT_TOP = 50;
+const VIEWPORT_WIDTH = 100;
 
 interface Geometry {
   aboveHeight: number;
@@ -27,6 +29,7 @@ interface Geometry {
   grown?: Readonly<Record<string, number>>;
   scrollTop: number;
   viewportHeight: number;
+  viewportWidth: number;
 }
 
 interface Props {
@@ -103,6 +106,10 @@ function installGeometry(node: HTMLElement, geometry: Geometry): void {
     configurable: true,
     get: () => Math.round(geometry.viewportHeight),
   });
+  Object.defineProperty(node, "clientWidth", {
+    configurable: true,
+    get: () => Math.round(geometry.viewportWidth),
+  });
   Object.defineProperty(node, "scrollHeight", {
     configurable: true,
     get: () =>
@@ -161,6 +168,7 @@ function installHitTest(geometry: Geometry): () => void {
       (drawn) => offset >= drawn.top && offset < drawn.top + drawn.height
     );
     if (hit === undefined) return null;
+    if (hit.turn.hasAttribute("data-skipped")) return hit.turn;
     let partTop = hit.top;
     for (const part of partsOf(hit.turn)) {
       if (offset < partTop + heightOf(part)) return part;
@@ -230,7 +238,7 @@ function Harness({
 interface LiveFollowHarness {
   readonly atEnd: () => boolean;
   readonly count: () => number;
-  readonly holdLine: () => () => void;
+  readonly holdLine: (kind?: "swap") => () => void;
   readonly jumpToEnd: () => void;
   readonly layout: (change: Partial<Geometry>) => void;
   readonly placed: () => boolean;
@@ -254,6 +262,7 @@ function startHarness(
     extraHeight: 0,
     scrollTop: 0,
     viewportHeight: VIEWPORT_HEIGHT,
+    viewportWidth: VIEWPORT_WIDTH,
   };
   const control: { current: LiveFollowControl | null } = { current: null };
   const places: (LivePlace | null)[] = [];
@@ -293,7 +302,7 @@ function startHarness(
   return {
     atEnd: () => read().atEnd,
     count: () => read().newCount,
-    holdLine: () => read().holdLine(),
+    holdLine: (kind) => read().holdLine(kind),
     jumpToEnd: () => {
       act(() => {
         read().jumpToEnd();
@@ -486,6 +495,25 @@ test("a reader inside a long pending Send keeps their line when a row above it c
   }
 });
 
+test("a reader keeps their line when a held box above them is laid out ahead of them, in the task it is laid out in", async () => {
+  const live = startHarness([...SIX, "send:k1"]);
+
+  try {
+    live.layout({ extraHeight: 300 });
+    live.scroll({ scrollTop: 650 });
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
+
+    drawnTurn(live, "c").setAttribute(HELD_LAYOUT_ATTRIBUTE, "");
+    live.layout({ aboveHeight: 100 });
+    await settle();
+    expect(live.position()).toBe(750);
+    expect(thePageLeftItThere(live.viewport())).toBe(true);
+    expect(offsetOf(live, "send:k1")).toBe(-50);
+  } finally {
+    live.stop();
+  }
+});
+
 function drawnTurn(live: LiveFollowHarness, id: string): Element {
   const turn = live.viewport().querySelector(`[data-message-id="${id}"]`);
   if (turn === null) throw new Error(`the harness draws no turn ${id}`);
@@ -514,9 +542,9 @@ test("a jump among parts that format after it lands keeps what is under the midd
 
     release();
     await formatIn(live, { b: 90 }, "b");
-    expect(live.position()).toBe(180);
-    expect(offsetOf(live, "b")).toBe(-80);
-    expect(offsetOf(live, "c")).toBe(110);
+    expect(live.position()).toBe(210);
+    expect(offsetOf(live, "b")).toBe(-110);
+    expect(offsetOf(live, "c")).toBe(80);
   } finally {
     live.stop();
   }
@@ -537,8 +565,8 @@ test("the line is held while any hold is out, and taken where the reader leaves 
 
     second();
     await formatIn(live, { b: 90 }, "b");
-    expect(live.position()).toBe(180);
-    expect(offsetOf(live, "c")).toBe(110);
+    expect(live.position()).toBe(210);
+    expect(offsetOf(live, "c")).toBe(80);
   } finally {
     live.stop();
   }
@@ -813,6 +841,54 @@ test("growth during the reader's scroll of another box is held when that scroll 
   }
 });
 
+test("a block under the reader's line that shrinks during their wheel scroll while a hold is out keeps the line once that scroll ends, so it stays put as it grows back", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 120 });
+    live.holdLine();
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ scrollTop: 130 });
+    await formatIn(live, { c: -60 }, "c");
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(live.position()).toBe(130);
+    expect(offsetOf(live, "c")).toBe(70);
+
+    await formatIn(live, { c: 0 }, "c");
+    expect(live.position()).toBe(130);
+    expect(offsetOf(live, "c")).toBe(70);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
+test("a hold taken while the reader's wheel may still be moving the page, after a turn above their reading line was laid out taller, holds the words where their last scroll left them", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ scrollTop: 130 });
+    live.layout({ grown: { b: 40 } });
+    live.holdLine("swap");
+    expect(offsetOf(live, "c")).toBe(110);
+
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(offsetOf(live, "c")).toBe(70);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
 test("a press while parts format takes the line at what the reader pressed, so it stays put", async () => {
   const live = startHarness([...SIX]);
 
@@ -839,6 +915,738 @@ test("a press on no turn, or a key whose focus is off the screen, leaves the lin
     await formatIn(live, { b: 30, d: 30 }, "b");
     expect(live.position()).toBe(150);
     expect(offsetOf(live, "c")).toBe(80);
+  } finally {
+    live.stop();
+  }
+});
+
+const WORDS_LINE_PX = 20;
+const UNBOXED = "data-unboxed";
+
+function partTexts(part: Node): Text[] {
+  const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
+    if (node instanceof Text) texts.push(node);
+  }
+  return texts;
+}
+
+function unboxed(text: Text): boolean {
+  return text.parentElement?.closest(`[${UNBOXED}]`) != null;
+}
+
+function charTop(text: Text, offset: number): number {
+  const part = text.parentElement?.closest(`[${TURN_PART_ATTRIBUTE}]`) ?? text.parentElement;
+  if (part == null) throw new Error("the words stand in no part");
+  let before = "";
+  for (const each of partTexts(part)) {
+    if (each === text) break;
+    if (!unboxed(each)) before += each.data;
+  }
+  const breaks = `${before}${text.data.slice(0, offset)}`.split("\n").length - 1;
+  return part.getBoundingClientRect().top + breaks * WORDS_LINE_PX;
+}
+
+function wordsBox(range: Range): DOMRect | undefined {
+  const { endContainer, endOffset, startContainer, startOffset } = range;
+  if (!(startContainer instanceof Text) || !(endContainer instanceof Text)) return undefined;
+  if (unboxed(startContainer)) return undefined;
+  const top = charTop(startContainer, startOffset);
+  const bottom = charTop(endContainer, Math.max(0, endOffset - 1)) + WORDS_LINE_PX;
+  return box(top, Math.max(WORDS_LINE_PX, bottom - top));
+}
+
+function installWords(): () => void {
+  const rect = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Range
+  ) {
+    return wordsBox(this) ?? box(0, 0);
+  });
+  const rects = spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+    const drawn = wordsBox(this);
+    return (drawn === undefined ? [] : [drawn]) as unknown as DOMRectList;
+  });
+  return () => {
+    rect.mockRestore();
+    rects.mockRestore();
+  };
+}
+
+function partOf(index: number, height: number, words = ""): HTMLElement {
+  const part = document.createElement("div");
+  part.setAttribute(TURN_PART_ATTRIBUTE, String(index));
+  part.setAttribute("data-height", String(height));
+  if (words !== "") part.append(words);
+  return part;
+}
+
+function wordTop(live: LiveFollowHarness, part: Element, word: string): number {
+  const text = partTexts(part).find((each) => each.data.includes(word));
+  if (text === undefined) throw new Error(`the part holds no ${word}`);
+  const range = document.createRange();
+  range.setStart(text, text.data.indexOf(word));
+  return range.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top;
+}
+
+const ANSWER_LINES = Array.from({ length: 20 }, (_, index) => `line ${index}`);
+
+async function wheelTo(
+  live: LiveFollowHarness,
+  frames: { frame: () => void },
+  scrollTop: number
+): Promise<void> {
+  window.dispatchEvent(new Event("wheel"));
+  live.scroll({ scrollTop });
+  frames.frame();
+  frames.frame();
+  frames.frame();
+  await settle();
+}
+
+const ADDRESSED_LINES = ANSWER_LINES.map((line) => (line === "line 3" ? "line 3 LIN-4" : line));
+
+const NAMED_LINES = ANSWER_LINES.map((line) =>
+  line === "line 3" ? "line 3 Picking the transport" : line
+);
+
+function swappedC(lines: readonly string[] = ANSWER_LINES): HTMLElement {
+  const full = document.createElement("div");
+  full.setAttribute("data-message-id", "c");
+  full.append(partOf(0, 100), partOf(1, 800, lines.join("\n\n")));
+  return full;
+}
+
+test.each([
+  {
+    full: ANSWER_LINES,
+    held: ANSWER_LINES,
+    name: "its full form draws the words above them as its held form does",
+    skipped: false,
+  },
+  {
+    full: ANSWER_LINES,
+    held: ANSWER_LINES,
+    name: "the browser skips its contents as it comes on screen, so a hit test lands on its own box",
+    skipped: true,
+  },
+  {
+    full: NAMED_LINES,
+    held: ADDRESSED_LINES,
+    name: "its full form draws a name above them where its held form draws the address",
+    skipped: false,
+  },
+])(
+  "a turn that swaps while the reading line the reader scrolled to stands deep in one of its tall parts keeps the words at that line where they stood: $name",
+  async ({ full: fullLines, held: heldLines, skipped }) => {
+    const frames = heldFrames();
+    const restoreWords = installWords();
+    const live = startHarness([...SIX]);
+
+    try {
+      const held = drawnTurn(live, "c");
+      held.append(partOf(0, 60), partOf(1, 400, heldLines.join("\n")));
+      await settle();
+      await wheelTo(live, frames, 405);
+      expect(wordTop(live, held.children[1], "line 12")).toBe(95);
+      if (skipped) held.setAttribute("data-skipped", "");
+
+      live.holdLine("swap");
+      const full = swappedC(fullLines);
+      held.replaceWith(full);
+      await settle();
+      expect(wordTop(live, full.children[1], "line 12")).toBe(95);
+    } finally {
+      live.stop();
+      restoreWords();
+      frames.restore();
+    }
+  }
+);
+
+test("a turn that swaps after a jump none of the reader's inputs made, as a link or a find, keeps the top of the turn at the top of the screen where the jump put it", async () => {
+  const restoreWords = installWords();
+  const live = startHarness([...SIX]);
+
+  try {
+    const held = drawnTurn(live, "c");
+    held.append(partOf(0, 60), partOf(1, 400, ANSWER_LINES.join("\n")));
+    await settle();
+    live.scroll({ scrollTop: 405 });
+    expect(offsetOf(live, "c")).toBe(-205);
+
+    live.holdLine("swap");
+    held.replaceWith(swappedC());
+    await settle();
+    expect(offsetOf(live, "c")).toBe(-205);
+  } finally {
+    live.stop();
+    restoreWords();
+  }
+});
+
+function fullTurn(id: string, height: number, words = ""): HTMLElement {
+  const full = document.createElement("div");
+  full.setAttribute("data-message-id", id);
+  full.append(partOf(0, height, words));
+  return full;
+}
+
+test("a jump that puts a short turn at the top of the screen, as a link does, keeps that turn's top where the jump put it as it swaps taller, not the turn under the reading line", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 200 });
+    expect(offsetOf(live, "c")).toBe(0);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
+    await settle();
+    expect(offsetOf(live, "c")).toBe(0);
+  } finally {
+    live.stop();
+  }
+});
+
+function select(words: Text, at: number, length: number): void {
+  getSelection()?.setBaseAndExtent(words, at, words, at + length);
+  document.dispatchEvent(new Event("selectionchange"));
+}
+
+test("a jump that selects a match in a short turn below the reading line keeps that turn's top where the jump put it as the turns around it swap taller", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const match = document.createTextNode("the match");
+    drawnTurn(live, "d").append(match);
+    select(match, 0, 3);
+    live.scroll({ scrollTop: 120 });
+    expect(offsetOf(live, "d")).toBe(180);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
+    drawnTurn(live, "d").replaceWith(fullTurn("d", 160, "the match"));
+    await settle();
+    expect(offsetOf(live, "d")).toBe(180);
+  } finally {
+    getSelection()?.removeAllRanges();
+    live.stop();
+  }
+});
+
+test("a jump that selects a match in a turn below the top of the screen keeps that turn where the jump put it as a turn above it grows with no hold out, as a held box laid out ahead does", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const match = document.createTextNode("the match");
+    drawnTurn(live, "d").append(match);
+    select(match, 0, 3);
+    live.scroll({ scrollTop: 120 });
+    expect(offsetOf(live, "d")).toBe(180);
+
+    await formatIn(live, { c: 60 }, "c");
+    expect(offsetOf(live, "d")).toBe(180);
+  } finally {
+    getSelection()?.removeAllRanges();
+    live.stop();
+  }
+});
+
+test("a jump that brings a turn to the middle of the screen and selects nothing, as the browser's find does, keeps that turn where it put it as the turn above it swaps taller", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 230 });
+    expect(offsetOf(live, "d")).toBe(70);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
+    await settle();
+    expect(offsetOf(live, "d")).toBe(70);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a caret left in a turn before the reader's last scroll names no jump's target: a link that puts a turn at the top of the screen, with the caret's turn still on it, keeps that turn's top where it put it as it swaps taller", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    const words = document.createTextNode("the caret");
+    drawnTurn(live, "d").append(words);
+    select(words, 4, 0);
+    await wheelTo(live, frames, 50);
+    live.scroll({ scrollTop: 200 });
+    expect(offsetOf(live, "c")).toBe(0);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
+    await settle();
+    expect(offsetOf(live, "c")).toBe(0);
+  } finally {
+    getSelection()?.removeAllRanges();
+    live.stop();
+    frames.restore();
+  }
+});
+
+test("a link followed with Enter is a jump as a clicked one is: the turn it puts at the top of the screen keeps its top as it swaps taller", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    const link = document.createElement("a");
+    link.href = "#c";
+    drawnTurn(live, "a").append(link);
+    link.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    live.scroll({ scrollTop: 200 });
+    expect(offsetOf(live, "c")).toBe(0);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 160));
+    await settle();
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(offsetOf(live, "c")).toBe(0);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
+test("Enter on a link whose own turn stays on the screen is a jump to the link's target, not to the focus left on the link: the target's turn keeps its place as it swaps taller", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    const target = partOf(1, 100);
+    target.id = "in-c";
+    drawnTurn(live, "c").append(partOf(0, 60), target);
+    const link = document.createElement("a");
+    link.href = "#in-c";
+    link.setAttribute("data-height", "20");
+    drawnTurn(live, "d").append(link);
+    link.focus();
+    link.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
+    link.click();
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    live.scroll({ scrollTop: 260 });
+    expect(offsetOf(live, "c")).toBe(-60);
+
+    live.holdLine("swap");
+    drawnTurn(live, "c").replaceWith(fullTurn("c", 220));
+    await settle();
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(offsetOf(live, "c")).toBe(-60);
+  } finally {
+    live.stop();
+    frames.restore();
+    location.hash = "";
+  }
+});
+
+const FIGURE = Array.from({ length: 100 }, (_, index) => `node${index}`).join(" ");
+
+function wordsOf(lines: readonly string[], gap: string, boxless?: number): Node[] {
+  if (boxless === undefined) return [document.createTextNode(lines.join(gap))];
+  const figure = document.createElement("span");
+  figure.setAttribute(UNBOXED, "");
+  figure.append(FIGURE);
+  return [
+    document.createTextNode(`${lines.slice(0, boxless).join(gap)}${gap}`),
+    figure,
+    document.createTextNode(lines.slice(boxless).join(gap)),
+  ];
+}
+
+test.each([
+  {
+    formatted: () => wordsOf(ANSWER_LINES, "\n\n"),
+    name: "its formatted words hold the letters its plain words do",
+    plain: () => wordsOf(ANSWER_LINES, "\n"),
+  },
+  {
+    formatted: () => wordsOf(NAMED_LINES, "\n\n"),
+    name: "a name is drawn above the line where its plain words show the address",
+    plain: () => wordsOf(ADDRESSED_LINES, "\n"),
+  },
+  {
+    formatted: () => wordsOf(ANSWER_LINES, "\n\n", 16),
+    name: "words below the line hold letters with no box, as a figure's source in a closed details does",
+    plain: () => wordsOf(ANSWER_LINES, "\n", 16),
+  },
+])(
+  "a part whose words format taller above the reader's line while a hold is out keeps the words at that line where they stood: $name",
+  async ({ formatted, plain }) => {
+    const restoreWords = installWords();
+    const live = startHarness([...SIX]);
+
+    try {
+      const answer = partOf(1, 400);
+      answer.append(...plain());
+      drawnTurn(live, "c").append(partOf(0, 60), answer);
+      await settle();
+      live.scroll({ scrollTop: 405 });
+      live.holdLine();
+      expect(wordTop(live, answer, "line 14")).toBe(135);
+
+      answer.setAttribute("data-height", "800");
+      answer.replaceChildren(...formatted());
+      await settle();
+      expect(wordTop(live, answer, "line 14")).toBe(135);
+    } finally {
+      live.stop();
+      restoreWords();
+    }
+  }
+);
+
+test("a part whose words format taller above the reader's line, where the line runs through a reference whose name replaces its address, keeps the name where the address stood", async () => {
+  const restoreWords = installWords();
+  const live = startHarness([...SIX]);
+  const at = (reference: string) =>
+    ANSWER_LINES.map((line) => (line === "line 14" ? reference : line));
+
+  try {
+    const answer = partOf(1, 400);
+    answer.append(...wordsOf(at("LIN-4"), "\n"));
+    drawnTurn(live, "c").append(partOf(0, 60), answer);
+    await settle();
+    live.scroll({ scrollTop: 405 });
+    live.holdLine();
+    expect(wordTop(live, answer, "LIN-4")).toBe(135);
+
+    answer.setAttribute("data-height", "800");
+    answer.replaceChildren(...wordsOf(at("Picking the transport"), "\n\n"));
+    await settle();
+    expect(wordTop(live, answer, "Picking")).toBe(135);
+    expect(live.viewport().getAttribute("data-held-by")).toBe("words");
+  } finally {
+    live.stop();
+    restoreWords();
+  }
+});
+
+test("a turn that swaps while the reading line the reader scrolled to runs through a reference whose name its full form draws where its held form drew the address keeps the name where the address stood, by the words at the line", async () => {
+  const frames = heldFrames();
+  const restoreWords = installWords();
+  const live = startHarness([...SIX]);
+  const at = (reference: string) =>
+    ANSWER_LINES.map((line) => (line === "line 12" ? reference : line));
+
+  try {
+    const held = drawnTurn(live, "c");
+    held.append(partOf(0, 60), partOf(1, 400, at("LIN-4").join("\n")));
+    await settle();
+    await wheelTo(live, frames, 405);
+    expect(wordTop(live, held.children[1], "LIN-4")).toBe(95);
+
+    live.holdLine("swap");
+    const full = swappedC(at("Picking the transport"));
+    held.replaceWith(full);
+    await settle();
+    expect(wordTop(live, full.children[1], "Picking")).toBe(95);
+    expect(live.viewport().getAttribute("data-held-by")).toBe("words");
+  } finally {
+    live.stop();
+    restoreWords();
+    frames.restore();
+  }
+});
+
+function blocksIn(
+  live: LiveFollowHarness,
+  id: string,
+  heights: readonly number[],
+  tag: "held" | "p" = "p"
+): HTMLElement[] {
+  const blocks = heights.map((height) => {
+    const block = document.createElement(tag === "p" ? "p" : "div");
+    if (tag === "held") block.setAttribute("data-markdown-held", "true");
+    block.setAttribute("data-height", String(height));
+    return block;
+  });
+  drawnTurn(live, id).append(...blocks);
+  return blocks;
+}
+
+function topOf(live: LiveFollowHarness, block: Element): number {
+  return block.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top;
+}
+
+function widen(
+  live: LiveFollowHarness,
+  width: number,
+  heights: ReadonlyMap<HTMLElement, number>
+): void {
+  for (const [block, height] of heights) block.setAttribute("data-height", String(height));
+  live.layout({ viewportWidth: width });
+  live.resize();
+}
+
+test("a change of the thread's width, and a second one after it, holds the paragraph at the reading line where it stood as the paragraphs above it rewrap", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+    expect(live.reported().at(-1)).toEqual({ id: "c", top: 0 });
+
+    widen(
+      live,
+      120,
+      new Map([
+        [first, 65],
+        [second, 90],
+      ])
+    );
+    expect(live.position()).toBe(215);
+    expect(topOf(live, second)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width while a part's hold on the reader's line is out holds the paragraph at the reading line, not the line under the middle", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+    live.holdLine();
+
+    widen(
+      live,
+      150,
+      new Map([
+        [first, 50],
+        [second, 60],
+      ])
+    );
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reading line in the gap between two paragraphs of a turn holds the paragraph below it across a change of the thread's width", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first] = blocksIn(live, "c", [80]);
+    const gap = document.createElement("div");
+    gap.setAttribute("data-height", "30");
+    drawnTurn(live, "c").append(gap);
+    const [below] = blocksIn(live, "c", [80, 50]);
+    await settle();
+    live.scroll({ scrollTop: 200 });
+
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(170);
+    expect(topOf(live, below)).toBe(110);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width holds a held reasoning part at the reading line where it stood", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80], "held");
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    widen(
+      live,
+      150,
+      new Map([
+        [first, 50],
+        [second, 60],
+      ])
+    );
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width holds the paragraph where the last hold left it, not where the reader's scroll did", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    first.setAttribute("data-height", "100");
+    live.layout({});
+    live.resize();
+    expect(live.position()).toBe(230);
+    expect(topOf(live, second)).toBe(70);
+
+    widen(live, 150, new Map([[first, 60]]));
+    expect(live.position()).toBe(190);
+    expect(topOf(live, second)).toBe(70);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a correction keeps the block the reader was reading though another block grows over the reading line, and a change of the thread's width holds the block they were reading", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    first.setAttribute("data-height", "140");
+    live.layout({});
+    live.resize();
+    expect(live.position()).toBe(230);
+    expect(topOf(live, second)).toBe(110);
+
+    widen(live, 150, new Map([[first, 100]]));
+    expect(live.position()).toBe(190);
+    expect(topOf(live, second)).toBe(110);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a correction after the block the reader was reading left the page takes the block at the reading line afresh, and a change of the thread's width holds that block", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    const redrawn = document.createElement("p");
+    redrawn.setAttribute("data-height", "80");
+    second.replaceWith(redrawn);
+    await settle();
+
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(200);
+    expect(topOf(live, redrawn)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("the reader's next scroll ends a width hold: growth above their line after it moves the line with their turn's top kept", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(200);
+
+    live.scroll({ scrollTop: 210 });
+    first.setAttribute("data-height", "70");
+    live.layout({});
+    live.resize();
+    expect(live.position()).toBe(210);
+    expect(offsetOf(live, "c")).toBe(-10);
+    expect(topOf(live, second)).toBe(60);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width while the reader's own scroll may still be moving is held at that scroll's end, where their last scroll left the paragraph", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ scrollTop: 240 });
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(240);
+
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(live.position()).toBe(210);
+    expect(topOf(live, second)).toBe(40);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
+test("a view that comes back in front at a new width holds the paragraph at the reading line where the reader left it", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    live.update({ front: false });
+    widen(live, 150, new Map([[first, 50]]));
+    live.update({ front: true });
+    live.resize();
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a change of the thread's width that clamps the box at the live end before it is reported holds the paragraph at the reading line where it stood", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "e", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 430 });
+
+    first.setAttribute("data-height", "50");
+    live.layout({ grown: { a: -50, b: -50, c: -50, d: -50 }, viewportWidth: 150 });
+    expect(live.position()).toBe(210);
+    live.resize();
+    live.scroll();
+    expect(live.position()).toBe(200);
+    expect(topOf(live, second)).toBe(50);
+    expect(live.atEnd()).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reader at the live end stays at the live end as the thread changes width", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    expect(live.position()).toBe(300);
+    live.layout({ grown: { a: -30, b: -30 }, viewportWidth: 150 });
+    live.resize();
+    expect(live.position()).toBe(240);
+    expect(live.atEnd()).toBe(true);
   } finally {
     live.stop();
   }

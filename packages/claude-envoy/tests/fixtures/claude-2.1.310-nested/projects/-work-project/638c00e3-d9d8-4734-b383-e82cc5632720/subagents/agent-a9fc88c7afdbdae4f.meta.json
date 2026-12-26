@@ -1,0 +1,12 @@
+{
+  "agentType": "general-purpose",
+  "isBuiltIn": true,
+  "launchedWithDefaults": true,
+  "description": "grandchild-g",
+  "toolUseId": "toolu_017jFhwmbDzb4zew1yXNvFMJ",
+  "parentAgentId": "a1086db7cc924ddaf",
+  "spawnDepth": 2,
+  "requestShape": "background",
+  "requestNonInteractive": true,
+  "finished": true
+}

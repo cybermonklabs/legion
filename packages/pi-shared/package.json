@@ -61,6 +61,22 @@
       "types": "./src/agent-stream.ts",
       "bun": "./src/agent-stream.ts"
     },
+    "./agent-work": {
+      "types": "./src/agent-work.ts",
+      "bun": "./src/agent-work.ts"
+    },
+    "./forgotten-children": {
+      "types": "./src/forgotten-children.ts",
+      "bun": "./src/forgotten-children.ts"
+    },
+    "./bounded-set": {
+      "types": "./src/bounded-set.ts",
+      "bun": "./src/bounded-set.ts"
+    },
+    "./call-status": {
+      "types": "./src/call-status.ts",
+      "bun": "./src/call-status.ts"
+    },
     "./delivery-pictures": {
       "types": "./src/delivery-pictures.ts",
       "bun": "./src/delivery-pictures.ts"

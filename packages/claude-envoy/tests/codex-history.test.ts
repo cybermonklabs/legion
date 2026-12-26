@@ -1,6 +1,14 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
+import {
+  appendFile,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  stat,
+  truncate,
+  writeFile,
+} from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
@@ -9,48 +17,47 @@ import {
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamReplay,
-  agentStreamControlSubject,
-  agentStreamFramesSubject,
 } from "@legion/contracts"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followRollout } from "../src/codex/codex-history"
+import { codexInboxDirectory, inboxDeliveries, recordQueued } from "../src/codex/codex-inbox"
+import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
+import { queuedTakesDirectory } from "../src/taken-messages"
+import { historyRequest, replayRequest, settle } from "./agent-stream-harness"
 import {
-  type CodexInboxItem,
-  inboxContext,
-  putInbox,
-  recordQueued,
-  takeInbox,
-} from "../src/codex/codex-inbox"
-import type { TranscriptFollower } from "../src/codex/codex-transcript"
-import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
-import { FakeNats } from "./channel-session-harness"
+  AFTER_KINDS,
+  CUT_COMMAND,
+  CUT_POLL,
+  callStatusIn,
+  ENDED_POLL,
+  FIXTURES,
+  INTERRUPT,
+  interruptWith,
+  keepDeliveries,
+  keyOf,
+  kinds,
+  NEAR_STOPPED_OUTPUTS,
+  NOW,
+  OTHER_STOPPED_OUTPUTS,
+  older,
+  padding,
+  type RowFrame,
+  RUNNING_OUTPUT,
+  reply,
+  resultStatusIn,
+  rollout,
+  rows,
+  SESSION,
+  shown,
+  viewer,
+} from "./codex-history-harness"
 
-const SESSION = "codex-history"
 const MOVED = "codex-history-moved"
 const UNRECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
-const NOW = 1_794_614_360_000
-const FIXTURES = join(import.meta.dir, "fixtures", "codex")
-const kinds = readFileSync(join(FIXTURES, "rollout-kinds.jsonl"), "utf8").trimEnd().split("\n")
-
-const AFTER_KINDS = Date.parse("2026-11-13T23:59:30.000Z")
-
-function reply(name: string, index: number): string {
-  return JSON.stringify({
-    timestamp: new Date(AFTER_KINDS + index).toISOString(),
-    type: "response_item",
-    payload: {
-      type: "message",
-      role: "assistant",
-      id: name,
-      content: [{ type: "output_text", text: `Reply ${name}: déjà vu — 返信.` }],
-    },
-  })
-}
 
 const LARGE_CHARS = 190_000
 const LARGE = ["large-1", "large-2", "large-3"] as const
@@ -68,72 +75,16 @@ const UNDATED = JSON.stringify({
   payload: { message: "An undated compaction." },
 })
 
-function padding(count: number, from = 0): string[] {
-  return Array.from({ length: count }, (_, index) => reply(`padding-${index}`, from + index))
-}
-
-function rollout(lines: readonly string[]): string {
-  return `${lines.join("\n")}\n`
-}
-
-const HOOK_ITEMS: readonly CodexInboxItem[] = [
-  {
-    content:
-      "Mid-turn Dispatch words\nA person wrote to you from Dispatch (message quoted):\nNot an item boundary\nenvoy: is a word here\n\nThe sentence envoy: is not a card.",
-    dispatchMessageId: "dispatch-hook",
-  },
-  {
-    content:
-      "envoy:\n  from: dispatch\n  dispatch:\n    type: issue.updated\n    payload:\n      issue_key: EXAMPLE-1\n      body: Mid-turn card about /work/new-project",
-    eventId: "event-hook-card",
-  },
-]
-const IDLE_ENVOY =
-  "envoy:\n  from: peer-session\n  message: Idle Envoy words\n  note: sender note\n  body_note: body note"
-const IDLE_DISPATCH = "Idle Dispatch words"
-
-async function keepDeliveries(directory: string): Promise<void> {
-  for (const item of HOOK_ITEMS) await putInbox(directory, item)
-  const context = inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
-  if (!kinds.some((line) => JSON.parse(line).payload.content?.[0]?.text === context)) {
-    throw new Error("the hook context is not the committed rollout's")
-  }
-  recordQueued(
-    directory,
-    IDLE_ENVOY,
-    { content: IDLE_ENVOY, eventId: "event-idle" },
-    1_794_614_355_900,
+function minted(value: unknown): unknown {
+  return JSON.parse(
+    JSON.stringify(value, (key, field) =>
+      key === "cursor" && typeof field === "string" ? "minted" : field,
+    ),
   )
-  recordQueued(
-    directory,
-    IDLE_DISPATCH,
-    { content: IDLE_DISPATCH, dispatchMessageId: "dispatch-idle", eventId: "event-send" },
-    1_794_614_358_500,
-  )
-}
-
-type RowFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>
-
-function rows(frames: readonly AgentStreamFrame[]): RowFrame[] {
-  return frames.filter(
-    (frame): frame is RowFrame => frame.kind === "message" || frame.kind === "tool-result",
-  )
-}
-
-function keyOf(frame: RowFrame): string {
-  return frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`
-}
-
-function shown(frame: RowFrame): unknown {
-  return frame.kind === "message" ? frame.message : frame.result
 }
 
 function shownByKey(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
   return new Map(rows(frames).map((frame): [string, unknown] => [keyOf(frame), shown(frame)]))
-}
-
-function older(pages: readonly AgentStreamHistoryPage[]): RowFrame[] {
-  return pages.toReversed().flatMap((page) => rows(page.frames))
 }
 
 function heading(frame: RowFrame | undefined): unknown {
@@ -142,77 +93,6 @@ function heading(frame: RowFrame | undefined): unknown {
 
 function jsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).length
-}
-
-const MAX_PAGES = 10
-
-function viewer() {
-  const nats = new FakeNats()
-  const warnings: string[] = []
-  const warn = (text: string): void => {
-    warnings.push(text)
-  }
-  const stream = startCodexAgentStream({
-    connection: nats,
-    now: () => NOW,
-    sessionId: SESSION,
-    warn,
-  })
-  let follower: TranscriptFollower | undefined
-  let asked = 0
-  const frames = (session = SESSION): AgentStreamFrame[] =>
-    nats.published
-      .filter((entry) => entry.subject === agentStreamFramesSubject(session))
-      .map((entry) => JSON.parse(new TextDecoder().decode(entry.data)))
-  const send = (body: object, reply: string, session = SESSION): void =>
-    nats.emit(agentStreamControlSubject(session), JSON.stringify(body), reply)
-  const ask = async <T>(body: object, session = SESSION): Promise<T> => {
-    asked += 1
-    const reply = `_INBOX.${asked}`
-    send(body, reply, session)
-    return JSON.parse(await until(`the answer on ${reply}`, () => nats.repliesOn(reply)[0]))
-  }
-  return {
-    nats,
-    stream,
-    warnings,
-    frames,
-    send,
-    ask,
-    async follow(path: string, inboxDirectory: string): Promise<void> {
-      follower?.stop()
-      const following = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn })
-      follower = following
-      await following.read()
-    },
-    async read(): Promise<void> {
-      await follower?.read()
-    },
-    async watch(session = SESSION): Promise<void> {
-      nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))
-      await until(`a viewer watches ${session}`, () =>
-        frames(session).some((frame) => frame.kind === "settings"),
-      )
-    },
-    async pages(
-      before: string | null | undefined,
-      session = SESSION,
-    ): Promise<AgentStreamHistoryPage[]> {
-      const read: AgentStreamHistoryPage[] = []
-      for (let cursor = before; typeof cursor === "string"; ) {
-        if (read.length === MAX_PAGES) throw new Error(`more than ${MAX_PAGES} pages`)
-        const page = await ask<AgentStreamHistoryPage>(historyRequest(cursor), session)
-        read.push(page)
-        cursor = page.earlier
-      }
-      return read
-    },
-    async stop(): Promise<void> {
-      follower?.stop()
-      stream.stop()
-      await nats.close()
-    },
-  }
 }
 
 const directories = temporaryDirectories("codex-history-")
@@ -236,13 +116,13 @@ describe("a Codex rollout whose older rows are past the replay", () => {
 
   beforeAll(async () => {
     const path = join(directory, "rollout.jsonl")
-    const inbox = join(directory, "inbox")
+    const inbox = codexInboxDirectory(directory, SESSION)
     await writeFile(path, rollout(lines))
     await keepDeliveries(inbox)
     const watching = viewer()
     try {
       await watching.watch()
-      await watching.follow(path, inbox)
+      await watching.follow(path, directory)
       live = shownByKey(watching.frames())
       replay = await watching.ask<AgentStreamReplay>(replayRequest)
       pages = await watching.pages(replay.earlier)
@@ -255,7 +135,7 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     }
     const restarted = viewer()
     try {
-      await restarted.follow(path, inbox)
+      await restarted.follow(path, directory)
       await restarted.watch()
       restartedReplay = await restarted.ask<AgentStreamReplay>(replayRequest)
       restarted.send(historyRequest(replay.earlier ?? ""), "_INBOX.old-cursor")
@@ -304,6 +184,9 @@ describe("a Codex rollout whose older rows are past the replay", () => {
       "e:idle-envoy",
       "fc_20",
       "t:call_20",
+      "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      "t:exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      "e:fco_01a28853-b463-7010-8651-6be8fe1bbeea",
       "e:local-image-unread-input:1",
       "e:local-audio-format-input:1",
       "e:realtime-delegation",
@@ -329,9 +212,11 @@ describe("a Codex rollout whose older rows are past the replay", () => {
   })
 
   test("a restarted host reads the same rollout into the same replay and pages, and refuses the cursor of the host before it", () => {
-    expect(rows(restartedReplay.frames).map(shown)).toEqual(rows(replay.frames).map(shown))
-    expect(restartedPages.map((page) => rows(page.frames).map(shown))).toEqual(
-      pages.map((page) => rows(page.frames).map(shown)),
+    expect(minted(rows(restartedReplay.frames).map(shown))).toEqual(
+      minted(rows(replay.frames).map(shown)),
+    )
+    expect(minted(restartedPages.map((page) => rows(page.frames).map(shown)))).toEqual(
+      minted(pages.map((page) => rows(page.frames).map(shown))),
     )
     expect(oldCursorAnswers).toEqual([])
   })
@@ -362,13 +247,13 @@ describe("a Codex rollout whose older rows are past the replay", () => {
 test("brings in one page the rows a replay's byte budget leaves out, from the rows its ring holds", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
-  const inbox = join(directory, "inbox")
+  const inbox = codexInboxDirectory(directory, SESSION)
   await writeFile(path, rollout([...kinds, ...LARGE.map((name, index) => large(name, index))]))
   await keepDeliveries(inbox)
   const host = viewer()
   try {
     await host.watch()
-    await host.follow(path, inbox)
+    await host.follow(path, directory)
     const live = shownByKey(host.frames())
     expect(live.size).toBeLessThan(AGENT_STREAM_LIMITS.historyMessages)
     const replay = await host.ask<AgentStreamReplay>(replayRequest)
@@ -384,6 +269,124 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
   }
 })
 
+function turnLine(seconds: number, type: string, payload: object): string {
+  return JSON.stringify({
+    timestamp: new Date(AFTER_KINDS - 30_000 + seconds * 1_000).toISOString(),
+    type,
+    payload,
+  })
+}
+
+function unansweredTurn(aborted: boolean): string[] {
+  return [
+    turnLine(26, "event_msg", { type: "task_started", turn_id: "turn-cut" }),
+    turnLine(27, "response_item", {
+      arguments: JSON.stringify({ cmd: "sleep 600" }),
+      call_id: "call_unanswered",
+      id: "fc_unanswered",
+      name: "exec_command",
+      type: "function_call",
+    }),
+    ...(aborted
+      ? [
+          turnLine(28, "event_msg", {
+            reason: "interrupted",
+            turn_id: "turn-cut",
+            type: "turn_aborted",
+          }),
+        ]
+      : []),
+  ]
+}
+
+const RESUMED_CODEX = 1_800_000_000_000
+const RESUMED_HOST = RESUMED_CODEX + 1_000
+
+const unansweredForms = [
+  ["after its turn's end record", true, NOW, undefined],
+  ["after the earlier process that wrote its turn ended", false, RESUMED_HOST, RESUMED_CODEX],
+] as const
+test.each(unansweredForms)(
+  "reads a call left with no result as incomplete on a page of earlier turns, %s",
+  async (_label, aborted, now, codexStarted) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(
+      path,
+      rollout([...unansweredTurn(aborted), ...padding(AGENT_STREAM_LIMITS.historyMessages + 1)]),
+    )
+    const host = viewer(now, codexStarted)
+    try {
+      await host.watch()
+      await host.follow(path, directory)
+      const replay = await host.ask<AgentStreamReplay>(replayRequest)
+      expect(rows(replay.frames).map(keyOf)).not.toContain("fc_unanswered")
+      const paged = older(await host.pages(replay.earlier))
+      expect(callStatusIn(paged, "call_unanswered")).toBe("incomplete")
+    } finally {
+      await host.stop()
+    }
+  },
+)
+
+test("reads a call an earlier process left with no result as incomplete on the session's rows once its rollout is read", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(unansweredTurn(false)))
+  const host = viewer(RESUMED_HOST, RESUMED_CODEX)
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    expect({
+      live: callStatusIn(rows(host.frames()), "call_unanswered"),
+      replay: callStatusIn(rows(replay.frames), "call_unanswered"),
+    }).toEqual({ live: "incomplete", replay: "incomplete" })
+  } finally {
+    await host.stop()
+  }
+})
+
+test("keeps a turn the Codex process began before the plugin started again running", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(
+    path,
+    rollout([
+      turnLine(25, "session_meta", { cwd: "/work/new-project", history_mode: "paginated" }),
+      ...unansweredTurn(false),
+      turnLine(28, "response_item", {
+        arguments: JSON.stringify({ cmd: "make test" }),
+        call_id: "call_yielded",
+        id: "fc_yielded",
+        name: "exec_command",
+        type: "function_call",
+      }),
+      turnLine(29, "response_item", {
+        call_id: "call_yielded",
+        id: "fco_yielded",
+        output: RUNNING_OUTPUT,
+        type: "function_call_output",
+      }),
+    ]),
+  )
+  const host = viewer(RESUMED_HOST, AFTER_KINDS - 60_000)
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const command = rows(replay.frames).findLast(
+      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "call_yielded",
+    )
+    expect({
+      call: callStatusIn(rows(replay.frames), "call_unanswered"),
+      command: command?.kind === "tool-result" ? command.result.status : undefined,
+    }).toEqual({ call: "in_progress", command: "in_progress" })
+  } finally {
+    await host.stop()
+  }
+})
+
 // If this test fails because it is brittle, delete it.
 test.each([
   ["an interactive session", "cli"],
@@ -394,7 +397,7 @@ test.each([
   async (_label, source) => {
     const directory = directories()
     const path = join(directory, "rollout.jsonl")
-    const inbox = join(directory, "inbox")
+    const inbox = codexInboxDirectory(directory, SESSION)
     const block =
       " \n<realtime_delegation>\n  <input>Answer it.</input>\n  <transcript_delta>user: What changed — ✓?</transcript_delta>\n</realtime_delegation>\n "
     const queuedAt = 1_794_614_400_000
@@ -402,13 +405,15 @@ test.each([
       const time = ms.toString(16).padStart(12, "0")
       return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
     }
-    recordQueued(
-      inbox,
-      block,
-      { content: block, dispatchMessageId: "delegation-send", eventId: "event-send" },
-      queuedAt,
-    )
-    recordQueued(inbox, block, { content: block, eventId: "event-envoy" }, queuedAt + 1_000)
+    recordQueued(inbox, queueClientId(queuedAt + 40), block, {
+      content: block,
+      dispatchMessageId: "delegation-send",
+      eventId: "event-send",
+    })
+    recordQueued(inbox, queueClientId(queuedAt + 1_040), block, {
+      content: block,
+      eventId: "event-envoy",
+    })
     const line = (index: number, type: string, payload: object): string =>
       JSON.stringify({ timestamp: new Date(AFTER_KINDS - 10 + index).toISOString(), type, payload })
     const userMessage = (index: number, id: string, clientId?: string): string =>
@@ -443,7 +448,7 @@ test.each([
       const host = viewer()
       try {
         if (watchFirst) await host.watch()
-        await host.follow(path, inbox)
+        await host.follow(path, directory)
         if (!watchFirst) await host.watch()
         const replay = await host.ask<AgentStreamReplay>(replayRequest)
         const paged = older(await host.pages(replay.earlier))
@@ -500,7 +505,7 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
   const directory = directories()
   const before = join(directory, "before.jsonl")
   const after = join(directory, "after.jsonl")
-  const inbox = join(directory, "inbox")
+  const inbox = codexInboxDirectory(directory, SESSION)
   await writeFile(before, rollout([...kinds, ...padding(210)]))
   await writeFile(
     after,
@@ -509,13 +514,13 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
   await keepDeliveries(inbox)
   const host = viewer()
   try {
-    await host.follow(before, inbox)
+    await host.follow(before, directory)
     await host.watch()
     const old = await host.ask<AgentStreamReplay>(replayRequest)
     if (typeof old.earlier !== "string") throw new Error("the replay named no cursor")
     host.send(historyRequest(old.earlier), "_INBOX.late")
     host.stream.rebind(MOVED)
-    await host.follow(after, join(directory, "moved-inbox"))
+    await host.follow(after, directory, MOVED)
     await host.watch(MOVED)
     const replay = await host.ask<AgentStreamReplay>(replayRequest, MOVED)
     host.send(historyRequest(old.earlier), "_INBOX.old-cursor", MOVED)
@@ -572,12 +577,12 @@ test.each(changes)(
   async (_label, change, reason) => {
     const directory = directories()
     const path = join(directory, "rollout.jsonl")
-    const inbox = join(directory, "inbox")
+    const inbox = codexInboxDirectory(directory, SESSION)
     await writeFile(path, rollout([...kinds, ...padding(210)]))
     await keepDeliveries(inbox)
     const host = viewer()
     try {
-      await host.follow(path, inbox)
+      await host.follow(path, directory)
       await host.watch()
       const replay = await host.ask<AgentStreamReplay>(replayRequest)
       if (typeof replay.earlier !== "string") throw new Error("the replay named no cursor")
@@ -595,3 +600,556 @@ test.each(changes)(
   },
   150_000,
 )
+
+function interruptStatuses(frames: readonly RowFrame[]) {
+  return {
+    command: resultStatusIn(frames, CUT_COMMAND),
+    cut: resultStatusIn(frames, CUT_POLL),
+    ended: resultStatusIn(frames, ENDED_POLL),
+  }
+}
+
+test("reads a write_stdin a person's stop cut as incomplete, live and in a replay, while the command it polled runs and once that command ended", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(INTERRUPT.slice(0, -1)))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(interruptStatuses(rows(host.frames()))).toEqual({
+      command: "in_progress",
+      cut: "incomplete",
+      ended: "completed",
+    })
+    await appendFile(path, rollout(INTERRUPT.slice(-1)))
+    await until("the polled command's end", () =>
+      resultStatusIn(rows(host.frames()), CUT_COMMAND) === "completed" ? true : undefined,
+    )
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const ended = { command: "completed", cut: "incomplete", ended: "completed" }
+    expect({
+      live: interruptStatuses(rows(host.frames())),
+      replay: interruptStatuses(rows(replay.frames)),
+    }).toEqual({ live: ended, replay: ended })
+  } finally {
+    await host.stop()
+  }
+})
+
+test("reads a write_stdin a person's stop cut as incomplete on a page of earlier turns", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(
+    path,
+    rollout([...INTERRUPT, ...padding(AGENT_STREAM_LIMITS.historyMessages + 1)]),
+  )
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const paged = (await host.pages(replay.earlier)).flatMap((page) => rows(page.frames))
+    expect(interruptStatuses(paged)).toEqual({
+      command: "completed",
+      cut: "incomplete",
+      ended: "completed",
+    })
+  } finally {
+    await host.stop()
+  }
+})
+
+test("reads a write_stdin whose command printed Codex's words for a stopped call as completed", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const printed = INTERRUPT.slice(0, 21).map((raw) => {
+    const line = JSON.parse(raw)
+    if (line.payload.call_id !== ENDED_POLL || line.payload.type !== "function_call_output") {
+      return raw
+    }
+    const output = line.payload.output.replace(
+      "Output:\n",
+      "Output:\naborted by user after 45.0s\n",
+    )
+    return JSON.stringify({ ...line, payload: { ...line.payload, output } })
+  })
+  expect(printed).not.toEqual(INTERRUPT.slice(0, 21))
+  await writeFile(path, rollout(printed))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(resultStatusIn(rows(host.frames()), ENDED_POLL)).toBe("completed")
+  } finally {
+    await host.stop()
+  }
+})
+
+test.each(NEAR_STOPPED_OUTPUTS)(
+  "reads %s's whole output %p, close to but not Codex's words for a stopped call, as completed",
+  async (toolName, output) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(path, rollout(interruptWith(output, toolName)))
+    const host = viewer()
+    try {
+      await host.watch()
+      await host.follow(path, directory)
+      expect(resultStatusIn(rows(host.frames()), CUT_POLL)).toBe("completed")
+    } finally {
+      await host.stop()
+    }
+  },
+)
+
+test.each(OTHER_STOPPED_OUTPUTS)(
+  "reads a stopped %s whose whole output is %p as incomplete in the session's rows",
+  async (toolName, output) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(path, rollout(interruptWith(output, toolName)))
+    const host = viewer()
+    try {
+      await host.watch()
+      await host.follow(path, directory)
+      expect(resultStatusIn(rows(host.frames()), CUT_POLL)).toBe("incomplete")
+    } finally {
+      await host.stop()
+    }
+  },
+)
+
+const MODEL_ERROR = "Selected model is at capacity. Please try a different model."
+
+function interruptLine(index: number, payload: object): string {
+  const line = JSON.parse(INTERRUPT[index] ?? "{}")
+  return JSON.stringify({ ...line, payload: { ...line.payload, ...payload } })
+}
+
+const FAILED_END = interruptLine(20, {
+  error: { codex_error_info: "server_overloaded", message: MODEL_ERROR },
+  last_agent_message: null,
+})
+
+function stoppedAs(reason: string): string[] {
+  return [...INTERRUPT.slice(0, 36), interruptLine(37, { reason }), ...INTERRUPT.slice(38)]
+}
+
+const FIRST_TURN = [
+  "01a2907b-8977-7473-ac58-6a65af383934",
+  "fc_07c8bc1dd84b9607016b27091a940487d19e77facdd345dc05",
+  "t:call_vCGvArBTRMe34oRM15TC0Anu",
+  "msg_07c8bc1dd84b9607016b27093b059887d1ab29ad5e5e59fac7",
+  "fc_07c8bc1dd84b9607016b27093b404c87d1a9f0b3d9d8738f10",
+  "t:call_75cCV4VK0CstipqJkZHBPZI8",
+]
+const FIRST_ANSWER = "msg_07c8bc1dd84b9607016b270a48cd4087d195a746ab95c9c007"
+const SECOND_TURN = [
+  "01a29082-d12b-7e40-b243-31e2541afb85",
+  "fc_07c8bc1dd84b9607016b270af7ce3c87d1ac8fa51c6bb5d3e9",
+  "t:call_OXGynW24ASmD6xNOVaR70dCj",
+  "msg_07c8bc1dd84b9607016b270b1827f887d1a27b8e8dddff714d",
+  "fc_07c8bc1dd84b9607016b270b185d8087d1b34d245831720af5",
+  "t:call_VSy2cRmVByMg2wHf7fk1GtQo",
+]
+const INTERRUPTED_MARKER = "e:msg_01a29084-0896-77c3-9379-21cc8e990a78"
+const SUBAGENT_NOTICE = "e:msg_01a29085-c8d1-7840-9e12-b09eda012d3a"
+
+function turnRows(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
+  return shownByKey(rows(frames).filter((frame) => !keyOf(frame).startsWith("padding-")))
+}
+
+const turnEnds: readonly (readonly [
+  string,
+  readonly string[],
+  readonly string[],
+  readonly [string, string] | undefined,
+])[] = [
+  [
+    "ended on a model error after its words and calls",
+    [...INTERRUPT.slice(0, 16), FAILED_END],
+    [...FIRST_TURN, "e:codex-line-573"],
+    ["e:codex-line-573", MODEL_ERROR],
+  ],
+  [
+    "ended on a model error before it wrote anything",
+    [...INTERRUPT.slice(0, 5), FAILED_END],
+    ["01a2907b-8977-7473-ac58-6a65af383934", "e:codex-line-573"],
+    ["e:codex-line-573", MODEL_ERROR],
+  ],
+  [
+    "Codex stopped as replaced",
+    stoppedAs("replaced"),
+    [...FIRST_TURN, FIRST_ANSWER, ...SECOND_TURN, "e:codex-line-590", SUBAGENT_NOTICE],
+    ["e:codex-line-590", "replaced"],
+  ],
+  [
+    "a person interrupted",
+    INTERRUPT,
+    [...FIRST_TURN, FIRST_ANSWER, ...SECOND_TURN, INTERRUPTED_MARKER, SUBAGENT_NOTICE],
+    undefined,
+  ],
+  [
+    "Codex stopped at its budget",
+    stoppedAs("budget_limited"),
+    [...FIRST_TURN, FIRST_ANSWER, ...SECOND_TURN, "e:codex-line-590", SUBAGENT_NOTICE],
+    ["e:codex-line-590", "Goal budget reached - the turn was stopped."],
+  ],
+]
+test.each(turnEnds)(
+  "draws a turn that %s, live, on a page and after a restart, in one place",
+  async (_label, turn, keys, error) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(path, rollout([...turn, ...padding(AGENT_STREAM_LIMITS.historyMessages + 1)]))
+    const drawn = async (watchFirst: boolean) => {
+      const host = viewer()
+      try {
+        if (watchFirst) await host.watch()
+        await host.follow(path, directory)
+        if (!watchFirst) await host.watch()
+        const replay = await host.ask<AgentStreamReplay>(replayRequest)
+        return {
+          live: turnRows(host.frames()),
+          paged: turnRows(older(await host.pages(replay.earlier))),
+          warnings: [...host.warnings],
+        }
+      } finally {
+        await host.stop()
+      }
+    }
+    const first = await drawn(true)
+    const restarted = await drawn(false)
+    expect([...first.live.keys()]).toEqual([...keys])
+    if (error !== undefined) {
+      expect(first.live.get(error[0])).toMatchObject({
+        id: error[0],
+        parts: [
+          { text: `Codex${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+          { text: error[1], type: "text" },
+        ],
+      })
+    }
+    for (const paged of [first.paged, restarted.paged]) {
+      expect([...paged.keys()]).toEqual([...keys])
+      expect([...paged.values()]).toEqual([...first.live.values()])
+    }
+    expect([...first.warnings, ...restarted.warnings]).toEqual([])
+  },
+)
+
+const FAILED_TURN_FRAMES = join(FIXTURES, "failed-turn.frames.json")
+
+test("publishes the committed frames of a turn that failed after its words and calls, then of a turn a person interrupted", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout([...INTERRUPT.slice(0, 16), FAILED_END, ...INTERRUPT.slice(21)]))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(minted(host.frames())).toEqual(JSON.parse(await readFile(FAILED_TURN_FRAMES, "utf8")))
+  } finally {
+    await host.stop()
+  }
+})
+
+function userLine(seconds: number, id: string, words: string, clientId: string): string {
+  return turnLine(seconds, "event_msg", {
+    type: "item_completed",
+    item: {
+      client_id: clientId,
+      content: [{ text: words, text_elements: [], type: "text" }],
+      id,
+      type: "UserMessage",
+    },
+  })
+}
+
+test("names a row of a new file that took the rollout's path as a restart names it, not by the answer given at its byte before", async () => {
+  const state = directories()
+  const path = join(state, "rollout.jsonl")
+  const queued = queuedTakesDirectory(state, SESSION)
+  await mkdir(queued, { recursive: true })
+  await writeFile(
+    join(queued, "record.json"),
+    JSON.stringify({
+      afterByte: 0,
+      argument: "Words W",
+      order: 0,
+      take: { messageId: "send-w", sessionId: SESSION },
+    }),
+  )
+  const typed = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
+  await writeFile(
+    path,
+    rollout([1, 2, 3].map((index) => userLine(index, `typed-${index}`, `Typed ${index}`, typed))),
+  )
+  const fresh = [userLine(4, "queued", "Words W", "01a1d759-f248-7b21-8c3d-4e5f60718293")]
+  const events: CodexTranscriptEvent[] = []
+  const follower = followRollout({
+    onEvent: (event) => events.push(event),
+    path,
+    pollMs: 20,
+    sessionId: SESSION,
+    stateDirectory: state,
+    stream: undefined,
+    warn: () => undefined,
+  })
+  try {
+    await follower.read()
+    await writeFile(`${path}.next`, rollout(fresh))
+    await rename(`${path}.next`, path)
+    await follower.read()
+    const restart = transcriptReader(inboxDeliveries(state, SESSION))(fresh[0] ?? "", 0)
+    expect(restart).toEqual([
+      expect.objectContaining({ dispatchMessageId: "send-w", kind: "user" }),
+    ])
+    expect(events.slice(3)).toEqual(restart)
+  } finally {
+    follower.stop()
+  }
+})
+
+function planUpdate(
+  seconds: number,
+  id: string,
+  plan: readonly (readonly [string, string])[],
+): string[] {
+  return [
+    turnLine(seconds, "response_item", {
+      arguments: JSON.stringify({ plan: plan.map(([step, status]) => ({ status, step })) }),
+      call_id: `call_${id}`,
+      id: `fc_${id}`,
+      name: "update_plan",
+      type: "function_call",
+    }),
+    turnLine(seconds + 1, "response_item", {
+      call_id: `call_${id}`,
+      output: "Plan updated",
+      type: "function_call_output",
+    }),
+  ]
+}
+
+function planViews(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
+  return new Map(
+    rows(frames).flatMap((frame): [string, unknown][] =>
+      frame.kind === "tool-result" && frame.result.toolName === "update_plan"
+        ? [[frame.result.toolCallId, frame.result.view]]
+        : [],
+    ),
+  )
+}
+
+test("draws each to-do update's result with what it changed in the list before it, live, on a page and after a restart, and lets a done list go when the next turn starts", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(
+    path,
+    rollout([
+      turnLine(0, "event_msg", { turn_id: "turn-plan", type: "task_started" }),
+      ...planUpdate(1, "plan_1", [
+        ["Read the notes", "in_progress"],
+        ["Count the files", "pending"],
+      ]),
+      ...planUpdate(3, "plan_2", [
+        ["Read the notes", "completed"],
+        ["Count the files", "completed"],
+      ]),
+      turnLine(5, "event_msg", { turn_id: "turn-plan", type: "task_complete" }),
+      turnLine(6, "event_msg", { turn_id: "turn-later", type: "task_started" }),
+      ...padding(AGENT_STREAM_LIMITS.historyMessages + 1),
+    ]),
+  )
+  const drawn = async (watchFirst: boolean) => {
+    const host = viewer()
+    try {
+      if (watchFirst) await host.watch()
+      await host.follow(path, directory)
+      if (!watchFirst) await host.watch()
+      const replay = await host.ask<AgentStreamReplay>({ ...replayRequest, frames: ["plan"] })
+      return {
+        live: host.frames(),
+        paged: older(await host.pages(replay.earlier)),
+        pinned: replay.frames.filter((frame) => frame.kind === "plan"),
+        warnings: [...host.warnings],
+      }
+    } finally {
+      await host.stop()
+    }
+  }
+  const first = await drawn(true)
+  const restarted = await drawn(false)
+  const entries = (statuses: readonly [string, string]) => ({
+    entries: [
+      { content: "Read the notes", status: statuses[0] },
+      { content: "Count the files", status: statuses[1] },
+    ],
+  })
+  const views = new Map([
+    [
+      "call_plan_1",
+      {
+        changes: [
+          { content: "Read the notes", to: "in_progress" },
+          { content: "Count the files", to: "pending" },
+        ],
+        kind: "plan",
+        plan: entries(["in_progress", "pending"]),
+      },
+    ],
+    [
+      "call_plan_2",
+      {
+        changes: [
+          { content: "Read the notes", from: "in_progress", to: "completed" },
+          { content: "Count the files", from: "pending", to: "completed" },
+        ],
+        kind: "plan",
+        plan: entries(["completed", "completed"]),
+      },
+    ],
+  ])
+  expect(planViews(first.live)).toEqual(views)
+  expect(planViews(first.paged)).toEqual(views)
+  expect(planViews(restarted.paged)).toEqual(views)
+  const plans = first.live.flatMap((frame): unknown[] =>
+    frame.kind === "plan" ? [[frame.toolCallId, frame.plan]] : [],
+  )
+  expect(plans).toEqual([
+    ["call_plan_1", entries(["in_progress", "pending"])],
+    ["call_plan_2", entries(["completed", "completed"])],
+    [undefined, { entries: [] }],
+  ])
+  for (const { pinned } of [first, restarted]) {
+    expect(pinned).toEqual([expect.objectContaining({ kind: "plan", plan: { entries: [] } })])
+    expect(pinned[0]).not.toHaveProperty("toolCallId")
+  }
+  expect([...first.warnings, ...restarted.warnings]).toEqual([])
+})
+
+const NOTIFIED = "01a29061-1b0b-7261-9ec5-bbe9416a28b4"
+
+async function notifiedSession(): Promise<string[]> {
+  const nested = (await readFile(join(FIXTURES, "rollout-0.171.0-nested-task.jsonl"), "utf8"))
+    .trimEnd()
+    .split("\n")
+  const spawned = [7, 9, 10].map((index, place) => {
+    const line = JSON.parse(
+      (nested[index] ?? "").replaceAll("01a29075-7916-7763-879b-f00609a35a79", NOTIFIED),
+    )
+    return JSON.stringify({ ...line, timestamp: `2026-12-19T22:45:45.0${place}0Z` })
+  })
+  const waited = [
+    {
+      timestamp: "2026-12-19T22:53:43.000Z",
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify({ targets: [NOTIFIED], timeout_ms: 120_000 }),
+        call_id: "call_wait_notified",
+        id: "fc_wait_notified",
+        name: "wait_agent",
+        namespace: "multi_agent_v1",
+        type: "function_call",
+      },
+    },
+    {
+      timestamp: "2026-12-19T22:53:43.500Z",
+      type: "response_item",
+      payload: {
+        call_id: "call_wait_notified",
+        id: "fco_wait_notified",
+        output: JSON.stringify({
+          status: { [NOTIFIED]: { completed: "slept" } },
+          timed_out: false,
+        }),
+        type: "function_call_output",
+      },
+    },
+  ].map((line) => JSON.stringify(line))
+  return [
+    ...INTERRUPT.slice(0, 5),
+    ...spawned,
+    ...INTERRUPT.slice(5, 25),
+    ...waited,
+    ...INTERRUPT.slice(25),
+  ]
+}
+
+const AFTER_NOTICE = JSON.stringify({
+  timestamp: "2026-12-19T22:58:00.000Z",
+  type: "event_msg",
+  payload: { turn_id: "turn-after-notice", type: "task_started" },
+})
+
+function pinnedStates(frames: readonly AgentStreamFrame[]): unknown {
+  const listed = frames.findLast((frame) => frame.kind === "subagents")
+  return listed?.kind === "subagents" ? listed.subagents.map(({ id, state }) => [id, state]) : []
+}
+
+test("names the subagent a recorded notice is about, live, on a page and after a restart, and keeps it pinned until the next turn starts", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const session = await notifiedSession()
+  await writeFile(path, rollout(session))
+  const host = viewer()
+  let live: Map<string, unknown>
+  let paged: Map<string, unknown>
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(turnRows(host.frames()).get(SUBAGENT_NOTICE)).toMatchObject({
+      subagentIds: [NOTIFIED],
+    })
+    expect(pinnedStates(host.frames())).toEqual([[NOTIFIED, "completed"]])
+    await appendFile(
+      path,
+      rollout([AFTER_NOTICE, ...padding(AGENT_STREAM_LIMITS.historyMessages + 1)]),
+    )
+    await host.read()
+    expect(pinnedStates(host.frames())).toEqual([])
+    const spawn = turnRows(host.frames()).get("t:call_dCY7UvnzTWwDrNsUdofwXm2X")
+    expect(spawn).toMatchObject({ view: { started: [{ id: NOTIFIED, state: "completed" }] } })
+    live = turnRows(host.frames())
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    paged = turnRows(older(await host.pages(replay.earlier)))
+  } finally {
+    await host.stop()
+  }
+  expect(paged.get(SUBAGENT_NOTICE)).toEqual(live.get(SUBAGENT_NOTICE))
+  const restarted = viewer()
+  try {
+    await restarted.follow(path, directory)
+    await restarted.watch()
+    const replay = await restarted.ask<AgentStreamReplay>({
+      ...replayRequest,
+      frames: ["subagents"],
+    })
+    expect(pinnedStates(replay.frames)).toEqual([])
+    const again = turnRows(older(await restarted.pages(replay.earlier)))
+    expect(again.get(SUBAGENT_NOTICE)).toEqual(live.get(SUBAGENT_NOTICE))
+    expect(restarted.warnings).toEqual([])
+  } finally {
+    await restarted.stop()
+  }
+})
+
+test("names the V2 subagent a recorded final answer to its parent is from, by its author", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, await readFile(join(FIXTURES, "rollout-0.171.0-v2.jsonl")))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(
+      turnRows(host.frames()).get("e:amsg_01a28bb0-e895-7261-84e5-f40625fd36cb"),
+    ).toMatchObject({
+      subagentIds: ["01a28bb0-c55a-7052-ba14-ee169ee51f1f"],
+    })
+  } finally {
+    await host.stop()
+  }
+})

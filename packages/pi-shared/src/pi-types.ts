@@ -10,11 +10,26 @@ export interface HostModel {
   readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };
 }
 
+export interface HostSessionStorage {
+  readonly readText: (path: string) => Promise<string>;
+  readonly readTextFrom?: (
+    path: string,
+    offset: number
+  ) => Promise<{ readonly text: string; readonly size: number }>;
+  readonly readStoredSize?: (path: string) => Promise<number>;
+  readonly listFilesSync: (dir: string, pattern: string) => string[];
+  readonly refresh?: (scope?: { readonly dirs?: readonly string[] }) => Promise<void>;
+}
+
 export interface SessionContext {
   readonly cwd: string;
   readonly hasUI: boolean;
   readonly taskDepth?: number;
-  readonly agent?: { readonly kind: "main" | "sub"; readonly id?: string };
+  readonly agent?: {
+    readonly kind: "main" | "sub";
+    readonly id?: string;
+    readonly parentId?: string;
+  };
   readonly sessionManager: {
     readonly getSessionId: () => string;
     readonly getSessionName?: () => string | undefined;
@@ -28,6 +43,7 @@ export interface SessionContext {
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
+    readonly getStorage?: () => HostSessionStorage;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => void;
@@ -108,6 +124,7 @@ export interface SessionSwitchEvent {
 
 export interface BeforeAgentStartEvent {
   readonly prompt: string;
+  readonly reason?: "prompt" | "revive" | "wake";
   readonly systemPrompt?: readonly string[];
 }
 
@@ -212,10 +229,21 @@ export interface ToolExecutionStartEvent {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly args: unknown;
+  readonly intent?: unknown;
+}
+
+export interface ToolExecutionUpdateEvent {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly args: unknown;
+  readonly partialResult: unknown;
 }
 
 export interface ToolExecutionEndEvent {
   readonly toolCallId: string;
+  readonly toolName?: unknown;
+  readonly result?: unknown;
+  readonly isError?: unknown;
 }
 
 export interface TurnEndEvent {
@@ -294,6 +322,10 @@ export interface PiEventContract {
   readonly tool_result: { readonly event: ToolResultEvent; readonly result: undefined };
   readonly tool_execution_start: {
     readonly event: ToolExecutionStartEvent;
+    readonly result: undefined;
+  };
+  readonly tool_execution_update: {
+    readonly event: ToolExecutionUpdateEvent;
     readonly result: undefined;
   };
   readonly tool_execution_end: {
@@ -427,6 +459,9 @@ export interface HostSlashCommand {
 export interface PiApi {
   readonly zod: PiZod;
   readonly agents?: ExtensionAgentsApi;
+  readonly events?: {
+    readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
+  };
   readonly sendMessage: (
     message:
       | {

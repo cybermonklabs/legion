@@ -7,7 +7,13 @@ import { z } from "zod"
 import { processExists, processReads } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
-import { type PsOutcome, processStarted, psLater, psNow } from "./codex-process-reads"
+import {
+  type PsOutcome,
+  processStarted,
+  processStartedAt,
+  psLater,
+  psNow,
+} from "./codex-process-reads"
 import { threadIdShape } from "./codex-thread-id"
 
 export const CodexSessionRecord = z.object({
@@ -434,6 +440,10 @@ function procParent(pid: number): number | undefined {
 
 export function recordOfProcess(record: CodexSessionRecord, started: string | undefined): boolean {
   return record.codex_started !== null && started !== undefined && record.codex_started === started
+}
+
+export function codexProcessStartedAt(record: CodexSessionRecord, pid: number): number | undefined {
+  return recordOfProcess(record, processStarted(pid)) ? processStartedAt(pid) : undefined
 }
 
 export function sharedAppServer(

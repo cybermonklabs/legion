@@ -356,6 +356,11 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_dispatch_web",
+    srcs = ["tests/fixtures/codex/failed-turn.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+filegroup(
     name = "channel_server",
     srcs = _PACKAGE + [
         "//packages/envoy-client:srcs",

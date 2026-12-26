@@ -103,7 +103,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     },
   })
   const broker = new FakeNatsServer()
-  const inboxLines: { id: string; content: string }[] = []
+  const inboxLines: { id: string; content?: string; kind?: string }[] = []
   const inboxPath = join(root, "inbox.sock")
   const inbox = createServer((socket: Socket) => {
     let buffered = ""
@@ -111,7 +111,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     socket.on("data", (chunk: string) => {
       buffered += chunk
       for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, end)) as { id: string; content: string }
+        const line = JSON.parse(buffered.slice(0, end)) as (typeof inboxLines)[number]
         buffered = buffered.slice(end + 1)
         inboxLines.push(line)
         socket.write(`${JSON.stringify({ id: line.id, ok: true })}\n`)
@@ -264,13 +264,19 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
         payload_summary: "Start implementing",
       }),
     })
+    const deliveries = () => inboxLines.filter((line) => line.kind === undefined)
     await waitFor(
-      async () => inboxLines.length > 0,
+      async () => deliveries().length > 0,
       "the delivery to reach the inbox",
       () => stderr,
     )
-    expect(inboxLines[0]?.id).toBe("evt-legion-1")
-    expect(inboxLines[0]?.content).toContain("Start implementing")
+    const [delivered] = deliveries()
+    expect(delivered?.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    )
+    expect(delivered?.id).not.toBe("evt-legion-1")
+    expect(delivered?.content).toContain("Start implementing")
+    expect(inboxLines.filter((line) => line.kind === "inputs")).toHaveLength(1)
   } finally {
     await client.close().catch(() => undefined)
     inbox.close()

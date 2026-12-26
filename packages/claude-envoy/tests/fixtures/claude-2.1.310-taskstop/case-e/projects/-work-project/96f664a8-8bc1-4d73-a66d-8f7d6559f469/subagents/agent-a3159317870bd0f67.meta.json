@@ -1,0 +1,11 @@
+{
+  "agentType": "general-purpose",
+  "isBuiltIn": true,
+  "launchedWithDefaults": true,
+  "description": "child-e",
+  "toolUseId": "toolu_01UALcBydfDBQtqx65tAWeDm",
+  "spawnDepth": 1,
+  "requestShape": "background",
+  "requestNonInteractive": true,
+  "finished": true
+}

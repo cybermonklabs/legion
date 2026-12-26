@@ -418,7 +418,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 		view := &observedControlCheck{Context: replayCtx, checkedAt: 2, checked: func(err error) {
 			replayStarted <- err
 		}}
-		frame, err := relay.Replay(view, otherInterruptTestSession)
+		frame, err := relay.Replay(view, otherInterruptTestSession, nil)
 		replayReturned <- replayResult{frame, err}
 	}()
 	if err := testwait.Receive(t, "Replay's expiration check before subscribing", replayStarted); err != nil {
@@ -776,7 +776,7 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	expectReplay := func(phase string, seq int, turnID string) {
 		t.Helper()
 		ctx := testwait.Context(t)
-		frame, err := source.Replay(ctx, interruptTestSession)
+		frame, err := source.Replay(ctx, interruptTestSession, nil)
 		if err != nil {
 			t.Fatalf("%s replay: %v", phase, err)
 		}

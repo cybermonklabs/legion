@@ -8,7 +8,8 @@ In `packages/envoy/internal/cipher/oauth`, product code (the issuers' discovery 
 So each of those three packages' `TestMain` calls `testtransport.Install` (`packages/envoy/testtransport`, at the Envoy module's root so the daemon module imports it too), which puts the default transport under a type whose one method is `RoundTrip`, and no server's `Close` reaches those requests.
 A run of `cmd/legion`'s test binary as `legion` (`testMainEnv`), and `internal/daemon`'s idle rig role process, keep the default as it is.
 The guarded transport is no `*http.Transport`, so code in that process that reads `http.DefaultTransport` as one after `TestMain` panics; a package variable's initializer, such as `internal/workspace`'s `bucketClient` or `internal/daemon`'s `clientBase`, runs before `TestMain` and is safe, and a test that needs a concrete clone takes it from such a variable (`internal/daemon`'s `shortHandshakes`).
-A client with a `Timeout` and no transport of its own then times out through `net/http`'s `Request.Cancel` path, so its error reads `net/http: request canceled (Client.Timeout exceeded ...)`, not `context deadline exceeded (Client.Timeout exceeded ...)`.
+A client with a `Timeout` and no transport of its own then gets two causes set for the same instant, a context deadline and the `Request.Cancel` timer (`net/http`'s `setRequestCancel`), and the first to fire is its error.
+So its error can read `context deadline exceeded (Client.Timeout exceeded ...)` or `net/http: request canceled (Client.Timeout exceeded ...)`, and the first can lack the parenthesis; `errors.Is(err, context.DeadlineExceeded)` holds for each.
 Another package's test that sends on `http.DefaultTransport` beside other tests' servers meets the same failure: give that client a transport of its own.
 
 Closing a test server can refuse a new connection or reset one the server already accepted, even with a transport of its own.

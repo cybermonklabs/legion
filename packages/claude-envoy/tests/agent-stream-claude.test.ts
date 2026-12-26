@@ -31,7 +31,13 @@ import {
   createClaudeAgentStream,
   writtenCardText,
 } from "../src/agent-stream-claude"
+import type { PaneRowSender } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
+import {
+  PANE_SENDER_LEGION,
+  PANE_SENDER_NOT_RECORDED,
+  taskNotificationText,
+} from "./agent-stream-harness"
 
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const SUBJECT = agentStreamFramesSubject(SESSION)
@@ -67,6 +73,7 @@ interface HarnessOptions {
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
   readonly noteRow?: (row: ClaudeRowIdentity) => void
+  readonly paneSender?: (row: string) => PaneRowSender
 }
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -89,6 +96,7 @@ function harness(options: HarnessOptions = {}): Harness {
       ? {}
       : { runsUnreadPrompt: options.runsUnreadPrompt }),
     ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
+    ...(options.paneSender === undefined ? {} : { paneSender: options.paneSender }),
   })
   publisher.noteViewer()
   return {
@@ -289,6 +297,7 @@ test("an old non-pane prompt remains a person message", () => {
 test("a Legion pane shows a bridge task and a verified Send with the same words, live and on replay", () => {
   const live = harness({
     isPane: true,
+    paneSender: (row) => (row === "task-native" ? { kind: "bridge" } : { kind: "unrecorded" }),
     tagFor: (row) => (row === "sent-native" ? "dispatch-sent" : undefined),
   })
   const words = "  Start **the task**.\r\nKeep [this] literal.  "
@@ -304,7 +313,7 @@ test("a Legion pane shows a bridge task and a verified Send with the same words,
     at: 1_001,
     id: "e:task-native",
     parts: [
-      { text: "Legion:", type: "text" },
+      { text: `${PANE_SENDER_LEGION}:`, type: "text" },
       { text: words, type: "text" },
     ],
   })
@@ -894,7 +903,7 @@ test("Claude plugin notes and notices show their words, and a claimed Dispatch u
 
 test("a long Claude plugin notice keeps all its words live and in replay", () => {
   const live = harness()
-  const text = "The plugin wrote:\n" + "a line of context\n".repeat(5_000) + "the final words."
+  const text = `The plugin wrote:\n${"a line of context\n".repeat(5_000)}the final words.`
   live.feed(
     appendRow(
       "notice",
@@ -1142,11 +1151,18 @@ test.each(commandShapes)(
   150_000,
 )
 
-test("a pane's submitted prompt of a `!` command's output's shape shows under Legion with all of its words", () => {
-  const pane = harness({ isPane: true })
+test("a pane's submitted prompt of a `!` command's output's shape shows under Legion with all of its words where the bridge reports it", () => {
+  const pane = harness({
+    isPane: true,
+    paneSender: (row) => (row === "row-bridge" ? { kind: "bridge" } : { kind: "unrecorded" }),
+  })
   const words = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
   pane.feed(
     appendRow("command", [{ text: words, type: "text" }], { submitted: true, uuid: "row-bridge" }),
+    appendRow("command", [{ text: words, type: "text" }], {
+      submitted: true,
+      uuid: "row-stranger",
+    }),
     bashRow(words, "row-bash-output"),
   )
 
@@ -1154,7 +1170,14 @@ test("a pane's submitted prompt of a `!` command's output's shape shows under Le
     [
       "e:row-bridge",
       [
-        { text: "Legion:", type: "text" },
+        { text: `${PANE_SENDER_LEGION}:`, type: "text" },
+        { text: words, type: "text" },
+      ],
+    ],
+    [
+      "e:row-stranger",
+      [
+        { text: `${PANE_SENDER_NOT_RECORDED}:`, type: "text" },
         { text: words, type: "text" },
       ],
     ],
@@ -1832,17 +1855,21 @@ test("a notice-door picture shows its source, exact words, and an image placehol
   expect(JSON.stringify(replay)).not.toContain(imageData)
 })
 
-test("an unclassified pane prompt with a direct inbox picture keeps its ordinary parts", () => {
-  const live = harness({ isPane: true })
+test("an unclassified pane prompt with a direct inbox picture keeps its ordinary parts where a Send's record names it", () => {
+  const live = harness({
+    isPane: true,
+    paneSender: (row) =>
+      row === "row-inbox-picture"
+        ? { dispatchMessageId: "dispatch-picture", kind: "send" }
+        : { kind: "unrecorded" },
+  })
+  const content = [
+    { text: "Look at this", type: "text" },
+    { source: { data: "bm90IGEgcGljdHVyZQ==", type: "base64" }, type: "image" },
+  ]
   live.feed(
-    appendRow(
-      "prompt",
-      [
-        { text: "Look at this", type: "text" },
-        { source: { data: "bm90IGEgcGljdHVyZQ==", type: "base64" }, type: "image" },
-      ],
-      { at: 1_001, uuid: "row-inbox-picture" },
-    ),
+    appendRow("prompt", content, { at: 1_001, uuid: "row-inbox-picture" }),
+    appendRow("prompt", content, { at: 1_002, uuid: "row-unrecorded-picture" }),
   )
 
   expect(messages(live.replay())).toEqual([
@@ -1853,6 +1880,13 @@ test("an unclassified pane prompt with a direct inbox picture keeps its ordinary
         { text: "[image]", type: "text" },
       ],
       role: "user",
+    }),
+    expect.objectContaining({
+      id: "e:row-unrecorded-picture",
+      parts: [
+        { text: `${PANE_SENDER_NOT_RECORDED}:`, type: "text" },
+        { text: "Look at this\n[image]", type: "text" },
+      ],
     }),
   ])
 })
@@ -2114,15 +2148,7 @@ test("a peer session's delivery keeps its words and has its own source", () => {
   ])
 })
 
-function notificationText(inside: string, after = ""): string {
-  return [
-    "<task-notification>",
-    "<task-id>sample-task</task-id>",
-    "<output-file>/private/task-output-path</output-file>",
-    "<status>completed</status>",
-    `${inside}</task-notification>${after}`,
-  ].join("\n")
-}
+const TASK_OUTPUT_PATH = "/private/task-output-path"
 
 function queuedNotification(
   text: string,
@@ -2135,13 +2161,23 @@ function queuedNotification(
   })
 }
 
+function engineAttachment(uuid: string, content: readonly ModContentBlock[]) {
+  return appendRow("delivery", content, {
+    message: { content, name: "mcp_resource", type: "attachment" },
+    origin: { kind: "engine" },
+    uuid,
+  })
+}
+
 function shownParts(live: Harness): unknown[] {
   return messages(live.replay()).map((message) => [message.id, message.role, ...message.parts])
 }
 
 test("a queued task notification shows its summary alone, under Claude Code's task notification", () => {
   const live = harness()
-  live.feed(queuedNotification(notificationText("<summary>The job finished.</summary>\n")))
+  live.feed(
+    queuedNotification(taskNotificationText("sample-task", TASK_OUTPUT_PATH, "The job finished.")),
+  )
   expect(shownParts(live)).toEqual([
     [
       "e:row-queued",
@@ -2155,7 +2191,7 @@ test("a queued task notification shows its summary alone, under Claude Code's ta
 
 test("a task notification with no summary shows its source alone", () => {
   const live = harness()
-  live.feed(queuedNotification(notificationText("")))
+  live.feed(queuedNotification(taskNotificationText("sample-task", TASK_OUTPUT_PATH, undefined)))
   expect(shownParts(live)).toEqual([
     ["e:row-queued", "user", { text: "Claude Code task notification:", type: "text" }],
   ])
@@ -2166,7 +2202,12 @@ test("words after a task notification's close tag never become its summary", () 
   const live = harness()
   live.feed(
     queuedNotification(
-      notificationText("", "\nLast output:\n<summary>Words the shell printed.</summary>"),
+      taskNotificationText(
+        "sample-task",
+        TASK_OUTPUT_PATH,
+        undefined,
+        "\nLast output:\n<summary>Words the shell printed.</summary>",
+      ),
     ),
   )
   expect(shownParts(live)).toEqual([
@@ -2175,9 +2216,18 @@ test("words after a task notification's close tag never become its summary", () 
   expect(JSON.stringify(live.published)).not.toContain("Words the shell printed")
 })
 
+test("a field tag after a wrapper's close tag makes no row a task notification", () => {
+  const live = harness()
+  const text = "<task-notification>\n<summary>X</summary>\n</task-notification> <status>"
+  live.feed(queuedNotification(text))
+  expect(shownParts(live)).toEqual([
+    ["e:row-queued", "user", { text: "Claude Code:", type: "text" }, { text, type: "text" }],
+  ])
+})
+
 test("a named sender that quotes a whole task notification keeps its row and its words", () => {
   const live = harness()
-  const text = `Here is what my shell said:\n${notificationText("<summary>Build passed.</summary>\n")}`
+  const text = `Here is what my shell said:\n${taskNotificationText("sample-task", TASK_OUTPUT_PATH, "Build passed.")}`
   live.feed(queuedNotification(text, { origin: { kind: "peer" }, uuid: "row-peer-quote" }))
   expect(shownParts(live)).toEqual([
     [
@@ -2191,40 +2241,44 @@ test("a named sender that quotes a whole task notification keeps its row and its
 
 test("a person's delivery that quotes a task notification stays the person's row", () => {
   const live = harness()
-  const text = notificationText("<summary>I pasted this.</summary>\n")
+  const text = taskNotificationText("sample-task", TASK_OUTPUT_PATH, "I pasted this.")
   live.feed(queuedNotification(text, { origin: { kind: "composer" }, uuid: "row-person-quote" }))
   expect(shownParts(live)).toEqual([["u:row-person-quote", "user", { text, type: "text" }]])
 })
 
-test("a delivery a Dispatch message names keeps its words, task notification or not", () => {
+test("a delivery a Dispatch message names keeps its words, task notification or engine attachment", () => {
   const live = harness({
-    tagFor: (row) => (row === "row-tagged" ? "dispatch-message-1" : undefined),
+    tagFor: (row) =>
+      row === "row-tagged" || row === "row-tagged-attachment" ? `message-of-${row}` : undefined,
   })
-  const text = notificationText("<summary>Sent through Dispatch.</summary>\n")
-  live.feed(queuedNotification(text, { uuid: "row-tagged" }))
-  const [shown] = messages(live.replay())
-  expect(shown === undefined ? "" : textOf(shown)).toContain("Sent through Dispatch.")
-  expect(shown === undefined ? "" : textOf(shown)).toContain("<task-notification>")
+  const text = taskNotificationText("sample-task", TASK_OUTPUT_PATH, "Sent through Dispatch.")
+  const words = "Words a person sent, word for word."
+  live.feed(
+    queuedNotification(text, { uuid: "row-tagged" }),
+    engineAttachment("row-tagged-attachment", [{ text: words, type: "text" }]),
+  )
+  const [notification, attachment] = messages(live.replay())
+  expect(notification === undefined ? "" : textOf(notification)).toContain("<task-notification>")
+  expect(attachment === undefined ? "" : textOf(attachment)).toContain(words)
 })
 
 test("an engine attachment goes out with its sender and without the mod's words", () => {
   const live = harness()
   const words = "Raw attachment words the transcript keeps private."
-  live.feed(
-    appendRow("delivery", [{ text: words, type: "text" }], {
-      message: {
-        content: [{ text: words, type: "text" }],
-        name: "mcp_resource",
-        type: "attachment",
-      },
-      origin: { kind: "engine" },
-      uuid: "row-attachment",
-    }),
-  )
+  live.feed(engineAttachment("row-attachment", [{ text: words, type: "text" }]))
   expect(shownParts(live)).toEqual([
     ["e:row-attachment", "user", { text: "Claude Code:", type: "text" }],
   ])
   expect(JSON.stringify(live.published)).not.toContain(words)
+})
+
+test("an engine attachment with nothing to show draws no row", () => {
+  const live = harness()
+  live.feed(
+    engineAttachment("row-no-blocks", []),
+    engineAttachment("row-blank", [{ text: "", type: "text" }]),
+  )
+  expect(shownParts(live)).toEqual([])
 })
 
 test("a row with nothing to show records nothing, and the rows around it still publish", () => {

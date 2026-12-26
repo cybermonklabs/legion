@@ -1,13 +1,7 @@
 import {
   ComposerPrimitive,
-  type DataMessagePartComponent,
-  MessagePrimitive,
-  type MessageState,
-  type ReasoningMessagePartComponent,
-  type TextMessagePartComponent,
   type ThreadComposerRuntime,
   ThreadPrimitive,
-  type ToolCallMessagePartComponent,
   type Unstable_DirectiveFormatter,
   type Unstable_TriggerItem,
   type Unstable_TriggerMatcher,
@@ -16,7 +10,13 @@ import {
   useAuiEvent,
   useAuiState,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import type {
+  AgentStreamCommand,
+  AgentStreamPlan,
+  AgentStreamTurnFrame,
+  MessageDeliveryMode,
+} from "@legion/contracts";
+import { Button, IconButton } from "@legion/design/ui";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -27,7 +27,6 @@ import {
   type ReactNode,
   type RefObject,
   startTransition,
-  useCallback,
   useContext,
   useEffect,
   useId,
@@ -36,11 +35,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
-import { ROW_MARKER } from "../../components/row-marker";
-import { ScrollingText } from "../../components/ScrollingText";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
@@ -56,28 +51,15 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
-  calloutDangerBorder,
   card,
   dangerText,
-  disclosureButtonText,
   inputClasses,
-  linkHoverText,
-  linkText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
   refusesTyping,
   replaceInTextarea,
@@ -90,254 +72,42 @@ import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
-import { AgentName } from "../refs/AgentName";
-import { MarkdownBody } from "../refs/MarkdownBody";
-import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import type { PostDeletion } from "../refs/post-marks";
-import { ReferenceHostIs } from "../refs/reference-host";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
-import { readDispatchMarks, turnKey } from "./dispatch-marks";
+import { ActivityPills } from "./ActivityPills";
+import type { AgentStreamSubagentsFrame, AgentToolArtifact, CallChild } from "./conversation";
+import { type KeyedMessage, readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
+import { FullTurn, TurnsDrawnFull, turnsDrawn, useTurnDrawnFull } from "./full-turns";
+import { heldLayouts, LaidOutAhead } from "./held-layout";
+import { HeldTurn } from "./held-turn";
+import { useLiveAnnouncement } from "./live-announcements";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
-import { readNativeQuestion } from "./native-question";
+import { type AgentReads, AgentReadsContext } from "./parts/agent-reads";
+import { EventMessage } from "./parts/event-rows";
+import { CorrectedParts } from "./parts/stored-message";
+import { SubagentPage, SubagentReadOnlyBar } from "./parts/task-transcript";
+import { RunsProvider, useContinuedTurn, useRunsStore } from "./parts/tool-group";
+import { SessionTurnParts } from "./parts/turn-parts";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
-import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
+import { ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
+import {
+  AssistantFrame,
+  NOT_RUN,
+  PersonFrame,
+  ReplyFrame,
+  SendControls,
+  type TurnKind,
+  turnKindOf,
+  usePersonMarks,
+  WITHDRAWN_LINE,
+} from "./turn-frames";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
-import { useFrameCoalesced } from "./useFrameCoalesced";
 
-const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
-export const TOOL_TEXT_NAMES = {
-  arguments: "Tool call arguments",
-  result: "Tool call result",
-} as const;
-
-const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
-  const [expanded, setExpanded] = useState(false);
-  const previewAsk = useAuiState(
-    (state) =>
-      toolName === "ask" && result === undefined && state.message.status?.type !== "running"
-  );
-  const question = useMemo(
-    () => (previewAsk ? readNativeQuestion(argsText) : undefined),
-    [previewAsk, argsText]
-  );
-  const failed = isError === true;
-  const output = typeof result === "string" ? result : result === undefined ? "" : String(result);
-  return (
-    <div
-      className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${failed ? calloutDangerBorder : borderDefault}`}
-      data-testid="agent-tool-call"
-    >
-      {question === undefined ? null : (
-        <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
-          <p className="text-xs font-semibold">Question from the agent</p>
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
-          <p className={`text-xs ${textSecondaryOnCanvas}`}>
-            Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
-            If this question stays here after your message is sent, the form is still open, and the
-            agent reads your message only once the form is answered or closed where the session
-            runs.
-          </p>
-        </div>
-      )}
-      <button
-        aria-expanded={expanded}
-        className={`flex min-h-8 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
-        onClick={() => setExpanded((open) => !open)}
-        type="button"
-      >
-        <span className="font-semibold">{toolName}</span>
-        {failed ? <span className={dangerText}>failed</span> : null}
-        {result === undefined ? (
-          <span className={textMutedOnCanvas}>running…</span>
-        ) : (
-          <span className={textMutedOnCanvas}>done</span>
-        )}
-        <span className={`ml-auto ${disclosureButtonText}`}>
-          <ChevronIcon expanded={expanded} />
-        </span>
-      </button>
-      {expanded ? (
-        <div className="pb-2">
-          <ScrollingText className={preClasses} name={TOOL_TEXT_NAMES.arguments}>
-            {argsText === "" ? "(no arguments)" : argsText}
-          </ScrollingText>
-          {output === "" ? null : (
-            <ScrollingText
-              className={preClasses}
-              name={TOOL_TEXT_NAMES.result}
-              testId="agent-tool-result"
-            >
-              {output}
-            </ScrollingText>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-};
-
-const MarkdownText: TextMessagePartComponent = ({ text }) => {
-  const running = useAuiState((state) => state.message.status?.type === "running");
-  const draft = useFrameCoalesced(text);
-  const markdown = running ? draft : text;
-  return (
-    <MarkdownBody
-      taskComments={WHOLE_TEXT}
-      elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
-      markdown={markdown}
-      preservePaintedNodes
-      resolveReferences={!running}
-      softBreaks="line"
-      surface="agent-turn-text"
-      wholeText
-    />
-  );
-};
-
-function useThoughtSeconds(thinking: boolean): number | undefined {
-  const [since] = useState(() => (thinking ? Date.now() : undefined));
-  const [seconds, setSeconds] = useState<number>();
-  if (!thinking && since !== undefined && seconds === undefined) {
-    setSeconds(Math.max(1, Math.round((Date.now() - since) / 1000)));
-  }
-  return seconds;
-}
-
-const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
-  const thinking = status.type === "running";
-  const seconds = useThoughtSeconds(thinking);
-  const [expanded, setExpanded] = useState(true);
-  const wordsId = useId();
-  return (
-    <div className={`my-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-reasoning">
-      <DisclosureToggle
-        controls={wordsId}
-        expanded={expanded}
-        label={
-          thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
-        }
-        onToggle={() => setExpanded((open) => !open)}
-        testId="agent-reasoning-toggle"
-      />
-      {expanded ? <ReasoningBody id={wordsId} text={text} /> : <div id={wordsId} />}
-    </div>
-  );
-};
-
-function useTurnKey(): string {
-  return useAuiState((state) => turnKey(state.message.metadata.custom, state.message.id));
-}
-
-function useCorrection(): { deleted: PostDeletion | null; edited: string | undefined } {
-  const at = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).deleted?.at);
-  const by = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).deleted?.by);
-  const edited = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).edited);
-  return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
-}
-
-function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
-  return deleted === null ? (
-    <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
-  ) : (
-    <DeletedBody deleted={deleted} />
-  );
-}
-
-const EVENT_PREVIEW_CHARS = 480;
-const EVENT_PREVIEW_LINES = 6;
-
-function eventPreviewEnd(body: string): number {
-  const end = Math.min(body.length, EVENT_PREVIEW_CHARS);
-  let lines = 1;
-  for (let offset = 0; offset < end; offset += 1) {
-    if (body[offset] !== "\n") continue;
-    lines += 1;
-    if (lines > EVENT_PREVIEW_LINES) return offset;
-  }
-  return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
-}
-
-const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, code, source } }) => {
-  const [expanded, setExpanded] = useState(false);
-  const bodyId = useId();
-  const previewEnd = eventPreviewEnd(body);
-  const foldable = previewEnd < body.length;
-  const EventBodyTag = code ? "pre" : "div";
-  return (
-    <>
-      {}
-      <ReferenceHostIs host="diff">
-        <p
-          className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
-          data-testid="agent-event-source"
-        >
-          <MarkdownBody
-            markdown={source}
-            surface="agent-event-words"
-            taskComments={WHOLE_TEXT}
-            variant="inline"
-          />
-        </p>
-        {body === "" ? null : (
-          <EventBodyTag
-            className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
-            data-testid="agent-event-body"
-            id={bodyId}
-          >
-            <MarkdownBody
-              markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
-              surface="agent-event-words"
-              taskComments={foldable && !expanded ? EMPTY_CUT : WHOLE_TEXT}
-              variant="inline"
-            />
-          </EventBodyTag>
-        )}
-      </ReferenceHostIs>
-      {foldable ? (
-        <DisclosureToggle
-          controls={bodyId}
-          expanded={expanded}
-          label={expanded ? "Hide full event" : "Show full event"}
-          onToggle={() => setExpanded((open) => !open)}
-          testId="agent-event-toggle"
-          textClassName={textSecondaryOnSurface}
-        />
-      ) : null}
-    </>
-  );
-};
-
-const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
-
-function EventMessage({ turn }: { turn: string }): ReactNode {
-  return (
-    <div
-      className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
-      data-message-id={turn}
-      data-testid="agent-message-event"
-    >
-      <MessagePrimitive.Parts components={EVENT_PARTS} />
-    </div>
-  );
-}
-
-const SendControls = createContext<SessionSends | null>(null);
-
-function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
-  const sends = useContext(SendControls);
-  if (sends === null) throw new Error("A held Send row needs SendControls");
-  const held = sends.pending.find((send) => send.rowKey === rowKey);
-  return held === undefined ? null : <PendingSendStatus held={held} sends={sends} />;
-}
 
 export interface SendAgainControl {
   readonly pending: ReadonlySet<string>;
@@ -349,8 +119,8 @@ const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | 
 function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNode {
   const sendAgain = useContext(SendAgainContext);
   return (
-    <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
-      <span>Not run</span>
+    <div className={WITHDRAWN_LINE}>
+      <span>{NOT_RUN}</span>
       {sendAgain === null || body === "" ? null : (
         <RefusableButton
           busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
@@ -366,119 +136,54 @@ function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNod
   );
 }
 
-function UserMessage(): ReactNode {
-  const turn = useTurnKey();
-  const event = useAuiState((state) =>
-    state.message.content.some((part) => part.type === "data" && part.name === AGENT_EVENT_PART)
-  );
-  return event ? <EventMessage turn={turn} /> : <PersonMessage turn={turn} />;
-}
-
 function PersonMessage({ turn }: { turn: string }): ReactNode {
-  const actor = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).author?.actor
-  );
-  const issue = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
-  );
-  const { deleted, edited } = useCorrection();
-  const dispatchTurn = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
-  );
-  const heldSendRowKey = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
-  );
-  const held = heldSendRowKey !== undefined;
-  const testId = actor === undefined ? "agent-message-user" : "agent-message-other";
-  const withdrawnBody = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
-  );
-  const withdrawn =
-    withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />;
+  const marks = usePersonMarks();
+  const { withdrawnBody } = marks;
   return (
-    <div
-      className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
-      data-agent-turn={actor === undefined ? "user" : undefined}
-      data-dispatch-turn={dispatchTurn}
-      data-message-id={turn}
-      data-send-held={held ? "" : undefined}
-      data-testid={held ? "agent-send-held" : testId}
-      {...(held ? ROW_MARKER : {})}
-    >
-      <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
-      >
-        {held ? <PendingSendLabel /> : null}
-        {actor === undefined ? null : (
-          <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-            <AgentName actor={actor} inline />
-            {issue === undefined ? null : ` · ${issue}`}
-            <EditedMark at={edited} deleted={deleted} />
-          </p>
-        )}
-        <CorrectedParts deleted={deleted} />
-        {withdrawn}
-      </div>
-      {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
-    </div>
+    <PersonFrame marks={marks} turn={turn}>
+      <CorrectedParts />
+      {withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />}
+    </PersonFrame>
   );
 }
 
-function AssistantMessage(): ReactNode {
-  const fromDispatch = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).dispatch === true
-  );
+function AssistantMessage({ turn }: { turn: string }): ReactNode {
   const model = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).model);
   const running = useAuiState((state) => state.message.status?.type === "running");
-  const { deleted, edited } = useCorrection();
-  const turn = useTurnKey();
+  const continued = useContinuedTurn(turn);
   const newest = useAuiState(
     (state) => state.thread.messages.length - state.message.index <= FIRST_CARDS
   );
   const reasoningTurn = useMemo(() => ({ newest, running, turn }), [newest, running, turn]);
-  if (fromDispatch) {
-    return (
-      <div
-        className={`mt-4 rounded-xl border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
-        data-message-id={turn}
-        data-testid="agent-dispatch-reply"
-      >
-        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-          Reply via Dispatch
-          <EditedMark at={edited} deleted={deleted} />
-        </p>
-        <CorrectedParts deleted={deleted} />
-      </div>
-    );
-  }
   return (
-    <div
-      className={`mt-4 text-sm ${textPrimaryOnCanvas}`}
-      data-agent-turn="assistant"
-      data-message-id={turn}
-      data-testid="agent-message-assistant"
-    >
-      {model === undefined ? null : (
-        <p
-          className={`mb-1 truncate text-xs ${textMutedOnCanvas}`}
-          data-testid="agent-message-model"
-          title={model}
-        >
-          <TruncatedText>{model}</TruncatedText>
-        </p>
-      )}
-      {running ? (
+    <AssistantFrame continued={continued} model={model} turn={turn}>
+      {running && !continued ? (
         <p className={`mb-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-message-running">
           writing…
         </p>
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
-        <MessagePrimitive.Parts
-          components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
-        />
+        <SessionTurnParts />
       </ReasoningTurn.Provider>
-    </div>
+    </AssistantFrame>
   );
+}
+
+function FullForm({ kind, turn }: { kind: TurnKind; turn: string }): ReactNode {
+  switch (kind) {
+    case "person":
+      return <PersonMessage turn={turn} />;
+    case "reply":
+      return (
+        <ReplyFrame turn={turn}>
+          <CorrectedParts />
+        </ReplyFrame>
+      );
+    case "assistant":
+      return <AssistantMessage turn={turn} />;
+    default:
+      return <EventMessage kind={kind} turn={turn} />;
+  }
 }
 
 const TURNS_RELEASE = "400% 0px";
@@ -737,14 +442,11 @@ function HistoryPageButton({
   load?: (() => Promise<void>) | undefined;
 }): ReactNode {
   return (
-    <button
-      className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
-      disabled={disabled}
-      onClick={load === undefined ? undefined : () => void load()}
-      type="button"
-    >
-      {label}
-    </button>
+    <div className="mt-1">
+      <Button onClick={load === undefined ? undefined : () => void load()} pending={disabled}>
+        {label}
+      </Button>
+    </div>
   );
 }
 
@@ -794,6 +496,34 @@ function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
     </div>
   );
 }
+
+function useTurnKey(): string {
+  return useAuiState((state) => turnKey(state.message.metadata.custom, state.message.id));
+}
+
+const GapLines = createContext<ReadonlyMap<string, GapControl> | undefined>(undefined);
+
+function ThreadTurn(): ReactNode {
+  const kind = useAuiState((state) => turnKindOf(state.message));
+  const turn = useTurnKey();
+  const gap = useContext(GapLines)?.get(turn);
+  const full = useTurnDrawnFull(turn);
+  if (kind === undefined) return null;
+  return (
+    <>
+      {gap === undefined ? null : <MissingTurnsControl control={gap} />}
+      {full ? (
+        <FullTurn turn={turn}>
+          <FullForm kind={kind} turn={turn} />
+        </FullTurn>
+      ) : (
+        <HeldTurn kind={kind} turn={turn} />
+      )}
+    </>
+  );
+}
+
+const renderTurn = () => <ThreadTurn />;
 
 function historyRowsKey(
   top: EarlierTurns | undefined,
@@ -877,6 +607,7 @@ export interface StopPresentation {
 }
 
 export function AgentThread({
+  announceAs,
   commands,
   composer,
   contentIds,
@@ -889,12 +620,17 @@ export function AgentThread({
   held,
   historyPages,
   initialPlace,
+  messages,
   modes,
   notice,
+  onOpenSubagents,
   onPickMode,
   onPlace,
+  openedSubagents,
   ownSendCount,
+  pills,
   placeholder,
+  plan,
   replayCount,
   resetKey,
   sendAgain,
@@ -903,8 +639,13 @@ export function AgentThread({
   showRest,
   stop,
   storedPending,
+  subagents,
   submittedAt,
+  turn,
+  sessionName,
+  wide,
 }: {
+  announceAs?: string | undefined;
   commands: readonly AgentStreamCommand[] | undefined;
   composer: ThreadComposerRuntime;
   contentIds: readonly string[];
@@ -923,6 +664,7 @@ export function AgentThread({
   onPlace: (place: LivePlace | null) => void;
   ownSendCount: number;
   placeholder: string;
+  plan?: AgentStreamPlan | undefined;
   replayCount: number;
   resetKey: string;
   sendAgain?: SendAgainControl;
@@ -931,7 +673,15 @@ export function AgentThread({
   showRest?: (() => void) | undefined;
   stop?: StopPresentation;
   storedPending?: boolean;
+  subagents?: AgentStreamSubagentsFrame | undefined;
   submittedAt?: RefObject<Event | undefined>;
+  turn?: AgentStreamTurnFrame | undefined;
+  messages: readonly KeyedMessage[];
+  openedSubagents: readonly CallChild[];
+  onOpenSubagents: (pages: readonly CallChild[]) => void;
+  pills: boolean;
+  wide: boolean;
+  sessionName: string;
 }): ReactNode {
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const floorSpacer = useRef<HTMLDivElement>(null);
@@ -949,6 +699,39 @@ export function AgentThread({
     storedPending,
     viewport,
   });
+  const asking = useAuiState((state) => {
+    const ids: string[] = [];
+    for (const message of state.thread.messages) {
+      if (message.role !== "assistant") continue;
+      for (const part of message.content) {
+        if (part.type !== "tool-call") continue;
+        const artifact = part.artifact as AgentToolArtifact | undefined;
+        if (artifact?.question?.waiting === true) ids.push(part.toolCallId);
+      }
+    }
+    return ids.join("\n");
+  });
+  const questions = useMemo(() => (asking === "" ? [] : asking.split("\n")), [asking]);
+  const announcement = useLiveAnnouncement(
+    { plan, questions, subagents: subagents?.subagents, turn },
+    announceAs
+  );
+  const reads = useMemo<AgentReads>(
+    () => ({ openSubagent: (child) => onOpenSubagents([child]), sessionId }),
+    [onOpenSubagents, sessionId]
+  );
+  const runs = useRunsStore(initialPlace?.id);
+  const subagentsById = useMemo(
+    () => new Map(subagents?.subagents.map((each) => [each.id, each])),
+    [subagents]
+  );
+  const opened = openedSubagents[0]?.id;
+  useEffect(() => {
+    if (opened !== undefined) runs.openStarter(opened);
+  }, [opened, runs]);
+  const reading = openedSubagents.length > 0;
+  const topPage = openedSubagents.at(-1);
+  const runBreaks = useMemo(() => new Set(gapControls?.keys()), [gapControls]);
   useEffect(() => {
     if (showRest !== undefined) startTransition(showRest);
   }, [showRest]);
@@ -958,24 +741,22 @@ export function AgentThread({
     release: TURNS_RELEASE,
     root: viewport,
   });
-  const columnWidth = useColumnWidth(turnList);
+  const [drawnFull] = useState(turnsDrawn);
+  const [layouts] = useState(heldLayouts);
+  useEffect(() => {
+    layouts.inFront(front);
+    return () => layouts.inFront(false);
+  }, [front, layouts]);
+  useEffect(() => {
+    if (viewport === null) return;
+    const scrolled = () => layouts.scrolled(viewport);
+    viewport.addEventListener("scroll", scrolled, { passive: true });
+    return () => viewport.removeEventListener("scroll", scrolled);
+  }, [layouts, viewport]);
+  const columnWidth = useColumnWidth(front ? turnList : null);
   const reasoningThread = useMemo(
     () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
     [columnWidth, follow.holdLine, nearTurns]
-  );
-  const renderMessage = useCallback(
-    ({ message }: { message: MessageState }) => {
-      if (message.role !== "user" && message.role !== "assistant") return null;
-      const gap = gapControls?.get(turnKey(message.metadata.custom, message.id));
-      const Turn = message.role === "user" ? UserMessage : AssistantMessage;
-      return (
-        <>
-          {gap === undefined ? null : <MissingTurnsControl control={gap} />}
-          <Turn />
-        </>
-      );
-    },
-    [gapControls]
   );
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
@@ -1017,255 +798,311 @@ export function AgentThread({
   const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-      <ErrorBoundary region="this conversation" resetKey={resetKey}>
-        {}
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          {}
-          {notice === undefined || threadEmpty ? null : (
-            <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
-              {notice}
-            </p>
-          )}
-          {}
-          <ThreadPrimitive.Viewport
-            aria-label="Transcript"
-            autoScroll={false}
-            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
-            data-live-thread=""
-            data-testid="agent-thread"
-            onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
-            ref={setViewport}
-            role="region"
-            scrollToBottomOnInitialize={false}
-            scrollToBottomOnRunStart={false}
-            scrollToBottomOnThreadSwitch={false}
-          >
-            {}
-            <div className="flow-root" ref={setTurnList}>
-              {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
-                <EarlierTurnsControl
-                  control={earlierTurns}
-                  keepPlace={follow.keepPlaceForPrepend}
-                />
-              ) : earlierTurns?.kind === "unavailable" ? (
-                <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
-                  This session cannot send earlier turns.
+      <AgentReadsContext.Provider value={reads}>
+        <ErrorBoundary region="this conversation" resetKey={resetKey}>
+          <RunsProvider breaks={runBreaks} messages={messages} store={runs}>
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              {}
+              {notice === undefined || threadEmpty ? null : (
+                <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
+                  {notice}
                 </p>
-              ) : null}
-              <ThreadPrimitive.Empty>
+              )}
+              {}
+              <ThreadPrimitive.Viewport
+                inert={reading ? true : undefined}
+                aria-label="Transcript"
+                autoScroll={false}
+                className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
+                data-live-thread=""
+                data-testid="agent-thread"
+                onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
+                ref={setViewport}
+                role="region"
+                scrollToBottomOnInitialize={false}
+                scrollToBottomOnRunStart={false}
+                scrollToBottomOnThreadSwitch={false}
+              >
                 {}
-                <p
-                  className={`mt-6 text-sm ${textMutedOnCanvas}`}
-                  data-testid="agent-thread-empty"
-                  {...{
-                    elementtiming:
-                      firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
-                  }}
-                >
-                  {empty}
-                </p>
-              </ThreadPrimitive.Empty>
-              <SendControls.Provider value={sends}>
-                <SendAgainContext.Provider
-                  value={sendAgain === undefined ? null : { ...sendAgain, held }}
-                >
-                  <ReasoningThread.Provider value={reasoningThread}>
-                    <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
-                  </ReasoningThread.Provider>
-                </SendAgainContext.Provider>
-              </SendControls.Provider>
-            </div>
-            <div
-              aria-hidden="true"
-              className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
-              ref={floorSpacer}
-            />
-          </ThreadPrimitive.Viewport>
-          {follow.atEnd ? null : (
-            <button
-              className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToEnd}
-              ref={jumpRef}
-              type="button"
-            >
-              Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
-            </button>
-          )}
-        </div>
-      </ErrorBoundary>
-      {}
-      <ComposerPrimitive.Unstable_TriggerPopoverRoot>
-        <ComposerPrimitive.Root
-          className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
-          data-testid="agent-composer"
-          onClickCapture={sendPress.onClickCapture}
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => upload.drop(event, { session: sessionId }, attachmentTarget)}
-          onKeyDownCapture={sendPress.onKeyDownCapture}
-          onPaste={(event) => upload.paste(event, { session: sessionId }, attachmentTarget)}
-          onSubmit={(event) => {
-            const press = sendPress.take(event);
-            if (views.pendingAttachments(sessionId) > 0) {
-              event.preventDefault();
-            } else if (submittedAt !== undefined) {
-              submittedAt.current = press;
-            }
-          }}
-          ref={composerRef}
-        >
-          <SlashCommands
-            commands={commands ?? NO_COMMANDS}
-            input={inputRef}
-            modes={modes}
-            onPickMode={onPickMode}
-          />
-          {}
-          <ReferenceTriggers input={inputRef} keys={referenceKeys} />
-          <input
-            hidden
-            multiple
-            onChange={(event) =>
-              upload.selectFiles(event, { session: sessionId }, attachmentTarget)
-            }
-            ref={fileInputRef}
-            type="file"
-          />
-          <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
-            {}
-            <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
-              <LiveMessageBox
-                aria-label={placeholder}
-                box={inputRef}
-                className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
-                composer={composer}
-                data-agent-message=""
-                onBlur={() => setTyping(false)}
-                onFocus={() => setTyping(true)}
-                onKeyDownCapture={(event) => {
-                  referenceKeys.current?.(event);
-                  if (textareaListNewline(event, event.currentTarget, "Shift+Enter")) return;
-                  if (event.key !== "Tab" && !armsListTabExit(event)) return;
-                  if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
-                    textareaListKey(event, event.currentTarget);
-                  }
-                }}
-                placeholder=""
-                rows={1}
-                submitMode="enter"
-                title={boxTextEmpty ? placeholder : undefined}
-              />
-              {boxTextEmpty ? (
-                <span
+                <div className="flow-root" ref={setTurnList}>
+                  {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
+                    <EarlierTurnsControl
+                      control={earlierTurns}
+                      keepPlace={follow.keepPlaceForPrepend}
+                    />
+                  ) : earlierTurns?.kind === "unavailable" ? (
+                    <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
+                      This session cannot send earlier turns.
+                    </p>
+                  ) : null}
+                  <ThreadPrimitive.Empty>
+                    {}
+                    <p
+                      className={`mt-6 text-sm ${textMutedOnCanvas}`}
+                      data-testid="agent-thread-empty"
+                      {...{
+                        elementtiming:
+                          firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
+                      }}
+                    >
+                      {empty}
+                    </p>
+                  </ThreadPrimitive.Empty>
+                  <SendControls.Provider value={sends}>
+                    <SendAgainContext.Provider
+                      value={sendAgain === undefined ? null : { ...sendAgain, held }}
+                    >
+                      <GapLines.Provider value={gapControls}>
+                        <TurnsDrawnFull.Provider value={drawnFull}>
+                          <ReasoningThread.Provider value={reasoningThread}>
+                            <LaidOutAhead.Provider value={layouts}>
+                              <ThreadPrimitive.Messages>{renderTurn}</ThreadPrimitive.Messages>
+                            </LaidOutAhead.Provider>
+                          </ReasoningThread.Provider>
+                        </TurnsDrawnFull.Provider>
+                      </GapLines.Provider>
+                    </SendAgainContext.Provider>
+                  </SendControls.Provider>
+                </div>
+                <div
                   aria-hidden="true"
-                  className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm max-xl:[font-size:1rem] ${textMutedOnCanvas}`}
+                  className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
+                  ref={floorSpacer}
+                />
+              </ThreadPrimitive.Viewport>
+              {}
+              <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2">
+                {follow.atEnd || reading ? null : (
+                  <div className="pointer-events-auto rounded-md shadow-lg">
+                    <Button
+                      data-testid="jump-to-latest"
+                      onClick={follow.jumpToEnd}
+                      ref={jumpRef}
+                      variant="primary"
+                    >
+                      {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
+                    </Button>
+                  </div>
+                )}
+              </div>
+              {openedSubagents.map((child, depth) => {
+                const under = openedSubagents[depth - 1];
+                const inFront = depth === openedSubagents.length - 1;
+                return (
+                  <SubagentPage
+                    child={child}
+                    front={front && inFront}
+                    hidden={!inFront}
+                    key={`${depth}:${child.id}`}
+                    live={subagentsById.get(child.id)}
+                    onBack={() => onOpenSubagents(openedSubagents.slice(0, depth))}
+                    onOpen={(next) =>
+                      onOpenSubagents([...openedSubagents.slice(0, depth + 1), next])
+                    }
+                    parentName={
+                      under === undefined
+                        ? sessionName
+                        : (subagentsById.get(under.id)?.title ?? under.title)
+                    }
+                    sessionId={sessionId}
+                    subagents={subagents?.subagents}
+                  />
+                );
+              })}
+            </div>
+          </RunsProvider>
+        </ErrorBoundary>
+        {pills ? (
+          <ErrorBoundary region="the to-do list and subagents" resetKey={resetKey}>
+            <ActivityPills
+              onOpenSubagent={(child) => onOpenSubagents([child])}
+              plan={plan}
+              subagents={subagents}
+              wide={wide}
+            />
+          </ErrorBoundary>
+        ) : null}
+        <p aria-live="polite" className="sr-only" data-testid="agent-live-announcer" role="status">
+          {announcement}
+        </p>
+        {topPage === undefined ? null : (
+          <SubagentReadOnlyBar title={subagentsById.get(topPage.id)?.title ?? topPage.title} />
+        )}
+        <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+          <ComposerPrimitive.Root
+            className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
+            hidden={reading}
+            data-testid="agent-composer"
+            onClickCapture={sendPress.onClickCapture}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => upload.drop(event, { session: sessionId }, attachmentTarget)}
+            onKeyDownCapture={sendPress.onKeyDownCapture}
+            onPaste={(event) => upload.paste(event, { session: sessionId }, attachmentTarget)}
+            onSubmit={(event) => {
+              const press = sendPress.take(event);
+              if (views.pendingAttachments(sessionId) > 0) {
+                event.preventDefault();
+              } else if (submittedAt !== undefined) {
+                submittedAt.current = press;
+              }
+            }}
+            ref={composerRef}
+          >
+            <SlashCommands
+              commands={commands ?? NO_COMMANDS}
+              input={inputRef}
+              modes={modes}
+              onPickMode={onPickMode}
+            />
+            {}
+            <ReferenceTriggers input={inputRef} keys={referenceKeys} />
+            <input
+              hidden
+              multiple
+              onChange={(event) =>
+                upload.selectFiles(event, { session: sessionId }, attachmentTarget)
+              }
+              ref={fileInputRef}
+              type="file"
+            />
+            <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
+              {}
+              <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
+                <LiveMessageBox
+                  aria-label={placeholder}
+                  box={inputRef}
+                  className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+                  composer={composer}
+                  data-agent-message=""
+                  onBlur={() => setTyping(false)}
+                  onFocus={() => setTyping(true)}
+                  onKeyDownCapture={(event) => {
+                    referenceKeys.current?.(event);
+                    if (textareaListNewline(event, event.currentTarget, "Shift+Enter")) return;
+                    if (event.key !== "Tab" && !armsListTabExit(event)) return;
+                    if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                      textareaListKey(event, event.currentTarget);
+                    }
+                  }}
+                  placeholder=""
+                  rows={1}
+                  submitMode="enter"
+                  title={boxTextEmpty ? placeholder : undefined}
+                />
+                {boxTextEmpty ? (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm ${textMutedOnCanvas}`}
+                    data-field-words=""
+                  >
+                    {placeholder}
+                  </span>
+                ) : null}
+              </div>
+              <button
+                aria-label="Attach file"
+                className={composerIconButton}
+                onClick={() => fileInputRef.current?.click()}
+                onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+                title="Attach file"
+                type="button"
+              >
+                <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24">
+                  <path
+                    d="M21.4 11.6 12.2 20.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.9-2.9l8.5-8.5"
+                    stroke="currentColor"
+                    strokeLinecap="round"
+                    strokeWidth="2"
+                  />
+                </svg>
+              </button>
+              {}
+              {phone && (typing || !boxEmpty) ? (
+                <span
+                  className={`inline-flex shrink-0 transition-transform ${typing ? "" : "rotate-180"}`}
                 >
-                  {placeholder}
+                  <IconButton
+                    icon="chevron-down"
+                    label={keyboardLabel}
+                    onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                    onMouseDown={(event) => event.preventDefault()}
+                    title={keyboardLabel}
+                    variant="secondary"
+                  />
                 </span>
               ) : null}
-            </div>
-            <button
-              aria-label="Attach file"
-              className={composerIconButton}
-              onClick={() => fileInputRef.current?.click()}
-              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-              title="Attach file"
-              type="button"
-            >
-              <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24">
-                <path
-                  d="M21.4 11.6 12.2 20.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.9-2.9l8.5-8.5"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeWidth="2"
-                />
-              </svg>
-            </button>
-            {}
-            {phone && (typing || !boxEmpty) ? (
-              <button
-                aria-label={keyboardLabel}
-                className={composerIconButton}
-                onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                onMouseDown={(event) => event.preventDefault()}
-                title={keyboardLabel}
-                type="button"
+              {}
+              <RefusableButton
+                busy={held ? "Send" : uploading ? "Uploading file…" : undefined}
+                className="min-h-11"
+                describedBy={held ? hintId : undefined}
+                onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+                onRefusedPress={() => setRefusedPress(true)}
+                refusal={refusal}
+                refusalShownBy={shownRefusal === null ? undefined : hintId}
+                type="submit"
+                wordsMark={{
+                  "data-dd-action-name": TIMING_ACTION.liveSend,
+                  "data-timing-submit": "",
+                }}
               >
-                <ChevronIcon expanded={!typing} />
-              </button>
+                Send
+              </RefusableButton>
+              {stop?.control === undefined ? null : (
+                <RefusableButton
+                  busy={stop.control.busy ? "Stopping…" : undefined}
+                  className="min-h-11 shrink-0"
+                  look="secondary"
+                  onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+                  onPress={stop.control.press}
+                  refusal={null}
+                >
+                  Stop
+                </RefusableButton>
+              )}
+            </div>
+            {}
+            <DraftUploadStatus upload={upload} />
+            {interrupted ? (
+              <div className="flex flex-wrap items-center gap-x-3">
+                <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+                  The page reloaded before it could add every file reference. Attach any missing
+                  files again.
+                </p>
+                <Button
+                  aria-label="Dismiss attachment notice"
+                  onClick={() => views.dismissInterruptedAttachment(sessionId)}
+                  variant="ghost"
+                >
+                  Dismiss
+                </Button>
+              </div>
             ) : null}
             {}
-            <RefusableButton
-              busy={held ? "Send" : uploading ? "Uploading file…" : undefined}
-              className="min-h-11"
-              describedBy={held ? hintId : undefined}
-              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-              onRefusedPress={() => setRefusedPress(true)}
-              refusal={refusal}
-              refusalShownBy={shownRefusal === null ? undefined : hintId}
-              type="submit"
-              wordsMark={{
-                "data-dd-action-name": TIMING_ACTION.liveSend,
-                "data-timing-submit": "",
-              }}
-            >
-              Send
-            </RefusableButton>
-            {stop?.control === undefined ? null : (
-              <RefusableButton
-                busy={stop.control.busy ? "Stopping…" : undefined}
-                className="min-h-11 shrink-0"
-                look="secondary"
-                onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-                onPress={stop.control.press}
-                refusal={null}
-              >
-                Stop
-              </RefusableButton>
-            )}
-          </div>
-          {}
-          <DraftUploadStatus upload={upload} />
-          {interrupted ? (
-            <div className="flex flex-wrap items-center gap-x-3">
-              <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-                The page reloaded before it could add every file reference. Attach any missing files
-                again.
-              </p>
-              <button
-                aria-label="Dismiss attachment notice"
-                className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
-                onClick={() => views.dismissInterruptedAttachment(sessionId)}
-                type="button"
-              >
-                Dismiss
-              </button>
-            </div>
-          ) : null}
-          {}
-          <p
-            className={`text-xs ${textMutedOnCanvas}`}
-            data-testid="agent-composer-hint"
-            id={hintId}
-          >
-            {held ? placeholder : shownRefusal}
-          </p>
-          {stop?.outcome === undefined ? null : (
             <p
               className={`text-xs ${textMutedOnCanvas}`}
-              data-testid="agent-stop-outcome"
-              role="status"
+              data-testid="agent-composer-hint"
+              id={hintId}
             >
-              {stop.outcome}
+              {held ? placeholder : shownRefusal}
             </p>
-          )}
-          {stop?.unavailable === undefined ? null : (
-            <p className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-stop-unavailable">
-              {stop.unavailable}
-            </p>
-          )}
-        </ComposerPrimitive.Root>
-      </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+            {stop?.outcome === undefined ? null : (
+              <p
+                className={`text-xs ${textMutedOnCanvas}`}
+                data-testid="agent-stop-outcome"
+                role="status"
+              >
+                {stop.outcome}
+              </p>
+            )}
+            {stop?.unavailable === undefined ? null : (
+              <p className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-stop-unavailable">
+                {stop.unavailable}
+              </p>
+            )}
+          </ComposerPrimitive.Root>
+        </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      </AgentReadsContext.Provider>
     </ThreadPrimitive.Root>
   );
 }

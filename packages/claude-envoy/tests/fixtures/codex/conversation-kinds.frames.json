@@ -109,7 +109,7 @@
       "id": "e:msg_01a1d759-e4cc-7ae2-a401-0be28b98a243",
       "parts": [
         {
-          "text": "Codex hook:",
+          "text": "senders not recorded: a hook, a person, another session, Dispatch or a notice:",
           "type": "text"
         },
         {
@@ -127,11 +127,15 @@
   {
     "kind": "message",
     "message": {
-      "at": 1794614355267,
-      "id": "01a1d759-e543-7e92-aa9f-558cabe49b7b",
+      "at": 1794614355150,
+      "id": "e:session-start",
       "parts": [
         {
-          "text": "2",
+          "text": "Codex hook:",
+          "type": "text"
+        },
+        {
+          "text": "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands off the network. Wherever a skill shows `dispatch <command> <flags>`, call the `dispatch` tool with `args` set to the words after `dispatch`, as a list, and `stdin` set to what the command would read on standard input (a here-document's text). It runs the same command, as this session, and answers with what the command prints and its exit code.\n\nDispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.",
           "type": "text"
         }
       ],
@@ -145,11 +149,29 @@
   {
     "kind": "message",
     "message": {
+      "at": 1794614355267,
+      "id": "01a1d759-e543-7e92-aa9f-558cabe49b7b",
+      "parts": [
+        {
+          "text": "2",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000009,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
       "at": 1794614355272,
       "id": "e:msg_01a1d759-e548-7ce2-a13e-af962b7523f8",
       "parts": [
         {
-          "text": "Codex hook:",
+          "text": "senders not recorded: a hook, a person, another session, Dispatch or a notice:",
           "type": "text"
         },
         {
@@ -160,7 +182,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000009,
+    "seq": 1794614360000010,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -179,7 +201,7 @@
       "streaming": false,
       "model": "openai/standin-model"
     },
-    "seq": 1794614360000010,
+    "seq": 1794614360000011,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -201,7 +223,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000011,
+    "seq": 1794614360000012,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -223,7 +245,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000012,
+    "seq": 1794614360000013,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -245,7 +267,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000013,
+    "seq": 1794614360000014,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -267,7 +289,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000014,
+    "seq": 1794614360000015,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -289,7 +311,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000015,
+    "seq": 1794614360000016,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -311,7 +333,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000016,
+    "seq": 1794614360000017,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -329,7 +351,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000017,
+    "seq": 1794614360000018,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -351,7 +373,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000018,
+    "seq": 1794614360000019,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -373,7 +395,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000019,
+    "seq": 1794614360000020,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -395,7 +417,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000020,
+    "seq": 1794614360000021,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -417,7 +439,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000021,
+    "seq": 1794614360000022,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -435,7 +457,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000022,
+    "seq": 1794614360000023,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -457,7 +479,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000023,
+    "seq": 1794614360000024,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -479,7 +501,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000024,
+    "seq": 1794614360000025,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -501,7 +523,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000025,
+    "seq": 1794614360000026,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -523,7 +545,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000026,
+    "seq": 1794614360000027,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -545,7 +567,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000027,
+    "seq": 1794614360000028,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -567,7 +589,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000028,
+    "seq": 1794614360000029,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -589,7 +611,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000029,
+    "seq": 1794614360000030,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -611,7 +633,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000030,
+    "seq": 1794614360000031,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -633,7 +655,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000031,
+    "seq": 1794614360000032,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -655,7 +677,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000032,
+    "seq": 1794614360000033,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -677,7 +699,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000033,
+    "seq": 1794614360000034,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -699,7 +721,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000034,
+    "seq": 1794614360000035,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -721,7 +743,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000035,
+    "seq": 1794614360000036,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -743,7 +765,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000036,
+    "seq": 1794614360000037,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -765,7 +787,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000037,
+    "seq": 1794614360000038,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -787,7 +809,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000038,
+    "seq": 1794614360000039,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -809,7 +831,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000039,
+    "seq": 1794614360000040,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -831,7 +853,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000040,
+    "seq": 1794614360000041,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -853,7 +875,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000041,
+    "seq": 1794614360000042,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -875,7 +897,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000042,
+    "seq": 1794614360000043,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -897,7 +919,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000043,
+    "seq": 1794614360000044,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -919,7 +941,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000044,
+    "seq": 1794614360000045,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -941,7 +963,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000045,
+    "seq": 1794614360000046,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -963,7 +985,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000046,
+    "seq": 1794614360000047,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -985,7 +1007,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000047,
+    "seq": 1794614360000048,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1007,7 +1029,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000048,
+    "seq": 1794614360000049,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1029,7 +1051,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000049,
+    "seq": 1794614360000050,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1051,7 +1073,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000050,
+    "seq": 1794614360000051,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1073,7 +1095,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000051,
+    "seq": 1794614360000052,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1095,7 +1117,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000052,
+    "seq": 1794614360000053,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1117,7 +1139,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000053,
+    "seq": 1794614360000054,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1139,7 +1161,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000054,
+    "seq": 1794614360000055,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1161,7 +1183,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000055,
+    "seq": 1794614360000056,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1183,7 +1205,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000056,
+    "seq": 1794614360000057,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1199,9 +1221,10 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
-    "seq": 1794614360000057,
+    "seq": 1794614360000058,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1223,7 +1246,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000058,
+    "seq": 1794614360000059,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1245,7 +1268,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000059,
+    "seq": 1794614360000060,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1267,7 +1290,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000060,
+    "seq": 1794614360000061,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1281,13 +1304,17 @@
           "argsText": "{}",
           "toolCallId": "context-remaining-call",
           "toolName": "get_context_remaining",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "other",
+          "title": "get_context_remaining",
+          "status": "in_progress",
+          "startedAt": 1794614356057
         }
       ],
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000061,
+    "seq": 1794614360000062,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1298,9 +1325,11 @@
       "isError": false,
       "output": "You have 10000 tokens left in this context window.",
       "toolCallId": "context-remaining-call",
-      "toolName": "get_context_remaining"
+      "toolName": "get_context_remaining",
+      "status": "completed",
+      "endedAt": 1794614356058
     },
-    "seq": 1794614360000062,
+    "seq": 1794614360000063,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1322,7 +1351,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000063,
+    "seq": 1794614360000064,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1344,7 +1373,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000064,
+    "seq": 1794614360000065,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1366,7 +1395,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000065,
+    "seq": 1794614360000066,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1385,7 +1414,7 @@
       "streaming": false,
       "dispatchMessageId": "dispatch-idle"
     },
-    "seq": 1794614360000066,
+    "seq": 1794614360000067,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1399,13 +1428,21 @@
           "argsText": "{\n  \"cmd\": \"echo step\"\n}",
           "toolCallId": "call_20",
           "toolName": "exec_command",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "execute",
+          "title": "echo step",
+          "status": "in_progress",
+          "startedAt": 1794614358668,
+          "view": {
+            "command": "echo step",
+            "kind": "execute"
+          }
         }
       ],
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000067,
+    "seq": 1794614360000068,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1424,7 +1461,7 @@
       "streaming": false,
       "dispatchMessageId": "dispatch-hook"
     },
-    "seq": 1794614360000068,
+    "seq": 1794614360000069,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1446,7 +1483,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000069,
+    "seq": 1794614360000070,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1455,11 +1492,17 @@
     "result": {
       "at": 1794614358858,
       "isError": false,
-      "output": "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
+      "output": "step\n",
       "toolCallId": "call_20",
-      "toolName": "exec_command"
+      "toolName": "exec_command",
+      "status": "completed",
+      "endedAt": 1794614358800,
+      "view": {
+        "kind": "execute",
+        "exitCode": 0
+      }
     },
-    "seq": 1794614360000070,
+    "seq": 1794614360000071,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1473,13 +1516,17 @@
           "argsText": "\"*** Begin Patch\\n*** End Patch\"",
           "toolCallId": "custom-call",
           "toolName": "apply_patch",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "edit",
+          "title": "apply_patch",
+          "status": "in_progress",
+          "startedAt": 1794614358859
         }
       ],
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000071,
+    "seq": 1794614360000072,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1488,11 +1535,20 @@
     "result": {
       "at": 1794614358860,
       "isError": false,
-      "output": "No files changed.",
+      "output": "No files changed.\n[image]",
       "toolCallId": "custom-call",
-      "toolName": "apply_patch"
+      "toolName": "apply_patch",
+      "status": "completed",
+      "endedAt": 1794614358860,
+      "images": [
+        {
+          "bytes": 13,
+          "cursor": "minted",
+          "mimeType": "image/png"
+        }
+      ]
     },
-    "seq": 1794614360000072,
+    "seq": 1794614360000073,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1506,13 +1562,22 @@
           "argsText": "{\n  \"type\": \"exec\",\n  \"command\": [\n    \"/bin/sh\",\n    \"-lc\",\n    \"printf shell\"\n  ],\n  \"timeout_ms\": 1000,\n  \"working_directory\": \"/work/new-project\",\n  \"env\": {},\n  \"user\": null\n}",
           "toolCallId": "shell-call",
           "toolName": "local_shell",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "execute",
+          "title": "printf shell",
+          "status": "in_progress",
+          "startedAt": 1794614358861,
+          "view": {
+            "command": "printf shell",
+            "kind": "execute",
+            "cwd": "/work/new-project"
+          }
         }
       ],
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000073,
+    "seq": 1794614360000074,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1523,9 +1588,11 @@
       "isError": false,
       "output": "shell",
       "toolCallId": "shell-call",
-      "toolName": "local_shell"
+      "toolName": "local_shell",
+      "status": "completed",
+      "endedAt": 1794614358862
     },
-    "seq": 1794614360000074,
+    "seq": 1794614360000075,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1539,13 +1606,21 @@
           "argsText": "{\n  \"execution\": \"client\",\n  \"arguments\": {\n    \"query\": \"find the project tool\"\n  }\n}",
           "toolCallId": "search-call",
           "toolName": "tool_search",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "search",
+          "title": "find the project tool",
+          "status": "in_progress",
+          "startedAt": 1794614358863,
+          "view": {
+            "kind": "search",
+            "query": "find the project tool"
+          }
         }
       ],
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000075,
+    "seq": 1794614360000076,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1556,9 +1631,11 @@
       "isError": false,
       "output": "{\"status\":\"completed\",\"execution\":\"client\",\"tools\":[{\"type\":\"function\",\"name\":\"project_lookup\",\"description\":\"Look up a project.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}",
       "toolCallId": "search-call",
-      "toolName": "tool_search"
+      "toolName": "tool_search",
+      "status": "completed",
+      "endedAt": 1794614358864
     },
-    "seq": 1794614360000076,
+    "seq": 1794614360000077,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1572,13 +1649,17 @@
           "argsText": "{\n  \"type\": \"search\",\n  \"query\": \"Codex rollout format\"\n}",
           "toolCallId": "web-search",
           "toolName": "web_search",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "fetch",
+          "title": "Codex rollout format",
+          "status": "in_progress",
+          "startedAt": 1794614358865
         }
       ],
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000077,
+    "seq": 1794614360000078,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1589,9 +1670,11 @@
       "isError": false,
       "output": "completed",
       "toolCallId": "web-search",
-      "toolName": "web_search"
+      "toolName": "web_search",
+      "status": "completed",
+      "endedAt": 1794614358865
     },
-    "seq": 1794614360000078,
+    "seq": 1794614360000079,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1605,13 +1688,17 @@
           "argsText": "{\n  \"revised_prompt\": \"A tiny blue square\"\n}",
           "toolCallId": "image-generation",
           "toolName": "image_generation",
-          "type": "tool-call"
+          "type": "tool-call",
+          "kind": "other",
+          "title": "A tiny blue square",
+          "status": "in_progress",
+          "startedAt": 1794614358866
         }
       ],
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000079,
+    "seq": 1794614360000080,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1622,9 +1709,11 @@
       "isError": false,
       "output": "[image]",
       "toolCallId": "image-generation",
-      "toolName": "image_generation"
+      "toolName": "image_generation",
+      "status": "completed",
+      "endedAt": 1794614358866
     },
-    "seq": 1794614360000080,
+    "seq": 1794614360000081,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1642,7 +1731,7 @@
       "role": "assistant",
       "streaming": false
     },
-    "seq": 1794614360000081,
+    "seq": 1794614360000082,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1662,9 +1751,10 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
-    "seq": 1794614360000082,
+    "seq": 1794614360000083,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1680,9 +1770,10 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
-    "seq": 1794614360000083,
+    "seq": 1794614360000084,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1698,9 +1789,10 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
-    "seq": 1794614360000084,
+    "seq": 1794614360000085,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1722,7 +1814,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000085,
+    "seq": 1794614360000086,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1741,7 +1833,7 @@
       "streaming": false,
       "model": "openai/standin-model"
     },
-    "seq": 1794614360000086,
+    "seq": 1794614360000087,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1763,7 +1855,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000087,
+    "seq": 1794614360000088,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1785,7 +1877,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000088,
+    "seq": 1794614360000089,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1807,7 +1899,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000089,
+    "seq": 1794614360000090,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1825,7 +1917,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000090,
+    "seq": 1794614360000091,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1847,7 +1939,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000091,
+    "seq": 1794614360000092,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1865,7 +1957,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000092,
+    "seq": 1794614360000093,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1887,7 +1979,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000093,
+    "seq": 1794614360000094,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1905,7 +1997,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000094,
+    "seq": 1794614360000095,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1927,7 +2019,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000095,
+    "seq": 1794614360000096,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1945,7 +2037,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000096,
+    "seq": 1794614360000097,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1967,7 +2059,7 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000097,
+    "seq": 1794614360000098,
     "v": 1,
     "publishedAt": 1794614360000
   },
@@ -1985,7 +2077,965 @@
       "role": "user",
       "streaming": false
     },
-    "seq": 1794614360000098,
+    "seq": 1794614360000099,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362011,
+      "id": "01a28853-92c9-7170-a813-77e4ccba9404",
+      "parts": [
+        {
+          "text": "Write a to-do list of three items with your plan tool: read a.txt, count its letters, report. Mark each item as you go. Then start one subagent with your subagent tool and ask it to print the date with a shell command; wait for it. Reply DONE.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000100,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362100,
+      "id": "fc_0eac7406cc65c6c4016b24f29c588c87d290af681cce8c422d",
+      "parts": [
+        {
+          "argsText": "{\n  \"objective\": \"To-do: 1. read a.txt; 2. count its letters; 3. report the result.\"\n}",
+          "toolCallId": "call_O9p2Fs7LAdkQJbcr910vxDcx",
+          "toolName": "create_goal",
+          "type": "tool-call",
+          "kind": "other",
+          "title": "To-do: 1. read a.txt; 2. count its letters; 3. report the result.",
+          "status": "in_progress",
+          "startedAt": 1794614362100
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000101,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614362116,
+      "isError": false,
+      "output": "{\"goal\":{\"threadId\":\"01a1d759-d095-7453-9f17-07e18e58c9be\",\"objective\":\"To-do: 1. read a.txt; 2. count its letters; 3. report the result.\",\"status\":\"active\",\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1794614362,\"updatedAt\":1794614362},\"remainingTokens\":null,\"completionBudgetReport\":null}",
+      "toolCallId": "call_O9p2Fs7LAdkQJbcr910vxDcx",
+      "toolName": "create_goal",
+      "status": "completed",
+      "endedAt": 1794614362116
+    },
+    "seq": 1794614360000102,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362120,
+      "id": "e:fco_01a28853-b463-7010-8651-6be8fe1bbeea",
+      "parts": [
+        {
+          "text": "Codex goal:",
+          "type": "text"
+        },
+        {
+          "text": "To-do: 1. read a.txt; 2. count its letters; 3. report the result.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000103,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362200,
+      "id": "fc_0eac7406cc65c6c4016b24f29eebfc87d29ad06e466c7678fe",
+      "parts": [
+        {
+          "argsText": "{\n  \"cmd\": \"sed -n '1,200p' a.txt\",\n  \"workdir\": \"/work/new-project\",\n  \"yield_time_ms\": 10000,\n  \"max_output_tokens\": 20000\n}",
+          "toolCallId": "call_MEgyvPMz2OEj88wOPk6Pnqrk",
+          "toolName": "exec_command",
+          "type": "tool-call",
+          "kind": "execute",
+          "title": "sed -n '1,200p' a.txt",
+          "status": "in_progress",
+          "startedAt": 1794614362200,
+          "view": {
+            "command": "sed -n '1,200p' a.txt",
+            "kind": "execute",
+            "cwd": "/work/new-project"
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000104,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614362204,
+      "id": "fc_0eac7406cc65c6c4016b24f29eec0c87d2aa9fc3cae28774cf",
+      "parts": [
+        {
+          "argsText": "{\n  \"message\": \"Run a shell command to print the current date, then report the command output briefly. Do not edit files.\",\n  \"fork_context\": false\n}",
+          "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+          "toolName": "spawn_agent",
+          "type": "tool-call",
+          "kind": "subagent",
+          "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+          "status": "in_progress",
+          "startedAt": 1794614362204,
+          "view": {
+            "kind": "subagent",
+            "tasks": [
+              {
+                "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files."
+              }
+            ]
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000105,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614362271,
+      "isError": false,
+      "output": "alpha\n",
+      "toolCallId": "call_MEgyvPMz2OEj88wOPk6Pnqrk",
+      "toolName": "exec_command",
+      "status": "completed",
+      "endedAt": 1794614362265,
+      "view": {
+        "kind": "execute",
+        "exitCode": 0
+      }
+    },
+    "seq": 1794614360000106,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000107,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "pending",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000108,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "pending",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "toolCount": 0,
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000109,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "running",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "startedAt": 1794614362287,
+        "toolCount": 0,
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614362294,
+      "isError": false,
+      "output": "{\"agent_id\":\"01a28853-bd72-7e81-abef-00f93d2243c0\",\"nickname\":\"Aquinas\"}",
+      "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      "toolName": "spawn_agent",
+      "status": "in_progress",
+      "view": {
+        "children": ["01a28853-bd72-7e81-abef-00f93d2243c0"],
+        "kind": "subagent",
+        "started": [
+          {
+            "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+            "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+            "agent": "Aquinas",
+            "state": "running",
+            "transcript": "minted"
+          }
+        ]
+      }
+    },
+    "seq": 1794614360000110,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000111,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "running",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "startedAt": 1794614362287,
+        "toolCount": 1,
+        "activity": "date",
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000112,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "running",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "startedAt": 1794614362287,
+        "toolCount": 1,
+        "activity": "`date` output:",
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000113,
+    "subagents": [
+      {
+        "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+        "state": "completed",
+        "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+        "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+        "agent": "Aquinas",
+        "startedAt": 1794614362287,
+        "endedAt": 1794614364893,
+        "toolCount": 1,
+        "activity": "`date` output:",
+        "transcript": "minted"
+      }
+    ],
+    "v": 1
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614362294,
+      "isError": false,
+      "output": "{\"agent_id\":\"01a28853-bd72-7e81-abef-00f93d2243c0\",\"nickname\":\"Aquinas\"}",
+      "toolCallId": "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      "toolName": "spawn_agent",
+      "status": "completed",
+      "endedAt": 1794614364893,
+      "view": {
+        "children": ["01a28853-bd72-7e81-abef-00f93d2243c0"],
+        "kind": "subagent",
+        "started": [
+          {
+            "id": "01a28853-bd72-7e81-abef-00f93d2243c0",
+            "title": "Run a shell command to print the current date, then report the command output briefly. Do not edit files.",
+            "agent": "Aquinas",
+            "state": "completed",
+            "transcript": "minted"
+          }
+        ]
+      }
+    },
+    "seq": 1794614360000114,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614364900,
+      "id": "fc_0eac7406cc65c6c4016b24f2a1629c87d2bb21cdf9b7193ae0",
+      "parts": [
+        {
+          "argsText": "{\n  \"targets\": [\n    \"01a28853-bd72-7e81-abef-00f93d2243c0\"\n  ],\n  \"timeout_ms\": 120000\n}",
+          "toolCallId": "call_kQHISmugl0v6Uvu2ZjvgX2CJ",
+          "toolName": "wait_agent",
+          "type": "tool-call",
+          "kind": "subagent",
+          "title": "wait_agent",
+          "status": "in_progress",
+          "startedAt": 1794614364900
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000115,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614364955,
+      "isError": false,
+      "output": "{\"status\":{\"01a28853-bd72-7e81-abef-00f93d2243c0\":{\"completed\":\"`date` output:\\n\\n```text\\nFri Dec 18 08:45:20 UTC 2026\\n```\"}},\"timed_out\":false}",
+      "toolCallId": "call_kQHISmugl0v6Uvu2ZjvgX2CJ",
+      "toolName": "wait_agent",
+      "status": "completed",
+      "endedAt": 1794614364950
+    },
+    "seq": 1794614360000116,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365000,
+      "id": "fc_09817813a7b9076c016b24f235884487d0a98243d4b7cd43a2",
+      "parts": [
+        {
+          "argsText": "{\n  \"target\": \"01a28853-bd72-7e81-abef-00f93d2243c0\"\n}",
+          "toolCallId": "call_wOOUdPCjcrHhG19jX5dhrGCA",
+          "toolName": "close_agent",
+          "type": "tool-call",
+          "kind": "subagent",
+          "title": "01a28853-bd72-7e81-abef-00f93d2243c0",
+          "status": "in_progress",
+          "startedAt": 1794614365000
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000117,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365016,
+      "isError": false,
+      "output": "{\"previous_status\":{\"completed\":\"`date` output:\\n\\n```text\\nFri Dec 18 08:45:20 UTC 2026\\n```\"}}",
+      "toolCallId": "call_wOOUdPCjcrHhG19jX5dhrGCA",
+      "toolName": "close_agent",
+      "status": "completed",
+      "endedAt": 1794614365008
+    },
+    "seq": 1794614360000118,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365100,
+      "id": "ctc_02e116ec3b49f5cb016b160f8e778c87d2b55c1f8df931e278",
+      "parts": [
+        {
+          "argsText": "\"text(await tools.exec_command({cmd:\\\"printf 'tool-%s-0.171.0' 42\\\"}))\\n\"",
+          "toolCallId": "call_9a620f207cae455ca01459dc29b0215c",
+          "toolName": "exec",
+          "type": "tool-call",
+          "kind": "other",
+          "title": "exec",
+          "status": "in_progress",
+          "startedAt": 1794614365100
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000119,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365173,
+      "id": "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      "parts": [
+        {
+          "argsText": "{\n  \"command\": \"printf 'tool-%s-0.171.0' 42\",\n  \"cwd\": \"/work\"\n}",
+          "toolCallId": "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+          "toolName": "exec_command",
+          "type": "tool-call",
+          "kind": "execute",
+          "title": "printf 'tool-%s-0.171.0' 42",
+          "status": "completed",
+          "startedAt": 1794614365173,
+          "view": {
+            "command": "printf 'tool-%s-0.171.0' 42",
+            "kind": "execute",
+            "cwd": "/work"
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000120,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365174,
+      "isError": false,
+      "output": "tool-42-0.171.0",
+      "toolCallId": "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      "toolName": "exec_command",
+      "status": "completed",
+      "endedAt": 1794614365173,
+      "view": {
+        "kind": "execute",
+        "exitCode": 0
+      }
+    },
+    "seq": 1794614360000121,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365181,
+      "isError": false,
+      "output": "Script completed\nWall time 0.1 seconds\nOutput:\n\n{\"chunk_id\":\"061626\",\"wall_time_seconds\":0.000021742,\"exit_code\":0,\"original_token_count\":4,\"output\":\"tool-42-0.171.0\"}",
+      "toolCallId": "call_9a620f207cae455ca01459dc29b0215c",
+      "toolName": "exec",
+      "status": "completed",
+      "endedAt": 1794614365181
+    },
+    "seq": 1794614360000122,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365200,
+      "id": "fc_pinned_ask",
+      "parts": [
+        {
+          "argsText": "{\n  \"questions\": [\n    {\n      \"id\": \"report_format\",\n      \"header\": \"Report\",\n      \"question\": \"How should I report the letter count?\",\n      \"options\": [\n        {\n          \"label\": \"One line (Recommended)\",\n          \"description\": \"Reply with the count alone.\"\n        },\n        {\n          \"label\": \"Table\",\n          \"description\": \"Show each letter and its count.\"\n        }\n      ]\n    }\n  ]\n}",
+          "toolCallId": "call_pinned_ask",
+          "toolName": "request_user_input",
+          "type": "tool-call",
+          "kind": "question",
+          "title": "How should I report the letter count?",
+          "status": "in_progress",
+          "startedAt": 1794614365200,
+          "view": {
+            "kind": "question",
+            "question": {
+              "choices": ["One line (Recommended)", "Table"],
+              "question": "How should I report the letter count?"
+            }
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000123,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365300,
+      "isError": false,
+      "output": "{\"answers\":{\"report_format\":{\"answers\":[\"One line (Recommended)\"]}}}",
+      "toolCallId": "call_pinned_ask",
+      "toolName": "request_user_input",
+      "status": "completed",
+      "endedAt": 1794614365300
+    },
+    "seq": 1794614360000124,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365400,
+      "id": "fc_pinned_view",
+      "parts": [
+        {
+          "argsText": "{\n  \"path\": \"/work/new-project/dot.png\"\n}",
+          "toolCallId": "call_pinned_view",
+          "toolName": "view_image",
+          "type": "tool-call",
+          "kind": "read",
+          "title": "/work/new-project/dot.png",
+          "status": "in_progress",
+          "startedAt": 1794614365400,
+          "view": {
+            "kind": "read",
+            "path": "/work/new-project/dot.png"
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000125,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365420,
+      "isError": false,
+      "output": "[image]",
+      "toolCallId": "call_pinned_view",
+      "toolName": "view_image",
+      "status": "completed",
+      "endedAt": 1794614365410,
+      "images": [
+        {
+          "bytes": 70,
+          "cursor": "minted",
+          "mimeType": "image/png"
+        }
+      ]
+    },
+    "seq": 1794614360000126,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365430,
+      "id": "ctc_02795eeaf0b47d42016b2510de582c87d0954c8ad8d4e2df0e",
+      "parts": [
+        {
+          "argsText": "\"*** Begin Patch\\n*** Update File: a.txt\\n@@\\n-alpha\\n+beta\\n*** End Patch\\n\"",
+          "toolCallId": "call_DAtCPmQujRArVuK5DtfyGDxA",
+          "toolName": "apply_patch",
+          "type": "tool-call",
+          "kind": "edit",
+          "title": "a.txt",
+          "status": "in_progress",
+          "startedAt": 1794614365430,
+          "view": {
+            "kind": "edit",
+            "path": "a.txt"
+          }
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000127,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614365445,
+      "isError": false,
+      "output": "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nM a.txt\n",
+      "toolCallId": "call_DAtCPmQujRArVuK5DtfyGDxA",
+      "toolName": "apply_patch",
+      "status": "completed",
+      "endedAt": 1794614365437,
+      "view": {
+        "diff": {
+          "files": [
+            {
+              "hunks": [
+                {
+                  "lines": [
+                    {
+                      "kind": "removed",
+                      "text": "alpha"
+                    },
+                    {
+                      "kind": "added",
+                      "text": "beta"
+                    }
+                  ],
+                  "newStart": 1,
+                  "oldStart": 1
+                }
+              ],
+              "path": "/work/new-project/a.txt"
+            }
+          ]
+        },
+        "kind": "edit"
+      }
+    },
+    "seq": 1794614360000128,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614365500,
+      "id": "msg_pinned_done",
+      "parts": [
+        {
+          "text": "DONE",
+          "type": "text"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false,
+      "model": "openai/standin-model"
+    },
+    "seq": 1794614360000129,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366158,
+      "id": "e:msg_01a2895a-97e1-71f1-a7a1-9da9781523ce",
+      "parts": [
+        {
+          "text": "A person's Codex goal:",
+          "type": "text"
+        },
+        {
+          "text": "User set the goal: \"Count the letters of a.txt\"\nUser set goal status: \"active\".",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000130,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "subagents",
+    "seq": 1794614360000131,
+    "subagents": [],
+    "v": 1
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366160,
+      "id": "e:at_01a24e2c-9594-7013-a50a-6b05cc69879e",
+      "parts": [
+        {
+          "text": "Codex tools:",
+          "type": "text"
+        },
+        {
+          "text": "Added tools: exec, wait, request_user_input, request_user_input_async, send_message_to_user_async, sleep, followup_task, interrupt_agent, list_agents, send_message, spawn_agent, wait_agent.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000132,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366161,
+      "id": "e:msg_01a2895a-9b79-7303-b57a-cd71fce346f5",
+      "parts": [
+        {
+          "text": "Codex model:",
+          "type": "text"
+        },
+        {
+          "text": "The current model is gpt-5.6-terra.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000133,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366162,
+      "id": "e:msg_01a2895a-9e36-7be3-893f-66c487b0a36f",
+      "parts": [
+        {
+          "text": "Codex instructions changed:",
+          "type": "text"
+        },
+        {
+          "text": "The current model is gpt-5.6-luna.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000134,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366164,
+      "id": "e:msg_01a2895a-9988-7e03-bf0e-d586466b2586",
+      "parts": [
+        {
+          "text": "A person's Codex goal:",
+          "type": "text"
+        },
+        {
+          "text": "User set the goal: [objective omitted; exceeds the evidence limit].",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000135,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366165,
+      "id": "e:msg_01a2895a-9abd-7800-a8ec-fc9769d5a506",
+      "parts": [
+        {
+          "text": "A person's Codex goal:",
+          "type": "text"
+        },
+        {
+          "text": "User cleared the goal.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000136,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366200,
+      "id": "e:compaction-summary",
+      "parts": [
+        {
+          "text": "Codex compaction:",
+          "type": "text"
+        },
+        {
+          "text": "Summary of the work so far: a.txt was read and its letters counted; the report is next.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "eventKind": "compaction",
+      "streaming": false
+    },
+    "seq": 1794614360000137,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366300,
+      "id": "e:world-state-0171:0",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<model_catalog>gpt-6.2-astra: the default model.</model_catalog>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000138,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366301,
+      "id": "e:world-state-0171:1",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<tool_updates>Added tools: wait_agent.</tool_updates>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000139,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366302,
+      "id": "e:world-state-0171:2",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<removed_tools>Removed tools: list_agents.</removed_tools>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000140,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366303,
+      "id": "e:world-state-0171:3",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<command_sessions>No command sessions are open.</command_sessions>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000141,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366304,
+      "id": "e:world-state-0171:4",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Keep answers within the content policy.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000142,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614366305,
+      "id": "e:world-state-0171:5",
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<side_conversation>Answer side questions briefly.</side_conversation>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000143,
     "v": 1,
     "publishedAt": 1794614360000
   }

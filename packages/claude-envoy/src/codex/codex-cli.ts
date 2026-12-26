@@ -1,8 +1,13 @@
 import { spawn } from "node:child_process"
-import { randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
+import { readFileSync } from "node:fs"
+import { messageFor } from "@legion/envoy-client/errors"
+import {
+  type AppServerConnection,
+  appServerControlSocket,
+  connectAppServerDaemon,
+  daemonAnswers,
+  startAppServer,
+} from "./codex-app-server"
 
 export interface CodexCommand {
   readonly executable: string
@@ -38,97 +43,58 @@ function childEnv(command: CodexCommand): Record<string, string> {
   return env
 }
 
-export function queueMessage(
+const QUEUE_MAX_MS = 30_000
+
+const EMBEDDED_BESIDE_DAEMON =
+  "cannot queue through an embedded app server while a local app-server daemon is running"
+
+export async function queueMessage(
   command: CodexCommand,
   threadId: string,
   message: string,
+  clientId: string,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      command.executable,
-      ["queue", "--thread", threadId, `--message=${message}`],
-      {
-        env: childEnv(command),
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    )
-    let output = ""
-    child.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+  const socket = appServerControlSocket(command.codexHome)
+  let connection: AppServerConnection | undefined
+  let abandoned = false
+  const queue = async (): Promise<void> => {
+    const daemon = await daemonAnswers(socket)
+    const opened = daemon
+      ? await connectAppServerDaemon(socket)
+      : startAppServer(command.executable, childEnv(command))
+    if (abandoned) {
+      opened.close()
+      return
+    }
+    connection = opened
+    await opened.request("initialize", {
+      capabilities: { experimentalApi: true },
+      clientInfo: { name: "codex-envoy-queue", version: "1" },
     })
-    child.stderr.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+    opened.notify("initialized")
+    if (!daemon && (await daemonAnswers(socket))) throw new Error(EMBEDDED_BESIDE_DAEMON)
+    await opened.request("thread/queue/add", {
+      clientUserMessageId: clientId,
+      input: [{ text: message, text_elements: [], type: "text" }],
+      threadId,
     })
-    const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      reject(new Error(`could not run ${command.executable} queue: ${error.message}`))
-    })
-    child.on("close", (code, signal) => {
-      clearTimeout(timer)
-      if (code === 0) resolve()
-      else {
-        reject(
-          new Error(
-            `${command.executable} queue exited ${signal ?? code}: ${output.trim().slice(-500)}`,
-          ),
-        )
-      }
-    })
-  })
-}
-
-const QUEUE_ARGUMENT_MAX_BYTES = 96 * 1024
-const QUEUE_HEAD_CHARS = 8_000
-const SPILL_LINE = ["[This message is ", " bytes long; the whole of it is in ", ".]"] as const
-
-export function spilledEnding(bytes: number, file: string): string {
-  return `\n\n${SPILL_LINE[0]}${bytes}${SPILL_LINE[1]}${file}${SPILL_LINE[2]}`
-}
-
-export interface SpilledEndingAt {
-  readonly start: number
-  readonly bytes: number
-  readonly file: string
-}
-
-export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
-  const lineBreak = text.lastIndexOf("\n")
-  if (lineBreak < 1 || text[lineBreak - 1] !== "\n") return undefined
-  if (!text.startsWith(SPILL_LINE[0], lineBreak + 1)) return undefined
-  const digits = lineBreak + 1 + SPILL_LINE[0].length
-  let digitsEnd = digits
-  while (text.charCodeAt(digitsEnd) >= 0x30 && text.charCodeAt(digitsEnd) <= 0x39) digitsEnd += 1
-  if (digitsEnd === digits || !text.startsWith(SPILL_LINE[1], digitsEnd)) return undefined
-  const file = digitsEnd + SPILL_LINE[1].length
-  const fileEnd = text.length - SPILL_LINE[2].length
-  if (fileEnd <= file || !text.endsWith(SPILL_LINE[2])) return undefined
-  return {
-    bytes: Number(text.slice(digits, digitsEnd)),
-    file: text.slice(file, fileEnd),
-    start: lineBreak - 1,
   }
-}
-
-export function readSpilledText(ending: SpilledEndingAt, head: string): string | undefined {
-  let text: string
+  const queued = queue()
+  queued.catch(() => undefined)
+  const expired = Promise.withResolvers<never>()
+  const timer = setTimeout(
+    () => expired.reject(new Error(`Codex had not answered after ${QUEUE_MAX_MS} ms`)),
+    QUEUE_MAX_MS,
+  )
   try {
-    text = readFileSync(ending.file, "utf8")
-  } catch {
-    return undefined
+    await Promise.race([queued, expired.promise])
+  } catch (error) {
+    throw new Error(`could not queue the message: ${messageFor(error)}`)
+  } finally {
+    abandoned = true
+    clearTimeout(timer)
+    connection?.close()
   }
-  return Buffer.byteLength(text) === ending.bytes && text.startsWith(head) ? text : undefined
-}
-
-export function fitArgument(text: string, spillDirectory: string | undefined): string {
-  if (Buffer.byteLength(text) <= QUEUE_ARGUMENT_MAX_BYTES) return text
-  if (spillDirectory === undefined) {
-    throw new Error(`the message is ${Buffer.byteLength(text)} bytes, over what codex queue takes`)
-  }
-  mkdirSync(spillDirectory, { mode: 0o700, recursive: true })
-  const file = join(spillDirectory, `${Date.now()}-${randomBytes(4).toString("hex")}.txt`)
-  writeFileSync(file, text, { mode: 0o600 })
-  return `${text.slice(0, QUEUE_HEAD_CHARS)}${spilledEnding(Buffer.byteLength(text), file)}`
 }
 
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000

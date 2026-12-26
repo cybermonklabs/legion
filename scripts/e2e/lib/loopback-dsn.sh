@@ -24,6 +24,12 @@ run_database_url_env() {
   run_database_url "$1" "$2" "${!2-}" "$3" "$4"
 }
 
+run_database_postgres_url_env() {
+  local -
+  set +x
+  _loopback_dsn "$1" "$2" "${!2-}" "$4" --url "$3"
+}
+
 psql_env() {
   local -
   set +x

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  A Legion pane's rows are named only from the plugin's records and the bridge's reports, never
+  from a row's words or shape. The plugin writes each inbox line under a fresh id of its own,
+  records what it wrote it as (a person's Send, an Envoy card or notice, a phase reminder), and
+  watches the bridge's report of each input it puts into Claude Code, which names the line's id
+  and the uuid of the row Claude Code writes for it. A row is the person's, a card or Legion's
+  only where such a record names it; Legion's is the bridge's own prompt (the daemon's task) and
+  the plugin's phase reminder. Any other pane prompt, a line another client wrote to the inbox or
+  a row beside a bridge that reports nothing among them, reads "sender not recorded: Claude Code,
+  Legion, a person, another session, Dispatch, a notice or a program the session runs". A card
+  keeps its sender however late its row comes. In a terminal session the mod stamps the row of
+  a person's Send it writes with that Send's Dispatch message, and that stamp alone names it.
+time: 2026-12-18T11:40:02Z
+custom:
+    Issue: LINUX-2501

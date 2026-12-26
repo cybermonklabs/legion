@@ -1,10 +1,10 @@
 import { basename } from "node:path";
+import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
 import {
-  MOVED_SESSION_REASON,
   SHELL_COMMAND_REPORT_SEPARATOR,
   SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
-} from "@legion/contracts/agent-stream";
+} from "@legion/contracts/shell-command-report";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";

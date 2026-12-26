@@ -2,9 +2,18 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type Browser, expect, test } from "@playwright/test";
+import { type Browser, expect, type Page, test } from "@playwright/test";
 
+import {
+  expectPartsDrawn,
+  fitWholeThread,
+  openPartsPane,
+  partsView,
+  seedParts,
+} from "./agent-view-parts";
+import { PARTS_SESSION_ID, partsConversation } from "./agent-view-parts.frames";
 import { setLiveSessions } from "./agents";
+import { publishAgentStreamFrame } from "./api";
 import { nextFrames, settledPageHeight, settledScrollTop } from "./frames";
 import {
   listedRequests,
@@ -27,7 +36,7 @@ import {
   unlistedShotReads,
   unlistedShotViews,
 } from "./visual-guard";
-import { reviewSessionsSeenAt } from "./workspace";
+import { reviewSessions, reviewSessionsSeenAt } from "./workspace";
 
 const SCHEMES = ["light", "dark"] as const;
 
@@ -36,6 +45,8 @@ const TOUCH_HEIGHT_READS = 5;
 const TOUCH_SCREENS = 8;
 
 const TIME_PAINT = fileURLToPath(new URL("./visual-time.css", import.meta.url));
+
+const PIXEL_BOUNDS = { maxDiffPixels: 20, threshold: 0 } as const;
 
 const seedPath = process.env.DISPATCH_E2E_VISUAL_SEED;
 
@@ -99,8 +110,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
           topBarInboxBadge(page),
         ],
         stylePath: TIME_PAINT,
-        threshold: 0,
-        maxDiffPixels: 20,
+        ...PIXEL_BOUNDS,
         timeout: 0,
       };
       const name = `${route.name}-${colorScheme}.png`;
@@ -184,3 +194,81 @@ for (const route of phoneShotRoutes) {
     await shoot(browser, route);
   });
 }
+
+async function shootParts(browser: Browser, layout: PartsLayout): Promise<void> {
+  if (seedPath === undefined) {
+    test.skip(true, SKIP_REASON);
+    return;
+  }
+  const now = Date.now();
+  const conversation = partsConversation(now);
+  await seedParts(conversation, "several", reviewSessions);
+  try {
+    await withAlice(browser, async (page) => {
+      await page.clock.setFixedTime(now);
+      if (layout === "pane") {
+        await openPartsPane(page);
+      } else {
+        if (layout === "wide") {
+          const viewport = page.viewportSize();
+          if (viewport === null) throw new Error("the page has no viewport to widen");
+          await page.setViewportSize({ height: viewport.height, width: 1_600 });
+        }
+        await page.goto(`/agents/${PARTS_SESSION_ID}/live`);
+      }
+      await expectPartsDrawn(page, conversation);
+      await shootPartsState(page, layout, "running");
+      await publishAgentStreamFrame(PARTS_SESSION_ID, { ...conversation.oneRunning });
+      for (const frame of conversation.ending) {
+        await publishAgentStreamFrame(PARTS_SESSION_ID, { ...frame });
+      }
+      await expect(partsView(page).locator('[data-message-id="u3"]')).toBeVisible();
+      await shootPartsState(page, layout, "ended");
+    });
+  } finally {
+    await setLiveSessions(reviewSessionsSeenAt(Date.parse(readVisualSeed(seedPath).seededAt)));
+  }
+}
+
+type PartsLayout = "pane" | "wide" | "phone";
+
+async function shootPartsState(
+  page: Page,
+  layout: PartsLayout,
+  state: "running" | "ended"
+): Promise<void> {
+  await fitWholeThread(page);
+  for (const colorScheme of SCHEMES) {
+    await page.emulateMedia({ colorScheme });
+    const name = `agent-view-parts-${layout}-${state}-${colorScheme}.png`;
+    const options = { ...PIXEL_BOUNDS, stylePath: TIME_PAINT };
+    if (layout !== "phone") {
+      await expect.soft(partsView(page)).toHaveScreenshot(name, options);
+    } else {
+      await expect
+        .soft(page)
+        .toHaveScreenshot(name, { ...options, mask: [topBarInboxBadge(page)] });
+    }
+  }
+}
+
+// SLOW(>=2s): the split view opened, its line dragged, and two states shot in each of two schemes.
+test("agent-view-parts in a 390 px pane matches its baselines in light and dark", async ({
+  browser,
+}) => {
+  await shootParts(browser, "pane");
+});
+
+// SLOW(>=2s): a view 1600 px wide with its activity pane, two states shot in each of two schemes.
+test("agent-view-parts with its activity pane matches its baselines in light and dark", async ({
+  browser,
+}) => {
+  await shootParts(browser, "wide");
+});
+
+// SLOW(>=2s): two states of the parts page shot in each of two schemes at a phone's width.
+test("agent-view-parts on a phone matches its baselines in light and dark @phone", async ({
+  browser,
+}) => {
+  await shootParts(browser, "phone");
+});

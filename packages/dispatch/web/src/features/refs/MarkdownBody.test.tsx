@@ -556,7 +556,7 @@ test("a typed callout in a body draws its name, kind and title above its content
   const view = render(
     <MarkdownBody
       taskComments={WHOLE_TEXT}
-      markdown={':::callout{kind="warning" title="Read this"}\nBody text.\n:::\n'}
+      markdown={':::callout{#c-1 kind="warning" title="Read this"}\nBody text.\n:::\n'}
     />
   );
 
@@ -570,12 +570,13 @@ test("a typed callout in a body draws its name, kind and title above its content
     expect(view.container.querySelector("[data-proof-block-badge]")?.textContent).toBe("warning");
     expect(view.container.querySelector("[data-proof-block-title]")?.textContent).toBe("Read this");
     expect(within(content).getByText("Body text.")).toBeDefined();
-    const blockId = view.container
-      .querySelector('section[data-proof-block-type="callout"]')
-      ?.getAttribute("data-block-id");
-    expect(blockId).toBeTruthy();
+    expect(
+      view.container
+        .querySelector('section[data-proof-block-type="callout"]')
+        ?.getAttribute("data-block-id")
+    ).toBe("c-1");
     expect(view.container.textContent).not.toContain("blockId");
-    expect(view.container.textContent).not.toContain(blockId as string);
+    expect(view.container.textContent).not.toContain("c-1");
     expect(view.container.textContent).not.toContain(":::callout");
   } finally {
     view.unmount();

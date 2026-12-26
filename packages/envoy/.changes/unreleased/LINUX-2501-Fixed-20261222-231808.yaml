@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In Dispatch's live view of an agent, a change of the transcript's width - closing or opening
+  the activity pane, a window resize that takes the view across the 768 px the pane needs, or any
+  other resize - keeps what the reader is reading where it was: the paragraph, the person's row or
+  the reasoning block a third of the way down the transcript stays within a line of its place,
+  where before the turn above it rewrapped and carried it out of view. A reader following the
+  live end stays at the live end.
+time: 2026-12-22T23:18:08Z
+custom:
+  Issue: LINUX-2501

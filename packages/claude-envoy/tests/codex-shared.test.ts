@@ -67,7 +67,7 @@ describe("Codex delivery transcript synchronization", () => {
           import { spyOn } from "bun:test"
           import * as fs from "node:fs"
           import * as promises from "node:fs/promises"
-          import * as transcripts from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-transcript.ts"))}
+          import * as transcripts from ${JSON.stringify(resolve(import.meta.dir, "../src/transcript-follower.ts"))}
           const path = ${JSON.stringify(transcript)}
           const open = promises.open
           let held = false

@@ -1,0 +1,128 @@
+kind: Fixed
+body: |-
+  In an Oh My Pi session's live view, a call whose job runs in the background, such as a
+  backgrounded `bash` or a `task` whose children run on, stays in progress until a record of the
+  job's end (its `async-result` message, a `wait` result or the job's own update) or, after a
+  restart, the host's list of jobs, and reads incomplete once the session's process ended first;
+  the calls on a subagent's own page take their status from its own session file the same way. Every call
+  carries a title, its tool's name where Oh My Pi recorded no intent. A subagent whose run
+  exited 0 but whose merge failed reads failed with its error, as Oh My Pi's own progress row
+  reads it, and no later record of a subagent's end moves it to another end. On a restart a
+  subagent the host still runs reads running, and one the host lists as ended takes that end
+  rather than reading incomplete. A task's progress sends the subagents frame at most twice a
+  second. A subagent's transcript no longer stops at a row larger than a page, and a cleared
+  conversation's to-do list and subagents no longer ride its replays. Sharing the contract's diff
+  cap and subagent rule changes behaviour: past 64 subagents the session forgets an ended one
+  before one that still runs, where it forgot the oldest, a later record of a forgotten subagent
+  neither brings it back nor counts it again, and the frame counts every subagent and every image
+  past the 16 a message lists that it leaves out. A subagent forgotten while it runs is counted
+  as running in the frame, and keeps its `task` call in progress, until a record of its end, the
+  host's list of jobs after a restart, or the end of the session's process, which ends it
+  incomplete; a forgotten subagent that failed makes its call fail. A `task` call reads failed
+  where a subagent it started failed, though its own result is no error, and a call whose work
+  the session no longer remembers by id stays in progress until the session's process ends,
+  which ends it incomplete. A subagent waiting for its turn carries no start time until it runs.
+  On a subagent's own page, each call reads as the session's own rows read such a call:
+  a backgrounded one by its job, and a `task` call in progress until each of its subagents ends.
+  An `ask` call sends every question of its form, up to four, with the count of the rest, and asks
+  a text field with no label by its name, as Oh My Pi's own form does.
+  A call that started work, such as a `task` whose subagents run on after it returns, has no end
+  while that work runs and then ends when the work ends, where it ended at its own result. A call
+  left with no result reads incomplete once Oh My Pi ends its turn, also where its process ended
+  first, once the session is taken up, through a later move to another branch, and on a
+  subagent's page once the subagent has ended; a message added to a running turn ends no
+  call. A viewer watching the session sees each call in progress with its start time while it
+  runs, and its status as it ends. A result that left the live replay, one an earlier page drew
+  or one a watching viewer was sent, goes out again when the work its call started ends, so a
+  viewer holding it draws the new status and end. A subagent's own subagents, those its own
+  `task` calls start, are listed under that call with the session's subagents, so they count
+  among the session's running subagents while they run and show under their call on their
+  parent's page, each with its own
+  transcript. A subagent's page, calls and own subagents are read off its own extension binding
+  in this process until Oh My Pi disposes its session, and otherwise through the session's own
+  storage, so sessions Oh My Pi keeps as database rows show them as sessions kept in files do. A
+  subagent's call takes its result as its binding hears it end, before its session's journal
+  holds it. Subagents and jobs end with the run of their parent that started them, as Oh My Pi
+  ends them:
+  when a subagent's first run ends, the subagents and jobs it started that still run read
+  incomplete, at every depth, also after a restart or a kill, and leave the pinned list once the
+  session's next turn starts; a later run of a
+  subagent Oh My Pi keeps alive, a wake, a revive or a delivery that starts a turn, shows it
+  running again, and what that run starts runs on until its own end or the subagent's process
+  ends it. A subagent's runs are recorded as Oh My Pi runs them: from its start, when Oh My Pi
+  made its session, the same live and in any later read, never its task call's start, so a
+  subagent whose session was never made shows no start; to its `agent_end`, and a run Oh My Pi
+  judges failed or aborted after its last reply reads failed or incomplete, its call too, at its
+  `agent_end`. A subagent
+  whose own session records its process's end, or whose session Oh My Pi disposes, with its run
+  still open, ends incomplete then, with what it started, each at that time, until the end Oh My
+  Pi gives its run, a failed one after the dispose too, replaces it, and an exit after a run's own
+  end ends nothing. A subagent's run ends at its own last reply in that run, live, in a replay and
+  after a restart, whatever later record of its job's end comes. After a restart a subagent whose
+  last record is a reply that ended its turn ends at that reply, as the reply stopped, unless the
+  reply stopped normally or failed while work of its own still ran, which the reply waited on; an
+  aborted reply ends its run whatever still ran. A subagent whose job Oh My Pi
+  cancelled reads incomplete, as Oh My Pi's own job list reads it cancelled, never failed. A
+  subagent Oh My Pi runs in a worker thread starts and ends by the lifecycle frames on its
+  parent's bus, and no start or end is worked out from a run time. Taking a session up, after a
+  restart, a crash in another process, a heal of its id or a return with `/resume` past the job
+  list's retention, ends only
+  the work the process now serving the session never saw start: at the earlier process's exit
+  wherever Oh My Pi keeps it, one it wrote after this process took the session up included, else
+  each at the later of its own last record and the earlier processes' last record in any of the
+  session's files, a subagent's included, never at a record dated in a time this process served
+  the session; the jobs of the session's own agent that this process ran in an earlier serving end
+  where the move left it, while a subagent's own subagent runs on, and an
+  exit read late ends none of the work this process started. An end a later read of the session
+  in the same serving keeps, and a later restart
+  may move only later, while an end a record holds never moves. A subagent revived before a
+  restart shows its latest run; a call whose job does not exist yet, a subagent that is no job,
+  and a bash call backgrounded after the take-up keep running, also one under a job id a killed
+  process left running. A background job a move away with `/new`, `/resume` or a branch
+  cancelled reads incomplete when the move came, also where the session's id moved during the
+  move or a turn started while a branch's hook waited, and after a restart at that process's
+  last record; a subagent the move cut ends incomplete at the cut, with what it started, though a
+  background task's progress comes during the move, until its own end, the abort's reply, replaces
+  that end, and a heal of the session's id, or a reload of the session, keeps every subagent bound
+  before it showing its calls and its end. A subagent woken after the host went to another
+  session and came back shows its new run running, also to a viewer who watched all along.
+  A subagent's end frame that comes while the host is on another session ends it at that frame
+  once the host is back, also where a move cut a subagent of the same name in the other session,
+  and an end frame of a subagent's own child comes through the same way. A move that cancels a
+  wake's run ends that run alone; what the subagent started runs on. Work a subagent's run reaped
+  keeps that run's end after its viewer lapses and after a restart, work named only later
+  included, and an earlier process's job ends at the first exit after its last record, in
+  whichever order the records are read. A woken subagent keeps its new run's start after its
+  viewer lapses; after a restart, or a move back to a session another process served, a run that
+  left no record of its end shows as one run with the run that a wake in an earlier process gave
+  it.
+  An earlier process's work keeps the exit that process appended after this one took the session
+  up, also across later restarts, after a later process's exit is read first, and once a later
+  job takes its id; a subagent's own exit keeps holding its end there. Coming back to a session a
+  viewer kept, after another process wrote in it, takes it up as a restart does: that process's
+  background job ends at its last record, though this process's own job of that id is still on
+  the job list. A held reply Oh My Pi dropped and retried no longer stops the live view reading
+  the session's later records, so the retry's note and a background job's end come through.
+  A subagent's reply that stopped normally or failed waits only on its own work that still ran then, so after a restart a subagent revived after its first run ended reads how its later run ended, though nothing recorded the end of what its first run started.
+  A subagent's own subagent that Oh My Pi stops as its parent's first run ends shows its end at that parent's end, not when word of its end arrives later.
+  A subagent's own subagent that a move ended keeps that end when the subagent's records are read again after the subagent was parked and revived.
+  A subagent's own subagent that still runs when the host leaves the session and comes back reads running, also past the job list's retention, and the end of its first run after the host came back ends the background work it started.
+  A subagent that Oh My Pi reminds to answer through `yield` keeps the one run its task call began: it reads running again from that run's start through the reminder, the run ends at the reminder's end, and a move away that cancels its job ends the subagents the reminder started, as it ends the rest of that run's.
+  A subagent whose run ended at a reply cut at its output limit, or at its own answer through `yield`, keeps that end after a restart, as it showed live, and a reply of the session's own cut at its output limit ends the session's turn, so the next prompt starts a turn of its own.
+  A subagent that answers through `yield` while its own background job still runs, which Oh My Pi parks there and goes on from, keeps that job running until the run's end, live as after a restart, and a subagent's own subagent parked so keeps it running across a `/resume` away and back, also where that job started between two wakes of its parent.
+  More than 64 subagents: a subagent left out of the pinned list that ended leaves the count of those left out at the next turn, as a listed one leaves the list, by the list's own rule, so one the batch of background results that started the turn reports stays counted, and keeps its row, last state and page in the result of the call that started it; after a restart past a compaction, a subagent of a call before the cut keeps its row from that call's result.
+  A to-do update's row says what it changed from its first live frame, as a reload does.
+  A subagent an open task call requested is found past a name any file of its parent's folder took in another letter case, the advisor's transcript name included, at the name Oh My Pi makes of the request, with every character other than letters, digits, `-` and `_` dropped. A look whose listing of that folder fails, which ended the Oh My Pi process before, finds nothing and looks again at the next read.
+  Coming back to a session a viewer kept shows the records it gained only once the take-up ended their work, so no frame shows that work running first.
+  A subagent's own subagent that this process ran on while the host was on another session no longer moves the end of another process's work in the session to its own later records, whether a viewer kept the session's view or not.
+  A woken subagent's run that a move away cut reads incomplete at the cut, and what that run started runs on, when the host comes back within the job list's retention after the session's view lapsed; a background job that run started reads running after the host comes back past the retention.
+  After a restart whose live part starts past a compaction's cut inside a turn, the pinned list and subagents read where that turn started from the records before the cut, as they did live.
+  A batch of background results that starts a turn keeps each subagent it reports through that turn, and lets go of a subagent whose end the turn before took.
+  A `task` call whose subagent's own end replaced the end a move or a process gave it, in the same state, shows the new end live, as a reload shows it.
+  After a restart past a compaction's cut, a background subagent a `task` call before the cut started, which that call's result names `pending`, reads the end the host's job list gives it, then the end a later delivery or its own file gives, with its page where its file is stored, where it read `pending` for good.
+  A subagent's own record dated while the host was on another session counts as this process's own only while this process ran that subagent, up to its dispose, so a record dated before or after that moves the end of another process's work as an earlier process's record does.
+  Coming back to a session a viewer kept, whose branch another process moved back past the view's newest entry, shows that branch in place of the one the view held.
+  The work a woken subagent Oh My Pi runs in a worker thread started runs on across a move away and back, live and after a reload, since this process saw that wake's run start, and ends at its own end; only a process that never saw that run start ends that work as it takes the session up.
+time: 2026-12-18T21:54:08Z
+custom:
+    Issue: LINUX-2501

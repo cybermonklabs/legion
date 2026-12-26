@@ -10,6 +10,7 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
 } from "@legion/contracts/agent-stream";
+import { PICTURE_PLACEHOLDER } from "@legion/contracts/dispatch-text-rules";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 
 import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
@@ -21,17 +22,15 @@ import {
   applyFrames,
   applyRenderableFrame,
   currentModel,
-  dispatchTurns,
   EMPTY_CONVERSATION,
-  matchTurnBody,
   mergeHistory,
   mergeReplay,
   sessionCommands,
   sessionSettingsView,
   toThreadMessages,
-  turnSaysBody,
 } from "./conversation";
-import { isRenderableFrame } from "./renderable-frame";
+import { dispatchTurns, matchTurnBody, turnSaysBody } from "./dispatch-turns";
+import { isRenderableFrame, readRenderableFrame } from "./renderable-frame";
 
 function message(
   seq: number,
@@ -315,9 +314,9 @@ describe("the live conversation", () => {
       const state = applyFrames(EMPTY_CONVERSATION, frames);
       expect(toThreadMessages(state)[0]?.content).toEqual([
         {
+          args: {},
           argsText: "{}",
-          isError: true,
-          result: "nope",
+          artifact: { isError: true, output: "nope", status: "failed" },
           toolCallId: "c1",
           toolName: "bash",
           type: "tool-call",
@@ -359,31 +358,13 @@ describe("a settled message in the thread", () => {
 });
 
 describe("a frame this build cannot render", () => {
-  test("is dropped rather than taken to assistant-ui", () => {
+  test("is dropped rather than taken to assistant-ui, and a part it cannot render is dropped alone", () => {
     const bad = [
       { kind: "message", message: undefined, seq: 1, v: 1 },
       {
         kind: "message",
         message: { at: 10, id: "s10", parts: [], role: "system", streaming: false },
         seq: 2,
-        v: 1,
-      },
-      {
-        kind: "message",
-        message: {
-          at: 20,
-          id: "u20",
-          parts: [{ argsText: "{}", toolCallId: "c", toolName: "bash", type: "tool-call" }],
-          role: "user",
-          streaming: false,
-        },
-        seq: 3,
-        v: 1,
-      },
-      {
-        kind: "message",
-        message: { at: 30, id: "a30", parts: [{ type: "video" }], role: "assistant" },
-        seq: 4,
         v: 1,
       },
       {
@@ -396,6 +377,41 @@ describe("a frame this build cannot render", () => {
     const state = applyFrames(EMPTY_CONVERSATION, bad);
     expect(state.messages).toEqual([]);
     expect(() => toThreadMessages(state)).not.toThrow();
+
+    const parts = applyFrames(state, [
+      {
+        kind: "message",
+        message: {
+          at: 20,
+          id: "u20",
+          parts: [
+            { argsText: "{}", toolCallId: "c", toolName: "bash", type: "tool-call" },
+            { text: "run it", type: "text" },
+          ],
+          role: "user",
+          streaming: false,
+        },
+        seq: 3,
+        v: 1,
+      },
+      {
+        kind: "message",
+        message: {
+          at: 30,
+          id: "a30",
+          parts: [{ type: "video" }],
+          role: "assistant",
+          streaming: false,
+        },
+        seq: 4,
+        v: 1,
+      },
+    ]);
+    expect(parts.messages.map((message) => [message.id, message.parts])).toEqual([
+      ["u20", [{ text: "run it", type: "text" }]],
+      ["a30", []],
+    ]);
+    expect(() => toThreadMessages(parts)).not.toThrow();
 
     const good = applyFrames(state, [message(9, "a90", 90, "fine", false)]);
     expect(good.messages).toHaveLength(1);
@@ -430,7 +446,12 @@ describe("a runtime event or an Envoy card in the thread", () => {
     expect(row?.role).toBe("user");
     expect(row?.content).toEqual([
       {
-        data: { body: "First line\nSecond line", code: false, source: "Oh My Pi hook:" },
+        data: {
+          body: "First line\nSecond line",
+          code: false,
+          kind: "notice",
+          source: "Oh My Pi hook:",
+        },
         name: "agent-event",
         type: "data",
       },
@@ -443,7 +464,12 @@ describe("a runtime event or an Envoy card in the thread", () => {
     ]);
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
-        data: { body: "from: Planner", code: true, source: "Envoy message from Planner:" },
+        data: {
+          body: "from: Planner",
+          code: true,
+          kind: "delivered",
+          source: "Envoy message from Planner:",
+        },
         name: "agent-event",
         type: "data",
       },
@@ -454,7 +480,7 @@ describe("a runtime event or an Envoy card in the thread", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [userMessage(1, "e:omp:quiet", "", "Body")]);
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
-        data: { body: "Body", code: false, source: "Conversation event:" },
+        data: { body: "Body", code: false, kind: "notice", source: "Conversation event:" },
         name: "agent-event",
         type: "data",
       },
@@ -568,7 +594,12 @@ describe("a user message a Dispatch message became", () => {
         const [row] = toThreadMessages(state);
         expect(row?.content).toEqual([
           {
-            data: { body: `${body}\n${note}\n[image]`, code: false, source: heading },
+            data: {
+              body: `${body}\n${note}\n[image]`,
+              code: false,
+              kind: "delivered",
+              source: heading,
+            },
             name: "agent-event",
             type: "data",
           },
@@ -588,7 +619,12 @@ describe("a user message a Dispatch message became", () => {
     });
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
-        data: { body: "note: n", code: false, source: "Envoy message from bob:" },
+        data: {
+          body: "note: n",
+          code: false,
+          kind: "delivered",
+          source: "Envoy message from bob:",
+        },
         name: "agent-event",
         type: "data",
       },
@@ -601,7 +637,12 @@ describe("a user message a Dispatch message became", () => {
     expect(dispatchTurns(state).size).toBe(0);
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
-        data: { body: "Ship it.\nnote: n", code: false, source: "Envoy message from bob:" },
+        data: {
+          body: "Ship it.\nnote: n",
+          code: false,
+          kind: "delivered",
+          source: "Envoy message from bob:",
+        },
         name: "agent-event",
         type: "data",
       },
@@ -1210,5 +1251,669 @@ describe("what the header shows of the session's settings", () => {
       thinkingPicker: true,
     });
     expect(currentModel(state)).toBe("anthropic/old-model");
+  });
+});
+
+describe("what a newer publisher sends", () => {
+  const call = (fields: Record<string, unknown>) => ({
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      parts: [
+        { text: "Reading it now.", type: "text" },
+        {
+          argsText: '{"path":"a.txt"}',
+          toolCallId: "c1",
+          toolName: "read",
+          type: "tool-call",
+          ...fields,
+        },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 2,
+    v: 1,
+  });
+
+  test("a part of a type this build does not know is dropped and the message kept", () => {
+    const frame = call({});
+    frame.message.parts.push({ type: "hologram" } as never);
+    const state = applyFrames(EMPTY_CONVERSATION, [frame]);
+    expect(state.messages.map((message) => message.parts.map((part) => part.type))).toEqual([
+      ["text", "tool-call"],
+    ]);
+  });
+
+  test("a call's optional field that does not check out is dropped alone", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call({
+        kind: "teleport",
+        status: "in_progress",
+        title: "Reading a.txt",
+        view: { kind: "read", path: 7 },
+      }),
+    ]);
+    const part = state.messages[0]?.parts[1];
+    expect(part).toEqual({
+      argsText: '{"path":"a.txt"}',
+      status: "in_progress",
+      title: "Reading a.txt",
+      toolCallId: "c1",
+      toolName: "read",
+      type: "tool-call",
+    });
+  });
+
+  test("the newest plan and subagents frames fill their slots, and a malformed one is dropped", () => {
+    const plan = (seq: number, content: string): unknown => ({
+      kind: "plan",
+      plan: { entries: [{ content, status: "in_progress" }] },
+      seq,
+      v: 1,
+    });
+    const subagents = (seq: number, state: string): unknown => ({
+      kind: "subagents",
+      seq,
+      subagents: [{ id: "ChronicPerch", state, title: "Print the date", toolCallId: "t1" }],
+      v: 1,
+    });
+    let state = applyFrames(EMPTY_CONVERSATION, [plan(3, "read a.txt"), subagents(4, "running")]);
+    state = applyFrames(state, [plan(2, "older"), subagents(5, "lost")]);
+    expect(state.plan?.plan.entries.map((entry) => entry.content)).toEqual(["read a.txt"]);
+    expect(state.subagents?.subagents.map((child) => child.state)).toEqual(["running"]);
+    const replayed = mergeReplay(EMPTY_CONVERSATION, [
+      plan(6, "report"),
+      subagents(7, "completed"),
+    ]);
+    expect(replayed.plan?.seq).toBe(6);
+    expect(replayed.subagents?.subagents[0]?.state).toBe("completed");
+  });
+
+  test("a subagents frame keeps the count of running children it left out only where it is a count no larger than all it left out", () => {
+    const read = (runningOmitted: unknown) => {
+      const frame = readRenderableFrame({
+        kind: "subagents",
+        omitted: 4,
+        runningOmitted,
+        seq: 1,
+        subagents: [],
+        v: 1,
+      });
+      return frame?.kind === "subagents" ? frame : undefined;
+    };
+    expect(read(3)).toMatchObject({ omitted: 4, runningOmitted: 3 });
+    expect(read(0)).toMatchObject({ omitted: 4, runningOmitted: 0 });
+    for (const dropped of [-1, 5, 2.5, "3", undefined]) {
+      const frame = read(dropped);
+      expect(frame?.omitted).toBe(4);
+      expect(frame).not.toHaveProperty("runningOmitted");
+    }
+  });
+});
+
+describe("a tool call as the thread hands it to its renderers", () => {
+  const call = (seq: number, id: string, at: number, fields: Record<string, unknown> = {}) =>
+    ({
+      kind: "message",
+      message: {
+        at,
+        id,
+        parts: [
+          {
+            argsText: '{\n  "path": "a.txt"\n}',
+            toolCallId: `${id}-call`,
+            toolName: "read",
+            type: "tool-call",
+            ...fields,
+          },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq,
+      v: 1,
+    }) as AgentStreamFrame;
+  const person = (seq: number, id: string, at: number): AgentStreamFrame => ({
+    kind: "message",
+    message: { at, id, parts: [{ text: "Stop.", type: "text" }], role: "user", streaming: false },
+    seq,
+    v: 1,
+  });
+  const artifactOf = (state: Parameters<typeof toThreadMessages>[0], id: string) => {
+    for (const message of toThreadMessages(state)) {
+      if (typeof message.content === "string") continue;
+      for (const part of message.content) {
+        if (part.type === "tool-call" && part.toolCallId === id) return part.artifact;
+      }
+    }
+    return undefined;
+  };
+
+  test("its args are one frozen empty object, and its artifact holds the part's and the result's fields", () => {
+    const view = { kind: "read", path: "a.txt" } as const;
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, {
+        kind: "read",
+        startedAt: 5,
+        status: "in_progress",
+        title: "Reading",
+        view,
+      }),
+      {
+        kind: "tool-result",
+        result: {
+          at: 20,
+          endedAt: 9,
+          isError: false,
+          output: "hello",
+          status: "completed",
+          toolCallId: "a10-call",
+          toolName: "read",
+        },
+        seq: 2,
+        v: 1,
+      },
+    ]);
+    const [message] = toThreadMessages(state);
+    const part = typeof message?.content === "string" ? undefined : message?.content[0];
+    if (part?.type !== "tool-call") throw new Error("the turn holds no tool call");
+    expect(part.args).toEqual({});
+    expect(Object.isFrozen(part.args)).toBe(true);
+    expect(part.artifact).toEqual({
+      endedAt: 9,
+      isError: false,
+      kind: "read",
+      output: "hello",
+      startedAt: 5,
+      status: "completed",
+      title: "Reading",
+      view,
+    });
+  });
+
+  test("a call with no result reads as its part says, past its turn's end too, and one whose part says nothing is incomplete once its turn ended, else pending", () => {
+    const frames = [
+      call(1, "a10", 10, { status: "in_progress" }),
+      call(2, "a15", 15),
+      person(3, "u20", 20),
+      call(4, "a30", 30, { status: "in_progress" }),
+      call(5, "a40", 40),
+    ];
+    const running = applyFrames(EMPTY_CONVERSATION, frames);
+    expect(artifactOf(running, "a10-call")).toMatchObject({ status: "in_progress" });
+    expect(artifactOf(running, "a15-call")).toMatchObject({ status: "incomplete" });
+    expect(artifactOf(running, "a30-call")).toMatchObject({ status: "in_progress" });
+    expect(artifactOf(running, "a40-call")).toMatchObject({ status: "pending" });
+
+    const ended = applyFrames(running, [
+      {
+        kind: "turn",
+        reason: "No turn is running.",
+        running: false,
+        seq: 6,
+        stoppable: false,
+        v: 1,
+      },
+    ]);
+    expect(artifactOf(ended, "a10-call")).toMatchObject({ status: "in_progress" });
+    expect(artifactOf(ended, "a30-call")).toMatchObject({ status: "in_progress" });
+    for (const id of ["a15-call", "a40-call"]) {
+      expect(artifactOf(ended, id)).toMatchObject({ status: "incomplete" });
+    }
+  });
+
+  test("a runtime event after a call does not end its turn", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, { status: "in_progress" }),
+      userMessage(2, "e:omp:hook", "Oh My Pi hook:", "Formatted."),
+    ]);
+    expect(artifactOf(state, "a10-call")).toMatchObject({ status: "in_progress" });
+  });
+
+  test("a result's status wins, and with none its error flag says completed or failed", () => {
+    const result = (seq: number, id: string, fields: Record<string, unknown>) => ({
+      kind: "tool-result",
+      result: { at: 50, isError: false, output: "", toolCallId: id, toolName: "read", ...fields },
+      seq,
+      v: 1,
+    });
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10),
+      call(2, "a20", 20),
+      call(3, "a30", 30),
+      result(4, "a10-call", { isError: true }),
+      result(5, "a20-call", {}),
+      result(6, "a30-call", { status: "incomplete" }),
+    ]);
+    expect(artifactOf(state, "a10-call")).toMatchObject({ isError: true, status: "failed" });
+    expect(artifactOf(state, "a20-call")).toMatchObject({ status: "completed" });
+    expect(artifactOf(state, "a30-call")).toMatchObject({ status: "incomplete" });
+  });
+
+  test("a result a newer page held wins over the incomplete its call says on the older page read after it", () => {
+    const newer = mergeHistory(EMPTY_CONVERSATION, [
+      {
+        kind: "tool-result",
+        result: {
+          at: 50,
+          isError: false,
+          output: "hello",
+          status: "completed",
+          toolCallId: "a10-call",
+          toolName: "read",
+        },
+        seq: 2,
+        v: 1,
+      },
+    ]);
+    const both = mergeHistory(newer, [call(1, "a10", 10, { status: "incomplete" })]);
+    expect(artifactOf(both, "a10-call")).toMatchObject({ output: "hello", status: "completed" });
+  });
+
+  test("a live result sent again for a call held only from a page replaces the page's result, and draws nothing where no page held the call", () => {
+    const result = (seq: number, fields: Record<string, unknown>) =>
+      ({
+        kind: "tool-result",
+        result: { at: 50, isError: false, toolCallId: "a10-call", toolName: "read", ...fields },
+        seq,
+        v: 1,
+      }) as Extract<AgentStreamFrame, { kind: "tool-result" }>;
+    const page = mergeHistory(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, { status: "in_progress" }),
+      result(1, { output: "started", status: "in_progress" }),
+    ]);
+    expect(artifactOf(page, "a10-call")).toMatchObject({ status: "in_progress" });
+    const sent = result(900, { endedAt: 5000, output: "started", status: "completed" });
+    expect(artifactOf(applyRenderableFrame(page, sent), "a10-call")).toMatchObject({
+      endedAt: 5000,
+      status: "completed",
+    });
+    const unheld = applyRenderableFrame(EMPTY_CONVERSATION, sent);
+    expect(artifactOf(unheld, "a10-call")).toBeUndefined();
+    expect(toThreadMessages(unheld)).toEqual([]);
+  });
+
+  test("a result's output drops one image placeholder for each image the result lists, and keeps every other line", () => {
+    const result = (seq: number, id: string, fields: Record<string, unknown>) => ({
+      kind: "tool-result",
+      result: { at: 50, isError: false, toolCallId: id, toolName: "read", ...fields },
+      seq,
+      v: 1,
+    });
+    const image = (cursor: string) => ({ bytes: 206, cursor, mimeType: "image/png" });
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10),
+      call(2, "a20", 20),
+      call(3, "a30", 30),
+      result(4, "a10-call", { images: [image("i1")], output: "Read image\n[image]" }),
+      result(5, "a20-call", {
+        images: [image("i1"), image("i2")],
+        imagesOmitted: 1,
+        output: "See [image] below\n[image]\n[image]\n[image]\n[image]",
+      }),
+      result(6, "a30-call", { output: "[image]" }),
+    ]);
+    expect(artifactOf(state, "a10-call")?.output).toBe("Read image");
+    expect(artifactOf(state, "a20-call")?.output).toBe("See [image] below\n[image]\n[image]");
+    expect(artifactOf(state, "a30-call")?.output).toBe("[image]");
+  });
+
+  test("a result that came back while its job runs keeps the call in progress past its turn's end and the person's next turn, until the result shown again ends it", () => {
+    const backgrounded = (seq: number, fields: Record<string, unknown>) => ({
+      kind: "tool-result",
+      result: {
+        at: 20,
+        isError: false,
+        output: "Backgrounded as job bg_1",
+        toolCallId: "a10-call",
+        toolName: "bash",
+        ...fields,
+      },
+      seq,
+      v: 1,
+    });
+    const running = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, {
+        kind: "execute",
+        startedAt: 10,
+        status: "in_progress",
+        toolName: "bash",
+      }),
+      backgrounded(2, { status: "in_progress" }),
+      {
+        kind: "turn",
+        reason: "No turn is running.",
+        running: false,
+        seq: 3,
+        stoppable: false,
+        v: 1,
+      },
+      person(4, "u30", 30),
+    ]);
+    const before = artifactOf(running, "a10-call");
+    expect(before).toMatchObject({ output: "Backgrounded as job bg_1", status: "in_progress" });
+    expect(before).not.toHaveProperty("endedAt");
+
+    const ended = applyFrames(running, [
+      backgrounded(5, { endedAt: 2_400_010, status: "completed" }),
+    ]);
+    expect(artifactOf(ended, "a10-call")).toMatchObject({
+      endedAt: 2_400_010,
+      status: "completed",
+    });
+  });
+
+  test("a call's children are those its result lists, in its order, then those the frame names for it, each drawn from the frame where it holds it, else from what the result sent", () => {
+    const child = (id: string, toolCallId: string, state = "running") => ({
+      id,
+      state,
+      title: id,
+      toolCallId,
+    });
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, { kind: "subagent" }),
+      call(2, "a20", 20, { kind: "subagent" }),
+      {
+        kind: "tool-result",
+        result: {
+          at: 30,
+          isError: false,
+          output: "Spawned",
+          toolCallId: "a10-call",
+          toolName: "task",
+          view: {
+            children: ["listed", "dropped"],
+            kind: "subagent",
+            started: [
+              { id: "listed", state: "running", title: "Listed as sent", transcript: "c:listed" },
+              { agent: "explore", id: "dropped", state: "failed", title: "Dropped" },
+            ],
+          },
+        },
+        seq: 3,
+        v: 1,
+      },
+      {
+        kind: "subagents",
+        seq: 4,
+        subagents: [
+          child("own", "a10-call"),
+          child("other", "a20-call"),
+          child("listed", "gone", "completed"),
+        ],
+        v: 1,
+      },
+    ]);
+    expect(artifactOf(state, "a10-call")?.children).toEqual([
+      { id: "listed", state: "completed", title: "listed", transcript: "c:listed" },
+      { agent: "explore", id: "dropped", state: "failed", title: "Dropped" },
+      { id: "own", state: "running", title: "own" },
+    ]);
+    expect(artifactOf(state, "a10-call")?.childrenOmitted).toBeUndefined();
+    expect(artifactOf(state, "a20-call")?.children).toEqual([
+      { id: "other", state: "running", title: "other" },
+    ]);
+  });
+
+  test("a call that asks the person carries the question rule once: a question call, or an older plugin's ask, waiting while pending or in progress in a turn that streams no more", () => {
+    const streaming = (frame: AgentStreamFrame): AgentStreamFrame =>
+      frame.kind === "message"
+        ? { ...frame, message: { ...frame.message, streaming: true } }
+        : frame;
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "q", 10, { kind: "question", status: "pending", toolName: "ask_user_question" }),
+      call(2, "ask", 20, { status: "in_progress", toolName: "ask" }),
+      call(3, "named", 30, { kind: "other", status: "pending", toolName: "ask" }),
+      call(4, "read", 40, { status: "pending" }),
+      streaming(call(5, "live", 50, { kind: "question", status: "pending" })),
+    ]);
+    expect(artifactOf(state, "q-call")?.question).toEqual({ byName: false, waiting: true });
+    expect(artifactOf(state, "ask-call")?.question).toEqual({ byName: true, waiting: true });
+    expect(artifactOf(state, "named-call")?.question).toBeUndefined();
+    expect(artifactOf(state, "read-call")?.question).toBeUndefined();
+    expect(artifactOf(state, "live-call")?.question).toEqual({ byName: false, waiting: false });
+    const answered = applyFrames(state, [
+      {
+        kind: "tool-result",
+        result: {
+          at: 60,
+          isError: false,
+          output: "Size first",
+          toolCallId: "q-call",
+          toolName: "ask",
+        },
+        seq: 6,
+        v: 1,
+      },
+    ]);
+    expect(artifactOf(answered, "q-call")?.question).toEqual({ byName: false, waiting: false });
+  });
+
+  test("a call counts the children its result lists that the slot does not hold, with those the result left out, and its result's images left out", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, { kind: "subagent" }),
+      {
+        kind: "tool-result",
+        result: {
+          at: 30,
+          images: [{ bytes: 10, cursor: "img-1", mimeType: "image/png" }],
+          imagesOmitted: 3,
+          isError: false,
+          output: "Spawned",
+          toolCallId: "a10-call",
+          toolName: "task",
+          view: { children: ["held", "dropped"], kind: "subagent", omitted: 2 },
+        },
+        seq: 2,
+        v: 1,
+      },
+      {
+        kind: "subagents",
+        omitted: 1,
+        seq: 3,
+        subagents: [{ id: "held", state: "running", title: "held", toolCallId: "a10-call" }],
+        v: 1,
+      },
+    ]);
+    expect(artifactOf(state, "a10-call")).toMatchObject({ childrenOmitted: 3, imagesOmitted: 3 });
+    expect(state.subagents?.omitted).toBe(1);
+  });
+
+  test("a runtime event of the compaction kind is a compaction row, and every other one a notice", () => {
+    const compaction = {
+      ...userMessage(1, "e:omp:compaction", "Oh My Pi compaction summary:", "Ten letters."),
+    };
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      { ...compaction, message: { ...compaction.message, eventKind: "compaction" } },
+      userMessage(2, "e:omp:notice", "Oh My Pi hook:", "Formatted."),
+    ]);
+    expect(toThreadMessages(state).map((message) => message.content)).toEqual([
+      [
+        {
+          data: {
+            body: "Ten letters.",
+            code: false,
+            kind: "compaction",
+            source: "Oh My Pi compaction summary:",
+          },
+          name: "agent-event",
+          type: "data",
+        },
+      ],
+      [
+        {
+          data: { body: "Formatted.", code: false, kind: "notice", source: "Oh My Pi hook:" },
+          name: "agent-event",
+          type: "data",
+        },
+      ],
+    ]);
+  });
+
+  test("a notice about subagents carries the ids of the children its publisher names, for the view to tie it to their run by id", () => {
+    const notice = userMessage(1, "e:omp:done", "Oh My Pi background result:", "Done.");
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      { ...notice, message: { ...notice.message, subagentIds: ["HappyGopher"] } },
+    ]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: {
+          body: "Done.",
+          code: false,
+          kind: "notice",
+          source: "Oh My Pi background result:",
+          subagentIds: ["HappyGopher"],
+        },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  test("a frame about another message hands on the converted object of every message it leaves alone", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [
+      message(1, "a10", 10, "Reading.", false),
+      call(2, "a20", 20),
+    ]);
+    const drawn = toThreadMessages(before);
+    const after = toThreadMessages(applyFrames(before, [message(3, "a30", 30, "Done.", false)]));
+    expect(after).toHaveLength(3);
+    expect(after[0]).toBe(drawn[0]);
+    expect(after[1]).toBe(drawn[1]);
+  });
+
+  test("a subagents frame that changes one call's child converts that call's message again and hands on the converted object of the message whose call's children it leaves alone", () => {
+    const child = (id: string, toolCallId: string, state = "running") => ({
+      id,
+      state,
+      title: id,
+      toolCallId,
+    });
+    const subagents = (seq: number, state: string): unknown => ({
+      kind: "subagents",
+      seq,
+      subagents: [child("own", "a10-call"), child("other", "a20-call", state)],
+      v: 1,
+    });
+    const before = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, { kind: "subagent" }),
+      call(2, "a20", 20, { kind: "subagent" }),
+      subagents(3, "running"),
+    ]);
+    const drawn = toThreadMessages(before);
+    const after = applyFrames(before, [subagents(4, "completed")]);
+    const converted = toThreadMessages(after);
+    expect(converted[0]).toBe(drawn[0]);
+    expect(converted[1]).not.toBe(drawn[1]);
+    expect(artifactOf(after, "a20-call")?.children).toEqual([
+      { id: "other", state: "completed", title: "other" },
+    ]);
+  });
+});
+
+describe("a conversation the session cleared", () => {
+  const plan = (seq: number): unknown => ({
+    kind: "plan",
+    plan: { entries: [{ content: "Read a.txt", status: "in_progress" }] },
+    seq,
+    v: 1,
+  });
+  const subagents = (seq: number): unknown => ({
+    kind: "subagents",
+    seq,
+    subagents: [{ id: "Child", state: "running", title: "Print the date", toolCallId: "t1" }],
+    v: 1,
+  });
+
+  test("takes the old chain's plan and subagents with it, and keeps those sent after it", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [plan(3), subagents(4)]);
+    const cleared = applyFrame(before, { kind: "conversation-cleared", seq: 10, v: 1 });
+    expect(cleared.plan).toBeUndefined();
+    expect(cleared.subagents).toBeUndefined();
+    const after = applyFrames(EMPTY_CONVERSATION, [plan(12), subagents(13)]);
+    const late = applyFrame(after, { kind: "conversation-cleared", seq: 10, v: 1 });
+    expect(late.plan?.seq).toBe(12);
+    expect(late.subagents?.seq).toBe(13);
+  });
+
+  test("keeps out a plan or subagents frame from before the clear that arrives after it, and takes one sent after it", () => {
+    const clear = { kind: "conversation-cleared", seq: 10, v: 1 };
+    const live = applyFrames(EMPTY_CONVERSATION, [
+      plan(3),
+      subagents(4),
+      clear,
+      plan(5),
+      subagents(6),
+    ]);
+    expect(live.plan).toBeUndefined();
+    expect(live.subagents).toBeUndefined();
+    const after = applyFrames(live, [plan(11), subagents(12)]);
+    expect(after.plan?.seq).toBe(11);
+    expect(after.subagents?.seq).toBe(12);
+  });
+
+  test("keeps out a plan or subagents frame from before the clear that a later replay holds, and takes one sent after it", () => {
+    const cleared = applyFrames(EMPTY_CONVERSATION, [
+      plan(3),
+      subagents(4),
+      { kind: "conversation-cleared", seq: 10, v: 1 },
+    ]);
+    const replayed = mergeReplay(cleared, [plan(5), subagents(6)]);
+    expect(replayed.plan).toBeUndefined();
+    expect(replayed.subagents).toBeUndefined();
+    const after = mergeReplay(replayed, [plan(11), subagents(12)]);
+    expect(after.plan?.seq).toBe(11);
+    expect(after.subagents?.seq).toBe(12);
+  });
+});
+
+describe("a message that carries images", () => {
+  const withImages = (fields: Record<string, unknown>): AgentStreamFrame =>
+    ({
+      kind: "message",
+      message: {
+        at: 10,
+        id: "u10",
+        parts: [
+          { text: "Look at this", type: "text" },
+          { text: PICTURE_PLACEHOLDER, type: "text" },
+        ],
+        role: "user",
+        streaming: false,
+        ...fields,
+      },
+      seq: 1,
+      v: 1,
+    }) as AgentStreamFrame;
+  const image = { bytes: 10, cursor: "img-1", mimeType: "image/png" };
+
+  test("draws its images in place of their placeholder parts, with the count of those left out", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      withImages({ images: [image], imagesOmitted: 2 }),
+    ]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      { text: "Look at this", type: "text" },
+      { data: { images: [image], omitted: 2 }, name: "agent-images", type: "data" },
+    ]);
+  });
+
+  test("from an older publisher, which sends no images, keeps its placeholder parts", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [withImages({})]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      { text: "Look at this", type: "text" },
+      { text: PICTURE_PLACEHOLDER, type: "text" },
+    ]);
+  });
+
+  test("a count of images left out that is no count is dropped alone", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      withImages({ images: [image], imagesOmitted: -1 }),
+    ]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      { text: "Look at this", type: "text" },
+      { data: { images: [image] }, name: "agent-images", type: "data" },
+    ]);
   });
 });

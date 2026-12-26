@@ -342,7 +342,7 @@ test("the page's frames carry every key of their types, and the socket reads eac
     "query",
   ]);
   const eventsViewKeys = allOf<keyof EventsLiveView>()(["kind"]);
-  const agentViewKeys = allOf<keyof AgentLiveView>()(["kind", "session_id"]);
+  const agentViewKeys = allOf<keyof AgentLiveView>()(["kind", "session_id", "frames"]);
   const subscribeKeys = sorted(CLIENT_FRAME_KEYS.subscribe);
 
   expect(keysOf(subscribeTimeline)).toEqual(subscribeKeys);

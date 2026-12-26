@@ -37,11 +37,10 @@ import { type PostDeletion, postDeletion } from "./post-marks";
 import * as previewCard from "./ref-preview-card";
 import { REF_PREVIEW_CARD_ID, refPreviewCardContains } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
+import { blockText, blockTextTree } from "./reference-answers";
 import { ReferenceHostIs } from "./reference-host";
 import {
   artifactTextQuery,
-  blockText,
-  blockTextTree,
   prefetchReference,
   REFERENCE_READ,
   useBlockDocument,

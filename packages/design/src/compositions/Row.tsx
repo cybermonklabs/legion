@@ -1,4 +1,10 @@
-import type { AriaAttributes, ComponentPropsWithRef } from "react";
+import type {
+  AriaAttributes,
+  ComponentPropsWithRef,
+  MouseEvent,
+  MouseEventHandler,
+  ReactNode,
+} from "react";
 import { Kind } from "../forms/Kind";
 import { Link } from "../forms/Link";
 import { Person, PersonAvatar } from "../forms/Person";
@@ -57,6 +63,7 @@ export type RowKind = KindValue & {
 };
 
 export interface RowFold {
+  readonly controls?: string | undefined;
   readonly expanded: boolean;
   readonly label: string;
   readonly onToggle: () => void;
@@ -83,6 +90,8 @@ export interface GeneralRowProps extends RowFrameProps {
   readonly layout?: "general";
   readonly title?: string;
   readonly href?: string;
+  readonly onNavigate?: MouseEventHandler<HTMLAnchorElement>;
+  readonly words?: ReactNode;
   readonly depth?: number;
   readonly mark?: RowMark;
   readonly fold?: RowFold;
@@ -347,12 +356,50 @@ function CompactContent({
   );
 }
 
+const TITLE_LINK = "relative z-1 text-primary! dark:text-accent!";
+
+const FOLD_TARGET = "before:absolute before:inset-y-0 before:left-0 before:w-11";
+
+const WORDS_CONTROL =
+  "a[href], button, input, select, textarea, summary, [role='button'], [tabindex]";
+
+function foldFromWords(event: MouseEvent<HTMLDivElement>, fold: RowFold) {
+  const control = event.target instanceof Element ? event.target.closest(WORDS_CONTROL) : null;
+  if (control !== null && event.currentTarget.contains(control)) return;
+  if (window.getSelection()?.isCollapsed === false) return;
+  fold.onToggle();
+}
+
+function WordsLine({
+  children,
+  className = "",
+  fold,
+}: {
+  readonly children: ReactNode;
+  readonly className?: string;
+  readonly fold: RowFold | undefined;
+}) {
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the words hand a press to the fold, which takes the keys.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the fold beside the words takes the keys.
+    <div
+      className={`${GENERAL_LINE} min-w-0 text-sm leading-prose ${className}`}
+      data-row-part="words"
+      onClick={fold === undefined ? undefined : (event) => foldFromWords(event, fold)}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function Row(props: RowProps) {
   if (props.layout === "compact") return <CompactContent {...props} />;
   const {
     layout = "general",
     title,
     href,
+    onNavigate,
+    words,
     depth = 0,
     mark,
     fold,
@@ -371,16 +418,46 @@ export function Row(props: RowProps) {
   } = props;
   const message = rowMessage(status);
   const typedMark = mark !== undefined && !("bullet" in mark);
+  const attributed = kind !== undefined || author !== undefined || time !== undefined;
+  const margin = status !== undefined || attributed;
   const hasHeading =
     title !== undefined ||
+    words !== undefined ||
     mark !== undefined ||
     fold !== undefined ||
-    status !== undefined ||
-    kind !== undefined ||
-    author !== undefined ||
-    time !== undefined ||
+    margin ||
     (actions?.length ?? 0) > 0 ||
     (contextLines?.length ?? 0) > 0;
+  const linked = (text: ReactNode, className: string) =>
+    href === undefined ? (
+      text
+    ) : (
+      <Link className={`${className} ${TITLE_LINK}`} href={href} onClick={onNavigate}>
+        {text}
+      </Link>
+    );
+  const titleLine =
+    words === undefined ? (
+      <WordsLine fold={fold}>
+        <span className="min-w-0 wrap-anywhere" data-row-part="title">
+          {linked(title, "")}
+        </span>
+      </WordsLine>
+    ) : (
+      <div className="@container/row-line">
+        <WordsLine className="gap-x-2 @max-[24rem]/row-line:flex-wrap" fold={fold}>
+          <span className="flex min-w-0 max-w-max flex-[1000_1_6rem]" data-row-part="title">
+            {linked(
+              <span className="block truncate" title={title}>
+                {title}
+              </span>,
+              "min-w-0"
+            )}
+          </span>{" "}
+          <span className="flex flex-auto items-center gap-x-2">{words}</span>
+        </WordsLine>
+      </div>
+    );
   return (
     <div
       {...host}
@@ -399,12 +476,13 @@ export function Row(props: RowProps) {
     >
       {hasHeading && (
         <div
-          className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] items-start gap-x-2 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)]"
+          className={`grid min-w-0 ${margin ? "grid-cols-[18px_minmax(0,1fr)_fit-content(40%)]" : "grid-cols-[18px_minmax(0,1fr)]"} items-start gap-x-2 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)]`}
           data-row-heading=""
           style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}
         >
+          {}
           <div
-            className={`${GENERAL_LINE} col-start-1 row-start-1 justify-center`}
+            className={`${GENERAL_LINE} relative col-start-1 row-start-1 ${fold === undefined ? "justify-center" : "justify-start"}`}
             data-row-part="mark"
           >
             {fold === undefined ? (
@@ -413,20 +491,21 @@ export function Row(props: RowProps) {
               <>
                 {}
                 <button
+                  aria-controls={fold.expanded ? fold.controls : undefined}
                   aria-expanded={fold.expanded}
                   aria-label={fold.label}
-                  className="flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm max-[761px]:w-6"
+                  className={`${FOLD_TARGET} flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-start rounded-sm max-[761px]:w-4`}
                   data-design-focus=""
                   onClick={fold.onToggle}
                   type="button"
                 >
                   <span
                     aria-hidden="true"
-                    className={
+                    className={`inline-flex ms-px max-[761px]:ms-0 ${
                       typedMark && !fold.expanded
-                        ? "inline-flex rounded-full shadow-[0_0_0_4px_var(--color-border)]"
-                        : "inline-flex"
-                    }
+                        ? "rounded-full shadow-[0_0_0_4px_var(--color-border)]"
+                        : ""
+                    }`}
                   >
                     <Mark foldExpanded={fold.expanded} mark={mark ?? BULLET_MARK} />
                   </span>
@@ -440,11 +519,7 @@ export function Row(props: RowProps) {
             )}
           </div>
           <div className="col-start-2 row-start-1 min-w-0">
-            <div className={`${GENERAL_LINE} min-w-0 text-sm leading-prose`} data-row-part="words">
-              <span className="min-w-0 wrap-anywhere">
-                {href === undefined ? title : <Link href={href}>{title}</Link>}
-              </span>
-            </div>
+            {titleLine}
             {contextLines !== undefined && contextLines.length > 0 && (
               <div
                 className="min-w-0 text-xs wrap-anywhere text-text-muted"
@@ -467,23 +542,24 @@ export function Row(props: RowProps) {
               </div>
             )}
           </div>
-          {}
-          <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
-            <div
-              className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"
-              data-row-part="attribution"
-            >
-              {kind !== undefined && <Kind value={kind} />}
-              {author !== undefined && <Person value={author} />}
-              {time !== undefined && <Time value={time} />}
+          {margin && (
+            <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
+              <div
+                className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"
+                data-row-part="attribution"
+              >
+                {kind !== undefined && <Kind value={kind} />}
+                {author !== undefined && <Person value={author} />}
+                {time !== undefined && <Time value={time} />}
+              </div>
+              <div
+                className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-1 min-[761px]:ms-auto min-[761px]:w-45 min-[761px]:max-w-full min-[761px]:justify-end"
+                data-row-part="status"
+              >
+                {message !== undefined && <PlaceStatusMessage message={message} />}
+              </div>
             </div>
-            <div
-              className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-1 min-[761px]:ms-auto min-[761px]:w-45 min-[761px]:max-w-full min-[761px]:justify-end"
-              data-row-part="status"
-            >
-              {message !== undefined && <PlaceStatusMessage message={message} />}
-            </div>
-          </div>
+          )}
         </div>
       )}
       {children}

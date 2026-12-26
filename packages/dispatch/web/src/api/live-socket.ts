@@ -1,4 +1,5 @@
 import type { AgentStreamResponder } from "@legion/contracts";
+import { AGENT_STREAM_STATE_FRAMES } from "@legion/contracts/agent-stream-tools";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import {
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
@@ -254,7 +255,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         return {
           type: "subscribe",
           sub: sub.id,
-          view: { kind: "agent", session_id: sub.sessionId },
+          view: { frames: AGENT_STREAM_STATE_FRAMES, kind: "agent", session_id: sub.sessionId },
         };
     }
   };

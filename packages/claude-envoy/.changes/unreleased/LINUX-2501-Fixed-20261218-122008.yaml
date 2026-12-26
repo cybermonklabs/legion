@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A Claude Code row the plugin reports before Claude Code writes it waits for its transcript place
+  for at most 750 ms, then shows where it arrived, and moves once to its transcript place if
+  Claude Code writes it later. Before, such a row waited until a later reported row was read, more
+  than 512 rows waited, the session moved or its events ended; a row Claude Code never writes, such
+  as one a `/compact` or a rewind drops, now shows within the bound too. An engine attachment that
+  goes out before its line shows its sender without the mod's words, and takes the public words of
+  the transcript's own event when that line comes. An engine attachment with nothing to show draws
+  no row, and a row a Dispatch message names keeps its words. A task notification stored without
+  the task fields, or queued as a command, now shows its summary after a reload, as it does live,
+  and a field tag after the notification's close tag no longer makes a row one. A teammate's
+  message shows its words under the teammate's name, live and after a reload, also where Claude
+  Code saved no rendering of it. Where no transcript follower runs (its search failed, or the
+  session id is no UUID), an engine attachment shows only its sender.
+time: 2026-12-18T12:20:08Z
+custom:
+  Issue: LINUX-2501

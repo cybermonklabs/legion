@@ -2,6 +2,7 @@ import {
   AGENT_STREAM_LIMITS,
   type AgentStreamCommand,
   type AgentStreamDeliveredMessage,
+  type AgentStreamToolResultView,
   agentStreamCardOrigin,
   capAgentStreamText,
   isTypableCommandName,
@@ -9,12 +10,14 @@ import {
 } from "@legion/contracts"
 import {
   type AgentStreamEvent,
+  type AgentStreamHostImage,
   type AgentStreamSettingsState,
   agentStreamCard,
   modelReference,
 } from "@legion/pi-shared/agent-stream"
 import {
   MOD_PLUGIN_NAME,
+  MOD_PLUGIN_PROMPT_FRAME,
   type ModAppendMessage,
   type ModAppendOrigin,
   type ModCommandInfo,
@@ -34,11 +37,14 @@ import {
   isCommandBookkeeping,
 } from "./claude-rows"
 import {
-  carriesTaskNotification,
-  isPrivateAttachment,
-  isSupplementalAttachment,
-  taskSummary,
-} from "./claude-transcript-events"
+  type ClaudeNoticeChildren,
+  deliveredTaskNotification,
+  TASK_NOTIFICATION_ORIGIN,
+  taskNotificationEvent,
+} from "./claude-task-notifications"
+import { claudeImages } from "./claude-tool-kinds"
+import { isPrivateAttachment, isSupplementalAttachment } from "./claude-transcript-events"
+import { isPaneInput, type PaneRowSender, paneCardText } from "./legion-inbox"
 
 export const CLAUDE_PROVIDER = "anthropic"
 
@@ -53,13 +59,14 @@ export const CLAUDE_EFFORT_LEVELS = [
   "max",
 ] as const satisfies readonly ModEffort[]
 
-interface ClaudeStreamPart {
+export interface ClaudeStreamPart {
   readonly type: string
   readonly text?: string
   readonly thinking?: string
   readonly id?: string
   readonly name?: string
   readonly arguments?: unknown
+  readonly startedAt?: number
 }
 
 export interface ClaudeStreamMessage {
@@ -74,6 +81,8 @@ export interface ClaudeStreamMessage {
   readonly toolCallId?: string
   readonly toolName?: string
   readonly isError?: boolean
+  readonly resultView?: AgentStreamToolResultView
+  readonly images?: readonly AgentStreamHostImage[]
 }
 
 export type StreamInput = ClaudeStreamMessage | AgentStreamEvent
@@ -104,6 +113,7 @@ export interface ClaudeRowIdentity {
   readonly card?: true
   readonly dispatchMessageId?: string
   readonly place?: number
+  readonly slot?: true
   readonly sender?: ClaudeRowSender
 }
 
@@ -127,6 +137,8 @@ export interface ClaudeAgentStreamDeps {
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
+  readonly paneSender?: (row: string) => PaneRowSender
+  readonly noticeChildren?: ClaudeNoticeChildren
 }
 
 export interface ClaudeAgentStream {
@@ -174,6 +186,13 @@ export function partOf(block: ModContentBlock): ClaudeStreamPart {
   return { type: block.type }
 }
 
+export function claudeCallPart(
+  block: ModContentBlock,
+  startedAt: number | undefined,
+): ClaudeStreamPart {
+  return { ...partOf(block), ...(startedAt === undefined ? {} : { startedAt }) }
+}
+
 function shows(part: ClaudeStreamPart): boolean {
   if (part.type === "text") return part.text !== ""
   if (part.type === "thinking") return part.thinking !== ""
@@ -193,24 +212,9 @@ function isPersonOrigin(origin: ModAppendOrigin): boolean {
   )
 }
 
-export function deliversTaskNotification(event: Extract<ModEvent, { kind: "append" }>): boolean {
-  return (
-    (event.door === "delivery" || event.door === "notice") &&
-    !isPersonOrigin(event.origin) &&
-    (event.origin.kind === "engine" || contextOrigin(event.origin) === undefined) &&
-    carriesTaskNotification(claudeRowText(event.message.content))
-  )
+export function isEngineAttachment(event: AppendEvent): boolean {
+  return event.origin.kind === "engine" && event.message.type === "attachment"
 }
-
-export function isEngineAttachment(event: Extract<ModEvent, { kind: "append" }>): boolean {
-  return (
-    event.origin.kind === "engine" &&
-    event.message.type === "attachment" &&
-    !deliversTaskNotification(event)
-  )
-}
-
-const PLUGIN_PROMPT_FRAME = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
 
 const CARD_HEAD = "envoy:\n"
 
@@ -218,7 +222,9 @@ export function writtenCardText(content: readonly ModContentBlock[]): string | u
   const [block] = content
   const text = block?.["text"]
   if (content.length !== 1 || block?.type !== "text" || typeof text !== "string") return undefined
-  const card = text.startsWith(PLUGIN_PROMPT_FRAME) ? text.slice(PLUGIN_PROMPT_FRAME.length) : text
+  const card = text.startsWith(MOD_PLUGIN_PROMPT_FRAME)
+    ? text.slice(MOD_PLUGIN_PROMPT_FRAME.length)
+    : text
   return card.startsWith(CARD_HEAD) ? card : undefined
 }
 
@@ -268,8 +274,8 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedC
   const text = claimedCard ?? blocks.find((block) => block.type === "text")?.["text"]
   const raw =
     typeof text === "string"
-      ? prompt && text.startsWith(PLUGIN_PROMPT_FRAME)
-        ? text.slice(PLUGIN_PROMPT_FRAME.length)
+      ? prompt && text.startsWith(MOD_PLUGIN_PROMPT_FRAME)
+        ? text.slice(MOD_PLUGIN_PROMPT_FRAME.length)
         : text
       : undefined
   const projected = raw === undefined ? undefined : agentStreamCard(raw)
@@ -305,16 +311,6 @@ function fromSender(message: StreamInput, sender: ClaudeRowSender, uuid: string)
     role: "event",
     timestamp: message.timestamp,
   }
-}
-
-function isRuntimeTaskDelivery(event: Extract<ModEvent, { kind: "append" }>): boolean {
-  if (event.door !== "delivery" || event.origin.kind !== "engine") return false
-  const text = claudeRowText(event.message.content).trim()
-  return (
-    text.startsWith("<task-notification>") &&
-    text.endsWith("</task-notification>") &&
-    /<(?:task-id|tool-use-id|output-file|status)>/.test(text)
-  )
 }
 
 const TERMINAL_SEQUENCE =
@@ -353,6 +349,11 @@ const PANE_SEEDED_COMMAND = "/rename"
 function isPaneSeededRename(line: string): boolean {
   return line === PANE_SEEDED_COMMAND || line.startsWith(`${PANE_SEEDED_COMMAND} `)
 }
+
+export const PANE_SENDER_NOT_RECORDED =
+  "sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs"
+
+export const PANE_SENDER_LEGION = "Legion"
 
 function callArguments(args: string): unknown {
   if (args === "") return undefined
@@ -503,18 +504,22 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   ): Iterable<StreamInput> {
     const { door, message, origin, uuid } = event
     if (door === "response") return
-    if (origin.kind === "task-notification" || isRuntimeTaskDelivery(event)) return
     const timestamp = at
     const row = (
       role: "assistant" | "user",
       content: readonly ClaudeStreamPart[],
-    ): ClaudeStreamMessage => ({
-      content,
-      role,
-      tag: uuid,
-      timestamp,
-      streamId: claudeRowStreamId(role, uuid),
-    })
+    ): ClaudeStreamMessage => {
+      const images =
+        role === "user" ? claudeImages({ uuid }, undefined, message.content) : undefined
+      return {
+        content,
+        role,
+        tag: uuid,
+        timestamp,
+        streamId: claudeRowStreamId(role, uuid),
+        ...(images === undefined ? {} : { images }),
+      }
+    }
     if (
       message.name === "prompt_snapshot" ||
       message.name === "command_permissions" ||
@@ -560,6 +565,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       for (const block of message.content) {
         const toolCallId = block["tool_use_id"]
         if (typeof toolCallId !== "string") continue
+        const images = claudeImages({ uuid }, toolCallId, block["content"])
         yield {
           content: mode === "metadata" ? "" : claudeRowText(block["content"]),
           isError: block["is_error"] === true,
@@ -567,27 +573,36 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           timestamp: at,
           toolCallId,
           ...(origin.tool === undefined ? {} : { toolName: origin.tool }),
+          ...(images === undefined ? {} : { images }),
         }
       }
       return
     }
-    if (dispatchId === undefined && deliversTaskNotification(event)) {
-      const summary = taskSummary(claudeRowText(message.content))
-      yield {
-        id: uuid,
-        origin: "Claude Code task notification",
-        role: "event",
-        timestamp,
-        ...(summary !== undefined && {
-          content:
-            mode === "metadata" ? "" : capAgentStreamText(summary, AGENT_STREAM_LIMITS.partChars),
-        }),
+    if (dispatchId === undefined) {
+      if (origin.kind === TASK_NOTIFICATION_ORIGIN) return
+      const notification = deliveredTaskNotification(
+        door,
+        isPersonOrigin(origin) || (origin.kind !== "engine" && contextOrigin(origin) !== undefined),
+        message.content,
+      )
+      if (notification?.bare === true && door === "delivery" && origin.kind === "engine") return
+      if (notification !== undefined) {
+        const projected = taskNotificationEvent(
+          uuid,
+          timestamp,
+          notification.text,
+          deps.noticeChildren,
+        )
+        yield mode === "metadata" && projected.content !== undefined
+          ? { ...projected, content: "" }
+          : projected
+        return
       }
-      return
-    }
-    if (isEngineAttachment(event)) {
-      yield { id: uuid, origin: contextOrigin(origin) ?? "Claude Code", role: "event", timestamp }
-      return
+      if (isEngineAttachment(event)) {
+        if (isCommandBookkeeping(message.content) || eventText(message.content) === "") return
+        yield { id: uuid, origin: "Claude Code", role: "event", timestamp }
+        return
+      }
     }
     if (door === "command") {
       if (foreignMeta) return
@@ -639,35 +654,41 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       return
     }
     const person =
-      personOrigin || (claimed && claimedCard === undefined && dispatchId !== undefined)
+      personOrigin ||
+      event.person === true ||
+      (claimed && claimedCard === undefined && dispatchId !== undefined)
     if (!person) {
       const contextDoor =
         door === "note" || door === "tool-message" || door === "delivery" || door === "notice"
+      const paneSender =
+        isPane &&
+        !claimed &&
+        claimedCard === undefined &&
+        dispatchId === undefined &&
+        isPaneInput(event)
+          ? (deps.paneSender?.(uuid) ?? { kind: "unrecorded" })
+          : undefined
+      const recordedCard =
+        paneSender?.kind === "card"
+          ? (paneCardText(message.content) ?? eventText(message.content))
+          : claimedCard
       const card =
         claimed ||
-        claimedCard !== undefined ||
+        recordedCard !== undefined ||
         (door === "prompt" && origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME)
-      const block = message.content[0]
-      const legionText =
-        isPane &&
-        (door === "prompt" || (door === "command" && event.submitted === true)) &&
-        origin.kind === "unclassified" &&
-        message.type === "user" &&
-        message.isMeta !== true &&
-        dispatchId === undefined &&
-        !card &&
-        message.content.length === 1 &&
-        block?.type === "text" &&
-        typeof block["text"] === "string"
-          ? block["text"]
-          : undefined
-      const source = legionText === undefined ? contextOrigin(origin) : "Legion"
+      const paneOrigin =
+        paneSender?.kind === "unrecorded"
+          ? PANE_SENDER_NOT_RECORDED
+          : paneSender?.kind === "bridge" || paneSender?.kind === "reminder"
+            ? PANE_SENDER_LEGION
+            : undefined
+      const source = paneOrigin ?? contextOrigin(origin)
       if (card || contextDoor || source !== undefined) {
-        if (!card && legionText === undefined && isCommandBookkeeping(message.content)) return
+        if (!card && paneOrigin === undefined && isCommandBookkeeping(message.content)) return
         const projectedCard = card
-          ? cardEvent(message.content, door === "prompt", claimedCard)
+          ? cardEvent(message.content, door === "prompt", recordedCard)
           : undefined
-        const content = projectedCard?.content ?? legionText ?? eventText(message.content)
+        const content = projectedCard?.content ?? eventText(message.content)
         if (content === "") return
         const projected: AgentStreamEvent = {
           content,
@@ -703,6 +724,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     const claimedCard =
       paneCard ??
       (event.dispatchMessageId !== undefined &&
+      event.person !== true &&
       deps.appendedRow?.(uuid) === true &&
       !isPersonOrigin(event.origin)
         ? writtenCardText(event.message.content)

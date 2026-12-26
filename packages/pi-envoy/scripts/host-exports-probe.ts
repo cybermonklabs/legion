@@ -20,6 +20,7 @@ export default async function hostExportsProbe(): Promise<void> {
     "@oh-my-pi/pi-tui/text/width": await import("@oh-my-pi/pi-tui/text/width").catch(
       () => undefined
     ),
+    "@oh-my-pi/pi-utils/dom": await import("@oh-my-pi/pi-utils/dom").catch(() => undefined),
   };
   const exports = Object.fromEntries(
     Object.entries({ ...MODULES, ...subpaths }).flatMap(([name, module]) =>

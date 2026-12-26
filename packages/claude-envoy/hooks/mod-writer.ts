@@ -7,6 +7,8 @@ import type {
 import {
   HOST_STOPPED,
   MOD_PLUGIN_NAME,
+  MOD_PLUGIN_PROMPT_FRAME,
+  type ModAppendOrigin,
   type ModCallArguments,
   type ModCallResults,
   type ModContentBlock,
@@ -44,10 +46,11 @@ interface WatchedRow {
 export interface RowStamp {
   readonly wrote: "message" | "pointer"
   readonly dispatchMessageId?: string
+  readonly person?: true
 }
 
 interface AwaitedRow {
-  readonly text: string
+  readonly row: string
   readonly stamp: RowStamp
 }
 
@@ -84,7 +87,10 @@ export interface MessageWriter {
   readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<ModWithdrawal | undefined>
   readonly pointAtTurnEnd: (turnId: string) => void
   readonly stepRequested: () => void
-  readonly claimRow: (content: readonly ModContentBlock[]) => RowStamp | undefined
+  readonly claimRow: (
+    content: readonly ModContentBlock[],
+    origin: ModAppendOrigin,
+  ) => RowStamp | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
@@ -125,8 +131,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     } catch {}
   }
 
-  const awaitRow = (text: string, stamp: RowStamp): { readonly drop: () => void } => {
-    const waiting: AwaitedRow = { text, stamp }
+  const awaitRow = (
+    text: string,
+    asUser: boolean,
+    stamp: RowStamp,
+  ): { readonly drop: () => void } => {
+    const waiting: AwaitedRow = { row: asUser ? text : `${MOD_PLUGIN_PROMPT_FRAME}${text}`, stamp }
     awaitedRows.push(waiting)
     const drop = (): void => {
       const at = awaitedRows.indexOf(waiting)
@@ -135,11 +145,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return { drop }
   }
 
-  const claimRow = (content: readonly ModContentBlock[]): RowStamp | undefined => {
+  const claimRow = (
+    content: readonly ModContentBlock[],
+    origin: ModAppendOrigin,
+  ): RowStamp | undefined => {
+    if (origin.kind !== "plugin" || origin.name !== MOD_PLUGIN_NAME) return undefined
     const text = content
       .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
       .join("\n")
-    const at = awaitedRows.findIndex((waiting) => text.includes(waiting.text))
+    const at = awaitedRows.findIndex((waiting) => waiting.row === text)
     const waiting = awaitedRows[at]
     if (waiting === undefined) return undefined
     awaitedRows.splice(at, 1)
@@ -186,7 +200,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     stamp: RowStamp,
   ): Promise<{ readonly drop?: string }> => {
     prompting = true
-    const row = awaitRow(text, stamp)
+    const row = awaitRow(text, asUser, stamp)
     let answer: PromptSubmitResult
     try {
       answer = await engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) })
@@ -243,9 +257,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     let stoppedCard = false
     const { message } = args
     const stamp: RowStamp =
-      message.kind === "card" && message.dispatchMessageId !== undefined
-        ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
-        : { wrote: "message" }
+      message.kind === "person"
+        ? { wrote: "message", dispatchMessageId: message.messageId, person: true }
+        : message.dispatchMessageId !== undefined
+          ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
+          : { wrote: "message" }
     if (turn === undefined && !prompting) {
       const sent = await submitPrompt(
         engine,

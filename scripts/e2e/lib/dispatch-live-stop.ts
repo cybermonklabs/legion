@@ -27,6 +27,7 @@ import {
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
 import { STOP_WITHDRAWN_ENTRY } from "../../../packages/pi-envoy/src/stop-withdrawn";
+import { pickDeliveryMode } from "./delivery-mode";
 import {
   ClaudeHost,
   type ClaudeInputs,
@@ -510,7 +511,7 @@ function bashStarts(rig: LiveStopRig, host: Host): number {
 }
 
 async function send(page: Page, body: string): Promise<void> {
-  await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+  await pickDeliveryMode(page.getByRole("combobox", { name: "Delivery mode" }), "steer");
   const composer = page.getByTestId("agent-composer");
   await composer.locator("textarea").fill(body);
   await composer.getByRole("button", { exact: true, name: "Send" }).click();

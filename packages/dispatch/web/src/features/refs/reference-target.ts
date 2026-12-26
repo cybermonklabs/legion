@@ -17,15 +17,7 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 
-import {
-  ApiError,
-  api,
-  artifactVersionPath,
-  isArtifactDeleted,
-  isNoRoute,
-  isNotOfferedYet,
-  isRefusal,
-} from "../../api/client";
+import { api, isArtifactDeleted, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import {
@@ -36,17 +28,13 @@ import {
 } from "../../api/queries";
 import { owesRefresh } from "../../api/query-refresh";
 import type {
-  ArchitectureComponentRead,
   Artifact,
   ArtifactText,
   ArtifactVersionContent,
-  AskRead,
-  CommentRead,
   DisplayTree,
   GraphReferences,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
-  MessageRead,
   ReferenceQuestions,
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
@@ -56,8 +44,23 @@ import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
-import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
-import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
+import { type CitedPost, citesPost } from "./post-citation";
+import {
+  answeredNotFound,
+  authoredText,
+  citedAskPart,
+  citedPost,
+  goneBlockPost,
+  picturePath,
+  type ReadAnswer,
+  type ReferenceData,
+  type ReferenceLabel,
+  type ReferenceTarget,
+  referenceData,
+  referencedDocumentOf,
+  referenceLabel,
+  referenceTarget,
+} from "./reference-answers";
 import { linkTitleMax } from "./reference-names";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
@@ -69,8 +72,6 @@ import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
-  issueOfRoute,
-  issueOrDocumentTitle,
   type ReferencedArtifact,
   referencedArtifact,
   referenceHref,
@@ -98,27 +99,7 @@ export function standsFailed(state: {
   return state.data === undefined && state.errorUpdateCount > 0;
 }
 
-export interface ReferenceTarget {
-  readonly title: string | undefined;
-  readonly status: string | undefined;
-  readonly cited: Pick<CitedPost, "author"> | undefined;
-  readonly description: string | undefined;
-  readonly deleted: PostDeletion | null;
-  readonly edited: string | null;
-  readonly descriptionTree: DisplayTree | undefined;
-  readonly questionDocument: string | null | undefined;
-  readonly picture: string | undefined;
-  readonly missing: boolean;
-  readonly refused: boolean;
-  readonly known: boolean;
-}
-
-type ShownTarget = Omit<
-  ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "questionDocument" | "refused" | "status"
->;
-
-const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
+export const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
 
 function answeredMissing(error: unknown): boolean {
   return answeredNotFound(error) && !isNoRoute(error) && !isNotOfferedYet(error);
@@ -469,26 +450,6 @@ function blockReferenceOf(route: DispatchReferenceRoute | undefined): string | u
     : undefined;
 }
 
-export interface ReferenceData {
-  readonly issue: IssueReferenceSummary | undefined;
-  readonly artifact: ReferenceArtifact | undefined;
-  readonly markdown: string | undefined;
-  readonly markdownTree: DisplayTree | undefined;
-  readonly ask: AskRead | undefined;
-  readonly comment: CommentRead | undefined;
-  readonly message: MessageRead | undefined;
-  readonly block: GraphReferences | undefined;
-  readonly component: ArchitectureComponentRead | undefined;
-  readonly sessionTitle: string | undefined;
-  readonly sessionKnown: boolean;
-  readonly personKnown: boolean;
-  readonly roleKnown: boolean;
-  readonly missing: boolean;
-  readonly blockDeletion: PostDeletion | null;
-  readonly documentDeletion: PostDeletion | null;
-  readonly refused: boolean;
-}
-
 export interface ReferenceReadOptions {
   readonly text: boolean;
 }
@@ -589,6 +550,16 @@ export function resolvedPrefixItems(
   return id === "" ? {} : { [id]: reference };
 }
 
+export function wholeRouteOf(
+  route: DispatchReferenceRoute | undefined,
+  prefix: string | undefined,
+  answer: GraphReferences | undefined
+): DispatchReferenceRoute | undefined {
+  return route === undefined || prefix === undefined
+    ? route
+    : routeWithWholeIds(route, resolvedPrefixItems(answer));
+}
+
 export interface WholeRouteRead {
   readonly prefix: string | undefined;
   readonly resolution: UseQueryResult<GraphReferences>;
@@ -608,26 +579,34 @@ export function useWholeRouteRead(
     subscribed: !held,
   });
   useHoldReadsTogether(!held && answerStillOut(resolution));
-  return {
-    prefix,
-    resolution,
-    route:
-      route === undefined || prefix === undefined
-        ? route
-        : routeWithWholeIds(route, resolvedPrefixItems(resolution.data)),
-  };
+  return { prefix, resolution, route: wholeRouteOf(route, prefix, resolution.data) };
 }
 
-function answeredNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404;
+const sessionArtifactQuery = (session: string, slug: string) =>
+  queryOptions({ ...agentArtifactQuery(session, slug), select: agentReferenceArtifact });
+
+export interface ReferenceReads {
+  readonly route: DispatchReferenceRoute | undefined;
+  readonly record: DispatchReferenceRoute | undefined;
+  readonly blockItem: ReturnType<typeof itemOfBlock>;
+  readonly document: Extract<DispatchReferenceRoute, { kind: "document" }> | undefined;
+  readonly component: Extract<DispatchReferenceRoute, { kind: "component" }> | undefined;
+  readonly documentBlock: boolean;
+  readonly postBlock: boolean;
+  readonly version: number | undefined;
+  readonly block: ReturnType<typeof blockQuery> | undefined;
+  readonly issue: ReturnType<typeof issueSummaryQuery> | undefined;
+  readonly projectDocument: ReturnType<typeof documentSummaryQuery> | undefined;
+  readonly sessionArtifact: ReturnType<typeof sessionArtifactQuery> | undefined;
+  readonly ask: ReturnType<typeof askReferenceQuery> | undefined;
+  readonly architecture: ReturnType<typeof architectureQuery> | undefined;
+  readonly people: ReturnType<typeof usersQuery> | undefined;
 }
 
-export function useReferenceData(
+export function referenceReads(
   given: DispatchReferenceRoute | undefined,
-  options: ReferenceReadOptions
-): ReferenceData {
-  const whole = useWholeRouteRead(given, REFERENCE_READ);
-  const route = whole.route;
+  route: DispatchReferenceRoute | undefined
+): ReferenceReads {
   const blockReference = blockReferenceOf(route);
   const blockItem = route === undefined ? undefined : itemOfBlock(route);
   const record = blockItem !== undefined ? undefined : route;
@@ -644,118 +623,121 @@ export function useReferenceData(
     route?.kind === "document" && route.item === undefined && blockReference === undefined
       ? route
       : undefined;
-  const agentArtifact = route?.kind === "agent-artifact" ? route : undefined;
-  const block = useReferenceQuery(
-    blockReference === undefined ? undefined : blockQuery(blockReference)
-  );
-  const blockNotFound =
-    block?.error instanceof ApiError &&
-    block.error.status === 404 &&
-    block.error.code === "NOT_FOUND";
-  const documentBlock = isDocumentBlock(given);
-  const prefixError = whole.resolution.error;
-  const blockError = documentBlock && isArtifactDeleted(prefixError) ? prefixError : block?.error;
-  const blockOfDeletedDocument = isArtifactDeleted(blockError);
-  const documentBlockDeletion =
-    documentBlock && blockOfDeletedDocument && blockError instanceof ApiError
-      ? postDeletion({ deleted_at: blockError.deletedAt, deleted_by: blockError.deletedBy })
-      : null;
-  const postBlock = blockItem !== undefined && blockItem.kind !== "ask";
-  const goneBlockPost = blockNotFound && postBlock ? blockItem : undefined;
-  const held = useContext(ReferenceReadsHeld);
-  useHoldReadsTogether(!held && postBlock && answerStillOut(block));
-  const message =
-    record?.kind === "message"
-      ? record
-      : goneBlockPost?.kind === "message" && route?.kind === "message"
-        ? route
-        : undefined;
-  const version =
-    route?.kind === "artifact" || route?.kind === "document" || route?.kind === "agent-artifact"
-      ? route.version
-      : undefined;
   const askId =
     record?.kind === "ask"
       ? record.id
       : record?.kind === "document" && record.item?.kind === "ask"
         ? record.item.id
         : undefined;
+  const component = route?.kind === "component" ? route : undefined;
+  return {
+    architecture: component === undefined ? undefined : architectureQuery(component.project),
+    ask: askId === undefined ? undefined : askReferenceQuery(askId),
+    block: blockReference === undefined ? undefined : blockQuery(blockReference),
+    blockItem,
+    component,
+    document,
+    documentBlock: isDocumentBlock(given),
+    issue: summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey),
+    people: route?.kind === "person" ? usersQuery() : undefined,
+    postBlock: blockItem !== undefined && blockItem.kind !== "ask",
+    projectDocument:
+      document === undefined ? undefined : documentSummaryQuery(document.project, document.slug),
+    record,
+    route,
+    sessionArtifact:
+      route?.kind === "agent-artifact"
+        ? sessionArtifactQuery(route.session, route.slug)
+        : undefined,
+    version:
+      route?.kind === "artifact" || route?.kind === "document" || route?.kind === "agent-artifact"
+        ? route.version
+        : undefined,
+  };
+}
+
+export function postReads(
+  reads: ReferenceReads,
+  gone: ReferenceReads["blockItem"]
+): {
+  readonly comment: ReturnType<typeof commentReferenceQuery> | undefined;
+  readonly message: ReturnType<typeof messageReferenceQuery> | undefined;
+} {
+  const { record, route } = reads;
+  const message =
+    record?.kind === "message"
+      ? record
+      : gone?.kind === "message" && route?.kind === "message"
+        ? route
+        : undefined;
   const commentId =
     record?.kind === "comment"
       ? record.id
       : record?.kind === "document" && record.item?.kind === "comment"
         ? record.item.id
-        : goneBlockPost?.kind === "comment"
-          ? goneBlockPost.id
+        : gone?.kind === "comment"
+          ? gone.id
           : undefined;
-  const issueSummary = summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey);
-  const issue = useReferenceQuery(issueSummary);
-  const messageQueryResult = useReferenceQuery(
-    message === undefined ? undefined : messageReferenceQuery(message.key, message.id)
-  );
-  const documentSummary =
-    document === undefined ? undefined : documentSummaryQuery(document.project, document.slug);
-  const projectDocument = useReferenceQuery(documentSummary);
-  const sessionArtifact = useReferenceQuery(
-    agentArtifact === undefined
-      ? undefined
-      : {
-          ...agentArtifactQuery(agentArtifact.session, agentArtifact.slug),
-          select: agentReferenceArtifact,
-        }
-  );
-  const artifact: ReferenceArtifact | undefined =
-    document !== undefined
-      ? projectDocument?.data
-      : agentArtifact !== undefined
-        ? sessionArtifact?.data
-        : route?.kind === "artifact"
-          ? artifactAtAddress(issue?.data?.documents, route.slug)
-          : undefined;
-  const absentDocument =
+  return {
+    comment: commentId === undefined ? undefined : commentReferenceQuery(commentId),
+    message: message === undefined ? undefined : messageReferenceQuery(message.key, message.id),
+  };
+}
+
+export function deletionRead(
+  reads: ReferenceReads,
+  issue: ReadAnswer<IssueReferenceSummary> | undefined,
+  projectDocument: ReadAnswer<ReferenceArtifact> | undefined,
+  artifact: ReferenceArtifact | undefined
+) {
+  const { document, route } = reads;
+  const absent =
     route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
       ? route
       : document !== undefined && isArtifactDeleted(projectDocument?.error)
         ? document
         : undefined;
-  const awaitedSummary = (route?.kind === "artifact" ? issueSummary : documentSummary)?.meta
+  if (absent === undefined) return undefined;
+  const address = buildDispatchReference({ ...absent, version: undefined });
+  return queryOptions({
+    ...referenceTargetsQuery([address]),
+    ...singleRead("/api/v1/reference-targets", {}, { ref: address }),
+    ...EVENT_FRESH,
+  });
+}
+
+export function useReferenceData(
+  given: DispatchReferenceRoute | undefined,
+  options: ReferenceReadOptions
+): ReferenceData {
+  const whole = useWholeRouteRead(given, REFERENCE_READ);
+  const reads = referenceReads(given, whole.route);
+  const route = reads.route;
+  const block = useReferenceQuery(reads.block);
+  const held = useContext(ReferenceReadsHeld);
+  useHoldReadsTogether(!held && reads.postBlock && answerStillOut(block));
+  const posts = postReads(reads, goneBlockPost(reads, block));
+  const issue = useReferenceQuery(reads.issue);
+  const message = useReferenceQuery(posts.message);
+  const projectDocument = useReferenceQuery(reads.projectDocument);
+  const sessionArtifact = useReferenceQuery(reads.sessionArtifact);
+  const artifact = referencedDocumentOf(reads, issue, projectDocument, sessionArtifact);
+  const awaitedSummary = (route?.kind === "artifact" ? reads.issue : reads.projectDocument)?.meta
     ?.referenceRead;
   useHoldReadsTogether(
     !held &&
       ((route?.kind === "artifact" && answerStillOut(issue)) || answerStillOut(projectDocument)),
     typeof awaitedSummary === "string" ? awaitedSummary : undefined
   );
-  const absentAddress =
-    absentDocument === undefined
-      ? undefined
-      : buildDispatchReference({ ...absentDocument, version: undefined });
-  const names = useReferenceQuery(
-    absentAddress === undefined
-      ? undefined
-      : {
-          ...referenceTargetsQuery([absentAddress]),
-          ...singleRead("/api/v1/reference-targets", {}, { ref: absentAddress }),
-          ...EVENT_FRESH,
-        }
-  );
-  const namedDocument = names?.data?.targets[0];
-  const documentDeletion =
-    namedDocument?.kind === "artifact" && !namedDocument.gone ? postDeletion(namedDocument) : null;
+  const names = useReferenceQuery(deletionRead(reads, issue, projectDocument, artifact));
   const text = useReferenceQuery(
-    options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
+    options.text && artifact?.kind === "doc"
+      ? artifactTextQuery(artifact.id, reads.version)
+      : undefined
   );
-  const ask = useReferenceQuery(askId === undefined ? undefined : askReferenceQuery(askId));
-  const comment = useReferenceQuery(
-    commentId === undefined ? undefined : commentReferenceQuery(commentId)
-  );
-  const blockData = blockNotFound || blockOfDeletedDocument ? undefined : block?.data;
-  const componentRoute = route?.kind === "component" ? route : undefined;
-  const architecture = useReferenceQuery(
-    componentRoute === undefined ? undefined : architectureQuery(componentRoute.project)
-  );
-  const component = (architecture?.data?.components ?? []).find(
-    (candidate) => candidate.id === componentRoute?.id
-  );
+  const ask = useReferenceQuery(reads.ask);
+  const comment = useReferenceQuery(posts.comment);
+  const architecture = useReferenceQuery(reads.architecture);
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
   const registry = useAgentRegistry(
@@ -787,66 +769,30 @@ export function useReferenceData(
     (collaborators === undefined ||
       collaborators.data?.legion_registry === "ok" ||
       answeredNotFound(collaborators.error));
-  const personRoute = route?.kind === "person" ? route : undefined;
-  const people = useReferenceQuery(personRoute === undefined ? undefined : usersQuery());
-  const personKnown =
-    personRoute !== undefined &&
-    (people?.data ?? []).some((person) => person.login === personRoute.login);
-  const textRead = text?.data;
-  const post =
-    goneBlockPost === undefined
-      ? undefined
-      : goneBlockPost.kind === "comment"
-        ? comment?.data?.comment
-        : messageQueryResult?.data?.message;
-  const blockDeletion =
-    documentBlockDeletion ??
-    (goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post));
-  const blockMissing =
-    (blockOfDeletedDocument && documentBlockDeletion === null) ||
-    (answeredNotFound(block?.error) &&
-      (goneBlockPost === undefined || (post !== undefined && blockDeletion === null)));
-  return {
-    issue: issue?.data,
-    artifact,
-    markdown: textRead !== undefined && "markdown" in textRead ? textRead.markdown : undefined,
-    markdownTree:
-      textRead !== undefined && "markdown_tree" in textRead ? textRead.markdown_tree : undefined,
-    ask: ask?.data,
-    comment: comment?.data,
-    message: messageQueryResult?.data,
-    component,
-    sessionTitle: listedTitle ?? recorded?.data?.title,
-    sessionKnown: listed !== undefined || recorded?.data?.known === true,
-    personKnown,
-    roleKnown,
-    missing:
-      (unlisted && recorded?.data?.known === false) ||
-      roleUnknown ||
-      blockMissing ||
-      [
-        issue,
-        messageQueryResult,
-        projectDocument,
-        sessionArtifact,
-        ask,
-        comment,
-        architecture,
-      ].some((read) => answeredNotFound(read?.error)) ||
-      (componentRoute !== undefined &&
-        architecture?.data !== undefined &&
-        component === undefined) ||
-      (route?.kind === "artifact" &&
-        issue?.data !== undefined &&
-        artifact === undefined &&
-        documentDeletion === null),
-    block: blockData,
-    blockDeletion,
-    documentDeletion,
-    refused:
-      (whole.prefix !== undefined && isRefusal(whole.resolution.error)) ||
-      [block, ask, comment, messageQueryResult].some((read) => isRefusal(read?.error)),
-  };
+  const people = useReferenceQuery(reads.people);
+  return referenceData(
+    reads,
+    {
+      architecture,
+      ask,
+      block,
+      comment,
+      issue,
+      message,
+      names,
+      people,
+      prefix: whole.prefix === undefined ? undefined : whole.resolution,
+      projectDocument,
+      sessionArtifact,
+      text,
+    },
+    {
+      missing: (unlisted && recorded?.data?.known === false) || roleUnknown,
+      roleKnown,
+      sessionKnown: listed !== undefined || recorded?.data?.known === true,
+      sessionTitle: listedTitle ?? recorded?.data?.title,
+    }
+  );
 }
 
 export function useBlockDocument(
@@ -881,14 +827,6 @@ export function useBlockDocument(
   }
 }
 
-export function blockText(node: GraphReferences["node"]): string | undefined {
-  return node.pin === undefined ? node.text : node.pin.text;
-}
-
-export function blockTextTree(node: GraphReferences["node"]): DisplayTree | undefined {
-  return node.pin === undefined ? node.text_tree : node.pin.text_tree;
-}
-
 export function useReferenceHeadline(
   route: DispatchReferenceRoute | undefined,
   tree: DisplayTree | undefined,
@@ -901,164 +839,32 @@ export function useReferenceTarget(
   route: DispatchReferenceRoute | undefined,
   options: ReferenceReadOptions
 ): ReferenceTarget {
-  const {
-    artifact,
-    ask,
-    block,
-    blockDeletion,
-    comment,
-    documentDeletion,
-    component,
-    issue,
-    markdown,
-    markdownTree,
-    message,
-    missing,
-    personKnown,
-    refused,
-    roleKnown,
-    sessionKnown,
-    sessionTitle,
-  } = useReferenceData(route, options);
-  const kind = route === undefined ? undefined : referenceTargetKind(route);
-  let authored: string | undefined;
-  let authoredTree: DisplayTree | undefined;
-  switch (kind) {
-    case "ask":
-      authored = ask?.ask.question;
-      authoredTree = ask?.ask.question_tree;
-      break;
-    case "comment":
-      authored = comment?.comment.body;
-      authoredTree = comment?.comment.body_tree;
-      break;
-    case "block":
-      authored = block === undefined ? undefined : blockText(block.node);
-      authoredTree = block === undefined ? undefined : blockTextTree(block.node);
-      break;
-    case "message":
-      authored = message?.message.body;
-      authoredTree = message?.message.body_tree;
-      break;
-  }
-  const headline = useReferenceHeadline(route, authoredTree, authored);
-  const post =
-    kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
-  const deleted =
-    kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
-  const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
-  const author =
-    kind === "ask" ? ask?.ask.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
-  const cited =
-    route === undefined || !citesPost(route) ? undefined : author === undefined ? {} : { author };
-  const questionDocument =
-    kind === "ask"
-      ? ask?.ask.question_document
-      : kind === "block"
-        ? block?.node.parent?.question_document
-        : post?.question_document;
-
-  let shown: ShownTarget;
-  if (kind === "message") {
-    shown = {
-      title: headline?.text,
-      description: message?.message.body,
-      descriptionTree: message?.message.body_tree,
-      picture: undefined,
-    };
-  } else if (kind === "session") {
-    shown = {
-      title: sessionTitle,
-      description: undefined,
-      descriptionTree: undefined,
-      picture: undefined,
-    };
-  } else if (kind === "component") {
-    const prose =
-      component !== undefined && component.prose.trim() !== "" ? component.prose : undefined;
-    shown = {
-      title: component?.title,
-      description: prose,
-      descriptionTree: prose === undefined ? undefined : component?.prose_tree,
-      picture: undefined,
-    };
-  } else if (kind === "ask" || kind === "comment" || kind === "block") {
-    shown = {
-      title: headline?.text,
-      description: headline?.cut === true ? authored : undefined,
-      descriptionTree: headline?.cut === true ? authoredTree : undefined,
-      picture: undefined,
-    };
-  } else if (route?.kind === "role") {
-    shown = {
-      title: roleKnown ? route.role : undefined,
-      description: undefined,
-      descriptionTree: undefined,
-      picture: undefined,
-    };
-  } else if (route?.kind === "person") {
-    shown = {
-      title: personKnown ? route.login : undefined,
-      description: undefined,
-      descriptionTree: undefined,
-      picture: undefined,
-    };
-  } else {
-    const text = markdown !== undefined && markdown.trim() !== "" ? markdown : undefined;
-    const named = route === undefined ? undefined : referencedArtifact(route);
-    shown = {
-      title: issueOrDocumentTitle(route, issue, artifact),
-      description: text ?? (artifact === undefined ? issue?.status : undefined),
-      descriptionTree: text === undefined ? undefined : markdownTree,
-      picture: named === undefined ? undefined : picturePath(named, artifact),
-    };
-  }
-  return {
-    ...shown,
-    cited,
-    deleted,
-    edited,
-    missing,
-    questionDocument,
-    refused,
-    known: kind === "session" && sessionKnown && sessionTitle === undefined,
-    status: route !== undefined && issueOfRoute(route) !== undefined ? issue?.status : undefined,
-  };
+  const data = useReferenceData(route, options);
+  const own = authoredText(route, data);
+  const headline = useReferenceHeadline(route, own.tree, own.text);
+  return referenceTarget(route, data, own, headline);
 }
 
 function useCitedPost(
   route: DispatchReferenceRoute | undefined,
   cited: Pick<CitedPost, "author"> | undefined
 ): CitedPost {
-  const item = route === undefined ? undefined : itemOfBlock(route);
-  const part =
-    route !== undefined && "block" in route && route.block !== undefined && item?.kind === "ask"
-      ? { ask: item.id, id: route.block.id }
-      : undefined;
+  const reads = citedPostReads(route);
+  const ask = useReferenceQuery(reads.ask);
+  const summary = useReferenceQuery(reads.summary);
+  return citedPost(route, cited, ask?.data, summary?.data);
+}
+
+export function citedPostReads(route: DispatchReferenceRoute | undefined): {
+  readonly ask: ReturnType<typeof askReferenceQuery> | undefined;
+  readonly summary: ReturnType<typeof documentSummaryQuery> | undefined;
+} {
+  const part = citedAskPart(route);
   const owner = route?.kind === "document" && route.item !== undefined ? route : undefined;
-  const ask = useReferenceQuery(part === undefined ? undefined : askReferenceQuery(part.ask));
-  const summary = useReferenceQuery(
-    owner === undefined ? undefined : documentSummaryQuery(owner.project, owner.slug)
-  );
-  const askPart = part === undefined ? undefined : askPartType(ask?.data, part.id);
-  const author = part !== undefined && askPart === undefined ? undefined : cited?.author;
-  const documentName = summary?.data?.name;
   return {
-    ...(author === undefined ? {} : { author }),
-    ...(askPart === undefined ? {} : { askPart }),
-    ...(documentName === undefined ? {} : { documentName }),
+    ask: part === undefined ? undefined : askReferenceQuery(part.ask),
+    summary: owner === undefined ? undefined : documentSummaryQuery(owner.project, owner.slug),
   };
-}
-
-function askPartType(ask: AskRead | undefined, part: string): AskPartType | undefined {
-  if (ask === undefined) return undefined;
-  if (ask.ask.answer?.id === part) return "answer";
-  return (ask.ask.options ?? []).some((option) => option.id === part) ? "option" : "question";
-}
-
-export interface ReferenceLabel {
-  readonly text: string | undefined;
-  readonly deleted: boolean;
 }
 
 export function useReferenceLabel(
@@ -1080,38 +886,7 @@ export function useReferenceLabel(
     cites,
     kind
   );
-  if (route !== undefined && cites) {
-    if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
-      return { deleted: false, text: undefined };
-    }
-    return {
-      deleted: target.deleted !== null,
-      text: citedPostName(route, cited, agentText, {
-        deleted: target.deleted,
-        edited: target.edited !== null,
-      }),
-    };
-  }
-  if (target.deleted !== null) {
-    return kind === "comment" || kind === "message" || kind === "document" || isDocumentBlock(route)
-      ? { deleted: true, text: deletedLineText(target.deleted, agentText) }
-      : { deleted: false, text: undefined };
-  }
-  const title = target.title === "" ? undefined : target.title;
-  return {
-    deleted: false,
-    text: title === undefined ? undefined : editedName(title, target.edited !== null),
-  };
-}
-
-function picturePath(
-  named: ReferencedArtifact,
-  artifact: Pick<ReferenceArtifact, "kind" | "latest_version"> | undefined
-): string | undefined {
-  const version = named.version ?? artifact?.latest_version;
-  return artifact?.kind !== "image" || !version
-    ? undefined
-    : artifactVersionPath(named.owner, named.slug, version);
+  return referenceLabel(route, target, cited, agentText, address);
 }
 
 function observePicturePath<TData, TKey extends QueryKey>(

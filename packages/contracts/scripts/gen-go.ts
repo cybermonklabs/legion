@@ -10,6 +10,7 @@ import {
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
+import { AGENT_STREAM_STATE_FRAMES } from "../src/agent-stream-tools";
 import {
   ASSIGNEE_ACCEPTANCE_GENERATION,
   ASSIGNEE_ACCEPTANCE_KIND,
@@ -26,6 +27,7 @@ import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
   DELETED_POST_DELIVERY_ERROR,
+  DELIVERY_ACCEPT_WINDOW_MS,
   DELIVERY_DUPLICATE_WINDOW_MS,
   DISPATCH_APPROVE_ONLY_TOKEN,
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -478,6 +480,12 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
+
+// DeliveryAcceptWindowInterval is how long after an attempt opens its session may still accept
+// it as its own turn, as a Postgres interval: an accept judged later is refused (409
+// ACCEPT_STALE). Generated from DELIVERY_ACCEPT_WINDOW_MS in packages/contracts, which the live
+// view reads to know when no direct turn can take a person's Send, so both read one number.
+const DeliveryAcceptWindowInterval = "${DELIVERY_ACCEPT_WINDOW_MS} milliseconds"
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -1584,6 +1592,11 @@ const (
 // AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
 // at all, without reading turns.
 const AgentStreamHistoryProbe = ${JSON.stringify(AGENT_STREAM_HISTORY_PROBE)}
+
+// AgentStreamStateFrames are the state frames a viewer names for its replay, which a session sends
+// in a replay only when named. Generated from AGENT_STREAM_STATE_FRAMES in packages/contracts so
+// the Dispatch relay passes on exactly the names the page and the publishers know.
+var AgentStreamStateFrames = []string{${AGENT_STREAM_STATE_FRAMES.map((name) => JSON.stringify(name)).join(", ")}}
 
 // DispatchAgentHistoryProbeHeader is the request header a history probe sends as "true" to be
 // answered 200 with supported:false, rather than 409 AGENT_HISTORY_NO_ANSWER, when the session's

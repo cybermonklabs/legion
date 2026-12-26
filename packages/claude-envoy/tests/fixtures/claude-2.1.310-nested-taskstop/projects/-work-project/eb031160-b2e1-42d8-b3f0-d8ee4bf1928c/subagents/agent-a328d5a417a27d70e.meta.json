@@ -1,0 +1,12 @@
+{
+  "agentType": "general-purpose",
+  "isBuiltIn": true,
+  "launchedWithDefaults": true,
+  "description": "Long-running sleep task",
+  "toolUseId": "toolu_011CyBes8wGDGreRiNHcXVVT",
+  "parentAgentId": "a0b33ef827c5f7172",
+  "spawnDepth": 2,
+  "requestShape": "background",
+  "requestNonInteractive": true,
+  "finished": true
+}

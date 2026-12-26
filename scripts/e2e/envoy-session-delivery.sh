@@ -143,7 +143,10 @@
 #       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
 #       [--resume-plugins-from <rev>]
 #       [--second-followed-issue] [--serve [--log-model-requests] [--sessions <pi,cc,codex>]
-#       [--conversation-fixtures [--codex]]] [--native-attachments plan|normal|mentions]
+#       [--conversation-fixtures [--codex]]
+#       [--real-sessions [--codex-plugins-from <rev>[,<rev>...]] [--pi-sql-session]]
+#       [--no-session-persistence]]
+#       [--native-attachments plan|normal|mentions]
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
 # instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd,
@@ -417,6 +420,10 @@ log_model_requests=""
 conversation_fixtures=""
 native_attachments=""
 codex=""
+real_sessions=""
+codex_plugins_from=""
+pi_sql_session=""
+no_session_persistence=""
 issue_topic_form=old
 sessions_list=pi,cc
 while (($#)); do
@@ -432,6 +439,10 @@ while (($#)); do
   --sessions) [ $# -ge 2 ] || refuse "--sessions needs a list"; sessions_list=$2; shift 2 ;;
   --conversation-fixtures) conversation_fixtures=1; shift ;;
   --codex) codex=1; shift ;;
+  --real-sessions) real_sessions=1; shift ;;
+  --codex-plugins-from) [ $# -ge 2 ] || refuse "--codex-plugins-from needs revisions separated by commas"; codex_plugins_from=$2; shift 2 ;;
+  --pi-sql-session) pi_sql_session=1; shift ;;
+  --no-session-persistence) no_session_persistence=1; shift ;;
   --native-attachments)
     [[ $# -ge 2 && ($2 == plan || $2 == normal || $2 == mentions) ]] || refuse "--native-attachments needs plan, normal or mentions"
     native_attachments=$2
@@ -463,7 +474,7 @@ done
 [[ -z "$serve" || -z "$expect_lost" ]] ||
   refuse "--serve runs no disruption window, and --expect-lost judges window a; give one"
 [[ -z "$serve" || -z "$resume_plugins_from" ]] ||
-  refuse "--serve runs no disruption window, and --resume-plugins-from upgrades the sessions at window a; give one"
+  refuse "--serve runs no disruption window, and --resume-plugins-from upgrades the sessions at window a; to restart a served Codex thread on other plugins, give --serve --real-sessions --codex-plugins-from"
 [[ -z "$log_model_requests" || -n "$serve" ]] ||
   refuse "--log-model-requests logs what the served sessions ask the model; give it with --serve"
 [[ -z "$log_model_requests" || -n "${ANTHROPIC_BASE_URL:-}" ]] ||
@@ -474,12 +485,30 @@ done
   refuse "--native-attachments needs --conversation-fixtures and uses its own loopback model"
 [[ -z "$codex" || ( -n "$conversation_fixtures" && -z "$native_attachments" ) ]] ||
   refuse "--codex adds a session to the conversation driver's stack: give it with --conversation-fixtures and without --native-attachments"
+[[ -z "$real_sessions" || -n "$serve" ]] ||
+  refuse "--real-sessions keeps real sessions up for a browser; give it with --serve"
+[[ -z "$real_sessions" || ( -z "$conversation_fixtures" && -z "$native_attachments" && -z "$codex" ) ]] ||
+  refuse "--real-sessions runs every session real and with no fixture; do not give it with --conversation-fixtures, --native-attachments or --codex"
+[[ -z "$real_sessions" || -n "${ANTHROPIC_BASE_URL:-}" ]] ||
+  refuse "--real-sessions needs ANTHROPIC_BASE_URL: the Codex session's model provider is that gateway's /v1"
+[[ -z "$codex_plugins_from" || -n "$real_sessions" ]] ||
+  refuse "--codex-plugins-from moves the real Codex thread across plugins; give it with --serve --real-sessions"
+[[ -z "$codex_plugins_from" || "$codex_plugins_from" =~ ^[^,[:space:]]+(,[^,[:space:]]+)*$ ]] ||
+  refuse "--codex-plugins-from takes revisions separated by commas, not '$codex_plugins_from'"
+[[ -z "$pi_sql_session" || -n "$real_sessions" ]] ||
+  refuse "--pi-sql-session adds an Oh My Pi session on SQL storage beside the real sessions; give it with --serve --real-sessions"
+[[ -z "$no_session_persistence" || -n "$serve" ]] ||
+  refuse "--no-session-persistence starts the served Claude Code session with no transcript; give it with --serve"
+[[ -z "$no_session_persistence" || -z "$conversation_fixtures" ]] ||
+  refuse "--no-session-persistence leaves Claude Code no transcript, which the --conversation-fixtures driver reads; give one"
 [[ "$consumer_names" == fixed || "$consumer_names" == fresh ]] ||
   refuse "ENVOY_CONSUMER_NAMES is '$consumer_names': set fixed or fresh (unset means fixed)"
 if [[ -n "$serve" && -z "${DISPATCH_TEST_RUM_INTAKE_ORIGIN:+set}" &&
       -n "${DISPATCH_RUM_APPLICATION_ID:+set}${DISPATCH_RUM_CLIENT_TOKEN:+set}${DISPATCH_RUM_SITE:+set}${DISPATCH_RUM_ENV:+set}" ]]; then
   refuse "--serve with RUM settings requires DISPATCH_TEST_RUM_INTAKE_ORIGIN to keep telemetry on this machine"
 fi
+writes_manifest=""
+[[ -z "$conversation_fixtures$pi_sql_session" ]] || writes_manifest=1
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly repo_root
@@ -498,6 +527,10 @@ readonly selected_sessions
   refuse "--log-model-requests logs what the Oh My Pi and Claude Code sessions ask the model, and --sessions $sessions_list names neither"
 [[ -z "$conversation_fixtures" || "${selected_sessions[*]}" == "pi cc" ]] ||
   refuse "--conversation-fixtures drives the Oh My Pi and Claude Code sessions, and --codex adds its stand-in Codex beside them: give it with no --sessions other than pi,cc"
+[[ -z "$real_sessions" || "${selected_sessions[*]}" == "pi cc" ]] ||
+  refuse "--real-sessions runs the Oh My Pi and Claude Code sessions beside a real Codex session of its own: give it with no --sessions other than pi,cc"
+[[ -z "$no_session_persistence" ]] || selected cc ||
+  refuse "--no-session-persistence starts the served Claude Code session with no transcript, and --sessions $sessions_list names no cc"
 case "${selected_sessions[*]}" in
 pi) all_sessions="the Oh My Pi session" all_have="the session has" ;;
 cc) all_sessions="the Claude Code session" all_have="the session has" ;;
@@ -585,8 +618,13 @@ prebuilt_input prebuilt_legion SESSION_DELIVERY_LEGION_BIN program
 [[ -z "${SESSION_DELIVERY_WEB_DIST:-}" || -n "$serve" ]] ||
   refuse "SESSION_DELIVERY_WEB_DIST=$SESSION_DELIVERY_WEB_DIST is Dispatch's web app, and only --serve serves a page; give it with --serve"
 prebuilt_input prebuilt_web SESSION_DELIVERY_WEB_DIST web
-readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web
-readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
+prebuilt_input prebuilt_main_dispatch SESSION_DELIVERY_MAIN_DISPATCH_BIN program
+prebuilt_input prebuilt_main_web SESSION_DELIVERY_MAIN_WEB_DIST web
+[[ -z "$prebuilt_main_dispatch$prebuilt_main_web" ]] ||
+  [[ -n "$prebuilt_main_dispatch" && -n "$prebuilt_main_web" && -n "$serve" && -n "$conversation_fixtures" ]] ||
+  refuse "SESSION_DELIVERY_MAIN_DISPATCH_BIN and SESSION_DELIVERY_MAIN_WEB_DIST go together, and only --serve --conversation-fixtures serves main's view beside this build's"
+readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web prebuilt_main_dispatch prebuilt_main_web
+readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256 prebuilt_main_dispatch_sha256 prebuilt_main_web_sha256
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
@@ -621,12 +659,24 @@ socat_help=$(socat -h 2>/dev/null || true)
 [[ "$socat_help" == *"ACCEPT-FD:"* ]] ||
   refuse "socat $(socat -V 2>/dev/null | sed -n 's/^socat version \([^ ]*\).*/\1/p') has no ACCEPT-FD address (socat 1.8.0 or later): the proxies serve on a held socket"
 model=${SESSION_DELIVERY_MODEL:-claude-haiku-4-5}
+# shellcheck disable=SC2034 # read by real_codex_prepare (lib/session-delivery-codex.sh)
+real_codex_model=${SESSION_DELIVERY_CODEX_MODEL:-gpt-5.5}
+shim_grace_s=""
+if [[ -n "$serve" ]]; then
+  shim_grace_s=$(sed -n 's/^[[:space:]]*DefaultGrace[[:space:]]*=[[:space:]]*\([1-9][0-9]*\) \* time\.Second$/\1/p' \
+    "$repo_root/packages/daemon/internal/shim/shim.go")
+  [[ "$shim_grace_s" =~ ^[1-9][0-9]*$ ]] ||
+    refuse "could not read the worker shim's grace, DefaultGrace = <n> * time.Second, from packages/daemon/internal/shim/shim.go: a clean restart gives omp that grace"
+fi
+readonly shim_grace_s
 claude_pin=$(jq -r '.dependencies["@anthropic-ai/claude-code"]' \
   "$repo_root/packages/daemon/docker/claude-code/package.json" 2>/dev/null) ||
   refuse "could not read the worker image's Claude Code pin from packages/daemon/docker/claude-code/package.json"
 [[ "$claude_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   refuse "the worker image's Claude Code pin is '$claude_pin', not a version: packages/daemon/docker/claude-code/package.json"
 claude_version=${SESSION_DELIVERY_CLAUDE_CODE:-$claude_pin}
+[[ -z "$real_sessions" || "$claude_version" == "$claude_pin" ]] ||
+  refuse "--real-sessions runs the Claude Code deployed sessions run, the worker image's pin $claude_pin, not the $claude_version SESSION_DELIVERY_CLAUDE_CODE names"
 if [[ -n "$native_attachments" ]]; then
   claude_pin=$(<"$repo_root/.claude-code-pin")
   [[ "$claude_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "invalid Claude Code CI pin"
@@ -674,6 +724,13 @@ readonly omp="/${omp_dir#/}/${omp_path##*/}" || builtin exit 1
 database="session_delivery_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 database_url=''
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" "this run creates and force-drops a database there" || refuse "$database_url"
+pi_sql_database=""
+pi_sql_dsn=""
+if [[ -n "$pi_sql_session" ]]; then
+  pi_sql_database="${database}_omp_sessions"
+  run_database_postgres_url_env pi_sql_dsn LEGION_TEST_PG_DSN "$pi_sql_database" \
+    "this run creates and force-drops a sessions database there" || refuse "$pi_sql_dsn"
+fi
 work=${SESSION_DELIVERY_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")}
 mkdir -p "$work/logs" "$work/bin" "$work/sessions" "$work/ports"
 work=$(cd -- "$work" && pwd -P)
@@ -686,6 +743,7 @@ declare -A pid=()
 declare -A fd=()
 cc_runtime_dir=""
 keeper_socket_dir=""
+real_codex_socket_dir=""
 codex_socket=""
 codex_pane_file=""
 codex_pane_pid=""
@@ -694,6 +752,8 @@ codex_server_pid=""
 codex_server_exe=""
 codex_private_dir=""
 database_created=""
+pi_sql_database_created=""
+pi_sql_dsn_file=""
 running() {
   local state
   [[ -r "/proc/$1/stat" ]] || return 1
@@ -727,6 +787,35 @@ close_fd() {
   [[ -z "$f" ]] || exec {f}>&-
   unset "fd[$1]"
 }
+drop_database() {
+  PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=10000' \
+    psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 \
+    -c "drop database if exists \"$1\" with (force)" >/dev/null 2>&1 && return 0
+  printf '%s: could not drop database %s\n' "$me" "$1" >&2
+  return 1
+}
+readonly pi_sql_text="t.content || coalesce((select string_agg(p.content, '' order by p.start_offset)
+  from omp_session_files_parts p where p.path = t.path), '')"
+pi_sql_psql() {
+  PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=30000' \
+    psql_env LEGION_TEST_PG_DSN -X -q -At -v ON_ERROR_STOP=1 -c "\\c \"$pi_sql_database\"" -c "$1"
+}
+keep_pi_sql_rows() {
+  local stored=$work/sessions/pi-sql/stored log=$work/logs/pi-sql-rows.log table tables
+  mkdir -p "$stored"
+  if ! tables=$(pi_sql_psql "select table_name from information_schema.tables
+    where table_schema = 'public' and table_type = 'BASE TABLE' order by 1" 2>>"$log"); then
+    printf '%s: could not list the tables of database %s; see %s\n' "$me" "$pi_sql_database" "$log" >&2
+    return
+  fi
+  for table in $tables; do
+    pi_sql_psql "select to_jsonb(t) from public.\"$table\" t order by 1" >"$stored/$table.jsonl" 2>>"$log" ||
+      printf '%s: could not keep table %s of database %s; see %s\n' "$me" "$table" "$pi_sql_database" "$log" >&2
+  done
+  pi_sql_psql "select jsonb_build_object('path', t.path, 'text', $pi_sql_text) from public.omp_session_files t
+    order by t.path" >"$stored/transcripts.jsonl" 2>>"$log" ||
+    printf '%s: could not keep the transcripts of database %s; see %s\n' "$me" "$pi_sql_database" "$log" >&2
+}
 kill_if_same() {
   [[ "$1" =~ ^[1-9][0-9]*$ && -n "$2" ]] || return 0
   [[ "$(readlink "/proc/$1/exe" 2>/dev/null)" == "$2" ]] || return 0
@@ -743,25 +832,28 @@ cleanup() {
   local status=$? label
   trap - EXIT
   set +e
-  for label in pi cc codex; do close_fd "$label"; stop_label "$label"; done
+  for label in pi pi-sql cc codex; do close_fd "$label"; stop_label "$label"; done
+  [[ -z "${real_codex_base:-}" ]] || real_codex_stop
   stop_label native-model
   stop_codex
-  for label in proxy-pi proxy-cc proxy-codex dispatch proxy-dispatch listener-shared listener-dispatch \
-    dev-oidc-issuer natsd model-proxy codex-model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-codex keep-proxy-dispatch keep-dispatch \
+  for label in proxy-pi proxy-pi-sql proxy-cc proxy-codex dispatch main-dispatch proxy-dispatch listener-shared \
+    listener-dispatch dev-oidc-issuer natsd model-proxy codex-model-proxy real-codex-model-proxy keep-proxy-pi \
+    keep-proxy-pi-sql keep-proxy-cc keep-proxy-codex keep-proxy-dispatch keep-dispatch keep-main-dispatch \
     keep-listener-shared keep-listener-dispatch; do
     stop_label "$label"
   done
   rm -f "$identity_token_file"
   [[ -z "$cc_runtime_dir" ]] || rm -rf -- "$cc_runtime_dir"
   [[ -z "$keeper_socket_dir" ]] || rm -rf -- "$keeper_socket_dir"
+  [[ -z "$real_codex_socket_dir" ]] || rm -rf -- "$real_codex_socket_dir"
   [[ -z "$codex_private_dir" ]] || rm -rf -- "$codex_private_dir"
-  if [[ -n "$database_created" ]]; then
-    if ! PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=10000' \
-      psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 \
-        -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1; then
-      printf '%s: could not drop database %s\n' "$me" "$database" >&2
-      [[ -z "$conversation_fixtures" ]] || status=2
-    fi
+  [[ -z "$pi_sql_dsn_file" ]] || rm -f -- "$pi_sql_dsn_file"
+  if [[ -n "$database_created" ]] && ! drop_database "$database"; then
+    [[ -z "$conversation_fixtures" ]] || status=2
+  fi
+  if [[ -n "$pi_sql_database_created" ]]; then
+    keep_pi_sql_rows
+    drop_database "$pi_sql_database"
   fi
   printf '%s: evidence kept in %s\n' "$me" "$work"
   exit "$status"
@@ -783,6 +875,12 @@ readonly codex_private_dir
 keeper_socket_dir=$(umask 077 && mktemp -d /tmp/envoy-keep.XXXXXXXX) ||
   fail "could not create a private keeper socket directory in /tmp"
 readonly keeper_socket_dir
+
+if [[ -n "$real_sessions" ]]; then
+  real_codex_socket_dir=$(umask 077 && mktemp -d /tmp/envoy-codex.XXXXXXXX) ||
+    fail "could not create a private tmux socket directory in /tmp"
+fi
+readonly real_codex_socket_dir
 
 host_names=(bun python3)
 [[ -n "$native_attachments" ]] || host_names+=(bunx)
@@ -890,6 +988,10 @@ begin build
 [[ -z "$prebuilt_listener" ]] || note_prebuilt envoy-listener SESSION_DELIVERY_LISTENER_BIN "$prebuilt_listener" "$prebuilt_listener_sha256"
 [[ -z "$prebuilt_legion" ]] || note_prebuilt "legion, the bridge," SESSION_DELIVERY_LEGION_BIN "$prebuilt_legion" "$prebuilt_legion_sha256"
 [[ -z "$prebuilt_web" ]] || note_prebuilt "Dispatch's web app" SESSION_DELIVERY_WEB_DIST "$prebuilt_web" "$prebuilt_web_sha256"
+[[ -z "$prebuilt_main_dispatch" ]] ||
+  note_prebuilt "main's envoy-dispatch" SESSION_DELIVERY_MAIN_DISPATCH_BIN "$prebuilt_main_dispatch" "$prebuilt_main_dispatch_sha256"
+[[ -z "$prebuilt_main_web" ]] ||
+  note_prebuilt "main's web app" SESSION_DELIVERY_MAIN_WEB_DIST "$prebuilt_main_web" "$prebuilt_main_web_sha256"
 tree=$repo_root
 tree_label="this checkout ($(cd "$repo_root" && git rev-parse --short HEAD 2>/dev/null || echo unknown) plus the working copy)"
 if [[ -n "$build_from" ]]; then
@@ -907,16 +1009,18 @@ if [[ "$consumer_names" == fresh ]] &&
 fi
 plugins_tree=$tree
 plugins_label=$tree_label
+plugins_revision=""
 if [[ -n "$plugins_from" ]]; then
   rev=$(git -C "$repo_root" rev-parse --verify --quiet "${plugins_from}^{commit}") ||
     refuse "--plugins-from $plugins_from names no commit git can read"
+  plugins_revision=$rev
   plugins_tree="$work/plugins-tree-${rev:0:12}"
   mkdir -p "$plugins_tree"
   git -C "$repo_root" archive "$rev" | tar -x -C "$plugins_tree" ||
     fail "git archive $rev | tar -x failed"
   plugins_label="$rev (git archive into $plugins_tree)"
 fi
-readonly plugins_tree
+readonly plugins_tree plugins_revision
 part_source() {
   if [[ -n "$1" ]]; then
     printf "the caller's build %s (sha256 %s)" "$1" "$2"
@@ -1013,6 +1117,25 @@ if [[ -n "$codex" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
   . "$repo_root/scripts/e2e/lib/codex-host.sh"
   codex_pack
+fi
+real_codex_tmux_bin=""
+if [[ -n "$real_sessions" ]]; then
+  real_codex_tmux_bin=$(command -v tmux || true)
+  if [[ -z "$real_codex_tmux_bin" ]]; then
+    note "no tmux on PATH; building one (scripts/e2e/lib/build-tmux.sh), which takes about nine minutes the first time"
+    real_codex_tmux_bin=$(bash "$repo_root/scripts/e2e/lib/build-tmux.sh")/tmux ||
+      fail "tmux could not be built: scripts/e2e/lib/build-tmux.sh named its own failure above"
+  fi
+  # shellcheck source-path=SCRIPTDIR source=lib/session-delivery-codex.sh
+  . "$repo_root/scripts/e2e/lib/session-delivery-codex.sh"
+  real_codex_fetch
+  real_codex_build_stages
+  # shellcheck disable=SC2154 # set by real_codex_fetch (lib/session-delivery-codex.sh)
+  note "Codex: $real_codex_reported, @openai/codex@$real_codex_version-$real_codex_platform held to $real_codex_integrity, at $real_codex_bin; $("$real_codex_tmux_bin" -V) at $real_codex_tmux_bin"
+  # shellcheck disable=SC2154 # set by real_codex_build_stages (lib/session-delivery-codex.sh)
+  for stage in "${!real_codex_stage_label[@]}"; do
+    note "the Codex thread's codex-envoy $((stage + 1)) of ${#real_codex_stage_label[@]}: ${real_codex_stage_label[$stage]}"
+  done
 fi
 web_dist="$work/web-dist"
 if [[ -n "$prebuilt_web" ]]; then
@@ -1122,6 +1245,9 @@ claude_reported=$(XDG_RUNTIME_DIR="$cc_runtime_dir" "$work/bin/claude" --version
 if [[ -n "$native_attachments" && "$claude_reported" != "$claude_version (Claude Code)" ]]; then
   fail "focused proof requires Claude Code $claude_version; observed $claude_reported"
 fi
+if [[ -n "$real_sessions" && "$claude_reported" != "$claude_version (Claude Code)" ]]; then
+  fail "--real-sessions runs Claude Code $claude_version, the worker image's pin; bunx ran $claude_reported"
+fi
 listener_held=0
 if grep -rqs --include='*.go' --exclude='*_test.go' ENVOY_LISTEN_FD "$tree/packages/envoy/cmd/listener"; then listener_held=1; fi
 listener_ports="serve on kept ports (ENVOY_LISTEN_FD)"
@@ -1162,10 +1288,17 @@ for name in shared dispatch; do
   fi
 done
 for label in "${selected_sessions[@]/#/proxy-}" proxy-dispatch; do keep_port "keep-$label" "proxy_port[$label]"; done
+[[ -z "$pi_sql_session" ]] || keep_port keep-proxy-pi-sql "proxy_port[proxy-pi-sql]"
 dispatch_port=""
 keep_port keep-dispatch dispatch_port
 listener_url() { printf 'http://127.0.0.1:%s' "${listener_port[$1]}"; }
 dispatch_url="http://127.0.0.1:${dispatch_port}"
+main_dispatch_port=""
+main_dispatch_url=""
+if [[ -n "$prebuilt_main_dispatch" ]]; then
+  keep_port keep-main-dispatch main_dispatch_port
+  main_dispatch_url="http://127.0.0.1:${main_dispatch_port}"
+fi
 
 listener_ready() { curl -fsS --max-time 2 "$(listener_url "$1")/healthz" | jq -e '.status == "healthy"'; }
 notifications_stream_made() {
@@ -1227,14 +1360,17 @@ start_proxy() {
   [[ "$group" == "${pid[$label]}" ]] || fail "$label (pid ${pid[$label]}) is not in a process group of its own"
 }
 for label in "${selected_sessions[@]}"; do start_proxy "proxy-$label"; done
+[[ -z "$pi_sql_session" ]] || start_proxy proxy-pi-sql
 
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null || fail "could not create database $database in LEGION_TEST_PG_DSN"
 database_created=1
 agent_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 mkdir -p "$web_dist"
-dispatch_ready() { curl -fsS --max-time 2 "${dispatch_url}/healthz" | jq -e '.ok and .nats'; }
+dispatch_ready() { curl -fsS --max-time 2 "${1:-$dispatch_url}/healthz" | jq -e '.ok and .nats'; }
 start_dispatch() {
+  local name=${1:-dispatch} port=${2:-$dispatch_port} url=${3:-$dispatch_url} bin=${4:-$dispatch_bin}
+  local web=${5:-$web_dist}
   (
     set +x
     rum_env=()
@@ -1245,18 +1381,22 @@ start_dispatch() {
     fi
     isolated_exec "" HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
       DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User \
-      DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
-      DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
+      DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$port" \
+      DISPATCH_SERVER_URL="$url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web" \
       ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${rum_env[@]}" \
       ENVOY_ACCOUNT_TOKEN_FILE="$identity_token_file" -- \
-      python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$dispatch_bin"
+      python3 "$held_port" exec --from "$keeper_socket_dir/keep-$name.sock" --fd-env DISPATCH_LISTEN_FD -- "$bin"
   ) \
-    >>"$work/logs/dispatch.log" 2>&1 &
-  pid[dispatch]=$!
-  await dispatch "$work/logs/dispatch.log" 120 dispatch_ready
-  note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${dispatch_identity_principal}"
+    >>"$work/logs/$name.log" 2>&1 &
+  pid[$name]=$!
+  await "$name" "$work/logs/$name.log" 120 dispatch_ready "$url"
+  local label="Dispatch"
+  [[ "$name" == dispatch ]] || label="Dispatch $name"
+  note "$label (pid ${pid[$name]}) serving ${url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${dispatch_identity_principal}"
 }
 start_proxy proxy-dispatch
+[[ -z "$prebuilt_main_dispatch" ]] ||
+  start_dispatch main-dispatch "$main_dispatch_port" "$main_dispatch_url" "$prebuilt_main_dispatch" "$prebuilt_main_web"
 start_dispatch
 
 readonly dispatch_person=live-delivery
@@ -1316,6 +1456,7 @@ transcript_list() { printf '%s' "${transcripts[$1]:-}" | tr '\n' ' '; }
 run_id="$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
 role[pi]="live-delivery-pi-${run_id}"
 role[cc]="live-delivery-cc-${run_id}"
+[[ -z "$pi_sql_session" ]] || role[pi-sql]="live-delivery-pi-sql-${run_id}"
 readonly team_topic="notifications.team.live-delivery-${run_id}"
 if [[ -n "$followers" ]]; then
   note "the run's team topic is ${team_topic}; the setup prompt makes ${followers} follow it"
@@ -1328,6 +1469,10 @@ if [[ -n "$conversation_fixtures" ]]; then
   pi_note="CONVERSATION-SYSTEM-PROMPT-ONLY. This is a local conversation test. Follow the fixture's requests exactly, use only the specified tools, and never poll a background job."
   cc_note=$pi_note
   pi_note+=" If Dispatch reports that the 'Which fixture color?' ask was answered, reply only CONVERSATION-PI-ANSWER-ACK. Do not quote the card or call tools."
+fi
+if [[ -n "$real_sessions" ]]; then
+  pi_note="This session runs on a local test stack, and a person watches it in Dispatch's live view. Do what the user's first message says, using the Envoy tools it names. After that, do what each message asks, with the tools it needs."
+  cc_note=$pi_note
 fi
 natives=$(omp_natives_dir)
 
@@ -1347,6 +1492,15 @@ prepare_session() {
   launches[$label]=0
 }
 for label in "${selected_sessions[@]}"; do prepare_session "$label"; done
+if [[ -n "$pi_sql_session" ]]; then
+  prepare_session pi-sql
+  [[ ! -d "$natives" ]] || ln -sfT "$natives" "${home[pi-sql]}/home/.omp/natives"
+  psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$pi_sql_database\"" >/dev/null ||
+    fail "could not create database $pi_sql_database in LEGION_TEST_PG_DSN"
+  pi_sql_database_created=1
+  pi_sql_dsn_file="${home[pi-sql]}/config/session-dsn"
+  (set +x; umask 077; printf '%s\n' "$pi_sql_dsn" >"$pi_sql_dsn_file") || fail "could not write $pi_sql_dsn_file"
+fi
 native_model_url=""
 if [[ -n "$native_attachments" ]]; then
   native_model_log="$work/logs/native-attachment-model.log"
@@ -1403,31 +1557,37 @@ base_url_env=()
 [[ -z "$model_proxy_url" ]] || base_url_env=(ANTHROPIC_BASE_URL="$model_proxy_url")
 [[ -z "$native_model_url" ]] || base_url_env=(ANTHROPIC_BASE_URL="$native_model_url")
 
-start_pi() {
-  local resume=${1:-}
-  launches[pi]=$((launches[pi] + 1))
-  open_stdin pi
-  local -a args=(--mode rpc --no-ui --model "anthropic/$model" --thinking off --cwd "${home[pi]}/cwd"
-    --session-dir "${home[pi]}/sessions" --no-extensions --no-rules --no-lsp
-    --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
+start_omp() {
+  local label=$1 resume=${2:-}
+  launches[$label]=$((launches[$label] + 1))
+  open_stdin "$label"
+  local -a args=(--mode rpc --no-ui --model "anthropic/$model" --cwd "${home[$label]}/cwd"
+    --session-dir "${home[$label]}/sessions" --no-extensions --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
   if [[ -n "$conversation_fixtures" ]]; then
-    args+=(--skills=conversation-test-fixture --tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
-      --config "${home[pi]}/config/settings.yaml")
-  else
-    args+=(--no-skills --no-tools)
+    args+=(--thinking off --no-rules --no-lsp --skills=conversation-test-fixture --tools bash
+      -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts" --config "${home[$label]}/config/settings.yaml")
+  elif [[ -z "$real_sessions" ]]; then
+    args+=(--thinking off --no-rules --no-lsp --no-skills --no-tools)
   fi
   [[ -z "$resume" ]] || args+=(--resume "$resume")
-  (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
+  local -a storage_env=(OMP_SESSION_STORAGE=file)
+  local storage=""
+  if [[ "$label" == pi-sql ]]; then
+    storage_env=(OMP_SESSION_STORAGE=sql OMP_SESSION_SQL_DSN_FILE="$pi_sql_dsn_file")
+    [[ -z "$resume" ]] || storage_env+=(OMP_SESSION_EXCLUSIVE=1)
+    storage=" on SQL session storage (database ${pi_sql_database})"
+  fi
+  (isolated_exec ANTHROPIC_BASE_URL HOME="${home[$label]}/home" TMPDIR="${home[$label]}/tmp" "${storage_env[@]}" "${base_url_env[@]}" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- setsid "$omp" "${args[@]}") \
-    <"${home[pi]}/stdin" >"$(rpc_log pi)" 2>"$(err_log pi)" &
-  pid[pi]=$!
-  rpc_send pi "{\"type\":\"get_state\",\"id\":\"state-${launches[pi]}\"}"
-  await pi "$(err_log pi)" 90 rpc_frame pi response "state-${launches[pi]}"
+    <"${home[$label]}/stdin" >"$(rpc_log "$label")" 2>"$(err_log "$label")" &
+  pid[$label]=$!
+  rpc_send "$label" "{\"type\":\"get_state\",\"id\":\"state-${launches[$label]}\"}"
+  await "$label" "$(err_log "$label")" 90 rpc_frame "$label" response "state-${launches[$label]}"
   local state
-  state=$(rpc_frame pi response "state-${launches[pi]}")
-  sid[pi]=$(jq -r '.data.sessionId' <<<"$state")
-  add_transcript pi "$(jq -r '.data.sessionFile' <<<"$state")"
-  note "omp (pid ${pid[pi]}) session ${sid[pi]}${resume:+, resumed from ${resume}}"
+  state=$(rpc_frame "$label" response "state-${launches[$label]}")
+  sid[$label]=$(jq -r '.data.sessionId' <<<"$state")
+  add_transcript "$label" "$(jq -r '.data.sessionFile' <<<"$state")"
+  note "omp${storage} (pid ${pid[$label]}) session ${sid[$label]}${resume:+, resumed from ${resume}}"
 }
 
 start_cc() {
@@ -1445,6 +1605,7 @@ start_cc() {
   local -a runtime_args=()
   local -a runtime_env=(CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1)
   [[ -z "$conversation_fixtures" ]] || runtime_env=(CLAUDE_CODE_TOTAL_TOKENS_REMINDER=padded-countdown)
+  [[ -z "$real_sessions" ]] || runtime_env=()
   if [[ -n "$native_attachments" ]]; then
     runtime_env=(DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1)
     if [[ "$native_attachments" == plan ]]; then
@@ -1457,6 +1618,7 @@ start_cc() {
         --plugin-dir "${home[cc]}/diagnostics")
     fi
   fi
+  [[ -z "$no_session_persistence" ]] || runtime_args+=(--no-session-persistence)
   (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="$cc_runtime_dir" \
     XDG_RUNTIME_DIR="$cc_runtime_dir" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
     "${runtime_env[@]}" CLAUDE_CODE_DISABLE_CRON=1 LEGION_ROLE=implementer \
@@ -1601,25 +1763,27 @@ session_consumer_view() {
 
 session_delivery_shown() {
   local when=$1 label entries
+  shift
   local -a ids=()
-  for label in "${selected_sessions[@]}"; do ids+=("${sid[$label]}"); done
+  for label; do ids+=("${sid[$label]}"); done
   entries=$(curl -fsS --max-time 5 "$(listener_url shared)/v1/sessions" |
     jq -c --args '[.[] | select(.session_id | IN($ARGS.positional[])) | {session_id, delivery}]' "${ids[@]}") ||
     fail "could not read the session entries ($when)"
   note "session delivery ($when): ${entries}"
-  for label in "${selected_sessions[@]}"; do
+  for label; do
     jq -e --arg s "${sid[$label]}" 'any(.[]; .session_id == $s and .delivery == "consumer")' >/dev/null <<<"$entries" ||
       fail "session $label (${sid[$label]}) does not report consumer delivery ($when): ${entries}"
   done
 }
 
 begin sessions
-if selected pi; then start_pi; fi
+if selected pi; then start_omp pi; fi
 if selected cc; then start_cc fresh; fi
+[[ -z "$pi_sql_session" ]] || start_omp pi-sql
 if selected codex; then start_codex; fi
 setup_prompt() {
   local label=$1 subscribe=envoy_subscribe role_set=envoy_role_set
-  [[ "$label" == pi ]] || { subscribe=mcp__legion__envoy_subscribe; role_set=mcp__legion__envoy_role_set; }
+  [[ "$label" == pi || "$label" == pi-sql ]] || { subscribe=mcp__legion__envoy_subscribe; role_set=mcp__legion__envoy_role_set; }
   local topics
   topics=$(jq -nc --args '$ARGS.positional' "$issue_topic" "$team_topic" ${second_topic:+"$second_topic"})
   jq -nc --arg m "Call ${subscribe} with topics ${topics}. Then call ${role_set} with role \"${role[$label]}\". Then reply with the single word ok." \
@@ -1636,6 +1800,7 @@ if [[ -n "$conversation_fixtures" ]]; then
 else
   if selected pi; then rpc_send pi "$(setup_prompt pi)"; fi
   if selected cc; then rpc_send cc "$(setup_prompt cc)"; fi
+  [[ -z "$pi_sql_session" ]] || rpc_send pi-sql "$(setup_prompt pi-sql)"
   if selected codex; then
     wait_until 120 codex_ready "$codex_socket" || fail "Codex showed no prompt within 120 s: $(codex_pane_tail "$codex_socket")"
     codex_first_prompt "$codex_socket"
@@ -1644,15 +1809,25 @@ else
     await pi "$(err_log pi)" 240 follows_and_holds pi
     note "pi: $(session_view pi)"
   fi
+  if [[ -n "$pi_sql_session" ]]; then
+    await pi-sql "$(err_log pi-sql)" 240 follows_and_holds pi-sql
+    note "pi-sql: $(session_view pi-sql)"
+  fi
   if selected cc; then
     await cc "$(err_log cc)" 300 follows_and_holds cc
-    cc_file=$(cc_transcript) || fail "Claude Code wrote no transcript for ${sid[cc]} under ${home[cc]}/config/projects"
-    add_transcript cc "$cc_file"
-    note "cc: $(session_view cc); transcript ${transcript[cc]}"
+    if [[ -n "$no_session_persistence" ]]; then
+      ! cc_file=$(cc_transcript) || fail "Claude Code wrote a transcript under --no-session-persistence: $cc_file"
+      note "cc: $(session_view cc); no transcript (--no-session-persistence)"
+    else
+      cc_file=$(cc_transcript) || fail "Claude Code wrote no transcript for ${sid[cc]} under ${home[cc]}/config/projects"
+      add_transcript cc "$cc_file"
+      note "cc: $(session_view cc); transcript ${transcript[cc]}"
+    fi
   fi
   if selected codex; then await_codex; fi
 fi
-session_delivery_shown "$all_sessions registered"
+session_delivery_shown "$all_sessions registered" "${selected_sessions[@]}"
+[[ -z "$pi_sql_session" ]] || session_delivery_shown "the SQL-storage session registered" pi-sql
 
 standin_codex_ready() { jq -ecn 'first(inputs | select(.ready? == true))' "$codex_out"; }
 standin_codex_answer() { jq -ecn --arg id "$1" 'first(inputs | select(.id? == $id))' "$codex_out"; }
@@ -1687,6 +1862,19 @@ start_standin_codex() {
 }
 [[ -z "$codex" ]] || start_standin_codex
 
+if [[ -n "$real_sessions" ]]; then
+  if [[ -n "$projected_model" ]]; then
+    start_model_proxy real-codex-model-proxy "${ANTHROPIC_BASE_URL%/}" authorization real_codex_proxy_url real_codex_key
+    # shellcheck disable=SC2034 # read by real_codex_prepare (lib/session-delivery-codex.sh)
+    real_codex_base_url="$real_codex_proxy_url/v1"
+  else
+    real_codex_key=$anthropic_key
+    # shellcheck disable=SC2034 # read by real_codex_prepare (lib/session-delivery-codex.sh)
+    real_codex_base_url="${ANTHROPIC_BASE_URL%/}/v1"
+  fi
+  real_codex_session
+fi
+
 instance_id() {
   curl -fsS --max-time 5 "$(listener_url shared)/v1/registry/${sid[$1]}?view=registration" |
     jq -er --arg previous "${2:-}" '.client_instance_id | strings | select(length > 0 and . != $previous)'
@@ -1706,8 +1894,8 @@ choose_cc_inbox() {
   cc_inboxes_named+="$cc_inbox_now "
 }
 write_manifest() {
-  local codex_section=null
-  if [[ -n "${sid[codex]:-}" ]]; then
+  local codex_section=null pi_sql_section=null
+  if [[ -n "$codex" ]]; then
     codex_section=$(jq -n --arg id "${sid[codex]}" --arg transcript "${transcript[codex]}" --arg home "${home[codex]}" \
       --arg codexHome "$codex_home" --arg plugin "$codex_installed" \
       --arg pluginData "$codex_home/plugins/data/codex-envoy-$codex_market_name" --arg cwd "${home[codex]}/cwd" \
@@ -1718,8 +1906,15 @@ write_manifest() {
         cwd: $cwd, fifo: $fifo, out: $out, stderr: $stderr, serverStderr: $serverStderr, hookLog: $hookLog,
         pluginVersion: $pluginVersion, standin: $standin}')
   fi
+  if [[ -n "$pi_sql_session" ]]; then
+    pi_sql_section=$(jq -n --arg id "${sid[pi-sql]}" --arg transcript "${transcript[pi-sql]}" --arg home "${home[pi-sql]}" \
+      --arg fifo "$(stdin_path pi-sql)" --arg rpcLog "$(rpc_log pi-sql)" --arg stderr "$(err_log pi-sql)" \
+      --arg database "$pi_sql_database" --arg dsnFile "$pi_sql_dsn_file" \
+      '{id: $id, transcript: $transcript, home: $home, fifo: $fifo, rpcLog: $rpcLog, stderr: $stderr,
+        storage: "sql", database: $database, dsnFile: $dsnFile}')
+  fi
   jq -n --arg url "$dispatch_url" --arg person "$dispatch_person" --arg listener "$(listener_url shared)" \
-    --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" --arg piFile "${transcript[pi]}" --arg ccFile "${transcript[cc]}" \
+    --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" --arg piFile "${transcript[pi]}" --arg ccFile "${transcript[cc]:-}" \
     --arg issue "$followed_issue" --arg ccInbox "$cc_inbox_now" --arg ccRuntime "$cc_runtime_dir" \
     --arg piHome "${home[pi]}" --arg ccHome "${home[cc]}" --arg plugins "$plugins_label" --arg web "$web_dist" \
     --arg piFifo "$(stdin_path pi)" --arg ccFifo "$(stdin_path cc)" \
@@ -1727,16 +1922,84 @@ write_manifest() {
     --arg piErr "$(err_log pi)" --arg ccErr "$(err_log cc)" \
     --arg claudeReported "$claude_reported" --arg nativeModelUrl "$native_model_url" \
     --argjson stackPid "$$" --arg dispatchLog "$work/logs/dispatch.log" --arg manifest "$work/conversation.json" \
+    --arg mainUrl "$main_dispatch_url" --arg mainDispatchLog "$work/logs/main-dispatch.log" \
+    --arg mainDispatchSha256 "$prebuilt_main_dispatch_sha256" --arg mainWebSha256 "$prebuilt_main_web_sha256" \
+    --arg pluginsRevision "$plugins_revision" \
     --argjson piLaunches "${launches[pi]}" --argjson ccLaunches "${launches[cc]}" --argjson codex "$codex_section" \
+    --argjson piSql "$pi_sql_section" --argjson piSqlLaunches "${launches[pi-sql]:-0}" \
     '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
       ccRuntime: $ccRuntime,
       claudeReported: $claudeReported, nativeModelUrl: $nativeModelUrl,
-      stackPid: $stackPid, dispatchLog: $dispatchLog, manifest: $manifest, launches: {pi: $piLaunches, cc: $ccLaunches},
+      stackPid: $stackPid, dispatchLog: $dispatchLog, manifest: $manifest,
+      launches: ({pi: $piLaunches, cc: $ccLaunches} + (if $piSql == null then {} else {piSql: $piSqlLaunches} end)),
       pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
       cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}
-      + (if $codex == null then {} else {codex: $codex} end)' \
+      + (if $codex == null then {} else {codex: $codex} end)
+      + (if $piSql == null then {} else {piSql: $piSql} end)
+      + (if $pluginsRevision == "" then {} else {pluginsRevision: $pluginsRevision} end)
+      + (if $mainUrl == "" then {} else {mainUrl: $mainUrl, mainDispatchLog: $mainDispatchLog,
+          mainDispatchSha256: $mainDispatchSha256, mainWebSha256: $mainWebSha256} end)' \
     >"$work/conversation.json.tmp"
   mv -- "$work/conversation.json.tmp" "$work/conversation.json"
+}
+pi_setting() {
+  { (cd "${home[$1]}/cwd" && isolated_exec "" HOME="${home[$1]}/home" TMPDIR="${home[$1]}/tmp" -- \
+    "$omp" config get "$2" --json) 2>/dev/null | jq -r '.value' 2>/dev/null; } || printf 'unread'
+}
+clean_stop_omp() {
+  local label=$1 p=${pid[$1]} started=$SECONDS status=0
+  kill -TERM "$p" 2>/dev/null || true
+  while running "$p" && ((SECONDS - started < shim_grace_s)); do sleep 0.2; done
+  if running "$p"; then
+    clean_stop="did not exit within the worker shim's ${shim_grace_s} s grace after its SIGTERM and was SIGKILLed"
+    kill -KILL "$p" 2>/dev/null || true
+    wait "$p" 2>/dev/null || true
+  else
+    wait "$p" 2>/dev/null || status=$?
+    clean_stop="exited with status $status $((SECONDS - started)) s after its SIGTERM, within the worker shim's ${shim_grace_s} s grace"
+  fi
+  kill -KILL -- "-$p" 2>/dev/null || true
+  unset "pid[$label]"
+}
+stored_records() {
+  if [[ "$1" == pi-sql ]]; then
+    pi_sql_psql "select $pi_sql_text from omp_session_files t where t.path = '${transcript[pi-sql]//\'/\'\'}'"
+  else
+    cat -- "${transcript[$1]}"
+  fi | { grep -v '^$' || true; }
+}
+exit_record() {
+  local after found seen count
+  if ! after=$(stored_records "$1" | tail -n "+$(($2 + 1))"); then
+    printf 'its stored transcript could not be read after the SIGTERM\n'
+    return 1
+  fi
+  found=$(jq -cR 'fromjson? | select(.type == "custom" and .customType == "session_exit") | .data' <<<"$after" |
+    tail -n 1)
+  if [[ -n "$found" ]]; then
+    printf 'it wrote session_exit %s after the SIGTERM\n' "$found"
+    return 0
+  fi
+  count=$(grep -c . <<<"$after") || true
+  seen=$(tail -n 1 <<<"$after" | jq -ce '{type, customType}' 2>/dev/null) || seen="none it can read"
+  printf 'it wrote no session_exit after the SIGTERM: of the %s records stored since, the last is %s\n' "$count" "$seen"
+  return 1
+}
+restart_omp() {
+  local label=$1 previous mark
+  previous=$(instance_id "$label") ||
+    fail "could not read the client instance ID for $2 session ${sid[$label]}"
+  if [[ "${3:-}" == clean ]]; then
+    mark=$(stored_records "$label" | wc -l) ||
+      fail "could not read the stored transcript of $2 session ${sid[$label]} before its clean restart, to tell its session_exit from an earlier stop's"
+    clean_stop_omp "$label"
+    exit_seen=$(exit_record "$label" "$mark") || true
+  else
+    kill_label "$label" KILL
+  fi
+  close_fd "$label"
+  start_omp "$label" "${transcript[$label]}"
+  await "$label" "$(err_log "$label")" 300 instance_id "$label" "$previous"
 }
 if [[ -n "$serve" ]]; then
   begin serve
@@ -1764,28 +2027,63 @@ if [[ -n "$serve" ]]; then
   if selected pi; then
     printf 'Oh My Pi session     %s\n' "${sid[pi]}"
     printf '  transcript         %s\n' "${transcript[pi]}"
+    if [[ -n "$real_sessions" ]]; then
+      # shellcheck disable=SC2016 # jq's variable, in a command a person runs
+      prompt_jq='{type: "prompt", message: $m}'
+      printf '  model              anthropic/%s, with every built-in tool (todo and task among them),\n' "$model"
+      printf '                     its own thinking, skills, rules and LSP, and no settings overlay:\n'
+      printf '                     async.enabled %s, bash.autoBackground.enabled %s (omp config get)\n' \
+        "$(pi_setting pi async.enabled)" "$(pi_setting pi bash.autoBackground.enabled)"
+      printf "  send a prompt      jq -nc --arg m '<words>' '%s' >%s\n" "$prompt_jq" "$(stdin_path pi)"
+    fi
+  fi
+  if [[ -n "$pi_sql_session" ]]; then
+    printf 'Oh My Pi on SQL      %s\n' "${sid[pi-sql]}"
+    printf '  session row        %s, a key of omp_session_files, no file\n' "${transcript[pi-sql]}"
+    printf '  sessions database  %s, its URL in %s, named by\n' "$pi_sql_database" "$pi_sql_dsn_file"
+    printf '                     OMP_SESSION_SQL_DSN_FILE beside OMP_SESSION_STORAGE=sql, as a deployed\n'
+    printf '                     pod names it; the CLI claims the session (omp_session_leases)\n'
+    printf '  model              as the Oh My Pi session above: async.enabled %s,\n' "$(pi_setting pi-sql async.enabled)"
+    printf '                     bash.autoBackground.enabled %s (omp config get)\n' "$(pi_setting pi-sql bash.autoBackground.enabled)"
+    printf "  send a prompt      jq -nc --arg m '<words>' '%s' >%s\n" "$prompt_jq" "$(stdin_path pi-sql)"
+    printf '  manifest           %s names it as piSql\n' "$work/conversation.json"
   fi
   if selected cc; then
     printf 'Claude Code session  %s\n' "${sid[cc]}"
     printf '  CLAUDE_CONFIG_DIR  %s\n' "${home[cc]}/config"
-    printf '  transcript         %s\n' "${transcript[cc]}"
+    if [[ -n "$no_session_persistence" ]]; then
+      printf '  transcript         none: Claude Code runs with --no-session-persistence\n'
+    else
+      printf '  transcript         %s\n' "${transcript[cc]}"
+    fi
+    if [[ -n "$real_sessions" ]]; then
+      printf '  model              %s on %s, with no to-do setting (no\n' "$model" "$claude_reported"
+      printf '                     CLAUDE_CODE_ENABLE_TASKS or CLAUDE_CODE_ENABLE_TODO_TOOLS),\n'
+      printf '                     background tasks on and CLAUDE_CODE_DISABLE_CRON=1, as a deployed pane\n'
+      printf "  send a prompt      jq -nc --arg m '<words>' '%s' >%s   (the bridge's stdin)\n" "$prompt_jq" "$(stdin_path cc)"
+    fi
   fi
   if selected codex; then
     printf 'Codex session        %s\n' "${sid[codex]}"
     printf '  CODEX_HOME         %s\n' "$codex_home"
     printf '  transcript         %s\n' "${transcript[codex]}"
   fi
-  [[ -z "$codex" ]] ||
+  [[ -z "$codex$real_sessions" ]] ||
     printf 'Codex session        %s, rollout %s\n' "${sid[codex]}" "${transcript[codex]}"
+  [[ -z "$real_sessions" ]] || real_codex_banner
   if [[ -n "$followers" ]]; then
     printf 'Dispatch issues      %s (followed) and %s (direct messages)\n' "$followed_issue" "$message_issue"
   else
     printf 'Dispatch issues      %s (which no session follows) and %s (direct messages)\n' "$followed_issue" "$message_issue"
   fi
-  printf '%-21sDispatch on, at %s with this run'"'"'s agent token\n' "$all_have" "$dispatch_url"
+  if [[ -n "$real_sessions" ]]; then
+    printf 'every session has    Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
+  else
+    printf '%-21sDispatch on, at %s with this run'"'"'s agent token\n' "$all_have" "$dispatch_url"
+  fi
   printf 'Dispatch database    %s\n' "$database"
   printf 'evidence             %s\n' "$work"
-  if [[ -n "$conversation_fixtures" ]]; then
+  if [[ -n "$writes_manifest" ]]; then
     choose_cc_inbox
     write_manifest
   fi
@@ -1797,11 +2095,31 @@ if [[ -n "$serve" ]]; then
       printf '                     (the Codex session uses %s, unlogged)\n' "$codex_base_url"
     fi
   fi
-  if selected cc; then printf 'restart Claude Code  kill -USR1 %s\n' "$$"; fi
-  if selected pi; then printf 'restart Oh My Pi     kill -USR2 %s\n' "$$"; fi
-  printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and drops the database\n' "$$"
+  if [[ -n "$no_session_persistence" ]]; then
+    printf 'restart Claude Code  not offered: Claude Code cannot resume a session it did not save\n'
+  elif selected cc; then
+    printf 'restart Claude Code  kill -USR1 %s\n' "$$"
+  fi
+  if selected pi; then
+    printf 'restart Oh My Pi     kill -USR2 %s\n' "$$"
+    printf 'clean restart        touch %s: SIGTERM, not SIGKILL, done at the note\n' "$work/pi-clean-restart"
+    printf '                     Oh My Pi clean restart complete:\n'
+  fi
+  if [[ -n "$pi_sql_session" ]]; then
+    printf 'restart SQL Oh My Pi touch %s, done at the note Oh My Pi on SQL restart complete:\n' "$work/pi-sql-restart"
+    printf 'clean restart SQL    touch %s: SIGTERM, not SIGKILL, done at the note\n' "$work/pi-sql-clean-restart"
+    printf '                     Oh My Pi on SQL clean restart complete:\n'
+  fi
+  teardown_drops="drops the database"
+  [[ -z "$pi_sql_session" ]] ||
+    teardown_drops="drops both databases, the SQL session's tables first written into $work/sessions/pi-sql/stored"
+  printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and %s\n' "$$" "$teardown_drops"
   note "serving; this run publishes nothing and judges nothing until it is stopped"
   while true; do
+    if ((restart_cc_requested)) && [[ -n "$no_session_persistence" ]]; then
+      note "kill -USR1 ignored: Claude Code cannot resume a session it did not save (--no-session-persistence)"
+      restart_cc_requested=0
+    fi
     if ((restart_cc_requested)); then
       previous_cc_instance=$(instance_id cc) ||
         fail "could not read the client instance ID for Claude Code session ${sid[cc]}"
@@ -1810,7 +2128,7 @@ if [[ -n "$serve" ]]; then
       start_cc resume
       await cc "$(err_log cc)" 300 instance_id cc "$previous_cc_instance"
       restart_cc_requested=0
-      if [[ -n "$conversation_fixtures" ]]; then
+      if [[ -n "$writes_manifest" ]]; then
         await cc "$(err_log cc)" 60 cc_inbox
         choose_cc_inbox
         write_manifest
@@ -1818,15 +2136,36 @@ if [[ -n "$serve" ]]; then
       note "Claude Code restart complete: session ${sid[cc]} registered again (bridge pid ${pid[cc]})"
     fi
     if ((restart_pi_requested)); then
-      previous_pi_instance=$(instance_id pi) ||
-        fail "could not read the client instance ID for Oh My Pi session ${sid[pi]}"
-      kill_label pi KILL
-      close_fd pi
-      start_pi "${transcript[pi]}"
-      await pi "$(err_log pi)" 300 instance_id pi "$previous_pi_instance"
+      restart_omp pi "Oh My Pi"
       restart_pi_requested=0
-      [[ -z "$conversation_fixtures" ]] || write_manifest
+      [[ -z "$writes_manifest" ]] || write_manifest
       note "Oh My Pi restart complete: session ${sid[pi]} registered again (omp pid ${pid[pi]})"
+    fi
+    if [[ -n "$pi_sql_session" && -e "$work/pi-sql-restart" ]]; then
+      rm -f -- "$work/pi-sql-restart"
+      restart_omp pi-sql "Oh My Pi on SQL storage"
+      write_manifest
+      note "Oh My Pi on SQL restart complete: session ${sid[pi-sql]} registered again (omp pid ${pid[pi-sql]})"
+    fi
+    if selected pi && [[ -e "$work/pi-clean-restart" ]]; then
+      rm -f -- "$work/pi-clean-restart"
+      restart_omp pi "Oh My Pi" clean
+      [[ -z "$writes_manifest" ]] || write_manifest
+      note "Oh My Pi clean restart complete: session ${sid[pi]} registered again (omp pid ${pid[pi]}); the omp before it ${clean_stop}, and ${exit_seen}"
+    fi
+    if [[ -n "$pi_sql_session" && -e "$work/pi-sql-clean-restart" ]]; then
+      rm -f -- "$work/pi-sql-clean-restart"
+      restart_omp pi-sql "Oh My Pi on SQL storage" clean
+      write_manifest
+      note "Oh My Pi on SQL clean restart complete: session ${sid[pi-sql]} registered again (omp pid ${pid[pi-sql]}); the omp before it ${clean_stop}, and ${exit_seen}"
+    fi
+    if [[ -n "$real_sessions" && -e "$work/codex-next" ]]; then
+      rm -f -- "$work/codex-next"
+      real_codex_next_plugin
+    fi
+    if [[ -n "$real_sessions" && -e "$work/codex-resume" ]]; then
+      rm -f -- "$work/codex-resume"
+      real_codex_resume
     fi
     sleep 1
   done
@@ -2066,7 +2405,7 @@ run_window() {
       write_mcp_config
       note "upgrade: both sessions resume on this run's pi-envoy and claude-envoy, after the window's events were stored"
     fi
-    start_pi "${transcript[pi]}"
+    start_omp pi "${transcript[pi]}"
     start_cc resume
     ;;
   b)
@@ -2141,7 +2480,7 @@ run_window() {
     publish_dispatch g
     publish_rest g "$via"
     sleep 3
-    start_pi "${transcript[pi]}"
+    start_omp pi "${transcript[pi]}"
     [[ "${sid[pi]}" == "$was" ]] ||
       fail "the resumed Oh My Pi session is ${sid[pi]}, not the ${was} it was stopped as"
     wait_until 120 consumer_held "$was" || true
@@ -2182,7 +2521,7 @@ for d in "${windows[@]}"; do run_window "$d"; done
 if cc_file=$(cc_transcript); then add_transcript cc "$cc_file"; fi
 
 begin table
-session_delivery_shown "the windows are over"
+session_delivery_shown "the windows are over" pi cc
 dispatch_sends=$(jq -rR 'fromjson? | select(.msg? == "listener send" and .source? == "dispatch") | .status' \
   "$work/logs/listener-dispatch.log" | sort | uniq -c | awk '{printf "%s%s status %s", (NR > 1 ? ", " : ""), $1, $2}')
 note "listener dispatch's send lines with source dispatch: ${dispatch_sends:-none}"

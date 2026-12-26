@@ -409,6 +409,8 @@ export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] a
 
 export type DeliveryAttemptState = (typeof DELIVERY_ATTEMPT_STATES)[number];
 
+export const DELIVERY_ACCEPT_WINDOW_MS = 60_000;
+
 /** What a delivery receipt in the event log carries: an attempt that settled, never `pending`,
  *  because the sender that appends the receipt holds the attempt's claim and settles the row in
  *  the statement that appends it. */

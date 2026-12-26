@@ -24,6 +24,22 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - Every message into a terminal session goes through the mod's `session.message`.
 
+- A live view's row names a sender only from a record of who put the row in, never from its words, its shape or by elimination.
+  The records are the plugin's own record of each inbox line it writes, under an id only it holds; the bridge's report of the uuid Claude Code keeps for each input it puts in; the mod's stamp on a person's Send; and, in Codex, the version-7 client id the plugin gives each line it queues with `thread/queue/add`, and its record of each hook context it writes, bound to the byte the rollout ended at when the hook wrote it.
+  Each record names only the first row it fits, so a later row that copies a recorded line's id or words is not named by it.
+  A row no record names shows a stated unknown that lists every possible sender.
+
+- The live view's state of work, the status and end of a result whose call started work, and when a call with no result reads incomplete are derived in pi-shared alone (`AgentWork`, the publisher's `turnEnded`, `packages/pi-shared/ARCHITECTURE.md`): each runtime's adapter here only maps its records to the start, run, end or link of a subagent or a background job, to the end of the session's process and to the places where a turn ended, and keeps no rule of its own for any of them, an earlier process's work included.
+  Which record means which event is each adapter's choice, made where it reads its runtime's records.
+  A turn ends only at a record the runtime writes where it ends, never at a prompt or another row a person or a program puts in, since such a row can come while a call runs.
+
+- A Claude Code call starts at the time of the row that holds its own `tool_use` block, and its result ends at the time of its own row, on every surface, live, after a reload, on a page, in a session taken up later and on a subagent's page and card (`ClaudeSessionRecords.resultEndedAt`).
+  Claude Code writes each block of a response as a row of its own and runs a call once its block is written, so the response's first row and its step's first snapshot stand earlier, by the thinking and by the calls written before it.
+  A call read from a transcript carries that start on its part (`ClaudeStreamPart.startedAt`), since the table of kinds reads a call from its part, not its row; a call whose step's snapshot is drawn live, before Claude Code writes that row, takes its start from the session's records once the row is read.
+
+- The bridge's report crosses its inbox socket (`packages/daemon/internal/claudebridge/inbox.go`), a wire between the daemon and the plugin, which deploy apart.
+  An older plugin never asks for the report and works as before, and a plugin beside a bridge that sends none names no pane row from it.
+
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.

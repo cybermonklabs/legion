@@ -37,8 +37,9 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
+standInPodBroker()
 isolatePaneEnvironment()
 
 function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], seq = 1): void {

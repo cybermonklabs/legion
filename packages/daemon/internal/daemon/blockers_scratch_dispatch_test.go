@@ -815,7 +815,7 @@ func blockersGitHub(t *testing.T) string {
 	}})
 }
 
-var scratchDispatchClient = http.DefaultClient
+var scratchDispatchClient = &http.Client{}
 
 func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 	t.Helper()

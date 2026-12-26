@@ -3,6 +3,7 @@ import {
   type CodexInboxItem,
   inboxItemName,
   putInbox,
+  returnToWaiting,
   takeInbox,
   takenBy,
   withdrawWaiting,
@@ -44,12 +45,67 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   let ended = false
   const waiting = new Map<string, Waiter>()
   let sweeping: Promise<void> = Promise.resolve()
+  const stranded = new Map<string, { readonly name: string; readonly item: CodexInboxItem }[]>()
 
+  const putBack = async (
+    directory: string,
+    lines: readonly { readonly name: string; readonly item: CodexInboxItem }[],
+    failure: Error,
+  ): Promise<void> => {
+    let back = 0
+    for (const line of lines) {
+      try {
+        await returnToWaiting(directory, line.name)
+        back += 1
+      } catch (error) {
+        const waiter = waiting.get(line.name)
+        if (waiter === undefined) {
+          options.warn(
+            `a waiting message was not queued, nor put back to wait, and is kept to wait again: ${failure.message}; ${messageFor(error)}`,
+          )
+          stranded.set(directory, [...(stranded.get(directory) ?? []), line])
+          continue
+        }
+        options.warn(
+          `a waiting message was not queued, nor put back to wait: ${failure.message}; ${messageFor(error)}`,
+        )
+        waiting.delete(line.name)
+        waiter.reject(new Error(`the message could not wait again: ${messageFor(error)}`))
+      }
+    }
+    if (back > 0) {
+      options.warn(
+        `a waiting message could not be queued, and ${back} wait again: ${failure.message}`,
+      )
+    }
+  }
+  const restore = async (directory: string): Promise<string | undefined> => {
+    const lines = stranded.get(directory) ?? []
+    for (let line = lines[0]; line !== undefined; line = lines[0]) {
+      try {
+        await putInbox(directory, line.item, line.name)
+      } catch (error) {
+        return messageFor(error)
+      }
+      lines.shift()
+    }
+    stranded.delete(directory)
+    return undefined
+  }
   const sweepOnce = async (): Promise<void> => {
     const directories = new Set([options.inboxDirectory(options.sessionId())])
     for (const waiter of waiting.values()) directories.add(waiter.directory)
+    for (const directory of stranded.keys()) directories.add(directory)
     for (const directory of directories) {
-      for (const { name, item } of await takeInbox(directory, "server")) {
+      const kept = await restore(directory)
+      if (kept !== undefined) {
+        options.warn(
+          `a message kept to wait again could not be put back, and the messages after it wait behind it: ${kept}`,
+        )
+        continue
+      }
+      const lines = await takeInbox(directory, "server")
+      for (const [index, { name, item }] of lines.entries()) {
         const waiter = waiting.get(name)
         waiting.delete(name)
         try {
@@ -57,9 +113,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           waiter?.resolve()
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
-          if (waiter === undefined) {
-            options.warn(`a waiting message could not be queued: ${failure.message}`)
-          } else waiter.reject(failure)
+          waiter?.reject(failure)
+          await putBack(directory, lines.slice(waiter === undefined ? index : index + 1), failure)
+          break
         }
       }
     }
@@ -182,7 +238,16 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
             }),
           )
         })
-        .then(() => undefined)
+        .then(async () => {
+          for (const [directory, lines] of [...stranded]) {
+            const kept = await restore(directory)
+            if (kept === undefined) continue
+            stranded.delete(directory)
+            options.warn(
+              `${lines.length} waiting message(s) that no write waits on could not be put back to wait before the delivery stopped, and are lost: ${kept}`,
+            )
+          }
+        })
     },
   }
 }

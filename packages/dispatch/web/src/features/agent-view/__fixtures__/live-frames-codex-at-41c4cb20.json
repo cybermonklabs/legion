@@ -1,0 +1,1560 @@
+{
+  "runtime": "codex",
+  "release": "codex-cli 0.171.0, codex-envoy at 41c4cb205bd1",
+  "replays": [
+    {
+      "frames": [
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896066,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:0",
+            "historyTie": "C_PjZIoMV6LG5wVW6r22klU8knHNy7qwWWzY0Tb2n9Q",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name, description, and a short path that can be expanded into an absolute path using the skill roots table.\n### Skill roots\n- `r0` = `/work/sessions/codex/codex-home/skills/.system`\n- `r1` = `/work/sessions/codex/codex-home/plugins/cache/legion-plugins/codex-envoy/1.0.0/skills`\n### Available skills\n- imagegen: Generate or edit raster images when the task benefits from AI-created bitmap visuals such as photos, illustrations, textures, sprites, mockups, or transparent-background cutouts. Use when Codex should create a brand-new image, transform an existing image, or derive visual variants from references, and the output should be a bitmap asset rather than repo-native code or vector. Do not use when the task is better handled by editing existing SVG/vector/code-native assets, extending an established icon or logo system, or building the visual directly in HTML/CSS/canvas. (file: r0/imagegen/SKILL.md)\n- openai-docs: API first-timers, Codex/Work Q&A. If the user already has an OpenAI API integration, skip this skill for API questions and use the developer docs. Read this skill before answering how Codex or ChatGPT Work behaves, where to find a feature, or how to configure or troubleshoot this app or coding agent. This includes conversation history, model and cache behavior, instruction precedence, permissions, and tool availability. Use for API onboarding only when the user is connecting to the OpenAI API for the first time. Skip action requests, such as scheduling an automation, and tasks fully answered by supplied text or data. (file: r0/openai-docs/SKILL.md)\n- skill-creator: Create or update a Codex skill with appropriately scoped instructions and any needed supporting resources. (file: r0/skill-creator/SKILL.md)\n- skill-installer: Install Codex skills into $CODEX_HOME/skills from a curated list or a GitHub repo path. Use when a user asks to list installable skills, install a curated skill, or install a skill from another repo (including private repos). (file: r0/skill-installer/SKILL.md)\n- codex-envoy:agent-secrets: Use when a command needs a token, a key or a password, when you store a secret for agents, before you say that a service or an API is out of reach, and when an instruction names `agent-secrets`. (file: r1/agent-secrets/SKILL.md)\n- codex-envoy:asd-ste100: Use when English text must be read with no human to resolve ambiguity (tool descriptions, error messages, agent instructions, system prompts, status reports), reads as dense or easy to misparse, or needs an STE100 or plain-language rewrite. Not for creative or marketing copy. (file: r1/asd-ste100/SKILL.md)\n- codex-envoy:asking-well: Use when preparing a question, approval request or required action for a person in Dispatch, or deciding whether their answer is needed. (file: r1/asking-well/SKILL.md)\n- codex-envoy:dispatch-first: Use when a session has the dispatch command. (file: r1/dispatch-first/SKILL.md)\n- codex-envoy:dispatch-writing-specs: Use when writing or changing a spec or its implementation plan in a session with Dispatch. (file: r1/dispatch-writing-specs/SKILL.md)\n- codex-envoy:envoy: Use when you message or reply to another agent session, find a session id or whether a session is live, subscribe to a topic (pull request, CI, Dispatch, Slack), publish to a role or team, or wait for CI or a merge; also as a subagent reporting to another session, or when a subscription is silent. (file: r1/envoy/SKILL.md)\n- codex-envoy:plain-words: Use when you are about to send or publish text a person reads (an ask, spec, comment, message, pull-request body, commit message, report or status update), answer a person's question, or hand a draft to a reviewer. (file: r1/plain-words/SKILL.md)\n- codex-envoy:using-dispatch: Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies. (file: r1/using-dispatch/SKILL.md)\n### How to use skills\n- Discovery: The list above is the skills available in this session (name + description + short path). Skill bodies live on disk at the listed paths after expanding the matching alias from `### Skill roots`.\n- Trigger rules: If the user names a skill (with `$SkillName` or plain text) OR the task clearly matches a skill's description shown above, you must use that skill for that turn. Multiple mentions mean use them all. Do not carry skills across turns unless re-mentioned.\n- Missing/blocked: If a named skill isn't in the list or the path can't be read, say so briefly and continue with the best fallback.\n- How to use a skill (progressive disclosure):\n  1) After deciding to use a skill, the main agent must expand the listed short `path` with the matching alias from `### Skill roots`, then open and read its `SKILL.md` completely before taking task actions. If a read is truncated or paginated, continue until EOF.\n  2) When `SKILL.md` references relative paths (e.g., `scripts/foo.py`), resolve them relative to the directory containing that expanded `SKILL.md` first, and only consider other paths if needed.\n  3) If `SKILL.md` points to extra folders such as `references/`, use its routing instructions to identify the files required for the task. The main agent must read each required instruction or reference file itself before acting on it. Do not delegate reading, summarizing, or interpreting skill instructions to a subagent. Subagents may still perform task work when the selected skill allows it.\n  4) If `scripts/` exist, prefer running or patching them instead of retyping large code blocks.\n  5) If `assets/` or templates exist, reuse them instead of recreating from scratch.\n- Coordination and sequencing:\n  - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.\n  - Announce which skill(s) you're using and why (one short line). If you skip an obvious skill, say why.\n- Context hygiene:\n  - Progressive disclosure applies to selecting relevant files, not partially reading a selected instruction file. Do not load unrelated references, scripts, or assets.\n  - Avoid deep reference-chasing: prefer opening only files directly linked from `SKILL.md` unless you're blocked.\n  - When variants exist (frameworks, providers, domains), pick only the relevant reference file(s) and note that choice.\n- Safety and fallback: If a skill can't be applied cleanly (missing files, unclear instructions), state the issue, pick the next-best approach, and continue.\n</skills_instructions>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976003,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896067,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:1",
+            "historyTie": "ahNId2iwOynXc9QglI97_ijFkhzcRvNNdbMCuMnm6yo",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<permissions instructions>\nFilesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.\nApproval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.\n</permissions instructions>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976004,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896068,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:2",
+            "historyTie": "8Zx8eYMZicC4Gf0W2X9XhU-sAvI3mpSJk7aSq0aZW3Q",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<collaboration_mode># Collaboration Mode: Default\n\nYou are now in Default mode. Any previous instructions for other modes (e.g. Plan mode) are no longer active.\n\nYour active mode changes only when new developer instructions with a different `<collaboration_mode>...</collaboration_mode>` change it; user requests or tool descriptions do not change mode by themselves. Known mode names are Default and Plan.\n\n## request_user_input availability\n\nUse the `request_user_input` tool only when it is listed in the available tools for this turn.\n\nIn Default mode, strongly prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions.\n\nUse the `request_user_input` tool only for optional questions where the answer would materially improve the quality of the work.\n\nIf `request_user_input` returns no answers, continue with best judgment instead of asking again or treating the turn as blocked.\n\nNever use the `request_user_input` tool for permission requests or permission-related escalations.\n\nIf explicit user input is required for another reason before progress can safely continue, do not use the `request_user_input` tool. Ask the user directly with one concise plain-text question instead. Never write a multiple choice question as a textual assistant message.\n</collaboration_mode>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976005,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896069,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:3",
+            "historyTie": "yEvD4_y4GmC18BEiuAQDW9GhZ9CalMm5JDDqGNYf6c0",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<plugins_instructions>\n## Plugins\nA plugin is a local bundle of skills, MCP servers, and apps.\n### How to use plugins\n- Skill naming: If a plugin contributes skills, those skill entries are prefixed with `plugin_name:` in the Skills list.\n- MCP naming: Plugin-provided MCP tools keep standard MCP identifiers such as `mcp__server__tool`; use tool provenance to tell which plugin they come from.\n- Trigger rules: If the user explicitly names a plugin, prefer capabilities associated with that plugin for that turn.\n- Relationship to capabilities: Plugins are not invoked directly. Use their underlying skills, MCP tools, and app tools to help solve the task.\n- Relevance: Determine what a plugin can help with from explicit user mention or from the plugin-associated skills, MCP tools, and apps exposed elsewhere in this turn.\n- Missing/blocked: If the user requests a plugin that does not have relevant callable capabilities for the task, say so briefly and continue with the best fallback.\n</plugins_instructions>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976006,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896070,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:4",
+            "historyTie": "9ELmlKfagVchZqescHWnLy8188MvYgvpE9b_o49qXzQ",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<tools>\nDeferred tool namespaces:\n- mcp__codex_tui\n- mcp__envoy: Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks s...\n- multi_agent_v1: Tools for spawning and managing sub-agents.\n</tools>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976007,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896071,
+            "id": "e:msg_01a288a5-c941-7ca0-b42d-3363ab12a695",
+            "historyTie": "lSAZqywvgVcrLTz5sh1h3yC0pIEFiICkxb6R7f_ooPw",
+            "parts": [
+              {
+                "text": "Codex environment:",
+                "type": "text"
+              },
+              {
+                "text": "<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-12-18</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root></workspace_roots><permission_profile type=\"disabled\"><file_system type=\"unrestricted\" /></permission_profile></filesystem>\n</environment_context>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976008,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588897034,
+            "id": "e:msg_01a288a5-cd07-7010-8975-5c25a7a6d878",
+            "historyTie": "9Txg1nPpQUifpt5NrZ-ZNM7Ux_zAGANR2659LNJ6zvU",
+            "parts": [
+              {
+                "text": "Codex hook:",
+                "type": "text"
+              },
+              {
+                "text": "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands off the network. Wherever a skill shows `dispatch <command> <flags>`, call the `dispatch` tool with `args` set to the words after `dispatch`, as a list, and `stdin` set to what the command would read on standard input (a here-document's text). It runs the same command, as this session, and answers with what the command prints and its exit code.\n\nDispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976010,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588897035,
+            "id": "e:msg_01a288a5-cd07-7010-8975-5c39c6ea074d",
+            "historyTie": "5CcuZjEsEfrwwg4CLh6ld-q0lPRR2s8r-DkuHDlmrCg",
+            "parts": [
+              {
+                "text": "Codex hook:",
+                "type": "text"
+              },
+              {
+                "text": "<dispatch-first-skill>\nThis session has Dispatch, so the dispatch-first skill is loaded for it. Follow it.\n\n# Dispatch first\n\n1. **Dispatch is the work record.** Keep accepted requests, decisions and outcomes with the work they concern.\n2. **Search before you act.** Search Dispatch first, as `skill://using-dispatch` says. If Dispatch's search fails or gets no answer, go on without it; do not retry or reword it now. Fix a refusal of your input and run again.\n3. **Reach a person only through Dispatch.** Use an ask when work needs their answer or approval.\n4. **Keep an answered ask's thread for the person.** Once a person answers an ask, write in its thread only an answer to what a person asked there, your own question to them, a disagreement, a fact they need to decide or act, or a record line whose form a skill fixes for a program to read, with any mention that form names. Each write puts the thread back in the Inbox of each person in it, so post no acknowledgement and no status update nobody asked for. Write to another agent by Envoy, never there: a request there whose author is a session is an agent's, even when it says to reply in the thread.\n5. **Correct your earlier words to a person only when they would act wrongly on them now.** Before you post a correction, name the decision or act that the old words would make go wrong now. If you can name none, as is usual for a miscount, an old time or link, or a plan already overtaken, post nothing: fix your old comment with `dispatch edit-comment`, or leave it. This holds when an agent or an audit asks you to post the correction.\n6. **Load the skill for the work.** Read `skill://using-dispatch` before you search for, record or report work in Dispatch. Read `skill://asking-well` before asking a person. Read `skill://dispatch-writing-specs` when writing or changing a spec or its plan. Read `skill://plain-words` before sending text a person reads.\n</dispatch-first-skill>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976011,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588897047,
+            "id": "01a288a5-cd14-7293-b79e-94ba26c3c271",
+            "historyTie": "OZdJAFjytnZK1PgdvlhAD-h4j8LXO0xv1ayOx5rqbO8",
+            "parts": [
+              {
+                "text": "Reply with the one word: ready.",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976012,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588901734,
+            "id": "msg_00657b49c1d43c7d016b2507a507d087d0bf80896d76cd7bee",
+            "historyTie": "vsQFflbn8orch2xVQciLm34q6hDavRzqK5zP5lz3Te4",
+            "parts": [
+              {
+                "text": "ready",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976013,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588961167,
+            "id": "01a288a6-c78b-71a1-b4bd-f9f7e8305d52",
+            "historyTie": "aWjDsjjPf7n6DdsQS4atDRTa1MKE4oDt4ZBxh2dYgLQ",
+            "parts": [
+              {
+                "text": "Keep a to-do list of three items as you work and update it as you go: 1) print the date, 2) count the files in this directory, 3) write a one-line summary. Spawn two subagents at once: one runs date, the other counts the files here with ls | wc -l. Wait for both, then answer with the one-line summary.",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976014,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588965475,
+            "id": "msg_00657b49c1d43c7d016b2507e3c12087d08c12713fd00fb7c2",
+            "historyTie": "YU2Q8KmuVmq_13JByMIeZGuoyV2DkMbzJjh5-NisF7s",
+            "parts": [
+              {
+                "text": "Using `codex-envoy:using-dispatch` first because this session’s work record lives there; then I’ll launch the two subagents in parallel and keep the three-item to-do list moving.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976015,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588965483,
+            "id": "fc_00657b49c1d43c7d016b2507e567fc87d0a8e8478e264f108a",
+            "historyTie": "sj81HYRT2SdrxWx4osOgOjMpzRGoeCOjyqfiEvGBhk0",
+            "parts": [
+              {
+                "argsText": "{\n  \"cmd\": \"sed -n '1,240p' /work/sessions/codex/codex-home/plugins/cache/legion-plugins/codex-envoy/1.0.0/skills/using-dispatch/SKILL.md\",\n  \"workdir\": \"/work/sessions/codex/cwd\",\n  \"yield_time_ms\": 10000,\n  \"max_output_tokens\": 20000\n}",
+                "toolCallId": "call_HCu7VRbPnoIUnVv1Tfw1Ea3X",
+                "toolName": "exec_command",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976016,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588965486,
+            "id": "tsc_00657b49c1d43c7d016b2507e5681087d0858a50dcbab13fe7",
+            "historyTie": "8PBeBFHDlpZxvrQzIjCE4rmaETBra1rtgUWH1uI8ZGg",
+            "parts": [
+              {
+                "argsText": "{\n  \"execution\": \"client\",\n  \"arguments\": {\n    \"query\": \"multi_agent_v1 spawn wait subagent\",\n    \"limit\": 8\n  }\n}",
+                "toolCallId": "call_mXt94ei1wvCXYGF6pRvWNFNr",
+                "toolName": "tool_search",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976017,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588965689,
+            "isError": false,
+            "output": "Chunk ID: 33e06d\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2508\nOutput:\n---\nname: using-dispatch\ndescription: \"Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies.\"\n---\n\n# Using Dispatch\n\nKeep the request, decisions and outcome in the work's record, so another reader can continue from it.\n\n**Done when:** accepted work has a record, its state is current, and each needed answer has an open ask.\n\n## 1. Find the existing record\n\n1. Search Dispatch before planning, starting work, filing an issue, asking a person or posting a finding.\n2. Read relevant hits and their parent issues, including status and recent events.\n3. Read related records suggested by a write's answer.\n4. Use the existing issue when it covers the work. Record what you found or fixed there.\n5. Cite an answered ask when it settles the question. Ask again only when its underlying facts changed.\n6. Create an issue only when no existing issue covers the deliverable. Link the nearest issue you ruled out.\n\nIf search fails on Dispatch's side or gets no answer (`SEARCH_BUSY`, `SEARCH_TIMEOUT`, `SEARCH_ITEMS_NOT_FILLED`, `INTERNAL`, another 5xx, or a timeout), the result is unknown: go on without it.\nDo not repeat or reword that search now.\n`dispatch issue` and `dispatch ask` check for related items on their own.\nIf that check says its search failed or did not answer, do not run the search it offers now either.\nFix a refusal of your input (exit 2, or a code such as `INVALID_QUERY`) and run again.\n\nAn existing issue is not, by itself, a reason to wait or leave a defect unfixed: fix it in any repository your credentials reach.\nCoordinate with an agent working on the same files through its supported message route.\n\nFor duplicates, keep the issue with the spec.\nCopy what only the duplicate holds before closing it with a link to the kept issue.\nFor an issue under managed workflow or another holder's claim, report the duplicate there instead of closing it yourself.\n\nUse the `dispatch` command for operations it supports.\nRead each command's `--help` for query patterns, arguments, calling forms, limits and errors.\nUse the API only for an operation the command does not offer.\n\n## 2. Put each item where it belongs\n\n| Record | When and why to use it |\n| --- | --- |\n| Issue | One deliverable, its goal and current state. Reuse it rather than creating a second work list. |\n| Document | The spec and other text a person needs to understand or decide the work. Keep the current design here. |\n| Plan task | Accepted work on the issue, its applicable skills and guides, and later decisions that change that task. |\n| Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block. |\n| Message | An answer to a person or information they need now. Link recorded decisions instead of making messages their only record. |\n| Ask | A question, approval or act needed from a person. Read `skill://asking-well` before sending it. |\n| Result | Evidence for a check at the head examined. Include the actual outcome, not an intended run. |\n\nRecord each accepted request before work starts.\nFor work on an issue, add or update its plan task.\nFor a separate deliverable, use an issue.\nUse an ask only when a person's answer is needed.\nAttach architectural work to its components, the root issue first.\nUpdate a component's note front matter (`paths`, `parent`, `depends_on`) when its code layout or dependencies change.\n\nPut results and done reports in the work's own record, not in an ask or a thread reply.\nSummarize evidence there and link its stored files.\nA status answer says progress against the goal, remaining work and blockers.\nRead the plan, your issues and open asks before ending the turn.\nEach accepted item needs a current outcome, work in progress or a recorded wait.\nFollow the issue's workflow for claims and status changes.\n\n## 3. Check who receives the write\n\nRead the write's answer for the people, roles and sessions it reaches and their delivery state.\nA known empty audience says the write has no recipients at that reading.\nAn absent or unknown audience does not mean nobody.\nThe answer is a snapshot: a claim or route can change before publication.\nThe recorded delivery says what arrived.\nRead the live command's help when you need its notification rules.\nA textual issue reference notifies nobody by itself.\nA mention targets the role or session it names, not the owner of an issue mentioned nearby.\nDo not assume a stored or queued message was delivered.\n\nDispatch shows the author. Start with the content, without introducing yourself or your role.\nRead `skill://plain-words` for descriptive links and text a reader can understand without your context.\nDispatch resolves a unique id prefix of at least eight hex digits, both in a `dispatch` command and in the text it renders.\nGive a person a link and words that describe it, never a bare id or an invented deep link.\nWhen a repeated agent habit could work through product support, fix Dispatch rather than inventing another prose restriction.\n\n## 4. Keep waits visible\n\nA wait on a person's answer or approval needs an open ask.\nCheck your open asks before reporting that wait.\nA question buried in prose, a thread reply or a resolved ask is not an open ask.\nKeep an existing open ask current instead of repeating it in a message.\nResolve your ask when it becomes unnecessary, unless the person asked to keep it open.\n\nCI, a runtime and another agent use their own wait protocols, not asks.\nA pending broker request already uses the broker's approval protocol.\nDo not create a duplicate Dispatch ask for it.\n\nA wait on another issue goes in a `blocked_by` link, which holds the dependent's start until that issue is `done`.\nNo agent removes a link to end the wait.\nFor code the work builds on, a branch stacked on the other issue's unmerged branch can replace the link where your deployment's instructions allow it.\nAdd a link with `dispatch issue blocker add --issue <KEY> --blocked-by <KEY>`, and remove one with `dispatch issue blocker remove`.\nEach changes only the links it names and keeps every other link, so read no list first.\nTo move a wait to another issue, add the new link first, then remove the old one, so the issue always has a blocker.\n\nA wait that only another change's deploy needs, where the same deployment workflows apply both changes, is the one exception: it takes no `blocked_by` link and holds no start, merge or acceptance.\nThe dependent starts at once and merges when its own work is done.\nA wait on any other deploy, such as another project's release or a vendor's deploy of its own service, keeps its usual route.\nA data dependency inside the existing credential authority boundary orders the two deploys:\n\n- Keep a reviewed scoped provider or secret-store read with its real preview, missing-value handling and secret marking, one mechanism in preview and update, and only the credential-preview skips the code has now (such as a helper whose preview makes no credential call).\n  No publication stack or broader producer-state or key access replaces it.\n  A future or unlisted read keeps the same boundary, and a common state store or a plain output grants no access.\n\n- The read checks the actual resource property the dependent needs, never a literal or a code marker.\n  While that property is stale, preview still reads it, and only the update refuses it until the producer applies.\n  Supply no fake value and no missing-resource fallback.\n\n- A separately reviewed stack reference inside that boundary is permitted, never required.\n  Read it with a required getter such as `GetStringOutput`: an absent output is unknown at preview and refused at update.\n  The producer exports the resource's actual property, because outputs can change even when an update fails.\n\n- For a new producer read through such a reference, code waits keep the\n… truncated",
+            "toolCallId": "call_HCu7VRbPnoIUnVv1Tfw1Ea3X",
+            "toolName": "exec_command"
+          },
+          "seq": 1797588896976018,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588965691,
+            "isError": false,
+            "output": "{\"status\":\"completed\",\"execution\":\"client\",\"tools\":[{\"type\":\"namespace\",\"name\":\"multi_agent_v1\",\"description\":\"Tools for spawning and managing sub-agents.\",\"tools\":[{\"type\":\"function\",\"name\":\"spawn_agent\",\"description\":\"\\n        \\n        Available model overrides (optional; inherited parent model is preferred):\\n- `gpt-6.2-sol`: Fast, go-to model for coding and everyday work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6.2-astra`: Our most capable model for complex coding and professional work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6.1-terra`: Efficient model that excels at visual understanding and computer use. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6.1-sol`: Previous generation model for coding and everyday work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6-astra`: Previous generation model for complex coding and professional work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6-sol`: Legacy model for coding and everyday work. Reasoning efforts: low, medium (default), high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6-luna`: Fast and affordable model for easier tasks. Reasoning efforts: low, medium (default), high, xhigh, max. Service tiers: priority.\\n- `gpt-5.6-sol`: Legacy model for coding and everyday work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-5.6-terra`: Legacy balanced model for agentic coding. Reasoning efforts: low, medium (default), high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-5.6-luna`: Legacy fast model for simpler tasks. Reasoning efforts: low, medium (default), high, xhigh, max. Service tiers: priority.\\n- `gpt-5.5`: Legacy coding model. Reasoning efforts: low, medium (default), high, xhigh. Service tiers: priority.\\n        Spawn a sub-agent for a well-scoped task. Returns the spawned agent id plus the user-facing nickname when available. Spawned agents inherit your current model by default. Omit `model` to use that preferred default; set `model` only when an explicit override is needed.\\nThis spawn_agent tool provides you access to sub-agents that inherit your current model by default. Do not set the `model` field unless the user explicitly asks for a different model. You should follow the rules and guidelines below to use this tool.\\n\\nDo not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.\\nRequests for depth, thoroughness, research, investigation, or detailed codebase analysis do not count as permission to spawn.\\nAgent-role guidance below only helps choose which agent to use after spawning is already authorized; it never authorizes spawning by itself.\\n\\n### When to delegate vs. do the subtask yourself\\n- First, quickly analyze the overall user task and form a succinct high-level plan. Identify which tasks are immediate blockers on the critical path, and which tasks are sidecar tasks that are needed but can run in parallel without blocking the next local step. As part of that plan, explicitly decide what immediate task you should do locally right now. Do this planning step before delegating to agents so you do not hand off the immediate blocking task to a submodel and then waste time waiting on it.\\n- Use a subagent when a subtask is easy enough for it to handle and can run in parallel with your local work. Prefer delegating concrete, bounded sidecar tasks that materially advance the main task without blocking your immediate next local step.\\n- Do not delegate urgent blocking work when your immediate next step depends on that result. If the very next action is blocked on that task, the main rollout should usually do it locally to keep the critical path moving.\\n- Keep work local when the subtask is too difficult to delegate well and when it is tightly coupled, urgent, or likely to block your immediate next step.\\n\\n### Designing delegated subtasks\\n- Subtasks must be concrete, well-defined, and self-contained.\\n- Delegated subtasks must materially advance the main task.\\n- Do not duplicate work between the main rollout and delegated subtasks.\\n- Avoid issuing multiple delegate calls on the same unresolved thread unless the new delegated task is genuinely different and necessary.\\n- Narrow the delegated ask to the concrete output you need next.\\n- For coding tasks, prefer delegating concrete code-change worker subtasks over read-only explorer analysis when the subagent can make a bounded patch in a clear write scope.\\n- When delegating coding work, instruct the submodel to edit files directly in its forked workspace and list the file paths it changed in the final answer.\\n- For code-edit subtasks, decompose work so each delegated task has a disjoint write set.\\n\\n### After you delegate\\n- Call wait_agent very sparingly. Only call wait_agent when you need the result immediately for the next critical-path step and you are blocked until it returns.\\n- Do not redo delegated subagent tasks yourself; focus on integrating results or tackling non-overlapping work.\\n- While the subagent is running in the background, do meaningful non-overlapping work immediately.\\n- Do not repeatedly wait by reflex.\\n- When a delegated coding task returns, quickly review the uploaded changes, then integrate or refine them.\\n\\n### Parallel delegation patterns\\n- Run multiple independent information-seeking subtasks in parallel when you have distinct questions that can be answered independently.\\n- Split implementation into disjoint codebase slices and spawn multiple agents for them in parallel when the write scopes do not overlap.\\n- Delegate verification only when it can run in parallel with ongoing implementation and is likely to catch a concrete risk before final integration.\\n- The key is to find opportunities to spawn multiple independent subtasks in parallel within the same round, while ensuring each subtask is well-defined, self-contained, and materially advances the main task.\",\"strict\":false,\"defer_loading\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"fork_context\":{\"type\":\"boolean\",\"description\":\"True forks the current thread history into the new agent; false or omitted starts with only the initial prompt.\"},\"items\":{\"type\":\"array\",\"description\":\"Structured input items. Use this to pass explicit mentions (for example app:// connector paths).\",\"items\":{\"type\":\"object\",\"properties\":{\"audio_url\":{\"type\":\"string\",\"description\":\"Audio data URL when type is audio.\"},\"image_url\":{\"type\":\"string\",\"description\":\"Image URL when type is image.\"},\"name\":{\"type\":\"string\",\"description\":\"Display name when type is skill or mention.\"},\"path\":{\"type\":\"string\",\"description\":\"Path when type is local_image/local_audio/skill, or structured mention target such as app://<connector-id> or plugin://<plugin-name>@<marketplace-name> when type is mention.\"},\"text\":{\"type\":\"string\",\"description\":\"Text content when type is text.\"},\"type\":{\"type\":\"string\",\"description\":\"Input item type: text, image, local_image, audio, local_audio, skill, or mention.\"}},\"additionalProperties\":false}},\"message\":{\"type\":\"string\",\"description\":\"Initial plain-text task for the new agent. Use either message or items.\"},\"model\":{\"type\":\"string\",\"description\":\"Model override for the new agent. Omit unless an explicit override is needed.\"},\"reasoning_effort\":{\"type\":\"string\",\"description\":\"Reasoning effort override for the new agent. Omit to inherit the parent effort.\"}},\"additionalProperties\":false}},{\"type\":\"function\",\"name\":\"wait_agent\",\"description\":\"Wait for agents to reach a final status. Completed statuses may include the agent's final message. Returns empty status when timed out. Once the agent reaches a final status, a notifi\n… truncated",
+            "toolCallId": "call_mXt94ei1wvCXYGF6pRvWNFNr",
+            "toolName": "tool_search"
+          },
+          "seq": 1797588896976019,
+          "v": 1
+        },
+        {
+          "model": "openai/gpt-5.5",
+          "models": ["openai/gpt-5.5"],
+          "reported": true,
+          "thinking": null,
+          "kind": "settings",
+          "seq": 1797588896976009,
+          "v": 1
+        }
+      ],
+      "session_id": "01a288a5-c5e1-7572-8605-83766284f828",
+      "v": 1,
+      "earlier": null,
+      "unwatchedThrough": 1797588896976019
+    },
+    {
+      "frames": [
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896066,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:0",
+            "historyTie": "C_PjZIoMV6LG5wVW6r22klU8knHNy7qwWWzY0Tb2n9Q",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name, description, and a short path that can be expanded into an absolute path using the skill roots table.\n### Skill roots\n- `r0` = `/work/sessions/codex/codex-home/skills/.system`\n- `r1` = `/work/sessions/codex/codex-home/plugins/cache/legion-plugins/codex-envoy/1.0.0/skills`\n### Available skills\n- imagegen: Generate or edit raster images when the task benefits from AI-created bitmap visuals such as photos, illustrations, textures, sprites, mockups, or transparent-background cutouts. Use when Codex should create a brand-new image, transform an existing image, or derive visual variants from references, and the output should be a bitmap asset rather than repo-native code or vector. Do not use when the task is better handled by editing existing SVG/vector/code-native assets, extending an established icon or logo system, or building the visual directly in HTML/CSS/canvas. (file: r0/imagegen/SKILL.md)\n- openai-docs: API first-timers, Codex/Work Q&A. If the user already has an OpenAI API integration, skip this skill for API questions and use the developer docs. Read this skill before answering how Codex or ChatGPT Work behaves, where to find a feature, or how to configure or troubleshoot this app or coding agent. This includes conversation history, model and cache behavior, instruction precedence, permissions, and tool availability. Use for API onboarding only when the user is connecting to the OpenAI API for the first time. Skip action requests, such as scheduling an automation, and tasks fully answered by supplied text or data. (file: r0/openai-docs/SKILL.md)\n- skill-creator: Create or update a Codex skill with appropriately scoped instructions and any needed supporting resources. (file: r0/skill-creator/SKILL.md)\n- skill-installer: Install Codex skills into $CODEX_HOME/skills from a curated list or a GitHub repo path. Use when a user asks to list installable skills, install a curated skill, or install a skill from another repo (including private repos). (file: r0/skill-installer/SKILL.md)\n- codex-envoy:agent-secrets: Use when a command needs a token, a key or a password, when you store a secret for agents, before you say that a service or an API is out of reach, and when an instruction names `agent-secrets`. (file: r1/agent-secrets/SKILL.md)\n- codex-envoy:asd-ste100: Use when English text must be read with no human to resolve ambiguity (tool descriptions, error messages, agent instructions, system prompts, status reports), reads as dense or easy to misparse, or needs an STE100 or plain-language rewrite. Not for creative or marketing copy. (file: r1/asd-ste100/SKILL.md)\n- codex-envoy:asking-well: Use when preparing a question, approval request or required action for a person in Dispatch, or deciding whether their answer is needed. (file: r1/asking-well/SKILL.md)\n- codex-envoy:dispatch-first: Use when a session has the dispatch command. (file: r1/dispatch-first/SKILL.md)\n- codex-envoy:dispatch-writing-specs: Use when writing or changing a spec or its implementation plan in a session with Dispatch. (file: r1/dispatch-writing-specs/SKILL.md)\n- codex-envoy:envoy: Use when you message or reply to another agent session, find a session id or whether a session is live, subscribe to a topic (pull request, CI, Dispatch, Slack), publish to a role or team, or wait for CI or a merge; also as a subagent reporting to another session, or when a subscription is silent. (file: r1/envoy/SKILL.md)\n- codex-envoy:plain-words: Use when you are about to send or publish text a person reads (an ask, spec, comment, message, pull-request body, commit message, report or status update), answer a person's question, or hand a draft to a reviewer. (file: r1/plain-words/SKILL.md)\n- codex-envoy:using-dispatch: Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies. (file: r1/using-dispatch/SKILL.md)\n### How to use skills\n- Discovery: The list above is the skills available in this session (name + description + short path). Skill bodies live on disk at the listed paths after expanding the matching alias from `### Skill roots`.\n- Trigger rules: If the user names a skill (with `$SkillName` or plain text) OR the task clearly matches a skill's description shown above, you must use that skill for that turn. Multiple mentions mean use them all. Do not carry skills across turns unless re-mentioned.\n- Missing/blocked: If a named skill isn't in the list or the path can't be read, say so briefly and continue with the best fallback.\n- How to use a skill (progressive disclosure):\n  1) After deciding to use a skill, the main agent must expand the listed short `path` with the matching alias from `### Skill roots`, then open and read its `SKILL.md` completely before taking task actions. If a read is truncated or paginated, continue until EOF.\n  2) When `SKILL.md` references relative paths (e.g., `scripts/foo.py`), resolve them relative to the directory containing that expanded `SKILL.md` first, and only consider other paths if needed.\n  3) If `SKILL.md` points to extra folders such as `references/`, use its routing instructions to identify the files required for the task. The main agent must read each required instruction or reference file itself before acting on it. Do not delegate reading, summarizing, or interpreting skill instructions to a subagent. Subagents may still perform task work when the selected skill allows it.\n  4) If `scripts/` exist, prefer running or patching them instead of retyping large code blocks.\n  5) If `assets/` or templates exist, reuse them instead of recreating from scratch.\n- Coordination and sequencing:\n  - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.\n  - Announce which skill(s) you're using and why (one short line). If you skip an obvious skill, say why.\n- Context hygiene:\n  - Progressive disclosure applies to selecting relevant files, not partially reading a selected instruction file. Do not load unrelated references, scripts, or assets.\n  - Avoid deep reference-chasing: prefer opening only files directly linked from `SKILL.md` unless you're blocked.\n  - When variants exist (frameworks, providers, domains), pick only the relevant reference file(s) and note that choice.\n- Safety and fallback: If a skill can't be applied cleanly (missing files, unclear instructions), state the issue, pick the next-best approach, and continue.\n</skills_instructions>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976003,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896067,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:1",
+            "historyTie": "ahNId2iwOynXc9QglI97_ijFkhzcRvNNdbMCuMnm6yo",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<permissions instructions>\nFilesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.\nApproval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.\n</permissions instructions>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976004,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896068,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:2",
+            "historyTie": "8Zx8eYMZicC4Gf0W2X9XhU-sAvI3mpSJk7aSq0aZW3Q",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<collaboration_mode># Collaboration Mode: Default\n\nYou are now in Default mode. Any previous instructions for other modes (e.g. Plan mode) are no longer active.\n\nYour active mode changes only when new developer instructions with a different `<collaboration_mode>...</collaboration_mode>` change it; user requests or tool descriptions do not change mode by themselves. Known mode names are Default and Plan.\n\n## request_user_input availability\n\nUse the `request_user_input` tool only when it is listed in the available tools for this turn.\n\nIn Default mode, strongly prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions.\n\nUse the `request_user_input` tool only for optional questions where the answer would materially improve the quality of the work.\n\nIf `request_user_input` returns no answers, continue with best judgment instead of asking again or treating the turn as blocked.\n\nNever use the `request_user_input` tool for permission requests or permission-related escalations.\n\nIf explicit user input is required for another reason before progress can safely continue, do not use the `request_user_input` tool. Ask the user directly with one concise plain-text question instead. Never write a multiple choice question as a textual assistant message.\n</collaboration_mode>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976005,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896069,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:3",
+            "historyTie": "yEvD4_y4GmC18BEiuAQDW9GhZ9CalMm5JDDqGNYf6c0",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<plugins_instructions>\n## Plugins\nA plugin is a local bundle of skills, MCP servers, and apps.\n### How to use plugins\n- Skill naming: If a plugin contributes skills, those skill entries are prefixed with `plugin_name:` in the Skills list.\n- MCP naming: Plugin-provided MCP tools keep standard MCP identifiers such as `mcp__server__tool`; use tool provenance to tell which plugin they come from.\n- Trigger rules: If the user explicitly names a plugin, prefer capabilities associated with that plugin for that turn.\n- Relationship to capabilities: Plugins are not invoked directly. Use their underlying skills, MCP tools, and app tools to help solve the task.\n- Relevance: Determine what a plugin can help with from explicit user mention or from the plugin-associated skills, MCP tools, and apps exposed elsewhere in this turn.\n- Missing/blocked: If the user requests a plugin that does not have relevant callable capabilities for the task, say so briefly and continue with the best fallback.\n</plugins_instructions>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976006,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896070,
+            "id": "e:msg_01a288a5-c93f-7a80-bbb8-580f56c4c270:4",
+            "historyTie": "9ELmlKfagVchZqescHWnLy8188MvYgvpE9b_o49qXzQ",
+            "parts": [
+              {
+                "text": "Codex instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<tools>\nDeferred tool namespaces:\n- mcp__codex_tui\n- mcp__envoy: Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks s...\n- multi_agent_v1: Tools for spawning and managing sub-agents.\n</tools>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976007,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588896071,
+            "id": "e:msg_01a288a5-c941-7ca0-b42d-3363ab12a695",
+            "historyTie": "lSAZqywvgVcrLTz5sh1h3yC0pIEFiICkxb6R7f_ooPw",
+            "parts": [
+              {
+                "text": "Codex environment:",
+                "type": "text"
+              },
+              {
+                "text": "<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-12-18</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root></workspace_roots><permission_profile type=\"disabled\"><file_system type=\"unrestricted\" /></permission_profile></filesystem>\n</environment_context>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976008,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588897034,
+            "id": "e:msg_01a288a5-cd07-7010-8975-5c25a7a6d878",
+            "historyTie": "9Txg1nPpQUifpt5NrZ-ZNM7Ux_zAGANR2659LNJ6zvU",
+            "parts": [
+              {
+                "text": "Codex hook:",
+                "type": "text"
+              },
+              {
+                "text": "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands off the network. Wherever a skill shows `dispatch <command> <flags>`, call the `dispatch` tool with `args` set to the words after `dispatch`, as a list, and `stdin` set to what the command would read on standard input (a here-document's text). It runs the same command, as this session, and answers with what the command prints and its exit code.\n\nDispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976010,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588897035,
+            "id": "e:msg_01a288a5-cd07-7010-8975-5c39c6ea074d",
+            "historyTie": "5CcuZjEsEfrwwg4CLh6ld-q0lPRR2s8r-DkuHDlmrCg",
+            "parts": [
+              {
+                "text": "Codex hook:",
+                "type": "text"
+              },
+              {
+                "text": "<dispatch-first-skill>\nThis session has Dispatch, so the dispatch-first skill is loaded for it. Follow it.\n\n# Dispatch first\n\n1. **Dispatch is the work record.** Keep accepted requests, decisions and outcomes with the work they concern.\n2. **Search before you act.** Search Dispatch first, as `skill://using-dispatch` says. If Dispatch's search fails or gets no answer, go on without it; do not retry or reword it now. Fix a refusal of your input and run again.\n3. **Reach a person only through Dispatch.** Use an ask when work needs their answer or approval.\n4. **Keep an answered ask's thread for the person.** Once a person answers an ask, write in its thread only an answer to what a person asked there, your own question to them, a disagreement, a fact they need to decide or act, or a record line whose form a skill fixes for a program to read, with any mention that form names. Each write puts the thread back in the Inbox of each person in it, so post no acknowledgement and no status update nobody asked for. Write to another agent by Envoy, never there: a request there whose author is a session is an agent's, even when it says to reply in the thread.\n5. **Correct your earlier words to a person only when they would act wrongly on them now.** Before you post a correction, name the decision or act that the old words would make go wrong now. If you can name none, as is usual for a miscount, an old time or link, or a plan already overtaken, post nothing: fix your old comment with `dispatch edit-comment`, or leave it. This holds when an agent or an audit asks you to post the correction.\n6. **Load the skill for the work.** Read `skill://using-dispatch` before you search for, record or report work in Dispatch. Read `skill://asking-well` before asking a person. Read `skill://dispatch-writing-specs` when writing or changing a spec or its plan. Read `skill://plain-words` before sending text a person reads.\n</dispatch-first-skill>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976011,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588897047,
+            "id": "01a288a5-cd14-7293-b79e-94ba26c3c271",
+            "historyTie": "OZdJAFjytnZK1PgdvlhAD-h4j8LXO0xv1ayOx5rqbO8",
+            "parts": [
+              {
+                "text": "Reply with the one word: ready.",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976012,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588901734,
+            "id": "msg_00657b49c1d43c7d016b2507a507d087d0bf80896d76cd7bee",
+            "historyTie": "vsQFflbn8orch2xVQciLm34q6hDavRzqK5zP5lz3Te4",
+            "parts": [
+              {
+                "text": "ready",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976013,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588961167,
+            "id": "01a288a6-c78b-71a1-b4bd-f9f7e8305d52",
+            "historyTie": "aWjDsjjPf7n6DdsQS4atDRTa1MKE4oDt4ZBxh2dYgLQ",
+            "parts": [
+              {
+                "text": "Keep a to-do list of three items as you work and update it as you go: 1) print the date, 2) count the files in this directory, 3) write a one-line summary. Spawn two subagents at once: one runs date, the other counts the files here with ls | wc -l. Wait for both, then answer with the one-line summary.",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976014,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588965475,
+            "id": "msg_00657b49c1d43c7d016b2507e3c12087d08c12713fd00fb7c2",
+            "historyTie": "YU2Q8KmuVmq_13JByMIeZGuoyV2DkMbzJjh5-NisF7s",
+            "parts": [
+              {
+                "text": "Using `codex-envoy:using-dispatch` first because this session’s work record lives there; then I’ll launch the two subagents in parallel and keep the three-item to-do list moving.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976015,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588965483,
+            "id": "fc_00657b49c1d43c7d016b2507e567fc87d0a8e8478e264f108a",
+            "historyTie": "sj81HYRT2SdrxWx4osOgOjMpzRGoeCOjyqfiEvGBhk0",
+            "parts": [
+              {
+                "argsText": "{\n  \"cmd\": \"sed -n '1,240p' /work/sessions/codex/codex-home/plugins/cache/legion-plugins/codex-envoy/1.0.0/skills/using-dispatch/SKILL.md\",\n  \"workdir\": \"/work/sessions/codex/cwd\",\n  \"yield_time_ms\": 10000,\n  \"max_output_tokens\": 20000\n}",
+                "toolCallId": "call_HCu7VRbPnoIUnVv1Tfw1Ea3X",
+                "toolName": "exec_command",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976016,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588965486,
+            "id": "tsc_00657b49c1d43c7d016b2507e5681087d0858a50dcbab13fe7",
+            "historyTie": "8PBeBFHDlpZxvrQzIjCE4rmaETBra1rtgUWH1uI8ZGg",
+            "parts": [
+              {
+                "argsText": "{\n  \"execution\": \"client\",\n  \"arguments\": {\n    \"query\": \"multi_agent_v1 spawn wait subagent\",\n    \"limit\": 8\n  }\n}",
+                "toolCallId": "call_mXt94ei1wvCXYGF6pRvWNFNr",
+                "toolName": "tool_search",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976017,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588965689,
+            "isError": false,
+            "output": "Chunk ID: 33e06d\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2508\nOutput:\n---\nname: using-dispatch\ndescription: \"Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies.\"\n---\n\n# Using Dispatch\n\nKeep the request, decisions and outcome in the work's record, so another reader can continue from it.\n\n**Done when:** accepted work has a record, its state is current, and each needed answer has an open ask.\n\n## 1. Find the existing record\n\n1. Search Dispatch before planning, starting work, filing an issue, asking a person or posting a finding.\n2. Read relevant hits and their parent issues, including status and recent events.\n3. Read related records suggested by a write's answer.\n4. Use the existing issue when it covers the work. Record what you found or fixed there.\n5. Cite an answered ask when it settles the question. Ask again only when its underlying facts changed.\n6. Create an issue only when no existing issue covers the deliverable. Link the nearest issue you ruled out.\n\nIf search fails on Dispatch's side or gets no answer (`SEARCH_BUSY`, `SEARCH_TIMEOUT`, `SEARCH_ITEMS_NOT_FILLED`, `INTERNAL`, another 5xx, or a timeout), the result is unknown: go on without it.\nDo not repeat or reword that search now.\n`dispatch issue` and `dispatch ask` check for related items on their own.\nIf that check says its search failed or did not answer, do not run the search it offers now either.\nFix a refusal of your input (exit 2, or a code such as `INVALID_QUERY`) and run again.\n\nAn existing issue is not, by itself, a reason to wait or leave a defect unfixed: fix it in any repository your credentials reach.\nCoordinate with an agent working on the same files through its supported message route.\n\nFor duplicates, keep the issue with the spec.\nCopy what only the duplicate holds before closing it with a link to the kept issue.\nFor an issue under managed workflow or another holder's claim, report the duplicate there instead of closing it yourself.\n\nUse the `dispatch` command for operations it supports.\nRead each command's `--help` for query patterns, arguments, calling forms, limits and errors.\nUse the API only for an operation the command does not offer.\n\n## 2. Put each item where it belongs\n\n| Record | When and why to use it |\n| --- | --- |\n| Issue | One deliverable, its goal and current state. Reuse it rather than creating a second work list. |\n| Document | The spec and other text a person needs to understand or decide the work. Keep the current design here. |\n| Plan task | Accepted work on the issue, its applicable skills and guides, and later decisions that change that task. |\n| Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block. |\n| Message | An answer to a person or information they need now. Link recorded decisions instead of making messages their only record. |\n| Ask | A question, approval or act needed from a person. Read `skill://asking-well` before sending it. |\n| Result | Evidence for a check at the head examined. Include the actual outcome, not an intended run. |\n\nRecord each accepted request before work starts.\nFor work on an issue, add or update its plan task.\nFor a separate deliverable, use an issue.\nUse an ask only when a person's answer is needed.\nAttach architectural work to its components, the root issue first.\nUpdate a component's note front matter (`paths`, `parent`, `depends_on`) when its code layout or dependencies change.\n\nPut results and done reports in the work's own record, not in an ask or a thread reply.\nSummarize evidence there and link its stored files.\nA status answer says progress against the goal, remaining work and blockers.\nRead the plan, your issues and open asks before ending the turn.\nEach accepted item needs a current outcome, work in progress or a recorded wait.\nFollow the issue's workflow for claims and status changes.\n\n## 3. Check who receives the write\n\nRead the write's answer for the people, roles and sessions it reaches and their delivery state.\nA known empty audience says the write has no recipients at that reading.\nAn absent or unknown audience does not mean nobody.\nThe answer is a snapshot: a claim or route can change before publication.\nThe recorded delivery says what arrived.\nRead the live command's help when you need its notification rules.\nA textual issue reference notifies nobody by itself.\nA mention targets the role or session it names, not the owner of an issue mentioned nearby.\nDo not assume a stored or queued message was delivered.\n\nDispatch shows the author. Start with the content, without introducing yourself or your role.\nRead `skill://plain-words` for descriptive links and text a reader can understand without your context.\nDispatch resolves a unique id prefix of at least eight hex digits, both in a `dispatch` command and in the text it renders.\nGive a person a link and words that describe it, never a bare id or an invented deep link.\nWhen a repeated agent habit could work through product support, fix Dispatch rather than inventing another prose restriction.\n\n## 4. Keep waits visible\n\nA wait on a person's answer or approval needs an open ask.\nCheck your open asks before reporting that wait.\nA question buried in prose, a thread reply or a resolved ask is not an open ask.\nKeep an existing open ask current instead of repeating it in a message.\nResolve your ask when it becomes unnecessary, unless the person asked to keep it open.\n\nCI, a runtime and another agent use their own wait protocols, not asks.\nA pending broker request already uses the broker's approval protocol.\nDo not create a duplicate Dispatch ask for it.\n\nA wait on another issue goes in a `blocked_by` link, which holds the dependent's start until that issue is `done`.\nNo agent removes a link to end the wait.\nFor code the work builds on, a branch stacked on the other issue's unmerged branch can replace the link where your deployment's instructions allow it.\nAdd a link with `dispatch issue blocker add --issue <KEY> --blocked-by <KEY>`, and remove one with `dispatch issue blocker remove`.\nEach changes only the links it names and keeps every other link, so read no list first.\nTo move a wait to another issue, add the new link first, then remove the old one, so the issue always has a blocker.\n\nA wait that only another change's deploy needs, where the same deployment workflows apply both changes, is the one exception: it takes no `blocked_by` link and holds no start, merge or acceptance.\nThe dependent starts at once and merges when its own work is done.\nA wait on any other deploy, such as another project's release or a vendor's deploy of its own service, keeps its usual route.\nA data dependency inside the existing credential authority boundary orders the two deploys:\n\n- Keep a reviewed scoped provider or secret-store read with its real preview, missing-value handling and secret marking, one mechanism in preview and update, and only the credential-preview skips the code has now (such as a helper whose preview makes no credential call).\n  No publication stack or broader producer-state or key access replaces it.\n  A future or unlisted read keeps the same boundary, and a common state store or a plain output grants no access.\n\n- The read checks the actual resource property the dependent needs, never a literal or a code marker.\n  While that property is stale, preview still reads it, and only the update refuses it until the producer applies.\n  Supply no fake value and no missing-resource fallback.\n\n- A separately reviewed stack reference inside that boundary is permitted, never required.\n  Read it with a required getter such as `GetStringOutput`: an absent output is unknown at preview and refused at update.\n  The producer exports the resource's actual property, because outputs can change even when an update fails.\n\n- For a new producer read through such a reference, code waits keep the\n… truncated",
+            "toolCallId": "call_HCu7VRbPnoIUnVv1Tfw1Ea3X",
+            "toolName": "exec_command"
+          },
+          "seq": 1797588896976018,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588965691,
+            "isError": false,
+            "output": "{\"status\":\"completed\",\"execution\":\"client\",\"tools\":[{\"type\":\"namespace\",\"name\":\"multi_agent_v1\",\"description\":\"Tools for spawning and managing sub-agents.\",\"tools\":[{\"type\":\"function\",\"name\":\"spawn_agent\",\"description\":\"\\n        \\n        Available model overrides (optional; inherited parent model is preferred):\\n- `gpt-6.2-sol`: Fast, go-to model for coding and everyday work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6.2-astra`: Our most capable model for complex coding and professional work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6.1-terra`: Efficient model that excels at visual understanding and computer use. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6.1-sol`: Previous generation model for coding and everyday work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6-astra`: Previous generation model for complex coding and professional work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6-sol`: Legacy model for coding and everyday work. Reasoning efforts: low, medium (default), high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-6-luna`: Fast and affordable model for easier tasks. Reasoning efforts: low, medium (default), high, xhigh, max. Service tiers: priority.\\n- `gpt-5.6-sol`: Legacy model for coding and everyday work. Reasoning efforts: low (default), medium, high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-5.6-terra`: Legacy balanced model for agentic coding. Reasoning efforts: low, medium (default), high, xhigh, max, ultra. Service tiers: priority.\\n- `gpt-5.6-luna`: Legacy fast model for simpler tasks. Reasoning efforts: low, medium (default), high, xhigh, max. Service tiers: priority.\\n- `gpt-5.5`: Legacy coding model. Reasoning efforts: low, medium (default), high, xhigh. Service tiers: priority.\\n        Spawn a sub-agent for a well-scoped task. Returns the spawned agent id plus the user-facing nickname when available. Spawned agents inherit your current model by default. Omit `model` to use that preferred default; set `model` only when an explicit override is needed.\\nThis spawn_agent tool provides you access to sub-agents that inherit your current model by default. Do not set the `model` field unless the user explicitly asks for a different model. You should follow the rules and guidelines below to use this tool.\\n\\nDo not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.\\nRequests for depth, thoroughness, research, investigation, or detailed codebase analysis do not count as permission to spawn.\\nAgent-role guidance below only helps choose which agent to use after spawning is already authorized; it never authorizes spawning by itself.\\n\\n### When to delegate vs. do the subtask yourself\\n- First, quickly analyze the overall user task and form a succinct high-level plan. Identify which tasks are immediate blockers on the critical path, and which tasks are sidecar tasks that are needed but can run in parallel without blocking the next local step. As part of that plan, explicitly decide what immediate task you should do locally right now. Do this planning step before delegating to agents so you do not hand off the immediate blocking task to a submodel and then waste time waiting on it.\\n- Use a subagent when a subtask is easy enough for it to handle and can run in parallel with your local work. Prefer delegating concrete, bounded sidecar tasks that materially advance the main task without blocking your immediate next local step.\\n- Do not delegate urgent blocking work when your immediate next step depends on that result. If the very next action is blocked on that task, the main rollout should usually do it locally to keep the critical path moving.\\n- Keep work local when the subtask is too difficult to delegate well and when it is tightly coupled, urgent, or likely to block your immediate next step.\\n\\n### Designing delegated subtasks\\n- Subtasks must be concrete, well-defined, and self-contained.\\n- Delegated subtasks must materially advance the main task.\\n- Do not duplicate work between the main rollout and delegated subtasks.\\n- Avoid issuing multiple delegate calls on the same unresolved thread unless the new delegated task is genuinely different and necessary.\\n- Narrow the delegated ask to the concrete output you need next.\\n- For coding tasks, prefer delegating concrete code-change worker subtasks over read-only explorer analysis when the subagent can make a bounded patch in a clear write scope.\\n- When delegating coding work, instruct the submodel to edit files directly in its forked workspace and list the file paths it changed in the final answer.\\n- For code-edit subtasks, decompose work so each delegated task has a disjoint write set.\\n\\n### After you delegate\\n- Call wait_agent very sparingly. Only call wait_agent when you need the result immediately for the next critical-path step and you are blocked until it returns.\\n- Do not redo delegated subagent tasks yourself; focus on integrating results or tackling non-overlapping work.\\n- While the subagent is running in the background, do meaningful non-overlapping work immediately.\\n- Do not repeatedly wait by reflex.\\n- When a delegated coding task returns, quickly review the uploaded changes, then integrate or refine them.\\n\\n### Parallel delegation patterns\\n- Run multiple independent information-seeking subtasks in parallel when you have distinct questions that can be answered independently.\\n- Split implementation into disjoint codebase slices and spawn multiple agents for them in parallel when the write scopes do not overlap.\\n- Delegate verification only when it can run in parallel with ongoing implementation and is likely to catch a concrete risk before final integration.\\n- The key is to find opportunities to spawn multiple independent subtasks in parallel within the same round, while ensuring each subtask is well-defined, self-contained, and materially advances the main task.\",\"strict\":false,\"defer_loading\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"fork_context\":{\"type\":\"boolean\",\"description\":\"True forks the current thread history into the new agent; false or omitted starts with only the initial prompt.\"},\"items\":{\"type\":\"array\",\"description\":\"Structured input items. Use this to pass explicit mentions (for example app:// connector paths).\",\"items\":{\"type\":\"object\",\"properties\":{\"audio_url\":{\"type\":\"string\",\"description\":\"Audio data URL when type is audio.\"},\"image_url\":{\"type\":\"string\",\"description\":\"Image URL when type is image.\"},\"name\":{\"type\":\"string\",\"description\":\"Display name when type is skill or mention.\"},\"path\":{\"type\":\"string\",\"description\":\"Path when type is local_image/local_audio/skill, or structured mention target such as app://<connector-id> or plugin://<plugin-name>@<marketplace-name> when type is mention.\"},\"text\":{\"type\":\"string\",\"description\":\"Text content when type is text.\"},\"type\":{\"type\":\"string\",\"description\":\"Input item type: text, image, local_image, audio, local_audio, skill, or mention.\"}},\"additionalProperties\":false}},\"message\":{\"type\":\"string\",\"description\":\"Initial plain-text task for the new agent. Use either message or items.\"},\"model\":{\"type\":\"string\",\"description\":\"Model override for the new agent. Omit unless an explicit override is needed.\"},\"reasoning_effort\":{\"type\":\"string\",\"description\":\"Reasoning effort override for the new agent. Omit to inherit the parent effort.\"}},\"additionalProperties\":false}},{\"type\":\"function\",\"name\":\"wait_agent\",\"description\":\"Wait for agents to reach a final status. Completed statuses may include the agent's final message. Returns empty status when timed out. Once the agent reaches a final status, a notifi\n… truncated",
+            "toolCallId": "call_mXt94ei1wvCXYGF6pRvWNFNr",
+            "toolName": "tool_search"
+          },
+          "seq": 1797588896976019,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588968933,
+            "id": "msg_00657b49c1d43c7d016b2507e7898c87d0afa44f74e1eb4117",
+            "historyTie": "aHWLzKRnutwbmY1NkuSdCZR7SjCKy5uHkFuFWSJnWMQ",
+            "parts": [
+              {
+                "text": "To-do list now: 1) print the date - pending, 2) count the files in this directory - pending, 3) write a one-line summary - pending. I’ve got the subagent tool surfaced; I’m just checking the Dispatch record route once before starting the actual two-command work.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976020,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588968936,
+            "id": "tsc_00657b49c1d43c7d016b2507e8932487d0ac1bfe265c8fddc5",
+            "historyTie": "fKHyl9JcZ7SDTuMijAW9WjN5No9HEsmSEAVvKYQMZGM",
+            "parts": [
+              {
+                "argsText": "{\n  \"execution\": \"client\",\n  \"arguments\": {\n    \"query\": \"mcp envoy dispatch issue search\",\n    \"limit\": 8\n  }\n}",
+                "toolCallId": "call_IHSUIB8CWiOk7EqPd0p4gGbT",
+                "toolName": "tool_search",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976021,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588968946,
+            "isError": false,
+            "output": "{\"status\":\"completed\",\"execution\":\"client\",\"tools\":[{\"type\":\"namespace\",\"name\":\"mcp__envoy\",\"description\":\"Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch.\",\"tools\":[{\"type\":\"function\",\"name\":\"dispatch\",\"description\":\"Runs an allowed `dispatch` command as this session, outside Codex's sandbox. Pass the words after `dispatch` as `args` (for example [\\\"read\\\", \\\"--issue\\\", \\\"LEGION-3\\\"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `[\\\"--help\\\"]` lists the commands. Answers with what the command printed and its exit code. It runs only the Dispatch commands that start no process the caller names, change no shared sign-in, write no caller-named host file, and act as this session (`dispatch proxy` and `dispatch login` are refused here and belong in a terminal; `dispatch api` sends GET only, with no `--method`; `dispatch result` runs without `--project`). A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch answers without `needs_change` (a Dispatch older than the command), or when their write's answer is lost. It exits 2 on a usage error or a session or configuration it cannot use. This tool is part of plugin `Envoy`.\",\"strict\":false,\"defer_loading\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"args\":{\"type\":\"array\",\"description\":\"The command's words after `dispatch`.\",\"items\":{\"type\":\"string\"}},\"stdin\":{\"type\":\"string\",\"description\":\"What the command reads on standard input, where a flag says `-`.\"}},\"required\":[\"args\"]}},{\"type\":\"function\",\"name\":\"envoy_role_get\",\"description\":\"Get the holder of a named Envoy role, with its holder_state and the holder's last_seen. A holder that is only unresponsive still holds the role: nothing a lookup does releases its claim, and only a gone holder leaves the role unheld. A session is live, unresponsive or gone, by how long ago it last registered: live within 5 minutes, unresponsive after that and within an hour, gone past the hour or with no record at all. An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. Start no replacement for it and take no claim from it until it is gone, or until 20 minutes have passed since its last_seen, the time of its last registration. A session named with no state is live. A send answered with state stopped means that session is not running: the message is stored for it and reaches it if it runs again within 72 hours, and nothing of its claims changes. A send answered with state no_receiver means that session runs but takes no message into its conversation now, as a Claude Code terminal with no mod does: the message is stored for it and reaches it if it takes messages within 72 hours. This tool is part of plugin `Envoy`.\",\"strict\":false,\"defer_loading\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"role\":{\"type\":\"string\"}},\"required\":[\"role\"],\"additionalProperties\":false}},{\"type\":\"function\",\"name\":\"envoy_sessions\",\"description\":\"List the Envoy sessions that are live or unresponsive; a gone session is listed by neither. Filter by optional machine, directory, or title. Each row carries its state and its last_seen, the epoch milliseconds of its last registration. A session is live, unresponsive or gone, by how long ago it last registered: live within 5 minutes, unresponsive after that and within an hour, gone past the hour or with no record at all. An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. Start no replacement for it and take no claim from it until it is gone, or until 20 minutes have passed since its last_seen, the time of its last registration. A session named with no state is live. A send answered with state stopped means that session is not running: the message is stored for it and reaches it if it runs again within 72 hours, and nothing of its claims changes. A send answered with state no_receiver means that session runs but takes no message into its conversation now, as a Claude Code terminal with no mod does: the message is stored for it and reaches it if it takes messages within 72 hours. This tool is part of plugin `Envoy`.\",\"strict\":false,\"defer_loading\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"dir\":{\"type\":\"string\"},\"machine\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"additionalProperties\":false}},{\"type\":\"function\",\"name\":\"envoy_subscribe\",\"description\":\"Subscribe this session to Envoy notification topics. If no stream subject captures a notifications. topic yet, the listener returns a warning for it. The warning tells if the listener registered the topic. You receive nothing on that topic until a stream subject captures it. To receive what agents publish, subscribe to a notifications.team.<name> topic. Every notification topic is stored (agent, dispatch, github, slack, legion, ghostwispr, whatsapp, team; a role message reaches its holder as a stored copy on the holder's agent topic), and reaches each subscribed session once from the durable consumer its listener relays to it, also one that was away or restarted. A 200 means the stream stored the message for each subscribed session's consumer, not that any recipient has read it. Topic guide (all are under notifications.): agent.<session_id> (subscribe: own inbox); role.<role> (publish-to; holders claim via envoy_role_set). > matches one or more trailing tokens and does not match the base subject. Envoy registers the concrete base when you subscribe to <subject>.>, so the recommended default remains github.<owner>.<repo>.pr.<n>.>. <owner> and <repo> are one token each, with every dot in the name written _ (sjawhar/.github is github.sjawhar._github; acme/site.io is github.acme.site_io), and a topic spelled with the dot receives nothing. Default PR subscription: github.<owner>.<repo>.pr.<n>.> (it receives the quiet PR family): pr.<n> (lifecycle: opened/synchronize/closed/dequeued; closed carries merged, merge_commit_sha, merged_by, head_sha; dequeued carries reason, GitHub's word for why the PR left the merge queue, and auto_merge_enabled and auto_merge_disabled carry GitHub's reason too), pr.<n>.comment, pr.<n>.review, pr.<n>.mention, pr.<n>.checks (one settlement event per commit whose checks settle, the head or not, naming its sha: passed/failed/cancelled/skipped check runs with failing names and URLs, check_runs, each check's latest run as {name, id, conclusion, app_id} with conclusion GitHub's own word for that run where one is recorded (for example success, skipped, neutral or timed_out; a skipped check ran nothing on that commit) and app_id the id of the GitHub App that posted it where one is recorded, and statuses, each commit status as {context, state, created_at} with state success, failure or error and created_at the time GitHub created it, left out when none is recorded; for each context keep the entry with the later created_at, and keep a context that a settlement leaves out as it was; re-fires with superseded_settlement: \\\"true\\\" when new runs appear, or a commit status is new or changes state, for the same commit). Other GitHub: issue.<n>, issue.<n>.comment, issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only runs without an associated PR); slack.<team>.<channel>.message|mention and slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<ses\n… truncated",
+            "toolCallId": "call_IHSUIB8CWiOk7EqPd0p4gGbT",
+            "toolName": "tool_search"
+          },
+          "seq": 1797588896976022,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588970670,
+            "id": "fc_00657b49c1d43c7d016b2507ea46ec87d0827fa34f7b808952",
+            "historyTie": "lrZdcKJxzPN8_YHa5_V_u3uXp7WmQUsZBkxN11LJc-Y",
+            "parts": [
+              {
+                "argsText": "{\n  \"args\": [\n    \"search\",\n    \"todo date count files one-line summary\"\n  ],\n  \"stdin\": \"\"\n}",
+                "toolCallId": "call_eqoNoSJLSEndNk9bofpFKffe",
+                "toolName": "dispatch",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976023,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588971053,
+            "isError": false,
+            "output": "Wall time: 0.2155 seconds\nOutput:\ndispatch search was not called: 1 problem\n- unexpected argument 'todo date count files one-line summary': every value follows its flag\n- Allowed flags: --query, --query-file, --project, --project-file, --kind, --limit, --offset, --as-of, --as-of-file, --help, --dry-run\n- Example: dispatch search --query astrolabe\n[exit 2]",
+            "toolCallId": "call_eqoNoSJLSEndNk9bofpFKffe",
+            "toolName": "dispatch"
+          },
+          "seq": 1797588896976024,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588975158,
+            "id": "msg_00657b49c1d43c7d016b2507ee79e487d0ba6f237fc04eeabb",
+            "historyTie": "2N8j_0JZcRGJLd5YJgrVVgtZ7M0tNHw_tMc5ulTM8UE",
+            "parts": [
+              {
+                "text": "The first Dispatch search call had the query in the wrong argument shape, so I’m correcting that usage error once. To-do list remains: 1) date - pending, 2) file count - pending, 3) summary - pending.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976025,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588975481,
+            "id": "fc_00657b49c1d43c7d016b2507ef1e0087d084d5b362c7f22415",
+            "historyTie": "9sNBz_q4DWlWGV3vRJGEsZReLpp8aKkFmH0XdIX3ah4",
+            "parts": [
+              {
+                "argsText": "{\n  \"args\": [\n    \"search\",\n    \"--query\",\n    \"todo date count files one-line summary\",\n    \"--limit\",\n    \"5\"\n  ],\n  \"stdin\": \"\"\n}",
+                "toolCallId": "call_gdZkHLYF7FtRt9CPsIRxof4x",
+                "toolName": "dispatch",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976026,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588975924,
+            "isError": false,
+            "output": "Wall time: 0.3231 seconds\nOutput:\nNo results for \"todo date count files one-line summary\".\nSearched by keyword only: meaning search was unavailable for this request.\n[exit 0]",
+            "toolCallId": "call_gdZkHLYF7FtRt9CPsIRxof4x",
+            "toolName": "dispatch"
+          },
+          "seq": 1797588896976027,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588980109,
+            "id": "msg_00657b49c1d43c7d016b2507f2519087d0bedffd3269275b70",
+            "historyTie": "YflQPntGaBM0Hi2VFrpCTxU-HbIWkymsvbIY7zc9E4A",
+            "parts": [
+              {
+                "text": "Dispatch has no matching existing record, so I’m proceeding directly. Launching both subagents now: one for `date`, one for `ls | wc -l`; I’ll wait for both before writing the summary.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976028,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588980114,
+            "id": "fc_00657b49c1d43c7d016b2507f3fc6c87d08331055d7345e6fa",
+            "historyTie": "Bck-9CLIh86f9H6hH4PCLPuz_0lurp5DcJWmZuefC1Q",
+            "parts": [
+              {
+                "argsText": "{\n  \"message\": \"In /work/sessions/codex/cwd, run the shell command `date` and return only the exact output line. Do not edit files.\",\n  \"fork_context\": false\n}",
+                "toolCallId": "call_HLTR1du7RM0WXdXWy3o10dfN",
+                "toolName": "spawn_agent",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976029,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588980117,
+            "id": "fc_00657b49c1d43c7d016b2507f3fc8487d09aebb6d85795f6ce",
+            "historyTie": "HAXZz5SMgK6Zx40uNtKN1LLirbku1BpA98xEsZnsoUU",
+            "parts": [
+              {
+                "argsText": "{\n  \"message\": \"In /work/sessions/codex/cwd, run the shell command `ls | wc -l` and return only the exact output line. Do not edit files.\",\n  \"fork_context\": false\n}",
+                "toolCallId": "call_dxqrWNCGzF9E7gjYvlAd2yI7",
+                "toolName": "spawn_agent",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976030,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588980286,
+            "isError": false,
+            "output": "{\"agent_id\":\"01a288a7-119c-77c3-a7b1-075d785dd7c6\",\"nickname\":\"Dewey\"}",
+            "toolCallId": "call_HLTR1du7RM0WXdXWy3o10dfN",
+            "toolName": "spawn_agent"
+          },
+          "seq": 1797588896976031,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588980450,
+            "isError": false,
+            "output": "{\"agent_id\":\"01a288a7-1245-7ae2-b85c-314a8ff2fe06\",\"nickname\":\"Galileo\"}",
+            "toolCallId": "call_dxqrWNCGzF9E7gjYvlAd2yI7",
+            "toolName": "spawn_agent"
+          },
+          "seq": 1797588896976032,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588982344,
+            "id": "msg_00657b49c1d43c7d016b2507f5ad2c87d09471d27b828d030f",
+            "historyTie": "ZtemgAkEKof2qpS2WMGPXpus9tRrfQzeFLccADQ_PYs",
+            "parts": [
+              {
+                "text": "To-do list update: 1) print the date - in progress with Dewey, 2) count the files in this directory - in progress with Galileo, 3) write a one-line summary - pending. Both workers are running independently now.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976033,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588982861,
+            "id": "fc_00657b49c1d43c7d016b2507f64f4487d0af6b0a2947d9d01c",
+            "historyTie": "bKK32hTVYP8zQDwp0Gxl1_cn-pwolTCZYiSiaO3Fi8M",
+            "parts": [
+              {
+                "argsText": "{\n  \"targets\": [\n    \"01a288a7-119c-77c3-a7b1-075d785dd7c6\",\n    \"01a288a7-1245-7ae2-b85c-314a8ff2fe06\"\n  ],\n  \"timeout_ms\": 3600000\n}",
+                "toolCallId": "call_MPjluS5mok18gx9PN0D8AGVQ",
+                "toolName": "wait_agent",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976034,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588983290,
+            "isError": false,
+            "output": "{\"status\":{\"01a288a7-1245-7ae2-b85c-314a8ff2fe06\":{\"completed\":\"0\"}},\"timed_out\":false}",
+            "toolCallId": "call_MPjluS5mok18gx9PN0D8AGVQ",
+            "toolName": "wait_agent"
+          },
+          "seq": 1797588896976035,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588983297,
+            "id": "e:msg_01a288a7-1e01-7020-b9fd-1be754b8003b",
+            "historyTie": "528HuB4c1_V9mlB20yKkpevMHEW6NIhIN4lEZoLozwU",
+            "parts": [
+              {
+                "text": "Codex agent message:",
+                "type": "text"
+              },
+              {
+                "text": "<subagent_notification>\n{\"agent_path\":\"01a288a7-1245-7ae2-b85c-314a8ff2fe06\",\"status\":{\"completed\":\"0\"}}\n</subagent_notification>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976036,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588983299,
+            "id": "e:msg_01a288a7-1e03-7e21-8184-24d3bd382053",
+            "historyTie": "YOVFumLrxv_wXhPXc4HOnZX_JRNaff8xyj7JoBzNJSY",
+            "parts": [
+              {
+                "text": "Codex agent message:",
+                "type": "text"
+              },
+              {
+                "text": "<subagent_notification>\n{\"agent_path\":\"01a288a7-119c-77c3-a7b1-075d785dd7c6\",\"status\":{\"completed\":\"Fri Dec 18 10:16:21 UTC 2026\"}}\n</subagent_notification>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588896976037,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588988889,
+            "id": "msg_00657b49c1d43c7d016b2507fb653487d096defcc3cec0f897",
+            "historyTie": "8Lnb16P_NUa-iEWCOxCslZMs-zAIjwbCGvKwlzQeAqM",
+            "parts": [
+              {
+                "text": "To-do list update: 1) print the date - done (`Fri Dec 18 10:16:21 UTC 2026`), 2) count the files in this directory - done (`0`), 3) write a one-line summary - in progress. Both results are in, so I’m closing the finished agents and then I’ll give the summary.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976038,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588988893,
+            "id": "fc_00657b49c1d43c7d016b2507fcca1887d0be0b8c7cf7cc97f6",
+            "historyTie": "FclFLmuVi-cSvD5uXyMgthdDTTzorw1rQcvt94coFgc",
+            "parts": [
+              {
+                "argsText": "{\n  \"target\": \"01a288a7-119c-77c3-a7b1-075d785dd7c6\"\n}",
+                "toolCallId": "call_iEF661Poaavyt7geAA9fv35Z",
+                "toolName": "close_agent",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976039,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588988897,
+            "id": "fc_00657b49c1d43c7d016b2507fcca2c87d0a3dfe48fbb4b071c",
+            "historyTie": "s_ZL6V2AmyGUaoL-facqeF_oFguqYEidxlCXZOOUHIc",
+            "parts": [
+              {
+                "argsText": "{\n  \"target\": \"01a288a7-1245-7ae2-b85c-314a8ff2fe06\"\n}",
+                "toolCallId": "call_mzXtJJN7imTPejvTC0d0siSv",
+                "toolName": "close_agent",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false
+          },
+          "seq": 1797588896976040,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588989043,
+            "isError": false,
+            "output": "{\"previous_status\":{\"completed\":\"Fri Dec 18 10:16:21 UTC 2026\"}}",
+            "toolCallId": "call_iEF661Poaavyt7geAA9fv35Z",
+            "toolName": "close_agent"
+          },
+          "seq": 1797588896976041,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588989183,
+            "isError": false,
+            "output": "{\"previous_status\":{\"completed\":\"0\"}}",
+            "toolCallId": "call_mzXtJJN7imTPejvTC0d0siSv",
+            "toolName": "close_agent"
+          },
+          "seq": 1797588896976042,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588990842,
+            "id": "msg_00657b49c1d43c7d016b2507fe827887d09608c94faec17a22",
+            "historyTie": "ifHFO1anK6TIzhebYEXjMxqQw_f8KRtZ107XPWfFUls",
+            "parts": [
+              {
+                "text": "At Fri Dec 18 10:16:21 UTC 2026, this directory contained 0 files.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "openai/gpt-5.5"
+          },
+          "seq": 1797588896976043,
+          "v": 1
+        },
+        {
+          "model": "openai/gpt-5.5",
+          "models": ["openai/gpt-5.5"],
+          "reported": true,
+          "thinking": null,
+          "kind": "settings",
+          "seq": 1797588896976009,
+          "v": 1
+        }
+      ],
+      "session_id": "01a288a5-c5e1-7572-8605-83766284f828",
+      "v": 1,
+      "earlier": null,
+      "unwatchedThrough": 1797588896976019
+    }
+  ],
+  "live": [
+    {
+      "model": "openai/gpt-5.5",
+      "models": ["openai/gpt-5.5"],
+      "reported": true,
+      "thinking": null,
+      "kind": "settings",
+      "seq": 1797588896976009,
+      "v": 1
+    },
+    {
+      "kind": "replay-needed",
+      "seq": 1797588896976019,
+      "v": 1
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588968933,
+        "id": "msg_00657b49c1d43c7d016b2507e7898c87d0afa44f74e1eb4117",
+        "historyTie": "aHWLzKRnutwbmY1NkuSdCZR7SjCKy5uHkFuFWSJnWMQ",
+        "parts": [
+          {
+            "text": "To-do list now: 1) print the date - pending, 2) count the files in this directory - pending, 3) write a one-line summary - pending. I’ve got the subagent tool surfaced; I’m just checking the Dispatch record route once before starting the actual two-command work.",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "openai/gpt-5.5"
+      },
+      "seq": 1797588896976020,
+      "v": 1,
+      "publishedAt": 1797588968934,
+      "relayedAt": 1797588968935
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588968936,
+        "id": "tsc_00657b49c1d43c7d016b2507e8932487d0ac1bfe265c8fddc5",
+        "historyTie": "fKHyl9JcZ7SDTuMijAW9WjN5No9HEsmSEAVvKYQMZGM",
+        "parts": [
+          {
+            "argsText": "{\n  \"execution\": \"client\",\n  \"arguments\": {\n    \"query\": \"mcp envoy dispatch issue search\",\n    \"limit\": 8\n  }\n}",
+            "toolCallId": "call_IHSUIB8CWiOk7EqPd0p4gGbT",
+            "toolName": "tool_search",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false
+      },
+      "seq": 1797588896976021,
+      "v": 1,
+      "publishedAt": 1797588968938,
+      "relayedAt": 1797588968939
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588968946,
+        "isError": false,
+        "output": "{\"status\":\"completed\",\"execution\":\"client\",\"tools\":[{\"type\":\"namespace\",\"name\":\"mcp__envoy\",\"description\":\"Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch.\",\"tools\":[{\"type\":\"function\",\"name\":\"dispatch\",\"description\":\"Runs an allowed `dispatch` command as this session, outside Codex's sandbox. Pass the words after `dispatch` as `args` (for example [\\\"read\\\", \\\"--issue\\\", \\\"LEGION-3\\\"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `[\\\"--help\\\"]` lists the commands. Answers with what the command printed and its exit code. It runs only the Dispatch commands that start no process the caller names, change no shared sign-in, write no caller-named host file, and act as this session (`dispatch proxy` and `dispatch login` are refused here and belong in a terminal; `dispatch api` sends GET only, with no `--method`; `dispatch result` runs without `--project`). A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch answers without `needs_change` (a Dispatch older than the command), or when their write's answer is lost. It exits 2 on a usage error or a session or configuration it cannot use. This tool is part of plugin `Envoy`.\",\"strict\":false,\"defer_loading\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"args\":{\"type\":\"array\",\"description\":\"The command's words after `dispatch`.\",\"items\":{\"type\":\"string\"}},\"stdin\":{\"type\":\"string\",\"description\":\"What the command reads on standard input, where a flag says `-`.\"}},\"required\":[\"args\"]}},{\"type\":\"function\",\"name\":\"envoy_role_get\",\"description\":\"Get the holder of a named Envoy role, with its holder_state and the holder's last_seen. A holder that is only unresponsive still holds the role: nothing a lookup does releases its claim, and only a gone holder leaves the role unheld. A session is live, unresponsive or gone, by how long ago it last registered: live within 5 minutes, unresponsive after that and within an hour, gone past the hour or with no record at all. An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. Start no replacement for it and take no claim from it until it is gone, or until 20 minutes have passed since its last_seen, the time of its last registration. A session named with no state is live. A send answered with state stopped means that session is not running: the message is stored for it and reaches it if it runs again within 72 hours, and nothing of its claims changes. A send answered with state no_receiver means that session runs but takes no message into its conversation now, as a Claude Code terminal with no mod does: the message is stored for it and reaches it if it takes messages within 72 hours. This tool is part of plugin `Envoy`.\",\"strict\":false,\"defer_loading\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"role\":{\"type\":\"string\"}},\"required\":[\"role\"],\"additionalProperties\":false}},{\"type\":\"function\",\"name\":\"envoy_sessions\",\"description\":\"List the Envoy sessions that are live or unresponsive; a gone session is listed by neither. Filter by optional machine, directory, or title. Each row carries its state and its last_seen, the epoch milliseconds of its last registration. A session is live, unresponsive or gone, by how long ago it last registered: live within 5 minutes, unresponsive after that and within an hour, gone past the hour or with no record at all. An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. Start no replacement for it and take no claim from it until it is gone, or until 20 minutes have passed since its last_seen, the time of its last registration. A session named with no state is live. A send answered with state stopped means that session is not running: the message is stored for it and reaches it if it runs again within 72 hours, and nothing of its claims changes. A send answered with state no_receiver means that session runs but takes no message into its conversation now, as a Claude Code terminal with no mod does: the message is stored for it and reaches it if it takes messages within 72 hours. This tool is part of plugin `Envoy`.\",\"strict\":false,\"defer_loading\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"dir\":{\"type\":\"string\"},\"machine\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"additionalProperties\":false}},{\"type\":\"function\",\"name\":\"envoy_subscribe\",\"description\":\"Subscribe this session to Envoy notification topics. If no stream subject captures a notifications. topic yet, the listener returns a warning for it. The warning tells if the listener registered the topic. You receive nothing on that topic until a stream subject captures it. To receive what agents publish, subscribe to a notifications.team.<name> topic. Every notification topic is stored (agent, dispatch, github, slack, legion, ghostwispr, whatsapp, team; a role message reaches its holder as a stored copy on the holder's agent topic), and reaches each subscribed session once from the durable consumer its listener relays to it, also one that was away or restarted. A 200 means the stream stored the message for each subscribed session's consumer, not that any recipient has read it. Topic guide (all are under notifications.): agent.<session_id> (subscribe: own inbox); role.<role> (publish-to; holders claim via envoy_role_set). > matches one or more trailing tokens and does not match the base subject. Envoy registers the concrete base when you subscribe to <subject>.>, so the recommended default remains github.<owner>.<repo>.pr.<n>.>. <owner> and <repo> are one token each, with every dot in the name written _ (sjawhar/.github is github.sjawhar._github; acme/site.io is github.acme.site_io), and a topic spelled with the dot receives nothing. Default PR subscription: github.<owner>.<repo>.pr.<n>.> (it receives the quiet PR family): pr.<n> (lifecycle: opened/synchronize/closed/dequeued; closed carries merged, merge_commit_sha, merged_by, head_sha; dequeued carries reason, GitHub's word for why the PR left the merge queue, and auto_merge_enabled and auto_merge_disabled carry GitHub's reason too), pr.<n>.comment, pr.<n>.review, pr.<n>.mention, pr.<n>.checks (one settlement event per commit whose checks settle, the head or not, naming its sha: passed/failed/cancelled/skipped check runs with failing names and URLs, check_runs, each check's latest run as {name, id, conclusion, app_id} with conclusion GitHub's own word for that run where one is recorded (for example success, skipped, neutral or timed_out; a skipped check ran nothing on that commit) and app_id the id of the GitHub App that posted it where one is recorded, and statuses, each commit status as {context, state, created_at} with state success, failure or error and created_at the time GitHub created it, left out when none is recorded; for each context keep the entry with the later created_at, and keep a context that a settlement leaves out as it was; re-fires with superseded_settlement: \\\"true\\\" when new runs appear, or a commit status is new or changes state, for the same commit). Other GitHub: issue.<n>, issue.<n>.comment, issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only runs without an associated PR); slack.<team>.<channel>.message|mention and slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<ses\n… truncated",
+        "toolCallId": "call_IHSUIB8CWiOk7EqPd0p4gGbT",
+        "toolName": "tool_search"
+      },
+      "seq": 1797588896976022,
+      "v": 1,
+      "publishedAt": 1797588968947,
+      "relayedAt": 1797588968949
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588970670,
+        "id": "fc_00657b49c1d43c7d016b2507ea46ec87d0827fa34f7b808952",
+        "historyTie": "lrZdcKJxzPN8_YHa5_V_u3uXp7WmQUsZBkxN11LJc-Y",
+        "parts": [
+          {
+            "argsText": "{\n  \"args\": [\n    \"search\",\n    \"todo date count files one-line summary\"\n  ],\n  \"stdin\": \"\"\n}",
+            "toolCallId": "call_eqoNoSJLSEndNk9bofpFKffe",
+            "toolName": "dispatch",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false
+      },
+      "seq": 1797588896976023,
+      "v": 1,
+      "publishedAt": 1797588970672,
+      "relayedAt": 1797588970673
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588971053,
+        "isError": false,
+        "output": "Wall time: 0.2155 seconds\nOutput:\ndispatch search was not called: 1 problem\n- unexpected argument 'todo date count files one-line summary': every value follows its flag\n- Allowed flags: --query, --query-file, --project, --project-file, --kind, --limit, --offset, --as-of, --as-of-file, --help, --dry-run\n- Example: dispatch search --query astrolabe\n[exit 2]",
+        "toolCallId": "call_eqoNoSJLSEndNk9bofpFKffe",
+        "toolName": "dispatch"
+      },
+      "seq": 1797588896976024,
+      "v": 1,
+      "publishedAt": 1797588971054,
+      "relayedAt": 1797588971055
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588975158,
+        "id": "msg_00657b49c1d43c7d016b2507ee79e487d0ba6f237fc04eeabb",
+        "historyTie": "2N8j_0JZcRGJLd5YJgrVVgtZ7M0tNHw_tMc5ulTM8UE",
+        "parts": [
+          {
+            "text": "The first Dispatch search call had the query in the wrong argument shape, so I’m correcting that usage error once. To-do list remains: 1) date - pending, 2) file count - pending, 3) summary - pending.",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "openai/gpt-5.5"
+      },
+      "seq": 1797588896976025,
+      "v": 1,
+      "publishedAt": 1797588975171,
+      "relayedAt": 1797588975172
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588975481,
+        "id": "fc_00657b49c1d43c7d016b2507ef1e0087d084d5b362c7f22415",
+        "historyTie": "9sNBz_q4DWlWGV3vRJGEsZReLpp8aKkFmH0XdIX3ah4",
+        "parts": [
+          {
+            "argsText": "{\n  \"args\": [\n    \"search\",\n    \"--query\",\n    \"todo date count files one-line summary\",\n    \"--limit\",\n    \"5\"\n  ],\n  \"stdin\": \"\"\n}",
+            "toolCallId": "call_gdZkHLYF7FtRt9CPsIRxof4x",
+            "toolName": "dispatch",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false
+      },
+      "seq": 1797588896976026,
+      "v": 1,
+      "publishedAt": 1797588975482,
+      "relayedAt": 1797588975483
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588975924,
+        "isError": false,
+        "output": "Wall time: 0.3231 seconds\nOutput:\nNo results for \"todo date count files one-line summary\".\nSearched by keyword only: meaning search was unavailable for this request.\n[exit 0]",
+        "toolCallId": "call_gdZkHLYF7FtRt9CPsIRxof4x",
+        "toolName": "dispatch"
+      },
+      "seq": 1797588896976027,
+      "v": 1,
+      "publishedAt": 1797588975926,
+      "relayedAt": 1797588975927
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588980109,
+        "id": "msg_00657b49c1d43c7d016b2507f2519087d0bedffd3269275b70",
+        "historyTie": "YflQPntGaBM0Hi2VFrpCTxU-HbIWkymsvbIY7zc9E4A",
+        "parts": [
+          {
+            "text": "Dispatch has no matching existing record, so I’m proceeding directly. Launching both subagents now: one for `date`, one for `ls | wc -l`; I’ll wait for both before writing the summary.",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "openai/gpt-5.5"
+      },
+      "seq": 1797588896976028,
+      "v": 1,
+      "publishedAt": 1797588980110,
+      "relayedAt": 1797588980111
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588980114,
+        "id": "fc_00657b49c1d43c7d016b2507f3fc6c87d08331055d7345e6fa",
+        "historyTie": "Bck-9CLIh86f9H6hH4PCLPuz_0lurp5DcJWmZuefC1Q",
+        "parts": [
+          {
+            "argsText": "{\n  \"message\": \"In /work/sessions/codex/cwd, run the shell command `date` and return only the exact output line. Do not edit files.\",\n  \"fork_context\": false\n}",
+            "toolCallId": "call_HLTR1du7RM0WXdXWy3o10dfN",
+            "toolName": "spawn_agent",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false
+      },
+      "seq": 1797588896976029,
+      "v": 1,
+      "publishedAt": 1797588980115,
+      "relayedAt": 1797588980116
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588980117,
+        "id": "fc_00657b49c1d43c7d016b2507f3fc8487d09aebb6d85795f6ce",
+        "historyTie": "HAXZz5SMgK6Zx40uNtKN1LLirbku1BpA98xEsZnsoUU",
+        "parts": [
+          {
+            "argsText": "{\n  \"message\": \"In /work/sessions/codex/cwd, run the shell command `ls | wc -l` and return only the exact output line. Do not edit files.\",\n  \"fork_context\": false\n}",
+            "toolCallId": "call_dxqrWNCGzF9E7gjYvlAd2yI7",
+            "toolName": "spawn_agent",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false
+      },
+      "seq": 1797588896976030,
+      "v": 1,
+      "publishedAt": 1797588980117,
+      "relayedAt": 1797588980118
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588980286,
+        "isError": false,
+        "output": "{\"agent_id\":\"01a288a7-119c-77c3-a7b1-075d785dd7c6\",\"nickname\":\"Dewey\"}",
+        "toolCallId": "call_HLTR1du7RM0WXdXWy3o10dfN",
+        "toolName": "spawn_agent"
+      },
+      "seq": 1797588896976031,
+      "v": 1,
+      "publishedAt": 1797588980288,
+      "relayedAt": 1797588980288
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588980450,
+        "isError": false,
+        "output": "{\"agent_id\":\"01a288a7-1245-7ae2-b85c-314a8ff2fe06\",\"nickname\":\"Galileo\"}",
+        "toolCallId": "call_dxqrWNCGzF9E7gjYvlAd2yI7",
+        "toolName": "spawn_agent"
+      },
+      "seq": 1797588896976032,
+      "v": 1,
+      "publishedAt": 1797588980451,
+      "relayedAt": 1797588980452
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588982344,
+        "id": "msg_00657b49c1d43c7d016b2507f5ad2c87d09471d27b828d030f",
+        "historyTie": "ZtemgAkEKof2qpS2WMGPXpus9tRrfQzeFLccADQ_PYs",
+        "parts": [
+          {
+            "text": "To-do list update: 1) print the date - in progress with Dewey, 2) count the files in this directory - in progress with Galileo, 3) write a one-line summary - pending. Both workers are running independently now.",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "openai/gpt-5.5"
+      },
+      "seq": 1797588896976033,
+      "v": 1,
+      "publishedAt": 1797588982345,
+      "relayedAt": 1797588982346
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588982861,
+        "id": "fc_00657b49c1d43c7d016b2507f64f4487d0af6b0a2947d9d01c",
+        "historyTie": "bKK32hTVYP8zQDwp0Gxl1_cn-pwolTCZYiSiaO3Fi8M",
+        "parts": [
+          {
+            "argsText": "{\n  \"targets\": [\n    \"01a288a7-119c-77c3-a7b1-075d785dd7c6\",\n    \"01a288a7-1245-7ae2-b85c-314a8ff2fe06\"\n  ],\n  \"timeout_ms\": 3600000\n}",
+            "toolCallId": "call_MPjluS5mok18gx9PN0D8AGVQ",
+            "toolName": "wait_agent",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false
+      },
+      "seq": 1797588896976034,
+      "v": 1,
+      "publishedAt": 1797588982861,
+      "relayedAt": 1797588982863
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588983290,
+        "isError": false,
+        "output": "{\"status\":{\"01a288a7-1245-7ae2-b85c-314a8ff2fe06\":{\"completed\":\"0\"}},\"timed_out\":false}",
+        "toolCallId": "call_MPjluS5mok18gx9PN0D8AGVQ",
+        "toolName": "wait_agent"
+      },
+      "seq": 1797588896976035,
+      "v": 1,
+      "publishedAt": 1797588983291,
+      "relayedAt": 1797588983294
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588983297,
+        "id": "e:msg_01a288a7-1e01-7020-b9fd-1be754b8003b",
+        "historyTie": "528HuB4c1_V9mlB20yKkpevMHEW6NIhIN4lEZoLozwU",
+        "parts": [
+          {
+            "text": "Codex agent message:",
+            "type": "text"
+          },
+          {
+            "text": "<subagent_notification>\n{\"agent_path\":\"01a288a7-1245-7ae2-b85c-314a8ff2fe06\",\"status\":{\"completed\":\"0\"}}\n</subagent_notification>",
+            "type": "text"
+          }
+        ],
+        "role": "user",
+        "streaming": false
+      },
+      "seq": 1797588896976036,
+      "v": 1,
+      "publishedAt": 1797588983298,
+      "relayedAt": 1797588983300
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588983299,
+        "id": "e:msg_01a288a7-1e03-7e21-8184-24d3bd382053",
+        "historyTie": "YOVFumLrxv_wXhPXc4HOnZX_JRNaff8xyj7JoBzNJSY",
+        "parts": [
+          {
+            "text": "Codex agent message:",
+            "type": "text"
+          },
+          {
+            "text": "<subagent_notification>\n{\"agent_path\":\"01a288a7-119c-77c3-a7b1-075d785dd7c6\",\"status\":{\"completed\":\"Fri Dec 18 10:16:21 UTC 2026\"}}\n</subagent_notification>",
+            "type": "text"
+          }
+        ],
+        "role": "user",
+        "streaming": false
+      },
+      "seq": 1797588896976037,
+      "v": 1,
+      "publishedAt": 1797588983300,
+      "relayedAt": 1797588983302
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588988889,
+        "id": "msg_00657b49c1d43c7d016b2507fb653487d096defcc3cec0f897",
+        "historyTie": "8Lnb16P_NUa-iEWCOxCslZMs-zAIjwbCGvKwlzQeAqM",
+        "parts": [
+          {
+            "text": "To-do list update: 1) print the date - done (`Fri Dec 18 10:16:21 UTC 2026`), 2) count the files in this directory - done (`0`), 3) write a one-line summary - in progress. Both results are in, so I’m closing the finished agents and then I’ll give the summary.",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "openai/gpt-5.5"
+      },
+      "seq": 1797588896976038,
+      "v": 1,
+      "publishedAt": 1797588988890,
+      "relayedAt": 1797588988892
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588988893,
+        "id": "fc_00657b49c1d43c7d016b2507fcca1887d0be0b8c7cf7cc97f6",
+        "historyTie": "FclFLmuVi-cSvD5uXyMgthdDTTzorw1rQcvt94coFgc",
+        "parts": [
+          {
+            "argsText": "{\n  \"target\": \"01a288a7-119c-77c3-a7b1-075d785dd7c6\"\n}",
+            "toolCallId": "call_iEF661Poaavyt7geAA9fv35Z",
+            "toolName": "close_agent",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false
+      },
+      "seq": 1797588896976039,
+      "v": 1,
+      "publishedAt": 1797588988894,
+      "relayedAt": 1797588988895
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588988897,
+        "id": "fc_00657b49c1d43c7d016b2507fcca2c87d0a3dfe48fbb4b071c",
+        "historyTie": "s_ZL6V2AmyGUaoL-facqeF_oFguqYEidxlCXZOOUHIc",
+        "parts": [
+          {
+            "argsText": "{\n  \"target\": \"01a288a7-1245-7ae2-b85c-314a8ff2fe06\"\n}",
+            "toolCallId": "call_mzXtJJN7imTPejvTC0d0siSv",
+            "toolName": "close_agent",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false
+      },
+      "seq": 1797588896976040,
+      "v": 1,
+      "publishedAt": 1797588988897,
+      "relayedAt": 1797588988899
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588989043,
+        "isError": false,
+        "output": "{\"previous_status\":{\"completed\":\"Fri Dec 18 10:16:21 UTC 2026\"}}",
+        "toolCallId": "call_iEF661Poaavyt7geAA9fv35Z",
+        "toolName": "close_agent"
+      },
+      "seq": 1797588896976041,
+      "v": 1,
+      "publishedAt": 1797588989044,
+      "relayedAt": 1797588989044
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588989183,
+        "isError": false,
+        "output": "{\"previous_status\":{\"completed\":\"0\"}}",
+        "toolCallId": "call_mzXtJJN7imTPejvTC0d0siSv",
+        "toolName": "close_agent"
+      },
+      "seq": 1797588896976042,
+      "v": 1,
+      "publishedAt": 1797588989184,
+      "relayedAt": 1797588989184
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588990842,
+        "id": "msg_00657b49c1d43c7d016b2507fe827887d09608c94faec17a22",
+        "historyTie": "ifHFO1anK6TIzhebYEXjMxqQw_f8KRtZ107XPWfFUls",
+        "parts": [
+          {
+            "text": "At Fri Dec 18 10:16:21 UTC 2026, this directory contained 0 files.",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "openai/gpt-5.5"
+      },
+      "seq": 1797588896976043,
+      "v": 1,
+      "publishedAt": 1797588990843,
+      "relayedAt": 1797588990844
+    }
+  ]
+}

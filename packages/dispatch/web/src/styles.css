@@ -557,7 +557,8 @@ html[data-issue-page-drawn] {
 @media (width < 80rem) {
   input,
   select,
-  textarea {
+  textarea,
+  [data-field-words] {
     font-size: 1rem;
   }
 

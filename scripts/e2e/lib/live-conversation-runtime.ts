@@ -42,6 +42,11 @@ export type Rig = {
   nativeModelUrl?: string;
   stackPid: number;
   dispatchLog: string;
+  mainUrl?: string;
+  mainDispatchLog?: string;
+  mainDispatchSha256?: string;
+  mainWebSha256?: string;
+  pluginsRevision?: string;
   manifest: string;
   launches: { pi: number; cc: number };
   pi: Runtime;
@@ -197,18 +202,30 @@ export class Journal {
   private partial = "";
   private readonly decoder = new TextDecoder();
   private readonly rows: TranscriptRow[] = [];
+  private readonly ends: number[] = [];
+  private readonly first: number;
   private reading: Promise<TranscriptRow[]> | undefined;
 
   constructor(
-    private readonly path: string,
+    readonly path: string,
     private offset = 0
-  ) {}
+  ) {
+    this.first = offset;
+  }
 
   read(): Promise<TranscriptRow[]> {
     this.reading ??= this.append().finally(() => {
       this.reading = undefined;
     });
     return this.reading;
+  }
+
+  startOf(line: number): number {
+    const start = line === 1 ? this.first : this.ends[line - 2];
+    if (start === undefined || line > this.ends.length) {
+      throw new Error(`The journal has read no row ${line}`);
+    }
+    return start;
   }
 
   private async append(): Promise<TranscriptRow[]> {
@@ -231,7 +248,10 @@ export class Journal {
     }
     const lines = (this.partial + chunk).split("\n");
     this.partial = lines.pop() ?? "";
-    for (const line of lines) this.rows.push({ ...readObject(line), line: this.rows.length + 1 });
+    for (const line of lines) {
+      this.rows.push({ ...readObject(line), line: this.rows.length + 1 });
+      this.ends.push((this.ends.at(-1) ?? this.first) + Buffer.byteLength(line) + 1);
+    }
     return this.rows;
   }
 }
@@ -427,6 +447,57 @@ export function claudeInput(
       return promise;
     },
     30000,
+    signal
+  );
+}
+
+export function watchPaneInputs(
+  socketPath: string,
+  signal: AbortSignal
+): Promise<{ lines: ReadonlyMap<string, string>; close: () => void }> {
+  const id = crypto.randomUUID();
+  return within(
+    "the Claude Code bridge to accept an inputs watch",
+    ({ signal }) => {
+      const lines = new Map<string, string>();
+      const { promise, resolve, reject } = Promise.withResolvers<{
+        lines: ReadonlyMap<string, string>;
+        close: () => void;
+      }>();
+      const socket = createConnection({ path: socketPath, signal }, () =>
+        socket.write(`${JSON.stringify({ id, kind: "inputs" })}\n`)
+      );
+      const close = () => socket.destroy();
+      let accepted = false;
+      let pending = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        pending += chunk;
+        for (let end = pending.indexOf("\n"); end !== -1; end = pending.indexOf("\n")) {
+          const answer = readObject(pending.slice(0, end));
+          pending = pending.slice(end + 1);
+          if (answer.id !== id) continue;
+          if (!accepted) {
+            accepted = answer.ok === true;
+            if (accepted) resolve({ lines, close });
+            else {
+              close();
+              reject(new Error("The Claude Code bridge refused the inputs watch"));
+            }
+            continue;
+          }
+          const uuid = text(answer.uuid);
+          const line = text(answer.line);
+          if (answer.source === "inbox" && uuid !== "" && line !== "") lines.set(uuid, line);
+        }
+      });
+      socket.once("error", () => reject(new Error("Claude Code's inbox connection failed")));
+      socket.once("close", () =>
+        reject(new Error("The Claude Code bridge closed the inputs watch before accepting it"))
+      );
+      return promise;
+    },
+    15000,
     signal
   );
 }

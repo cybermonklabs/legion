@@ -1,12 +1,12 @@
-import type { CodeHighlighter, CodeToken } from "@legion/proof-editor";
-import type { HighlightAnswer, HighlightRequest } from "./code-highlighting.worker";
+import type { CodeToken } from "@legion/proof-editor";
+import type { HighlightAnswer, HighlightRequest, HighlightToken } from "./code-highlighting.worker";
 import { type CodeLanguage, codeLanguage } from "./code-languages";
 import { drawnSources } from "./drawn-sources";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 const CACHE_LIMIT = 32;
 const HIGHLIGHT_JOB_LIMIT_MS = 6000;
-const tokensBySource = new Map<string, readonly CodeToken[]>();
+const tokensBySource = new Map<string, readonly HighlightToken[]>();
 const loadedLanguages = new Set<CodeLanguage>();
 let priorLanguages: CodeLanguage[] | undefined;
 const noHighlight = () => undefined;
@@ -23,7 +23,7 @@ interface HighlightJob extends WorkerJob {
 const highlighting = new WorkerQueue<
   HighlightJob,
   HighlightAnswer,
-  readonly CodeToken[] | undefined
+  readonly HighlightToken[] | undefined
 >({
   stopAnAbandonedJob: false,
   answerOf(job, reply) {
@@ -58,7 +58,13 @@ const highlighting = new WorkerQueue<
   withoutTheWorker: noHighlight,
 });
 
-export const requestCodeHighlighting: CodeHighlighter = (text, info, draw) => {
+type StructuredHighlighter = (
+  text: string,
+  info: string,
+  draw: (tokens: readonly HighlightToken[] | undefined) => void
+) => () => void;
+
+export const requestCodeHighlighting: StructuredHighlighter = (text, info, draw) => {
   const language = codeLanguage(info);
   if (language === undefined) {
     draw(undefined);

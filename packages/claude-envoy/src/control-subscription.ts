@@ -4,6 +4,7 @@ import {
   type AgentStreamInterrupt,
   type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
+  parseAgentStreamControlMessage,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
 } from "@legion/contracts"
@@ -98,8 +99,9 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
               continue
             }
           }
-          if (request.type !== "replay" && request.type !== "watch") continue
-          const answer = options.answer(request, reply !== undefined, forSession)
+          const control = parseAgentStreamControlMessage(parsed)
+          if (control === null) continue
+          const answer = options.answer(control, reply !== undefined, forSession)
           if (reply === undefined || answer === undefined) continue
           if (typeof answer === "string") send(reply, answer)
           else void answer.then((value) => send(reply, value)).catch(warnControl)

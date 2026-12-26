@@ -10,7 +10,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { drawCodeHighlights } from "./code-highlighting";
-import { codeLanguage } from "./code-languages";
+import { fileLanguage } from "./code-languages";
 import { drawnSources } from "./drawn-sources";
 import { decorationWouldInterrupt } from "./idle-decoration";
 import { decodedSegment } from "./page-routes";
@@ -158,28 +158,6 @@ export function gitHubSnippetHeader(
     commit: snippet.commit.slice(0, 7),
     commitId: snippet.commit,
   };
-}
-
-const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
-  cc: "cpp",
-  cjs: "javascript",
-  cxx: "cpp",
-  h: "c",
-  hh: "cpp",
-  hpp: "cpp",
-  jsx: "javascript",
-  mjs: "javascript",
-  mts: "typescript",
-  tsx: "typescript",
-};
-
-export function fileLanguage(path: string): string {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0) return "";
-  const extension = name.slice(dot + 1).toLowerCase();
-  const language = EXTENSION_LANGUAGES[extension] ?? extension;
-  return codeLanguage(language) === undefined ? "" : language;
 }
 
 export function gitHubSnippetFigure(

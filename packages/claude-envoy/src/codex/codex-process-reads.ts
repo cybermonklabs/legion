@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { processReads, procStarted } from "../session-identity"
 
 const PS_ENV = { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" } as const
@@ -135,4 +136,33 @@ export function processStarted(
 
 export async function processStartedLater(pid: number): Promise<string | undefined> {
   return procStarted(pid) ?? psStarted(await psLater("lstart", pid), () => {})
+}
+
+const PS_START = /^\w{3} (\w{3}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+export function processStartedAt(pid: number): number | undefined {
+  const ticks = Number(procStarted(pid))
+  if (Number.isSafeInteger(ticks)) {
+    try {
+      const uptime = Number(readFileSync(`${processReads.proc}/uptime`, "utf8").split(" ")[0])
+      if (Number.isFinite(uptime)) return Math.round(Date.now() - uptime * 1_000) + ticks * 10
+    } catch {
+      return undefined
+    }
+  }
+  const ps = psNow("lstart", pid)
+  const start = "stdout" in ps ? PS_START.exec(ps.stdout) : null
+  if (start === null) return undefined
+  const [, month = "", day, hours, minutes, seconds, year] = start
+  const monthIndex = MONTHS.indexOf(month)
+  if (monthIndex === -1) return undefined
+  return Date.UTC(
+    Number(year),
+    monthIndex,
+    Number(day),
+    Number(hours),
+    Number(minutes),
+    Number(seconds),
+  )
 }

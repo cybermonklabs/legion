@@ -45,6 +45,10 @@ _TIMEOUT = [
 
 _ENVOY = "extensions/envoy.test.ts"
 
+_LIFECYCLE_MODEL = "extensions/agent-stream-lifecycle-model.test.ts"
+
+_LIFECYCLE_GENERATED = "Oh My Pi.s subagent lifecycle, under generated interleavings "
+
 _ENVOY_HOST_SWITCHES = "envoy OMP extension every host switch against every establishment stage "
 
 _ENVOY_A_ROWS = "envoy OMP extension a (?!person.s direct message )"
@@ -97,6 +101,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _OMP + [
             _ENVOY,
+            _LIFECYCLE_MODEL,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
         ],
@@ -192,6 +197,39 @@ bun_test(
     data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
     script = None,
     tools = ["tar"],
+)
+
+bun_test(
+    name = "bun_test_lifecycle_model_first_seeds",
+    size = "small",
+    srcs = [_LIFECYCLE_MODEL],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'^%s'" % _LIFECYCLE_GENERATED,
+    ],
+    data = _TEST_DATA,
+    env = {
+        "LIFECYCLE_RUNS": "300",
+        "LIFECYCLE_SEED": "20261220",
+    },
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:1100"],
+)
+
+bun_test(
+    name = "bun_test_lifecycle_model",
+    size = "small",
+    srcs = [_LIFECYCLE_MODEL],
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    env = {
+        "LIFECYCLE_RUNS": "300",
+        "LIFECYCLE_SEED": "20261520",
+    },
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:1100"],
 )
 
 bun_script_test(
@@ -377,4 +415,10 @@ workspace_sources(name = "tree")
 exports_files(
     ["ARCHITECTURE.md"],
     visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch_web",
+    srcs = ["test/fixtures/failed-reply.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )

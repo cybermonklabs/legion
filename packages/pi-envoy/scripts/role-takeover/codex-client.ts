@@ -63,6 +63,33 @@ function writeWhole(file: string, text: string): void {
   renameSync(temporary, file);
 }
 
+async function handOver(
+  thread: string,
+  message: string,
+  clientId: string
+): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  mkdirSync(queueDirectory, { recursive: true, mode: 0o700 });
+  const name = `${Date.now()}-${randomBytes(4).toString("hex")}`;
+  writeWhole(join(queueDirectory, `${name}.json`), JSON.stringify({ thread, message, clientId }));
+  const answerFile = join(queueDirectory, `${name}.answer`);
+  for (;;) {
+    if (existsSync(answerFile)) {
+      return JSON.parse(readFileSync(answerFile, "utf8")) as {
+        readonly ok: boolean;
+        readonly error?: string;
+      };
+    }
+    let taker: { readonly pid?: unknown; readonly started?: unknown } = {};
+    try {
+      taker = JSON.parse(readFileSync(takerFile, "utf8"));
+    } catch {}
+    if (typeof taker.pid !== "number" || startOf(taker.pid) !== taker.started) {
+      return { error: `no codex session is running for thread ${thread}`, ok: false };
+    }
+    await Bun.sleep(QUEUE_POLL_MS);
+  }
+}
+
 async function queue(args: readonly string[]): Promise<never> {
   const clientId = Bun.randomUUIDv7();
   let thread: string | undefined;
@@ -77,37 +104,57 @@ async function queue(args: readonly string[]): Promise<never> {
     process.stderr.write("codex queue: --thread and --message are required\n");
     return await exitProcess(2, QUEUE_EXIT_FLUSH_MS);
   }
-  mkdirSync(queueDirectory, { recursive: true, mode: 0o700 });
-  const name = `${Date.now()}-${randomBytes(4).toString("hex")}`;
-  writeWhole(join(queueDirectory, `${name}.json`), JSON.stringify({ thread, message, clientId }));
-  const answerFile = join(queueDirectory, `${name}.answer`);
-  for (;;) {
-    if (existsSync(answerFile)) {
-      const said = JSON.parse(readFileSync(answerFile, "utf8")) as {
-        readonly ok: boolean;
-        readonly error?: string;
-      };
-      if (said.ok) {
-        process.stdout.write(`Queued message for thread ${thread}.\n`);
-        return await exitProcess(0, QUEUE_EXIT_FLUSH_MS);
-      }
-      process.stderr.write(`codex queue: ${said.error ?? "refused"}\n`);
-      return await exitProcess(1, QUEUE_EXIT_FLUSH_MS);
-    }
-    let taker: { readonly pid?: unknown; readonly started?: unknown } = {};
-    try {
-      taker = JSON.parse(readFileSync(takerFile, "utf8"));
-    } catch {}
-    if (typeof taker.pid !== "number" || startOf(taker.pid) !== taker.started) {
-      process.stderr.write(`codex queue: no codex session is running for thread ${thread}\n`);
-      return await exitProcess(1, QUEUE_EXIT_FLUSH_MS);
-    }
-    await Bun.sleep(QUEUE_POLL_MS);
+  const said = await handOver(thread, message, clientId);
+  if (said.ok) {
+    process.stdout.write(`Queued message for thread ${thread}.\n`);
+    return await exitProcess(0, QUEUE_EXIT_FLUSH_MS);
   }
+  process.stderr.write(`codex queue: ${said.error ?? "refused"}\n`);
+  return await exitProcess(1, QUEUE_EXIT_FLUSH_MS);
+}
+
+function appServer(): Promise<never> {
+  const { promise } = Promise.withResolvers<never>();
+  let buffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk: string) => {
+    buffer += chunk;
+    for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
+      const message = JSON.parse(buffer.slice(0, at)) as {
+        readonly id?: number | string;
+        readonly method?: string;
+        readonly params?: {
+          readonly threadId?: string;
+          readonly clientUserMessageId?: string;
+          readonly input?: readonly { readonly text?: string }[];
+        };
+      };
+      buffer = buffer.slice(at + 1);
+      if (message.id === undefined) continue;
+      const reply = (answer: object): void => {
+        process.stdout.write(`${JSON.stringify({ id: message.id, jsonrpc: "2.0", ...answer })}\n`);
+      };
+      if (message.method !== "thread/queue/add") {
+        reply({ result: {} });
+        continue;
+      }
+      const { threadId = "", clientUserMessageId = "", input = [] } = message.params ?? {};
+      void handOver(threadId, input[0]?.text ?? "", clientUserMessageId).then((said) =>
+        reply(
+          said.ok
+            ? { result: { queuedSubmission: { clientUserMessageId, id: randomUUID(), input } } }
+            : { error: { code: -32600, message: said.error ?? "refused" } }
+        )
+      );
+    }
+  });
+  process.stdin.on("end", () => process.exit(0));
+  return promise;
 }
 
 const argv = process.argv.slice(2);
 if (argv[0] === "queue") await queue(argv.slice(1));
+if (argv[0] === "app-server") await appServer();
 
 const options = new Map<string, string>();
 for (let index = 0; index < argv.length; index += 2) {

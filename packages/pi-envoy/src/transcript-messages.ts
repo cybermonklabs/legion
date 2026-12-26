@@ -1,7 +1,16 @@
-import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
-import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
+import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_TOOL_LIMITS,
+  capAgentStreamLine,
+  capAgentStreamList,
+  capAgentStreamText,
+} from "@legion/contracts";
+import { type AgentStreamEvent, failedReplyEvent } from "@legion/pi-shared/agent-stream";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
+import type { ReplyIndex } from "./omp-call-records";
+import { asyncResultChildren } from "./omp-jobs";
+import { discardedEntryId, droppedReply, retryStamps, stampsReplies } from "./retried-replies";
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
@@ -233,6 +242,50 @@ export function runtimeTranscriptOrder(
     }
   }
   return { entries, end: branch.length };
+}
+
+export type TranscriptGain =
+  | { readonly kind: "replace"; readonly branch: readonly unknown[] }
+  | {
+      readonly kind: "fill";
+      readonly branch: readonly unknown[];
+      readonly end: number;
+    }
+  | {
+      readonly kind: "append";
+      readonly branch: readonly unknown[];
+      readonly end: number;
+      readonly entries: readonly unknown[];
+    };
+
+export function transcriptGain(
+  branch: readonly unknown[],
+  previous: string | undefined,
+  settled: boolean
+): TranscriptGain | undefined {
+  if (transcriptEntryId(branch.at(-1)) === previous) return undefined;
+  const read =
+    previous === undefined
+      ? -1
+      : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
+  const dropped =
+    read === -1 && previous !== undefined
+      ? branch.findLastIndex((entry) => discardedEntryId(entry) === previous)
+      : -1;
+  const from = dropped === -1 ? read : dropped - 1;
+  let replace = previous !== undefined && from === -1;
+  for (let index = from + 1; !replace && index < branch.length; index += 1) {
+    replace = fields(branch[index])?.type === "reset_boundary";
+  }
+  if (replace) return { branch, kind: "replace" };
+  const order = runtimeTranscriptOrder(branch, from + 1, settled);
+  const end = order?.end ?? branch.length;
+  if (from === -1) return { branch, end, kind: "fill" };
+  const entries: unknown[] = [];
+  for (let index = from + 1; index < end; index += 1) {
+    entries.push(order === undefined ? branch[index] : order.entries[index - from - 1]);
+  }
+  return { branch, end, entries, kind: "append" };
 }
 
 function isDisplayedEnvoyCard(message: Record<string, unknown>): boolean {
@@ -587,6 +640,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
 function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
+  let reports: Record<string, unknown> | undefined;
   switch (entry.type) {
     case "message": {
       const message = fields(entry.message);
@@ -605,6 +659,7 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
           if (source === undefined) return undefined;
           origin = source;
           readContent = () => customMessageContent(message);
+          reports = message;
           break;
         }
         case "user":
@@ -634,6 +689,7 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
       if (source === undefined) return undefined;
       origin = source;
       readContent = () => customMessageContent(entry);
+      reports = entry;
       break;
     }
     case "branch_summary":
@@ -691,11 +747,19 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
     origin,
     role: "event",
     timestamp,
+    ...(entry.type === "compaction" && { eventKind: "compaction" as const }),
   } as const;
   return {
     ...event,
     get content(): ConversationContent {
       return readContent();
+    },
+    get subagentIds(): readonly string[] | undefined {
+      const ids = reports === undefined ? [] : asyncResultChildren(reports);
+      if (ids.length === 0) return undefined;
+      return capAgentStreamList(ids, AGENT_STREAM_TOOL_LIMITS.subagents).items.map(
+        capAgentStreamLine
+      );
     },
   };
 }
@@ -705,7 +769,11 @@ const projections = new WeakMap<
   { readonly origin: LegionTurnOrigin | undefined; readonly message: unknown }
 >();
 
-export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin): unknown {
+export function transcriptMessage(
+  raw: unknown,
+  legionOrigin?: LegionTurnOrigin,
+  entryOf?: (id: string) => unknown
+): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
   const message = entry.type === "message" ? entry.message : undefined;
@@ -714,7 +782,7 @@ export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin)
   }
   const kept = projections.get(entry);
   if (kept !== undefined && kept.origin === legionOrigin) return kept.message;
-  const projected = projectEntry(entry, message, legionOrigin);
+  const projected = projectEntry(entry, message, legionOrigin, entryOf);
   if (projected !== undefined) projections.set(entry, { origin: legionOrigin, message: projected });
   return projected;
 }
@@ -722,7 +790,8 @@ export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin)
 function projectEntry(
   entry: Record<string, unknown>,
   message: unknown,
-  legionOrigin: LegionTurnOrigin | undefined
+  legionOrigin: LegionTurnOrigin | undefined,
+  entryOf: ((id: string) => unknown) | undefined
 ): unknown {
   if (legionOrigin !== undefined && ordinaryStreamMessage(message) && nativeUserTurn(message)) {
     return legionTurn(entry, message, legionOrigin);
@@ -753,7 +822,7 @@ function projectEntry(
     Object.defineProperty(card, STORED_SOURCE, { value: entry });
     return card;
   }
-  return transcriptEvent(entry);
+  return droppedReply(entry, entryOf) ?? transcriptEvent(entry);
 }
 
 export function placedByWholeBranch(entry: unknown): boolean {
@@ -769,7 +838,10 @@ export interface TranscriptProjection {
 export function* transcriptMessageStream(
   branch: readonly unknown[],
   live: readonly unknown[],
-  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
+  keepHeardStop: (message: unknown) => void,
+  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined,
+  entryOf?: (id: string) => unknown,
+  replies?: ReplyIndex
 ): Generator<unknown, TranscriptProjection, undefined> {
   let hasDispatchFirst = false;
   for (let index = branch.length - 1; index >= 0; index -= 1) {
@@ -782,12 +854,24 @@ export function* transcriptMessageStream(
     hasDispatchFirst = true;
     break;
   }
-  const ordered = runtimeTranscriptOrder(live, 0, true);
+  const ordered = runtimeTranscriptOrder(live, 0, true)?.entries ?? live;
+  const stamped = new Map<string, unknown>();
+  for (const entry of ordered) {
+    for (const { entryId, retryRecovery } of retryStamps(entry)) {
+      stamped.set(entryId, retryRecovery);
+    }
+  }
   let wholeBranch = false;
-  for (const entry of ordered?.entries ?? live) {
+  for (const entry of ordered) {
+    replies?.add(entry);
     if (!wholeBranch && placedByWholeBranch(entry)) wholeBranch = true;
-    const message = transcriptMessage(entry, legionOriginOf?.(entry));
-    if (message !== undefined) yield message;
+    const message = transcriptMessage(entry, legionOriginOf?.(entry), entryOf);
+    if (message === undefined) continue;
+    yield message;
+    const id = stamped.size === 0 ? undefined : text(fields(entry)?.id);
+    keepHeardStop(message);
+    const ending = failedReplyEvent(message, id === undefined ? undefined : stamped.get(id));
+    if (ending !== undefined) yield ending;
   }
   return { hasDispatchFirst, placedByWholeBranch: wholeBranch };
 }
@@ -795,10 +879,20 @@ export function* transcriptMessageStream(
 export function transcriptMessages(
   branch: readonly unknown[],
   live: readonly unknown[],
-  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
+  keepHeardStop: (message: unknown) => void,
+  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined,
+  entryOf?: (id: string) => unknown,
+  replies?: ReplyIndex
 ): TranscriptProjection & { readonly messages: unknown[] } {
   const messages: unknown[] = [];
-  const stream = transcriptMessageStream(branch, live, legionOriginOf);
+  const stream = transcriptMessageStream(
+    branch,
+    live,
+    keepHeardStop,
+    legionOriginOf,
+    entryOf,
+    replies
+  );
   for (;;) {
     const step = stream.next();
     if (step.done === true) return { ...step.value, messages };
@@ -806,20 +900,28 @@ export function transcriptMessages(
   }
 }
 
+export interface BranchReads {
+  readonly entryOf?: (id: string) => unknown;
+  readonly replies?: ReplyIndex;
+}
+
 export interface KeptBranchProjection {
   readonly read: (
     branch: readonly unknown[],
     start: number,
-    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined,
+    reads?: BranchReads
   ) => Iterable<unknown>;
   readonly messages: (
     branch: readonly unknown[],
     start: number,
-    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined,
+    reads?: BranchReads
   ) => readonly unknown[];
 }
 
 export function keptBranchProjection(
+  keepHeardStop: (message: unknown) => void,
   noteDispatchFirst: (hasDispatchFirst: boolean) => void
 ): KeptBranchProjection {
   let kept:
@@ -828,10 +930,19 @@ export function keptBranchProjection(
   function* projectAgain(
     branch: readonly unknown[],
     start: number,
-    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined,
+    { entryOf, replies }: BranchReads
   ): Generator<unknown, unknown[], undefined> {
     const messages: unknown[] = [];
-    const stream = transcriptMessageStream(branch, branch.slice(start), legionOriginOf);
+    replies?.begin();
+    const stream = transcriptMessageStream(
+      branch,
+      branch.slice(start),
+      keepHeardStop,
+      legionOriginOf,
+      entryOf,
+      replies
+    );
     for (;;) {
       const step = stream.next();
       if (step.done === true) {
@@ -848,7 +959,8 @@ export function keptBranchProjection(
   const read = (
     branch: readonly unknown[],
     start: number,
-    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined,
+    reads: BranchReads = {}
   ): unknown[] | Generator<unknown, unknown[], undefined> => {
     const held = kept;
     if (
@@ -858,8 +970,15 @@ export function keptBranchProjection(
       branch[held.length - 1] === held.tip
     ) {
       const added = branch.slice(held.length);
-      if (!added.some(placedByWholeBranch)) {
-        const grown = transcriptMessages(added, added, legionOriginOf);
+      if (!added.some((entry) => placedByWholeBranch(entry) || stampsReplies(entry))) {
+        const grown = transcriptMessages(
+          added,
+          added,
+          keepHeardStop,
+          legionOriginOf,
+          reads.entryOf,
+          reads.replies
+        );
         if (grown.hasDispatchFirst) noteDispatchFirst(true);
         for (const message of grown.messages) held.messages.push(message);
         held.length = branch.length;
@@ -868,12 +987,12 @@ export function keptBranchProjection(
       }
     }
     kept = undefined;
-    return projectAgain(branch, start, legionOriginOf);
+    return projectAgain(branch, start, legionOriginOf, reads);
   };
   return {
     read,
-    messages: (branch, start, legionOriginOf) => {
-      const projection = read(branch, start, legionOriginOf);
+    messages: (branch, start, legionOriginOf, reads) => {
+      const projection = read(branch, start, legionOriginOf, reads);
       if (Array.isArray(projection)) return projection;
       for (;;) {
         const step = projection.next();

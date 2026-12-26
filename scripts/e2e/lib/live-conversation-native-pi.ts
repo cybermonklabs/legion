@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import type { ConversationPage } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report } from "./live-conversation-check";
 import {
@@ -12,6 +13,7 @@ import {
   text,
   waitFor,
 } from "./live-conversation-runtime";
+import { earlierTurnsPhase } from "./live-conversation-scenarios";
 
 const model = "gpt-6.2-sol";
 const primePrompt = "Native Pi appendix turn one.";
@@ -74,6 +76,48 @@ function modelReply(turn: number, reply: string): Response {
 
 const eventId = (row: TranscriptRow) => `e:omp:${text(row.id)}`;
 
+const paddingTurns = Math.ceil((AGENT_STREAM_LIMITS.historyMessages + 1) / 2);
+const paddingPrompt = (number: number) => `Native Pi appendix padding prompt ${number}.`;
+
+export function appendixAnswer(
+  turn: number,
+  data: Fields
+): { reply: string; addedTools?: string[] } | { error: string } {
+  const padding = turn - 2;
+  const prompt = turn === 1 ? primePrompt : turn === 2 ? resumePrompt : paddingPrompt(padding);
+  const input = blocks(data.input);
+  const wire = JSON.stringify(turn === 1 ? data : input);
+  if (padding > paddingTurns || data.model !== model || !wire.includes(prompt)) {
+    return { error: "Unexpected fixture turn" };
+  }
+  if (padding > 0) return { reply: `Native Pi appendix padding reply ${padding}.` };
+  if (turn === 1) {
+    const tools = blocks(data.tools);
+    if (
+      tools.length !== 2 ||
+      !tools.some((tool) => tool.name === "bash") ||
+      !tools.some((tool) => tool.name === "write") ||
+      !wire.includes(originalName) ||
+      !wire.includes(originalWords)
+    ) {
+      return { error: "Expected bash, write and the original section" };
+    }
+    return { reply: primeReply };
+  }
+  const additions = input.filter((item) => item.type === "additional_tools");
+  const tools = blocks(additions[0]?.tools);
+  if (
+    additions.length !== 1 ||
+    tools.length !== 1 ||
+    tools[0]?.name !== "read" ||
+    !wire.includes(changedName) ||
+    !wire.includes(changedWords)
+  ) {
+    return { error: "Expected the changed system section and added read declaration" };
+  }
+  return { reply: resumeReply, addedTools: [text(tools[0].name)] };
+}
+
 function exactReply(row: TranscriptRow, reply: string): boolean {
   const message = fields(row.message);
   const parts = blocks(message.content);
@@ -116,40 +160,12 @@ export async function nativePiAppendixScenario(
       }
       const data = fields(await request.json());
       const turn = ++requests;
-      const prompt = turn === 1 ? primePrompt : resumePrompt;
-      const input = blocks(data.input);
-      const wire = JSON.stringify(turn === 1 ? data : input);
-      if (turn > 2 || data.model !== model || !wire.includes(prompt)) {
-        return new Response("Unexpected fixture turn", { status: 400 });
+      const answer = appendixAnswer(turn, data);
+      if ("error" in answer) return new Response(answer.error, { status: 400 });
+      if (answer.addedTools !== undefined) {
+        provider = { requests, changedSection: true, addedTools: answer.addedTools };
       }
-      if (turn === 1) {
-        const tools = blocks(data.tools);
-        if (
-          tools.length !== 2 ||
-          !tools.some((tool) => tool.name === "bash") ||
-          !tools.some((tool) => tool.name === "write") ||
-          !wire.includes(originalName) ||
-          !wire.includes(originalWords)
-        ) {
-          return new Response("Expected bash, write and the original section", { status: 400 });
-        }
-      } else {
-        const additions = input.filter((item) => item.type === "additional_tools");
-        const tools = blocks(additions[0]?.tools);
-        if (
-          additions.length !== 1 ||
-          tools.length !== 1 ||
-          tools[0]?.name !== "read" ||
-          !wire.includes(changedName) ||
-          !wire.includes(changedWords)
-        ) {
-          return new Response("Expected the changed system section and added read declaration", {
-            status: 400,
-          });
-        }
-        provider = { requests, changedSection: true, addedTools: [tools[0].name] };
-      }
-      return modelReply(turn, turn === 1 ? primeReply : resumeReply);
+      return modelReply(turn, answer.reply);
     },
   });
   try {
@@ -365,45 +381,102 @@ export async function nativePiAppendixScenario(
           return matches(row) ? row : undefined;
         },
       });
+      const phase = "Oh My Pi native append-only context";
+      const appendixCases: Check[] = [
+        notice(
+          "system-prompt-change",
+          "The system prompt changed.",
+          (row) =>
+            text(row.content).includes(changedName) && text(row.content).includes(changedWords)
+        ),
+        notice("additional-tools", "Added tools: read.", (row) => {
+          const tools = blocks(fields(row.details).tools);
+          return tools.length === 1 && tools[0]?.name === "read";
+        }),
+        ...stateRows.map(
+          (row): Check => ({
+            kind: text(row.customType),
+            operation,
+            baseline: "withheld",
+            id: eventId,
+            select: () => row,
+          })
+        ),
+        {
+          kind: "assistant order control",
+          operation: resumePrompt,
+          baseline: "shown",
+          role: "assistant",
+          testId: "agent-message-assistant",
+          marker: resumeReply,
+          exactPart: resumeReply,
+          select: () => reply,
+        },
+      ];
       const cases = await checkPhase({
         view,
         journal,
         scope: (entries) => entries,
-        phase: "Oh My Pi native append-only context",
+        phase,
         mode: "frame",
         baseline,
-        cases: [
-          notice(
-            "system-prompt-change",
-            "The system prompt changed.",
-            (row) =>
-              text(row.content).includes(changedName) && text(row.content).includes(changedWords)
-          ),
-          notice("additional-tools", "Added tools: read.", (row) => {
-            const tools = blocks(fields(row.details).tools);
-            return tools.length === 1 && tools[0]?.name === "read";
-          }),
-          ...stateRows.map(
-            (row): Check => ({
-              kind: text(row.customType),
-              operation,
-              baseline: "withheld",
-              id: eventId,
-              select: () => row,
-            })
-          ),
-          {
-            kind: "assistant order control",
-            operation: resumePrompt,
-            baseline: "shown",
-            role: "assistant",
-            testId: "agent-message-assistant",
-            marker: resumeReply,
-            exactPart: resumeReply,
-            select: () => reply,
-          },
-        ],
+        cases: appendixCases,
       });
+      const ceiling = (await journal.read()).length;
+      const pad = async () => {
+        const asked = requests;
+        for (let number = 1; number <= paddingTurns; number++) {
+          send({ id: `pad-${number}`, type: "prompt", message: paddingPrompt(number) });
+          const done = await answer(`pad-${number}`, "prompt_result");
+          if (done.status !== "completed") {
+            throw new Error(`Pi RPC did not complete padding prompt ${number}; see ${root}`);
+          }
+        }
+        const written = (await journal.read()).filter((row) => {
+          const role = fields(row.message).role;
+          return (
+            row.line > ceiling &&
+            row.type === "message" &&
+            (role === "user" || role === "assistant")
+          );
+        });
+        if (requests - asked !== paddingTurns) {
+          throw new Error(`The scripted provider answered ${requests - asked} padding prompts`);
+        }
+        return {
+          rows: written.length,
+          characters: written.reduce(
+            (sum, row) =>
+              sum +
+              blocks(fields(row.message).content).reduce(
+                (words, part) => words + text(part.text).length,
+                0
+              ),
+            0
+          ),
+          modelCalls: requests - asked,
+        };
+      };
+      cases.push(
+        ...(await earlierTurnsPhase({
+          view,
+          id,
+          journal,
+          scope: (entries) => entries,
+          phase: `${phase}, Load earlier turns`,
+          phases: [
+            {
+              cases: appendixCases,
+              failed: new Map(),
+              scope: (entries) => entries.filter((row) => row.line <= ceiling),
+            },
+          ],
+          padOperation: `Oh My Pi ${paddingTurns} padding prompts the scripted provider answers`,
+          pad,
+          baseline,
+          scriptedTurns: true,
+        }))
+      );
       return { cases, provider };
     } finally {
       if (resumed.exitCode === null && resumed.signalCode === null) resumed.kill("SIGKILL");

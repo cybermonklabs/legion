@@ -7,9 +7,17 @@ import {
   conversationPlace,
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
-import { rememberBoundedEntry } from "./bounded-set"
-import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
+import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
+import { claudeRenderedText } from "./claude-rows"
+import {
+  type ClaudeNoticeChildren,
+  taskNotificationEvent,
+  transcriptTaskNotification,
+} from "./claude-task-notifications"
+import type { LineAt } from "./file-lines"
 import { waitForTranscript } from "./legion-claim"
+import { timeOf } from "./record-times"
+import { followTranscript, type TranscriptFollower } from "./transcript-follower"
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -182,25 +190,6 @@ function nativeMentionText(
   return text
 }
 
-function renderedText(value: unknown): string | undefined {
-  if (!Array.isArray(value)) return undefined
-  let content = ""
-  for (const block of value as readonly unknown[]) {
-    const body = fields(block)?.["content"]
-    if (typeof body === "string" && body !== "") {
-      content = content === "" ? body : `${content}\n${body}`
-    } else if (Array.isArray(body) && body.length > 0) {
-      for (const rawPart of body as readonly unknown[]) {
-        const part = fields(rawPart)
-        const text = part?.["text"]
-        if (part?.["type"] !== "text" || typeof text !== "string" || text === "") return undefined
-        content = content === "" ? text : `${content}\n${text}`
-      }
-    } else return undefined
-  }
-  return content === "" ? undefined : content
-}
-
 function items(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : []
 }
@@ -348,74 +337,42 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
   }
 }
 
-const SUMMARY_OPEN = "<summary>"
-const SUMMARY_CLOSE = "</summary>"
+const TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/
 
-function endsLine(text: string, at: number): boolean {
-  const code = text.charCodeAt(at)
-  return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029
-}
-
-export function taskSummary(notification: string): string | undefined {
-  const wrapperOpen = notification.indexOf(TASK_NOTIFICATION_OPEN)
-  const wrapperClose =
-    wrapperOpen === -1 ? -1 : notification.indexOf(TASK_NOTIFICATION_CLOSE, wrapperOpen)
-  const text =
-    wrapperClose === -1
-      ? notification
-      : notification.slice(wrapperOpen + TASK_NOTIFICATION_OPEN.length, wrapperClose)
-  let open = text.indexOf(SUMMARY_OPEN)
-  while (open > 0 && !endsLine(text, open - 1)) {
-    open = text.indexOf(SUMMARY_OPEN, open + SUMMARY_OPEN.length)
+function teammateEvent(
+  attachment: Record<string, unknown>,
+  base: Pick<AgentStreamEvent, "id" | "role" | "timestamp">,
+): AgentStreamEvent | undefined {
+  const messages = items(attachment["messages"]).flatMap((value) => {
+    const message = fields(value)
+    const text = message?.["text"]
+    if (typeof text !== "string" || text === "") return []
+    const from = message?.["from"]
+    return [{ from: typeof from === "string" && TEAMMATE_NAME.test(from) ? from : "", text }]
+  })
+  if (messages.length === 0) return undefined
+  const senders = [...new Set(messages.map(({ from }) => from).filter((from) => from !== ""))]
+  const words = messages
+    .map(({ from, text }) => (senders.length > 1 && from !== "" ? `${from}: ${text}` : text))
+    .join("\n\n")
+  return {
+    ...base,
+    content: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars),
+    origin: `Claude Code teammate${senders.length === 0 ? "" : ` ${senders.join(", ")}`}`,
   }
-  if (open === -1) return undefined
-  const start = open + SUMMARY_OPEN.length
-  let close = text.indexOf(SUMMARY_CLOSE, start)
-  while (close !== -1) {
-    const end = close + SUMMARY_CLOSE.length
-    if (end === text.length || endsLine(text, end)) return text.slice(start, close)
-    close = text.indexOf(SUMMARY_CLOSE, end)
-  }
-  return undefined
-}
-
-const TASK_NOTIFICATION_OPEN = "<task-notification>"
-const TASK_NOTIFICATION_CLOSE = "</task-notification>"
-const TASK_NOTIFICATION_FIELD = /<(?:task-id|tool-use-id|output-file|status)>/
-
-export function carriesTaskNotification(text: string): boolean {
-  const open = text.indexOf(TASK_NOTIFICATION_OPEN)
-  return (
-    open !== -1 &&
-    text.indexOf(TASK_NOTIFICATION_CLOSE, open) !== -1 &&
-    TASK_NOTIFICATION_FIELD.test(text.slice(open))
-  )
 }
 
 export function readClaudeTranscriptEvent(
   row: Record<string, unknown>,
   id: string,
   time: number | undefined,
+  children?: ClaudeNoticeChildren,
 ): AgentStreamEvent | undefined {
   const base = { role: "event", id, timestamp: time } as const
 
   if (row["type"] === "user") {
-    const message = fields(row["message"])
-    if (
-      row["promptSource"] === "system" &&
-      row["turnOrigin"] === "task_notification" &&
-      fields(row["origin"])?.["kind"] === "task-notification" &&
-      message?.["role"] === "user" &&
-      typeof message["content"] === "string"
-    ) {
-      const summary = taskSummary(message["content"])
-      return {
-        ...base,
-        origin: "Claude Code task notification",
-        ...(summary !== undefined && { content: summary }),
-      }
-    }
-    return undefined
+    const text = transcriptTaskNotification(row)
+    return text === undefined ? undefined : taskNotificationEvent(id, time, text, children)
   }
 
   if (row["type"] !== "attachment") return undefined
@@ -446,7 +403,15 @@ export function readClaudeTranscriptEvent(
       content: nativeMentionText(type, attachment),
     }
   }
-  if (isPrivateAttachment(type) || type === "queued_command") return undefined
+  if (type === "queued_command") {
+    const text = transcriptTaskNotification(row)
+    return text === undefined ? undefined : taskNotificationEvent(id, time, text, children)
+  }
+  if (isPrivateAttachment(type)) return undefined
+  if (type === "teammate_mailbox") {
+    const event = teammateEvent(attachment, base)
+    if (event !== undefined) return event
+  }
   if (type === "hook_success") {
     const event = attachment["hookEvent"]
     if (
@@ -475,7 +440,7 @@ export function readClaudeTranscriptEvent(
     hookLabel !== undefined && typeof event === "string" && HOOK_EVENT_NAME.test(event)
       ? `Claude Code ${event} ${hookLabel}`
       : `Claude Code ${name ?? (type === "hook_additional_context" ? "hook context" : type)}`
-  const rendered = renderedText(row["rendered"])
+  const rendered = claudeRenderedText(row["rendered"])
   if (rendered !== undefined) {
     const text = publicText(type, attachment, rendered)
     return { ...base, origin, content: capAgentStreamText(text, AGENT_STREAM_LIMITS.partChars) }
@@ -517,19 +482,20 @@ export interface TimelineStep {
   readonly slot: boolean
 }
 
+export interface KeptPlace {
+  readonly at: number
+  readonly slot: boolean
+}
+
 export function timelineStep(
   chain: TimelineChain,
-  kept: number | undefined,
+  kept: KeptPlace | undefined,
   takesPlace: boolean,
   time: number | undefined,
 ): TimelineStep {
   const { lastSlot, placed } = chain
-  if (
-    kept !== undefined &&
-    !Number.isInteger(kept) &&
-    (placed === undefined || kept < placed + 1)
-  ) {
-    return { chain: { lastSlot: kept, placed }, place: kept, slot: true }
+  if (kept?.slot === true && (placed === undefined || kept.at < placed + 1)) {
+    return { chain: { lastSlot: kept.at, placed }, place: kept.at, slot: true }
   }
   if (kept === undefined && !takesPlace) {
     const from =
@@ -542,7 +508,7 @@ export function timelineStep(
     }
   }
   const newest = placed ?? (lastSlot === undefined ? undefined : Math.floor(lastSlot))
-  const place = conversationPlace(newest, kept ?? time)
+  const place = conversationPlace(newest, kept?.at ?? time)
   return { chain: { lastSlot: undefined, placed: place }, place, slot: false }
 }
 
@@ -619,6 +585,7 @@ function drawsContent(row: Record<string, unknown>, type: ClaudeTimelineType): b
 export function claudeTimelineRow(
   row: Record<string, unknown>,
   sessionId: string,
+  children?: ClaudeNoticeChildren,
 ): ClaudeTimelineRow | undefined {
   const { timestamp, type, uuid } = row
   if (
@@ -630,9 +597,8 @@ export function claudeTimelineRow(
   }
   if (!isTimelineType(type)) return undefined
   if (typeof uuid !== "string" || uuid === "") return undefined
-  const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
-  const time = Number.isFinite(parsed) ? parsed : undefined
-  const event = readClaudeTranscriptEvent(row, uuid, time)
+  const time = timeOf(timestamp)
+  const event = readClaudeTranscriptEvent(row, uuid, time, children)
   const compaction =
     type === "system" && row["subtype"] === "compact_boundary"
       ? "boundary"
@@ -647,6 +613,48 @@ export function claudeTimelineRow(
     type,
     uuid,
   }
+}
+
+const TURN_END_STOP_REASONS: Readonly<Record<string, true>> = { end_turn: true, refusal: true }
+
+const INTERRUPT_ROWS: Readonly<Record<string, true>> = {
+  "[Request interrupted by user]": true,
+  "[Request interrupted by user for tool use]": true,
+  "[Request interrupted: the session ended before this agent finished. Nobody asked it to stop.]": true,
+}
+
+function listed(table: Readonly<Record<string, true>>, value: unknown): boolean {
+  return typeof value === "string" && Object.hasOwn(table, value)
+}
+
+export function claudeTurnEnds(row: Record<string, unknown>): boolean {
+  const message = fields(row["message"])
+  if (row["type"] === "assistant") return listed(TURN_END_STOP_REASONS, message?.["stop_reason"])
+  if (
+    row["type"] !== "user" ||
+    row["isMeta"] === true ||
+    row["promptSource"] !== undefined ||
+    message?.["role"] !== "user"
+  ) {
+    return false
+  }
+  const content = message["content"]
+  if (typeof content === "string") return listed(INTERRUPT_ROWS, content)
+  const blocks = items(content).map(fields)
+  return (
+    blocks.length > 0 &&
+    blocks.every((block) => block?.["type"] === "text" && listed(INTERRUPT_ROWS, block["text"]))
+  )
+}
+
+export function claudeTurnStarts(row: Record<string, unknown>): boolean {
+  return (
+    row["type"] === "user" &&
+    row["isMeta"] !== true &&
+    row["queueTranscriptOnly"] !== true &&
+    typeof row["promptSource"] === "string" &&
+    fields(row["message"])?.["role"] === "user"
+  )
 }
 
 export interface ClaudeTranscriptFollower {
@@ -666,6 +674,10 @@ export interface ClaudeTranscriptFollowing {
   ) => AgentStreamPosition | undefined
   readonly record: (row: PositionedAgentStreamEvent) => void
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
+  readonly found?: (path: string) => void
+  readonly observe?: (row: Record<string, unknown>, at: LineAt) => void
+  readonly children?: ClaudeNoticeChildren
+  readonly turnEnded?: () => void
   readonly warn: (message: string) => void
   readonly failed: () => void
   readonly discover?: typeof waitForTranscript
@@ -673,13 +685,17 @@ export interface ClaudeTranscriptFollowing {
 
 export function followClaudeTranscriptEvents({
   backfill,
+  children,
   configDir,
   discover = waitForTranscript,
   failed,
+  found,
+  observe,
   place,
   ready,
   record,
   sessionId,
+  turnEnded,
   warn,
 }: ClaudeTranscriptFollowing): ClaudeTranscriptFollower | undefined {
   if (!SESSION_UUID.test(sessionId)) return undefined
@@ -703,9 +719,17 @@ export function followClaudeTranscriptEvents({
     compaction = undefined
     emit({ event: text === undefined ? event : { ...event, content: text }, position })
   }
-  void Promise.all([discover(configDir, sessionId, abort.signal), ready])
+  const search = discover(configDir, sessionId, abort.signal).catch((error: unknown) => {
+    if (!abort.signal.aborted) {
+      warn(`could not find this Claude Code session's transcript: ${messageFor(error)}`)
+      failed()
+    }
+    return undefined
+  })
+  void Promise.all([search, ready])
     .then(([path]) => {
-      if (abort.signal.aborted) return
+      if (path === undefined || abort.signal.aborted) return
+      found?.(path)
       follower = followTranscript(
         path,
         (line, at) => {
@@ -718,13 +742,16 @@ export function followClaudeTranscriptEvents({
             return
           }
           const row = fields(raw)
-          const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
+          if (row !== undefined) observe?.(row, at)
+          const timeline =
+            row === undefined ? undefined : claudeTimelineRow(row, sessionId, children)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline
           const ownEvent =
             timeline.compaction === "boundary" ||
             (timeline.compaction === undefined && event !== undefined)
           const position = place(id, time, timeline.takesPlace, ownEvent)
+          if (claudeTurnEnds(row)) turnEnded?.()
           if (timeline.compaction === "summary") {
             if (
               position !== undefined &&
@@ -741,7 +768,13 @@ export function followClaudeTranscriptEvents({
             if (position === undefined || compaction?.event.id === id) return
             finishCompaction()
             compaction = {
-              event: { id, origin: "Claude Code compaction", role: "event", timestamp: time },
+              event: {
+                eventKind: "compaction",
+                id,
+                origin: "Claude Code compaction",
+                role: "event",
+                timestamp: time,
+              },
               position,
             }
             return
@@ -766,9 +799,9 @@ export function followClaudeTranscriptEvents({
       })
     })
     .catch((error: unknown) => {
-      if (abort.signal.aborted) return
-      warn(`could not find this Claude Code session's transcript: ${messageFor(error)}`)
-      if (follower === undefined) failed()
+      if (!abort.signal.aborted) {
+        warn(`could not read this Claude Code session's transcript: ${messageFor(error)}`)
+      }
     })
   return {
     stop() {

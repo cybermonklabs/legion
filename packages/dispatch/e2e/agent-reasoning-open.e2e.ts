@@ -5,12 +5,15 @@
  *  the view through a dropped subscription, reloads the page onto the session's replay and reads
  *  pages of earlier turns through the history route */
 import { readFileSync } from "node:fs";
-import {
-  AGENT_STREAM_TRANSCRIPT_SEQ,
-  type AgentStreamFrame,
-  type AgentStreamPart,
-} from "@legion/contracts";
+import { AGENT_STREAM_TRANSCRIPT_SEQ, type AgentStreamFrame } from "@legion/contracts";
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
+import {
+  findReasoning,
+  type MessageFrame,
+  messageFrame,
+  partWord,
+  sessionOf,
+} from "./agent-reasoning-landing";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   publishAgentStreamFrame,
@@ -19,8 +22,6 @@ import {
 } from "./api";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
-
-type MessageFrame = Extract<AgentStreamFrame, { kind: "message" }>;
 
 /** A session of one runtime and four of its messages, in order: `prompt`, with no reasoning;
  *  `settled`, finished with its reasoning before the view first draws it; `next`, a later turn;
@@ -34,28 +35,6 @@ interface ReasoningSession {
   readonly settled: MessageFrame;
   readonly next: { readonly done: MessageFrame; readonly streaming?: MessageFrame };
   readonly after: MessageFrame;
-}
-
-function sessionOf(runtime: string, id: string): FakeSession {
-  return {
-    capabilities: ["aside", "btw", "steer"],
-    dir: `/workspaces/${runtime.toLowerCase().replaceAll(" ", "-")}`,
-    machine_id: "reasoning-host",
-    roles: [],
-    session_id: id,
-    title: runtime,
-  };
-}
-
-function messageFrame(
-  seq: number,
-  role: "assistant" | "user",
-  id: string,
-  at: number,
-  parts: AgentStreamPart[],
-  streaming = false
-): MessageFrame {
-  return { kind: "message", message: { at, id, parts, role, streaming }, seq, v: 1 };
 }
 
 // No recording of an Oh My Pi session with a reasoning part is in the repository, so its messages
@@ -214,6 +193,7 @@ async function expectOpen(
   ).toHaveCount(turns.length);
   for (const { frame, words } of turns) {
     const id = frame.message.id;
+    await turnOf(view, frame).scrollIntoViewIfNeeded();
     await expect
       .soft(toggleOf(view, frame), `${when}: ${id}'s reasoning is open`)
       .toHaveAttribute("aria-expanded", "true", { timeout: READING_MS });
@@ -379,11 +359,6 @@ function answerReasoning(firstLine: string): string {
   return `${firstLine}\n\n- it adds a column\n- old readers still work`;
 }
 
-/**
- * Opens a live view on `count` answers with reasoning, at the page's viewport: the parts far
- * above the newest screenful hold their words in a held block, those on it in their formatted
- * body. Answers the view and each answer's turn id with its reasoning, oldest first.
- */
 async function openAnswers(
   page: Page,
   id: string,
@@ -407,6 +382,45 @@ async function openAnswers(
   const view = frontLiveView(page);
   await expect(turnOf(view, frames[frames.length - 1])).toBeVisible();
   return { answers, view };
+}
+
+function heldOnScreen(thread: Locator): Promise<number> {
+  return thread.evaluate((scroller) => {
+    const box = scroller.getBoundingClientRect();
+    return [...scroller.querySelectorAll("[data-turn-held]")].filter((turn) => {
+      const { bottom, top } = turn.getBoundingClientRect();
+      return bottom > box.top && top < box.bottom;
+    }).length;
+  });
+}
+
+function bandSettled(thread: Locator): Promise<boolean> {
+  return thread.evaluate((scroller) => {
+    const box = scroller.getBoundingClientRect();
+    return [...scroller.querySelectorAll('[data-testid="agent-reasoning"]')].every((part) => {
+      const turn = part.closest("[data-message-id]")?.getBoundingClientRect();
+      if (turn === undefined) return true;
+      const held = part.querySelector("[data-markdown-held]") !== null;
+      if (turn.bottom > box.top && turn.top < box.bottom) return !held;
+      const far = Math.max(box.top - turn.bottom, turn.top - box.bottom) > 5 * box.height;
+      return !far || held;
+    });
+  });
+}
+
+async function readThrough(view: Locator): Promise<void> {
+  const thread = view.getByTestId("agent-thread");
+  for (let top = Number.POSITIVE_INFINITY; top > 0; ) {
+    top = await thread.evaluate((scroller) => {
+      scroller.scrollTop -= scroller.clientHeight * 0.75;
+      return scroller.scrollTop;
+    });
+    await expect.poll(() => heldOnScreen(thread)).toBe(0);
+  }
+  await thread.evaluate((scroller) => {
+    scroller.scrollTop = scroller.scrollHeight;
+  });
+  await expect.poll(() => bandSettled(thread)).toBe(true);
 }
 
 /** The element the reasoning toggle of turn `turn` names (`aria-controls`): its words, held or
@@ -436,18 +450,20 @@ async function heldAndFormatted(view: Locator): Promise<{ held: string; formatte
   return { formatted: ids[1], held: ids[0] };
 }
 
+// SLOW(>=2s): forty answers with reasoning, read through to the transcript's top and back.
 test("a held part and a formatted part each hold their words in the element their toggle controls, at one size, line height and ink", async ({
   page,
 }) => {
   const { answers, view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e04");
+  await readThrough(view);
   const turns = await heldAndFormatted(view);
   const wordsOfTurn = (turn: string) => answers.find((answer) => answer.turn === turn)?.words;
   const held = await wordsOf(view, turns.held);
   const formatted = await wordsOf(view, turns.formatted);
-  // A held block is the element its toggle names, and holds the part's own text; a formatted
-  // body draws the same words, formatted, inside it.
   await expect(held).toHaveAttribute("data-markdown-held", "true");
-  expect(await held.evaluate((element) => element.textContent)).toBe(wordsOfTurn(turns.held));
+  expect(await held.evaluate((element) => element.textContent)).toBe(
+    wordsOfTurn(turns.held)?.replace(/^- /gm, "")
+  );
   const formattedLines = wordsOfTurn(turns.formatted)?.split("\n") ?? [];
   expect(formattedLines).toHaveLength(4);
   for (const line of formattedLines.filter((each) => each !== "")) {
@@ -461,10 +477,12 @@ test("a held part and a formatted part each hold their words in the element thei
   expect(await type(held)).toEqual(await type(formatted.locator(".dispatch-markdown")));
 });
 
+// SLOW(>=2s): forty answers with reasoning, read through to the transcript's top and back.
 test("a held block keeps its words' line breaks and clips them to its height, and only a held block's layout waits until it nears the screen", async ({
   page,
 }) => {
   const { view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e05");
+  await readThrough(view);
   const turns = await heldAndFormatted(view);
   const held = await wordsOf(view, turns.held);
   const formatted = await wordsOf(view, turns.formatted);
@@ -473,7 +491,7 @@ test("a held block keeps its words' line breaks and clips them to its height, an
   const lineTops = await held.evaluate((element) => {
     const text = element.firstChild;
     if (!(text instanceof Text)) throw new Error("the held block holds no text of its own");
-    return ["Step", "- it adds", "- old readers"].map((start) => {
+    return ["Step", "it adds", "old readers"].map((start) => {
       const at = text.data.indexOf(start);
       const range = document.createRange();
       range.setStart(text, at);
@@ -595,12 +613,13 @@ async function jumpTo(thread: Locator, turn: string, screens: number): Promise<v
   );
 }
 
-// SLOW(>=2s): eighty answers with reasoning and a jump of the thread.
+// SLOW(>=2s): eighty answers with reasoning, read through, and a jump of the thread.
 test("a held part whose turn comes within two screens of the thread's scroller, still off its screen, formats before the reader scrolls it on screen", async ({
   page,
 }) => {
   const { view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e0a", undefined, 80);
   const thread = view.getByTestId("agent-thread");
+  await readThrough(view);
   const { held } = await heldAndFormatted(view);
   const words = await wordsOf(view, held);
   await expect(words).toHaveAttribute("data-markdown-held", "true");
@@ -654,8 +673,7 @@ test("a part whose turn the reader leaves three screens behind stays formatted, 
   expect((await placeOf(thread, kept)).below, "the kept turn is past the band").toBeGreaterThan(4);
 });
 
-// SLOW(>=2s): two window widths, a scroll to the transcript's top and back down, and two more
-// widths, each waiting for the held block to take its height.
+// SLOW(>=2s): a read through the transcript, two window widths, a scroll to the transcript's top
 test("a held block is the estimate's height at the column's width, and a part held again takes the height its body drew while the column keeps the width it drew at", async ({
   page,
 }) => {
@@ -668,6 +686,9 @@ test("a held block is the estimate's height at the column's width, and a part he
     "01a0e0c1-0000-7000-8000-0000000a0e06",
     (index) => `Step ${index} reads the migration, which adds one column that old readers skip.`
   );
+  await page.setViewportSize({ height: 844, width: 600 });
+  await readThrough(view);
+  await page.setViewportSize(PHONE);
   const oldest = await wordsOf(view, answers[0].turn);
   const height = () => oldest.evaluate((element) => element.getBoundingClientRect().height);
   await expect(oldest).toHaveAttribute("data-markdown-held", "true");
@@ -709,31 +730,7 @@ test("a held block is the estimate's height at the column's width, and a part he
     .toBeLessThan(0.5);
 });
 
-/** A word no other part holds: letters only, so a formatted body keeps it whole. */
-function partWord(index: number): string {
-  return `quillon${String.fromCharCode(97 + (index % 26))}${String.fromCharCode(97 + Math.floor(index / 26))}zeta`;
-}
-
-/** About 1,900 characters of reasoning in the runtimes' form, holding the part's own word. */
-function findReasoning(index: number): string {
-  const lines = [
-    `Turn ${index}: the **${partWord(index)}** step is the one that grew, so I read its \`retryBackoffMs\` first.`,
-    "",
-    "- the query step is flat;",
-    "- the packing step is flat.",
-    "",
-  ];
-  for (let paragraph = 0; lines.join("\n").length < 1_800; paragraph++) {
-    lines.push(
-      `Run ${index + paragraph} spent ${200 + paragraph * 13} ms in the upload, and the retry counter rose by ${paragraph * 7 + 3}; nothing else changed between the runs.`,
-      ""
-    );
-  }
-  return lines.join("\n");
-}
-
-// SLOW(>=2s): a replay of 200 messages near the stream's byte limit, every part's words read and
-// two finds.
+// SLOW(>=2s): a replay of 200 messages near the stream's byte limit read through, every part's
 test("every word of every open part is in the element its toggle controls, held or formatted, and the browser's find reaches a word only a held part holds @webkit", async ({
   page,
 }) => {
@@ -760,6 +757,7 @@ test("every word of every open part is in the element its toggle controls, held 
   const view = frontLiveView(page);
   const newest = parts[parts.length - 1];
   await expect(view.locator(`[data-message-id="${newest.turn}"]`)).toBeVisible();
+  await readThrough(view);
   await expect(view.getByTestId("agent-reasoning")).toHaveCount(parts.length);
   await expect(
     view.locator(`[data-message-id="${newest.turn}"] [data-markdown-pending]`)

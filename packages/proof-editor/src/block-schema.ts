@@ -17,18 +17,22 @@ import {
 } from "@milkdown/kit/prose/model";
 import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/kit/transformer";
 
-import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { otherIssueRefusal } from "./block-pointers.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 import type { NamedNodeSchema } from "./editor/schema/headless-schemas.js";
-import {
-  minutesText,
-  minutesValue,
-  parseMinutesAttribute,
-  parseWrittenMinutesAttribute,
-} from "./minutes-attribute.js";
+import { minutesText, minutesValue } from "./minutes-attribute.js";
 import { firstRefusedParagraphLine } from "./paragraph-lines.js";
+import {
+  creatable,
+  directiveAttrs,
+  parseAttribute,
+  type TypedAttributeValue,
+  typedBlockRefusal,
+  writtenDefault,
+} from "./typed-block-attributes.js";
+import { admittedAfterContent, typedBlockContent } from "./typed-block-content.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 export type {
@@ -40,10 +44,6 @@ export type {
   BlockSchemaElement,
   BlockTypeSchema,
 };
-
-export function creatable(version: number, element: BlockElementVersions | undefined): boolean {
-  return (element?.creatable_since ?? 1) <= version;
-}
 
 export function creatableValue(
   version: number,
@@ -132,13 +132,6 @@ function directiveName(name: string): boolean {
   return /^[A-Za-z0-9_-]+$/.test(name);
 }
 
-function knownNames(schema: BlockSchema): string {
-  return [...schema.types]
-    .map(({ name }) => name)
-    .sort()
-    .join(", ");
-}
-
 export function validateBlockSchema(schema: BlockSchema): void {
   if (!Number.isInteger(schema.version) || schema.version <= 0) {
     throw new Error("block schema version must be a positive integer");
@@ -202,80 +195,6 @@ export function validateBlockSchema(schema: BlockSchema): void {
   }
 }
 
-export function admittedAfterContent(schema: BlockSchema, parent: string): string[] {
-  return schema.types
-    .filter((type) => type.parents?.includes(parent) === true)
-    .map((type) => type.name);
-}
-
-export function typedBlockContent(type: BlockTypeSchema, admitted: readonly string[]): string {
-  return [type.content, ...admitted.map((name) => `${name}*`)].join(" ");
-}
-
-function parseAttribute(
-  typeName: string,
-  name: string,
-  attribute: BlockAttributeSchema,
-  value: string,
-  written = false
-): string | boolean | number | string[] {
-  switch (attribute.kind) {
-    case "string":
-    case "actor":
-    case "timestamp":
-      return value;
-    case "ask":
-    case "issue":
-      assertScalarReference(typeName, name, attribute.kind, value);
-      return value;
-    case "bool":
-      if (value !== "true" && value !== "false")
-        throw new Error(
-          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be true or false`
-        );
-      return value === "true";
-    case "minutes":
-      return written
-        ? parseWrittenMinutesAttribute(typeName, name, value)
-        : parseMinutesAttribute(typeName, name, value);
-    case "enum":
-      if (!attribute.choices?.includes(value)) {
-        throw new Error(
-          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be one of ${attribute.choices?.join(", ")}, got ${JSON.stringify(value)}`
-        );
-      }
-      return value;
-    case "string[]": {
-      let values: unknown;
-      try {
-        values = JSON.parse(value);
-      } catch {
-        throw new Error(
-          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a JSON string array`
-        );
-      }
-      if (!Array.isArray(values) || values.some((item) => typeof item !== "string")) {
-        throw new Error(
-          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a JSON string array`
-        );
-      }
-      return values;
-    }
-    case "block[]":
-      return parseBlockPointers(typeName, name, value);
-  }
-}
-
-type TypedAttributeValue = string | boolean | number | readonly string[] | null | undefined;
-
-const absentAsNullSince = 6;
-
-function writtenDefault(attribute: BlockAttributeSchema, version: number): TypedAttributeValue {
-  if (!creatable(version, attribute)) return null;
-  if (attribute.default === undefined && (attribute.since ?? 1) >= absentAsNullSince) return null;
-  return attribute.server ? undefined : attribute.default;
-}
-
 function schemaAttrs(
   type: BlockTypeSchema,
   version: number
@@ -286,42 +205,6 @@ function schemaAttrs(
       { default: writtenDefault(attribute, version) },
     ])
   );
-}
-
-function directiveAttrs(
-  type: BlockTypeSchema,
-  attrs: Record<string, string> | undefined,
-  version: number,
-  written = false
-): Record<string, TypedAttributeValue> {
-  const parsed: Record<string, TypedAttributeValue> = {};
-  for (const [name, attribute] of Object.entries(type.attributes)) {
-    const value = attribute.markdown === false ? undefined : attrs?.[name];
-    parsed[name] =
-      value === undefined
-        ? writtenDefault(attribute, version)
-        : parseAttribute(
-            type.name,
-            name,
-            attribute,
-            value,
-            written && creatable(version, attribute)
-          );
-  }
-  for (const name of Object.keys(attrs ?? {})) {
-    if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-      throw new Error(
-        `typed block ${JSON.stringify(type.name)} does not declare attribute ${JSON.stringify(name)}`
-      );
-    }
-    if (name === "className") {
-      throw new Error(
-        `typed block ${JSON.stringify(type.name)} does not declare attribute "class"`
-      );
-    }
-  }
-  if (attrs?.id) parsed.blockId = attrs.id;
-  return parsed;
 }
 
 function attributeText(
@@ -463,23 +346,6 @@ export function typedBlockSpecs(
       }),
     ]
   );
-}
-
-export function typedBlockRefusal(
-  schema: BlockSchema,
-  node: { name?: string; attributes?: Record<string, string> },
-  written = false
-): string | undefined {
-  const name = node.name ?? "";
-  const type = schema.types.find((candidate) => candidate.name === name);
-  if (!type)
-    return `unknown typed block ${JSON.stringify(name)} (known types: ${knownNames(schema)})`;
-  try {
-    directiveAttrs(type, node.attributes, schema.version, written);
-  } catch (error) {
-    return (error as Error).message;
-  }
-  return undefined;
 }
 
 function visit(node: MarkdownNode, schema: BlockSchema): void {

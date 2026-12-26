@@ -48,11 +48,12 @@ var (
 )
 
 type event struct {
-	daemon   []byte
-	delivery *delivery
-	stop     *stopRequest
-	watch    *turnWatch
-	unwatch  *turnWatch
+	daemon     []byte
+	delivery   *delivery
+	stop       *stopRequest
+	turnWatch  *inboxWatch
+	inputWatch *inboxWatch
+	unwatch    *inboxWatch
 }
 
 type delivery struct {
@@ -88,20 +89,21 @@ type bridge struct {
 	seeding bool
 	held    [][]byte
 
-	turn                       string
-	native                     nativeStep
-	foreignTurn                bool
-	initializeBound            <-chan time.Time
-	claudeExited               bool
-	pendingStop                *turnStop
-	interrupts                 uint64
-	watches                    map[*turnWatch]struct{}
-	reports                    *turnReports
-	promptRun                  string
-	turnCarried                string
-	turnOwn                    ownResult
-	hasTurnOwn                 bool
-	command                    string
+	turn            string
+	native          nativeStep
+	foreignTurn     bool
+	initializeBound <-chan time.Time
+	claudeExited    bool
+	pendingStop     *turnStop
+	interrupts      uint64
+	turnWatches     watchSet
+	inputs          inputWatches
+	reports         *turnReports
+	promptRun       string
+	turnCarried     string
+	turnOwn         ownResult
+	hasTurnOwn      bool
+	command         string
 	commandInit, commandResult bool
 	queue, taking              []delivery
 	lastResponse               string
@@ -286,10 +288,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				b.deliver(*ev.delivery)
 			case ev.stop != nil:
 				b.requestStop(*ev.stop, claudeIn == nil)
-			case ev.watch != nil:
-				b.addWatch(ev.watch)
+			case ev.turnWatch != nil:
+				b.openTurnWatch(ev.turnWatch)
+			case ev.inputWatch != nil:
+				b.openInputWatch(ev.inputWatch)
 			case ev.unwatch != nil:
-				b.removeWatch(ev.unwatch)
+				b.closeWatch(ev.unwatch)
 			}
 		case <-done:
 			done, stopping = nil, true
@@ -421,7 +425,9 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 			Code: shimwire.CodeSessionBusy})
 		return
 	}
-	b.startRun(p.Message, nil, p.ID, uuid.NewString())
+	input := uuid.NewString()
+	b.reportInput(InboxInputReport{UUID: input, Source: inputFromBridge})
+	b.startRun(p.Message, nil, p.ID, input)
 }
 
 func (b *bridge) deliver(d delivery) {
@@ -437,6 +443,7 @@ func (b *bridge) deliver(d delivery) {
 func (b *bridge) sendQueued() {
 	d := b.queue[0]
 	d.uuid = uuid.NewString()
+	b.reportInput(InboxInputReport{UUID: d.uuid, Source: inputFromInbox, Line: d.id})
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)

@@ -1,13 +1,20 @@
+/// <reference path="../../../packages/pi-shared/node_modules/@xterm/headless/typings/xterm-headless.d.ts" />
 import { randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import type { Terminal as ScreenTerminal } from "@xterm/headless";
 import {
   nativeMentionEntries,
   nativeMentionNames,
   nativeMentionWords,
 } from "./live-conversation-native-inputs";
 import { fields, fixturePng, Journal, text, waitFor } from "./live-conversation-runtime";
+
+export const { Terminal: Screen }: { Terminal: typeof ScreenTerminal } = createRequire(
+  new URL("../../../packages/pi-shared/package.json", import.meta.url)
+)("@xterm/headless");
 
 const resourceServer = "nativefixture";
 const resourceUri = "test://conversation/readme";
@@ -71,30 +78,187 @@ export function startStandInModel(reply: string): {
   };
 }
 
+export type ModelProvider = { url: string; key: string; model: string };
+
+export async function servedModelProvider(
+  env: Record<string, string | undefined>
+): Promise<ModelProvider> {
+  const url = env.ANTHROPIC_BASE_URL;
+  if (!url) throw new Error("A terminal on the served model needs ANTHROPIC_BASE_URL");
+  const file = env.SESSION_DELIVERY_MODEL_KEY_FILE || "/var/run/model-gateway-key/key";
+  const key = (await readFile(file, "utf8")).trim();
+  if (key === "") throw new Error(`The model key file ${file} is empty`);
+  return { url, key, model: env.SESSION_DELIVERY_MODEL || "claude-haiku-4-5" };
+}
+
+export type PersonInputs = {
+  submit(prompt: string): Promise<void>;
+  paste(text: string): Promise<void>;
+  keys(sequence: string): void;
+  capture(): Promise<string>;
+};
+
+export type NativeTerminal = PersonInputs & {
+  id: string;
+  cwd: string;
+  journal: Journal;
+  stop(): Promise<void>;
+};
+
+export type DrawnTerminal = {
+  tty: Bun.Terminal;
+  drawn(): string;
+  clear(): void;
+  ready(): boolean;
+  capture(): Promise<string>;
+};
+
+export function visibleRows(screen: ScreenTerminal): string {
+  const buffer = screen.buffer.active;
+  return Array.from(
+    { length: screen.rows },
+    (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? ""
+  ).join("\n");
+}
+
+export async function parsedRows(screen: ScreenTerminal): Promise<string> {
+  const parsed = Promise.withResolvers<void>();
+  screen.write("", () => parsed.resolve());
+  await parsed.promise;
+  return visibleRows(screen);
+}
+
+export function drawnTerminal(ready: (visible: string) => boolean): DrawnTerminal {
+  const size = { cols: 120, rows: 44 };
+  let output = "";
+  let seen = false;
+  const decoder = new TextDecoder();
+  const screen = new Screen({ ...size, allowProposedApi: true });
+  const tty = new Bun.Terminal({
+    ...size,
+    data(_terminal, bytes) {
+      const chunk = decoder.decode(bytes, { stream: true });
+      screen.write(chunk);
+      output = (output + chunk).slice(-10_000);
+      seen ||= ready(stripVTControlCharacters(output).replaceAll(/\s/g, ""));
+    },
+  });
+  return {
+    tty,
+    drawn: () => stripVTControlCharacters(output),
+    clear: () => {
+      output = "";
+    },
+    ready: () => seen,
+    capture: () => parsedRows(screen),
+  };
+}
+
+export function pasteLanded(visible: string, text: string): boolean {
+  const drawn = visible.replaceAll(/\s/g, "");
+  return (
+    drawn.includes(text.replaceAll(/\s/g, "")) ||
+    /\[Pasted|\[paste/i.test(drawn) ||
+    /\u{1F4C4}#\d+/u.test(drawn)
+  );
+}
+
+export function personInputs(
+  terminal: DrawnTerminal,
+  check: () => void,
+  what: string,
+  signal: AbortSignal
+): PersonInputs {
+  const made = new Set<string>();
+  const once = (input: string) => {
+    check();
+    if (made.has(input)) throw new Error(`${what} was already given this input`);
+    made.add(input);
+    terminal.clear();
+  };
+  const enter = async (shown: string, holds: (visible: string) => boolean) => {
+    await waitFor(
+      `${what} to show ${shown}`,
+      async () => {
+        check();
+        return holds(terminal.drawn().replaceAll(/\s/g, "")) ? true : undefined;
+      },
+      35_000,
+      signal
+    );
+    check();
+    terminal.tty.write("\r");
+  };
+  return {
+    async submit(prompt) {
+      once(prompt);
+      const expected = prompt.replaceAll(/\s/g, "");
+      terminal.tty.write(prompt);
+      await enter("the typed line", (visible) => visible.includes(expected));
+    },
+    async paste(text) {
+      once(text);
+      terminal.tty.write(`\x1b[200~${text}\x1b[201~`);
+      await enter("the pasted block", (visible) => pasteLanded(visible, text));
+    },
+    keys(sequence) {
+      check();
+      terminal.tty.write(sequence);
+    },
+    capture: () => terminal.capture(),
+  };
+}
+
+export function terminalSettings(
+  fixture: "resource" | "mentions" | "history",
+  memory: string,
+  dontAsk: boolean
+): Record<string, unknown> {
+  return {
+    respondToBashCommands: false,
+    ...(fixture === "resource"
+      ? { autoMemoryEnabled: true, autoMemoryDirectory: memory }
+      : { autoMemoryEnabled: false }),
+    ...(dontAsk && { permissions: { defaultMode: "dontAsk" } }),
+  };
+}
+
 export async function startNativeTerminal(options: {
   scratch: string;
   cli: string;
   plugin: string;
   envoyConfig: string;
   modelUrl: string;
+  provider?: Omit<ModelProvider, "url">;
   fixture: "resource" | "mentions" | "history";
+  dontAsk?: boolean;
   signal: AbortSignal;
-}): Promise<{
-  id: string;
-  cwd: string;
-  journal: Journal;
-  submit(prompt: string): Promise<void>;
-  stop(): Promise<void>;
-}> {
-  const { scratch, cli, plugin, envoyConfig, modelUrl, fixture, signal } = options;
+}): Promise<NativeTerminal> {
+  const {
+    scratch,
+    cli,
+    plugin,
+    envoyConfig,
+    modelUrl,
+    provider,
+    fixture,
+    dontAsk = false,
+    signal,
+  } = options;
   const url = new URL(modelUrl);
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
-    (url.hostname !== "[::1]" && !/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(url.hostname)) ||
+    (provider === undefined &&
+      url.hostname !== "[::1]" &&
+      !/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(url.hostname)) ||
     url.username ||
     url.password
   ) {
-    throw new Error("The native terminal model must use a credential-free HTTP(S) loopback URL");
+    throw new Error(
+      provider === undefined
+        ? "The native terminal's stand-in model must use a credential-free HTTP(S) loopback URL"
+        : "The native terminal's model must use a credential-free HTTP(S) URL"
+    );
   }
   signal.throwIfAborted();
   const root = await mkdtemp(join(await realpath(scratch), `cc-${fixture}.`));
@@ -138,7 +302,7 @@ export async function startNativeTerminal(options: {
     const journal = new Journal(
       join(config, "projects", cwd.replaceAll(/[^a-zA-Z0-9]/g, "-"), `${id}.jsonl`)
     );
-    const key = "synthetic-test-key-local-no-credential";
+    const key = provider?.key ?? "synthetic-test-key-local-no-credential";
     const state = JSON.stringify({
       hasCompletedOnboarding: true,
       numStartups: 3,
@@ -166,14 +330,7 @@ export async function startNativeTerminal(options: {
       writeFile(join(config, "envoy.json"), envoy, privateFile),
       writeFile(
         join(config, "settings.json"),
-        JSON.stringify(
-          fixture === "resource"
-            ? { autoMemoryEnabled: true, autoMemoryDirectory: memory }
-            : {
-                autoMemoryEnabled: false,
-                ...(fixture === "history" && { respondToBashCommands: false }),
-              }
-        ),
+        JSON.stringify(terminalSettings(fixture, memory, dontAsk)),
         privateFile
       ),
       ...(fixture === "resource"
@@ -211,20 +368,8 @@ export async function startNativeTerminal(options: {
     ]);
     signal.throwIfAborted();
 
-    let atPrompt = false;
-    let output = "";
-    const decoder = new TextDecoder();
-    const tty = new Bun.Terminal({
-      cols: 120,
-      rows: 44,
-      data(_terminal, bytes) {
-        output = (output + decoder.decode(bytes, { stream: true })).slice(-10_000);
-        if (!atPrompt) {
-          const visible = stripVTControlCharacters(output).replaceAll(/\s/g, "");
-          atPrompt = /forshortcuts|shift\+tab/.test(visible);
-        }
-      },
-    });
+    const drawn = drawnTerminal((visible) => /forshortcuts|shift\+tab/.test(visible));
+    const tty = drawn.tty;
     terminal = tty;
     const running = Bun.spawn(
       [
@@ -237,7 +382,7 @@ export async function startNativeTerminal(options: {
         "--plugin-dir",
         pluginDir,
         "--model",
-        "claude-sonnet-4-6",
+        provider?.model ?? "claude-sonnet-4-6",
         ...(fixture === "mentions" ? ["--add-dir", join(root, "outside")] : []),
       ],
       {
@@ -279,7 +424,7 @@ export async function startNativeTerminal(options: {
             `Claude Code closed its terminal during startup (${exit ?? "no status"})`
           );
         }
-        if (!atPrompt) return undefined;
+        if (!drawn.ready()) return undefined;
         if (fixture !== "resource") return true;
         try {
           await access(listed);
@@ -300,31 +445,11 @@ export async function startNativeTerminal(options: {
       }
     }
 
-    const submitted = new Set<string>();
     return {
       id,
       cwd,
       journal,
-      async submit(prompt) {
-        assertRunning();
-        if (submitted.has(prompt)) throw new Error("The native prompt was already submitted");
-        submitted.add(prompt);
-        output = "";
-        const expected = prompt.replaceAll(/\s/g, "");
-        tty.write(prompt);
-        await waitFor(
-          "the Claude Code terminal to echo the native prompt",
-          async () => {
-            assertRunning();
-            const visible = stripVTControlCharacters(output).replaceAll(/\s/g, "");
-            return visible.includes(expected) ? true : undefined;
-          },
-          35_000,
-          signal
-        );
-        assertRunning();
-        tty.write("\r");
-      },
+      ...personInputs(drawn, assertRunning, "the Claude Code terminal", signal),
       stop,
     };
   } catch (error) {

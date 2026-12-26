@@ -24,6 +24,15 @@ export function dispatchMetadata(marks: DispatchMarks): { custom: Record<string,
   return { custom: { ...marks } };
 }
 
+export const DISPATCH_MESSAGE_PART = "dispatch-message";
+
+export interface DispatchMessageData {
+  readonly body: string;
+  readonly sender?: { readonly reply: true } | DispatchAuthor;
+  readonly deleted?: PostDeletion;
+  readonly edited?: string;
+}
+
 const AUTHOR_KINDS: Record<Actor["kind"], true> = { session: true, system: true, user: true };
 
 function readAuthor(value: unknown): DispatchAuthor | undefined {

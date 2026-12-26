@@ -11,6 +11,7 @@ import {
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import {
   claudeAgentStreamCommands,
@@ -18,10 +19,16 @@ import {
   createClaudeAgentStream,
   isEngineAttachment,
 } from "./agent-stream-claude"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
-import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
+import {
+  AGENT_STREAM_HELD_ROW_MS,
+  AGENT_STREAM_SEEN_ROWS_MAX,
+  ClaudePlacement,
+  type ProjectedRow,
+} from "./claude-placement"
+import { ClaudeSessionRecords } from "./claude-session-records"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
+import { claudeToolDescriber } from "./claude-tool-kinds"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import {
   type ClaudeTranscriptFollower,
@@ -62,17 +69,19 @@ export interface AgentStreamOptions {
   readonly transcript?: {
     readonly configDir: string
     readonly sessionId: string
+    readonly processStarted?: number
     readonly discover?: typeof waitForTranscript
   }
   readonly followsSessionId: boolean
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
   readonly isPane?: boolean
-  readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
+  readonly paneCards?: Pick<PaneCardInbox, "take" | "senderOf" | "reported">
   readonly turnStop?: ClaudeStop
   readonly now?: () => number
+  readonly heldRowMs?: number
   readonly warn: (text: string) => void
-  readonly observe?: (event: ModEvent, paneCard: boolean) => void
+  readonly observe?: (event: ModEvent) => void
   readonly tagFor?: (row: string) => string | undefined
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
@@ -93,15 +102,15 @@ interface RestoreAttempt {
 }
 
 export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner {
-  const { link, turnStop, warn } = options
+  const { link, paneCards, turnStop, warn } = options
   const isPane = options.isPane === true
   const now = options.now ?? Date.now
   let session = options.sessionId
   let runtimeSession = options.followsSessionId
     ? session
     : (link.sessionId() ?? options.transcript?.sessionId)
-  options.paneCards?.move(runtimeSession)
   let transcript: ClaudeTranscriptFollower | undefined
+  let records: ClaudeSessionRecords | undefined
   let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
   let awaitsSessionEvent =
     !options.followsSessionId &&
@@ -135,17 +144,29 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     warn,
     answer: answerControl,
     history: async (request, forSession) => {
-      const page = await publisher.history(forSession, request.before)
+      const page = await publisher.answerHistory(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
     },
     interrupt: answerInterrupt,
   })
-  const publisher = new AgentStreamPublisher({
+  const publisher: AgentStreamPublisher = new AgentStreamPublisher({
+    answerCursor: async (sessionID, body) => records?.answerCursor(sessionID, body),
+    dispatchCards: true,
+    describeTools: claudeToolDescriber({
+      callStartedAt: (toolCallId) => records?.callStartedAt(toolCallId),
+      planView: (toolCallId, call) => records?.planView(toolCallId, call),
+      result: (toolCallId, own) => records?.result(toolCallId, own) ?? own,
+      resultEndedAt: (toolCallId) => records?.resultEndedAt(toolCallId),
+      resultView: (toolCallId) => records?.resultView(toolCallId),
+      startedChild: (id) => records?.startedChild(id),
+    }),
+    imageData: async (_sessionID, locator) => records?.imageData(locator),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
   const placement = new ClaudePlacement({
     framesSubject,
+    heldRowMs: options.heldRowMs ?? AGENT_STREAM_HELD_ROW_MS,
     noteRow: (identity) => nativeTranscript?.noteRow(identity),
     publisher,
     recordedPlace: (uuid) => nativeTranscript?.placeOf(uuid),
@@ -160,7 +181,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         streaming,
         dispatchId,
         transcript === undefined ? undefined : placement.anchor(message, source),
-        transcript !== undefined && source.kind === "append" && isEngineAttachment(source),
+        source.kind === "append" && isEngineAttachment(source),
       ]
       if (journalRead === undefined || journalRead.full) return placement.publish(row)
       journalRead.rows.push(row)
@@ -186,12 +207,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         )
       }
     },
+    noticeChildren: (text) => records?.noticeChildren(text),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
       ? {}
       : { runsUnreadPrompt: options.runsUnreadPrompt }),
     ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
+    ...(paneCards === undefined ? {} : { paneSender: (row: string) => paneCards.senderOf(row) }),
   })
 
   function supersedeRestored(uuid: string, stepId: string): void {
@@ -225,6 +248,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       canShowNativeAppend: stream.canShowNativeAppend,
       configDir: options.transcript.configDir,
       sessionId: runtimeSession,
+      children: (text) => records?.noticeChildren(text),
       ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
       warn,
     })
@@ -273,6 +297,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const read = journalRead
     transcript = undefined
     journalRead = undefined
+    records?.stop()
+    records = undefined
     try {
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
@@ -290,10 +316,34 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       return
     }
     const current = (): boolean => !control.stopped && transcript === owner
+    const { processStarted } = options.transcript
+    let earlierThrough: number | undefined
+    const turnEnded = (through: number | undefined): void => {
+      if (through !== undefined) publisher.turnEnded(framesSubject(), through)
+    }
+    const earlierEnded = (): void => {
+      turnEnded(earlierThrough)
+      earlierThrough = undefined
+    }
+    const owned = new ClaudeSessionRecords({
+      configDir: options.transcript.configDir,
+      framesSubject,
+      publisher,
+      readThrough: () => (current() ? owner?.flush() : undefined),
+      ...(options.transcript.processStarted === undefined
+        ? {}
+        : { processStarted: options.transcript.processStarted }),
+      sessionId: runtimeSession,
+      warn,
+    })
     const owner = followClaudeTranscriptEvents({
       backfill: (rows, through) => {
-        if (current()) placement.backfill(rows, through)
+        if (!current()) return
+        placement.backfill(rows, through)
+        earlierEnded()
+        owned.caughtUp()
       },
+      children: (text) => owned.noticeChildren(text),
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
         ? {}
@@ -301,16 +351,33 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       failed: () => {
         if (current()) stopTranscript()
       },
-      place: (uuid, time, takesPlace, ownEvent) =>
-        current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
+      found: (path) => {
+        if (current()) owned.transcript(path)
+      },
+      observe: (row, at) => {
+        if (current()) owned.row(row, at)
+      },
+      place: (uuid, time, takesPlace, ownEvent) => {
+        if (!current()) return undefined
+        const dated = processStarted !== undefined && time !== undefined
+        if (dated && time >= processStarted) earlierEnded()
+        const position = placement.place(uuid, time, takesPlace, ownEvent)
+        if (dated && time < processStarted) earlierThrough = placement.placedThrough
+        return position
+      },
       ready: reader.readIdentities(),
       record: (row) => {
         if (current()) placement.record(row)
       },
       sessionId: runtimeSession,
+      turnEnded: () => {
+        if (current()) turnEnded(placement.placedThrough)
+      },
       warn,
     })
     transcript = owner
+    if (owner === undefined) owned.stop()
+    else records = owned
   }
 
   const readThrough = (): void => {
@@ -512,7 +579,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
     const wantsReplay = request.type === "replay" && replying
     const arming = !publisher.watched
-    const bare = wantsReplay && arming ? JSON.stringify(publisher.replay(forSession)) : undefined
+    const bare =
+      wantsReplay && arming
+        ? JSON.stringify(publisher.replay(forSession, request.frames))
+        : undefined
     publisher.noteViewer()
     viewerAttached = true
     const reader = nativeTranscript
@@ -523,10 +593,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publisher.publishReplacement(agentStreamFramesSubject(forSession))
     }
     if (!wantsReplay || arming) return bare
-    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession))
+    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession, request.frames))
     return attempt.then(() => {
       if (nativeTranscript !== reader) return undefined
-      return JSON.stringify(publisher.replay(forSession))
+      return JSON.stringify(publisher.replay(forSession, request.frames))
     })
   }
 
@@ -535,7 +605,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const sameSubject = !options.followsSessionId
     stopTranscript()
     runtimeSession = next
-    options.paneCards?.move(next)
     if (options.followsSessionId) session = next
     seenRows.clear()
     lastStepTurn = undefined
@@ -584,13 +653,15 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (event.kind === "append" && readTwice(event.uuid)) continue
       if (event.kind === "model") model = event.model
       if (!isPane && options.liveView !== false) observeTurnEvent(event)
-      const paneCard =
-        control.stopped || awaitsSessionEvent ? undefined : options.paneCards?.take(event)
+      const reporting =
+        control.stopped || awaitsSessionEvent ? undefined : paneCards?.reported(event)
+      if (reporting !== undefined) await reporting
+      const paneCard = control.stopped || awaitsSessionEvent ? undefined : paneCards?.take(event)
       const named: ModEvent =
         paneCard?.dispatchMessageId !== undefined && event.kind === "append"
           ? { ...event, dispatchMessageId: paneCard.dispatchMessageId }
           : event
-      options.observe?.(named, paneCard !== undefined)
+      options.observe?.(named)
       if (control.stopped) continue
       if (awaitsSessionEvent) {
         if (
@@ -630,6 +701,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   void reading
     .finally(() => {
       try {
+        records?.ended(now())
         stopTranscript()
       } finally {
         if (!isPane) {
@@ -658,7 +730,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     stop(): void {
       control.stop()
       stopTranscript()
-      options.paneCards?.move(undefined)
       unwatchTurn?.()
     },
     useConnection(next: ChannelConnection): void {

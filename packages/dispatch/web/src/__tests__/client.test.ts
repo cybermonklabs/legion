@@ -27,6 +27,7 @@ import {
   UnreadableAnswerError,
   type UploadImplementation,
 } from "../api/client";
+import { dispatchNow } from "../api/dispatch-clock";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
@@ -55,6 +56,21 @@ function stubFetch(
     requests,
   };
 }
+
+test("a session's stored read gives the page Dispatch's clock from its Date", async () => {
+  const dispatchAt = Date.parse("2030-01-01T00:00:00Z");
+  const undated = stubFetch(() => Response.json([]));
+  await createApiClient(undated.fetch).listAgentMessages("planner-session");
+  expect(dispatchNow()).toBeUndefined();
+  const dated = stubFetch(() =>
+    Response.json([], { headers: { Date: new Date(dispatchAt).toUTCString() } })
+  );
+  const start = performance.now();
+  await createApiClient(dated.fetch).listAgentMessages("planner-session");
+  const read = dispatchNow() ?? Number.NaN;
+  expect(read - dispatchAt).toBeGreaterThan(-1);
+  expect(read - dispatchAt).toBeLessThan(performance.now() - start + 1);
+});
 
 async function withFetchResponse(
   run: (BunResponse: typeof Response) => Promise<void>

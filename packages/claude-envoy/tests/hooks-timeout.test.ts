@@ -31,6 +31,7 @@ test("each Codex hook runs its own bundle, with the timeout its work needs", () 
     [`${bundle("session-hook")} answers --host codex`, 20],
     [`${bundle("codex-hook")} session-end`, 3],
     [bundle("codex-tool-hook"), 10],
+    [bundle("codex-tool-hook"), 10],
     [`${bundle("session-hook")} stop-open-asks --host codex`, 20],
   ])
 })

@@ -13,6 +13,7 @@ type Memory struct {
 	replay        map[string]Frame
 	history       map[historyKey]Frame
 	responder     map[string]bool
+	replayFrames  map[string][]string
 	watchSeen     map[string]int
 	interrupt     map[string]Frame
 	interruptSeen map[string][]string
@@ -28,6 +29,7 @@ func NewMemory() *Memory {
 		replay:        make(map[string]Frame),
 		history:       make(map[historyKey]Frame),
 		responder:     make(map[string]bool),
+		replayFrames:  make(map[string][]string),
 		viewers:       make(map[string]map[int]func(Frame)),
 		watchSeen:     make(map[string]int),
 		interrupt:     make(map[string]Frame),
@@ -53,13 +55,20 @@ func (m *Memory) Subscribe(sessionID string, deliver func(Frame)) (func(), error
 	}, nil
 }
 
-func (m *Memory) Replay(_ context.Context, sessionID string) (Frame, error) {
+func (m *Memory) Replay(_ context.Context, sessionID string, frames []string) (Frame, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.replayFrames[sessionID] = slices.Clone(frames)
 	if !m.responder[sessionID] {
 		return nil, ErrNoResponder
 	}
 	return m.replay[sessionID], nil
+}
+
+func (m *Memory) ReplayFrames(sessionID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.replayFrames[sessionID])
 }
 
 func (m *Memory) History(_ context.Context, sessionID, before string) (Frame, error) {

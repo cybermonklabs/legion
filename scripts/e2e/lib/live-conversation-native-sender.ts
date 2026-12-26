@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report } from "./live-conversation-check";
 import { type CodexDelivery, cardCase, personCase, userMessageOf } from "./live-conversation-codex";
+import { contextRecord, inboxItems } from "./live-conversation-codex-inbox";
 import {
   type NativeCodex,
   type NativeCodexThread,
@@ -12,7 +13,6 @@ import {
 import { startLocalRealtimeBackend } from "./live-conversation-realtime-backend";
 import {
   blocks,
-  digest,
   type Fields,
   fields,
   type Rig,
@@ -34,21 +34,7 @@ function inbox(runtime: NativeCodex, target: NativeCodexThread) {
 
 async function kept(file: string): Promise<Fields[]> {
   const record = fields(JSON.parse(await readFile(file, "utf8")));
-  return [...blocks(record.sent), ...blocks(record.items)];
-}
-
-async function waitingItems(directory: string): Promise<Fields[]> {
-  const items: Fields[] = [];
-  for await (const name of new Bun.Glob("waiting/*.json").scan(directory)) {
-    const raw = await readFile(join(directory, name), "utf8").catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      }
-    );
-    if (raw !== undefined) items.push(fields(JSON.parse(raw)));
-  }
-  return items;
+  return Array.isArray(record.items) ? blocks(record.items) : [record];
 }
 
 async function hookContext(
@@ -70,12 +56,9 @@ async function hookContext(
         const kinds = fields(payload.internal_chat_message_metadata_passthrough).content_item_kinds;
         for (const [index, part] of parts.entries()) {
           if (!Array.isArray(kinds) || kinds[index] !== "hooks.additional_context") continue;
-          const file = join(inbox(runtime, target), "contexts", `${digest(text(part.text))}.json`);
-          const record = await kept(file).catch((error: NodeJS.ErrnoException) => {
-            if (error.code === "ENOENT") return undefined;
-            throw error;
-          });
-          if (record === undefined || !record.some(matches)) continue;
+          const directory = inbox(runtime, target);
+          const record = await contextRecord(directory, target.journal, row.line, text(part.text));
+          if (!record.some(matches)) continue;
           const id = text(payload.id);
           return { row, base: parts.length === 1 ? id : `${id}:${index}`, record };
         }
@@ -123,7 +106,7 @@ async function delivery(
   const record = await waitFor(
     "the installed plugin's queued-delivery fact",
     async () => {
-      const entries = await kept(join(inbox(runtime, target), "sent", `${digest(got)}.json`)).catch(
+      const entries = await kept(join(inbox(runtime, target), "sent", `${clientId}.json`)).catch(
         (error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT") return [];
           throw error;
@@ -452,7 +435,9 @@ async function terminalCases(
     await waitFor(
       "the real Envoy card waiting for the native hook",
       async () =>
-        (await waitingItems(directory)).some((item) => item.eventId === card) ? true : undefined,
+        (await inboxItems(directory, "waiting")).some((item) => item.eventId === card)
+          ? true
+          : undefined,
       60000,
       view.signal
     );
@@ -463,7 +448,9 @@ async function terminalCases(
       "the person's message waiting for the second native tool call",
       async () =>
         held.entered(1) &&
-        (await waitingItems(directory)).some((item) => item.dispatchMessageId === stored.id)
+        (await inboxItems(directory, "waiting")).some(
+          (item) => item.dispatchMessageId === stored.id
+        )
           ? true
           : undefined,
       60000,

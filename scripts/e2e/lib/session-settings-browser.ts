@@ -1,9 +1,11 @@
 import { createRequire } from "node:module";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "../../../packages/contracts/src/dispatch-api-limits";
 import { readAgentReplay } from "./agent-replay";
+import { pickDeliveryMode } from "./delivery-mode";
 import { currentNumber, PERSON, type Rig, until } from "./session-settings-common";
 
 interface Locator {
+  evaluate(fn: (node: Element) => boolean): Promise<boolean>;
   selectOption(value: string): Promise<unknown>;
   fill(value: string): Promise<void>;
   click(options?: { timeout?: number }): Promise<void>;
@@ -153,7 +155,7 @@ export class Browser {
   }
 
   async send(body: string): Promise<void> {
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+    await pickDeliveryMode(this.page.getByRole("combobox", { name: "Delivery mode" }), "steer");
     const composer = this.page.getByTestId("agent-composer");
     await composer.locator("textarea").fill(body);
     await composer.getByRole("button", { name: "Send" }).click({ timeout: 60_000 });

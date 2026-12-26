@@ -171,6 +171,10 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agent-pods": "the pods sessions run in: states, use against limits, last model calls and spend",
   "agent-states":
     "the state rows of the sessions and roles a page draws: titles, places, roles and capabilities",
+  "agent-stream-image":
+    "a picture's bytes, which a session's history control answers in pieces; no comment or message",
+  "agent-stream-transcript":
+    "a subagent's own rows, pages of a session's live transcript, which Dispatch stores nothing of",
   "agent-tokens": "the reader's agent tokens: names, scopes and times",
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",

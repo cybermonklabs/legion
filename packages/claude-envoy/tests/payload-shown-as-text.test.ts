@@ -2,8 +2,9 @@ import { expect, test } from "bun:test"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { FakeNotifier, openDelivery, useScratchState } from "./channel-session-harness"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
+standInPodBroker()
 isolatePaneEnvironment()
 useScratchState()
 

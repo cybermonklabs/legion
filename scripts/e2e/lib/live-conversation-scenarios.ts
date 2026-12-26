@@ -2,17 +2,21 @@ import { type FileHandle, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { decode } from "@toon-format/toon";
-import { PICTURE_PLACEHOLDER } from "../../../packages/contracts/src/dispatch-text-rules";
+import {
+  comparableLines,
+  PICTURE_PLACEHOLDER,
+} from "../../../packages/contracts/src/dispatch-text-rules";
 import { legacyDispatchIssueSubject } from "../../../packages/contracts/src/subject";
 import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";
-import type { ConversationPage, StoredSend } from "./live-conversation-browser";
+import type { ComposerPicture, ConversationPage, StoredSend } from "./live-conversation-browser";
 import {
   type Check,
   checkPhase,
   DISPATCH_ANSWER,
+  earlierTurnsCases,
   failureStatus,
   type HeldTurnWitness,
-  type MainReference,
+  type JudgedPhase,
   type Report,
 } from "./live-conversation-check";
 import { startNativeTerminal, startStandInModel } from "./live-conversation-native-terminal";
@@ -51,15 +55,23 @@ export const user = "agent-message-user";
 export const assistant = "agent-message-assistant";
 const piSource = (row: TranscriptRow) => `e:omp:${text(row.id)}`;
 export const claudeSource = (row: TranscriptRow) => `e:${text(row.uuid)}`;
-const piPersonId = (row: TranscriptRow) => {
+export const piPersonId = (row: TranscriptRow) => {
   const { timestamp, tag } = fields(row.message);
   return typeof timestamp === "number"
     ? `u${timestamp}${typeof tag === "string" ? `:${tag}` : ""}`
     : "";
 };
-const oldClaudePersonId = (row: TranscriptRow, at: unknown) =>
-  typeof at === "number" && typeof row.uuid === "string" ? `u${at}:${row.uuid}` : "";
+export const piAssistantId = (row: TranscriptRow) => {
+  const { role, timestamp } = fields(row.message);
+  return row.type === "message" && role === "assistant" && typeof timestamp === "number"
+    ? `a${timestamp}`
+    : "";
+};
+const oldClaudePersonId = (row: TranscriptRow) =>
+  typeof row.uuid === "string" ? `u:${row.uuid}` : "";
 export const envoySource = "Envoy message from conversation-driver";
+const paneSenderNotRecorded =
+  "sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs";
 const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "irc:incoming": piIrcSender,
   "mid-run-todo-nudge": "Oh My Pi mid-run todo nudge",
@@ -314,6 +326,18 @@ export function bashCall(row: TranscriptRow, runtime: "pi" | "cc", command: stri
   return text(part?.id);
 }
 
+export function bashTitle(row: TranscriptRow, runtime: "pi" | "cc", id: string): string {
+  const part = blocks(fields(row.message).content).find((part) => part.id === id);
+  const firstLine = (value: unknown) =>
+    text(value)
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line !== "");
+  if (runtime === "pi") return text(part?.intent) || "bash";
+  const input = fields(part?.input);
+  return firstLine(input.description) ?? firstLine(input.command) ?? "Bash";
+}
+
 export function bashResult(row: TranscriptRow, runtime: "pi" | "cc", id: string): boolean {
   const message = fields(row.message);
   return runtime === "pi"
@@ -324,7 +348,7 @@ export function bashResult(row: TranscriptRow, runtime: "pi" | "cc", id: string)
         );
 }
 
-function tools(operation: string, runtime: "pi" | "cc", command: string): Check[] {
+export function tools(operation: string, runtime: "pi" | "cc", command: string): Check[] {
   const name = runtime === "pi" ? "bash" : "Bash";
   const selectCall = (rows: TranscriptRow[]) => rows.find((row) => bashCall(row, runtime, command));
   return (["call", "result"] as const).map((kind) => ({
@@ -343,7 +367,8 @@ function tools(operation: string, runtime: "pi" | "cc", command: string): Check[
       if (!call) return undefined;
       const id = bashCall(call, runtime, command);
       if (!id) return undefined;
-      if (kind === "call") return { command, id, kind, name };
+      const title = bashTitle(call, runtime, id);
+      if (kind === "call") return { command, id, kind, name, title, toolKind: "execute" };
       const message = fields(row.message);
       const content =
         runtime === "pi"
@@ -357,7 +382,7 @@ function tools(operation: string, runtime: "pi" | "cc", command: string): Check[
           : blocks(content)
               .map((part) => text(part.text))
               .join("\n");
-      return { command, id, kind, name, output };
+      return { command, id, kind, name, output, title, toolKind: "execute" };
     },
   }));
 }
@@ -403,6 +428,37 @@ export function exactPiReply(row: TranscriptRow, reply: string): boolean {
   return parts.length === 1 && parts[0]?.type === "text" && parts[0].text === reply;
 }
 
+export function endedOnError(row: TranscriptRow): boolean {
+  const message = fields(row.message);
+  return (
+    row.type === "message" &&
+    message.role === "assistant" &&
+    message.stopReason === "error" &&
+    nonempty(message.errorMessage).length > 0
+  );
+}
+
+export function failedReplyNotice(operation: string): Check {
+  return {
+    ...event(
+      "failed-reply notice",
+      operation,
+      "Oh My Pi",
+      endedOnError,
+      undefined,
+      (row) => `e:omp:failed:${piAssistantId(row)}`
+    ),
+    replyEnding: {
+      reply: piAssistantId,
+      words: (row) => {
+        const message = fields(row.message);
+        return nonempty(message.errorDisplayMessage)[0] ?? text(message.errorMessage);
+      },
+    },
+    unseen: "the phase holds no reply that ended on an error for the notice to follow",
+  };
+}
+
 function picture(operation: string, input: string): Check {
   return {
     ...words(
@@ -415,7 +471,37 @@ function picture(operation: string, input: string): Check {
         blocks(fields(row.message).content).some((part) => part.type === "image")
     ),
     exactPart: PICTURE_PLACEHOLDER,
+    picture: true,
   };
+}
+
+function unrecordedPicture(operation: string, input: string): Check {
+  return {
+    ...event(
+      "user picture",
+      operation,
+      paneSenderNotRecorded,
+      (row) =>
+        textFrom("user", input)(row) &&
+        blocks(fields(row.message).content).some((part) => part.type === "image"),
+      claudeMessageBody,
+      claudeSource
+    ),
+    baseline: "wrong source",
+    baselinePersonId: oldClaudePersonId,
+    marker: input,
+    role: "user",
+  };
+}
+
+export function pictureSendRow(row: TranscriptRow, body: string): boolean {
+  if (row.type !== "user" || roleOf(row) !== "user") return false;
+  const content = blocks(fields(row.message).content);
+  const said = content.flatMap((part) => (part.type === "text" ? [text(part.text)] : []));
+  return (
+    content.some((part) => part.type === "image") &&
+    comparableLines(said.join("\n")).join("\n") === comparableLines(body).join("\n")
+  );
 }
 
 export async function post(
@@ -472,6 +558,20 @@ export function holdsCard(row: TranscriptRow, eventId: string): boolean {
   );
 }
 
+function bridgeDeliveries(
+  log: string
+): { form: "starts a turn" | "waits for the next step"; line: number }[] {
+  return log.split("\n").flatMap((entry, index) => {
+    const form =
+      /^\[claude-bridge\] Envoy delivery \S+ (starts a turn|waits for the next step)$/.exec(
+        entry
+      )?.[1];
+    return form === "starts a turn" || form === "waits for the next step"
+      ? [{ form, line: index + 1 }]
+      : [];
+  });
+}
+
 export async function promptWhenIdle(runtime: Runtime, message: string, signal: AbortSignal) {
   await waitIdle(runtime, signal);
   await sendRpc(runtime, { message, type: "prompt" }, "prompt_result", signal);
@@ -493,6 +593,213 @@ export function scopedSeen(
 ) {
   return (label: string, predicate: Selector) =>
     waitFor(label, async () => scope(await journal.read()).find(predicate), 60000, signal);
+}
+
+type Padding = NonNullable<Report["padding"]>;
+
+export async function padWithCards(
+  runtime: Runtime | { submit(prompt: string): Promise<void> },
+  journal: Journal,
+  scope: (rows: TranscriptRow[]) => TranscriptRow[],
+  marker: string,
+  signal: AbortSignal
+): Promise<Padding> {
+  const cards = AGENT_STREAM_LIMITS.historyMessages + 1;
+  const command = `/conversation-history-cards ${cards} ${marker}`;
+  if ("submit" in runtime) await runtime.submit(command);
+  else await promptWhenIdle(runtime, command, signal);
+  const card = (row: TranscriptRow) =>
+    custom("envoy-message")(row) &&
+    row.display === true &&
+    text(row.content).startsWith(`${marker}-`);
+  const rows = await waitFor(
+    "the session's padding cards",
+    async () => {
+      const rows = scope(await journal.read());
+      return rows.filter(card).length >= cards ? rows : undefined;
+    },
+    60000,
+    signal
+  );
+  const written = rows.filter(card);
+  const first = written[0]?.line ?? 0;
+  return {
+    rows: written.length,
+    characters: written.reduce((sum, row) => sum + text(row.content).length, 0),
+    modelCalls: rows.filter((row) => row.line > first && roleOf(row) === "assistant").length,
+  };
+}
+
+export async function padWithEfforts(
+  runtime: Runtime,
+  journal: Journal,
+  scope: (rows: TranscriptRow[]) => TranscriptRow[],
+  signal: AbortSignal
+): Promise<Padding> {
+  const commands = AGENT_STREAM_LIMITS.historyMessages + 1;
+  await waitIdle(runtime, signal);
+  const floor = (await journal.read()).length;
+  for (let index = 1; index <= commands; index++) {
+    await padWhenIdle(runtime, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
+  }
+  const echo = (row: TranscriptRow) => includes(row, "<command-name>/effort</command-name>");
+  const rows = await waitFor(
+    "the padding commands' rows",
+    async () => {
+      const rows = scope(await journal.read()).filter((row) => row.line > floor);
+      return rows.filter(echo).length >= commands ? rows : undefined;
+    },
+    60000,
+    signal
+  );
+  const echoes = new Set(rows.filter(echo).map((row) => text(row.uuid)));
+  const written = rows.filter(
+    (row) => echoes.has(text(row.uuid)) || echoes.has(text(row.parentUuid))
+  );
+  return {
+    rows: written.length,
+    characters: written.reduce((sum, row) => sum + customBody(row).join("\n").length, 0),
+    modelCalls: rows.filter((row) => roleOf(row) === "assistant").length,
+  };
+}
+
+const terminalPadCommands = Math.ceil((AGENT_STREAM_LIMITS.historyMessages + 1) / 2);
+export const terminalPadOperation = `Claude Code terminal ${terminalPadCommands} ! commands`;
+const paneEffortsOperation = `Claude Code pane ${AGENT_STREAM_LIMITS.historyMessages + 1} /effort commands`;
+
+export async function padWithBashCommands(
+  session: { journal: Journal; submit(prompt: string): Promise<void> },
+  scope: (rows: TranscriptRow[]) => TranscriptRow[],
+  marker: string,
+  asked: () => Promise<number>,
+  signal: AbortSignal
+): Promise<Padding> {
+  const { historyMessages } = AGENT_STREAM_LIMITS;
+  const before = await asked();
+  const floor = (await session.journal.read()).length;
+  const padded = (row: TranscriptRow) =>
+    row.line > floor && row.type === "user" && messageBody(row).join("\n").startsWith("<bash-");
+  for (let index = 1; index <= terminalPadCommands; index++) {
+    const words = `${marker}-${index}`;
+    await session.submit(`!printf '${words}'`);
+    await waitFor(
+      `! command output ${index}`,
+      async () =>
+        scope(await session.journal.read()).find(
+          (row) =>
+            padded(row) &&
+            messageBody(row).join("\n").startsWith(`<bash-stdout>${words}</bash-stdout>`)
+        ),
+      60000,
+      signal
+    );
+  }
+  const written = scope(await session.journal.read()).filter(padded);
+  if (written.length <= historyMessages) {
+    throw new Error(
+      `The padding commands wrote ${written.length} rows, no more than the replay keeps`
+    );
+  }
+  return {
+    rows: written.length,
+    characters: written.reduce((sum, row) => sum + messageBody(row).join("\n").length, 0),
+    modelCalls: (await asked()) - before,
+  };
+}
+
+export async function builtFromOrAfter(
+  revision: string,
+  first: string,
+  checkout: string,
+  what: string,
+  env: Record<string, string | undefined> = process.env
+): Promise<boolean> {
+  const child = Bun.spawn(["git", "-C", checkout, "merge-base", "--is-ancestor", first, revision], {
+    env,
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const [status, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  if (status === 0) return true;
+  if (status === 1) return false;
+  throw new Error(
+    `Cannot tell ${what}: git merge-base --is-ancestor ${first} ${revision} failed: ${err.trim()}`
+  );
+}
+
+export function servesHistoryPages(
+  revision: string,
+  first: string,
+  checkout: string,
+  env: Record<string, string | undefined> = process.env
+): Promise<boolean> {
+  return builtFromOrAfter(
+    revision,
+    first,
+    checkout,
+    `whether ${revision} answers history pages`,
+    env
+  );
+}
+
+export async function earlierTurnsPhase({
+  view,
+  id,
+  journal,
+  scope,
+  phase,
+  phases,
+  padOperation,
+  pad,
+  baseline,
+  historyOffered = true,
+  globalPrivateValues,
+  scriptedTurns = false,
+}: {
+  view: ConversationPage;
+  id: string;
+  journal: Journal;
+  scope: (rows: TranscriptRow[]) => TranscriptRow[];
+  phase: string;
+  phases: readonly JudgedPhase[];
+  padOperation: string;
+  pad: () => Promise<Padding>;
+  baseline: boolean;
+  historyOffered?: boolean;
+  globalPrivateValues?: readonly string[];
+  scriptedTurns?: boolean;
+}): Promise<Report[]> {
+  const taken = earlierTurnsCases(phases, historyOffered);
+  let padding: Padding | undefined;
+  let padFailed: string | undefined;
+  try {
+    padding = await pad();
+    if (!scriptedTurns && padding.modelCalls > 0) throw new Error("A padding row started a turn");
+  } catch (error) {
+    padFailed = recordFailure(new Map(), phase, padOperation, error, view.signal);
+  }
+  await view.open(id);
+  const result = await checkPhase({
+    baseline,
+    globalPrivateValues,
+    historyOffered,
+    journal,
+    mode: "replay",
+    pages: earlierPresses,
+    phase,
+    scope,
+    view,
+    cases: taken.map(({ check }) => check),
+  });
+  for (const [index, report] of result.entries()) {
+    if (report.kind === "earlier turns") report.padding = padding;
+    const failed = (index < taken.length ? taken[index]?.failed : undefined) ?? padFailed;
+    if (failed === undefined) continue;
+    report.failures.push(`native operation: ${failed}`);
+    delete report.verdict;
+  }
+  return result;
 }
 
 export function steeringQueue(state: Fields): string[] {
@@ -783,8 +1090,7 @@ export function recordFailure(
 export async function scenarios(
   view: ConversationPage,
   rig: Rig,
-  baseline: boolean,
-  reference?: MainReference
+  baseline: boolean
 ): Promise<Report[]> {
   const reports: Report[] = [];
   const { signal } = view;
@@ -806,15 +1112,18 @@ export async function scenarios(
       recordFailure(failures, phase, operation, error, signal);
     }
   };
+  let judgedPhases: JudgedPhase[] = [];
   const check = async (cases: Check[], mode: "frame" | "replay" = "frame") => {
+    const name = runtimeName;
+    const id = runtime.id;
+    const floor = caseFloor;
+    const scope = (rows: TranscriptRow[]) => only(name, rows, id).filter((row) => row.line > floor);
     const result = await checkPhase({
       baseline,
       journal,
       mode,
       phase,
-      reference,
-      rejectPiAnswerLists: runtimeName === "pi",
-      scope: (rows) => only(runtimeName, rows, runtime.id).filter((row) => row.line > caseFloor),
+      scope,
       view,
       cases,
     });
@@ -826,8 +1135,34 @@ export async function scenarios(
       }
     }
     reports.push(...result);
+    const ceiling = (await journal.read()).length;
+    judgedPhases.push({
+      cases,
+      failed: new Map(failures),
+      scope: (rows) => scope(rows).filter((row) => row.line <= ceiling),
+    });
     failures.clear();
   };
+  const earlierTurns = async (label: string, padOperation: string, pad: () => Promise<Padding>) => {
+    const phases = judgedPhases;
+    judgedPhases = [];
+    failures.clear();
+    phase = `${label}, Load earlier turns`;
+    reports.push(
+      ...(await earlierTurnsPhase({
+        view,
+        id: runtime.id,
+        journal,
+        scope: (rows) => only(runtimeName, rows, runtime.id),
+        phase,
+        phases,
+        padOperation,
+        pad,
+        baseline,
+      }))
+    );
+  };
+  const cardsOperation = `Pi ${AGENT_STREAM_LIMITS.historyMessages + 1} visible Envoy cards with no turn`;
   const arm = async (name: string) => {
     phase = name;
     signal.throwIfAborted();
@@ -848,8 +1183,10 @@ export async function scenarios(
       ms,
       signal
     );
-  const send = async (marker: string) => {
-    const stored = await view.send(`Reply ${marker}-ACK. Do not call tools.`);
+  const send = async (marker: string, picture?: ComposerPicture) => {
+    const stored = await view.send(`Reply ${marker}-ACK. Do not call tools.`, "history", {
+      picture,
+    });
     sends.set(marker, stored);
     try {
       await seen("the answer to Dispatch Send", textFrom("assistant", `${marker}-ACK`));
@@ -872,6 +1209,21 @@ export async function scenarios(
           (runtimeName !== "pi" || fields(row.message).tag === stored.id)
       ),
       dispatch: stored,
+    };
+  };
+  const pictureSend = (operation: string, marker: string): Check => {
+    const stored = sends.get(marker);
+    return {
+      ...words(
+        "user picture (Dispatch Send)",
+        operation,
+        "user",
+        marker,
+        (row) => stored !== undefined && pictureSendRow(row, stored.body)
+      ),
+      dispatch: stored,
+      eventBody: messageBody,
+      picture: true,
     };
   };
 
@@ -1041,6 +1393,7 @@ export async function scenarios(
         "assistant",
         "CONVERSATION-PI-REPLY"
       ),
+      id: piAssistantId,
       select: (rows) => answerTo(rows, piFileInput, "CONVERSATION-PI-REPLY"),
     },
     {
@@ -1053,6 +1406,7 @@ export async function scenarios(
           textFrom("assistant", "CONVERSATION-PI-REASONING")(row) &&
           blocks(fields(row.message).content).some((part) => part.type === "thinking")
       ),
+      id: piAssistantId,
       reasoning: true,
     },
     ...tools(piBg, "pi", piBgCommand),
@@ -1075,6 +1429,7 @@ export async function scenarios(
     {
       ...words("reply before background result", piBg, "assistant", piBgStarted),
       exactPart: piBgStarted,
+      id: piAssistantId,
       select: (rows) => rows.find((row) => row.line === backgroundStart?.line),
     },
     dispatchSend("Dispatch Send to Pi", "CONVERSATION-PI-DISPATCH"),
@@ -1092,6 +1447,7 @@ export async function scenarios(
     {
       ...words("reply to background result", piBg, "assistant", piBgReply),
       exactPart: piBgReply,
+      id: piAssistantId,
       select: (rows) => {
         const result = rows.find(piBgResult);
         return result && rows.find((row) => row.line > result.line && exactPiReply(row, piBgReply));
@@ -1406,6 +1762,7 @@ export async function scenarios(
     {
       ...words("reply to the Send after the held turn", heldOperation, "assistant", heldReply),
       exactPart: heldReply,
+      id: piAssistantId,
       select: (rows) => {
         const taken = heldSend.select?.(rows);
         return taken && rows.find((row) => row.line > taken.line && exactPiReply(row, heldReply));
@@ -1427,13 +1784,16 @@ export async function scenarios(
       typeIs("compaction"),
       piSummary
     ),
-    words(
-      "reply after compaction",
-      "Pi compact RPC",
-      "assistant",
-      "CONVERSATION-PI-COMPACT-ACK",
-      textFrom("assistant", "CONVERSATION-PI-COMPACT-ACK")
-    ),
+    {
+      ...words(
+        "reply after compaction",
+        "Pi compact RPC",
+        "assistant",
+        "CONVERSATION-PI-COMPACT-ACK",
+        textFrom("assistant", "CONVERSATION-PI-COMPACT-ACK")
+      ),
+      id: piAssistantId,
+    },
   ]);
 
   await arm("Oh My Pi branch move");
@@ -1466,13 +1826,16 @@ export async function scenarios(
       typeIs("branch_summary"),
       piSummary
     ),
-    words(
-      "reply after branch move",
-      "Pi navigate_tree summarize",
-      "assistant",
-      "CONVERSATION-PI-BRANCH-ACK",
-      textFrom("assistant", "CONVERSATION-PI-BRANCH-ACK")
-    ),
+    {
+      ...words(
+        "reply after branch move",
+        "Pi navigate_tree summarize",
+        "assistant",
+        "CONVERSATION-PI-BRANCH-ACK",
+        textFrom("assistant", "CONVERSATION-PI-BRANCH-ACK")
+      ),
+      id: piAssistantId,
+    },
   ]);
   if (!baseline && (await abandoned.count()) > 0) {
     reports.push({
@@ -1530,6 +1893,9 @@ export async function scenarios(
       custom("continue-reminder"),
       customBody
     ),
+    ...(process.env.ANTHROPIC_BASE_URL || (view.olderDispatch && !baseline)
+      ? [failedReplyNotice(continuation)]
+      : []),
   ]);
 
   await arm("Oh My Pi native Prewalk and Vibe");
@@ -1563,6 +1929,7 @@ export async function scenarios(
     {
       ...words("post-mode assistant reply", modesOffOperation, "assistant", modesOffReply),
       exactPart: modesOffReply,
+      id: piAssistantId,
       select: (rows) => {
         const reply = answerTo(rows, piModePrompts.disabled, modesOffReply);
         return reply && exactPiReply(reply, modesOffReply) ? reply : undefined;
@@ -1665,6 +2032,9 @@ export async function scenarios(
       (row) => fields(row.message).tag === CONTROLLER_START_TAG
     ),
   ]);
+  await earlierTurns("Oh My Pi", cardsOperation, () =>
+    padWithCards(rig.pi, journal, (rows) => rows, "CONVERSATION-PI-EARLIER-CARD", signal)
+  );
 
   runtime = await legacySession(rig.pi);
   journal = new Journal(runtime.transcript);
@@ -1691,6 +2061,9 @@ export async function scenarios(
       ),
     ],
     "replay"
+  );
+  await earlierTurns("Oh My Pi legacy resume", cardsOperation, () =>
+    padWithCards(runtime, journal, (rows) => rows, "CONVERSATION-PI-LEGACY-CARD", signal)
   );
 
   runtime = rig.cc;
@@ -1773,6 +2146,7 @@ export async function scenarios(
       const callId = bashCall(call, "cc", busyCommand);
       const callRow = text(call.uuid);
       if (!callRow) throw new Error("The active Claude Code Bash invocation has no journal ID");
+      const before = bridgeDeliveries(await readFile(rig.cc.stderr, { encoding: "utf8", signal }));
       const { event_id } = await envoySend(rig, rig.cc, queuedMarker, signal);
       const eventId = text(event_id);
       if (!eventId) throw new Error("The listener did not return a delivery event ID");
@@ -1780,16 +2154,18 @@ export async function scenarios(
         "that Envoy event to queue in the Claude Code bridge",
         async (budget) => {
           const log = await readFile(rig.cc.stderr, { encoding: "utf8", signal: budget.signal });
-          const lines = log.split("\n");
-          const index = lines.indexOf(
-            `[claude-bridge] Envoy delivery ${eventId} waits for the next step`
-          );
+          const logged = bridgeDeliveries(log).slice(before.length);
           if ((await journal.read()).some((row) => bashResult(row, "cc", callId)))
             throw new Error("Claude Code Bash ended before its delivery was observed queued");
-          if (index >= 0) return index + 1;
-          if (lines.includes(`[claude-bridge] Envoy delivery ${eventId} starts a turn`))
+          const [delivery, other] = logged;
+          if (delivery === undefined) return undefined;
+          if (other !== undefined)
+            throw new Error(
+              `The Claude Code bridge logged ${logged.length} deliveries after the Envoy event, not one`
+            );
+          if (delivery.form === "starts a turn")
             throw new Error("The Claude Code bridge received the Envoy event while idle");
-          return undefined;
+          return delivery.line;
         },
         10000,
         signal
@@ -1835,6 +2211,15 @@ export async function scenarios(
     );
     await idle(rig.cc);
   });
+  const ccPictureSend = "Dispatch picture Send to Claude Code";
+  const ccPictureMarker = "CONVERSATION-CLAUDE-PICTURE-SEND";
+  await attempt(ccPictureSend, () =>
+    send(ccPictureMarker, {
+      buffer: Buffer.from(fixturePng, "base64"),
+      mimeType: "image/png",
+      name: "conversation-picture.png",
+    })
+  );
   await attempt("Claude Code local /usage", () => promptWhenIdle(rig.cc, "/usage", signal));
   await attempt("Claude Code native plug-in note", () =>
     promptWhenIdle(rig.cc, "CONVERSATION-CLAUDE-NOTE-PROBE. Reply OK only.", signal)
@@ -1874,7 +2259,8 @@ export async function scenarios(
       ),
       personText: ccFgInput.replaceAll("`", ""),
     },
-    picture("Claude Code image input", ccImage),
+    unrecordedPicture("Claude Code image input", ccImage),
+    pictureSend(ccPictureSend, ccPictureMarker),
     {
       ...words("answer", ccFg, "assistant", "CONVERSATION-CLAUDE-REPLY"),
       select: (rows) => answerTo(rows, ccFgInput, "CONVERSATION-CLAUDE-REPLY"),
@@ -2167,6 +2553,11 @@ export async function scenarios(
       },
     },
   ]);
+  await earlierTurns(
+    "Claude Code",
+    `Claude Code pane ${AGENT_STREAM_LIMITS.historyMessages + 1} /effort commands`,
+    () => padWithEfforts(rig.cc, journal, (rows) => only("cc", rows, rig.cc.id), signal)
+  );
   return reports;
 }
 
@@ -2188,7 +2579,8 @@ function claudeInterrupt(row: TranscriptRow): boolean {
 export async function claudeStopScenario(
   view: ConversationPage,
   rig: Rig,
-  baseline: boolean
+  baseline: boolean,
+  historyOffered: boolean
 ): Promise<Report[]> {
   const { signal } = view;
   const runtime = rig.cc;
@@ -2240,46 +2632,58 @@ export async function claudeStopScenario(
   } catch (error) {
     recordFailure(failures, phase, operation, error, signal);
   }
-  const reports = await checkPhase({
-    baseline,
-    journal,
-    mode: "frame",
-    phase,
-    scope,
-    view,
-    cases: [
-      ...tools(operation, "cc", command).filter(({ kind }) => kind === "tool call"),
-      {
-        ...event(
-          "interrupt row",
-          operation,
-          "Claude Code",
-          claudeInterrupt,
-          claudeMessageBody,
-          claudeSource
-        ),
-        baseline: "wrong source",
-        baselinePersonId: oldClaudePersonId,
-      },
-      {
-        ...words("reply after the stop", operation, "assistant", reply),
-        select: (rows) => answerTo(rows, after, reply),
-      },
-    ],
-  });
+  const cases: Check[] = [
+    ...tools(operation, "cc", command).filter(({ kind }) => kind === "tool call"),
+    {
+      ...event(
+        "interrupt row",
+        operation,
+        "Claude Code",
+        claudeInterrupt,
+        claudeMessageBody,
+        claudeSource
+      ),
+      baseline: "wrong source",
+      baselinePersonId: oldClaudePersonId,
+    },
+    {
+      ...words("reply after the stop", operation, "assistant", reply),
+      select: (rows) => answerTo(rows, after, reply),
+    },
+  ];
+  const reports = await checkPhase({ baseline, journal, mode: "frame", phase, scope, view, cases });
   for (const report of reports) {
     const failed = failures.get(report.operation);
     if (failed === undefined) continue;
     report.failures.push(`native operation: ${failed}`);
     delete report.verdict;
   }
+  const ceiling = (await journal.read()).length;
+  reports.push(
+    ...(await paneEarlierTurns({
+      view,
+      runtime,
+      journal,
+      phase,
+      phases: [
+        {
+          cases,
+          failed: failures,
+          scope: (rows) => scope(rows).filter((row) => row.line <= ceiling),
+        },
+      ],
+      baseline,
+      historyOffered,
+    }))
+  );
   return reports;
 }
 
 export async function claudeCommandScenario(
   view: ConversationPage,
   rig: Rig,
-  baseline: boolean
+  baseline: boolean,
+  historyOffered: boolean
 ): Promise<Report[]> {
   const { signal } = view;
   const runtime = rig.cc;
@@ -2331,36 +2735,113 @@ export async function claudeCommandScenario(
   } catch (error) {
     recordFailure(failures, phase, pickOperation, error, signal);
   }
-  const reports = await checkPhase({
-    baseline,
-    journal,
-    mode: "frame",
-    phase,
-    scope,
-    view,
-    cases: [
-      {
-        baseline: "missing",
-        ...(shaped === undefined ? {} : { dispatch: shaped }),
-        kind: "Send in a command-output shape",
-        operation: sendOperation,
-        role: "user",
-        select: (rows) => rows.find((row) => exactUserText(row, shapedBody)),
-        testId: user,
-      },
-      { ...modelOutput, operation: pickOperation },
-    ],
-  });
+  const cases: Check[] = [
+    {
+      baseline: "missing",
+      ...(shaped === undefined ? {} : { dispatch: shaped }),
+      kind: "Send in a command-output shape",
+      operation: sendOperation,
+      role: "user",
+      select: (rows) => rows.find((row) => exactUserText(row, shapedBody)),
+      testId: user,
+    },
+    { ...modelOutput, operation: pickOperation },
+  ];
+  const reports = await checkPhase({ baseline, journal, mode: "frame", phase, scope, view, cases });
   for (const report of reports) {
     const failed = failures.get(report.operation);
     if (failed === undefined) continue;
     report.failures.push(`native operation: ${failed}`);
     delete report.verdict;
   }
+  const ceiling = (await journal.read()).length;
+  reports.push(
+    ...(await paneEarlierTurns({
+      view,
+      runtime,
+      journal,
+      phase,
+      phases: [
+        {
+          cases,
+          failed: failures,
+          scope: (rows) => scope(rows).filter((row) => row.line <= ceiling),
+        },
+      ],
+      baseline,
+      historyOffered,
+    }))
+  );
   return reports;
 }
 
 export const earlierPresses = 8;
+
+export function paneEarlierTurns({
+  view,
+  runtime,
+  journal,
+  phase,
+  phases,
+  baseline,
+  historyOffered = true,
+}: {
+  view: ConversationPage;
+  runtime: Runtime;
+  journal: Journal;
+  phase: string;
+  phases: readonly JudgedPhase[];
+  baseline: boolean;
+  historyOffered?: boolean;
+}): Promise<Report[]> {
+  const scope = (rows: TranscriptRow[]) => only("cc", rows, runtime.id);
+  return earlierTurnsPhase({
+    view,
+    id: runtime.id,
+    journal,
+    scope,
+    phase: `${phase}, Load earlier turns`,
+    phases,
+    padOperation: paneEffortsOperation,
+    pad: () => padWithEfforts(runtime, journal, scope, view.signal),
+    baseline,
+    historyOffered,
+  });
+}
+
+export function terminalEarlierTurns({
+  view,
+  terminal,
+  scope,
+  phase,
+  phases,
+  baseline,
+  globalPrivateValues,
+}: {
+  view: ConversationPage;
+  terminal: { id: string; journal: Journal; submit(prompt: string): Promise<void> };
+  scope: (rows: TranscriptRow[]) => TranscriptRow[];
+  phase: string;
+  phases: readonly JudgedPhase[];
+  baseline: boolean;
+  globalPrivateValues?: readonly string[];
+}): Promise<Report[]> {
+  const replies = async () =>
+    scope(await terminal.journal.read()).filter((row) => roleOf(row) === "assistant").length;
+  return earlierTurnsPhase({
+    view,
+    id: terminal.id,
+    journal: terminal.journal,
+    scope,
+    phase: `${phase}, Load earlier turns`,
+    phases,
+    padOperation: terminalPadOperation,
+    pad: () =>
+      padWithBashCommands(terminal, scope, "CONVERSATION-CLAUDE-EARLIER-PAD", replies, view.signal),
+    baseline,
+    globalPrivateValues,
+  });
+}
 
 export async function historyPageScenario(
   view: ConversationPage,
@@ -2405,32 +2886,10 @@ export async function historyPageScenario(
     await promptWhenIdle(pi, customInput, signal);
     await waitIdle(pi, signal);
   });
-  const cards = AGENT_STREAM_LIMITS.historyMessages + 1;
-  const cardMarker = "CONVERSATION-PI-HISTORY-CARD";
-  const cardOperation = `Pi ${cards} visible Envoy cards with no turn`;
+  const cardOperation = `Pi ${AGENT_STREAM_LIMITS.historyMessages + 1} visible Envoy cards with no turn`;
   let piPadding: Report["padding"];
   await attempt(piPhase, cardOperation, async () => {
-    await promptWhenIdle(pi, `/conversation-history-cards ${cards} ${cardMarker}`, signal);
-    const card = (row: TranscriptRow) =>
-      custom("envoy-message")(row) &&
-      row.display === true &&
-      text(row.content).startsWith(`${cardMarker}-`);
-    const rows = await waitFor(
-      "the session's padding cards",
-      async () => {
-        const rows = piScope(await piJournal.read());
-        return rows.filter(card).length >= cards ? rows : undefined;
-      },
-      60000,
-      signal
-    );
-    const written = rows.filter(card);
-    const first = written[0]?.line ?? 0;
-    piPadding = {
-      rows: written.length,
-      characters: written.reduce((sum, row) => sum + text(row.content).length, 0),
-      modelCalls: rows.filter((row) => row.line > first && roleOf(row) === "assistant").length,
-    };
+    piPadding = await padWithCards(pi, piJournal, piScope, "CONVERSATION-PI-HISTORY-CARD", signal);
     if (piPadding.modelCalls > 0) throw new Error("A padding card started a turn");
   });
   await view.open(pi.id);
@@ -2454,6 +2913,7 @@ export async function historyPageScenario(
         ...piCustomChecks(customOperation),
         {
           ...words("reply after the custom events", customOperation, "assistant", piReply),
+          id: piAssistantId,
           select: (rows) => answerTo(rows, customInput, piReply),
         },
       ],
@@ -2489,34 +2949,9 @@ export async function historyPageScenario(
     textFrom("user", paneCardMarker)(row) &&
     blocks(fields(row.message).content).every((part) => part.type === "text") &&
     holdsCard(row, paneCardEvent);
-  const paneCommands = AGENT_STREAM_LIMITS.historyMessages + 1;
-  const panePadOperation = `Claude Code pane ${paneCommands} /effort commands`;
   let panePadding: Report["padding"];
-  await attempt(panePhase, panePadOperation, async () => {
-    await waitIdle(pane, signal);
-    const padFloor = (await paneJournal.read()).length;
-    for (let index = 1; index <= paneCommands; index++) {
-      await promptWhenIdle(pane, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
-    }
-    const echo = (row: TranscriptRow) => includes(row, "<command-name>/effort</command-name>");
-    const rows = await waitFor(
-      "the padding commands' rows",
-      async () => {
-        const rows = paneScope(await paneJournal.read()).filter((row) => row.line > padFloor);
-        return rows.filter(echo).length >= paneCommands ? rows : undefined;
-      },
-      60000,
-      signal
-    );
-    const echoes = new Set(rows.filter(echo).map((row) => text(row.uuid)));
-    const written = rows.filter(
-      (row) => echoes.has(text(row.uuid)) || echoes.has(text(row.parentUuid))
-    );
-    panePadding = {
-      rows: written.length,
-      characters: written.reduce((sum, row) => sum + customBody(row).join("\n").length, 0),
-      modelCalls: rows.filter((row) => roleOf(row) === "assistant").length,
-    };
+  await attempt(panePhase, paneEffortsOperation, async () => {
+    panePadding = await padWithEfforts(pane, paneJournal, paneScope, signal);
     if (panePadding.modelCalls > 0) throw new Error("A padding command asked the model");
   });
   await view.open(pane.id);
@@ -2557,7 +2992,7 @@ export async function historyPageScenario(
           },
         ],
       }),
-      panePadOperation,
+      paneEffortsOperation,
       panePadding
     )
   );
@@ -2596,35 +3031,16 @@ export async function historyPageScenario(
         await session.submit("!printf 'CONVERSATION-CLAUDE-HISTORY-%s' BASH");
         await seen("the ! command's output row", bashOutput);
       });
-      const { historyMessages } = AGENT_STREAM_LIMITS;
-      const terminalCommands = Math.ceil((historyMessages + 1) / 2);
-      const terminalPadOperation = `Claude Code terminal ${terminalCommands} ! commands`;
       let terminalPadding: Report["padding"];
       await attempt(terminalPhase, terminalPadOperation, async () => {
-        const asked = model.requests();
-        const padFloor = (await session.journal.read()).length;
-        for (let index = 1; index <= terminalCommands; index++) {
-          const marker = `CONVERSATION-CLAUDE-HISTORY-PAD-${index}`;
-          await session.submit(`!printf '${marker}'`);
-          await seen(`! command output ${index}`, (row) => printed(row, `${marker}</bash-stdout>`));
-        }
-        const written = scope(await session.journal.read()).filter(
-          (row) =>
-            row.line > padFloor &&
-            row.type === "user" &&
-            messageBody(row).join("\n").startsWith("<bash-")
+        terminalPadding = await padWithBashCommands(
+          session,
+          scope,
+          "CONVERSATION-CLAUDE-HISTORY-PAD",
+          async () => model.requests(),
+          signal
         );
-        terminalPadding = {
-          rows: written.length,
-          characters: written.reduce((sum, row) => sum + messageBody(row).join("\n").length, 0),
-          modelCalls: model.requests() - asked,
-        };
         if (terminalPadding.modelCalls > 0) throw new Error("A padding command asked the model");
-        if (written.length <= historyMessages) {
-          throw new Error(
-            `The padding commands wrote ${written.length} rows, no more than the replay keeps`
-          );
-        }
       });
       await view.open(session.id);
       reports.push(

@@ -2710,7 +2710,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopLeavesAnAgentsDeliveryToStartTheNextTurn"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopLineInEachBridgeState"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopLineIsAnsweredOnItsOwnConnection"]	300	-
-//packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopOrTurnsLineIsRefusedNamingWhatItLacks"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopThatNoResultAnswersInThreeSecondsDidNotTake"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopWhenClaudeCodeHasExitedIsAnError"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopWithdrawsThePersonsDeliveriesItHeld"]	300	-

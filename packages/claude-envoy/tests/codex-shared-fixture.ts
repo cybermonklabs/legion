@@ -34,6 +34,7 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
+import { appServerStandIn } from "./codex-app-server-stand-in"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -172,13 +173,9 @@ async function startSharedAppServer(
   const codex = join(root, "codex")
   writeFileSync(
     codex,
-    [
-      "#!/bin/sh",
-      `call=$(mktemp -d '${queuedDirectory}/XXXXXX') || exit 1`,
-      `for arg in "$@"; do printf '%s\\0' "$arg"; done > "$call/args.part" || exit 1`,
-      `mv "$call/args.part" "$call/args"`,
-      "",
-    ].join("\n"),
+    appServerStandIn(`const call = mkdtempSync(join(${JSON.stringify(queuedDirectory)}, "line-"));
+      writeFileSync(join(call, "args.part"), [threadId, text, clientId].map((field) => field + "\\0").join(""));
+      renameSync(join(call, "args.part"), join(call, "args"));`),
   )
   chmodSync(codex, 0o755)
   const env = {

@@ -411,7 +411,7 @@ that changes them; an untrusted hook does not run). The session reads the same e
 other session on the machine: the file `ENVOY_CONFIG_FILE` names, else
 `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`. Under the Codex home (`CODEX_HOME`, else
 `~/.codex`) the plugin reads the session's transcript, writes only to the state directory Codex
-gives each plugin (`plugins/data/`), and adds to Codex's message queue through `codex queue`;
+gives each plugin (`plugins/data/`), and adds to Codex's message queue with `thread/queue/add`;
 it never touches Codex's configuration.
 
 Envoy supports Codex sessions in the shared app server, including plain `codex` and
@@ -431,9 +431,10 @@ and does not register.
   build's `dist/` and `package.json` once into the plugin's state directory,
   `runtime/<version>-<digest>/` (`src/codex/codex-runtime.ts`), and works in that copy: the
   `dispatch` tool's command and the owner's standby run from it, and the children that take the
-  server's directory, such as `codex queue`, start in it. Each server and standby that runs from
-  a copy records itself in the copy's `users/` (its pid and its start) and touches the copy at
-  start and every hour, which keeps it from a server that cannot see the process. The
+  server's directory start in it, such as the `codex app-server` of its own that the plugin puts
+  a line in with (`thread/queue/add`) where no app-server daemon runs. Each server and standby
+  that runs from a copy records itself in the copy's `users/` (its pid and its start) and touches
+  the copy at start and every hour, which keeps it from a server that cannot see the process. The
   next server to start deletes a copy only when it was last touched three days ago or more and
   none of the processes it records still runs. A server that cannot make the copy runs where
   Codex installed it and says so on stderr.
@@ -469,9 +470,16 @@ and does not register.
   Otherwise, also beside another thread's plugin server, it starts a separate standby and waits for its entry with a five-second startup deadline.
   If the app server exits first, the owner deregisters the threads.
   Expiry reports the missing publication instead of waiting indefinitely.
-  If the app server still runs then, another thread's plugin server takes over; with none, the owner deregisters the threads.
+  If the app server still runs then, the threads stay registered for the standby, which may still be starting, or for another thread's plugin server, either of which registers them anew when it takes over; with neither, the owner deregisters the threads.
   Child failure or no remaining loaded threads also ends this wait, and the owner then deregisters the threads.
   An ended thread deregisters without waiting for a successor that only its loaded siblings need.
+  Until the successor registers, no process holds the thread's relay subject, so the Envoy listener, as it does for any session whose connection closed, answers a message to the thread `stopped` and keeps it in the session's own consumer; a send that asks `connected_only` is refused instead, with nothing kept.
+  The listener reads the session as live for five minutes after the owner's last registration (`ENVOY_SESSION_LIVE_WINDOW`) and as unresponsive after that, and keeps a message sent in either the same way, naming that state as the answer's `recipient_state`.
+  A Dispatch send to a role the thread holds is the exception: once the session reads unresponsive, the listener routes it by the role's rules instead of storing it for the thread, keeping it for the role's next live holder or handing it to a Legion daemon, and refusing it when the send names neither its sending session nor a keep time.
+  The successor registers on a NATS connection of its own, so the listener restarts the session's consumer at its ack floor, the point up to which every message was acked (a session acks a message by answering its frame `done` once it has written or skipped it), and relays everything after that point again in stream order: each message the old owner left unanswered, and each it answered after one it left unanswered.
+  A message at or below the ack floor is not relayed again, and the successor restores the old owner's delivery ledger from the plugin's state directory, so it drops a repeat of a message the old owner already finished, within 72 hours and 20,000 messages.
+  A standby that never takes over leaves the registration standing until the listener's gone horizon, one hour after the owner's last registration (`ENVOY_SESSION_GONE_HORIZON`), after which its session reaper deletes the registration and the session's consumer within a minute.
+  The listener's stream keeps each message for 72 hours, so an owner that registers the thread again within that time still receives what was sent to it.
   Shared-record scans read one record or end marker at a time. Only the elected owner's
   reconciliation loop collects ended records, after the runtime has finished and every saved
   registration has been removed by a successful, client-instance-guarded DELETE. Failed or
@@ -506,7 +514,8 @@ and does not register.
   Bun's `--no-env-file --config=/dev/null` stops a checkout's `.env` and `bunfig.toml` preload from changing the child before the CLI starts.
   The child's `PATH` keeps only the server's absolute `PATH` entries, else `/usr/local/bin:/usr/bin:/bin`, so an empty or relative entry cannot make a checkout's program run as the `tmux`, `jj` or `git` that the CLI starts.
   On the shared Codex app server, Envoy tools also require `_meta.threadId`; alternate turn metadata no longer supplies a thread.
-- A message reaches an idle session through `codex queue`, which Codex takes as a new turn a few
+- A message reaches an idle session as a line the plugin queues with Codex's `thread/queue/add`,
+  through the local app-server daemon or an app server of its own, which Codex takes as a new turn a few
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
@@ -553,6 +562,9 @@ and does not register.
 
 `tests/codex-conversation-kinds.test.ts` feeds the real rollout reader and publisher the committed
 rollout and inbox fixtures, then compares every frame's kind, order and sender live and after replay.
+It holds the children each result lists as started to the rollout's own spawn records, and the
+committed `tests/fixtures/codex/conversation-kinds.frames.json`, which the browser case draws, to
+every frame the live host published.
 Run that file alone from this package:
 
 ```sh
@@ -566,7 +578,6 @@ modules or changing the expected rows or fixture.
 An older `transcriptEvents` reader reads each line independently; it has no reader-side inbox API.
 The harness reports that limitation for each inbox-fed read and does not simulate the old server's
 `expect` and `delivered` callbacks, so those failures alone do not prove an old server's sender tags.
-The selector refuses a simultaneous `UPDATE_CODEX_FRAMES=1`, which would overwrite the head fixture.
 
 `CODEX_KIND_FRAME_EVIDENCE=<absolute path>`, with or without the selector, writes what the host under test published, from the run's own live and restarted hosts, before any case runs, so a host that fails cases still leaves all of its output:
 
@@ -1067,6 +1078,53 @@ which holds where each row's line is in the file and no words (`src/codex/codex-
 **Load earlier turns** reads only the lines of the rows a page selects, and checks each line's
 digest and the row it draws against what the live view drew. A rollout that was replaced or cut
 short gets no page, and the plugin says why on its standard error.
+
+The live view draws each of a Claude Code session's tool calls by its kind (`src/claude-tool-kinds.ts`): `Read` reads, `Write`, `Edit`, `MultiEdit` and `NotebookEdit` edit, `Bash` executes, `Grep` and `Glob` search, `WebFetch` and `WebSearch` fetch, the task tools and `TodoWrite` update the to-do list, `Task` and `Agent` start a subagent, `SendMessage` acts on one (titled by its `summary`, else its message), `AskUserQuestion` asks, and every other tool is `other`.
+A call's title is Claude Code's own description where its arguments give one, else its path, pattern or URL; its view comes from its arguments, and its result's from the result row's `toolUseResult`, such as an edit's `structuredPatch`.
+Claude Code 2.1.310 records no exit code for a `Bash` result, so a command's result carries its output alone.
+A call with no result reads incomplete once its turn ended, as Claude Code's own records say: a response that ends the turn, the row a stop that interrupts the turn writes, or the end of the Claude Code process that ran it, read also in a session taken up later; a prompt, a delivery or a task notification that comes while a call runs ends no turn.
+A result whose call started a subagent or background work goes out with the status and end of that work, and any other result with its own.
+The pinned to-do list folds the task tools' updates of the session and of each subagent, in the order Claude Code applied them (`src/claude-session-records.ts`).
+A subagent's create carries no record of its task's id, so the plugin reads it from Claude Code's task store, `<Claude config>/tasks/<native session id>/`, which is also the list a session taken up again pins.
+A to-do update's result says what the update changed in the list before it, read from the updates before it, so a history page that lacks the earlier list says it too; once every entry is completed and the session's next turn starts (a prompt's row, which Claude Code writes with its `promptSource`), the list leaves the `plan` frame.
+A `TodoWrite` result the mod reports before the follower reads its row says it from its call's arguments, the whole new list; a task tool's update says it only once its row is read, since Claude Code can refuse an update with no error (`success: false`), which only that row records, so until then the row shows its call's status; an update Claude Code refused holds, once its row is read, the list as it stood, with no change.
+A `TaskList` or `TaskGet` result, which reads the list and changes nothing, holds the list as it stood when the call read it, with no change: the updates read before its row folded, and before its row is read the list as the records hold it then.
+Each subagent is found by its meta file beside the transcript (`<native session id>/subagents/agent-<agent id>.meta.json`, whose `toolUseId` names its call) or by its call's result (`toolUseResult.agentId`), and its own rows are followed while it runs.
+A subagent a subagent's own call starts in the background is listed too, under that call and with its own page: Claude Code keeps its files beside its parent's, and that call's result names it (`agentId: <id>`).
+Its state, and the status of the call that started it, are derived in pi-shared (`AgentWork`) from Claude Code's own records, which the plugin maps to lifecycle events (`src/claude-session-records.ts`, `src/claude-subagents.ts`).
+A subagent run in the background reads running past its final response until a record of Claude Code's says how it ended, its row's latest activity is then the first line of its own last words, and a `SendMessage` call that resumes it after it ended runs it again as that call's work; the call that started it keeps the end of the run it started and still lists it, as it is now, and the `SendMessage` call lists none.
+A subagent call's result names the child it started with its title, kind, state and transcript cursor, and goes out again whenever that entry changes, so its row keeps the child's last state once the child leaves the `subagents` frame, and once the records let go of the child past the frame's cap: a child leaves the frame when the turn after the one that took its end starts.
+A turn starts at the first prompt after the session's last response or turn end, so the task notifications Claude Code hands an idle session before the one reply that answers them start one turn between them; each names the child it is about by its id (its `<task-id>` or `<tool-use-id>`, as the records read its end), a background command's naming none, and one read before the rows that link its child, as the notice of a subagent's own subagent is in a session taken up later, goes out again naming the child once those rows are read.
+Claude Code 2.1.311's notice at a resume that a background subagent didn't finish is its own row under the task-notification origin, with no `turnOrigin`, written to the transcript alone (`queueTranscriptOnly`): it shows as Claude Code's notice naming that subagent, ends the subagent at the notice's time and starts no turn, so each subagent a restart cut stays pinned, incomplete, until the person's next prompt.
+Background work a call started that runs on past the call's result, such as a command or a watch of the session's or of a subagent's, keeps that call in progress until a record of Claude Code's ends it.
+A subagent the session stops with `TaskStop` reads incomplete from that call's result, since Claude Code hands the session its notice of the stop only once the session's next call returns; a task notification is read only from the rows Claude Code hands it in, never from the words of a queued prompt, which a person can type.
+Once a subagent has ended, a call of its own with no result reads incomplete on its page.
+Work with no end reads running while the session runs, and incomplete once the session's events end or the Claude Code process that wrote its records is gone; a restart of the plugin inside one Claude Code process ends nothing.
+A subagent's entry carries a cursor that **Load earlier turns** of its transcript sends back, and the plugin answers with pages of the subagent's rows, finding the subagent among the ones the session's records hold.
+An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read from the row that holds it, the transcript's or a subagent's own file's, one piece of a page's budget at a time.
+Each read checks the line's bytes against the digest kept for that line and answers nothing if they changed.
+For a subagent picture whose line is no longer kept, the plugin finds the row again by its id in the file as it is now and keeps that line, so the picture then uses that row's current bytes.
+
+The live view draws each of a Codex session's tool calls by its kind (`src/codex/codex-tool-kinds.ts`); its title and view come from its arguments, and its result's view from the record Codex completes for it (`item_completed`); its result's status and end come from that record where the call started no work, and from the work where it started some.
+A code-mode script's nested call is a call and a result of its own at its record's place.
+An output Codex writes with no call, such as the thread goal's objective, shows under the name its record gives.
+Each `update_plan` result says what it changed in the list before it, so a history page that lacks the earlier list says it too.
+When a turn starts, a done list leaves the `plan` frame, and each subagent that ended before that start leaves the `subagents` frame; Codex writes a subagent's end notice without starting a turn (`core/src/agent/control.rs:582-587` at rust-v0.171.0), so an ended subagent stays pinned until a later turn starts.
+Each subagent is followed in its own rollout (`src/codex/codex-subagents.ts`), with a cursor for its rows; its state comes from its own rollout and from later wait or close records, never from the spawn call's record, which only links it to its call.
+Its page and pictures are read through the file its rollout's follower holds, so a rollout that left its path while the subagent runs still answers them; while no follower holds one, after its rollout is let go or before a follower started again has opened it, they are read from the file at its path.
+Once the session's work holds a subagent as ended, its rollout is let go when it has been read through, and a later record that names the subagent follows it again from the line after the last one read: in the same file, or in a new file at its path that holds that line, and from the first line of a new file that does not, since Codex can replace a subagent's rollout with a file of new lines alone or put a whole copy back (`rollout/src/recorder.rs:1843-1904`, `compression.rs:115-180` at rust-v0.171.0).
+A subagent's own subagents are followed the same way, each listed under the subagent's call that started it.
+A subagent that had ended and takes a later task, from a `followup_task`, a V1 `send_input` or a `send_message_to_thread`, runs again as that call's work, as Claude Code's `SendMessage` resumes one, so the call that started it keeps the end of the run it started; that call's row still lists the subagent, as it is now, as every row that lists a child shows it.
+A V1 `send_input` whose record names its subagent `not_found`, which Codex writes where it held no such thread and the send failed, runs nothing.
+A read of the rollout again, after `codex resume` or a plugin restart, reads the parent's records before a subagent's own: a parent's record that the subagent completed or errored says it ran, so it ends the subagent also where an earlier process's end had ended it before any of its own records was read, and the run of a later task the parent handed it stays that call's.
+The result of the call that started subagents names each child it started with its title, kind, state and transcript cursor, and goes out again whenever a child changes; a subagent's notice names the child it is about by its id (`subagentIds`), read from its `agent_path`, and a multi-agent V2 subagent's message to its parent, its final answer among them, from its author.
+The plugin maps those records, and each `exec_command` whose output says its process runs on, in a rollout that keeps every command's record, to pi-shared's `AgentWork`, which derives each subagent's state and the status of each call that started work; a `send_message_to_thread` or `wait_threads` result lists no task, and a `followup_task` call asks for none, since none of them starts one.
+A call with no result reads incomplete once its turn ended: the rollout's `task_complete` or `turn_aborted`, or the end of the earlier Codex process that wrote it, read also in a session taken up later; a row that comes while a call runs ends no turn.
+A turn Codex ended on an error, or stopped for any reason but a person's interrupt, shows the error under `Codex:` in the place of the turn's end, after the words and calls the turn wrote: the error a `task_complete` carries, or for a `turn_aborted` (`replaced`, `review_ended`, `budget_limited`) its error's words, else for a budget stop the words Codex's terminal shows for it ("Goal budget reached - the turn was stopped.") and for another stop its reason, since Codex keeps those words only in that record.
+A turn a person interrupted shows Codex's own marker of the interrupt and no error.
+A call a person's stop cut reads incomplete: Codex 0.171.0 marks it only by its output's fixed words (`aborted by user after <s>s`, an `exec_command`'s `Wall time: <s> seconds` then `aborted by user`, `aborted before dispatch`), so a result whose whole output is those words reads so.
+Once a subagent has ended, a call of its own with no result reads incomplete on its page.
+A picture carries a cursor for its bytes.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display

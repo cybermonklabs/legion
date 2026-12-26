@@ -44,7 +44,7 @@ Before each case the driver asks the session for each reply an earlier held turn
   The peer's row, which the session writes after the restart and ahead of the card, must stand in the journal after the press and before the card, and where it stands anywhere else the run is invalid, naming its line (`peerLanding`).
   Live and after the reload, the Send must stand below the held turn's prompt and, once the peer's row landed there, below that row, since a Send drawn at its press time stands above it, and then at the card's place (`cardTakeOrder`, `cardBounds`): below the last drawn row the session wrote before the card and above the first it wrote after it, each found by the journal lines of the drawn rows (`nativeLines`) and named once where it is the peer's row or the driver's.
   The Send must also stand above the driver's row, since a Send that still waits stays the last row.
-  The report records each observation's bounds by drawn id and journal line (`evidence.bounds`).
+  The report records both of each observation's bounds (`evidence.bounds`): the row's drawn id and its journal line where it has one, and, where the peer's row, the held turn's prompt or the driver's row bounds the Send, which of those it is (`by`).
   A row drawn between the held turn's prompt and the driver's row that no journal line keys, other than the Send and the peer's row, could be the card's neighbour on either side, so it fails the case, naming its id, rather than leave a bound out (`cardBoundProblems`).
 
 - Case 3, a taken Send whose turn the replay no longer holds, then a reload.

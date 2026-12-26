@@ -15,7 +15,13 @@ import {
   THE_READERS_CASES,
 } from "../../__tests__/readers-place-harness";
 import { keepTheReadersPlace, moveTheBox } from "./readers-place";
-import { followThePress, movesTheReader, type WhatItDoes, whatItDoes } from "./readers-scroll";
+import {
+  aLinkMadeTheScroll,
+  followThePress,
+  movesTheReader,
+  type WhatItDoes,
+  whatItDoes,
+} from "./readers-scroll";
 
 holdThePagePortForEachRow();
 afterEach(restoreTheBrowser);
@@ -63,6 +69,27 @@ test("once the reader's own scroll has held still for two frames, a growth above
     page.resized();
 
     expect(page.scrollY()).toBe(1_030);
+  } finally {
+    release();
+  }
+});
+
+test("a click on a link makes the scroll that lands in the frame after it the link's, and none after that, and a click on no link none", () => {
+  const page = pageOf(40, 0);
+  const release = keepTheReadersPlace(page.drawn);
+  const click = (on: Element) => {
+    const event = new MouseEvent("click", { bubbles: true });
+    Object.defineProperty(event, "target", { value: on });
+    hear(event);
+  };
+  try {
+    click(document.body);
+    expect(aLinkMadeTheScroll()).toBe(false);
+
+    click(aLink());
+    expect(aLinkMadeTheScroll()).toBe(true);
+    page.frame();
+    expect(aLinkMadeTheScroll()).toBe(false);
   } finally {
     release();
   }

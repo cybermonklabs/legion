@@ -56,6 +56,7 @@ import {
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
+import { noteDispatchTime } from "./dispatch-clock";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -1293,15 +1294,23 @@ export class DispatchApiClient {
     params: PathParams<Op<P, "get">>,
     query: QueryParams<Op<P, "get">> | undefined,
     press: NamedPress | undefined,
-    signal?: AbortSignal
+    {
+      answered,
+      signal,
+    }: { readonly answered?: (response: Response) => void; readonly signal?: AbortSignal } = {}
   ): Promise<Json200<Op<P, "get">>> {
     const timing = timeInboxRead(pattern, press);
-    if (timing === undefined) return this.read(pattern, params, query, { signal });
+    if (timing === undefined && answered === undefined) {
+      return this.read(pattern, params, query, { signal });
+    }
     return this.exchange(
       routeUrl(pattern, params, query),
       { signal },
       undefined,
-      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      (response) => {
+        answered?.(response);
+        return response.json() as Promise<Json200<Op<P, "get">>>;
+      },
       timing
     );
   }
@@ -1827,7 +1836,9 @@ export class DispatchApiClient {
   }
 
   getComment(id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, signal);
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
+      signal,
+    });
   }
 
   resolveComment(id: string, bounds: WriteBounds) {
@@ -1912,7 +1923,13 @@ export class DispatchApiClient {
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       undefined,
-      press
+      press,
+      {
+        answered: (response) => {
+          const date = Date.parse(response.headers.get("Date") ?? "");
+          if (Number.isFinite(date)) noteDispatchTime(date);
+        },
+      }
     );
   }
 

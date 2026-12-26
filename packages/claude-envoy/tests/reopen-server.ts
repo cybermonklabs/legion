@@ -9,6 +9,7 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
 import { waitFor } from "./channel-session-harness"
+import { appServerStandIn } from "./codex-app-server-stand-in"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
@@ -63,7 +64,9 @@ export function codexSession(sessionId: string): (stateDirectory: string) => Pro
     const codex = join(stateDirectory, "codex")
     await writeFile(
       codex,
-      `#!/bin/sh\nfor arg in "$@"; do printf '%s\\n' "$arg"; done >> '${join(stateDirectory, CODEX_QUEUED)}'\n`,
+      appServerStandIn(
+        `appendFileSync(${JSON.stringify(join(stateDirectory, CODEX_QUEUED))}, text + "\\n");`,
+      ),
     )
     await chmod(codex, 0o755)
     await writeCodexSessionRecord(codexSessionRecordFile(stateDirectory, process.pid), {

@@ -8,6 +8,7 @@ export type DispatchReadingSurface =
   | "agent-turn-text"
   | "agent-turn-reasoning"
   | "agent-event-words"
+  | "agent-turn-held"
   | "broadcast-recipient-reply"
   | "broadcast-sent-body"
   | "broadcast-send-row"
@@ -248,7 +249,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     cannotCarry: NO_QUESTION_ID,
     files: [
-      "packages/dispatch/web/src/features/agent-view/AgentThread.tsx",
+      "packages/dispatch/web/src/features/agent-view/parts/turn-parts.tsx",
       "packages/dispatch/web/src/features/going/card/AnswerPanel.tsx",
     ],
     reach: "A live agent turn, or a model's short answer in the command bar",
@@ -270,13 +271,22 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
+    files: ["packages/dispatch/web/src/features/agent-view/parts/event-rows.tsx"],
     reach: "/agents/<SESSION>/live, a runtime event or Envoy card's source heading and body",
     reason:
       "The live transcript supplies the heading and body, which Dispatch does not store or index. The literal host renders Markdown and references as written, without resolving them.",
     record: false,
     rendered: true,
     surface: "agent-event-words",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/agent-view/held-turn.tsx"],
+    reach: "/agents/<SESSION>/live, a turn far from the reader, `[data-turn-held]`",
+    reason:
+      "A turn of the live transcript that has not come near the reader draws its words as plain text, line breaks kept, until it is drawn in full under `agent-turn-text`, `agent-turn-reasoning` and `agent-event-words`: the same live transcript, stored nowhere and indexed from nowhere, whose Markdown a page of two hundred held turns would otherwise parse at once.",
+    record: false,
+    rendered: false,
+    surface: "agent-turn-held",
   },
   {
     cannotCarry: NO_DOCUMENT,

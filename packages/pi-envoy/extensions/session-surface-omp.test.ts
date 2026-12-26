@@ -2,8 +2,13 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
-import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
-import type { Cleanup, Request } from "@legion/pi-shared/test/omp-harness";
+import { SHELL_OUTPUT_MAX } from "@legion/contracts/shell-command-report";
+import {
+  type Cleanup,
+  call,
+  newestMessage,
+  type Request,
+} from "@legion/pi-shared/test/omp-harness";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { z } from "zod";
@@ -616,6 +621,165 @@ test.skipIf(skip)(
     expect(await instructionEntries()).toEqual(markers);
   }
 );
+
+interface Row {
+  readonly id: string;
+  readonly at: number;
+  readonly role: string;
+  readonly text: string;
+}
+
+function rowsOf(frames: readonly Record<string, unknown>[]): Row[] {
+  const rows = new Map<string, Row>();
+  for (const frame of frames) {
+    if (frame.kind === "message") {
+      const message = frame.message as Record<string, unknown>;
+      const id = String(message.id);
+      rows.set(id, {
+        id,
+        at: Number(message.at),
+        role: String(message.role),
+        text: frameText(message),
+      });
+    } else if (frame.kind === "tool-result") {
+      const result = frame.result as Record<string, unknown>;
+      const id = `t:${String(result.toolCallId)}`;
+      rows.set(id, { id, at: Number(result.at), role: "tool-result", text: String(result.output) });
+    }
+  }
+  return [...rows.values()].sort((a, b) => a.at - b.at);
+}
+
+for (const hold of ["model request", "tool call"] as const) {
+  test.skipIf(skip)(
+    `a card an interrupt of a held ${hold} leaves a turn of its own is one row, after the interrupted prompt and before its reply, live, in the replay and after a restart`,
+    async () => {
+      const session = await startSession({ teardown: caseCleanup });
+      await session.arm();
+      const prompt = `Start the case interrupted during a held ${hold}.`;
+      await session.command({ type: "prompt", message: prompt });
+      const first = await session.nextTurn("the prompt's model request");
+      if (hold === "tool call") {
+        caseCleanup.push(async () => {
+          await Bun.write(path.join(session.workspace, "tool-release"), "");
+        });
+        first.reply([
+          call("bash", {
+            command:
+              ": > tool-started; while [ ! -f tool-release ] && [ -f tool-started ]; do sleep 0.1; done; echo released",
+          }),
+        ]);
+        await session.until("the held tool call to start", async () =>
+          (await Bun.file(path.join(session.workspace, "tool-started")).exists()) ? true : undefined
+        );
+      }
+      const label = `card-${randomUUID()}`;
+      const note = `Please read the card ${label}.`;
+      await session.relay(
+        JSON.stringify({
+          event_id: `evt-${label}`,
+          source: "envoy",
+          source_event_id: `source-${label}`,
+          topic: "notifications.role.alice-acme-1",
+          dedupe_key: `envoy.role.forward.publish.${randomUUID().replaceAll("-", "")}`,
+          issued_at: Date.now(),
+          payload: note,
+          payload_summary: note,
+          expects_reply: false,
+          trace_id: `trace-${label}`,
+        }),
+        "the card"
+      );
+      await session.command({ type: "abort" });
+
+      const woken = await session.nextTurn("the turn the card starts after the interrupt");
+      expect(woken.index).toBe(first.index + 1);
+      expect(newestMessage(woken.request.body)).toContain(note);
+      woken.reply([text("The card's answer.")]);
+      await session.until("the session to settle with no turn after the card's", async () => {
+        const extra = session.turns[woken.index + 1];
+        if (extra !== undefined) {
+          throw new Error(`a turn followed the card's, on ${newestMessage(extra.request.body)}`);
+        }
+        const state = RpcStateSchema.parse((await session.command({ type: "get_state" })).data);
+        return state.isSettled ? true : undefined;
+      });
+      await session.flushed();
+
+      const entries = (await session.entries())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const cardEntries = entries.filter(
+        (entry) => entry.type === "custom_message" && JSON.stringify(entry.content).includes(note)
+      );
+      expect(cardEntries).toHaveLength(1);
+      expect(cardEntries[0]).toMatchObject({
+        customType: "envoy-message",
+        display: true,
+        startedTurn: true,
+        details: { handOver: "run-active", wake: "fold" },
+      });
+      expect(
+        entries.filter(
+          (entry) =>
+            entry.type === "custom_message" &&
+            entry.customType === "envoy-message" &&
+            entry.display !== true
+        )
+      ).toEqual([]);
+
+      const cardText = `Envoy message from envoy:\n\n${note}`;
+      const published = messageFrames(session.frames).filter((each) =>
+        frameText(each.message).includes(note)
+      );
+      expect(published).toHaveLength(1);
+      const card = published[0]?.message ?? {};
+      expect(String(card.id)).toStartWith("c");
+      expect(card).toMatchObject({ role: "user", streaming: false });
+      expect(frameText(card)).toBe(cardText);
+      const cardRow: Row = {
+        id: String(card.id),
+        at: Number(card.at),
+        role: "user",
+        text: cardText,
+      };
+
+      const drawnOnce = (rows: readonly Row[]): void => {
+        expect(rows.filter((row) => row.text.includes(note))).toEqual([cardRow]);
+        expect(rows.filter((row) => row.text.startsWith("Envoy notice:"))).toEqual([]);
+      };
+      const turnOf = (rows: readonly Row[]): Row[] => {
+        const from = rows.findIndex((row) => row.role === "user" && row.text === prompt);
+        expect(from).toBeGreaterThanOrEqual(0);
+        return rows
+          .slice(from)
+          .filter((row) => !row.id.startsWith("e:") || row.id.startsWith("e:omp:failed:"));
+      };
+
+      const liveRows = rowsOf(session.frames.map((each) => each.frame));
+      drawnOnce(liveRows);
+      const turn = turnOf(liveRows);
+      expect(turn.filter((row) => row.id.startsWith("e:omp:failed:"))).toEqual([]);
+      expect(turn.map((row) => row.role)).toEqual(
+        hold === "model request"
+          ? ["user", "assistant", "user", "assistant"]
+          : ["user", "assistant", "tool-result", "assistant", "user", "assistant"]
+      );
+      expect(turn.at(-2)).toEqual(cardRow);
+      expect(turn.at(-1)).toMatchObject({ role: "assistant", text: "The card's answer." });
+
+      const replayed = rowsOf((await session.replay()).frames);
+      drawnOnce(replayed);
+      expect(turnOf(replayed)).toEqual(turn);
+
+      await session.restart();
+      await session.arm();
+      const resumed = rowsOf((await session.replay()).frames);
+      drawnOnce(resumed);
+      expect(turnOf(resumed).slice(0, turn.length)).toEqual(turn);
+    }
+  );
+}
 
 test.skipIf(skip)(
   "after omp moves off the session and back onto it, the replay holds each turn once, the newest last",

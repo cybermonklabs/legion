@@ -5,6 +5,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -12,6 +13,8 @@ import {
 } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { dirname, join, resolve } from "node:path"
+import { legacyAgentSubject } from "@legion/contracts"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import * as sessionSettings from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import * as envoyTransport from "@legion/envoy-client/transport"
@@ -56,8 +59,9 @@ import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
 import { waitFor } from "./channel-session-harness"
 import { runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
+import { appServerStandIn } from "./codex-app-server-stand-in"
 import { FakeNatsServer } from "./fake-nats-server"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const root = temporaryDirectory("codex-shared-faults")
@@ -491,10 +495,20 @@ describe("a shared owner's standby startup failures", () => {
     warnings: z.array(z.string()),
   })
 
+  const DEADLINE_RUN_MS = 500
+
   async function ownerFixture(
     name: string,
     initialMode: Mode,
-    { freezeShutdownClock = false } = {},
+    {
+      freezeShutdownClock = false,
+      holdStandby = false,
+      shutdownStandbyStartMs,
+    }: {
+      readonly freezeShutdownClock?: boolean
+      readonly holdStandby?: boolean
+      readonly shutdownStandbyStartMs?: number
+    } = {},
   ) {
     const directory = join(root, name)
     const stateDirectory = join(directory, "state")
@@ -505,8 +519,19 @@ describe("a shared owner's standby startup failures", () => {
     const generation = "standby-retry"
     const started = processStarted(process.pid)
     if (started === undefined) throw new Error("the test process's start cannot be read")
+    const queuedDirectory = join(directory, "queued")
+    mkdirSync(queuedDirectory, { recursive: true })
+    const codex = join(directory, "codex")
+    writeFileSync(
+      codex,
+      appServerStandIn(`const line = join(${JSON.stringify(queuedDirectory)}, clientId);
+        writeFileSync(line + ".part", JSON.stringify({ threadId, text }));
+        renameSync(line + ".part", line + ".json");`),
+    )
+    chmodSync(codex, 0o755)
+    const releaseFile = join(directory, "release-standby")
     const record = {
-      codex_executable: null,
+      codex_executable: codex,
       codex_home: directory,
       codex_started: started,
       cwd: directory,
@@ -621,6 +646,16 @@ describe("a shared owner's standby startup failures", () => {
         // As bin/envoy-channel.ts does in both modes, before the server or the standby starts.
         stopOnSignals()
         if (process.argv[2] === "--codex-standby") {
+          if (${JSON.stringify(holdStandby)}) {
+            const released = Promise.withResolvers()
+            const look = () => {
+              if (fs.existsSync(${JSON.stringify(releaseFile)})) released.resolve()
+            }
+            const watcher = fs.watch(${JSON.stringify(directory)}, look)
+            look()
+            await released.promise
+            watcher.close()
+          }
           await runCodexEnvoyStandby(Number(process.argv[3]), process.argv[4], false)
         } else {
           let now = 0
@@ -739,7 +774,7 @@ describe("a shared owner's standby startup failures", () => {
             resume()
           })
           try {
-            await runCodexEnvoyServer()
+            await runCodexEnvoyServer(${JSON.stringify({ shutdownStandbyStartMs })})
           } finally {
             if (shuttingDown) {
               process.send({ attempts, published, warnings, stopped: true })
@@ -845,6 +880,30 @@ describe("a shared owner's standby startup failures", () => {
       deregistrations,
       registeredInstance: () => registry.get(thread)?.client_instance_id,
       stderr: () => stderr,
+      releaseStandby: () => writeFileSync(releaseFile, ""),
+      relayHeld: () => hub.holds(deliverSubject(thread)),
+      relay: (seq: number, text: string, reply: string, delivered = 1) =>
+        hub.deliverRelay(thread, {
+          subject: legacyAgentSubject(thread),
+          seq,
+          delivered,
+          payload: JSON.stringify({
+            event_id: `evt-${reply}`,
+            source: "agent",
+            source_session: "ses_peer",
+            topic: legacyAgentSubject(thread),
+            dedupe_key: `delivery-${reply}`,
+            issued_at: 1_760_000_000_000,
+            payload_summary: text,
+          }),
+          reply,
+        }),
+      answers: (reply: string) =>
+        hub.published.filter((frame) => frame.subject === reply).map((frame) => frame.payload),
+      queued: () =>
+        readdirSync(queuedDirectory)
+          .filter((name) => name.endsWith(".json"))
+          .map((name) => JSON.parse(readFileSync(join(queuedDirectory, name), "utf8")) as unknown),
       endWithLoadedSibling: async () => {
         const sibling = "loaded-sibling"
         await writeSharedCodexRecord(sharedCodexRecordFile(stateDirectory, process.pid, sibling), {
@@ -954,11 +1013,18 @@ describe("a shared owner's standby startup failures", () => {
     expect(run.registrations).toHaveLength(1)
   }, 30_000)
 
-  for (const inFlight of [false, true]) {
-    test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable`, async () => {
+  for (const [inFlight, holdStandby] of [
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const) {
+    test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable${holdStandby ? " through a standby that publishes only after the owner left" : ""}`, async () => {
       useRowGuard(30_000)
-      const run = await ownerFixture(`shutdown-backoff-${inFlight}`, "throw", {
-        freezeShutdownClock: true,
+      const run = await ownerFixture(`shutdown-backoff-${inFlight}-${holdStandby}`, "throw", {
+        freezeShutdownClock: !holdStandby,
+        holdStandby,
+        ...(holdStandby ? { shutdownStandbyStartMs: DEADLINE_RUN_MS } : {}),
       })
       expect(run.first.attempts).toEqual([0])
       expect(run.registrations).toEqual([run.thread])
@@ -977,6 +1043,10 @@ describe("a shared owner's standby startup failures", () => {
       const stopped = await run.shutdown(inFlight)
       expect(stopped.stopped).toBe(true)
       expect(stopped.attempts).toEqual([0, 250])
+      if (holdStandby) {
+        expect(run.stderr()).toContain("shutdown startup deadline")
+        run.releaseStandby()
+      }
       await waitFor(
         async () => run.registrations.length === 2,
         "the real shutdown successor to register the loaded thread",
@@ -1014,9 +1084,49 @@ describe("a shared owner's standby startup failures", () => {
     }, 30_000)
   }
 
-  test("shutdown bounds a live standby that never publishes and reports the failed handoff", async () => {
+  test("a message for a loaded thread whose late standby has not registered yet reaches that standby once it registers", async () => {
     useRowGuard(30_000)
-    const run = await ownerFixture("shutdown-never-publishes", "throw")
+    const run = await ownerFixture("late-standby-message", "throw", {
+      holdStandby: true,
+      shutdownStandbyStartMs: DEADLINE_RUN_MS,
+    })
+    await waitFor(
+      () =>
+        run.whoami().then(
+          () => true,
+          () => false,
+        ),
+      "the original runtime before shutdown",
+      () => run.stderr(),
+    )
+    const firstInstance = run.registeredInstance()
+    if (firstInstance === undefined) throw new Error("the original thread has no registration")
+    await run.shutdown(false)
+    expect(run.stderr()).toContain("shutdown startup deadline")
+    await waitFor(async () => !run.relayHeld(), "the owner's relay subject released", run.stderr)
+    expect(run.registeredInstance()).toBe(firstInstance)
+    const nonce = "sent-while-the-standby-starts"
+    run.relay(1, nonce, "_INBOX.window")
+    run.releaseStandby()
+    await waitFor(
+      async () => run.registrationInstances.length === 2,
+      "the standby's registration of the thread",
+      run.stderr,
+    )
+    run.relay(1, nonce, "_INBOX.window", 2)
+    await waitFor(
+      async () => run.answers("_INBOX.window").includes("done"),
+      "the standby's answer to the kept message",
+      run.stderr,
+    )
+    expect(run.queued()).toEqual([{ threadId: run.thread, text: expect.stringContaining(nonce) }])
+  }, 30_000)
+
+  test("shutdown bounds a live standby that never publishes, reports it, and keeps the loaded thread registered for it", async () => {
+    useRowGuard(30_000)
+    const run = await ownerFixture("shutdown-never-publishes", "throw", {
+      shutdownStandbyStartMs: DEADLINE_RUN_MS,
+    })
     await waitFor(
       () =>
         run.whoami().then(
@@ -1037,6 +1147,27 @@ describe("a shared owner's standby startup failures", () => {
     expect(run.stderr()).toContain("Codex Envoy standby did not publish")
     expect(run.stderr()).toContain("shutdown startup deadline")
     expect(run.registrations).toEqual([run.thread])
+    expect(run.registeredInstance()).toBe(firstInstance)
+    expect(run.deregistrations).toEqual([])
+  }, 30_000)
+
+  test("shutdown deregisters a loaded thread whose standby exited before it published", async () => {
+    useRowGuard(30_000)
+    const run = await ownerFixture("shutdown-standby-exited", "throw")
+    await waitFor(
+      () =>
+        run.whoami().then(
+          () => true,
+          () => false,
+        ),
+      "the original runtime before its successor's failed start",
+      () => run.stderr(),
+    )
+    const firstInstance = run.registeredInstance()
+    if (firstInstance === undefined) throw new Error("the original thread has no registration")
+    const stopped = await run.shutdown(false, "exit")
+    expect(stopped.stopped).toBe(true)
+    expect(stopped.attempts).toEqual([0, 250])
     expect(run.registeredInstance()).toBeUndefined()
     expect(run.deregistrations).toEqual([
       {
@@ -1351,6 +1482,7 @@ describe("a thread whose runtime ended in failure", () => {
 })
 
 describe("cleanup of ended shared registrations", () => {
+  standInPodBroker()
   isolatePaneEnvironment()
   restoreEnvironment(["ENVOY_URL", "ENVOY_NATS_URL", "ENVOY_INBOUND"])
   const stops: Stop[] = []

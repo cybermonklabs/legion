@@ -6,14 +6,9 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { type HeldSend, stoppable, useSessionSendLandings } from "../conversation/held-sends";
 import { agentMessage, isSessionSend } from "../conversation/send-request";
 import { isViewer } from "../refs/actor";
-import {
-  compareMessages,
-  type DispatchTurn,
-  matchTurnBody,
-  type StreamMessage,
-  type StreamPosition,
-} from "./conversation";
+import { compareMessages, type StreamMessage, type StreamPosition } from "./conversation";
 import { type KeyedMessage, messageKey } from "./dispatch-marks";
+import { type DispatchTurn, matchTurnBody } from "./dispatch-turns";
 
 const RECENT_SENDS = 50;
 
@@ -237,9 +232,7 @@ function reconcile(
     const current = slot?.attemptId === holder?.attemptId ? slot : undefined;
     if (current !== undefined && holdsStreamTurns(current)) {
       const matchesBody = matchTurnBody(turn, sendSlotBody(current)) !== undefined;
-      if ((current.kind === "held" && turn.via === "turn") || matchesBody) {
-        return { matchesBody, slot: current };
-      }
+      if (current.kind === "held" || matchesBody) return { matchesBody, slot: current };
     }
     const acknowledged = awaitingRead.find(
       (candidate) => matchTurnBody(turn, candidate.body) !== undefined
@@ -248,7 +241,11 @@ function reconcile(
   }
 
   for (const [streamedId, turn] of turns) {
-    if (stored.byId.has(turn.dispatchMessageId) || byMessage.has(turn.dispatchMessageId)) {
+    if (
+      turn.via === "card" ||
+      stored.byId.has(turn.dispatchMessageId) ||
+      byMessage.has(turn.dispatchMessageId)
+    ) {
       seen.add(streamedId);
       continue;
     }

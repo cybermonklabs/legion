@@ -47,12 +47,11 @@ The SessionStart answers hook leaves messages marked `targeted: true` out of its
 until this session has taken them, including on resume before their frames arrive.
 During a turn, PostToolUse records a take only after its hook output has flushed to Codex.
 The inbox's `taken/` rename is only a reservation.
-Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
-not consumed.
-Before each run, the server keeps the fitted queue argument, with the message's take and its original recipient, in the thread's inbox under `codex-inbox/<encoded-thread>/sent/`.
-It records a take only when a transcript user row holds that argument and a version-7 client id that `codex queue` made during that run.
-A row of the same words typed at the terminal, or written before the run, takes nothing.
-Where two queued messages hold the same words, each row takes the message of the run that made its client id.
+Idle deliveries and the turn-end sweep queue a line with Codex's `thread/queue/add`, through the local app-server daemon or an app server of the plugin's own; its answer means stored, not consumed.
+Before each queue, the server gives the line a version-7 client id of its own and keeps the fitted text, with the message's take and its original recipient, under that id in the thread's inbox, `codex-inbox/<encoded-thread>/sent/<client id>.json`.
+It records a take only when a transcript user row carries that very client id.
+A row of the same words typed at the terminal, or queued by hand with `codex queue`, takes nothing.
+A SessionStart context too long for one hook's context hands Codex its start, and the rest reaches the session at its next prompt or tool call.
 A person's Send and a card are taken alike.
 Each later read of the transcript, after a server restart too, records the same takes, and a take keeps its original recipient across `/new`; reading the inbox at startup alone records no take.
 Cards carry a separate take id, not the id that describes a person's own user turn.

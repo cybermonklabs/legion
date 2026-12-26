@@ -9,16 +9,18 @@ import { recordTakenMessage } from "../src/taken-messages"
 
 async function postToolUse(text: string): Promise<void> {
   const input: unknown = JSON.parse(text)
-  const sessionId =
-    typeof input === "object" && input !== null
-      ? (input as { session_id?: unknown }).session_id
-      : undefined
+  const fields: Record<string, unknown> =
+    typeof input === "object" && input !== null ? { ...input } : {}
+  const sessionId = fields["session_id"]
+  const prompt = fields["hook_event_name"] === "UserPromptSubmit"
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
   const taken = await takeInbox(
     codexInboxDirectory(pluginData, sessionId),
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
+    prompt,
+    typeof fields["transcript_path"] === "string" ? fields["transcript_path"] : undefined,
   )
   if (taken.length === 0) return
   await Bun.write(
@@ -26,7 +28,7 @@ async function postToolUse(text: string): Promise<void> {
     JSON.stringify({
       hookSpecificOutput: {
         additionalContext: inboxContext(taken.map(({ item }) => item)),
-        hookEventName: "PostToolUse",
+        hookEventName: prompt ? "UserPromptSubmit" : "PostToolUse",
       },
     }),
   )

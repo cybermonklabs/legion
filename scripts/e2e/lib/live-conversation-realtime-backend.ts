@@ -22,7 +22,7 @@ export function startLocalRealtimeBackend(evidenceDirectory: string): {
       timestamp: new Date().toISOString(),
       backend: "local realtime backend",
       realtimeModel: null,
-      protocol: "Codex 0.154.0 realtime v2",
+      protocol: "Codex realtime v2",
     })}\n`,
     { flag: "wx", mode: 0o600 }
   );

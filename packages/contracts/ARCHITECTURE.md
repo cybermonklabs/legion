@@ -35,6 +35,13 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
 
+- The agent stream stays at version 1 and grows only by optional fields that an older viewer ignores and by state frames that an older viewer gets only live, never in a replay it did not ask for: Dispatch, its relay and each session's plugin ship apart, so a viewer meets publishers both older and newer than itself.
+  A viewer names the state frames it reads in its replay request (`AgentStreamControlMessage.frames`), and a viewer drops a part or an optional field it cannot read, never the message.
+
+- Each list the agent stream caps keeps its order and carries a sibling count of what it left out, an optional field an older viewer ignores.
+  A publisher caps a diff only through `capAgentStreamDiff`, and leaves a subagent out only as `agentStreamSubagentToEvict` picks it (`capAgentStreamSubagents`), so every runtime leaves out the same lines and the same children.
+  The roster of a session's subagents, and every state of its work, is pi-shared's (`AgentWork`); contracts holds only the caps and the eviction rule every runtime shares.
+
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
 ## Import rules

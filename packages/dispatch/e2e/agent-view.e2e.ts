@@ -3,6 +3,7 @@ import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
+import { toolFold } from "./agent-view-parts";
 import {
   agentRow,
   type FakeSession,
@@ -28,7 +29,9 @@ import {
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { pickFromList } from "./filters";
 import { nextFrames } from "./frames";
+import { bringNear, expectSettledNear } from "./held-turns";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
@@ -323,6 +326,32 @@ function topmostTurn(page: Page): Promise<{ id: string; top: number }> {
   }, FRONT_LIVE_VIEW);
 }
 
+function lineTurn(page: Page, at?: number): Promise<{ id: string; top: number }> {
+  return page.evaluate(
+    ({ front, scrolledTo }) => {
+      const thread = document.querySelector<HTMLElement>(`${front} [data-testid="agent-thread"]`);
+      if (thread === null) throw new Error("no agent-thread");
+      const shift = scrolledTo === undefined ? 0 : scrolledTo - thread.scrollTop;
+      const edge = thread.getBoundingClientRect().top + shift;
+      const middle = edge + thread.clientHeight / 2;
+      for (const turn of thread.querySelectorAll<HTMLElement>("[data-message-id]")) {
+        const box = turn.getBoundingClientRect();
+        if (box.bottom > middle) {
+          return { id: turn.getAttribute("data-message-id") ?? "", top: box.top - edge };
+        }
+      }
+      throw new Error("no turn under the middle");
+    },
+    { front: FRONT_LIVE_VIEW, scrolledTo: at }
+  );
+}
+
+async function expectReaderAt(page: Page, place: { id: string; top: number }): Promise<void> {
+  const now = await topmostTurn(page);
+  expect(now.id, "the turn at the top of the thread's screen").toBe(place.id);
+  expect(Math.abs(now.top - place.top), "how far that turn's top moved").toBeLessThanOrEqual(1);
+}
+
 async function expectNewestTurnAboveComposer(page: Page): Promise<void> {
   await expect
     .poll(async () => {
@@ -430,6 +459,7 @@ async function expectReadableWithKeyboardUp(
   const layout = await liveViewLayout(page);
   expect(layout.threadScrollHeight).toBeGreaterThan(layout.threadClientHeight);
   await scrollThreadTo(page, 0);
+  await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
   const firstTop = await frontLiveView(page)
     .getByText("Turn 0:")
     .evaluate((turn) => turn.getBoundingClientRect().top);
@@ -462,7 +492,7 @@ test("the conversation view replays what the session held, streams its next turn
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool).toContainText("read");
     await expect(page.getByTestId("agent-tool-result")).toHaveCount(0);
-    await tool.getByRole("button").click();
+    await toolFold(tool).click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
 
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Ther", true));
@@ -477,7 +507,7 @@ test("the conversation view replays what the session held, streams its next turn
       "There are two."
     );
 
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     await page.getByTestId("agent-composer").locator("textarea").fill("try the other branch");
     await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
     await page.getByRole("button", { name: "Send" }).click();
@@ -534,7 +564,7 @@ test("Send stays pressable while the session is mid-turn: a click sends as Send 
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     const composer = page.getByTestId("agent-composer");
     await composer.locator("textarea").fill("stop after this file");
     const send = composer.getByRole("button", { exact: true, name: "Send" });
@@ -579,7 +609,7 @@ test("Enter sends mid-turn in the delivery mode the person picked", async ({ bro
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("aside");
+    await pickFromList(page.getByRole("combobox", { name: "Delivery mode" }), "Aside");
     const field = page.getByTestId("agent-composer").locator("textarea");
     await field.fill("note the flaky test for later");
     await field.press("Enter");
@@ -807,7 +837,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     const composer = page.getByTestId("agent-composer");
     const input = composer.locator("textarea");
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
-    await expect(mode).toHaveValue("steer");
+    await expect(mode).toHaveText("Send");
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
@@ -822,7 +852,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     await input.press("Enter");
     await expect(input).toHaveValue("");
     await expect(list).toHaveCount(0);
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveText("BTW");
     await expect(input).toHaveAccessibleName(/^Delivered as BTW — Message Every mode/);
 
     expect(await getSentMessages()).toEqual([]);
@@ -1364,6 +1394,7 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     await composerInput.blur();
     await page.setViewportSize({ height: 844, width: 390 });
+    await expectKeyboardDown(page);
 
     await scrollThreadTo(page, "bottom");
     await raiseKeyboard(page, 500);
@@ -1374,12 +1405,12 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
     await expectNewestTurnAboveComposer(page);
 
     await scrollThreadTo(page, 1_200);
-    const reading = (await liveViewLayout(page)).threadScrollTop;
-    expect(reading).toBe(1_200);
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
+    const reading = await topmostTurn(page);
     await raiseKeyboard(page, 500);
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(reading);
+    await expectReaderAt(page, reading);
     await lowerKeyboard(page);
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(reading);
+    await expectReaderAt(page, reading);
 
     await raiseKeyboard(page, 500, 120);
     await lowerKeyboard(page);
@@ -1413,8 +1444,8 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     const mode = view.getByRole("combobox", { includeHidden: true, name: "Delivery mode" });
     await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
     await expect(box).toHaveValue("");
-    await mode.selectOption("aside");
-    await expect(mode).toHaveValue("aside");
+    await pickFromList(mode, "Aside");
+    await expect(mode).toHaveText("Aside");
     await expect(footer).toBeVisible();
 
     const hint = box.locator("..").locator('span[aria-hidden="true"]');
@@ -1929,16 +1960,19 @@ test("a reader scrolled back into a live session's transcript keeps their place,
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   const jump = page.getByTestId("jump-to-latest");
+  const thread = frontLiveView(page).getByTestId("agent-thread");
   try {
     await page.goto(`/agents/${reading.session_id}/live`);
     await expect(page.getByText("Turn 39:")).toBeVisible();
 
     await scrollThreadTo(page, 1_200);
+    await expectSettledNear(thread);
     await expect(jump).toHaveText("Jump to latest");
+    const place = await topmostTurn(page);
 
     await publishAgentStreamFrame(reading.session_id, liveTurn(1, 100, "The first answer.", false));
     await expect(jump).toHaveText("Jump to latest · 1 new");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
+    await expectReaderAt(page, place);
 
     await publishAgentStreamFrame(reading.session_id, liveTurn(2, 101, "Look", true));
     await publishAgentStreamFrame(reading.session_id, liveTurn(2, 102, "Looking at the", true));
@@ -1947,20 +1981,22 @@ test("a reader scrolled back into a live session's transcript keeps their place,
       liveTurn(2, 103, "Looking at the notes.", false)
     );
     await expect(jump).toHaveText("Jump to latest · 2 new");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
+    await expectReaderAt(page, place);
 
     await createAgentMessage(reading.session_id, {
       body: "Someone else asks about the notes",
       delivery: "aside",
     });
     await expect(jump).toHaveText("Jump to latest · 3 new");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
+    await expectReaderAt(page, place);
 
     await scrollThreadTo(page, "bottom");
     await expect(jump).toHaveCount(0);
     await publishAgentStreamFrame(reading.session_id, liveTurn(3, 104, "Starting a turn.", true));
     await expect(page.getByText("Starting a turn.")).toBeVisible();
     await scrollThreadTo(page, 900);
+    await expectSettledNear(thread);
+    const growing = await topmostTurn(page);
     await publishAgentStreamFrame(
       reading.session_id,
       liveTurn(3, 105, "Starting a turn that grows", true)
@@ -1970,12 +2006,17 @@ test("a reader scrolled back into a live session's transcript keeps their place,
       liveTurn(3, 106, "Starting a turn that grows on.", true)
     );
     await expect(page.getByText("Starting a turn that grows on.")).toBeVisible();
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(900);
+    await expectReaderAt(page, growing);
 
     const tool = page.getByTestId("agent-tool-call");
+    await bringNear(
+      thread.locator("[data-message-id]", { hasText: "Checking the notes." }),
+      "the folded call's turn"
+    );
     await tool.evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await expectSettledNear(thread);
     const before = await topmostTurn(page);
-    await tool.getByRole("button").click();
+    await toolFold(tool).click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
     expect(await topmostTurn(page)).toEqual(before);
 
@@ -2032,6 +2073,8 @@ test("sending a message from the live view while scrolled back takes the reader 
     await expect(page.getByTestId("jump-to-latest")).toHaveCount(0);
 
     await scrollThreadTo(page, 1_200);
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
+    const place = await topmostTurn(page);
     const refuse = await refusePosts(
       page,
       `**/api/v1/agents/${sender.session_id}/messages`,
@@ -2044,7 +2087,7 @@ test("sending a message from the live view while scrolled back takes the reader 
     const held = page.getByTestId("agent-send-held");
     await expect(held).toContainText("Your message");
     await expect(held.locator(".dispatch-markdown")).toHaveText("and this one is refused");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
+    await expectReaderAt(page, place);
   } finally {
     await context.close();
   }
@@ -2119,6 +2162,8 @@ test("on a phone the live view's Jump to latest covers none of the composer and 
       { height: 800, width: 1280 },
     ]) {
       await page.setViewportSize(viewport);
+      await scrollThreadTo(page, 1_200);
+      await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
       await scrollThreadTo(page, "bottom");
       await expect(jump).toHaveCount(0);
       const reach = (await liveViewLayout(page)).threadScrollHeight;
@@ -2199,6 +2244,7 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
       .getByText("Turn 12:")
       .evaluate((element) => element.scrollIntoView({ block: "start" }));
     await expect(jump).toHaveText("Jump to latest");
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     const before = await topmostTurn(page);
     const reach = (await liveViewLayout(page)).threadScrollHeight;
 
@@ -2214,6 +2260,7 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
     await expect(page.getByText("Turn 7:")).toBeVisible();
     expect((await liveViewLayout(page)).threadScrollHeight).toBeGreaterThan(reach);
 
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     const after = await topmostTurn(page);
     expect(after.id).toBe(before.id);
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
@@ -2238,6 +2285,7 @@ test("a smaller replay keeps the reader's turn when the session no longer replay
       .getByText("Turn 12:")
       .evaluate((element) => element.scrollIntoView({ block: "start" }));
     await expect(page.getByTestId("jump-to-latest")).toHaveText("Jump to latest");
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     const before = await topmostTurn(page);
 
     await rebuildThroughResubscribe(
@@ -2246,6 +2294,7 @@ test("a smaller replay keeps the reader's turn when the session no longer replay
     );
     await expect(page.getByText("New after the drop.")).toBeVisible();
     await expect(page.getByText("Turn 12:")).toBeVisible();
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     const after = await topmostTurn(page);
     expect(after.id).toBe(before.id);
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
@@ -2288,9 +2337,16 @@ test("a rebuilt transcript leaves a reader who was at the live end at the live e
     await expectNewestTurnAboveComposer(page);
     await expect(jump).toHaveCount(0);
 
+    const scrolledTo = await lineTurn(page, 1_000);
     await scrollThreadTo(page, 1_000);
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     await expect(jump).toHaveText("Jump to latest");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_000);
+    const line = await lineTurn(page);
+    expect(line.id, "the turn under the middle of the thread's screen").toBe(scrolledTo.id);
+    expect(
+      Math.abs(line.top - scrolledTo.top),
+      "how far that turn's top moved"
+    ).toBeLessThanOrEqual(1);
   } finally {
     await context.close();
   }
@@ -2315,6 +2371,10 @@ test("the agent thread viewport makes no unnamed Tab stop @firefox", async ({ br
     await expect(page.getByText("Turn 39:")).toBeVisible();
     const thread = page.getByTestId("agent-thread");
     await expect(thread, "the agent thread viewport is not drawn").toBeVisible();
+    await bringNear(
+      thread.locator("[data-message-id]", { hasText: "Checking the notes." }),
+      "the folded call's turn"
+    );
     await expect(
       thread.getByRole("button").first(),
       "the agent thread viewport holds no control"
@@ -2368,7 +2428,8 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     await page.goto(`/agents/${session.session_id}/live`);
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool, "the live tool call is not drawn").toBeVisible();
-    await tool.getByRole("button").click();
+    await toolFold(tool).click();
+    await tool.getByTestId("agent-tool-raw-toggle").click();
 
     const args = tool.locator("pre");
     await expect(args, "the tool call arguments box is not drawn").toHaveCount(1);
@@ -2421,6 +2482,30 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     expectNoUnnamedScrollStop({ "streaming tool call arguments at 1280": stops });
     await expect(args).toHaveRole("region");
     await expect(args).toHaveAccessibleName("Tool call arguments");
+  } finally {
+    await context.close();
+  }
+});
+
+test("below 1280 px the words standing in for the composer's placeholder take the field's own font size, so they keep their size at the first key", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const composer = frontLiveView(page).getByTestId("agent-composer");
+    const field = composer.locator("textarea");
+    const hint = await field.getAttribute("aria-label");
+    if (hint === null) throw new Error("the composer's field has no name");
+    const words = composer.getByText(hint, { exact: true });
+    await expect(words).toBeVisible();
+    const fontSize = (element: Element) => getComputedStyle(element).fontSize;
+    expect(await words.evaluate(fontSize), "the stand-in's font size, against the field's").toBe(
+      await field.evaluate(fontSize)
+    );
   } finally {
     await context.close();
   }

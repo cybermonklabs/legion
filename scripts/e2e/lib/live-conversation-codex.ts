@@ -1,17 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS, comparableLines } from "@legion/contracts";
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
 import {
   type Check,
   checkPhase,
   dispatchLogRefusals,
   type HistoryProbeRecord,
-  historyProbeExcused,
+  historyProbesOwed,
   type Report,
   unreportedFailures,
 } from "./live-conversation-check";
+import { contextRecord, inboxRecord } from "./live-conversation-codex-inbox";
 import {
   blocks,
   type CodexRuntime,
@@ -34,6 +35,7 @@ import {
   recordFailure,
   user,
 } from "./live-conversation-scenarios";
+import { historyProbeExcused } from "./live-conversation-verdict";
 import { liveSocketURL, SCRIPT_WEB_BUILD } from "./live-socket";
 
 const repository = resolve(import.meta.dir, "../../..");
@@ -41,7 +43,7 @@ export const codexFixture = join(
   repository,
   "packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl"
 );
-const codexFixtureFrames = join(
+export const codexFixtureFrames = join(
   repository,
   "packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"
 );
@@ -49,6 +51,7 @@ const fixtureDeliveries: Record<string, true> = {
   "idle-envoy": true,
   "idle-dispatch": true,
   "inbox-wrapper": true,
+  "session-start": true,
 };
 
 export function codexOf(rig: Rig): CodexRuntime {
@@ -146,10 +149,33 @@ function itemWords(item: Fields): string {
     .join("\n");
 }
 
-function v7Time(id: string): number | undefined {
-  if (id.length !== 36 || id[14] !== "7" || id[8] !== "-" || id[13] !== "-") return undefined;
-  const time = Number.parseInt(`${id.slice(0, 8)}${id.slice(9, 13)}`, 16);
-  return Number.isFinite(time) ? time : undefined;
+function userRows(raw: string): { line: number; start: number; words: string }[] {
+  const rows: { line: number; start: number; words: string }[] = [];
+  let start = 0;
+  for (const [index, line] of raw.split("\n").entries()) {
+    const item = userMessageOf(readObject(line));
+    if (item !== undefined) rows.push({ line: index + 1, start, words: itemWords(item) });
+    start += Buffer.byteLength(line) + 1;
+  }
+  return rows;
+}
+
+export function earlierQueuedRecord(
+  rows: readonly { line: number; start: number; words: string }[],
+  records: readonly Fields[],
+  line: number
+): Fields | undefined {
+  const pending = [...records].sort((a, b) => Number(a.order) - Number(b.order));
+  const key = (words: string): string => comparableLines(words).join("\n");
+  for (const row of rows) {
+    const index = pending.findIndex(
+      (record) =>
+        Number(record.afterByte) <= row.start && key(text(record.argument)) === key(row.words)
+    );
+    const [taken] = index < 0 ? [] : pending.splice(index, 1);
+    if (row.line === line) return taken;
+  }
+  return undefined;
 }
 
 function inboxOf(codex: CodexRuntime): string {
@@ -173,16 +199,31 @@ async function waitingWords(codex: CodexRuntime): Promise<string[]> {
   return words;
 }
 
-async function inboxRecord(file: string): Promise<Fields[]> {
+async function queuedRecord(
+  codex: CodexRuntime,
+  line: number,
+  clientId: string
+): Promise<Fields[]> {
+  const own = await inboxRecord(join(inboxOf(codex), "sent", `${clientId}.json`));
+  if (own.length > 0) return own;
+  const directory = join(codex.pluginData, "turns", `${encodeURIComponent(codex.id)}.queued`);
+  let names: string[];
   try {
-    const kept = readObject(await readFile(file, "utf8"));
-    return [...blocks(kept.sent), ...blocks(kept.items)].map((entry) => {
-      const { content: _content, ...rest } = entry;
-      return rest;
-    });
+    names = (await readdir(directory)).filter((name) => name.endsWith(".json"));
   } catch {
     return [];
   }
+  const records = await Promise.all(
+    names.map(async (name) => readObject(await readFile(join(directory, name), "utf8")))
+  );
+  const named = earlierQueuedRecord(
+    userRows(await readFile(codex.transcript, "utf8")),
+    records,
+    line
+  );
+  if (named === undefined) return [];
+  const { argument: _argument, ...rest } = named;
+  return [rest];
 }
 
 export type CodexDelivery = {
@@ -195,7 +236,6 @@ export type CodexDelivery = {
   line: number;
   itemId?: string;
   clientId?: string;
-  clientIdTime?: number;
   record: Fields[];
 };
 
@@ -272,8 +312,7 @@ async function queuedRow(
     line: row.line,
     itemId: text(item.id),
     clientId,
-    clientIdTime: v7Time(clientId),
-    record: await inboxRecord(join(inboxOf(step.codex), "sent", `${digest(got)}.json`)),
+    record: await queuedRecord(step.codex, row.line, clientId),
   };
 }
 
@@ -398,6 +437,19 @@ async function inTurn<T>(
   throw new Error("The plugin's follower never read a turn's start before its card arrived");
 }
 
+function hookContextLine(payloadId: string, context: string, turnId?: string): string {
+  return rolloutLine("response_item", {
+    type: "message",
+    id: payloadId,
+    role: "developer",
+    content: [{ type: "input_text", text: context }],
+    internal_chat_message_metadata_passthrough: {
+      ...(turnId !== undefined && { turn_id: turnId }),
+      content_item_kinds: ["hooks.additional_context"],
+    },
+  });
+}
+
 async function hookCall(
   step: CodexStep,
   turnId: string
@@ -430,16 +482,7 @@ async function hookCall(
   }
   const payloadId = `msg-conversation-hook-${randomUUID()}`;
   await appendRollout(step.codex, [
-    rolloutLine("response_item", {
-      type: "message",
-      id: payloadId,
-      role: "developer",
-      content: [{ type: "input_text", text: context }],
-      internal_chat_message_metadata_passthrough: {
-        turn_id: turnId,
-        content_item_kinds: ["hooks.additional_context"],
-      },
-    }),
+    hookContextLine(payloadId, context, turnId),
     rolloutLine("response_item", { type: "function_call_output", call_id: callId, output: "" }),
   ]);
   return { payloadId, context };
@@ -456,10 +499,64 @@ async function hookContext(
     30000,
     step.signal
   );
-  const record = await inboxRecord(
-    join(inboxOf(step.codex), "contexts", `${digest(taken.context)}.json`)
-  );
+  const record = await contextRecord(inboxOf(step.codex), step.journal, row.line, taken.context);
   return { line: row.line, record };
+}
+
+function jsonObject(printed: string): Fields | undefined {
+  try {
+    const value: unknown = JSON.parse(printed);
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? fields(value)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function sessionStartContexts(
+  hookLog: string
+): Promise<{ command: string; context: string }[]> {
+  const log = await readFile(hookLog, "utf8");
+  return log.split("\n").flatMap((line) => {
+    const ran = readObject(line);
+    if (ran.event !== "SessionStart" || ran.code !== 0) return [];
+    const printed = text(ran.stdout).trim();
+    const output = jsonObject(printed);
+    const context =
+      output === undefined ? printed : text(fields(output.hookSpecificOutput).additionalContext);
+    return context === "" ? [] : [{ command: text(ran.command), context }];
+  });
+}
+
+async function sessionStart(
+  codex: CodexRuntime,
+  journal: Journal,
+  tag: string
+): Promise<{ payloadId: string; command: string; context: string; record: Fields[] }[]> {
+  const contexts = await sessionStartContexts(codex.hookLog);
+  if (contexts.length === 0) {
+    throw new Error("The session's SessionStart hooks gave Codex no context");
+  }
+  const written = contexts.map((started, index) => ({
+    ...started,
+    payloadId: `msg-conversation-session-start-${tag}-${index + 1}`,
+  }));
+  await appendRollout(
+    codex,
+    written.map(({ payloadId, context }) => hookContextLine(payloadId, context))
+  );
+  const rows = await journal.read();
+  return Promise.all(
+    written.map(async (started) => {
+      const row = rows.find((row) => payloadIdOf(row) === started.payloadId);
+      if (row === undefined) throw new Error(`The rollout holds no row of ${started.payloadId}`);
+      return {
+        ...started,
+        record: await contextRecord(inboxOf(codex), journal, row.line, started.context),
+      };
+    })
+  );
 }
 
 type HookDelivery = CodexDelivery & { contextId: string };
@@ -621,7 +718,9 @@ function fixtureRow(rows: readonly TranscriptRow[], id: string): TranscriptRow |
   );
 }
 
-async function fixtureEvents(): Promise<{ id: string; source: string; body: string[] }[]> {
+async function fixtureEvents(): Promise<
+  { entry: string; id: string; source: string; body: string[] }[]
+> {
   const frames = blocks(JSON.parse(await readFile(codexFixtureFrames, "utf8")));
   return frames.flatMap((frame) => {
     const message = fields(frame.message);
@@ -629,11 +728,10 @@ async function fixtureEvents(): Promise<{ id: string; source: string; body: stri
     if (frame.kind !== "message" || !id.startsWith("e:")) return [];
     const core = id.slice(2);
     const entry = core.includes(":") ? core.slice(0, core.indexOf(":")) : core;
-    if (Object.hasOwn(fixtureDeliveries, entry)) return [];
     const parts = blocks(message.parts).map((part) => text(part.text));
     const heading = parts[0] ?? "";
     if (!heading.endsWith(":")) return [];
-    return [{ id, source: heading.slice(0, -1), body: parts.slice(1) }];
+    return [{ entry, id, source: heading.slice(0, -1), body: parts.slice(1) }];
   });
 }
 
@@ -668,16 +766,43 @@ export async function codexHistoryScenario(
       )
     )
   );
-  const cases: Check[] = (await fixtureEvents()).map((target) => ({
-    baseline: "missing",
-    eventBody: () => target.body,
-    id: target.id,
-    kind: `${target.source} (${target.id})`,
-    operation: fixtureOperation,
-    select: (rows) => fixtureRow(rows, target.id),
-    source: target.source,
-    testId: user,
-  }));
+  const events = await fixtureEvents();
+  const cases: Check[] = events
+    .filter(({ entry }) => !Object.hasOwn(fixtureDeliveries, entry))
+    .map((target) => ({
+      baseline: "missing",
+      eventBody: () => target.body,
+      id: target.id,
+      kind: `${target.source} (${target.id})`,
+      operation: fixtureOperation,
+      select: (rows) => fixtureRow(rows, target.id),
+      source: target.source,
+      testId: user,
+    }));
+  const startOperation = "the session's own SessionStart contexts";
+  const started: { payloadId: string; command: string; record: Fields[] }[] = [];
+  await attempt(startOperation, async () => {
+    const source = events.find(({ entry }) => entry === "session-start")?.source;
+    if (source === undefined) {
+      throw new Error(
+        "c-codex-frames' committed frames hold no row of the fixture's SessionStart context"
+      );
+    }
+    const written = await sessionStart(codex, journal, tag);
+    for (const [index, { context, ...kept }] of written.entries()) {
+      started.push(kept);
+      cases.push({
+        baseline: "missing",
+        eventBody: () => [context],
+        id: `e:${kept.payloadId}`,
+        kind: `SessionStart context ${index + 1} (${kept.command})`,
+        operation: startOperation,
+        select: (rows) => rows.find((row) => payloadIdOf(row) === kept.payloadId),
+        source,
+        testId: user,
+      });
+    }
+  });
   const deliveries: CodexDelivery[] = [];
   const queueCardOperation = "Envoy card the idle Codex session takes by codex queue";
   await attempt(queueCardOperation, async () => {
@@ -777,6 +902,7 @@ export async function codexHistoryScenario(
       report.evidence = {
         fixture: { path: codexFixture, sha256: fixture.sha256, lines: fixture.lines.length },
         deliveries,
+        sessionStart: started,
         host: { plugins: rig.plugins, version: codex.pluginVersion },
       };
     }
@@ -810,8 +936,7 @@ async function settledRows(view: ConversationPage): Promise<Row[]> {
   await waitFor(
     "the thread's rows to settle",
     async (budget) => {
-      const ids = new Set((await view.rows(budget, false, new Set())).map(({ id }) => id));
-      rows = await view.rows(budget, true, ids);
+      rows = await view.rows(budget, true, new Set());
       const projection = JSON.stringify(rows.map((row) => [row.id, rowWords(row)]));
       const now = performance.now();
       if (projection !== previous) {
@@ -834,8 +959,7 @@ function wireId({ frame }: Wire): string {
 }
 
 export const OLD_HOST_FRAME_SHAPE =
-  "a message frame whose id is its row's time, u<ms>, u<ms>:<tag> or a<ms>";
-const oldHostFrameId = /^[ua]\d+(?::|$)/;
+  "a message frame with a tool-call part that names no kind, or a tool-result frame that names no status";
 
 type Carried = { counts: Record<string, number>; shaped: string[] };
 
@@ -845,9 +969,14 @@ function carried(wires: readonly Wire[]): Carried {
   for (const wire of wires) {
     const key = `${wire.mode} ${text(wire.frame.kind)}`;
     counts[key] = (counts[key] ?? 0) + 1;
-    if (wire.frame.kind === "message" && oldHostFrameId.test(wireId(wire))) {
-      shaped.push(wireId(wire));
-    }
+    const shapedFrame =
+      wire.frame.kind === "tool-result"
+        ? fields(wire.frame.result).status === undefined
+        : wire.frame.kind === "message" &&
+          blocks(fields(wire.frame.message).parts).some(
+            (part) => part.type === "tool-call" && part.kind === undefined
+          );
+    if (shapedFrame) shaped.push(wireId(wire));
   }
   return { counts, shaped };
 }
@@ -900,18 +1029,21 @@ export function oldPluginRefusals(
 export async function settledOldPluginRefusals(
   readLog: () => Promise<string>,
   referenceRun: boolean,
-  page: HistoryProbeRecord & Pick<ConversationPage, "historyProbesOwed">,
+  page: HistoryProbeRecord & Pick<ConversationPage, "documentProbes" | "historyProbesInFlight">,
   ms: number,
   signal: AbortSignal
 ): Promise<{ refused: string[]; owed: string[] }> {
   const owed = await waitFor(
     "the page's record of each history probe it sent",
-    async () => (page.historyProbesOwed().length === 0 ? [] : undefined),
+    async () =>
+      historyProbesOwed(page.historyProbesInFlight(), page.documentProbes).length === 0
+        ? []
+        : undefined,
     ms,
     signal
   ).catch((error: unknown) => {
     if (!(error instanceof WaitTimeout)) throw error;
-    return page.historyProbesOwed();
+    return historyProbesOwed(page.historyProbesInFlight(), page.documentProbes);
   });
   return { refused: oldPluginRefusals(await readLog(), referenceRun, page), owed };
 }

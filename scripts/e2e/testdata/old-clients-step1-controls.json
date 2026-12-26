@@ -1,0 +1,28 @@
+{
+  "old-clients-step1-drops-envoy-notice": {
+    "patch": "old-clients-step1-drops-envoy-notice.patch",
+    "verdict": "drawn otherwise than main",
+    "case": "Oh My Pi native inputs / hidden Envoy card",
+    "failure": "live: 1 matching rendered rows, where main's web draws 2"
+  },
+  "old-clients-step1-goal-mode-twice": {
+    "patch": "old-clients-step1-goal-mode-twice.patch",
+    "verdict": "drawn otherwise than main",
+    "case": "Oh My Pi custom senders and typed skill / goal-mode-context",
+    "failure": "live: 4 matching rendered rows, where main's web draws 2"
+  },
+  "old-clients-step1-ask-drops-question-notice": {
+    "patch": "old-clients-step1-ask-drops-question-notice.patch",
+    "piAsk": true,
+    "verdict": "drawn otherwise than main",
+    "case": "Oh My Pi terminal ask, main's plugin / page reading, form open, as checked",
+    "failure": "no question notice on the head's page holds the open ask's questions and choices"
+  },
+  "old-clients-step1-ask-failed-call-completed": {
+    "patch": "old-clients-step1-ask-failed-call-completed.patch",
+    "piAsk": true,
+    "verdict": "drawn otherwise than main",
+    "case": "Oh My Pi terminal ask, main's plugin / page reading, form open, as checked",
+    "failure": "the failing bash call is drawn completed, not failed"
+  }
+}

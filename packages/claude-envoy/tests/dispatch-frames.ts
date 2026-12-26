@@ -2,6 +2,8 @@ import { legacyAgentSubject } from "@legion/contracts"
 
 export const ISSUE_MESSAGE_TOPIC = "notifications.dispatch.issue.CORE-1.message"
 
+export const AUTHOR = "alice"
+
 export function personSendFrame(send: {
   readonly session: string
   readonly eventId: string
@@ -19,10 +21,10 @@ export function personSendFrame(send: {
     payload_summary: send.body.split("\n")[0],
     payload: JSON.stringify({
       event: {
-        actor: { id: "alice", kind: "user" },
+        actor: { id: AUTHOR, kind: "user" },
         issue_key: null,
         payload: {
-          author: { id: "alice", kind: "user" },
+          author: { id: AUTHOR, kind: "user" },
           body: send.body,
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
@@ -57,14 +59,14 @@ export function issueMessageFrame(message: {
       seq: 8,
       issue_key: "CORE-1",
       type: "message.created",
-      actor: { kind: "user", id: "alice" },
+      actor: { kind: "user", id: AUTHOR },
       notify: true,
       quiet: false,
       created_at: "2026-11-02T00:00:00Z",
       payload: {
         id: message.messageId,
         issue_key: "CORE-1",
-        author: { kind: "user", id: "alice" },
+        author: { kind: "user", id: AUTHOR },
         body: message.body,
         created_at: "2026-11-02T00:00:00Z",
       },
