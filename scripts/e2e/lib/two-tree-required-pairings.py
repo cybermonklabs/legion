@@ -29,6 +29,19 @@ def same_claim(left, right):
     return all(left.get(key) and left.get(key) == right.get(key) for key in keys)
 
 
+def in_turn(claim):
+    """Whether a receipt's claim is in a turn: a server below the claim-words entry serves the stored
+    state `working`, and one at or above it serves `running` with `inTurn` true."""
+    return claim.get("state") == "working" or (claim.get("state") == "running" and claim.get("inTurn") is True)
+
+
+def at_rest(claim, stored=("idle", "ready")):
+    """Whether a receipt's claim is out of any turn: one of the stored states a server below the
+    claim-words entry serves, or `running` with `inTurn` false from one at or above it, which holds
+    ready and idle alike."""
+    return claim.get("state") in stored or (claim.get("state") == "running" and claim.get("inTurn") is False)
+
+
 def same_pane(left, right):
     keys = ("panePID", "shimPID", "shimSha256", "bridgePID", "bridgeSha256", "hostPID",
             "hostStart", "launchPluginCommit", "packagePaths", "installedFileSha256")
@@ -129,7 +142,7 @@ def retained_pane(events, served, role, client, backend):
         before, after = retained.get("before") or {}, retained.get("after") or {}
         if (
             (after.get("claim") or {}).get("role") == role
-            and (after.get("claim") or {}).get("state") == "working"
+            and in_turn(after.get("claim") or {})
             and pane_from(before, client, backend) and pane_from(after, client, backend)
             and same_pane(before, after)
             and any(event.get("kind") == "pane" and event.get("serverCommit") == client.get("commit")
@@ -188,7 +201,7 @@ def r_continuation(events, served, server, client, backend):
             refused.get("requestKind") == "same-session-reregistration" and refused.get("status") == 409
             and refused.get("refusal") == "StalePluginContract" and refused.get("freshAcceptanceObserved") is False
             and refused.get("error") and pane_from(before, client, backend) and same_pane(before, at_refusal)
-            and before["claim"].get("state") == "idle" and at_refusal["claim"].get("state") == "idle"
+            and at_rest(before["claim"], ("idle",)) and at_rest(at_refusal["claim"], ("idle",))
             and any(same_pane(before, pane) for pane in data_of(events, "rollback-idle-h"))
             and wake.get("claim") == token and wake.get("kind") in ("launch", "plugin-refresh")
             and wake.get("rate") == 1 and wake.get("burst") == 1 and wake.get("due")
@@ -309,7 +322,7 @@ def support_replacement(events, served, previous, build, backend):
             and identity.get("generation", 0) > previous["claim"]["generation"]
             and (identity.get("locator") or {}).get("incarnation") != previous["claim"]["locator"]["incarnation"]
             and all(pane.get(key) != previous.get(key) for key in ("panePID", "shimPID", "hostPID"))
-            and identity.get("state") in ("idle", "ready")
+            and at_rest(identity)
             and any(same_pane(previous, original) for original in data_of(events, "pane"))
             and any(line.get("claim") == identity["token"] and line.get("session") == identity.get("session")
                     and line.get("generation") == identity.get("generation")
@@ -353,7 +366,7 @@ def support_run(events, boots, name, old, intermediate, final, backend):
     pane, turn = origin.get("pane") or {}, origin.get("turn") or {}
     role = "merger" if name == "old-held-merger" else "implementer"
     if not (
-        pane_from(pane, old, backend) and pane["claim"].get("role") == role and pane["claim"].get("state") == "working"
+        pane_from(pane, old, backend) and pane["claim"].get("role") == role and in_turn(pane["claim"])
         and origin.get("callID") and (origin.get("input") or {}).get("op") == "handoff_complete" and origin.get("task")
         and turn.get("generation", 0) > 0 and turn.get("deliveryID") and turn.get("lastTurnStart")
         and turn.get("entry", -1) >= 0
@@ -371,7 +384,7 @@ def support_run(events, boots, name, old, intermediate, final, backend):
         after = kept.get("after") or {}
         if not (
             same_pane(pane, kept.get("before") or {}) and same_pane(pane, after)
-            and pane_from(after, old, backend) and after["claim"].get("state") == "working"
+            and pane_from(after, old, backend) and in_turn(after["claim"])
             and kept.get("turn") == turn and kept.get("callID") == origin["callID"] and kept.get("callHeld") is True
         ):
             return False
