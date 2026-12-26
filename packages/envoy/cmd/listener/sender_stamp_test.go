@@ -126,6 +126,7 @@ func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T)
 	if err != nil {
 		t.Fatalf("open the writing listener's registry: %v", err)
 	}
+	t.Cleanup(writer.StopWatch)
 	if _, err := writer.Upsert(store.Interest{SessionID: sender, MachineID: machine, Dir: dir}, []string{contracts.LegacyAgentSubject(sender)}); err != nil {
 		t.Fatalf("write %s's interest record: %v", sender, err)
 	}
@@ -307,7 +308,11 @@ func (r stampRig) startStamp(t *testing.T, clk clock.Clock, sender string) <-cha
 	t.Helper()
 	ctx := testwait.Context(t)
 	answered := make(chan *contracts.EnvelopeSender, 1)
-	go func() { answered <- senderStamp(ctx, clk, r.registry, r.sessions, sender) }()
+	go func() {
+		if stamp := senderStamp(ctx, clk, r.registry, r.sessions, sender); !testwait.PastGiveUp(ctx) {
+			answered <- stamp
+		}
+	}()
 	return answered
 }
 

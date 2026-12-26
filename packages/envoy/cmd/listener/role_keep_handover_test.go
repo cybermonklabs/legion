@@ -135,7 +135,11 @@ func passHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
 
 func startDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) <-chan error {
 	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(ctx, cfg, role, now) }()
+	go func() {
+		if err := drainKeptRole(ctx, cfg, role, now); !testwait.PastGiveUp(ctx) {
+			ended <- err
+		}
+	}()
 	return ended
 }
 
@@ -686,6 +690,7 @@ func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarn
 	if err != nil {
 		t.Fatalf("open the registry that registers the holder: %v", err)
 	}
+	t.Cleanup(writer.StopWatch)
 	if err := writer.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", holder, err)
 	}
