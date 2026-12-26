@@ -389,7 +389,17 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
         ...attachmentAnswer.headers,
         "content-disposition": "inline",
       });
-      await expect.poll(() => signalCount(inlineNonce)).toBe(1);
+      try {
+        await expect.poll(() => signalCount(inlineNonce)).toBe(1);
+      } catch (error) {
+        const signals = recorder.requests().filter((request) =>
+          new URL(request.path, recorder.origin).pathname === "/frame-ready"
+        );
+        throw new Error(
+          `inline control emitted no matching signal; frames=${JSON.stringify(page.frames().map((entry) => entry.url()))}; signals=${JSON.stringify(signals)}`,
+          { cause: error }
+        );
+      }
       await expect(page.frameLocator('iframe[title="inline control"]').locator("#ready")).toHaveText(
         "Dashboard ready"
       );
