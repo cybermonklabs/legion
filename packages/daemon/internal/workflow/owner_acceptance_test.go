@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -28,7 +29,6 @@ func owedIdleSince() time.Time { return stepClock.Add(-time.Hour) }
 func engineAt(now time.Time) *Engine {
 	engine := stepEngine(nil)
 	engine.cfg.Clock = func() time.Time { return now }
-	engine.cfg.WorkerSilence = owedBound
 	return engine
 }
 
@@ -288,7 +288,7 @@ func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string, planned 
 	}
 	seedAt(t, pool, child, phase.Accepting)
 	seedChildPR(t, pool, record.PullRequestOpen)
-	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed, "")
+	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed)
 	execSQL(t, pool, `update claims set session = $1 where issue = 'LEGION-209' and role = 'architect'`, session)
 }
 
@@ -463,6 +463,74 @@ func TestFailureDoesNotRestartARootArchitectWaitingForItsOpenSpecReview(t *testi
 				t.Fatalf("the failure told %+v, want one worker-died", died)
 			}
 			if starts := roleStartsOf(t, pool, issue, claim.RoleArchitect); len(starts) != tc.starts {
+				t.Fatalf("the failure queued %d starts of the architect, want %d", len(starts), tc.starts)
+			}
+		})
+	}
+}
+
+func TestFailureRetriesARootArchitectAccordingToTheRegisteredSpecReview(t *testing.T) {
+	t.Parallel()
+	const key, artifact, request = "LEGION-208", "artifact-208", "ask-review"
+	for _, tc := range []struct {
+		name      string
+		policy    config.DesignGate
+		stands    phase.Phase
+		agentTurn bool
+		starts    int
+	}{
+		{name: "open gate with unanswered review", policy: config.DesignGateOff, stands: phase.AwaitingPerson, starts: 1},
+		{name: "committed hand-back before reconciliation", policy: config.DesignGateRootIssues, stands: phase.Admitted},
+		{name: "review waits on the agent", policy: config.DesignGateRootIssues, stands: phase.Admitted, agentTurn: true, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			root := stepRootIssue(t, pool, key, phase.Admitted, 1)
+			root.Phase, root.HandedOver = tc.stands, true
+			if tc.stands == phase.AwaitingPerson {
+				root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: artifact, Since: record.EventMark{Seq: 3}}
+			}
+			seedAt(t, pool, root, root.Phase)
+			seedIdleOwner(t, pool, key, key)
+			execSQL(t, pool, "update claims set state = 'failed' where issue = $1", key)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: stepClock})
+			})
+			engine := gatedStepEngine(tc.policy, nil)
+			fact := intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1, DispatchVersion: 1,
+				Since: record.EventMark{Seq: 4, At: stepClock}, RequestAsk: request, RequestWaitsOnAgent: tc.agentTurn}
+			if got, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "register", fact, engine, admissionStub{}); err != nil || got.Refusal != nil {
+				t.Fatalf("register the spec without a reconciliation pass: %+v, %v", got, err)
+			}
+			root = storedIssue(t, pool, key)
+			openGate := tc.policy == config.DesignGateOff
+			if root.Phase != tc.stands || (openGate && (root.Awaiting == nil || root.Awaiting.AnsweredAt != nil)) {
+				t.Fatalf("registration left %s in %s with wait %+v, want %s", key, root.Phase, root.Awaiting, tc.stands)
+			}
+			if tc.stands == phase.Admitted && (root.DeclaredSeq != 0) == tc.agentTurn {
+				t.Fatalf("hand-back at %d with the request waiting on the agent=%v", root.DeclaredSeq, tc.agentTurn)
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				store := record.NewStore()
+				gates, err := store.GatesOf(t.Context(), tx, key)
+				if gate := record.SpecGate(gates); err != nil || gate == nil || record.GateOpen(*gate) != openGate {
+					t.Fatalf("stored gate = %+v, %v; want open=%v", gate, err, openGate)
+				}
+				ask, err := store.RootAsk(t.Context(), tx, key, request)
+				if err != nil || ask == nil || !ask.Open || !ask.GateRequestOf(artifact) || ask.WithHuman() == tc.agentTurn {
+					t.Fatalf("mirrored approval request = %+v, %v", ask, err)
+				}
+				return nil
+			})
+			if starts := roleStartsOf(t, pool, key, claim.RoleArchitect); len(starts) != 0 {
+				t.Fatalf("registration queued %d starts, want none before the failure", len(starts))
+			}
+			applyOwned(t, pool, engine, "architect-failed",
+				intake.ClaimFailed{Issue: key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+			if died := noticesOf(t, pool, key, "worker-died"); len(died) != 1 {
+				t.Fatalf("the failure told %+v, want one worker-died", died)
+			}
+			if starts := roleStartsOf(t, pool, key, claim.RoleArchitect); len(starts) != tc.starts {
 				t.Fatalf("the failure queued %d starts of the architect, want %d", len(starts), tc.starts)
 			}
 		})
