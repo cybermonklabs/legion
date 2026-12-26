@@ -11,7 +11,8 @@ rig_backend=
 # A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
 docker_daemon() {
   local version
-  version=$(docker_call "$1" '' docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
+  version=$(docker_call "$1" '' docker version --format '{{.Server.Version}}' 2>/dev/null &&
+    [ "$rig_docker_complete" = yes ]) && [ -n "$version" ]
 }
 
 # The run decides once: a daemon that starts or stops answering later must not move its queries or
@@ -29,26 +30,19 @@ rig_on_docker() {
   fail "the run chose no backend for its Postgres and NATS (choose_rig_backend)"
 }
 
-# Every Docker call of a rig: only on the backend the run chose, and always under a bound, so a
-# daemon that stops answering ends the call, not the run. A call its bound ends also stops the
-# until_true poll it runs under (lib/rig.sh): the next poll would wait on the same daemon.
+# The rig keeps the backend it chose even if the daemon later stops answering.
 rig_docker() {
-  local seconds=$rig_docker_wait status=0 docker_call_reason poll_stop
+  local seconds=$rig_docker_wait
   if [ "${1:-}" = --within ]; then
     seconds=$2
     shift 2
   fi
   if [ "$rig_backend" != docker ]; then
+    rig_docker_complete=no rig_docker_reason=
     printf 'rig_docker: docker %s did not run: the run chose %s, not docker (choose_rig_backend)\n' "${1:-}" "${rig_backend:-no backend}" >&2
-    status=2
-    docker_call_reason=
-  else
-    poll_stop="docker ${1:-} did not end within $seconds s"
-    docker_call "$seconds" "rig_docker: $poll_stop" docker "$@" || status=$?
-    if [ "$docker_call_reason" = deadline ]; then until_true_stop=$poll_stop; fi
+    return 2
   fi
-  docker_call_publish "$seconds" "${1:-}" "$status" "$docker_call_reason" || :
-  return "$status"
+  docker_call "$seconds" "rig_docker: docker ${1:-} did not end within $seconds s" docker "$@"
 }
 
 # The run's Postgres, in its container or on legion-testpg's cluster, as the run chose; -i hands
@@ -80,7 +74,7 @@ session_environment_names() {
 }
 
 start_docker_postgres() {
-  local port_status=0
+  local port_status=0 rig_docker_complete=no rig_docker_reason=
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1
   rig_docker --within "$rig_service_wait" run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
@@ -90,8 +84,9 @@ start_docker_postgres() {
   rig_postgres_id=$(<"$work/postgres-container-id")
   [ -n "$rig_postgres_id" ] || fail "docker started $pg_container and answered no id"
   rig_postgres_creating=
+  rig_docker_complete=no rig_docker_reason=
   rig_docker port "$rig_postgres_id" 5432/tcp >"$work/postgres-port" || port_status=$?
-  [ "$port_status" = 0 ] ||
+  [[ $rig_docker_complete == yes && $port_status == 0 ]] ||
     fail "docker port for Postgres returned $port_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s)"
   port_pg=$(sed -n '1s/.*://p' "$work/postgres-port")
   [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"

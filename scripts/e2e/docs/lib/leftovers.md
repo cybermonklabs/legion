@@ -14,9 +14,10 @@ refuse_leftovers legion-e2ecc
 Everything a run starts carries its driver's pid:
 each container is named `<prefix>-<role>-<pid>`, and every process of the run holds its work directory, `<TMPDIR>/<prefix>.<pid>.<random>` in whatever directory the driver's `TMPDIR` names, in its argv, its working directory (an agent) or its environment (a bridge handed the run's state directories).
 The check fails, through the caller's `fail`, naming each container and process whose driver is no longer alive and the command that removes it (`docker rm -f -v <name>`, `kill <pid>`).
-It lists containers only where the run chose Docker (`rig_backend`, which the caller sets with [`choose_rig_backend`](./rig-services.md#librig-servicessh) first): a host with no Docker daemon, such as a Legion issue pod or a team session with only the docker client, has no container to leave.
-Each `docker` call is bounded by `rig_docker_wait`; a `docker ps` that fails or does not end within it is reported through `fail` with 2, not taken for an empty list, and so is a caller that chose no backend.
-So is a listed container whose `docker inspect` fails or does not end, since whether an earlier run left it is then unread; one that docker says no longer exists is skipped, as it went between the listing and its inspect.
+It lists containers only where the run chose Docker (`rig_backend`, set by [`choose_rig_backend`](./rig-services.md#librig-servicessh)).
+On the host route the daemon was unavailable to the probe, so the rig does not claim the container listing was read.
+A failed or incomplete listing refuses with status 2 rather than counting as empty.
+A listed container whose inspect fails also refuses unless the client exited normally with status 1, delivered all output, and reported that the container no longer exists.
 A driver counts as alive only while its pid is a live, non-zombie process that started no later than the container or process it would own, since pids are reused.
 Only processes in the caller's own pid namespace are read, since a pid means nothing across namespaces (an agent box's run is its own).
 What a live run started is left alone, so two lanes may run at once.

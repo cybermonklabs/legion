@@ -206,7 +206,7 @@ if [ -n "\${LEGION_CALL_OWNER:-}" ]; then
     printf 'controller-p0: stale Docker supervisor identity\\n' >>"$error"
     status=125
   else
-    PATH="$CONTROLLER_P0_DOCKER_PATH" docker "$@" 2>>"$error" || status=$?
+    PATH="$CONTROLLER_P0_DOCKER_PATH" exec docker "$@"
   fi
 else
   source "$CONTROLLER_P0_DOCKER_CALL"

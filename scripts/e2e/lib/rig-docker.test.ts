@@ -23,6 +23,100 @@ import { scriptFunctions, shellQuote } from "./script-functions";
 const scene = scenes("rig-docker");
 const untilTrue = scriptFunctions(path.join(import.meta.dir, "rig.sh"))("until_true");
 
+for (const [end, script, how, complete, bound] of [
+  ["exit", "exit 137", "exit", "yes", "5"],
+  ["signal", '(kill -KILL "$$")', "signal", "no", "5"],
+  ["deadline", "exec sleep 600", "deadline", "no", "2"],
+] as const) {
+  test(`the adapter distinguishes status 137 from ${end}`, () => {
+    const dir = scene(`printf 'same output'
+printf 'same diagnostic\\n' >&2
+echo client-wrote >>"$LOG"
+${script}`);
+    const ran = run(
+      dir,
+      `
+status=0
+docker_call ${bound} '' docker inspect >"$STATE/output" || status=$?
+printf 'result %s %s %s\\n' "$status" "\${docker_call_how:-missing}" "\${rig_docker_complete:-missing}" >>"$LOG"
+printf 'bytes %s\\n' "$(<"$STATE/output")" >>"$LOG"`
+    );
+    expect(ran.lines).toEqual([
+      "docker inspect",
+      "client-wrote",
+      `result 137 ${how} ${complete}`,
+      "bytes same output",
+    ]);
+    expect(ran.stderr).toBe("same diagnostic\n");
+  });
+}
+
+test("a completed call does not hide an earlier incomplete call in the same poll", () => {
+  const ran = run(
+    scene(`case $1 in inspect) (kill -KILL "$$");; ps) echo healthy;; esac`),
+    `${untilTrue}
+${rigFunctions("rig_docker")}
+work=$STATE evidence=$STATE rig_backend=docker rig_docker_wait=5 timeout_hook=
+note() { :; }
+fail() { printf '%s\\n' "$*" >>"$LOG"; exit 1; }
+sample() { local answer; answer=$(rig_docker inspect) || :; answer=$(rig_docker ps) && [ "$answer" = healthy ]; }
+until_true 30 mixed sample`
+  );
+  expect(ran.lines.slice(0, 2)).toEqual(["docker inspect", "docker ps"]);
+  expect(ran.code).toBe(1);
+  expect(ran.lines.at(-1)).toContain("signal");
+});
+
+test("a wait receives one record for each successful and ordinary failing call", () => {
+  const ran = run(
+    scene('[ "$1" = ps ] || exit 7'),
+    `rig_docker_reason_file=$STATE/results
+docker_call 5 '' docker ps
+docker_call 5 '' docker inspect
+while read -r _ id how output status complete rest; do
+  printf 'seen %s %s %s %s %s\\n' "$id" "$how" "$output" "$status" "$complete" >>"$LOG"
+done <"$rig_docker_reason_file"`
+  );
+  expect(calls(ran.lines.slice(0, 2))).toEqual(["docker ps", "docker inspect"]);
+  const records = ran.lines.slice(2).map((line) => line.split(" "));
+  expect(records.map((record) => record.slice(2))).toEqual([
+    ["exit", "complete", "0", "yes"],
+    ["exit", "complete", "7", "yes"],
+  ]);
+  expect(records[0][1]).not.toBe(records[1][1]);
+});
+
+for (const [damage, change] of [
+  ["missing", 'rm "$3/result"'],
+  ["truncated", 'printf "v1 %s exit complete 0 yes" "$id" >"$3/result"'],
+  ["wrong identity", 'printf "v1 foreign exit complete 0 yes\\n" >"$3/result"'],
+  ["wrong observed status", 'printf "v1 %s exit complete 7 yes\\n" "$id" >"$3/result"'],
+  ["inconsistent kind and status", 'printf "v1 %s deadline complete 0 no\\n" "$id" >"$3/result"'],
+  ["inconsistent completeness", 'printf "v1 %s exit lost:stdout 0 yes\\n" "$id" >"$3/result"'],
+] as const) {
+  test(`a ${damage} runner record cannot authorize use of output`, () => {
+    const dir = scene("printf payload");
+    const python = process.env.LEGION_TEST_DOCKER_PYTHON ?? Bun.which("python3");
+    if (!python) throw new Error("Python is required for the runner fixture");
+    writeFileSync(
+      path.join(dir, "bin/python3"),
+      `#!/bin/bash
+${shellQuote(python)} "$@" || exit $?
+id=\${3##*/}
+${change}
+`,
+      { mode: 0o755 }
+    );
+    const ran = run(
+      dir,
+      `status=0
+docker_call 5 '' docker ps >"$STATE/bytes" || status=$?
+printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$rig_docker_complete" "$(<"$STATE/bytes")" >>"$LOG"`
+    );
+    expect(ran.lines).toEqual(["docker ps", "result 125 unknown no payload"]);
+  });
+}
+
 for (const [name, holdOwn, startOther, otherClient, otherCalls] of [
   [
     "another wait does not stop on a concurrent Docker deadline",
@@ -112,12 +206,23 @@ test("a successful client cannot hide output lost at the destination", () => {
   const runner = shellQuote(path.join(import.meta.dir, "docker-call.py"));
   const ran = run(
     dir,
-    `python3 -B ${runner} 5 - '' /usr/bin/printf payload >/dev/full
-printf 'full %s\\n' "$?" >>"$LOG"
+    `status=0
+docker_call 8 '' /usr/bin/printf payload >/dev/full || status=$?
+printf 'full %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
+stream() {
+  local status=0
+  docker_call 8 '' /usr/bin/yes payload || status=$?
+  printf 'closed %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
+}
+stream | :
 whole=$(python3 -B ${runner} 5 - '' /usr/bin/printf payload)
 printf 'whole %s %s\\n' "$?" "$whole" >>"$LOG"`
   );
-  expect(ran.lines).toEqual(["full 125", "whole 0 payload"]);
+  expect(ran.lines).toEqual([
+    "full 125 exit lost:stdout no",
+    "closed 141 signal lost:stdout no",
+    "whole 0 payload",
+  ]);
   expect(ran.stderr).toContain("stdout");
   expect(ran.stderr).toContain("output");
   expect(ran.stderr).not.toContain("Traceback");

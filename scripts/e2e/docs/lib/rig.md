@@ -23,9 +23,10 @@ Each item below names a function, then what it does.
   It says what it waits for on entry and every 60 s.
   A poll that never returns would hold the wait, so callers bound their remote calls.
   A poll that knows waiting cannot help can set `until_true_stop` to the reason in the wait's shell.
-  For Docker polls, the wait creates its own empty `rig_docker_reason_file`.
-  [`rig_docker`](./rig-services.md#librig-servicessh) and the skill-scenario batch record terminal Docker failures in that file, so the reason survives a command substitution.
-  A failed poll with a terminal reason stops the wait, which removes its file before it returns or reports failure.
+  Each Docker wait makes a private `rig_docker_reason_file` and clears it before each poll.
+  Every bounded Docker call in that poll records one result, including a successful call or an ordinary nonzero exit.
+  An incomplete or invalid record stops the wait, even if a later call in that poll succeeds.
+  The wait removes its file before it returns or reports failure.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
 
 - `start_process NAME CMD…`

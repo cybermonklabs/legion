@@ -68,15 +68,21 @@ until_true() {
     if ((SECONDS - began >= limit)); then
       last=1
     elif [ -s "$evidence/pane-endpoint-violation.txt" ]; then
-      [ -z "$rig_docker_reason_file" ] || rm -f -- "$rig_docker_reason_file"
+      [ -z "$rig_docker_reason_file" ] || rm -f -- "$rig_docker_reason_file" "$rig_docker_reason_file.failed"
       fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
       return 1
     fi
     polls=$((polls + 1))
-    if "$@" >/dev/null 2>&1; then succeeded=1; break; fi
-    if [ -z "$until_true_stop" ] && [ -s "$rig_docker_reason_file" ]; then
-      until_true_stop=$(<"$rig_docker_reason_file")
+    if [ -n "$rig_docker_reason_file" ] && ! : >"$rig_docker_reason_file"; then
+      until_true_stop="could not clear the Docker call results"
+      break
     fi
+    if "$@" >/dev/null 2>&1; then succeeded=1; fi
+    if [ -n "$rig_docker_reason_file" ] && docker_call_poll_failure "$rig_docker_reason_file"; then
+      succeeded=0
+      break
+    fi
+    if ((succeeded)); then break; fi
     if [ -n "$until_true_stop" ] || ((last)); then break; fi
     if ((SECONDS - beat >= 60)); then
       beat=$SECONDS
@@ -84,7 +90,7 @@ until_true() {
     fi
     sleep 0.5
   done
-  [ -z "$rig_docker_reason_file" ] || rm -f -- "$rig_docker_reason_file"
+  [ -z "$rig_docker_reason_file" ] || rm -f -- "$rig_docker_reason_file" "$rig_docker_reason_file.failed"
   if ((succeeded)); then return 0; fi
   if [ -n "$until_true_stop" ]; then
     fail "stopped waiting for $what after $polls polls: $until_true_stop"

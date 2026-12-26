@@ -198,7 +198,14 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     const calls = path.join(bin, "calls.txt");
     writeFileSync(
       path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}\n[ "$1" != ${hang} ] || exec sleep 600\ncase $1 in version) echo 29.1.0 ;; image) exit ${inspect} ;; pull) echo 'the registry refused the pull' >&2; exit 1 ;; esac\n`,
+      `#!/bin/bash
+printf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}
+[ "$1" != ${hang} ] || exec sleep 600
+case $1 in
+  version) echo 29.1.0 ;;
+  image) if [ "${inspect}" != 0 ]; then echo 'Error: No such image: fixture' >&2; fi; exit ${inspect} ;;
+  pull) echo 'the registry refused the pull' >&2; exit 1 ;;
+esac`,
       { mode: 0o755 }
     );
     return {
@@ -223,14 +230,11 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     const docker = stalledDocker("run");
     const dir = judgeDir();
     const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: docker.PATH });
-    expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
-      code: 1,
-      refusals: [
-        expect.stringMatching(
-          /^skill-scenarios: judge-omp: docker run \S+ did not end within its bound of 3 s: the daemon's 2 s \(SKILL_SCENARIOS_DOCKER_TIMEOUT\) and omp's own 1 s \(SKILL_SCENARIOS_TIMEOUT\)$/
-        ),
-      ],
-    });
+    expect(result.exitCode).toBe(1);
+    expect(refusals(result)).toHaveLength(1);
+    expect(refusals(result)[0]).toContain("137 (deadline,");
+    expect(refusals(result)[0]).toContain("SKILL_SCENARIOS_DOCKER_TIMEOUT=2");
+    expect(refusals(result)[0]).toContain("SKILL_SCENARIOS_TIMEOUT=1");
     expect(docker.calls()).toEqual(["version --format", "image inspect", "run --rm"]);
     expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
     expect(existsSync(`${dir}.key`)).toBe(false);
@@ -311,6 +315,83 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(judged(result)).toEqual(judgedCleanly);
     expect(docker.calls()).toEqual([["image", "inspect", judgeImage]]);
   });
+
+  for (const [how, end] of [
+    ["exit", "exit 137"],
+    ["signal", '(kill -KILL "$$")'],
+    ["deadline", "exec sleep 600"],
+    ["not found", "exit 1"],
+  ] as const) {
+    test(`judge-image distinguishes ${how} with missing-image text`, () => {
+      const bin = freshDir("judge-inspect-result");
+      const calls = path.join(bin, "calls");
+      const pulled = path.join(bin, "pulled");
+      writeFileSync(
+        path.join(bin, "docker"),
+        `#!/bin/bash
+printf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}
+case $1 in
+image) echo 'Error: No such image: fixture' >&2; ${end} ;;
+pull) touch ${JSON.stringify(pulled)} ;;
+esac`,
+        { mode: 0o755 }
+      );
+      const result = spawnWithin(
+        { ...JUDGE_OMP, part: "rig.sh judge-image" },
+        ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
+        { cwd: scratch, env: { ...childEnv, ...SHORT, PATH: `${bin}:${childEnv.PATH}` } }
+      );
+      const absent = how === "not found";
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(
+        absent ? ["image inspect", "pull --quiet"] : ["image inspect"]
+      );
+      expect(existsSync(pulled)).toBe(absent);
+      expect(result.exitCode).toBe(absent ? 0 : 1);
+      if (!absent) expect(result.stderr.toString()).toContain(`137 (${how},`);
+    });
+  }
+
+  for (const [how, end] of [
+    ["exit", "exit 137"],
+    ["signal", '(kill -KILL "$$")'],
+    ["deadline", "exec sleep 600"],
+  ] as const) {
+    test(`judge-image retries a pull only after a completed response: ${how}`, () => {
+      const bin = freshDir("judge-pull-result");
+      const calls = path.join(bin, "calls");
+      const pulled = path.join(bin, "pulled");
+      const attempting = path.join(bin, "attempting");
+      writeFileSync(
+        path.join(bin, "docker"),
+        `#!/bin/bash
+printf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}
+case $1 in
+image) echo 'Error: No such image: fixture' >&2; exit 1 ;;
+pull) if [ ! -f ${JSON.stringify(attempting)} ]; then
+  touch ${JSON.stringify(attempting)}
+  echo 'registry message' >&2
+  ${end}
+fi
+touch ${JSON.stringify(pulled)} ;;
+esac`,
+        { mode: 0o755 }
+      );
+      const result = spawnWithin(
+        { ...JUDGE_OMP, part: "rig.sh judge-image" },
+        ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
+        { cwd: scratch, env: { ...childEnv, ...SHORT, PATH: `${bin}:${childEnv.PATH}` } }
+      );
+      const retried = how === "exit";
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(
+        retried
+          ? ["image inspect", "pull --quiet", "pull --quiet"]
+          : ["image inspect", "pull --quiet"]
+      );
+      expect(existsSync(pulled)).toBe(retried);
+      expect(result.exitCode).toBe(retried ? 0 : 1);
+      if (!retried) expect(result.stderr.toString()).toContain(`137 (${how},`);
+    });
+  }
 
   // The fallback is found on PATH, as on a host with no SKILL_SCENARIOS_JUDGE_BWRAP.
   const fallbackPath = (dockerBin: string) => `${dockerBin}:${bwrapBin}:${capBin}:${callerPath}`;

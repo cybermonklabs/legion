@@ -257,14 +257,14 @@ remove_container() {
   local ref=$1 attempt out inspect_status
   for attempt in 1 2 3 4 5 6; do
     rig_docker rm -f -v "$ref" >/dev/null 2>&1 || true
-    inspect_status=0 rig_docker_reason=
+    inspect_status=0 rig_docker_complete=no rig_docker_reason=
     rig_docker container inspect "$ref" >/dev/null 2>"$work/remove-container-inspect.err" || inspect_status=$?
-    if [ "$inspect_status" != 0 ]; then
+    if [[ $rig_docker_complete != yes || $inspect_status != 0 ]]; then
       out=$(<"$work/remove-container-inspect.err")
-      if [[ $rig_docker_reason == exit && ${out,,} == *"no such container"* ]]; then return 0; fi
+      if [[ $rig_docker_complete == yes && $inspect_status == 1 && ${out,,} == *"no such container"* ]]; then return 0; fi
       printf 'docker container inspect could not say whether %s is gone: status %s (%s, bound %s s): %s\n' \
         "$ref" "$inspect_status" "${rig_docker_reason:-unreported}" "$rig_docker_wait" "$out" >&2
-      [ "$rig_docker_reason" = exit ] || return 1
+      [ "$rig_docker_complete" = yes ] || return 1
     fi
     [ "$attempt" = 6 ] || sleep 10
   done
@@ -299,9 +299,9 @@ remove_envoy() {
   ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose "$rig_service_wait" down -v --rmi local --remove-orphans --timeout 30 \
     >>"$evidence/logs/envoy-compose.log" 2>&1 ||
     printf 'docker compose down of %s failed (logs/envoy-compose.log)\n' "$compose_project" >&2
-  if ! containers=$(rig_docker ps -aq --filter "label=com.docker.compose.project=$compose_project") ||
-    ! volumes=$(rig_docker volume ls -q --filter "label=com.docker.compose.project=$compose_project") ||
-    ! images=$(rig_docker image ls -q --filter "reference=$compose_project-*"); then
+  if ! containers=$(rig_docker ps -aq --filter "label=com.docker.compose.project=$compose_project" && [ "$rig_docker_complete" = yes ]) ||
+    ! volumes=$(rig_docker volume ls -q --filter "label=com.docker.compose.project=$compose_project" && [ "$rig_docker_complete" = yes ]) ||
+    ! images=$(rig_docker image ls -q --filter "reference=$compose_project-*" && [ "$rig_docker_complete" = yes ]); then
     printf 'docker could not list what compose project %s holds\n' "$compose_project" >&2
     return 1
   fi
@@ -393,15 +393,15 @@ envoy_compose() {
 
 
 build_envoy_image() {
-  local commit label out inspect_status=0 rig_docker_reason=
+  local commit label out inspect_status=0 rig_docker_complete=no rig_docker_reason=
   commit=$(git -C "$source_root" rev-parse HEAD) || fail "--source is no git checkout"
   [ -z "$(git -C "$source_root" status --porcelain)" ] ||
     fail "--source holds changes no commit holds, so an Envoy image of it would carry them under $commit"
   envoy_image=legion-sna-envoy:$commit
   rig_docker image inspect "$envoy_image" >/dev/null 2>"$work/envoy-image-inspect.err" || inspect_status=$?
-  if [ "$inspect_status" != 0 ]; then
+  if [[ $rig_docker_complete != yes || $inspect_status != 0 ]]; then
     out=$(<"$work/envoy-image-inspect.err")
-    [[ $rig_docker_reason == exit && ${out,,} == *"no such image"* ]] ||
+    [[ $rig_docker_complete == yes && $inspect_status == 1 && ${out,,} == *"no such image"* ]] ||
       fail "docker image inspect of $envoy_image returned $inspect_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s): $out"
     note "building $envoy_image from --source's packages/envoy/docker/Dockerfile (logs/envoy-image.log)"
     rig_docker --within "$rig_build_wait" build -f "$source_root/packages/envoy/docker/Dockerfile" --build-arg "LEGION_COMMIT=$commit" \
@@ -461,16 +461,17 @@ services:
       ENVOY_VERDICT_APP_ID: "$review_app_id"
 EOF
   envoy_compose_started=1
-  local up=0
+  local up=0 rig_docker_complete=no
   local -a compose_env=("${dispatch_identity_listener_env[@]}")
   ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
     ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
     ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
     envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait --wait-timeout "$rig_service_wait" \
     >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
-  # Killed at its bound, compose may still have asked the daemon for containers.
-  [ "$up" = 137 ] || envoy_compose_answered=1
-  [ "$up" = 0 ] || fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
+  # An unfinished Compose call may still have asked the daemon to create containers.
+  [ "$rig_docker_complete" != yes ] || envoy_compose_answered=1
+  [[ $rig_docker_complete == yes && $up == 0 ]] ||
+    fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
   until_true 60 "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
@@ -807,7 +808,7 @@ app_credential_unsets "$implement_app_secret" "$review_app_secret"
 choose_rig_backend
 refuse_leftovers legion-sna
 for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-[ "$rig_backend" = docker ] || fail "no Docker daemon answers within $rig_docker_wait s: this rig runs its Postgres and its Envoy compose project in Docker"
+[ "$rig_backend" = docker ] || fail "Docker is unavailable after a $rig_docker_wait s server-version probe: this rig runs Postgres and Envoy Compose in Docker"
 rig_docker compose version >/dev/null || fail "docker compose is required (above)"
 if [ "$model_route" = key-file ]; then
   (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")

@@ -29,7 +29,8 @@ refuse_leftovers() {
   case ${rig_backend:-} in
     docker)
       # shellcheck disable=SC2154 # rig-services.sh, which every caller sources, assigns it
-      containers=$(rig_docker ps -a --filter "name=^$prefix-" --format '{{.Names}}' || exit "$?") || {
+      containers=$(rig_docker ps -a --filter "name=^$prefix-" --format '{{.Names}}' &&
+        [ "$rig_docker_complete" = yes ]) || {
         fail "refuse_leftovers: docker ps did not list the containers within $rig_docker_wait s, so whether an earlier $prefix run left containers was not read"
         return 2
       }
@@ -37,11 +38,11 @@ refuse_leftovers() {
       while read -r name; do
         owner=${name##*-}
         case $owner in '' | *[!0-9]*) continue ;; esac
-        inspect_status=0 rig_docker_reason=
+        inspect_status=0 rig_docker_complete=no rig_docker_reason=
         rig_docker inspect -f '{{.Created}}' "$name" >"$inspect_out" 2>"$inspect_err" || inspect_status=$?
-        if [ "$inspect_status" != 0 ]; then
+        if [ "$rig_docker_complete" != yes ] || [ "$inspect_status" != 0 ]; then
           complaint=$(<"$inspect_err")
-          if [[ $rig_docker_reason == exit && ( ${complaint,,} == *"no such object"* || ${complaint,,} == *"no such container"* ) ]]; then
+          if [[ $rig_docker_complete == yes && $inspect_status == 1 && ( ${complaint,,} == *"no such object"* || ${complaint,,} == *"no such container"* ) ]]; then
             continue
           fi
           fail "refuse_leftovers: docker inspect of $name returned $inspect_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s): ${complaint:-no output}"

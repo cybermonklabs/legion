@@ -38,7 +38,8 @@ start_postgres() {
 
 # NATS reports readiness on stderr. A grep that closes the pipe early can cut off docker logs.
 rig_nats_ready() {
-  rig_docker logs "$nats_container" >"$work/nats-ready.log" 2>&1 && [[ $(<"$work/nats-ready.log") == *'Server is ready'* ]]
+  rig_docker logs "$nats_container" >"$work/nats-ready.log" 2>&1 &&
+    [[ $rig_docker_complete == yes && $(<"$work/nats-ready.log") == *'Server is ready'* ]]
 }
 
 start_nats() {
@@ -49,8 +50,9 @@ start_nats() {
     . "$root/scripts/e2e/lib/nats-image.sh"
     rig_docker --within "$rig_service_wait" run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null ||
       fail "docker could not start $nats_container within $rig_service_wait s"
+    local rig_docker_complete=no rig_docker_reason=
     rig_docker port "$nats_container" 4222/tcp >"$work/nats-port" || port_status=$?
-    [ "$port_status" = 0 ] ||
+    [[ $rig_docker_complete == yes && $port_status == 0 ]] ||
       fail "docker port for NATS returned $port_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s)"
     port_nats=$(sed -n '1s/.*://p' "$work/nats-port")
     [ -n "$port_nats" ] || fail "docker assigned NATS no host port"

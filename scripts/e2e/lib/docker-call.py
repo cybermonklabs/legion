@@ -32,7 +32,7 @@ def standard_descriptors():
             os.set_inheritable(fd, True)
 
 
-def copy_output(stream, target, errors):
+def copy_output(stream, target, errors, delivered):
     # These threads may block in write, but they neither control the clock nor own the child.
     try:
         with stream:
@@ -43,6 +43,7 @@ def copy_output(stream, target, errors):
                     if written == 0:
                         raise OSError(errno.EIO, "write returned zero bytes")
                     chunk = chunk[written:]
+        delivered.set()
     except OSError as exc:
         name = "stdout" if target == 1 else "stderr"
         errors.put(f"bounded call: output lost on {name}: {exc.strerror}\n")
@@ -59,11 +60,22 @@ def report(text):
         pass
 
 
+def write_result(control, how, output, status):
+    if control == "-":
+        return
+    complete = "yes" if how == "exit" and output == "complete" else "no"
+    result = os.path.join(control, "result")
+    with open(result + ".tmp", "w", encoding="ascii") as record:
+        record.write(f"v1 {os.path.basename(control)} {how} {output} {status} {complete}\n")
+    os.replace(result + ".tmp", result)
+
+
 def run(seconds, control, notice, argv):
     began = time.monotonic()
     deadline = began + seconds
     interrupted = None
     delivery_errors = queue.SimpleQueue()
+    streams = {"stdout": threading.Event(), "stderr": threading.Event()}
 
     def receive(signum, _frame):
         nonlocal interrupted
@@ -80,16 +92,14 @@ def run(seconds, control, notice, argv):
             if name in ("HUP", "INT", "TERM"):
                 receive(getattr(signal, "SIG" + name), None)
 
-    def finish(status, cause, message=""):
-        if not delivery_errors.empty():
-            if cause == "exit":
-                cause = "delivery"
-                status = status or 125
-            while not delivery_errors.empty():
-                message += delivery_errors.get_nowait()
-        if control != "-":
-            with open(os.path.join(control, "result"), "w", encoding="ascii") as result:
-                result.write(cause + "\n")
+    def finish(status, how, message=""):
+        lost = ",".join(name for name, delivered in streams.items() if not delivered.is_set())
+        output = f"lost:{lost}" if lost else "complete"
+        if lost and status == 0:
+            status = 125
+        while not delivery_errors.empty():
+            message += delivery_errors.get_nowait()
+        write_result(control, how, output, status)
         if message:
             diagnostic = threading.Thread(target=report, args=(message,), daemon=True)
             diagnostic.start()
@@ -119,8 +129,10 @@ def run(seconds, control, notice, argv):
     except OSError as exc:
         finish(127 if exc.errno == errno.ENOENT else 126, "launch", f"bounded call: {argv[0]}: {exc.strerror}\n")
 
-    copies = [threading.Thread(target=copy_output, args=(stream, fd, delivery_errors), daemon=True)
-              for stream, fd in ((child.stdout, 1), (child.stderr, 2))]
+    copies = [
+        threading.Thread(target=copy_output, args=(stream, fd, delivery_errors, streams[name]), daemon=True)
+        for name, stream, fd in (("stdout", child.stdout, 1), ("stderr", child.stderr, 2))
+    ]
     for copier in copies:
         copier.start()
 
@@ -152,7 +164,9 @@ def run(seconds, control, notice, argv):
             break
         if child_exited(child.pid) and not any(copier.is_alive() for copier in copies):
             status = child.wait()
-            finish(128 - status if status < 0 else status, "exit")
+            if status < 0:
+                finish(128 - status, "signal")
+            finish(status, "exit")
         time.sleep(min(TICK, deadline - now))
 
     issue += send(signal.SIGKILL)
@@ -169,6 +183,8 @@ def main():
     standard_descriptors()
     if len(sys.argv) < 5:
         report("usage: docker-call.py SECONDS CONTROL_DIRECTORY DEADLINE_NOTICE PROGRAM [ARG ...]\n")
+        if len(sys.argv) >= 3:
+            write_result(sys.argv[2], "launch", "lost:stdout,stderr", 125)
         return 125
     try:
         seconds = float(sys.argv[1])
@@ -176,6 +192,7 @@ def main():
             raise ValueError
     except ValueError:
         report(f"bounded call: invalid deadline {sys.argv[1]!r}\n")
+        write_result(sys.argv[2], "launch", "lost:stdout,stderr", 125)
         return 125
     run(seconds, sys.argv[2], sys.argv[3], sys.argv[4:])
     return 125

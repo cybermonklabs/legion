@@ -131,6 +131,24 @@ fi`);
   ]);
 });
 
+test("a killed container inspect cannot confirm removal", () => {
+  const dir = scene(`if [ "$1 $2" = 'container inspect' ]; then
+  echo 'Error: No such container: cid' >&2
+  (kill -KILL "$$")
+fi`);
+  const ran = run(
+    dir,
+    singleNodeScript(
+      dir,
+      `${singleNodeFunctions("remove_container")}\nremove_container cid || exit "$?"`,
+      "5"
+    )
+  );
+  expect(ran.lines.filter((line) => line.startsWith("docker container inspect "))).toHaveLength(1);
+  expect(ran.code).toBe(1);
+  expect(ran.stderr).toContain("137 (signal,");
+});
+
 test("build_envoy_image refuses an inspect that prints missing-image text and then stalls", () => {
   const dir = scene(`case "$1 $2 $3" in
   "image inspect -f") echo c0ffee ;;
@@ -147,6 +165,25 @@ esac`);
     namesTheBound: namesCallAndBound(ran.lines.join("\n"), "docker image inspect", "2"),
   }).toEqual({ code: 1, inspected: true, built: false, namesTheBound: true });
 });
+
+for (const [how, end] of [
+  ["exit", "exit 137"],
+  ["signal", '(kill -KILL "$$")'],
+] as const) {
+  test(`missing-image text and status 137 from ${how} do not authorize a build`, () => {
+    const dir = scene(`case "$1 $2 $3" in
+  "image inspect -f") echo c0ffee ;;
+  "image inspect "*) echo 'Error: No such image: envoy' >&2; ${end} ;;
+esac`);
+    const ran = run(
+      dir,
+      singleNodeScript(dir, `${singleNodeFunctions("build_envoy_image")}\nbuild_envoy_image`, "5")
+    );
+    expect(calls(ran.lines).filter((call) => call.startsWith("docker "))).toEqual(["docker image"]);
+    expect(ran.code).toBe(1);
+    expect(ran.lines.find((line) => line.startsWith("fail:"))).toContain(`137 (${how},`);
+  });
+}
 
 test("counter_db ends at its bound when the daemon stops answering", () => {
   const dir = scene(singleNodeDaemon);
@@ -165,13 +202,13 @@ test("counter_db ends at its bound when the daemon stops answering", () => {
   });
 });
 
-for (const mode of ["terminal", "ready after retry", "later wait"] as const) {
+for (const mode of ["terminal", "signalled", "ready after retry", "later wait"] as const) {
   test(`the park query's outer wait handles ${mode}`, () => {
     const dir = scene(`if [ "$1" = exec ]; then
   printf 'park query %s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >>"$LOG"
   if [ ! -e "$STATE/park-queried" ]; then
     touch "$STATE/park-queried"
-    ${mode === "ready after retry" ? "exit 0" : "echo 1; exec sleep 600"}
+    ${mode === "ready after retry" ? "exit 0" : mode === "signalled" ? 'echo 1; (kill -KILL "$$")' : "echo 1; exec sleep 600"}
   fi
   echo 1
 fi`);
@@ -215,6 +252,11 @@ ${wait}
       const failures = mode === "later wait" ? beforeLater : ran.lines;
       expect(namesCallAndBound(failures.join("\n"), "docker exec", "2")).toBe(true);
       expect(failures.some((line) => line.includes("after 1 polls"))).toBe(true);
+      expect(
+        failures.some((line) =>
+          line.includes(mode === "signalled" ? "exec: signal" : "exec: deadline")
+        )
+      ).toBe(true);
       if (mode === "later wait") {
         expect(afterLater.filter((line) => line === "false-poll").length).toBeGreaterThan(1);
         expect(afterLater.at(-1)).toContain("unrelated wait");
@@ -224,33 +266,42 @@ ${wait}
   });
 }
 
-test("start_envoy's compose up ends at its bound and leaves whether compose answered unknown", () => {
-  const dir = scene(singleNodeDaemon);
-  const compose = path.join(dir, "work/packages/envoy/deploy/compose");
-  mkdirSync(compose, { recursive: true });
-  writeFileSync(path.join(compose, "single-node.compose.yml"), "");
-  writeFileSync(path.join(dir, "state/silent"), "");
-  const ran = run(
-    dir,
-    singleNodeScript(
+for (const [mode, command, answered, success] of [
+  ["deadline", "exec sleep 600", "", false],
+  ["client SIGTERM", '(kill -TERM "$$")', "", false],
+  ["normal exit 143", "exit 143", "1", false],
+  ["normal success", "exit 0", "1", true],
+] as const) {
+  test(`Compose up uses completeness for ${mode}`, () => {
+    const dir = scene(
+      `if [ "$1" = compose ]; then printf 'same compose output\\n'; ${command}; fi`
+    );
+    const compose = path.join(dir, "work/packages/envoy/deploy/compose");
+    mkdirSync(compose, { recursive: true });
+    writeFileSync(path.join(compose, "single-node.compose.yml"), "");
+    const ran = run(
       dir,
-      `${["envoy_compose", "start_envoy"].map(singleNodeFunctions).join("\n")}
+      singleNodeScript(
+        dir,
+        `${["envoy_compose", "start_envoy"].map(singleNodeFunctions).join("\n")}
 build_envoy_image() { :; }
+listener_answers() { echo listener-polled >>"$LOG"; }
 trap 'echo "started=\${envoy_compose_started} answered=\${envoy_compose_answered}" >>"$LOG"' EXIT
 start_envoy`,
-      "1",
-      "1"
-    )
-  );
-  expect({
-    withinBound: ran.code !== null && ran.seconds < ENDED_AT_BOUND_S,
-    invoked: ran.lines.some((line) => /^docker compose .+ up(?: |$)/.test(line)),
-    refused: refused(ran),
-    compose: ran.lines.at(-1),
-  }).toEqual({
-    withinBound: true,
-    invoked: true,
-    refused: 1,
-    compose: "started=1 answered=",
+        "1",
+        "1"
+      )
+    );
+    expect({
+      invoked: ran.lines.some((line) => /^docker compose .+ up(?: |$)/.test(line)),
+      refused: refused(ran),
+      listener: ran.lines.includes("listener-polled"),
+      compose: ran.lines.at(-1),
+    }).toEqual({
+      invoked: true,
+      refused: success ? 0 : 1,
+      listener: success,
+      compose: `started=1 answered=${answered}`,
+    });
   });
-});
+}

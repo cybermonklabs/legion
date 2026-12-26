@@ -13,9 +13,10 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 - `rig_docker [--within SECONDS] ARG...` is every Docker call of the rigs, the container starts included.
   It runs `docker ARG...` only where the run chose Docker (`rig_backend`); otherwise it runs nothing, prints a line naming `choose_rig_backend` on stderr, and returns 2.
   It ends the call at `SECONDS`, by default `rig_docker_wait`, and when that bound ends it, it prints `rig_docker: docker <command> did not end within <SECONDS> s` on stderr and returns 137.
-  The caller can read `rig_docker_reason` to distinguish a completed client exit (`exit`) from an incomplete call.
-  A terminal failure is recorded in the calling [`until_true`](./rig.md#librigsh) wait's private file, so a failed poll stops even when it ran Docker in a command substitution.
-  A call outside a wait records its terminal reason in a private file of its own and then removes that file.
+  The caller may use captured output only when `rig_docker_complete` is `yes`: the client exited normally and both streams were delivered in full.
+  The numeric status is separate from that result.
+  A completed not-found response needs status 1 and the expected diagnostic before a caller can conclude absence.
+  Each call in an [`until_true`](./rig.md#librigsh) poll records its result in the wait's private file, even if the poll captured the call in a command substitution.
   The runner closes the caller's output writers at the bound, whatever survives the call.
   A process that leaves the Docker client's group is not killed and has only a private output pipe.
   Docker inherits the caller's stdin unchanged.
@@ -25,6 +26,7 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   A signal to the outer shell alone can wait for a short command substitution.
   It reports a client it could not reap without waiting past the bound.
   It passes an inherited terminal descriptor, but does not give Docker a controlling terminal for `/dev/tty`.
+  The synchronous Docker-backed Dispatch dump in `visible-world.ts` uses only the status, since it reports unknown on any failure and never treats failed output as a result.
   `tools/rigdocker`'s test parses every shell file the rigs source or run, and fails on each Docker call shape the rigs use that does not go through it.
   A word whose value starts with docker (any path, whatever flags follow, held in a variable the rig's own shell assigns or that a judged file exports with `export`, `declare -x` or `X=… cmd`) anywhere in a command is a finding, unless the command is `rig_docker`, the skill-scenario rig's `docker_call`, a lookup (`command -v`, `command -V`, `type`, `which`, or `hash` without `-p`) or one that never runs its arguments (`printf`, `echo`, `read`, `unset`, `[`, `test`, `note`, `fail`); every other command, a launcher, a wrapper or an unknown function, is taken to run them.
   A function that gives one of those last names a body that runs anything but those commands, `exit` and `return` is a finding, and so is `hash -p` with docker as its own word, which makes a name run a path as an alias does.
@@ -48,9 +50,10 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 - `rig_psql [-i] DATABASE PSQL_ARG...` runs `psql PSQL_ARG...` on the run's database `DATABASE`: in the Postgres container through `rig_docker`, with `-i` handing it stdin, or on `pg_url` where the run chose host services.
   It is the one place a rig's query branches on `rig_backend`.
 
-- `docker_daemon SECONDS` succeeds when `docker version` reads a server version within `SECONDS`, that is when a Docker daemon answers.
-  A docker client on `PATH` alone does not count: the team session image ships the client to sessions that run no daemon.
-  A daemon that accepts the connection and never replies counts as none once the bound passes, even if a wrapper starts a child that holds the version probe's output open.
+- `docker_daemon SECONDS` succeeds only when `docker version` exits successfully with a complete, nonempty server version within `SECONDS`.
+  A client on `PATH` alone does not qualify.
+  An incomplete or failed probe means Docker is unavailable to the run, not that the daemon is absent.
+  A version probe ends at its bound even when a wrapper leaves a child holding its output open.
 
 - `choose_rig_backend` asks `docker_daemon` once, within `rig_docker_wait`, and sets `rig_backend` to `docker` or `host`.
   Every later step reads `rig_backend`, never the daemon: a daemon that starts answering after the run chose host services, or stops after it chose containers, does not move the run's queries or cleanup to services it never started.

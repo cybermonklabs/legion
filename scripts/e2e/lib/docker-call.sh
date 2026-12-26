@@ -18,14 +18,31 @@ docker_call_signal() {
 }
 
 docker_call() {
-  local seconds=$1 deadline_message=$2 control input pid status=0 before sig saved received='' signals=0
+  local seconds=$1 deadline_message=$2 control input pid status=0 before sig saved received='' signals=0 record extra
+  local call identity
   local -A dispositions
   shift 2
-  docker_call_reason=
-  docker_call_require_python || return $?
-  control=$(mktemp -d "${TMPDIR:-/tmp}/legion-call.XXXXXXXX") || return 125
-  if ! { exec {input}<&0; } 2>/dev/null; then
-    exec {input}</dev/null || { rmdir -- "$control"; return 125; }
+  docker_call_unreported
+  call=${1##*/}
+  if [ "$call" = docker ] && [ "$#" -gt 1 ]; then call=$call/$2; fi
+  docker_call_sequence=$((${docker_call_sequence:-0} + 1))
+  identity=adapter.$BASHPID.$docker_call_sequence
+  if ! docker_call_require_python; then
+    docker_call_how=launch docker_call_status=127
+    docker_call_publish "$identity" "$seconds" "$call"
+    return "$docker_call_status"
+  fi
+  if ! control=$(mktemp -d "${TMPDIR:-/tmp}/legion-call.XXXXXXXX"); then
+    docker_call_how=launch docker_call_status=125
+    docker_call_publish "$identity" "$seconds" "$call"
+    return "$docker_call_status"
+  fi
+  identity=${control##*/}
+  if ! { exec {input}<&0; } 2>/dev/null && ! exec {input}</dev/null; then
+    rmdir -- "$control"
+    docker_call_how=launch docker_call_status=125
+    docker_call_publish "$identity" "$seconds" "$call"
+    return "$docker_call_status"
   fi
   for sig in HUP INT TERM; do
     saved=$(trap -p "$sig")
@@ -46,35 +63,109 @@ docker_call() {
     { wait "$pid" || status=$?; } 2>/dev/null
     [ "$before" != "$signals" ] || break
   done
-  if [ -r "$control/result" ]; then
-    IFS= read -r docker_call_reason <"$control/result"
-  elif (( status >= 128 )); then
-    printf 'bounded call: runner exited without reporting child cleanup\n' >&2 || true
+  docker_call_status=$status
+  if [ -r "$control/result" ] &&
+    { IFS= read -r record && ! IFS= read -r extra && [ -z "$extra" ]; } <"$control/result" &&
+    docker_call_decode "$record" "$identity" "$status"; then
+    :
+  else
+    if (( status >= 128 )); then
+      printf 'bounded call: runner exited without reporting child cleanup\n' >&2 || true
+    fi
+    if (( status == 0 )); then docker_call_status=125; fi
   fi
+  if [ -n "$received" ]; then
+    docker_call_how=interrupt rig_docker_complete=no
+    case $received in HUP) docker_call_status=129 ;; INT) docker_call_status=130 ;; TERM) docker_call_status=143 ;; esac
+  fi
+  docker_call_publish "$identity" "$seconds" "$call"
   for sig in HUP INT TERM; do
     saved=${dispositions[$sig]}
     if [ -n "$saved" ]; then eval "$saved"; else trap -- - "$sig"; fi
   done
-  rm -f -- "$control/result" "$control/signal" "$control/ignored"
+  rm -f -- "$control/result" "$control/result.tmp" "$control/signal" "$control/ignored"
   rmdir -- "$control"
   if [ -n "$received" ]; then
-    case $received in HUP) status=129 ;; INT) status=130 ;; TERM) status=143 ;; esac
     kill -s "$received" "$BASHPID"
   fi
-  return "$status"
+  return "$docker_call_status"
+}
+
+docker_call_unreported() {
+  docker_call_how=unknown docker_call_output=lost:stdout,stderr docker_call_status=125
+  rig_docker_complete=no rig_docker_reason=unknown
+}
+
+docker_call_decode() {
+  local record=$1 expected_id=$2 expected_status=$3 id how output status complete
+  local grammar='^v1 ([a-zA-Z0-9.-]{1,64}) (exit|signal|deadline|interrupt|launch|unknown) (complete|lost:stdout|lost:stderr|lost:stdout,stderr) (0|[1-9][0-9]{0,2}) (yes|no)$'
+  [[ $record =~ $grammar ]] || return 1
+  id=${BASH_REMATCH[1]} how=${BASH_REMATCH[2]} output=${BASH_REMATCH[3]} status=${BASH_REMATCH[4]} complete=${BASH_REMATCH[5]}
+  [[ -z $expected_id || $id == "$expected_id" ]] || return 1
+  [[ -z $expected_status || $status == "$expected_status" ]] || return 1
+  ((status <= 255)) || return 1
+  [[ $output == complete || $status != 0 ]] || return 1
+  case $how in
+    signal) ((status >= 129 && status <= 192)) || return 1 ;;
+    deadline) [[ $status == 137 ]] || return 1 ;;
+    interrupt) [[ $status == 129 || $status == 130 || $status == 143 ]] || return 1 ;;
+    launch) [[ $output == lost:stdout,stderr && ( $status == 125 || $status == 126 || $status == 127 ) ]] || return 1 ;;
+    unknown) [[ $output == lost:stdout,stderr ]] || return 1 ;;
+  esac
+  if [[ $how == exit && $output == complete ]]; then
+    [[ $complete == yes ]] || return 1
+  else
+    [[ $complete == no ]] || return 1
+  fi
+  docker_call_id=$id docker_call_how=$how docker_call_output=$output docker_call_status=$status
+  rig_docker_complete=$complete
 }
 
 docker_call_publish() {
-  local seconds=$1 call=$2 status=$3 reason_file=${rig_docker_reason_file:-} own_file=
-  rig_docker_reason=$4
-  case "$rig_docker_reason:$status" in
-    deadline:* | interrupt:* | delivery:* | launch:* | :[1-9]*) ;;
-    *) return 0 ;;
-  esac
-  if [ -z "$reason_file" ]; then
-    reason_file=$(mktemp "${rig_docker_reason_dir:-${work:-${TMPDIR:-/tmp}}}/rig-docker-call.XXXXXXXX") || return 1
-    own_file=$reason_file
+  local identity=$1 seconds=$2 call=$3 bound_name=${docker_call_bound_name:--} status=$docker_call_status
+  local token='^[a-zA-Z0-9_/.-]{1,64}$'
+  rig_docker_reason="$docker_call_how, output $docker_call_output"
+  [ -n "${rig_docker_reason_file:-}" ] || return 0
+  [[ $seconds =~ ^[0-9.eE+-]{1,24}$ ]] || seconds=-
+  [[ $call =~ $token ]] || call=command
+  [[ $bound_name =~ $token ]] || bound_name=-
+  if ! printf 'v1 %s %s %s %s %s %s %s %s\n' "$identity" "$docker_call_how" "$docker_call_output" \
+    "$docker_call_status" "$rig_docker_complete" "$seconds" "$call" "$bound_name" >>"$rig_docker_reason_file"; then
+    : >"$rig_docker_reason_file.failed" || true
+    docker_call_unreported
+    if ((status != 0)); then docker_call_status=$status; fi
   fi
-  printf 'docker %s: %s (status %s, bound %s s)\n' "$call" "${rig_docker_reason:-unreported}" "$status" "$seconds" >>"$reason_file"
-  [ -z "$own_file" ] || rm -f -- "$own_file"
+}
+
+docker_call_poll_failure() {
+  local file=$1 line record bound call bound_name docker_call_id docker_call_how docker_call_output docker_call_status rig_docker_complete
+  local grammar='^(v1 [a-zA-Z0-9.-]{1,64} [a-z]+ [a-z:,]+ [0-9]{1,3} (yes|no)) ([0-9.eE+-]{1,24}) ([a-zA-Z0-9_/.-]{1,64}) ([a-zA-Z0-9_/.-]{1,64})$'
+  local -A seen=()
+  if [ ! -r "$file" ] || [ -e "$file.failed" ]; then
+    until_true_stop="could not record the Docker call result"
+    return 0
+  fi
+  while :; do
+    if ! IFS= read -r line; then
+      [ -n "$line" ] || break
+      until_true_stop="could not read the Docker call result"
+      return 0
+    fi
+    if [[ ! $line =~ $grammar ]]; then
+      until_true_stop="could not read the Docker call result"
+      return 0
+    fi
+    record=${BASH_REMATCH[1]} bound=${BASH_REMATCH[3]} call=${BASH_REMATCH[4]} bound_name=${BASH_REMATCH[5]}
+    if ! docker_call_decode "$record" '' '' || [[ ${seen[$docker_call_id]:-} ]]; then
+      until_true_stop="could not read the Docker call result"
+      return 0
+    fi
+    seen[$docker_call_id]=1
+    if [ "$rig_docker_complete" != yes ]; then
+      until_true_stop="${call//\// }: $docker_call_how (output $docker_call_output, status $docker_call_status, bound $bound s)"
+      if [ "$bound_name" != - ]; then until_true_stop+=" ($bound_name)"; fi
+      return 0
+    fi
+  done <"$file"
+  return 1
 }

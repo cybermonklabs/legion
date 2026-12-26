@@ -699,18 +699,19 @@ describe("a batch's own containers", () => {
     ["NATS to be ready", "container_nats_ready", "docker logs fixture-nats"],
   ]) {
     test(`the wait for ${what} stops at the first call its bound ends, naming the bound`, () => {
-      const { result, seen, seconds } = batch(
+      const { result, seen } = batch(
         "exec sleep 600",
         "1",
-        `${e2eLib("until_true")}\n${fn("container_nats_ready")}\nnote() { :; }\nevidence=$S timeout_hook=\n` +
+        `${e2eLib("until_true")}\n${fn("container_nats_ready")}\nnote() { :; }\nevidence=$S timeout_hook= rig_docker_reason_dir=$S\n` +
           `until_true 4 ${JSON.stringify(what)} ${poll}`
       );
       expect({
         code: result.code,
-        withinBound: seconds < 3,
+        stoppedAtOneCall:
+          result.stderr.includes("after 1 polls") && result.stderr.includes("status 137"),
         namesTheBound: result.stderr.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
         seen,
-      }).toEqual({ code: 1, withinBound: true, namesTheBound: true, seen: [call] });
+      }).toEqual({ code: 1, stoppedAtOneCall: true, namesTheBound: true, seen: [call] });
     });
   }
 
@@ -2291,7 +2292,12 @@ describe("a batch's own Postgres container", () => {
       'echo "pg_url $pg_url" >>"$calls"',
       'jq -c . "$R/dispatch.json" >>"$calls"',
     ].join("\n");
-    const run = (name: string, container: boolean, partial?: "socket" | "id") => {
+    const run = (
+      name: string,
+      container: boolean,
+      partial?: "socket" | "id",
+      ending = "exec sleep 20"
+    ) => {
       const dir = freshDir(name);
       const bin = path.join(dir, "bin");
       mkdirSync(bin);
@@ -2307,7 +2313,7 @@ describe("a batch's own Postgres container", () => {
             ? `case "$*" in *'${partial === "socket" ? ".Mounts" : "{{.Id}}"}'*)
   printf '/tmp/part'
   echo 'wrote partial ${partial}' >>${JSON.stringify(calls)}
-  exec sleep 20
+  ${ending}
 ;; esac`
             : "",
           "out=''",
@@ -2374,6 +2380,14 @@ describe("a batch's own Postgres container", () => {
       { partial: "socket", started: true, exit: 1, deadline: true, consumed: [] },
       { partial: "id", started: true, exit: 1, deadline: true, consumed: [] },
     ]);
+    for (const ending of ["exit 137", '(kill -KILL "$$")']) {
+      for (const partial of ["socket", "id"] as const) {
+        const failed = run(`own-container-${partial}-137`, true, partial, ending);
+        expect(failed.seen).toContain(`wrote partial ${partial}`);
+        expect(failed.result.code).toBe(1);
+        expect(consumed(failed.seen)).toEqual([]);
+      }
+    }
   });
 });
 

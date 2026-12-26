@@ -27,7 +27,7 @@ const leftovers = path.join(import.meta.dir, "leftovers.sh");
 function leftoverRun(
   backend: string | undefined,
   listing: "silent" | "none" | "one",
-  inspect: "created" | "silent" | "gone" | "partial" | "warns",
+  inspect: "created" | "silent" | "gone" | "partial" | "killed" | "exit137" | "warns",
   bound = "10"
 ) {
   const inspected = {
@@ -35,6 +35,8 @@ function leftoverRun(
     silent: "exec sleep 600",
     gone: "echo 'Error: No such object: legion-e2etest-pg-4194304' >&2; exit 1",
     partial: "echo 'Error: No such object: legion-e2etest-pg-4194304' >&2; exec sleep 600",
+    killed: "echo 'Error: No such object: legion-e2etest-pg-4194304' >&2; (kill -KILL \"$$\")",
+    exit137: "echo 'Error: No such object: legion-e2etest-pg-4194304' >&2; exit 137",
     warns:
       "echo 'WARNING: Error parsing config file (/home/x/.docker/config.json)' >&2; echo 2020-01-01T00:00:00Z",
   }[inspect];
@@ -119,6 +121,18 @@ test("refuse_leftovers does not skip a container when inspect prints missing-obj
     last: ran.lines.at(-1),
   }).toEqual({ inspected: true, refused: 1, namesTheBound: true, last: "refuse_leftovers 2" });
 });
+
+for (const [inspect, how] of [
+  ["killed", "signal"],
+  ["exit137", "exit"],
+] as const) {
+  test(`missing-object text and status 137 from ${how} do not skip a leftover`, () => {
+    const ran = leftoverRun("docker", "one", inspect);
+    expect(ran.lines.some((line) => line.startsWith("docker inspect "))).toBe(true);
+    expect(ran.lines.at(-1)).toBe("refuse_leftovers 2");
+    expect(ran.lines.find((line) => line.startsWith("fail:"))).toContain(`137 (${how},`);
+  });
+}
 
 test("refuse_leftovers passes a listed container that went away before its inspect", () => {
   const ran = leftoverRun("docker", "one", "gone");
