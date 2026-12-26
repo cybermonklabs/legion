@@ -54,15 +54,18 @@ class Live:
         self.need(REPOSITORY.fullmatch(repo) and repo == candidate['repository']
                   and type(candidate['repository_id']) is int
                   and str(candidate['authorization']).startswith('https://'), 'not the authorized disposable repository')
-        if transport is None:
-            self.need(os.environ.get('GITHUB_PROBE_DISPOSABLE_REPO') == repo,
-                      'set GITHUB_PROBE_DISPOSABLE_REPO to the authorized repository')
+        self.need(os.environ.get('GITHUB_PROBE_DISPOSABLE_REPO') == repo,
+                  'set GITHUB_PROBE_DISPOSABLE_REPO to the authorized repository')
+        exclusions_error = 'GITHUB_PROBE_PRODUCTION_REPOS must be a nonempty JSON array of owner/name values'
+        try:
             exclusions = json.loads(os.environ.get('GITHUB_PROBE_PRODUCTION_REPOS') or 'null')
-            self.need(isinstance(exclusions, list) and exclusions
-                      and all(isinstance(name, str) and REPOSITORY.fullmatch(name) for name in exclusions),
-                      'GITHUB_PROBE_PRODUCTION_REPOS must be a nonempty JSON array of owner/name values')
-            self.need(repo.lower() not in {name.lower() for name in exclusions},
-                      'the authorized repository is in GITHUB_PROBE_PRODUCTION_REPOS')
+        except json.JSONDecodeError as exc:
+            raise ValueError(exclusions_error) from exc
+        self.need(isinstance(exclusions, list) and exclusions
+                  and all(isinstance(name, str) and REPOSITORY.fullmatch(name) for name in exclusions),
+                  exclusions_error)
+        self.need(repo.lower() not in {name.lower() for name in exclusions},
+                  'the authorized repository is in GITHUB_PROBE_PRODUCTION_REPOS')
         self.repo_path = f'/repos/{repo}'
         self.snapshots = {}
         self.transport = transport

@@ -439,7 +439,7 @@ The Job logs each build's `/healthz` status, commits, and schema version in a `h
 
 Keep the deployment's JSON profile outside this repository.
 `copy_run_profile.schema.json` defines all required keys.
-For neutral example values, use `testdata/copy_run_profile.example.json` with an additional top-level field `"placement_annotation_key": "example.invalid/worker"`.
+[`copy_run_profile.example.json`](copy_run_profile.example.json) is a complete example with neutral values.
 Use `--profile FILE` for a local copy or `--profile-artifact ISSUE/SLUG@vNUMBER` for a specific Dispatch version.
 The run record includes the local file's path and SHA-256, or the artifact reference and version.
 
