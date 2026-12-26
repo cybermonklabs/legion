@@ -783,11 +783,20 @@ DISPATCH_E2E_CORPUS=1 DATABASE_URL="$PG/corpus_run?sslmode=disable" \
 
 The new page's Request changes clock observes the document before navigation with Playwright request events and Chrome Network events.
 It joins each request by method, URL, body and the shared response-timing offsets, and requires one match.
-Source-mapped synchronous initiator frames identify the review's invalidation callsite only after the browser's script bytes match the built chunk.
-Network completion uses `loadingFinished` mapped through `Request.timing().startTime`; visible boundaries use the document's clock.
+Before navigation, the observer enables Chrome's Runtime and Debugger domains and native async stacks with depth 32 and 200 frames per segment.
+Both comparison builds use these same settings.
+The observer captures each request's native initiator ancestry immediately, including inline `parent` links and `parentId` links resolved with `Debugger.getStackTrace`.
+Each retained segment includes Chrome's generated frames, its link type and any native parent ID, including its debugger namespace.
+Mapped frames retain their segment depth.
+Source-mapped synchronous or native async ancestor frames identify the review's exact invalidation callsite only after the browser's script bytes match the built chunk.
+A Promise scheduling label alone proves no callsite.
+A missing parent, failed lookup, conflicting links, cycle or reached capture limit leaves the intervals unproved, even if an earlier frame matches.
+Network completion uses `loadingFinished` mapped through `Request.timing().startTime` after `requestfinished` confirms the complete response body.
+Visible boundaries use the document's clock.
 The trace records `performance.timeOrigin` for conversion and prints under `c-page:awaited-read-trace`.
 Missing or competing request identities, stacks, source bytes or complete responses leave the intervals unproved.
 The clock never selects unrelated API traffic by its time window or substitutes response headers for a complete answer.
+A relevant competing read, an invalidation before the save's complete answer or an awaited response after the dialog closes remains a refusal.
 
 ### The alone and embedder targets
 

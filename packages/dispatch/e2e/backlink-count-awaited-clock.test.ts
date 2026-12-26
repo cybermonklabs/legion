@@ -8,6 +8,7 @@ import {
   nativeRequestIdentity,
   requestChangesTimes,
 } from "./backlink-count-awaited-clock";
+import { type ChromeStackTrace, nativeInitiatorStack } from "./backlink-count-native-stack";
 
 const origin = 1_800_000_000_000;
 const reviewed = { id: "document-1", issue_key: "CORE-1", project: "CORE" };
@@ -38,8 +39,29 @@ function request(id: number, start: number, end: number): NativeRequestTrace {
     native: {
       id: `native-${id}`,
       initiator: "script",
+      ancestry: {
+        complete: true,
+        problem: null,
+        segments: [
+          {
+            callFrames: [
+              {
+                columnNumber: 8,
+                functionName: "onSuccess",
+                lineNumber: 475,
+                scriptId: "script-1",
+                url: "http://example.test/assets/approval.js",
+              },
+            ],
+            description: null,
+            parentId: null,
+            via: "initiator",
+          },
+        ],
+      },
       stack: [
         {
+          ancestryDepth: 0,
           column: 8,
           function: "onSuccess",
           line: 476,
@@ -80,6 +102,7 @@ function fixture(): NativeClockTrace {
     observedBeforeDocument: true,
     problems: [],
     unmatched: [],
+    stackCapture: { maxDepth: 32, maxFrames: 200 },
     requests: [
       {
         ...save,
@@ -337,5 +360,243 @@ describe("native cross-session request identity", () => {
     const submitted = { ...observed, method: "POST", postData };
     const post = { ...candidate, request: { ...candidate.request, method: "POST", postData } };
     expect(nativeRequestIdentity(submitted, [post], new Map([["native-1", response]]))).toBe(post);
+  });
+});
+
+describe("native async initiator ancestry", () => {
+  const client = {
+    columnNumber: 50,
+    functionName: "",
+    lineNumber: 2524,
+    scriptId: "script-1",
+    url: "http://example.test/assets/approval.js",
+  };
+  const approval = { ...client, functionName: "onSuccess", lineNumber: 475, columnNumber: 8 };
+  const sync: ChromeStackTrace = { callFrames: [approval] };
+  const asyncStack: ChromeStackTrace = {
+    callFrames: [client],
+    parent: { callFrames: [client, approval], description: "Promise.then" },
+  };
+  const absent = async (): Promise<ChromeStackTrace> => {
+    throw new Error("Stack trace with given id is not found");
+  };
+
+  async function withAncestry(
+    stack: ChromeStackTrace,
+    lookup: Parameters<typeof nativeInitiatorStack>[1] = absent,
+    end = 220
+  ): Promise<NativeClockTrace> {
+    const trace = fixture();
+    const row = request(2, 160, end);
+    if (row.native === null) throw new Error("The fixture has no native request");
+    const ancestry = await nativeInitiatorStack(stack, lookup);
+    trace.requests[1] = {
+      ...row,
+      native: {
+        ...row.native,
+        ancestry,
+        stack: ancestry.complete
+          ? ancestry.segments.flatMap((segment, ancestryDepth) =>
+              segment.callFrames.map((frame) => ({
+                ancestryDepth,
+                column: frame.columnNumber,
+                function: frame.functionName,
+                line: frame.lineNumber + 1,
+                source:
+                  frame.lineNumber === 2524
+                    ? "packages/dispatch/web/src/api/client.ts"
+                    : "packages/dispatch/web/src/features/doc/ApprovalChip.tsx",
+                url: frame.url,
+                verified: true,
+              }))
+            )
+          : [],
+      },
+    };
+    return trace;
+  }
+
+  test("keeps a valid synchronous chain attributable", async () => {
+    const trace = await withAncestry(sync);
+    expect(measure(trace).missing).toEqual({});
+    expect(trace.attributed).toEqual([2]);
+  });
+
+  test("attributes a byte-verified callsite through its native Promise.then parent", async () => {
+    const trace = await withAncestry(asyncStack);
+    expect(measure(trace).limits).toEqual({
+      drawn_after_read_ms: 20,
+      read_sent_ms: 10,
+      sign_ms: 16,
+    });
+    expect(trace.requests[1]?.native?.stack.map((frame) => frame.ancestryDepth)).toEqual([0, 1, 1]);
+    expect(trace.attributed).toEqual([2]);
+  });
+
+  test("resolves a native parentId without changing its debugger namespace", async () => {
+    const trace = await withAncestry(
+      { callFrames: [client], parentId: { id: "17", debuggerId: "native-debugger" } },
+      async (id) => {
+        if (id.id !== "17" || id.debuggerId !== "native-debugger")
+          throw new Error("Wrong native stack identity");
+        return { ...sync, description: "Promise.then" };
+      }
+    );
+    expect(measure(trace).missing).toEqual({});
+    expect(trace.requests[1]?.native?.ancestry.segments[1]?.parentId).toEqual({
+      id: "17",
+      debuggerId: "native-debugger",
+    });
+  });
+
+  test("refuses an unresolved parent even when a visible frame matches", async () => {
+    const trace = await withAncestry({ ...sync, parentId: { id: "17" } });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("parentId");
+    expect(measure(trace).missing.read_sent_ms).toContain("not found");
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test("refuses a parent from the wrong native debugger", async () => {
+    const trace = await withAncestry({
+      callFrames: [client],
+      parentId: { id: "17", debuggerId: "other-debugger" },
+    });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("other-debugger");
+  });
+
+  test("does not substitute a resolved but unrelated parent for the exact callsite", async () => {
+    const trace = await withAncestry(
+      { callFrames: [client], parentId: { id: "17" } },
+      async () => ({
+        callFrames: [{ ...approval, functionName: "onKeptSuccess", lineNumber: 465 }],
+      })
+    );
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test("refuses cyclic native parent IDs instead of using a plausible prefix", async () => {
+    const cyclic: ChromeStackTrace = { ...sync, parentId: { id: "17" } };
+    const trace = await withAncestry(cyclic, async () => ({ ...cyclic }));
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("cycle");
+  });
+
+  test("refuses an inline cycle", async () => {
+    const cyclic: { callFrames: (typeof approval)[]; parent?: ChromeStackTrace } = {
+      callFrames: [approval],
+    };
+    cyclic.parent = cyclic;
+    const trace = await withAncestry(cyclic);
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("cycle");
+  });
+
+  test("refuses conflicting inline and referenced parents", async () => {
+    const trace = await withAncestry({ ...asyncStack, parentId: { id: "17" } });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("both parent and parentId");
+  });
+
+  test("refuses ancestry at the capture depth rather than treating a truncated leaf as complete", async () => {
+    let deep = sync;
+    for (let index = 0; index < 32; index += 1)
+      deep = { callFrames: [client], description: "Promise.then", parent: deep };
+    const trace = await withAncestry(deep);
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("depth");
+  });
+
+  test("refuses a segment at the native frame capture limit", async () => {
+    const trace = await withAncestry({ callFrames: Array.from({ length: 200 }, () => approval) });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("frame capture limit");
+  });
+
+  test("refuses an unknown parent link shape", async () => {
+    const trace = await withAncestry({
+      callFrames: [approval],
+      parentId: { id: 17 } as unknown as NonNullable<ChromeStackTrace["parentId"]>,
+    });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("incomplete parentId");
+  });
+
+  test("does not use a scheduling label without native source frames", async () => {
+    const trace = await withAncestry({
+      callFrames: [client],
+      parent: { callFrames: [], description: "Promise.then" },
+    });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("empty, incomplete");
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test("refuses an absent or malformed parent result", async () => {
+    for (const parent of [undefined, { description: "Promise.then" }]) {
+      const ancestry = await nativeInitiatorStack(
+        { callFrames: [client], parentId: { id: "17" } },
+        async () => parent as unknown as ChromeStackTrace
+      );
+      expect(ancestry.complete).toBe(false);
+      expect(ancestry.problem).toContain("incomplete");
+    }
+  });
+
+  test("refuses an unrelated microtask at the same URL and response times", async () => {
+    const trace = await withAncestry({
+      callFrames: [client],
+      parent: {
+        callFrames: [{ ...approval, functionName: "onKeptSuccess", lineNumber: 465 }],
+        description: "Promise.then",
+      },
+    });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test.each([
+    { line: 475 },
+    { source: "packages/dispatch/web/src/features/doc/OtherChip.tsx" },
+    { verified: false },
+  ])("requires the exact byte-verified async invalidation frame %j", async (change) => {
+    const trace = await withAncestry(asyncStack);
+    const row = trace.requests[1];
+    if (row?.native === null || row?.native === undefined)
+      throw new Error("The fixture has no native request");
+    trace.requests[1] = {
+      ...row,
+      native: {
+        ...row.native,
+        stack: row.native.stack.map((frame) =>
+          frame.line === 476 ? { ...frame, ...change } : frame
+        ),
+      },
+    };
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test("retains competing same-URL refusal beside a valid native async chain", async () => {
+    const trace = await withAncestry(asyncStack);
+    const other = request(3, 160, 220);
+    if (other.native === null) throw new Error("The fixture has no native request");
+    trace.requests.push({
+      ...other,
+      native: {
+        ...other.native,
+        stack: other.native.stack.map((frame) => ({ ...frame, line: 466 })),
+      },
+    });
+    expect(measure(trace).missing.read_sent_ms).toContain("Competing relevant request 3");
+    expect(trace.attributed).toEqual([2]);
+  });
+
+  test("rejects a native async response completed after the dialog closes", async () => {
+    const trace = await withAncestry(asyncStack, absent, 260);
+    expect(measure(trace).limits.drawn_after_read_ms).toBeNull();
+    expect(measure(trace).missing.drawn_after_read_ms).toContain("after the dialog closed");
   });
 });

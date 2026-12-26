@@ -7,6 +7,14 @@ import { type CDPSession, expect, type Page, type Request } from "@playwright/te
 
 import type { Artifact } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import {
+  type ChromeCallFrame,
+  type ChromeStackTrace,
+  enableNativeInitiatorStacks,
+  NATIVE_STACK_LIMITS,
+  type NativeInitiatorAncestry,
+  nativeInitiatorStack,
+} from "./backlink-count-native-stack";
 import type { DrawnStamps } from "./drawn-watch";
 import { webDistOf } from "./harness-processes";
 
@@ -52,6 +60,7 @@ interface RequestChangesClockWindow extends Window {
 }
 
 interface SourceFrame {
+  readonly ancestryDepth: number;
   readonly function: string;
   readonly url: string;
   readonly source: string | null;
@@ -92,12 +101,14 @@ export interface NativeRequestTrace {
     readonly requestTime: number | null;
     readonly initiator: string;
     readonly stack: readonly SourceFrame[];
+    readonly ancestry: NativeInitiatorAncestry;
   } | null;
 }
 
 /** Standard network observations retained even when attribution is unresolved. */
 export interface NativeClockTrace {
   readonly timeOrigin: number;
+  readonly stackCapture: typeof NATIVE_STACK_LIMITS;
   readonly source: {
     readonly file: string;
     readonly sha256: string;
@@ -132,16 +143,7 @@ export interface ChromeRequest {
   };
   readonly initiator: {
     readonly type: string;
-    readonly stack?: {
-      readonly callFrames: readonly {
-        readonly functionName: string;
-        readonly url: string;
-        readonly lineNumber: number;
-        readonly columnNumber: number;
-      }[];
-      readonly parent?: unknown;
-      readonly parentId?: unknown;
-    };
+    readonly stack?: ChromeStackTrace;
   };
 }
 
@@ -275,6 +277,7 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
     { readonly id: number; finished: boolean; failed: string | null }
   >();
   const chrome: ChromeRequest[] = [];
+  const ancestries = new Map<ChromeRequest, Promise<NativeInitiatorAncestry>>();
   const responses = new Map<string, ChromeResponseTrace>();
   const completed = new Map<string, number>();
   const completionEvents = new Map<string, unknown>();
@@ -305,7 +308,17 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
   };
   const onChromeRequest = (event: ChromeRequest) => {
     if (event.type === "Document") documents.add(event.loaderId);
-    if (new URL(event.request.url).pathname.startsWith("/api/")) chrome.push(event);
+    if (!new URL(event.request.url).pathname.startsWith("/api/")) return;
+    chrome.push(event);
+    if (event.request.method === "GET" && relevantRead(new URL(event.request.url), reviewed)) {
+      ancestries.set(
+        event,
+        nativeInitiatorStack(event.initiator.stack, async (stackTraceId) => {
+          if (session === undefined) throw new Error("The native parent lookup has no CDP session");
+          return (await session.send("Debugger.getStackTrace", { stackTraceId })).stackTrace;
+        })
+      );
+    }
   };
   const stop = async () => {
     if (stopped) return;
@@ -346,6 +359,7 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
         completed.set(event.requestId, event.timestamp);
         completionEvents.set(event.requestId, event);
       });
+      await enableNativeInitiatorStacks(session);
       await session.send("Network.enable", { maxPostDataSize: 1_048_576 });
     },
     install: async () => {
@@ -464,9 +478,11 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
           problems.push("ApprovalChip's unique onSuccess invalidation callsite is absent");
         const chunks = new Map<string, Promise<SourceMap | null>>();
         const mapFrame = async (
-          frame: NonNullable<ChromeRequest["initiator"]["stack"]>["callFrames"][number]
+          frame: ChromeCallFrame,
+          ancestryDepth: number
         ): Promise<SourceFrame> => {
           const unmapped: SourceFrame = {
+            ancestryDepth,
             column: null,
             function: frame.functionName,
             line: null,
@@ -534,6 +550,7 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
           documentLoads: documents.size,
           observedBeforeDocument,
           problems,
+          stackCapture: NATIVE_STACK_LIMITS,
           requests: [],
           unmatched: [],
           source: {
@@ -557,6 +574,7 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
           const finishedAt = event === undefined ? undefined : completed.get(event.requestId);
           const requestTime =
             event === undefined ? undefined : responses.get(event.requestId)?.timing?.requestTime;
+          const ancestry = event === undefined ? undefined : await ancestries.get(event);
           if (
             state.finished &&
             requestTime !== undefined &&
@@ -573,9 +591,20 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
                 : {
                     id: event.requestId,
                     initiator: event.initiator.type,
+                    ancestry: ancestry ?? {
+                      complete: false,
+                      problem: "No native initiator ancestry was captured for this request",
+                      segments: [],
+                    },
                     stack:
-                      request.method() === "GET" && relevantRead(new URL(request.url()), reviewed)
-                        ? await Promise.all((event.initiator.stack?.callFrames ?? []).map(mapFrame))
+                      request.method() === "GET" &&
+                      relevantRead(new URL(request.url()), reviewed) &&
+                      ancestry?.complete
+                        ? await Promise.all(
+                            ancestry.segments.flatMap((segment, depth) =>
+                              segment.callFrames.map((frame) => mapFrame(frame, depth))
+                            )
+                          )
                         : [],
                     responseEnd:
                       finishedAt === undefined || requestTime === undefined
@@ -786,6 +815,7 @@ export function requestChangesTimes(
   const direct = reads.filter(
     (request) =>
       request.native?.initiator === "script" &&
+      request.native.ancestry.complete &&
       request.native.stack.some(
         (frame) =>
           frame.verified &&
@@ -811,6 +841,10 @@ export function requestChangesTimes(
       !Number.isFinite(start) ||
       (start <= closed && (typeof timing === "string" || timing.end >= click))
     ) {
+      if (read.native !== null && !read.native.ancestry.complete)
+        return invalidReads(
+          `Relevant request ${read.id} ${read.url}: ${read.native.ancestry.problem ?? "The native initiator ancestry is incomplete"}`
+        );
       const why =
         start < click || start < saveTiming.end
           ? "in flight at the click or save answer"
@@ -823,7 +857,7 @@ export function requestChangesTimes(
   }
   if (direct.length === 0)
     return invalidReads(
-      `No native GET has a byte-verified synchronous stack at ${trace.source.file}:${trace.source.callLine}. Deferred or adopted reads cannot be attributed`
+      `No native GET has a complete byte-verified native initiator chain at ${trace.source.file}:${trace.source.callLine}. Reads without that causal chain cannot be attributed`
     );
   if (trace.problems.length > 0) return invalidReads(trace.problems.join("; "));
   const timings = direct
