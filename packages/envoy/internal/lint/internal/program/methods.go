@@ -42,15 +42,35 @@ func (b *builder) databaseMethod(selector *ast.SelectorExpr) (databaseMethod, bo
 		statement: slices.Contains(statementMethods, method.Name()),
 		begin:     poolBegin(selection.Recv(), method.Name()),
 	}
-	if receiver := method.Signature().Recv().Type(); !types.IsInterface(receiver) {
+	receiver := method.Signature().Recv().Type()
+	if !types.IsInterface(receiver) {
 		found.pool = namedPath(receiver)
 		found.name = found.pool + "." + method.Name()
 		return found, slices.Contains(PoolStatementReceivers, found.pool)
 	}
-	found.name = types.TypeString(selection.Recv(), nil) + "." + method.Name()
-	found.statement = found.statement && mayHoldPool(selection.Recv()) &&
+	found.name = types.TypeString(receiver, nil) + "." + method.Name()
+	if types.IsInterface(selection.Recv()) {
+		found.name = types.TypeString(selection.Recv(), nil) + "." + method.Name()
+	}
+	found.statement = found.statement && mayHoldPool(receiver) && !runsInside(selection.Recv()) &&
 		parameters.Len() > 1 && types.Identical(parameters.At(1).Type(), types.Typ[types.String])
 	return found, found.statement || found.begin
+}
+
+func (b *builder) invocationArgument(c *ast.CallExpr, index int) (ast.Expr, types.Type) {
+	if len(c.Args) == 1 {
+		if tuple, ok := b.pass.TypesInfo.TypeOf(c.Args[0]).(*types.Tuple); ok {
+			if index < tuple.Len() {
+				return nil, tuple.At(index).Type()
+			}
+			return nil, nil
+		}
+	}
+	if index < len(c.Args) {
+		argument := c.Args[index]
+		return argument, b.pass.TypesInfo.TypeOf(argument)
+	}
+	return nil, nil
 }
 
 func (b *builder) readDatabaseCall(n *node, c *ast.CallExpr) {
@@ -62,34 +82,45 @@ func (b *builder) readDatabaseCall(n *node, c *ast.CallExpr) {
 	if !ok {
 		return
 	}
-	receiver, args := selector.X, b.arguments(c)
+	receiver := selector.X
+	receiverType := b.pass.TypesInfo.TypeOf(receiver)
+	offset := 0
 	if b.pass.TypesInfo.Selections[selector].Kind() == types.MethodExpr {
-		if len(c.Args) == 0 {
-			return
-		}
-		receiver = c.Args[0]
+		receiver, receiverType = b.invocationArgument(c, 0)
+		offset = 1
 	}
-	if method.pool == "" && runsInside(b.pass.TypesInfo.TypeOf(receiver)) {
+	if method.pool == "" && receiverType != nil && runsInside(receiverType) {
 		return
 	}
-	if method.begin && len(args) > 0 {
-		n.begins = append(n.begins, beginOf{at: c.Pos(), origins: b.contextOrigins(n, args[0], map[*types.Var]bool{})})
+	if method.begin {
+		origins := []*origin{{kind: FromNothing, at: c.Pos(), in: n.declared(), what: "a database call's context the summary cannot read"}}
+		if context, _ := b.invocationArgument(c, offset); context != nil {
+			origins = b.contextOrigins(n, context, map[*types.Var]bool{})
+		}
+		n.begins = append(n.begins, beginOf{at: c.Pos(), origins: origins})
+	}
+	statementSQL := SQL{Param: -1}
+	if method.statement {
+		if argument, _ := b.invocationArgument(c, offset+1); argument != nil {
+			statementSQL = *b.sql(n, argument)
+		}
 	}
 	if method.pool != "" {
 		pool := Pool{At: b.pos(c.Pos()), Receiver: method.pool, Method: selector.Sel.Name}
-		if method.statement && len(args) > 1 {
-			pool.SQL = b.sql(n, args[1])
-		}
-		if !method.statement {
+		if method.statement {
+			pool.SQL = &statementSQL
+		} else {
 			pool.ReadOnly = readOnly(c)
 		}
 		n.function.Pools = append(n.function.Pools, pool)
 		return
 	}
-	if method.statement && len(args) > 1 {
-		statement := InterfaceStatement{At: b.pos(c.Pos()), Receiver: -1, SQL: *b.sql(n, args[1])}
-		if index, ok := b.parameter(n, receiver); ok && !n.assigned[index] {
-			statement.Receiver = index
+	if method.statement {
+		statement := InterfaceStatement{At: b.pos(c.Pos()), Receiver: -1, SQL: statementSQL}
+		if receiver != nil {
+			if index, ok := b.parameter(n, receiver); ok && !n.assigned[index] {
+				statement.Receiver = index
+			}
 		}
 		n.function.Interfaces = append(n.function.Interfaces, statement)
 		n.interfaceMethods = append(n.interfaceMethods, method.name)

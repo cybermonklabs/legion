@@ -152,3 +152,80 @@ func makeNamedSelectionFactory() selectionHolder {
 }
 
 var SelectionComputed any
+
+type regressionHolds interface {
+	Exec(context.Context, string, ...any) error
+}
+
+type regressionTxHolds interface {
+	regressionHolds
+	Commit(context.Context) error
+}
+
+func regressionStatement() (context.Context, string) {
+	return context.Background(), "update regression_tuple set written = true"
+}
+
+func regressionBeginArgs(pool *store.Pool) (*store.Pool, context.Context) {
+	return pool, context.Background()
+}
+
+func regressionSavepointArgs() (nestedSavepoint, context.Context) {
+	return nil, context.Background()
+}
+
+func (s *server) regressionDetached(ctx context.Context) {
+	commit(s.pool.Begin(ctx))
+}
+
+func (s *server) regressionRequest(ctx context.Context) {
+	commit(s.pool.Begin(ctx))
+}
+
+func regressionRead(ctx context.Context, callback func(context.Context, string, string)) {
+	callback(ctx, "select 1", "select 1")
+}
+
+func regressionForward(ctx context.Context, callback func(context.Context, string, string)) {
+	regressionRead(ctx, callback)
+}
+
+func regressionWrite(ctx context.Context, callback func(context.Context, string, string)) {
+	callback(ctx, "update regression_callback set written = true", "select 1")
+}
+
+func (s *server) postMethodRegressions(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	_ = s.pool.Exec(regressionStatement())
+	commit(((*store.Pool).Begin)(regressionBeginArgs(s.pool)))
+	commit(framePool.Begin(regressionSavepointArgs()))
+	write := s.regressionDetached
+	write(derived{context.Background(), "nothing"})
+	safe := s.regressionRequest
+	safe(derived{ctx, "request"})
+	wrapped := struct{ regressionHolds }{s.pool}
+	_ = wrapped.Exec
+	_ = wrapped.Exec(ctx, "select 1")
+	_ = wrapped.Exec(ctx, "update regression_promoted set written = true")
+	var tx regressionTxHolds
+	wrappedTx := struct{ regressionTxHolds }{tx}
+	_ = wrappedTx.Exec
+	_ = wrappedTx.Exec(ctx, "update regression_tx set written = true")
+	regressionRead(ctx, s.selectionDirect)
+	regressionForward(ctx, s.selectionDirect)
+	regressionWrite(ctx, s.selectionDirect)
+	s.regressionNamedDetached(derived{context.Background(), "nothing"})
+	s.regressionNamedRequest(derived{ctx, "request"})
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/method-regressions", Handler: s.postMethodRegressions, Scope: scopeProject, Versions: onlyV2}
+})
+
+func (s *server) regressionNamedDetached(ctx context.Context) {
+	commit(s.pool.Begin(ctx))
+}
+
+func (s *server) regressionNamedRequest(ctx context.Context) {
+	commit(s.pool.Begin(ctx))
+}

@@ -62,7 +62,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
@@ -485,24 +484,20 @@ func (g *Guard) report(pass *analysis.Pass, functions []*program.Func, refusal s
 					if !slices.Contains(g.carriers[fn], statement.SQL.Param) {
 						g.carriers[fn] = append(g.carriers[fn], statement.SQL.Param)
 					}
+					for _, s := range g.sites[fn] {
+						switch {
+						case s.passed:
+							judge(fn, statement.At, "", false, what)
+						case s.call.Call.Flags&program.ReadArgs == 0:
+							refuse(s.fn, s.call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", fn.Name, statement.SQL.Param)
+						case statement.SQL.Param < s.call.Call.Arity:
+							argument := argumentOf(s.call, statement.SQL.Param)
+							judge(s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for "+fn.Name)
+						}
+					}
 					continue
 				}
 				judge(fn, statement.At, statement.SQL.Text, statement.SQL.Known, what)
-			}
-		}
-	}
-	for _, fn := range functions {
-		for _, call := range fn.Calls {
-			for callee := range copylockorder.Callees(call) {
-				for _, index := range g.carriers[callee] {
-					switch {
-					case call.Call.Flags&program.ReadArgs == 0:
-						refuse(fn, call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", callee.Name, index)
-					case index < call.Call.Arity:
-						argument := argumentOf(call, index)
-						judge(fn, call.Call.At, argument.Text, argument.Known, "statement for "+callee.Name)
-					}
-				}
 			}
 		}
 	}
@@ -527,6 +522,9 @@ func (g *Guard) callSites(reached []*program.Func) map[*program.Func][]site {
 	sites := map[*program.Func][]site{}
 	for _, fn := range reached {
 		for _, call := range fn.Calls {
+			if detached(call) && !g.followDetached {
+				continue
+			}
 			callees := slices.Collect(call.Runs())
 			for _, callee := range callees {
 				sites[callee] = append(sites[callee], site{fn: fn, call: call})

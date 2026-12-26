@@ -269,6 +269,13 @@ func TestRelevantDatabaseSelectionsAreRefused(t *testing.T) {
 		at("api/method_selections.go", 70, "api.server.postMethodSelections", "a bare write: update selection_direct set written = true"),
 		at("api/method_selections.go", 113, "api.server.postMethodSelections", "a bare write: update selection_direct_expression set written = true"),
 		at("api/method_selections.go", 80, "api.server.postMethodSelections", "a transaction of the shared pool on a context that is not the request's (context.Background(), which takes no context at internal/dispatch/api/method_selections.go:80)"),
+		selection(207, "github.com/sjawhar/envoy/internal/dispatch/api.regressionHolds.Exec"),
+		at("api/method_selections.go", 199, "api.server.postMethodRegressions", "a bare "+method+"Exec whose SQL the rule cannot read"),
+		at("api/method_selections.go", 200, "api.server.postMethodRegressions", "a transaction of the shared pool on a context that is not the request's"),
+		at("api/method_selections.go", 178, "api.server.regressionDetached", "a transaction of the shared pool on a context that is not the request's"),
+		at("api/method_selections.go", 209, "api.server.postMethodRegressions", "a bare write: update regression_promoted set written = true"),
+		at("api/method_selections.go", 194, "api.regressionWrite", "a bare write: update regression_callback set written = true"),
+		at("api/method_selections.go", 226, "api.server.regressionNamedDetached", "a transaction of the shared pool on a context that is not the request's"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)

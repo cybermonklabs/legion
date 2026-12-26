@@ -186,8 +186,8 @@ type CallRef struct {
 	Func, Call int
 }
 
-// ContextArg is an argument of a call of type context.Context, by its index as Call counts it, and
-// where it comes from.
+// ContextArg is a context argument of a call, by its index as Call counts it, and where it comes
+// from.
 type ContextArg struct {
 	Index   int
 	Origins []Origin

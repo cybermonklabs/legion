@@ -323,11 +323,7 @@ func (b *builder) readCallContexts() {
 			if !c.live {
 				continue
 			}
-			for at, argument := range c.args {
-				if isContext(b.pass.TypesInfo.TypeOf(argument)) {
-					c.contexts = append(c.contexts, contextArg{index: at, origins: b.contextOrigins(n, argument, map[*types.Var]bool{})})
-				}
-			}
+			c.contexts = b.callContextArguments(n, c.expr, map[*types.Var]bool{})
 		}
 	}
 	keep := func(n *node) {
@@ -365,6 +361,35 @@ func (b *builder) readCallContexts() {
 			}
 		}
 	}
+}
+
+func (b *builder) callContextArguments(n *node, c *ast.CallExpr, visiting map[*types.Var]bool) []contextArg {
+	info := b.pass.TypesInfo
+	var signature *types.Signature
+	if typ := info.TypeOf(c.Fun); typ != nil && !info.Types[c.Fun].IsType() {
+		signature, _ = typ.Underlying().(*types.Signature)
+	}
+	args := b.arguments(c)
+	offset := len(c.Args) - len(args)
+	var contexts []contextArg
+	for index, argument := range args {
+		context := isContext(info.TypeOf(argument))
+		if !context && signature != nil {
+			parameters := signature.Params()
+			at := index + offset
+			switch {
+			case signature.Variadic() && at >= parameters.Len()-1 && !c.Ellipsis.IsValid():
+				variadic := parameters.At(parameters.Len() - 1).Type().Underlying().(*types.Slice)
+				context = isContext(variadic.Elem())
+			case at < parameters.Len():
+				context = isContext(parameters.At(at).Type())
+			}
+		}
+		if context {
+			contexts = append(contexts, contextArg{index: index, origins: b.contextOrigins(n, argument, visiting)})
+		}
+	}
+	return contexts
 }
 
 func (n *node) declared() *node {
@@ -467,12 +492,7 @@ func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]
 	case called != nil && called.FullName() == storePackage+".WithFenceStep":
 		return []*origin{b.stepOrigin(n, c, visiting)}
 	}
-	var contexts []contextArg
-	for index, argument := range b.arguments(c) {
-		if isContext(b.pass.TypesInfo.TypeOf(argument)) {
-			contexts = append(contexts, contextArg{index: index, origins: b.contextOrigins(n, argument, visiting)})
-		}
-	}
+	contexts := b.callContextArguments(n, c, visiting)
 	if called != nil && called.Pkg() != nil && report.InModule(called.Pkg().Path()) && !clockDerives(called) {
 		o := at(FromCall, "")
 		o.callee, o.args = b.targetOf(called), contexts

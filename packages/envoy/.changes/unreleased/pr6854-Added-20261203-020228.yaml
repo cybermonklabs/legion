@@ -65,12 +65,15 @@ body: |-
   inside the fence and the work it leaves running), including promoted and aliased pool methods
   and exact transaction signatures behind database interfaces. Direct calls, including
   parenthesized selectors and immediate method expressions, retain SQL and request-context
-  checks. Selecting a pool-capable database method as a value anywhere in the analyzed server's
+  checks. Tuple-supplied direct arguments keep an unknown SQL or context obligation when their
+  payload cannot be read. Selecting a pool-capable database method as a value anywhere in the analyzed server's
   non-test module source is unsupported and reported by `fencewrite` at that selection, including
   saved reads, transaction openers, initializers and unreachable declarations. Methods on statically
   known transactions and savepoints, ordinary module callbacks and context derivation remain
   supported.
-  Every SQL-carrier parameter is checked, so a later SELECT cannot hide an earlier direct write.
+  Ordinary named and callback calls read context provenance from their formal context parameters.
+  Every SQL-carrier parameter is checked at its actual invocation, so a later SELECT cannot hide
+  an earlier write and handing a callback over is not mistaken for calling it.
   Unresolvable interface-valued route callbacks are reported as unreadable; `fencewriter` reports
   a write of `legion_fences` outside `legion.RaiseFence`'s file.
   A test of package api holds each write route the daemon's

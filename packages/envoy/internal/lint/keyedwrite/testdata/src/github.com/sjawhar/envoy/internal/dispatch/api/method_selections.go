@@ -20,3 +20,31 @@ func (s *server) postSelection(w http.ResponseWriter, r *http.Request) {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/selection-guard", Handler: s.postSelection, Versions: onlyV2}
 })
+
+func carrierRead(ctx context.Context, callback func(context.Context, string, string)) {
+	callback(ctx, "select 1", "select 1")
+}
+
+func carrierForward(ctx context.Context, callback func(context.Context, string, string)) {
+	carrierRead(ctx, callback)
+}
+
+func carrierWrite(ctx context.Context, callback func(context.Context, string, string)) {
+	callback(ctx, "update carrier_callback set written = true", "select 1")
+}
+
+func carrierStatement() (context.Context, string) {
+	return context.Background(), "update carrier_tuple set written = true"
+}
+
+func (s *server) postCarrierCalls(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	carrierRead(ctx, s.selectionStatements)
+	carrierForward(ctx, s.selectionStatements)
+	carrierWrite(ctx, s.selectionStatements)
+	_ = s.pool.Exec(carrierStatement())
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/carrier-calls", Handler: s.postCarrierCalls, Versions: onlyV2}
+})

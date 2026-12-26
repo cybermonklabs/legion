@@ -43,6 +43,8 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(76, "api.server.postComment, a bare write: update dials set used = true"),
 			at(99, "api.server.reset, a bare write: truncate notes"),
 			fmt.Sprintf("%s: internal/dispatch/api/method_selections.go:15: keyedwrite: a keyed route's handler reaches, in api.server.postSelection, a bare write: update selection_guard set written = true", root),
+			fmt.Sprintf("%s: internal/dispatch/api/method_selections.go:33: keyedwrite: a keyed route's handler reaches, in api.carrierWrite, a bare write: update carrier_callback set written = true", root),
+			fmt.Sprintf("%s: internal/dispatch/api/method_selections.go:45: keyedwrite: a keyed route's handler reaches, in api.server.postCarrierCalls, a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Exec whose SQL the rule cannot read", root),
 		)
 	}
 	slices.Sort(want)
