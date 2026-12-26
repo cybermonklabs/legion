@@ -152,16 +152,17 @@ type sessionDelivery struct {
 	// create the consumer in that window at the session's resume point, or at what the stream holds
 	// for the session, or run its own restart's calls between this one's, and across two tasks the
 	// delete's own read of the bucket narrows that window rather than closing it.
-	locks         sessionLocks
-	deleteMu      sync.Mutex
-	deletes       inflight
-	deletesOff    bool
-	failed        failedDeletes
-	grantMu       sync.Mutex
-	noGrantUntil  time.Time
-	noGrantLogged bool
-	grantedAt     time.Time
-	grantProbeMu  sync.Mutex
+	locks           sessionLocks
+	deleteMu        sync.Mutex
+	deletes         inflight
+	deletesOff      bool
+	failed          failedDeletes
+	noConsumerGrant bool
+	grantMu         sync.Mutex
+	noGrantUntil    time.Time
+	noGrantLogged   bool
+	grantedAt       time.Time
+	grantProbeMu    sync.Mutex
 	// createsMu guards the two maps below. creates holds each session whose consumer create is in
 	// flight (consumerCreate), from the moment a registration fixes its start under the session's
 	// lock until the create has landed or failed; kept holds the start of each session whose create
@@ -1292,8 +1293,12 @@ func (m *sessionDelivery) grantRefused() bool {
 	return m.refusingAt(m.now())
 }
 
+func (m *sessionDelivery) configuredNoGrant() bool {
+	return m != nil && m.noConsumerGrant
+}
+
 func (m *sessionDelivery) refusingAt(now time.Time) bool {
-	return !m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil)
+	return m.noConsumerGrant || (!m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil))
 }
 
 func (m *sessionDelivery) granted() {

@@ -183,7 +183,7 @@ The bound is the longest role keep of any listener build that ran after that dep
 A role copy such a listener kept can be drained, and a forward it stored can be delivered, after it leaves; the drain's forward of a `legion-outbox:` copy, and each such forward's hand-off and wake, take the daemon's ids for one more duplicate window.
 A permissive writer that returns restarts that bound at its later departure.
 
-Every listener but an edge one holds a request made with a broker token to the private projects that token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included), and holds each frame its relay hands a session registered with such a token to the same projects, by the session's replicated registration entry and, on its own agent subject, by what the frame's envelope carries, from the private projects Dispatch keeps in `envoy_private_projects`; a session whose scope no registration of this build recorded is held as one of a private project the token does not name while such a project exists. The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
+Every listener but an edge one and the one beside Dispatch holds a request made with a broker token to the private projects that token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included), and holds each frame its relay hands a session registered with such a token to the same projects, by the session's replicated registration entry and, on its own agent subject, by what the frame's envelope carries, from the private projects Dispatch keeps in `envoy_private_projects`; a session whose scope no registration of this build recorded is held as one of a private project the token does not name while such a project exists. The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no such list: its start refuses broker authentication beside the setting, so it takes no broker token, and it relays no session. The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
 
 ## Session state
 
@@ -1975,10 +1975,12 @@ the age limit removes an older message from its subject. The record ages out wit
 The sweep does not read the kept lane for a role absent from its walk unless a takeover pass
 may have written a copy there. A copy stored after the walk's bound remains for the next sweep
 if no handover reaches it first. The claim route still drains the kept lane after its passes.
-A listener whose NATS user holds none of the session consumers' calls, Dispatch's and a host's,
-runs no pass and reads no record. Its grant probe uses a bounded consumer list, and it retries
-a refusal after ten minutes. A role release, a reaper's delete of its claim, or a claim no read
-answers leaves its records where they are.
+A host's listener, whose NATS user holds none of the session consumers' calls, runs no pass and
+reads no record. Its grant probe uses a bounded consumer list, and it retries a refusal after ten
+minutes. The listener beside Dispatch, whose configuration says that its user holds none of them
+(`ENVOY_NO_SESSION_CONSUMER_GRANT`), runs no pass, reads no record and sends no probe. A role
+release, a reaper's delete of its claim, or a claim no read answers leaves its records where they
+are.
 
 A successful registration, answered consumer cleanup or grant probe caches a positive answer for
 ten minutes and clears the prior refusal episode. A cleanup that makes no consumer request leaves
