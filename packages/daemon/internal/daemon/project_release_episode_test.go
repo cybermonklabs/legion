@@ -104,7 +104,7 @@ func releaseEpisodeRunner(t *testing.T, pool *store.Pool, records record.Store, 
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: projectID, Tree: issue,
-		Issue: issue, Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued}, "")
+		Issue: issue, Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
