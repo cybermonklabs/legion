@@ -269,46 +269,53 @@ func TestRemovedBetweenParsesOnlyNeededOutputCounterparts(t *testing.T) {
 }
 
 func TestUnderscoreDirectoryImportContinuity(t *testing.T) {
-	for _, patched := range []bool{false, true} {
-		t.Run(fmt.Sprintf("patches %t", patched), func(t *testing.T) {
-			ctx := testrepo.Context(t.Context())
-			const file = "packages/envoy/_dir/reader.go"
-			const fixture = "tools/other/_fixtures/invalid.go"
-			const malformed = "package invalid\nimport (\n"
-			const changedMalformed = "package invalid\nimport not_a_string\n"
-			const imported = "package reader\n\nimport _ \"example.com/m/p\"\n"
-			r, dir, tree := repo(t, map[string]string{
-				"go.mod": "module example.com/m\n\ngo 1.27\n",
-				file:     imported, "p/p.go": "package p\n", "marker": "marker\n", fixture: malformed,
+	for _, standalone := range []bool{false, true} {
+		for _, patched := range []bool{false, true} {
+			t.Run(fmt.Sprintf("standalone %t/patches %t", standalone, patched), func(t *testing.T) {
+				ctx := testrepo.Context(t.Context())
+				const file = "packages/envoy/_dir/reader.go"
+				const fixture = "tools/other/_fixtures/invalid.go"
+				const malformed = "package invalid\nimport (\n"
+				const changedMalformed = "package invalid\nimport not_a_string\n"
+				const imported = "package reader\n\nimport _ \"example.com/m/p\"\n"
+				files := map[string]string{
+					"go.mod": "module example.com/m\n\ngo 1.27\n",
+					file:     imported, "p/p.go": "package p\n", "marker": "marker\n", fixture: malformed,
+				}
+				if standalone {
+					files["go.work"] = "go 1.27\n\nuse .\n"
+					files["packages/envoy/_dir/go.mod"] = "module example.com/reader\n\ngo 1.27\n\nrequire example.com/m v0.0.0\n\nreplace example.com/m => ../../..\n"
+				}
+				r, dir, tree := repo(t, files)
+				want := []transform.Import{{File: file, Package: "p"}}
+				if !patched {
+					removed := testrepo.Commit(t, dir, map[string]string{file: "package reader\n", fixture: changedMalformed}, nil, "remove underscore-directory import")
+					got, err := transform.RemovedBetween(ctx, r, tree, removed, transform.ImporterEligibility("packages/envoy"))
+					if err != nil || !slices.Equal(got.Imports, want) {
+						t.Fatalf("underscore-directory removal = %+v, %v; want %+v", got.Imports, err, want)
+					}
+					restored := testrepo.Commit(t, dir, map[string]string{file: imported, fixture: malformed}, nil, "restore underscore-directory import")
+					got, err = transform.RemovedBetween(ctx, r, removed, restored, transform.ImporterEligibility("packages/envoy"))
+					if err != nil || len(got.Imports) != 0 {
+						t.Fatalf("restoration = %+v, %v; want no newly retired identity", got, err)
+					}
+					return
+				}
+				m := continuityPatchedMap(t, r, dir, tree, manifest.Manifest{
+					ID: "20261226000100-marker", Kind: manifest.FileRename,
+					Sources: []string{"marker"}, Destinations: []string{"moved-marker"}, Writes: []string{"**"},
+				}, continuityFilePatch(t, r, file, imported, "package reader\n"),
+					continuityFilePatch(t, r, file, "package reader\n", imported),
+					continuityFilePatch(t, r, fixture, malformed, changedMalformed))
+				got, origins, err := transform.ApplyWithOrigins(ctx, r, tree, m, transform.ImporterEligibility("packages/envoy"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(origins.Dropped, want) || testrepo.Show(t, dir, got, file)+"\n" != imported {
+					t.Fatalf("patched underscore-directory import = dropped %+v; want %+v despite restored bytes", origins.Dropped, want)
+				}
 			})
-			want := []transform.Import{{File: file, Package: "p"}}
-			if !patched {
-				removed := testrepo.Commit(t, dir, map[string]string{file: "package reader\n", fixture: changedMalformed}, nil, "remove underscore-directory import")
-				got, err := transform.RemovedBetween(ctx, r, tree, removed, transform.ImporterEligibility("packages/envoy"))
-				if err != nil || !slices.Equal(got.Imports, want) {
-					t.Fatalf("underscore-directory removal = %+v, %v; want %+v", got.Imports, err, want)
-				}
-				restored := testrepo.Commit(t, dir, map[string]string{file: imported, fixture: malformed}, nil, "restore underscore-directory import")
-				got, err = transform.RemovedBetween(ctx, r, removed, restored, transform.ImporterEligibility("packages/envoy"))
-				if err != nil || len(got.Imports) != 0 {
-					t.Fatalf("restoration = %+v, %v; want no newly retired identity", got, err)
-				}
-				return
-			}
-			m := continuityPatchedMap(t, r, dir, tree, manifest.Manifest{
-				ID: "20261226000100-marker", Kind: manifest.FileRename,
-				Sources: []string{"marker"}, Destinations: []string{"moved-marker"}, Writes: []string{"**"},
-			}, continuityFilePatch(t, r, file, imported, "package reader\n"),
-				continuityFilePatch(t, r, file, "package reader\n", imported),
-				continuityFilePatch(t, r, fixture, malformed, changedMalformed))
-			got, origins, err := transform.ApplyWithOrigins(ctx, r, tree, m, transform.ImporterEligibility("packages/envoy"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(origins.Dropped, want) || testrepo.Show(t, dir, got, file)+"\n" != imported {
-				t.Fatalf("patched underscore-directory import = dropped %+v; want %+v despite restored bytes", origins.Dropped, want)
-			}
-		})
+		}
 	}
 }
 
@@ -434,6 +441,245 @@ func TestPureKindIgnoresMalformedNonProgramFiles(t *testing.T) {
 			t.Fatal("eligible malformed preexisting source must not be silently ignored")
 		}
 	})
+}
+
+func TestPureKindStandaloneReplacementOrigins(t *testing.T) {
+	ctx := testrepo.Context(t.Context())
+	const file = "packages/envoy/_dir/reader.go"
+	const destination = "packages/envoy/_dir/moved.go"
+	r, dir, tree := repo(t, map[string]string{
+		"go.work":                          "go 1.27\n\nuse .\n",
+		"go.mod":                           "module example.com/m\n\ngo 1.27\n",
+		"packages/envoy/_dir/go.mod":       "module example.com/reader\n\ngo 1.27\n\nrequire example.com/m v0.0.0\n\nreplace example.com/m => ../../..\n",
+		file:                               "package reader\n\nimport _ \"example.com/m/p\"\n",
+		"p/p.go":                           "package p\n",
+		"tools/other/_fixtures/invalid.go": "package invalid\nimport (\n",
+	})
+	got, origins, err := transform.ApplyWithOrigins(ctx, r, tree, manifest.Manifest{
+		ID: "20261226000105-reader", Kind: manifest.FileRename,
+		Sources: []string{file}, Destinations: []string{destination}, Writes: []string{"**"},
+	}, transform.ImporterEligibility("packages/envoy"))
+	if err != nil {
+		t.Fatalf("standalone replacement origin = %v; want a resolved local origin", err)
+	}
+	want := []transform.ImportChange{{
+		From: transform.Import{File: file, Package: "p"},
+		To:   []transform.Import{{File: destination, Package: "p"}},
+	}}
+	if !slices.EqualFunc(origins.Imports, want, func(a, b transform.ImportChange) bool {
+		return a.From == b.From && slices.Equal(a.To, b.To)
+	}) || testrepo.Show(t, dir, got, destination) != "package reader\n\nimport _ \"example.com/m/p\"" {
+		t.Fatalf("standalone replacement origins = %+v; want %+v with the moved importer intact", origins.Imports, want)
+	}
+}
+
+func TestStandaloneLocalImportRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		file        string
+		imported    string
+		replacement string
+	}{
+		{
+			name: "standalone caller cannot borrow workspace ownership",
+			file: "packages/envoy/_dir/reader.go", imported: "example.com/m/p",
+		},
+		{
+			name: "standalone replacement leaves the repository",
+			file: "packages/envoy/_dir/reader.go", imported: "example.com/m/p",
+			replacement: "replace example.com/m => ../../../../outside\n",
+		},
+		{
+			name: "workspace caller cannot import an unselected module",
+			file: "packages/envoy/caller/reader.go", imported: "example.com/reader/p",
+		},
+	} {
+		for _, route := range []string{"ordinary", "patches", "pure kind"} {
+			t.Run(tc.name+"/"+route, func(t *testing.T) {
+				ctx := testrepo.Context(t.Context())
+				imported := fmt.Sprintf("package reader\n\nimport _ %q\n", tc.imported)
+				r, dir, tree := repo(t, map[string]string{
+					"go.work":                    "go 1.27\n\nuse .\n",
+					"go.mod":                     "module example.com/m\n\ngo 1.27\n",
+					"packages/envoy/_dir/go.mod": "module example.com/reader\n\ngo 1.27\n\nrequire example.com/m v0.0.0\n\n" + tc.replacement,
+					"packages/envoy/_dir/p/p.go": "package p\n",
+					"p/p.go":                     "package p\n",
+					"marker":                     "marker\n",
+					tc.file:                      imported,
+				})
+				var err error
+				if route == "ordinary" {
+					after := testrepo.Commit(t, dir, map[string]string{tc.file: "package reader\n"}, nil, "remove unresolved local import")
+					_, err = transform.RemovedBetween(ctx, r, tree, after, transform.ImporterEligibility("packages/envoy"))
+				} else {
+					m := manifest.Manifest{
+						ID: "20261226000106-reader", Kind: manifest.FileRename,
+						Sources: []string{tc.file}, Destinations: []string{tc.file + ".txt"}, Writes: []string{"**"},
+					}
+					if route == "patches" {
+						m.Sources, m.Destinations = []string{"marker"}, []string{"moved-marker"}
+						m = continuityPatchedMap(t, r, dir, tree, m,
+							continuityFilePatch(t, r, tc.file, imported, "package reader\n"),
+							continuityFilePatch(t, r, tc.file, "package reader\n", imported))
+					}
+					if _, applyErr := transform.Apply(ctx, r, tree, m); applyErr != nil {
+						t.Fatalf("existing transform rejected fixture: %v", applyErr)
+					}
+					_, _, err = transform.ApplyWithOrigins(ctx, r, tree, m, transform.ImporterEligibility("packages/envoy"))
+				}
+				if err == nil || !strings.Contains(err.Error(), tc.file) || !strings.Contains(err.Error(), tc.imported) {
+					t.Fatalf("unresolved local origin = %v; want a refusal naming %s and %s", err, tc.file, tc.imported)
+				}
+			})
+		}
+	}
+}
+
+func TestPreexistingSymlinkImporterIsRefused(t *testing.T) {
+	for _, route := range []string{"ordinary retarget", "ordinary remove", "patch retarget", "patch remove", "pure kind"} {
+		t.Run(route, func(t *testing.T) {
+			ctx := testrepo.Context(t.Context())
+			const file = "packages/envoy/_dir/reader.go"
+			r, dir, tree := repo(t, map[string]string{
+				"go.mod":                          "module example.com/m\n\ngo 1.27\n",
+				"packages/envoy/_dir/_with.go":    "package reader\n\nimport _ \"example.com/m/p\"\n",
+				"packages/envoy/_dir/_without.go": "package reader\n",
+				"p/p.go":                          "package p\n",
+				"marker":                          "marker\n",
+			})
+			targets, err := r.HashBlobs(ctx, [][]byte{[]byte("_with.go"), []byte("_without.go")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := r.EditTree(ctx, tree, []gitx.Edit{{Path: file, Mode: "120000", OID: targets[0]}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before = testrepo.Git(t, dir, "commit-tree", before, "-p", "HEAD", "-m", "symlink importer")
+			edit := gitx.Edit{Path: file, Mode: "120000", OID: targets[1], Delete: strings.HasSuffix(route, "remove")}
+			after, err := r.EditTree(ctx, before, []gitx.Edit{edit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			eligible := transform.ImporterEligibility("packages/envoy")
+			if strings.HasPrefix(route, "ordinary") {
+				_, err = transform.RemovedBetween(ctx, r, before, after, eligible)
+				if err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "not a regular file") {
+					t.Errorf("preexisting symlink removal = %v; want a nonregular-source refusal naming %s", err, file)
+				}
+				restored, restoreErr := transform.RemovedBetween(ctx, r, after, before, eligible)
+				if edit.Delete {
+					if restoreErr != nil || len(restored.Imports) != 0 {
+						t.Fatalf("newly restored symlink = %+v, %v; want no preexisting importer", restored, restoreErr)
+					}
+				} else if restoreErr == nil || !strings.Contains(restoreErr.Error(), file) || !strings.Contains(restoreErr.Error(), "not a regular file") {
+					t.Fatalf("retargeted symlink restoration = %v; want a nonregular-source refusal naming %s", restoreErr, file)
+				}
+				return
+			}
+			m := manifest.Manifest{
+				ID: "20261226000107-reader", Kind: manifest.FileRename,
+				Sources: []string{file}, Destinations: []string{file + ".txt"}, Writes: []string{"**"},
+			}
+			if strings.HasPrefix(route, "patch") {
+				forward, diffErr := r.Run(ctx, nil, "diff", "--binary", "--full-index", "--no-renames", before, after)
+				if diffErr != nil {
+					t.Fatal(diffErr)
+				}
+				backward, diffErr := r.Run(ctx, nil, "diff", "--binary", "--full-index", "--no-renames", after, before)
+				if diffErr != nil {
+					t.Fatal(diffErr)
+				}
+				m.Sources, m.Destinations = []string{"marker"}, []string{"moved-marker"}
+				m = continuityPatchedMap(t, r, dir, before, m, string(forward), string(backward))
+				m.PatchesBase = before
+			}
+			got, applyErr := transform.Apply(ctx, r, before, m)
+			if applyErr != nil {
+				t.Fatalf("existing transform rejected fixture: %v", applyErr)
+			}
+			destination := file
+			if route == "pure kind" {
+				destination += ".txt"
+			}
+			if testrepo.Show(t, dir, got, destination) != "_with.go" {
+				t.Fatal("fixture must retain the original symlink target after the move or restoration")
+			}
+			_, _, err = transform.ApplyWithOrigins(ctx, r, before, m, eligible)
+			if err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "not a regular file") {
+				t.Fatalf("preexisting symlink origin = %v; want a nonregular-source refusal naming %s", err, file)
+			}
+		})
+	}
+}
+
+func TestExcludedSymlinksDoNotBlockImportContinuity(t *testing.T) {
+	ctx := testrepo.Context(t.Context())
+	const file = "packages/envoy/reader.go"
+	const imported = "package reader\n\nimport _ \"example.com/m/p\"\n"
+	r, dir, tree := repo(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.27\n",
+		file:     imported, "p/p.go": "package p\n", "marker": "marker\n",
+	})
+	targets, err := r.HashBlobs(ctx, [][]byte{[]byte("_with.go"), []byte("_without.go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldLinks, newLinks []gitx.Edit
+	for _, link := range []string{
+		"packages/envoy/.fixtures/link.go", "packages/envoy/testdata/link.go",
+		"packages/envoy/node_modules/link.go", "packages/envoy/_ignored.go",
+		"tools/other/_fixtures/link.go",
+	} {
+		oldLinks = append(oldLinks, gitx.Edit{Path: link, Mode: "120000", OID: targets[0]})
+		newLinks = append(newLinks, gitx.Edit{Path: link, Mode: "120000", OID: targets[1]})
+	}
+	before, err := r.EditTree(ctx, tree, oldLinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = testrepo.Git(t, dir, "commit-tree", before, "-p", "HEAD", "-m", "excluded symlink fixtures")
+	source, err := r.HashBlob(ctx, []byte("package reader\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newLinks = append(newLinks, gitx.Edit{Path: file, Mode: "100644", OID: source},
+		gitx.Edit{Path: "packages/envoy/new.go", Mode: "120000", OID: targets[0]})
+	after, err := r.EditTree(ctx, before, newLinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eligible := transform.ImporterEligibility("packages/envoy")
+	want := []transform.Import{{File: file, Package: "p"}}
+	removed, err := transform.RemovedBetween(ctx, r, before, after, eligible)
+	if err != nil || !slices.Equal(removed.Imports, want) {
+		t.Fatalf("selected removals = %+v, %v; want %+v without parsing excluded or new symlinks", removed.Imports, err, want)
+	}
+	patch, err := r.Run(ctx, nil, "diff", "--binary", "--full-index", "--no-renames", before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := continuityPatchedMap(t, r, dir, before, manifest.Manifest{
+		ID: "20261226000108-marker", Kind: manifest.FileRename,
+		Sources: []string{"marker"}, Destinations: []string{"moved-marker"}, Writes: []string{"**"},
+	}, string(patch))
+	m.PatchesBase = before
+	_, origins, err := transform.ApplyWithOrigins(ctx, r, before, m, eligible)
+	if err != nil || !slices.Equal(origins.Dropped, want) {
+		t.Fatalf("patched removals = %+v, %v; want %+v without parsing excluded or new symlinks", origins.Dropped, err, want)
+	}
+	sources, destinations := []string{}, []string{}
+	for _, link := range oldLinks {
+		sources = append(sources, link.Path)
+		destinations = append(destinations, link.Path+".txt")
+	}
+	_, origins, err = transform.ApplyWithOrigins(ctx, r, before, manifest.Manifest{
+		ID: "20261226000109-fixtures", Kind: manifest.FileRename,
+		Sources: sources, Destinations: destinations, Writes: []string{"**"},
+	}, eligible)
+	if err != nil || len(origins.Imports) != 0 {
+		t.Fatalf("excluded symlink moves = %+v, %v; want no parsed importer origins", origins, err)
+	}
 }
 
 func continuityPatchedMap(t *testing.T, r *gitx.Repo, dir, tree string, m manifest.Manifest, patches ...string) manifest.Manifest {

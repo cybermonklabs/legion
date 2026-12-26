@@ -110,6 +110,8 @@ Native `dispatch-modules --base` reads `REGISTRY_MODE` (default `head`) and opti
 Native and staged crossing comparisons pass the same explicit scan root to the producer.
 Within that root, importer selection includes underscore directories but excludes underscore file names, hidden paths, `testdata` and `node_modules`; outside it, underscore directories remain excluded.
 Importer selection does not change package existence or package transport, so a directory successor can remain a shared kit while an unchanged import into its vanished source package is retired.
+Eligible standalone-module importers are checked even when `go.work` does not select their module; they may use their own supported local replacements but cannot borrow workspace package ownership.
+Unresolved preexisting local imports and eligible tracked Go symlinks fail closed rather than preserve unverified permission.
 Staging that reaches a TypeScript or JavaScript transform requires Bun on the host before Bazel starts.
 The snapshot repository refuses a different independently selected mode or head before passing the versioned JSON and checked mode into the sandbox.
 The sandbox reads staged data without importing the tools module or running Git.

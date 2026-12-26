@@ -199,6 +199,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every map invalidates consumed origins, even when it names neither list; only exact list authority grants successor identities.
   Native comparisons and comparison-base staging invoke `tools/moves/cmd/crossing-provenance`, which uses the carry's transforms and emits versioned origin data.
   Both callers supply the same explicit importer scan root, whose eligibility matches the live crossing scan, without putting product paths in the carry transformer.
+  Eligible importers in standalone modules remain checked without becoming workspace package owners; unsupported local origins and eligible tracked Go symlinks are refused.
   Package existence and package transport remain independent of importer selection: moving a directory can preserve a kit successor without preserving imports into the vanished source package.
   Head mode composes maps from the comparison-base program tree; merged-range mode uses each registry-verified layer's actual first-parent preimage.
   The comparison base's lists alone establish permitted identities.

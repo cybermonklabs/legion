@@ -290,12 +290,8 @@ func removedImports(ctx context.Context, r *gitx.Repo, old, next *originTree, ch
 		changed = slices.Sorted(maps.Keys(old.entries))
 	}
 	changed = slices.DeleteFunc(changed, func(file string) bool {
-		entry, exists := old.entries[file]
-		if !exists || entry.Type != "blob" || entry.Mode == "120000" || !eligible(file) {
-			return true
-		}
-		root, ok := moduleRoot(old.entries, path.Dir(file))
-		return !ok || old.modules[root] == ""
+		_, exists := old.entries[file]
+		return !exists || !eligible(file)
 	})
 	if err := old.load(ctx, r, changed); err != nil {
 		return nil, err
@@ -462,8 +458,11 @@ func readOriginTree(ctx context.Context, r *gitx.Repo, tree string) (*originTree
 
 func (tree *originTree) packageDir(file, imported string) string {
 	root, ok := moduleRoot(tree.entries, path.Dir(file))
-	if !ok || tree.modules[root] == "" {
+	if !ok || tree.modulePaths[root] == "" {
 		return ""
+	}
+	if tree.modules[root] == "" {
+		return tree.replacedPackageDir(root, imported)
 	}
 	candidates := tree.packages[imported]
 	if !tree.workspace {
@@ -480,9 +479,17 @@ func (tree *originTree) packageDir(file, imported string) string {
 	return tree.replacedPackageDir(root, imported)
 }
 
+func (tree *originTree) applicableReplacements(root string) [2][]*modfile.Replace {
+	replacements := [2][]*modfile.Replace{tree.replacements[root]}
+	if tree.modules[root] != "" {
+		replacements[1] = tree.workReplacements
+	}
+	return replacements
+}
+
 func (tree *originTree) replacedPackageDir(root, imported string) string {
 	var replacement *modfile.Replace
-	for _, candidates := range [][]*modfile.Replace{tree.replacements[root], tree.workReplacements} {
+	for _, candidates := range tree.applicableReplacements(root) {
 		for _, candidate := range candidates {
 			if candidate.Old.Version == "" && manifest.Under(imported, candidate.Old.Path) &&
 				(replacement == nil || len(candidate.Old.Path) >= len(replacement.Old.Path)) {
@@ -523,7 +530,7 @@ func (tree *originTree) localImport(file, imported string, eligible func(string)
 		}
 	}
 	root, _ := moduleRoot(tree.entries, path.Dir(file))
-	for _, replacements := range [][]*modfile.Replace{tree.replacements[root], tree.workReplacements} {
+	for _, replacements := range tree.applicableReplacements(root) {
 		for _, replacement := range replacements {
 			if replacement.New.Version == "" && manifest.Under(imported, replacement.Old.Path) {
 				return true
