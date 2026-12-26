@@ -73,6 +73,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",

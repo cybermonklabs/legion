@@ -88,7 +88,7 @@ func parseStage(req StageRequest) (StageRequest, error) {
 		return StageRequest{}, fmt.Errorf("a staging request carries 1 to %d members", maxQuestions)
 	}
 	var err error
-	if req.Repo, err = parseRepo(req.Repo); err != nil {
+	if req.Repo, err = ParseRepo(req.Repo); err != nil {
 		return StageRequest{}, err
 	}
 	if req.Base, err = parseCommit("base", req.Base); err != nil {
@@ -233,7 +233,7 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 		return
 	}
 	var err error
-	if req.Repo, err = parseRepo(req.Repo); err != nil {
+	if req.Repo, err = ParseRepo(req.Repo); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

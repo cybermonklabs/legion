@@ -3371,12 +3371,9 @@ func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {
 	}
 }
 
-// A check CI proves takes no result from any role: a tester's and an implementer's are both
-// refused, 409 CHECK_PROVED_BY_CI naming the block and the check run, and nothing is stored. The
-// refusal comes before the commit is asked of GitHub: the commit here is one the repository does
-// not hold, which would otherwise be refused as RESULT_COMMIT_UNKNOWN. The same call against an
-// ordinary check of the same document is recorded.
-func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
+// A CI-named check takes no agent result without evidence of absence. Unknown pull request
+// evidence refuses every role before checking ordinary commit placement.
+func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubHolding(t, map[string]bool{"acme/widgets": true},
 		map[string]bool{headCommit: true}, func(string, string) string { return "diverged" })
@@ -3390,7 +3387,7 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 		}
 	}
 	if results := checkOf(t, readResults(t, handler, issue.Key), "c1").Results; len(results) != 0 {
-		t.Fatalf("the check CI proves holds %+v, want no result", results)
+		t.Fatalf("c1 holds %+v, want no result", results)
 	}
 	if events := resultEventsOn(t, database, issue.Key); events != 0 {
 		t.Fatalf("the issue holds %d result.recorded events, want none", events)
@@ -3405,7 +3402,7 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 // holds a recorded result, so it is no check CI proves. Crafted here as a browser's write that
 // gives a ci_check to a check already holding a result, before any settlement: the results read
 // shows it as an ordinary check carrying its ci_check and its recorded result, and it takes a
-// further result. Its sibling, given the same ci_check and holding no result, is CI's. The next
+// further result. Its sibling, given the same ci_check and holding no result, needs proof that its named CI job is absent. The next
 // settlement takes the inert ci_check off the block holding results, with one block.invalid
 // naming the fourth rule, and keeps its sibling's.
 func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {

@@ -696,6 +696,26 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
   expect(legacy.bookmark).toBe(`legion/${ISSUE}`);
 });
 
+test.each([
+  ["legion/LEGION-208.sdk", "/legion/workspaces/acme/widgets/legion-208.sdk"],
+  ["legion/LEGION-208", "/vws/workspaces/acme/widgets/legion-208"],
+] as const)("a virtual issue's handoff for %s reads %s", (branch, directory) => {
+  const claim = "legion-legion-legion-208-implementer-2";
+  const env = {
+    LEGION_ISSUE: ISSUE,
+    LEGION_WORKSPACE: "/vws/workspaces/acme/widgets/legion-208",
+  };
+  const step = stepCopy(
+    env,
+    {
+      phase: "implementing",
+      tasks: [{ agent: "implementer-2", claim, state: "running", phase: "implementing", branch }],
+    },
+    claim
+  );
+  expect(step.workspace).toBe(directory);
+});
+
 test("a task beyond its deleted branch's merged head is told to preserve and move its own working copy", async () => {
   const workspace = "/state/workspaces/acme/widgets/legion-208";
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };

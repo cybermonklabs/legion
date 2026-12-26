@@ -272,7 +272,7 @@ func (c *memoCache[K, V]) clear() {
 }
 
 func (h *handler) repository(repo string) (*repository, error) {
-	repo, err := parseRepo(repo)
+	repo, err := ParseRepo(repo)
 	if err != nil {
 		return nil, err
 	}
