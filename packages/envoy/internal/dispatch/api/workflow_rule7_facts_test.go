@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -152,6 +154,62 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 		rig.serve(rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}},
 			tourRequest{As: rig.daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true}}, "")),
 		http.StatusOK)
+}
+
+func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	key := rig.issue.Key
+	blocker := newRule7Issue(t, rig, "Admission dependency")
+	writeRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	writeRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	readRevision := func() int64 {
+		t.Helper()
+		var sequence int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
+			t.Fatal(err)
+		}
+		return sequence
+	}
+	sequence := readRevision()
+	send := func(status, requestKey string) *httptest.ResponseRecorder {
+		t.Helper()
+		input := map[string]any{"expected_sequence": sequence, "check_admission": true}
+		if status != "" {
+			input["status"] = status
+		}
+		req := rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}},
+			tourRequest{As: rig.daemon, Body: input}, "")
+		if requestKey != "" {
+			req.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
+		}
+		return rig.serve(req)
+	}
+	wantStatus(t, "check the original eligible revision", send("", ""), http.StatusOK)
+	writeRule7Issue(t, rig, blocker, map[string]any{"status": "in_progress"})
+	if got := readRevision(); got != sequence {
+		t.Fatalf("the dependency changed the candidate revision to %d, want the same revision %d", got, sequence)
+	}
+	refused := wantStatus(t, "write admission status with an open dependency", send("in_progress", uuid.NewString()), http.StatusConflict)
+	if got := readRule7(t, rig, key); got.Status != "todo" || got.Admission == nil || got.Admission.Eligible || !strings.Contains(refused.Body.String(), "ISSUE_CHANGED") {
+		t.Fatalf("the refused status or eligibility changed: %+v, %s", got, refused.Body.String())
+	}
+	writeRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	requestKey := uuid.NewString()
+	accepted := wantStatus(t, "write admission status with a satisfied dependency", send("in_progress", requestKey), http.StatusOK)
+	receipt := accepted.Body.String()
+	answer := decodeBody[struct {
+		AdmissionChecked bool   `json:"admission_checked"`
+		Status           string `json:"status"`
+		LastSeq          int64  `json:"last_seq"`
+	}](t, accepted)
+	if !answer.AdmissionChecked || answer.Status != "in_progress" || answer.LastSeq <= sequence {
+		t.Fatalf("checked admission wrote %+v, want in_progress beyond revision %d", answer, sequence)
+	}
+	writeRule7Issue(t, rig, blocker, map[string]any{"status": "in_progress"})
+	retry := wantStatus(t, "replay the committed admission status after losing its reply", send("in_progress", requestKey), http.StatusOK)
+	if !replayed(retry) || retry.Body.String() != receipt || readRevision() != answer.LastSeq {
+		t.Fatalf("status replay gave %s, want the original checked receipt without a new issue revision", retry.Body.String())
+	}
 }
 
 func TestWorkflowSnapshotWillNotInferATaskFromTheIssueParent(t *testing.T) {
