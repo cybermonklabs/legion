@@ -301,6 +301,12 @@ function answerFor(
       return response(premortemReportBody());
     }
     if (rest === "steps") return response(stepsBody());
+    if (segments[1] === "v2" && rest === "close" && method === "GET") {
+      return response(
+        { code: "NO_ROUTE", error: `no route for ${route}`, hint: "GET /api/v2 lists every route" },
+        404
+      );
+    }
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (rest === "" && method === "GET")

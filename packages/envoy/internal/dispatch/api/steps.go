@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -386,34 +387,317 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 	return project, true
 }
 
+type IssueSteps struct {
+	model.IssueSteps
+	TaskWorkflow *IssueTaskView     `json:"task_workflow,omitempty"`
+	Planning     *IssuePlanningView `json:"planning,omitempty"`
+}
+
+type IssuePlanningView struct {
+	Slot     workflowstore.TaskViewSlot      `json:"slot"`
+	Attempts []workflowstore.TaskViewAttempt `json:"attempts" nullable:"false"`
+}
+
+type IssueTaskView struct {
+	workflowstore.TaskView
+	Plan     model.PlanRecord     `json:"plan"`
+	Parent   *IssueTaskReference  `json:"parent"`
+	Children []IssueTaskChildView `json:"children" nullable:"false"`
+}
+
+type IssueTaskReference struct {
+	Issue   string `json:"issue"`
+	TaskKey string `json:"task_key"`
+}
+
+type IssueTaskChildView struct {
+	workflowstore.TaskViewIssueState
+	TaskKey  string             `json:"task_key"`
+	Labeled  bool               `json:"labeled"`
+	Workflow *IssueTaskView     `json:"workflow"`
+	Planning *IssuePlanningView `json:"planning,omitempty"`
+}
+
+func (s *server) readIssueSteps(ctx context.Context, key string, includeWorkflow bool) (answer IssueSteps, err error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return answer, err
+	}
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		steps, err := workflowstore.IssueSteps(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if len(steps) == 0 {
+			var held bool
+			if err := tx.QueryRow(ctx, `select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+				return err
+			}
+			if !held {
+				return pgx.ErrNoRows
+			}
+		}
+		plans, err := workflowstore.IssuesPlans(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		versions := plans[key].Versions
+		if includeWorkflow {
+			answer.TaskWorkflow, answer.Planning, err = issueTaskView(ctx, tx, key, versions)
+			if err != nil {
+				return err
+			}
+		}
+		if len(versions) > 0 {
+			selected := &versions[len(versions)-1].Plan
+			if answer.TaskWorkflow != nil {
+				*selected = *answer.TaskWorkflow.TaskView.Plan
+			} else if err := redactStepsTaskReferences(ctx, tx, &workflowstore.TaskView{Plan: selected}); err != nil {
+				return err
+			}
+		}
+		answer.IssueSteps = issueStepTasks(key, versions, steps)
+		return nil
+	})
+	return answer, err
+}
+
+func issueTaskView(ctx context.Context, tx pgx.Tx, key string, versions []workflowstore.MadePlan) (*IssueTaskView, *IssuePlanningView, error) {
+	if len(versions) == 0 || !versions[len(versions)-1].Plan.TaskForm() {
+		recorded, err := taskPlanHasCustody(ctx, tx, key)
+		if err != nil || !recorded {
+			return nil, nil, err
+		}
+	}
+	workflow, facts, err := readTaskWorkflowState(ctx, tx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	taskView, err := workflowstore.ReadTaskView(ctx, tx, workflow, versions)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := redactStepsTaskReferences(ctx, tx, taskView); err != nil {
+		return nil, nil, err
+	}
+	var planning *IssuePlanningView
+	if taskView.PlanCustody != nil {
+		var attempts []workflowstore.TaskViewAttempt
+		for _, attempt := range taskView.Attempts {
+			if attempt.TaskKey == workflowstore.PlanningTaskKey {
+				attempts = append(attempts, attempt)
+			}
+		}
+		if len(attempts) != 0 {
+			planning = &IssuePlanningView{Slot: *taskView.PlanCustody, Attempts: attempts}
+		}
+	}
+	if !workflow.Plan.TaskForm() {
+		return nil, planning, nil
+	}
+	childKeys := make([]string, 0, len(facts.Children))
+	for _, child := range facts.Children {
+		childKeys = append(childKeys, child.Issue)
+		if task := taskView.Plan.TaskByKey(child.TaskKey); task != nil {
+			task.ChildIssue = child.Issue
+		}
+	}
+	answer := &IssueTaskView{
+		TaskView: *taskView, Plan: planRecord(*taskView.Plan), Children: make([]IssueTaskChildView, 0, len(childKeys)),
+	}
+	if facts.Parent != nil {
+		answer.Parent = &IssueTaskReference{Issue: facts.Parent.Issue, TaskKey: facts.Parent.TaskKey}
+	}
+	if len(childKeys) == 0 {
+		return answer, planning, nil
+	}
+	plans, err := workflowstore.IssuesPlans(ctx, tx, childKeys)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, binding := range facts.Children {
+		childVersions := plans[binding.Issue].Versions
+		child, childPlanning, err := issueTaskView(ctx, tx, binding.Issue, childVersions)
+		if err != nil {
+			return nil, nil, err
+		}
+		answer.Children = append(answer.Children, IssueTaskChildView{
+			TaskViewIssueState: workflowstore.TaskViewIssueState(binding.TaskChild), TaskKey: binding.TaskKey,
+			Labeled: binding.Labeled, Workflow: child, Planning: childPlanning,
+		})
+	}
+	return answer, planning, nil
+}
+
+func stepTaskNeedIssue(reference string) string {
+	if !workflowstore.IsQualifiedNeed(reference) {
+		return ""
+	}
+	ref, ok := text.LocateSpan(reference, text.Origins{}, false)
+	if !ok || ref.Kind != "issue" && (ref.Kind != "block" || ref.Item != "") {
+		return ""
+	}
+	return ref.IssueKey
+}
+
+func redactStepsTaskReferences(ctx context.Context, tx pgx.Tx, view *workflowstore.TaskView) error {
+	tasks := make([]*workflowstore.PlanTask, 0, len(view.Attempts))
+	var named []string
+	if view.Plan != nil {
+		for index := range view.Plan.Tasks {
+			tasks = append(tasks, &view.Plan.Tasks[index])
+		}
+	}
+	for index := range view.Attempts {
+		attempt := &view.Attempts[index]
+		tasks = append(tasks, &attempt.Definition)
+		if attempt.TeamIssue != "" {
+			named = append(named, attempt.TeamIssue)
+		}
+	}
+	addEvidenceIssues := func(inputs []workflowstore.TaskDependencyResult) {
+		for _, input := range inputs {
+			named = append(named, input.Issue)
+		}
+	}
+	for _, task := range tasks {
+		task.ChildIssue = ""
+		named = appendPlanTaskIssueKeys(named, *task)
+	}
+	for _, slot := range view.Tasks {
+		addEvidenceIssues(slot.DependencyInputs)
+	}
+	hidden, err := hiddenIssueKeys(ctx, tx, named)
+	if err != nil {
+		return err
+	}
+	hiddenEvidence := func(input workflowstore.TaskDependencyResult) bool {
+		return input.Issue == "" || hidden[input.Issue]
+	}
+	for _, task := range tasks {
+		redactPlanTaskReferences(task, hidden)
+	}
+	seesProject := projectSeen(ctx)
+	hiddenCustody := make(map[string]bool)
+	for index := range view.Attempts {
+		attempt := &view.Attempts[index]
+		if hidden[attempt.TeamIssue] || !seesProject(attempt.TeamProject) {
+			hiddenCustody[attempt.ID] = true
+			attempt.TeamIssue, attempt.TeamProject, attempt.TeamRun = "", "", ""
+		}
+	}
+	redactSlot := func(slot *workflowstore.TaskViewSlot) {
+		slot.DependencyInputs = slices.DeleteFunc(slices.Clone(slot.DependencyInputs), hiddenEvidence)
+		if hiddenCustody[slot.Attempt] || !seesProject(slot.TeamProject) {
+			slot.TeamProject, slot.TeamRun = "", ""
+		}
+	}
+	for index := range view.Tasks {
+		redactSlot(&view.Tasks[index])
+	}
+	if view.PlanCustody != nil {
+		redactSlot(view.PlanCustody)
+	}
+	for index := range view.Grants {
+		grant := &view.Grants[index]
+		if hiddenCustody[grant.Attempt] || !seesProject(grant.TeamProject) {
+			grant.TeamProject, grant.TeamRun, grant.RequestID = "", "", ""
+		}
+	}
+	return nil
+}
+
+func appendPlanTaskIssueKeys(keys []string, task workflowstore.PlanTask) []string {
+	if task.ChildIssue != "" {
+		keys = append(keys, task.ChildIssue)
+	}
+	if task.Needs != nil {
+		for _, reference := range *task.Needs {
+			if issue := stepTaskNeedIssue(reference); issue != "" {
+				keys = append(keys, issue)
+			}
+		}
+	}
+	for _, need := range task.QualifiedNeeds {
+		keys = append(keys, need.Issue)
+	}
+	for _, input := range task.DependencyInputs {
+		keys = append(keys, input.Issue)
+	}
+	return keys
+}
+
+func redactPlanTaskReferences(task *workflowstore.PlanTask, hidden map[string]bool) {
+	if hidden[task.ChildIssue] {
+		task.ChildIssue = ""
+	}
+	task.QualifiedNeeds = slices.DeleteFunc(slices.Clone(task.QualifiedNeeds), func(need workflowstore.TaskNeed) bool {
+		return need.Issue == "" || stepTaskNeedIssue(need.Reference) != need.Issue || hidden[need.Issue]
+	})
+	task.DependencyInputs = slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input workflowstore.TaskDependencyResult) bool {
+		return input.Issue == "" || hidden[input.Issue]
+	})
+	if task.Needs != nil {
+		needs := slices.DeleteFunc(slices.Clone(*task.Needs), func(reference string) bool {
+			if !workflowstore.IsQualifiedNeed(reference) {
+				return false
+			}
+			issue := stepTaskNeedIssue(reference)
+			return issue == "" || hidden[issue]
+		})
+		task.Needs = &needs
+	}
+}
+
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	project, _ := s.callerProject(r)
+	answer, err := s.readIssueSteps(taskDependencyContext(r.Context(), project), r.PathValue("key"), true)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) readIssueStepsV2(w http.ResponseWriter, r *http.Request) (IssueSteps, bool) {
 	key := r.PathValue("key")
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
+		return IssueSteps{}, false
+	}
+	answer, err := s.readIssueSteps(r.Context(), key, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return IssueSteps{}, false
+	}
+	return answer, true
+}
+
+func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
+	query := v2Query[issueStepsV2Query](r)
+	var shape readShape
+	shape.page(query.pageQuery)
+	noteReadShape(r.Context(), shape)
+	answer, ok := s.readIssueStepsV2(w, r)
+	if !ok {
 		return
 	}
-	if len(steps) == 0 {
-		var held bool
-		if err := s.deps.Store.Pool.QueryRow(r.Context(),
-			`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !held {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
+	var records []model.StepRecord
+	for _, task := range answer.Tasks {
+		records = append(records, task.Steps...)
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
+}
+
+func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
+	answer, ok := s.readIssueStepsV2(w, r)
+	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
+	query := v2Query[issueStepTasksV2Query](r)
+	WriteJSON(w, http.StatusOK, pageOf(answer.Tasks, query.pageQuery))
 }
 
 func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {

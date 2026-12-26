@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "attempts": {
+      "items": {
+        "$ref": "#/components/schemas/TaskViewAttempt"
+      },
+      "type": "array"
+    },
+    "slot": {
+      "$ref": "#/components/schemas/TaskViewSlot"
+    }
+  },
+  "required": [
+    "slot",
+    "attempts"
+  ],
+  "type": "object"
+}

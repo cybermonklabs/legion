@@ -1,0 +1,102 @@
+{
+  "properties": {
+    "attempts": {
+      "items": {
+        "$ref": "#/components/schemas/TaskViewAttempt"
+      },
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCheckSet"
+      },
+      "type": "array"
+    },
+    "children": {
+      "items": {
+        "$ref": "#/components/schemas/IssueTaskChildView"
+      },
+      "type": "array"
+    },
+    "ci_failures": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCIFailure"
+      },
+      "type": "array"
+    },
+    "defects": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDefect"
+      },
+      "type": "array"
+    },
+    "failure_rounds": {
+      "items": {
+        "$ref": "#/components/schemas/TaskFailureRound"
+      },
+      "type": "array"
+    },
+    "grants": {
+      "items": {
+        "$ref": "#/components/schemas/TaskViewGrant"
+      },
+      "type": "array"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "open": {
+      "type": "boolean"
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueTaskReference"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "plan": {
+      "$ref": "#/components/schemas/PlanRecord"
+    },
+    "project": {
+      "type": "string"
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/TaskPull"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskViewSlot"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "issue",
+    "project",
+    "revision",
+    "open",
+    "tasks",
+    "attempts",
+    "grants",
+    "checks",
+    "pull_requests",
+    "failure_rounds",
+    "defects",
+    "ci_failures",
+    "plan",
+    "parent",
+    "children"
+  ],
+  "type": "object"
+}

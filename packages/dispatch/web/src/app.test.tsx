@@ -659,6 +659,12 @@ test("project routes render the project page and a project document route", asyn
       node: graphNode({ id: "artifact-1", kind: "artifact" }),
     }),
   ];
+  const listProjectPlans = spyOn(api, "listProjectPlans").mockResolvedValue({
+    items: [],
+    limit: 50,
+    offset: 0,
+    total: 0,
+  });
   const renderRoute = (path: string) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
@@ -681,6 +687,24 @@ test("project routes render the project page and a project document route", asyn
     expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
     documents.unmount();
 
+    const finished = renderRoute("/projects/CORE/finished");
+    const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(heading).toHaveTextContent("Core");
+    await screen.findByRole("table", { name: "Finished issues" });
+    expect(screen.getByRole("tab", { name: "Finished" })).toHaveAttribute("aria-selected", "true");
+    expect(listProjectPlans).toHaveBeenCalledWith("CORE", 0, expect.any(AbortSignal));
+    finished.unmount();
+
+    listProjectPlans.mockRejectedValue(
+      new ApiError(404, { code: "PROJECT_NOT_FOUND", error: "project not found" })
+    );
+    const hidden = renderRoute("/projects/CORE/finished");
+    const hiddenHeading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(hiddenHeading).toHaveTextContent("Page not found");
+    expect(screen.queryByRole("tab", { name: "Finished" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    hidden.unmount();
+
     const document = renderRoute("/projects/CORE/documents/design-notes");
     await screen.findByTestId("artifact-header");
     expect(screen.getByRole("link", { name: "Project CORE" })).toHaveAttribute(
@@ -689,6 +713,7 @@ test("project routes render the project page and a project document route", asyn
     );
     document.unmount();
   } finally {
+    listProjectPlans.mockRestore();
     for (const read of documentReads) read.mockRestore();
     listProjectArchitectureSources.mockRestore();
     getInbox.mockRestore();

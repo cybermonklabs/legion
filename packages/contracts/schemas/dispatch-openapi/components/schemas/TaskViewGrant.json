@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "readiness_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "team_project": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "attempt",
+    "team_run",
+    "request_id",
+    "team_project",
+    "readiness_revision"
+  ],
+  "type": "object"
+}

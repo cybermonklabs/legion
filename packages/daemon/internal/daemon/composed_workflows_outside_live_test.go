@@ -198,6 +198,8 @@ func newComposedOutside(t *testing.T, name string) *composedOutside {
 		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			mintedToken(w, "composed-workflow-app-token", readPermissions)
+		case req.Method == http.MethodGet && req.URL.Path == "/installation/repositories":
+			_, _ = io.WriteString(w, `{"total_count":2,"repositories":[{"full_name":"example-org/source","default_branch":"main"},{"full_name":"example-org/contributor","default_branch":"main"}]}`)
 		case req.Method == http.MethodGet && (req.URL.Path == "/repos/"+composedSourceRepo+"/actions/workflows" ||
 			req.URL.Path == "/repos/example-org/contributor/actions/workflows"):
 			w.Header().Set("Content-Type", "application/json")

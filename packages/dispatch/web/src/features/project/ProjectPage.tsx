@@ -3,9 +3,11 @@ import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
+import { ApiError } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
@@ -44,6 +46,7 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
+import { type FinishedIssuePage, ProjectFinishedIssues } from "./ProjectFinishedIssues";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -55,12 +58,55 @@ const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: 
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
   { id: "documents", label: "Documents" },
+  { id: "finished", label: "Finished" },
   { id: "access", label: "Access" },
 ];
 
 type IssueView = "list" | "board";
 
 export function ProjectPage(): ReactNode {
+  const address = usePageAddress();
+  const route = parseProjectPath(address.pathname, address.search);
+  if (route?.kind === "finished") {
+    return <FinishedProjectPage key={route.project} project={route.project} />;
+  }
+  return <ProjectPageContent />;
+}
+
+function FinishedProjectPage({ project }: { project: string }): ReactNode {
+  const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
+  const options = projectPlansQuery(project, request.offset);
+  // A page visit must not use a response that was authorized for an earlier request.
+  const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
+  const denied =
+    query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
+  useDocumentTitle("Finished · Dispatch", !denied && !query.isSuccess);
+  if (denied) {
+    return <NotFoundPage />;
+  }
+  if (query.isSuccess) {
+    return (
+      <ProjectPageContent
+        finishedPages={{
+          page: query.data,
+          setOffset: (offset) => setRequest({ id: crypto.randomUUID(), offset }),
+        }}
+      />
+    );
+  }
+  if (query.isError) {
+    return (
+      <QueryError
+        message="Could not load this project's finished issues."
+        onRetry={() => void query.refetch()}
+        retrying={query.isFetching}
+      />
+    );
+  }
+  return <p className={textMutedOnCanvas}>Loading project…</p>;
+}
+
+function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePage }): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -335,6 +381,18 @@ export function ProjectPage(): ReactNode {
       >
         {activeTab === "access" ? (
           <ProjectAccessPanel key={route.project} project={route.project} />
+        ) : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "finished"}
+        aria-labelledby="project-finished-tab"
+        className="mt-3"
+        hidden={activeTab !== "finished"}
+        id="project-finished-panel"
+        role="tabpanel"
+      >
+        {activeTab === "finished" && finishedPages !== undefined ? (
+          <ProjectFinishedIssues {...finishedPages} />
         ) : null}
       </div>
     </section>

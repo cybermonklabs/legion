@@ -3553,6 +3553,16 @@
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1/close",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
         }
       ],
       "outcome": "result",

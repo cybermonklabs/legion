@@ -16,7 +16,7 @@ read_require_dispatch
 read_dispatch plans --project "$project" --since 1970-01-01T00:00:00Z
 
 awk -v project="$project" -v issue="$issue" '
-  function unknown(why) { print "UNKNOWN: " why; status = 2; exit }
+  function unknown(why) { print "UNKNOWN: " why; status = 2; exit status }
   # ratingsOf reads the ratings text of one line: the number of ratings it lists, 0 for `none`,
   # and -1 when it is no list of ratings: each is a whole number, `/`, the top of the scale and a
   # JSON string. Dispatch refuses a rating off the scale, so the number is read as the form alone.
@@ -53,8 +53,14 @@ awk -v project="$project" -v issue="$issue" '
   }
   NF == 0 { next }
   {
+    if ($1 !~ ("^" project "-[0-9]+$") || $2 != "closed" ||
+        ($4 != "plan" && ($4 != "run" || $5 !~ /^[0-9]+$/ || $6 != "plan"))) unknown("the line is no finished issue: " $0)
+    finished++
+    if ($1 != issue) next
+    found++
+    if ($4 == "run") { task_plan = 1; next }
     line = $0
-    if ($2 != "closed" || $4 != "plan" || !match(line, / time (-|[0-9]+h[0-9]+m) failed steps [0-9]+ on set model (-|[0-9]+) off (-|[0-9]+) unknown (-|[0-9]+)( fixes [0-9]+)?( variant [a-z0-9-]+\/[a-z0-9-]+)?$/)) unknown("the line is no finished issue: " line)
+    if (!match(line, / time (-|[0-9]+h[0-9]+m) failed steps [0-9]+ on set model (-|[0-9]+) off (-|[0-9]+) unknown (-|[0-9]+)( fixes [0-9]+)?( variant [a-z0-9-]+\/[a-z0-9-]+)?$/)) unknown("the line is no finished issue: " line)
     tail = substr(line, RSTART + 1)
     lead = length($1 " closed " $3 " plan ")
     middle = substr(line, lead + 1, RSTART - lead - 1)
@@ -65,9 +71,6 @@ awk -v project="$project" -v issue="$issue" '
     ratings = substr(middle, RLENGTH + 1)
     rated = ratingsOf(ratings)
     if (rated < 0) unknown("the line is no finished issue: " line)
-    finished++
-    if ($1 != issue) next
-    found++
     split(tail, parts, " ")
     spent = parts[2]
     failed = parts[5]
@@ -76,9 +79,6 @@ awk -v project="$project" -v issue="$issue" '
     if (reasonless) faults[++count] = issue " lists a rating with no reason: " line
     if (spent == "-") spent = "unknown"
     said = "plan " plan ", ratings " ratings ", time " spent ", failed steps " failed
-    # The tail is `time <t> failed steps <n> on set model <on> off <off> unknown <unknown>`, then
-    # ` fixes <n>` where the line holds the count, then ` variant <experiment>/<variant>` where the
-    # line names one: the variant is the word after the word `variant`.
     if (match(tail, / variant /)) said = said ", variant " substr(tail, RSTART + RLENGTH)
   }
   END {
@@ -88,6 +88,7 @@ awk -v project="$project" -v issue="$issue" '
     if (found > 1) faults[++count] = "the read lists " issue " " found " times"
     for (i = 1; i <= count; i++) print "FAIL: " faults[i]
     if (count) exit 1
+    if (task_plan) unknown(issue " uses a task plan")
     print "PASS: " issue ": " said
   }
 ' <<<"$read_out"

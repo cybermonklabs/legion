@@ -214,6 +214,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       actor,
     }),
   listSteps: (client) => client.listSteps("DSP-1"),
+  getVerifiedClose: (client) => client.getVerifiedClose("DSP-1"),
   listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
   listProjectPlans: (client) =>
     client.listProjectPlans("DSP", {

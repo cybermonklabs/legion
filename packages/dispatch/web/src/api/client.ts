@@ -8,6 +8,7 @@ import {
   type GitHubSnippetRead,
   type IdempotencyLandedCode,
   type InboxThreadKind,
+  type IssueSteps,
   type MessageThreadPage,
 } from "@legion/contracts/dispatch-api";
 import {
@@ -44,7 +45,12 @@ import {
   WEB_CAPABILITY_DOCUMENT_DELETE,
   WEB_CAPABILITY_SEND_AT_COMMIT,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import {
+  type CommentBodyInput,
+  type CommentBodyV2,
+  type VerifiedCloseState,
+  VerifiedCloseStateSchema,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -1588,6 +1594,15 @@ export class DispatchApiClient {
     return this.read("/api/v2/projects/{key}/labels", { key });
   }
 
+  listProjectPlans(key: string, offset: number, signal?: AbortSignal) {
+    return this.read(
+      "/api/v2/projects/{key}/plans",
+      { key },
+      { offset },
+      { signal, cache: "no-store" }
+    );
+  }
+
   getSessionAskCounts() {
     return this.read("/api/v1/me/asks/by-session", {});
   }
@@ -1957,8 +1972,24 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs", { key });
   }
 
-  listSteps(key: string) {
+  listSteps(key: string): Promise<IssueSteps> {
     return this.read("/api/v1/issues/{key}/steps", { key });
+  }
+
+  async getVerifiedClose(key: string, signal?: AbortSignal): Promise<VerifiedCloseState | null> {
+    try {
+      const answer = await this.json<unknown>(`/api/v2/issues/${encodeURIComponent(key)}/close`, {
+        signal,
+      });
+      const state = VerifiedCloseStateSchema.parse(answer);
+      if (state.issue !== key || (state.request !== null && state.request.issue !== key)) {
+        throw new Error("Dispatch returned close state for a different issue.");
+      }
+      return state;
+    } catch (error) {
+      if (isNoRoute(error) || isNotOfferedYet(error)) return null;
+      throw error;
+    }
   }
 
   getHandoff(id: string) {

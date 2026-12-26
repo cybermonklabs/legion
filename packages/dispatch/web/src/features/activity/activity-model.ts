@@ -342,6 +342,10 @@ function describe(
     }
     case "result.retracted":
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
+    case "result.superseded": {
+      const { result_id, supersedes, check_block_id, commit_sha } = event.payload;
+      return `recorded that result ${result_id} supersedes result ${supersedes} for check ${check_block_id} at ${commit_sha}`;
+    }
     case "check.state_changed":
       return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed": {
@@ -361,6 +365,8 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    case "workflow.report.accepted":
+      return `reported on task attempt ${event.payload.run}`;
     case "workflow.task.changed":
       return `updated task ${event.payload.task}`;
     case "workflow.wait.acknowledged":

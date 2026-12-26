@@ -1,0 +1,5 @@
+kind: Added
+body: The dispatch steps command shows current task custody and historical reports. The dispatch plans command shows recorded plans and combines task attempts with legacy steps in its failure and fix counts.
+time: 2026-12-25T05:14:39Z
+custom:
+  Issue: INFRA-3570

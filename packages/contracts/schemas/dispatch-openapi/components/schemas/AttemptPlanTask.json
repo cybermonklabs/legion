@@ -1,0 +1,99 @@
+{
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "attesters": {
+      "items": {
+        "$ref": "#/components/schemas/PlanAttester"
+      },
+      "type": "array"
+    },
+    "attests": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "child_issue": {
+      "type": "string"
+    },
+    "dependency_inputs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDependencyResult"
+      },
+      "type": "array"
+    },
+    "fixes_defect": {
+      "type": "string"
+    },
+    "guidance": {
+      "$ref": "#/components/schemas/PlanTaskGuidance"
+    },
+    "id": {
+      "type": "string"
+    },
+    "merges": {
+      "type": "boolean"
+    },
+    "model": {
+      "type": "string"
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "pull_request": {
+      "type": "integer"
+    },
+    "qualified_needs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskNeed"
+      },
+      "type": "array"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "role_prompt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "steps": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "text": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "workspace": {
+      "enum": [
+        "issue",
+        "worktree",
+        "pod"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "guidance",
+    "role_prompt"
+  ],
+  "type": "object"
+}

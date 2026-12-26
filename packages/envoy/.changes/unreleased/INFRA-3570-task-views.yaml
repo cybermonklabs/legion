@@ -1,0 +1,5 @@
+kind: Added
+body: The Dispatch Steps view shows task custody, attempts and authored reports. The project Delivery view lists finished issues with their recorded plans, time, failures, fixes and retro ratings.
+time: 2026-12-25T05:14:39Z
+custom:
+  Issue: INFRA-3570

@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "attests": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "attempt",
+    "attests"
+  ],
+  "type": "object"
+}

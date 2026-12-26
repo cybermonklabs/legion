@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "task_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "task_key"
+  ],
+  "type": "object"
+}

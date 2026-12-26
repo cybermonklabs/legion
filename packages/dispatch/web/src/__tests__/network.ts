@@ -66,6 +66,16 @@ const shellHandlers: RequestHandler[] = [
     () =>
       new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
   ),
+  http.get("/api/v2/issues/:key/close", ({ request }) =>
+    Response.json(
+      {
+        code: "NO_ROUTE",
+        error: `no route for GET ${new URL(request.url).pathname}`,
+        hint: "GET /api/v2 lists every route",
+      },
+      { status: 404 }
+    )
+  ),
   http.get("/api/v1/issues/:key/artifacts/:slug/text", () =>
     Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
   ),

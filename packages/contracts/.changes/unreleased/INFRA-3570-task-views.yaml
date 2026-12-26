@@ -1,0 +1,5 @@
+kind: Added
+body: The Dispatch Steps and Plans responses expose recorded task attempts and finished work summaries. Clients recognize the existing task and report events used to refresh these reads.
+time: 2026-12-25T05:14:39Z
+custom:
+  Issue: INFRA-3570

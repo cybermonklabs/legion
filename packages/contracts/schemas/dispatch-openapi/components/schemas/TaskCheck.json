@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "ci_case": {
+      "type": "string"
+    },
+    "event_cursor": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "state",
+    "reason",
+    "event_cursor"
+  ],
+  "type": "object"
+}

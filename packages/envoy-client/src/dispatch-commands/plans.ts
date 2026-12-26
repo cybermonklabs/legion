@@ -9,8 +9,10 @@ function planText(plan: PlanRecord | null | undefined): string {
   if (plan === undefined) return `plan ${leftOutWords(undefined)}`;
   if (plan === null) return "plan none";
   const tasks = plan.tasks ?? [];
-  const first = tasks[0]?.steps ?? [];
-  return `plan ${plan.source} (${tasks.length} tasks: ${first.length === 0 ? "-" : first.join(" ")})`;
+  const roles = tasks.flatMap((task) => (task.role ? [`${task.id}:${task.role}`] : []));
+  const steps = tasks[0]?.steps ?? [];
+  const work = roles.length > 0 ? roles : steps;
+  return `plan ${plan.source} (${tasks.length} tasks: ${work.length === 0 ? "-" : work.join(" ")})`;
 }
 
 function ratingsText(ratings: readonly PlanRating[] | null | undefined): string {
@@ -33,19 +35,30 @@ function setModelStepsText(counts: SetModelSteps | undefined): string {
 
 function issueLine(issue: FinishedIssue): string {
   const fixes: number | undefined = issue.fixes;
-  const plan: PlanRecord | null | undefined = issue.plan;
   const ratings: readonly PlanRating[] | null | undefined = issue.ratings;
   const seconds: number | null | undefined = issue.duration_seconds;
   const failed: number | undefined = issue.failed_steps;
+  const plans = issue.plans ?? (issue.plan ? [issue.plan] : []);
+  const taskForm = plans.some((plan) => plan.tasks?.some((task) => task.role));
+  const selection = taskForm
+    ? plans
+        .map((plan) => {
+          const version = plan.version == null ? "" : ` version ${plan.version}`;
+          return `run ${plan.generation} ${planText(plan)}${version}`;
+        })
+        .join(" | ")
+    : planText(issue.plan);
   return [
     issue.issue,
     "closed",
     issue.closed_at,
-    planText(plan),
+    selection,
     ratingsText(ratings),
     timeText(seconds),
-    "failed steps",
-    orLeftOut(failed, undefined),
+    ...(taskForm && issue.attempts !== undefined ? ["attempts", issue.attempts] : []),
+    ...(taskForm && issue.failures !== undefined
+      ? ["failures", issue.failures]
+      : ["failed steps", orLeftOut(failed, undefined)]),
     setModelStepsText(issue.set_model_steps),
     ...(fixes === undefined ? [] : ["fixes", fixes]),
     ...(issue.experiment == null || issue.variant == null
@@ -78,7 +91,8 @@ export async function plansCommand(context: CommandContext): Promise<DispatchToo
   });
   const finished = read.issues ?? [];
   const planned = finished.filter(
-    (issue) => issue.plan !== null || (issue.ratings ?? []).length > 0
+    (issue) =>
+      (issue.plans ?? []).length > 0 || issue.plan !== null || (issue.ratings ?? []).length > 0
   );
   const listed = planned.slice(0, DISPATCH_PLANS_DEFAULT_COUNT);
   const header =

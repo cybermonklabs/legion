@@ -77,14 +77,8 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 		return answer, err
 	}
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key)
+		workflow, facts, err := readTaskWorkflowState(ctx, tx, key)
 		if err != nil {
-			return err
-		}
-		if err := applyTaskApprovalReadiness(ctx, tx, workflow); err != nil {
-			return err
-		}
-		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
 			return err
 		}
 		answer.TaskWorkflow = workflow
@@ -95,10 +89,7 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 			plan := planRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
-		answer.workflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
-		if err != nil {
-			return err
-		}
+		answer.workflowIssueFacts = facts
 		if caller != nil {
 			answer.Approval, err = readWorkflowApproval(ctx, tx, key)
 			if err != nil {
@@ -123,6 +114,21 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 		return nil
 	})
 	return answer, err
+}
+
+func readTaskWorkflowState(ctx context.Context, tx pgx.Tx, key string) (*workflowstore.TaskWorkflow, workflowIssueFacts, error) {
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key)
+	if err != nil {
+		return nil, workflowIssueFacts{}, err
+	}
+	if err := applyTaskApprovalReadiness(ctx, tx, workflow); err != nil {
+		return nil, workflowIssueFacts{}, err
+	}
+	if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
+		return nil, workflowIssueFacts{}, err
+	}
+	facts, err := readWorkflowIssueFacts(ctx, tx, workflow)
+	return workflow, facts, err
 }
 
 type taskCloseInput struct {

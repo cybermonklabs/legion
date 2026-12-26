@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { IssueSteps, StepRecord } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -237,6 +238,212 @@ const config = {
 };
 
 const STEPS_PATH = "/api/v1/issues/LEG-1/steps";
+const CLOSE_PATH = "/api/v2/issues/LEG-1/close";
+const refusedClose = {
+  issue: "LEG-1",
+  request_id: "820185a5-584d-46f0-844e-139e39416886",
+  expected_revision: 10,
+  actor: { kind: "session", id: "close-request-author" },
+  outcome: "refused",
+  code: "CLOSE_CHECK_FAILED",
+  reason: "The earlier check failed.",
+  revision: 11,
+  answered_at: "2026-11-16T12:00:00Z",
+};
+
+function serveSteps(answer: IssueSteps, close?: Response): FakeDispatchOptions {
+  return {
+    handler: (call) => {
+      if (call.method === "GET" && call.url.pathname === STEPS_PATH) {
+        return Response.json(answer);
+      }
+      if (call.method === "GET" && call.url.pathname === CLOSE_PATH && close !== undefined) {
+        return close.clone();
+      }
+      return Response.json(
+        {
+          code: "NO_ROUTE",
+          error: `no route for ${call.method} ${call.url.pathname}`,
+          hint: "GET /api/v2 lists every route",
+        },
+        { status: 404 }
+      );
+    },
+  };
+}
+
+function taskSteps(open = true): IssueSteps {
+  return {
+    issue: "LEG-1",
+    tasks: [],
+    task_workflow: {
+      issue: "LEG-1",
+      project: "LEG",
+      revision: 12,
+      open,
+      plan: {
+        id: "task-plan",
+        issue: "LEG-1",
+        source: "default",
+        generation: 1,
+        artifact_id: null,
+        version: null,
+        tasks: [],
+      },
+      tasks: [],
+      attempts: [],
+      grants: [],
+      checks: [],
+      pull_requests: [],
+      failure_rounds: [],
+      defects: [],
+      ci_failures: [],
+    },
+  };
+}
+
+test("dispatch steps shows a failed verification beside the tester's original pass", async () => {
+  const answer = taskSteps();
+  const workflow = answer.task_workflow;
+  if (workflow === undefined) throw new Error("the test needs a task workflow");
+  const task = "verify";
+  const attempt = "tester-attempt";
+  const definition = {
+    id: task,
+    role: "tester",
+    type: "testing",
+    needs: [],
+    attesters: [],
+    guidance: { skills: "", docs: "" },
+    role_prompt: null,
+  };
+  const report = {
+    id: "tester-report",
+    issue: answer.issue,
+    run: attempt,
+    launch: 1,
+    session: "tester-session",
+    status: "accepted" as const,
+    summary: "The parser passed the manual test",
+    body: "",
+    verdict: "pass",
+  };
+  const { result } = await readSteps({
+    ...answer,
+    task_workflow: {
+      ...workflow,
+      plan: { ...workflow.plan, tasks: [definition] },
+      tasks: [
+        {
+          id: task,
+          key: task,
+          attempt,
+          readiness_revision: 1,
+          role: definition.role,
+          cancelled: false,
+          ready: false,
+          launch_ready: false,
+          requires_delivery: false,
+          produces_work: false,
+        },
+      ],
+      attempts: [
+        {
+          id: attempt,
+          issue: answer.issue,
+          task,
+          task_key: task,
+          definition,
+          decision: "fail",
+          current: true,
+          pass_stands: false,
+          delivered: false,
+          inputs: [],
+          launches: [],
+          reports: [report],
+          independent_for: [],
+          findings: [],
+        },
+      ],
+    },
+  });
+  expect(result.text).toMatch(/Current attempt tester-attempt on LEG-1[\s\S]*^    Failed$/mu);
+  expect(result.text).toContain("accepted report tester-report by tester-session");
+  expect(result.text).toContain("Verdict pass");
+  expect(result.text).not.toContain("Pass stands");
+});
+
+test("verified close in dispatch steps reports blockers and the earlier refusal separately", async () => {
+  const answer = taskSteps();
+  const dispatch = fakeDispatchFetch(
+    serveSteps(
+      answer,
+      Response.json({
+        issue: "LEG-1",
+        revision: 12,
+        state: "open",
+        disposition: null,
+        blockers: [
+          { rule: "CLOSE_CHILD_OPEN", keys: ["LEG-7"], count: 2, private_key: "HIDDEN-9" },
+          { rule: "CLOSE_CHECK_PENDING", keys: [], count: 1 },
+        ],
+        request: { ...refusedClose, private_reason: "Private explanation" },
+      })
+    )
+  );
+  const result = await runSteps(dispatch);
+  expect(result.text).toMatch(/CLOSE_CHILD_OPEN.*2.*LEG-7/u);
+  expect(result.text).toMatch(/CLOSE_CHECK_PENDING.*1/u);
+  const request = result.text.split("\n").find((line) => line.includes("CLOSE_CHECK_FAILED"));
+  expect(request).toContain("Refused");
+  expect(request).toContain("close-request-author");
+  expect(request).toContain(refusedClose.request_id);
+  expect(request).toContain("revision 11");
+  expect(request).toContain(refusedClose.answered_at);
+  expect(request).toContain("The earlier check failed.");
+  expect(result.text).not.toMatch(/Private explanation|HIDDEN-9/u);
+  expect(result.details).toEqual({
+    ...answer,
+    verified_close: {
+      issue: "LEG-1",
+      revision: 12,
+      state: "open",
+      disposition: null,
+      blockers: [
+        { rule: "CLOSE_CHILD_OPEN", keys: ["LEG-7"], count: 2 },
+        { rule: "CLOSE_CHECK_PENDING", keys: [], count: 1 },
+      ],
+      request: refusedClose,
+    },
+  });
+  expect(dispatch.paths).toEqual([STEPS_PATH, CLOSE_PATH]);
+});
+
+test("verified close in dispatch steps keeps old-server text and structured output", async () => {
+  const dispatch = fakeDispatchFetch(serveSteps({ issue: "LEG-1", tasks: [] }));
+  const result = await runSteps(dispatch);
+  expect(result.text).toBe("LEG-1: 0 steps in 0 tasks");
+  expect(result.details).toEqual({ issue: "LEG-1", tasks: [] });
+  expect(dispatch.paths).toEqual([STEPS_PATH, CLOSE_PATH]);
+});
+
+test("verified close in dispatch steps reports an unavailable read alongside the original steps", async () => {
+  const tasks = [{ task: "default", needs: null, document: null, steps: [implementer] }];
+  const answer = { ...taskSteps(), tasks };
+  const dispatch = fakeDispatchFetch(
+    serveSteps(
+      answer,
+      Response.json({ code: "UNAVAILABLE", error: "Close state unavailable" }, { status: 503 })
+    )
+  );
+  const result = await runSteps(dispatch);
+  expect(result.text).toContain("Verified close is unavailable.");
+  expect(result.text).toContain("LEG-1: 1 steps in 1 tasks");
+  expect(result.text).toContain("implementer implementation attempt 1");
+  expect(result.text).not.toMatch(/Closed (with|without) verification/u);
+  expect(result.details).toEqual(answer);
+  expect(dispatch.paths).toEqual([STEPS_PATH, CLOSE_PATH]);
+});
 
 function runSteps(dispatch: FakeDispatchFetch) {
   return executeDispatchTool({
@@ -256,7 +463,7 @@ function runSteps(dispatch: FakeDispatchFetch) {
 }
 
 async function readSteps(answer: IssueSteps) {
-  const dispatch = fakeDispatchFetch({ routes: { [STEPS_PATH]: answer } });
+  const dispatch = fakeDispatchFetch(serveSteps(answer));
   const result = await runSteps(dispatch);
   return {
     result,
@@ -274,7 +481,7 @@ describe("dispatch steps", () => {
 
     const { result, requests } = await readSteps(answer);
 
-    expect(requests).toEqual([`GET ${STEPS_PATH}`]);
+    expect(requests).toEqual([`GET ${STEPS_PATH}`, `GET ${CLOSE_PATH}`]);
     expect(result.text).toBe(
       [
         "LEG-1: 2 steps in 1 tasks",
@@ -870,6 +1077,148 @@ describe("dispatch steps", () => {
     );
   });
 
+  function planningEvidence(issue: string) {
+    const id = `${issue}-planner-attempt`;
+    const session = `${issue}-planner-session`;
+    return {
+      slot: {
+        id: "@plan",
+        key: "@plan",
+        attempt: id,
+        readiness_revision: 2,
+        cancelled: false,
+        ready: false,
+        launch_ready: false,
+        requires_delivery: false,
+        produces_work: false,
+      },
+      attempts: [
+        {
+          id,
+          issue,
+          task: "@plan",
+          task_key: "@plan",
+          definition: {
+            id: "@plan",
+            role: "planner",
+            guidance: { skills: "", docs: "" },
+            role_prompt: null,
+          },
+          inputs: [],
+          launches: [
+            {
+              number: 1,
+              session,
+              retired: false,
+              placement: {
+                workspace: "worktree" as const,
+                place_key: "planner-worktree",
+                repository: "acme/widgets",
+                revision: HEAD_X,
+              },
+            },
+          ],
+          reports: [
+            {
+              id: `${issue}-planner-report`,
+              issue,
+              run: id,
+              launch: 1,
+              session,
+              summary: `Plan notes for ${issue}`,
+              status: "accepted" as const,
+              commit: HEAD_Y,
+              body: "{}",
+            },
+          ],
+          current: true,
+          pass_stands: false,
+          delivered: false,
+          independent_for: [],
+          findings: [],
+        },
+      ],
+    };
+  }
+
+  function expectPlannerEvidence(text: string, issue: string) {
+    expect(text).toContain(`Current attempt ${issue}-planner-attempt on ${issue}`);
+    expect(text).toContain("Role planner");
+    expect(text).toContain(`session ${issue}-planner-session at acme/widgets ${HEAD_X}`);
+    expect(text).toContain(`accepted report ${issue}-planner-report by ${issue}-planner-session`);
+    expect(text).toContain(`Revision ${HEAD_Y}`);
+  }
+
+  test("planner-only Steps renders planner attempt evidence", async () => {
+    const planning = planningEvidence("LEG-1");
+    const plannerOnly = { issue: "LEG-1", tasks: [], planning };
+    const { result: planner } = await readSteps(plannerOnly);
+    expect(planner.text).toContain("Planning @plan · Held");
+    expectPlannerEvidence(planner.text, "LEG-1");
+    expect(planner.details).toEqual({ issue: "LEG-1", tasks: [], planning });
+  });
+
+  test("the legacy Steps formatter with planner history remains positional", async () => {
+    const planning = planningEvidence("LEG-1");
+
+    const legacy = {
+      issue: "LEG-1",
+      tasks: [{ task: "default", needs: null, document: null, steps: [implementer] }],
+    };
+    const { result: before } = await readSteps(legacy);
+    const legacyWithPlanner = { ...legacy, planning };
+    const { result: withPlanner } = await readSteps(legacyWithPlanner);
+    expect(withPlanner.text).toBe(before.text);
+    expect(withPlanner.details).toEqual({ issue: "LEG-1", tasks: legacy.tasks, planning });
+  });
+
+  test("dispatch steps shows planner attempt evidence for a bound child without a work plan", async () => {
+    const definition = {
+      id: "outside",
+      role: "implementer",
+      guidance: { skills: "", docs: "" },
+      role_prompt: null,
+      needs: null,
+      attesters: null,
+      child_issue: "LEG-7",
+    };
+    const child = {
+      issue: "LEG-7",
+      status: "in_progress",
+      open: true,
+      labeled: false,
+      task_key: "outside",
+      workflow: null,
+      planning: planningEvidence("LEG-7"),
+    };
+    const answer = taskSteps();
+    const workflow = answer.task_workflow;
+    if (workflow === undefined) throw new Error("the delegated task needs a workflow");
+    const { result, requests } = await readSteps({
+      ...answer,
+      task_workflow: {
+        ...workflow,
+        plan: { ...workflow.plan, tasks: [definition] },
+        tasks: [
+          {
+            id: "outside",
+            key: "outside",
+            readiness_revision: 1,
+            cancelled: false,
+            ready: false,
+            launch_ready: false,
+            requires_delivery: false,
+            produces_work: true,
+          },
+        ],
+        children: [child],
+      },
+    });
+    expect(result.text).toContain("Child LEG-7");
+    expectPlannerEvidence(result.text, "LEG-7");
+    expect(requests).toEqual([`GET ${STEPS_PATH}`, `GET ${CLOSE_PATH}`]);
+  });
+
   test("an issue with no plan and no step prints 0 steps in 0 tasks", async () => {
     for (const answer of [
       { issue: "LEG-1", tasks: [] },
@@ -983,7 +1332,7 @@ describe("dispatch steps on the command line", () => {
       ["steps", "LEG-1"],
     ]) {
       const label = argv.join(" ");
-      const server = dispatchServing({ routes: { [STEPS_PATH]: answer } });
+      const server = dispatchServing(serveSteps(answer));
 
       const { code, stdout } = await run(server, argv);
 
@@ -991,7 +1340,7 @@ describe("dispatch steps on the command line", () => {
       expect(
         server.reads.map((url) => url.pathname),
         label
-      ).toEqual([STEPS_PATH]);
+      ).toEqual([STEPS_PATH, CLOSE_PATH]);
       expect(stdout, label).toContain(
         [
           "LEG-1: 2 steps in 1 tasks",
@@ -1002,8 +1351,458 @@ describe("dispatch steps on the command line", () => {
     }
   });
 
+  test("both positional readers accept legacy formatter output with a verified close", async () => {
+    const model = "anthropic/claude-opus-5";
+    const runRecord = {
+      ...implementer,
+      step: 1,
+      model,
+      set_model: model,
+      answers: [{ model, calls: 1 }],
+      experiment: "rollout",
+      variant: "control",
+    };
+    const steps = {
+      issue: "LEG-1",
+      tasks: [
+        {
+          task: "default",
+          document: null,
+          needs: null,
+          steps: [runRecord, ratedRetro, mergedByGitHub],
+        },
+      ],
+    } satisfies IssueSteps;
+    const close = {
+      issue: "LEG-1",
+      revision: 12,
+      state: "closed",
+      disposition: "verified",
+      blockers: [],
+      request: { ...refusedClose, outcome: "closed", code: null, reason: "", revision: 12 },
+    };
+    const routes = {
+      [STEPS_PATH]: steps,
+      [CLOSE_PATH]: close,
+      "/api/v1/projects/LEG/plans": {
+        project: "LEG",
+        issues: [
+          {
+            issue: "LEG-1",
+            closed_at: mergedByGitHub.ended_at,
+            plan: {
+              source: "default",
+              tasks: [{ id: "default", steps: ["implementer"] }],
+            },
+            ratings: [],
+            duration_seconds: 10_800,
+            failed_steps: 0,
+            set_model_steps: { on: 1, off: 0, unknown: 1 },
+          },
+        ],
+      },
+    };
+    const server = dispatchServing({ routes });
+    const formattedSteps = await run(server, ["steps", "--issue", "LEG-1"]);
+    const formattedPlans = await run(server, [
+      "plans",
+      "--project",
+      "LEG",
+      "--since",
+      "1970-01-01T00:00:00Z",
+    ]);
+    expect(formattedSteps.code).toBe(0);
+    expect(formattedPlans.code).toBe(0);
+    expect(server.reads.map((url) => url.pathname)).toContain(CLOSE_PATH);
+    const structured = await runSteps(fakeDispatchFetch({ routes }));
+    expect(structured.details).toEqual({ ...steps, verified_close: close });
+
+    const stepsPath = join(stateDir, "steps.txt");
+    const transcriptPath = join(stateDir, "transcript.jsonl");
+    const agentsPath = join(stateDir, "agents.json");
+    const logPath = join(stateDir, "daemon.jsonl");
+    writeFileSync(stepsPath, formattedSteps.stdout);
+    writeFileSync(join(stateDir, "plans.txt"), formattedPlans.stdout);
+    writeFileSync(
+      join(stateDir, "dispatch"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  steps|plans) cat -- "$STEPS_READER_FIXTURE/$1.txt" ;;
+  *) exit 2 ;;
+esac
+`,
+      { mode: 0o700 }
+    );
+    writeFileSync(
+      transcriptPath,
+      JSON.stringify({
+        type: "message",
+        timestamp: "2026-11-16T09:15:00Z",
+        message: { role: "assistant", provider: "anthropic", model: "claude-opus-5" },
+      })
+    );
+    writeFileSync(
+      agentsPath,
+      JSON.stringify({
+        [runRecord.agent]: { harness: "omp", transcript: transcriptPath, setModel: model },
+      })
+    );
+    const read = {
+      msg: "workflow: a step used a read of its agent's calls",
+      issue: "LEG-1",
+      task: "default",
+      kind: "step",
+      place: 1,
+      startedAt: runRecord.started_at,
+      claim: runRecord.agent,
+      generation: 1,
+      final: false,
+    };
+    writeFileSync(
+      logPath,
+      [
+        JSON.stringify({ ...read, side: "start", readAt: runRecord.started_at }),
+        JSON.stringify({ ...read, side: "end", readAt: runRecord.ended_at, endedBy: "agent" }),
+      ].join("\n")
+    );
+    const scripts = resolve(import.meta.dir, "../../../../scripts/e2e");
+    const records = Bun.spawnSync(["bash", join(scripts, "step-records-read.sh"), "LEG-1"], {
+      env: {
+        ...process.env,
+        PATH: `${stateDir}:${process.env.PATH ?? ""}`,
+        STEPS_READER_FIXTURE: stateDir,
+      },
+    });
+    const models = Bun.spawnSync([
+      process.execPath,
+      join(scripts, "lib/step-models-check.ts"),
+      "--steps",
+      "LEG-1",
+      stepsPath,
+      "--daemon-log",
+      logPath,
+      "--agents",
+      agentsPath,
+    ]);
+    const recordText = new TextDecoder().decode(records.stdout);
+    const modelText = new TextDecoder().decode(models.stdout);
+    expect([records.exitCode, models.exitCode], `${recordText}\n${modelText}`).toEqual([0, 0]);
+    expect(recordText).toContain("PASS: LEG-1: 3 records; steps 1 to 1");
+    expect(modelText).toContain("c-real: PASS");
+  });
+
+  test.each([
+    ["verified", "Closed with verification"],
+    ["ordinary", "Closed without verification"],
+  ] as const)(
+    "verified close in dispatch steps distinguishes %s closure",
+    async (disposition, label) => {
+      const answer = taskSteps(false);
+      const server = dispatchServing(
+        serveSteps(
+          answer,
+          Response.json({
+            issue: "LEG-1",
+            revision: 12,
+            state: "closed",
+            disposition,
+            blockers: [],
+            request:
+              disposition === "verified"
+                ? { ...refusedClose, outcome: "closed", code: null, reason: "", revision: 12 }
+                : null,
+          })
+        )
+      );
+      const { code, stdout } = await run(server, ["steps", "LEG-1"]);
+      expect(code).toBe(0);
+      expect(stdout).toContain(label);
+      expect(stdout).not.toMatch(/CLOSE_CHECK_FAILED|The earlier check failed/u);
+      if (disposition === "verified") expect(stdout).toContain("Accepted");
+    }
+  );
+
+  test.each(["standing", "delivered", "older server"] as const)(
+    "the command line shows canonical Steps references, recorded task readiness and launch observations (%s)",
+    async (readiness) => {
+      const delivered = readiness === "delivered";
+      const readinessFields =
+        readiness === "older server"
+          ? {}
+          : { work_ready: true, awaiting_delivery: readiness === "standing" };
+      const planModel = "anthropic/planned-model";
+      const executionModel = "openai/observed-model";
+      const endedAt = "2026-11-16T09:30:00Z";
+      const launchFacts =
+        readiness === "older server" ? {} : { execution_model: executionModel, ended_at: endedAt };
+      const unknownLaunch = { execution_model: null, ended_at: null };
+      const definition = {
+        id: "join",
+        role: "joiner",
+        type: "joining",
+        model: planModel,
+        needs: [],
+        attesters: [],
+        guidance: { skills: "", docs: "" },
+        role_prompt: null,
+      };
+      const historical = {
+        id: "receipt-older",
+        issue: "LEG-1",
+        run: "attempt-older",
+        launch: 1,
+        session: "session-old-author",
+        summary: "Evidence from the original checkout",
+        body: "",
+        status: "historical" as const,
+        verdict: "pass",
+        recorded_at: "2026-11-16T09:31:00Z",
+      };
+      const fixLog = {
+        source: "attempt-older",
+        fix: "attempt-now",
+        round: "round-now",
+        repository: "acme/widgets",
+        head: HEAD_X,
+        check: "ci / test",
+        job_name: null,
+        serial: 2,
+        log_url: "https://github.com/acme/widgets/actions/runs/20/job/42",
+      };
+      const earlierLog = {
+        ...fixLog,
+        source: "attempt-first",
+        fix: "attempt-older",
+        round: "round-old",
+        head: HEAD_Y,
+        serial: 1,
+        log_url: "https://github.com/acme/widgets/actions/runs/10/job/21",
+      };
+      const unsafeHead = "e".repeat(40);
+      const nullHead = "d".repeat(40);
+      const unsafeLog = {
+        ...fixLog,
+        head: unsafeHead,
+        check: "ci / lint",
+        serial: 3,
+        log_url: "javascript:alert(1)",
+      };
+      const noLog = { ...fixLog, head: nullHead, check: "ci / no log", serial: 4, log_url: null };
+      const current = {
+        id: "attempt-now",
+        issue: "LEG-1",
+        task: "join",
+        task_key: "join",
+        team_run: "team-now",
+        team_project: "LEG",
+        definition,
+        inputs: [],
+        launches: [
+          {
+            number: 1,
+            session: "session-new-author",
+            retired: false,
+            ...unknownLaunch,
+            placement: {
+              workspace: "worktree" as const,
+              place_key: "current-worktree",
+              repository: "acme/widgets",
+              revision: HEAD_Y,
+            },
+          },
+        ],
+        reports: [],
+        current: true,
+        pass_stands: !delivered,
+        delivered,
+        independent_for: [],
+        findings: [],
+      };
+      const cancelledSlot = {
+        id: "docs",
+        key: "docs",
+        attempt: "last-docs-attempt",
+        team_project: "LEG",
+        team_run: "team-before-stop",
+        readiness_revision: 5,
+        cancelled: true,
+        cancel_reason: "Docs moved to the handbook.",
+        ready: false,
+        launch_ready: false,
+        requires_delivery: false,
+        produces_work: false,
+      };
+      const staleReasonSlot = {
+        ...cancelledSlot,
+        id: "tests",
+        key: "tests",
+        cancelled: false,
+        closed_at: endedAt,
+        cancel_reason: "An uncancelled slot must not publish this reason.",
+      };
+      const legacySlot = { ...cancelledSlot, id: "legacy", key: "legacy", cancel_reason: null };
+      const answer = {
+        issue: "LEG-1",
+        tasks: [],
+        task_workflow: {
+          issue: "LEG-1",
+          project: "LEG",
+          revision: 12,
+          open: true,
+          plan: {
+            id: "plan-current",
+            issue: "LEG-1",
+            generation: 1,
+            source: "default",
+            artifact_id: null,
+            version: null,
+            tasks: [definition],
+          },
+          tasks: [
+            {
+              id: "join",
+              key: "join",
+              attempt: current.id,
+              team_run: current.team_run,
+              team_project: current.team_project,
+              readiness_revision: 4,
+              cancelled: false,
+              ready: false,
+              launch_ready: true,
+              requires_delivery: true,
+              produces_work: true,
+              ...readinessFields,
+            },
+            cancelledSlot,
+            staleReasonSlot,
+            legacySlot,
+          ],
+          attempts: [
+            {
+              ...current,
+              id: "attempt-older",
+              team_run: "team-old",
+              current: false,
+              pass_stands: false,
+              delivered: false,
+              launches: [
+                { number: 1, session: historical.session, retired: true, ...launchFacts },
+                {
+                  number: 2,
+                  session: "session-retired-without-end",
+                  retired: true,
+                  ...unknownLaunch,
+                },
+                { number: 3, retired: true, ...unknownLaunch },
+              ],
+              reports: [historical],
+            },
+            { ...current, previous_attempt: "attempt-older" },
+          ],
+          grants: [],
+          checks: [],
+          pull_requests: [],
+          failure_rounds: [],
+          defects: [],
+          ci_failures: [earlierLog, fixLog, unsafeLog, noLog],
+        },
+      } satisfies IssueSteps;
+      const workflow = answer.task_workflow;
+      const relatedWorkflow = {
+        ...workflow,
+        parent: { issue: "LEG-9", task_key: "owner" },
+        children: [
+          {
+            task_key: "docs",
+            issue: "LEG-7",
+            status: "todo",
+            open: true,
+            labeled: false,
+            workflow: null,
+          },
+          {
+            task_key: "legacy",
+            workflow: {
+              ...workflow,
+              issue: "LEG-8",
+              plan: { ...workflow.plan, id: "legacy-child-plan", issue: "LEG-8" },
+              tasks: [],
+              attempts: [],
+              ci_failures: [],
+            },
+          },
+        ],
+      };
+      const server = dispatchServing(serveSteps({ ...answer, task_workflow: relatedWorkflow }));
+      const { code, stdout } = await run(server, ["steps", "LEG-1"]);
+      expect(code).toBe(0);
+      expect(stdout).toContain("Task join (join): Team LEG team-now");
+      expect(stdout).toContain("attempt-now");
+      expect(stdout).toContain("attempt-older");
+      expect(stdout).toContain("session-old-author");
+      expect(stdout).toContain("Historical");
+      expect(stdout).toContain("Evidence from the original checkout");
+      expect(stdout.includes("Work ready")).toBe(readiness !== "older server");
+      expect(stdout.includes("Awaiting delivery")).toBe(readiness === "standing");
+      expect(stdout).toMatch(/Child LEG-7\nTask tests/u);
+      expect(stdout).toMatch(/Child LEG-8\n {4}Selected default plan legacy-child-plan/u);
+      expect(stdout).toContain("Parent LEG-9");
+      expect(server.reads.map((url) => url.pathname)).toEqual([STEPS_PATH, CLOSE_PATH]);
+      const [earlier, selected] = stdout.split("Current attempt attempt-now");
+      const originalLaunch = earlier
+        ?.split("\n")
+        .find((line) => line.includes("Launch 1 (retired)"));
+      expect(originalLaunch).toBeDefined();
+      if (readiness === "older server") {
+        expect(originalLaunch).not.toMatch(/Execution model|Ended/u);
+      } else {
+        expect(originalLaunch).toContain(`Execution model ${executionModel}`);
+        expect(originalLaunch).toContain(`Ended ${endedAt}`);
+        expect(earlier).toContain(`Plan model ${planModel}`);
+      }
+      const retiredWithoutEnd = earlier
+        ?.split("\n")
+        .find((line) => line.includes("Launch 2 (retired)"));
+      expect(retiredWithoutEnd).toContain(
+        "session session-retired-without-end · End time unavailable"
+      );
+      expect(retiredWithoutEnd).not.toMatch(/\bEnded\b/u);
+      const retiredWithoutSession = earlier
+        ?.split("\n")
+        .find((line) => line.includes("Launch 3 (retired)"));
+      expect(retiredWithoutSession).toBeDefined();
+      expect(retiredWithoutSession).not.toMatch(/Ended|End time unavailable/u);
+      expect(selected).not.toMatch(/Execution model|Ended/u);
+      expect(selected).toMatch(
+        /Launch 1[^\n]+session session-new-author[^\n]+ · End time unavailable/u
+      );
+      if (readiness !== "older server") {
+        expect(originalLaunch).not.toContain("End time unavailable");
+      }
+      expect(selected).toContain(
+        `Check log "ci / test" at acme/widgets ${HEAD_X} · https://github.com/acme/widgets/actions/runs/20/job/42`
+      );
+      expect(selected).toContain(`session session-new-author at acme/widgets ${HEAD_Y}`);
+      expect(selected).not.toContain("/actions/runs/10/job/21");
+      expect(earlier).toContain(
+        `Check log "ci / test" at acme/widgets ${HEAD_Y} · https://github.com/acme/widgets/actions/runs/10/job/21`
+      );
+      expect(selected).toContain(`Check "ci / lint" at acme/widgets ${unsafeHead}`);
+      expect(selected).toContain(`Check "ci / no log" at acme/widgets ${nullHead}`);
+      expect(earlier).not.toContain("ci / no log");
+      expect(earlier).not.toContain("ci / lint");
+      expect(stdout).not.toContain("javascript:alert(1)");
+      expect(stdout).toMatch(/Task docs \(docs\): Unheld\n {2}Cancelled/u);
+      expect(stdout).toContain(`Task tests (tests): Unheld\n  Release closed ${endedAt}`);
+      expect(stdout).toContain("Docs moved to the handbook.");
+      expect(stdout).not.toContain(staleReasonSlot.cancel_reason);
+      expect(stdout).toMatch(/Task legacy \(legacy\): Unheld\n {2}Cancelled(?:\n|$)/u);
+    }
+  );
+
   test("an issue with no plan and no step exits 0 and prints 0 steps in 0 tasks", async () => {
-    const server = dispatchServing({ routes: { [STEPS_PATH]: { issue: "LEG-1", tasks: [] } } });
+    const server = dispatchServing(serveSteps({ issue: "LEG-1", tasks: [] }));
 
     const { code, stdout } = await run(server, ["steps", "--issue", "LEG-1"]);
 
@@ -1072,4 +1871,88 @@ describe("dispatch steps on the command line", () => {
     expect(steps.stdout).toBe(read.stdout);
     expect(steps.stdout).not.toContain("steps in");
   });
+});
+
+test("dispatch steps shows an authored retro rating on its own report only", async () => {
+  const task = "retro";
+  const attempt = "retro-attempt";
+  const definition = {
+    id: task,
+    role: "implementer",
+    type: "retro",
+    needs: [],
+    attesters: [],
+    guidance: { skills: "", docs: "" },
+    role_prompt: null,
+  };
+  const olderReport = {
+    id: "retro-unrated",
+    issue: "LEG-1",
+    run: attempt,
+    launch: 1,
+    session: "retro-old-author",
+    summary: "An earlier retrospective",
+    status: "historical" as const,
+    body: "",
+  };
+  const ratedReport = {
+    ...olderReport,
+    id: "retro-rated",
+    launch: 2,
+    session: "retro-author",
+    summary: "Retrospective for the completed run",
+    status: "accepted" as const,
+    rating: 4,
+    rating_reason: "The review found the missing rollback.",
+  };
+  const answer = taskSteps(false);
+  const workflow = answer.task_workflow;
+  if (workflow === undefined) throw new Error("the retro test needs a task workflow");
+  const { result } = await readSteps({
+    ...answer,
+    task_workflow: {
+      ...workflow,
+      plan: { ...workflow.plan, tasks: [definition] },
+      tasks: [
+        {
+          id: task,
+          key: task,
+          attempt,
+          readiness_revision: 1,
+          cancelled: false,
+          ready: false,
+          launch_ready: false,
+          requires_delivery: false,
+          produces_work: false,
+        },
+      ],
+      attempts: [
+        {
+          id: attempt,
+          issue: "LEG-1",
+          task,
+          task_key: task,
+          team_run: "retro-team",
+          definition,
+          inputs: [],
+          launches: [
+            { number: 1, session: olderReport.session, retired: true },
+            { number: 2, session: ratedReport.session, retired: true },
+          ],
+          reports: [olderReport, ratedReport],
+          current: false,
+          pass_stands: false,
+          delivered: false,
+          independent_for: [],
+          findings: [],
+        },
+      ],
+    },
+  });
+  const [older, authored] = result.text.split("accepted report retro-rated");
+  expect(older).toContain(
+    'Historical report retro-unrated by retro-old-author: "An earlier retrospective"'
+  );
+  expect(older).not.toMatch(/Rating|missing rollback/u);
+  expect(authored).toContain('Rating 4/5 "The review found the missing rollback."');
 });

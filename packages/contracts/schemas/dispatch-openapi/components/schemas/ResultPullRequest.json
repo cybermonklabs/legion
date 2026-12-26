@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "merge_commit": {
+      "type": "string"
+    },
+    "number": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "number"
+  ],
+  "type": "object"
+}

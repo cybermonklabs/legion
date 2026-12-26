@@ -1,0 +1,41 @@
+{
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "labeled": {
+      "type": "boolean"
+    },
+    "open": {
+      "type": "boolean"
+    },
+    "planning": {
+      "$ref": "#/components/schemas/IssuePlanningView"
+    },
+    "status": {
+      "type": "string"
+    },
+    "task_key": {
+      "type": "string"
+    },
+    "workflow": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueTaskView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "issue",
+    "status",
+    "open",
+    "task_key",
+    "labeled",
+    "workflow"
+  ],
+  "type": "object"
+}
