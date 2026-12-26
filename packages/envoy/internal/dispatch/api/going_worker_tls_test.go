@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -777,6 +778,90 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 		}
 		workerTLSRequireCode(t, callErr, agentwire.CodeWriteNotApproved)
 	})
+	for _, name := range []string{"refresh_expires_during_park", "approved_landing_expires_during_write", "refresh_retains_lease_on_refusal", "finish_retains_lease_on_refusal"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			const original, approved, changed = "Original dock name", "Approved dock name", "Changed dock name"
+			issue := createTestIssue(t, w.alice, commandWitnessProject, original)
+			id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: e4PlanWords}, ""))
+			client := workerTLSClientFor(t, w.server)
+			run := s7Claim(t, client, id, name)
+			workerTLSProposeRename(t, client, run, issue, approved)
+			path := commandBarRuns + "/" + id
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the rename", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			run, step := claimCommandRows(t, client, id, []int{0})
+			row := run.Rows[0]
+			request := agentwire.CallRequest{Run: id, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			wantTitle := original
+			var err error
+			reason := goingGrantSignInExpired
+			if name == "refresh_expires_during_park" || name == "approved_landing_expires_during_write" {
+				target := "before insert on going_plan_landings for each row"
+				if name == "refresh_expires_during_park" {
+					requireCommandStatus(t, "change the approved issue", dispatchRequest(t, w.alice, http.MethodPatch,
+						"/api/v2/issues/"+issue, map[string]string{"title": changed}, ""), http.StatusOK)
+					wantTitle = changed
+					target = "before update of state on going_runs for each row when (new.state = 'waiting')"
+				}
+				runColumn := "new.run_id"
+				if name == "refresh_expires_during_park" {
+					runColumn = "new.id"
+				}
+				s7Exec(t, w.db, `create function await_approved_write_expiry() returns trigger language plpgsql as $$
+					begin
+						perform pg_sleep_until((select expires_at from going_run_grants where run_id = `+runColumn+`));
+						return new;
+					end $$`)
+				s7Exec(t, w.db, `create trigger await_approved_write_expiry `+target+` execute function await_approved_write_expiry()`)
+				s7Exec(t, w.db, `update going_run_grants set expires_at = clock_timestamp() + interval '2 seconds' where run_id = $1`, id)
+				_, err = client.Call(ctx, request)
+			} else {
+				reason = agentwire.CodeGrantEnded
+				writer, writeErr := w.db.Pool.Begin(ctx)
+				if writeErr != nil {
+					t.Fatal(writeErr)
+				}
+				defer writer.Rollback(context.WithoutCancel(ctx))
+				if _, err := writer.Exec(ctx, `delete from going_run_grants where run_id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+				s7Exec(t, w.db, `update going_runs set lease_ends_at = clock_timestamp() + interval '2 seconds' where id = $1`, id)
+				listener := &AgentListener{s: w.server, private: &privateWorker{}}
+				settled := make(chan error, 1)
+				go func() {
+					if name == "refresh_retains_lease_on_refusal" {
+						settled <- listener.refreshGoingRow(ctx, request, plan, 0)
+					} else {
+						settled <- listener.finishGoingCall(ctx, request, goingplan.Landing{Plan: plan.Number, Row: 0, Step: step, Call: 1}, "failed")
+					}
+				}()
+				storetest.WaitForLockWaiters(t, writer, 1)
+				if _, err := writer.Exec(ctx, `select pg_sleep_until(lease_ends_at) from going_runs where id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+				workerTLSRequireWriter(t, "grant withdrawal", writer.Commit(ctx))
+				err = <-settled
+			}
+			var title, rowState string
+			var landings int
+			if check := w.db.Pool.QueryRow(t.Context(), `select i.title, r.state,
+				(select count(*) from going_plan_landings where run_id = r.run_id)
+				from issues i, going_plan_rows r where i.key = $1 and r.run_id = $2 and r.plan = $3 and r.row = 0`,
+				issue, id, plan.Number).Scan(&title, &rowState, &landings); check != nil {
+				t.Fatal(check)
+			}
+			if title != wantTitle || rowState != "approved" || landings != 0 {
+				t.Errorf("refused write changed the issue or approval: title=%q, row=%s, landings=%d", title, rowState, landings)
+			}
+			workerTLSRequireRefusalEnd(t, w.db, client, run, agentwire.StateStopped, reason)
+			workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
+		})
+	}
 	w := newCommandWitness(t)
 	const original, revised = "Original private ferry label", "Approved private ferry label"
 	issue := createTestIssue(t, w.bob, commandWitnessProject, original)
@@ -819,6 +904,81 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 
 func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 	t.Parallel()
+	for _, beforeRelease := range []bool{true, false} {
+		name := "issue_relationship_revoked_before_publication"
+		if beforeRelease {
+			name = "issue_relationship_revoked_before_release"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			parent := workerTLSProjectIssue(t, mux, db, served, "OPEN", "Public ferry", false)
+			blocker := workerTLSProjectIssue(t, mux, db, served, "VAULT", "Private blocker", true)
+			s7Exec(t, db, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, parent, blocker)
+			id, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, "Read the ferry issue")
+			client := workerTLSClientFor(t, served)
+			run := s7Claim(t, client, id, name)
+			rendered, release := make(chan []byte, 1), make(chan struct{})
+			if beforeRelease {
+				original := served.agentReads
+				served.agentReads = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					original.ServeHTTP(w, r)
+					rendered <- bytes.Clone(w.(*goingAgentResponse).body.Bytes())
+					select {
+					case <-release:
+					case <-r.Context().Done():
+					}
+				})
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			type result struct {
+				answer agentwire.CallAnswer
+				err    error
+			}
+			got := make(chan result, 1)
+			request := agentwire.CallRequest{Run: id, LeaseToken: run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadProgress,
+				Step: 1, Call: 1, Arguments: commandJSON(t, map[string]string{"issue": parent})}
+			go func() {
+				answer, err := client.Call(ctx, request)
+				got <- result{answer, err}
+			}()
+			var body []byte
+			if beforeRelease {
+				select {
+				case body = <-rendered:
+				case <-ctx.Done():
+					t.Fatal("issue response did not reach the release boundary")
+				}
+			} else {
+				first := <-got
+				if first.err != nil || first.answer.Status != http.StatusOK || first.answer.Cut {
+					t.Fatalf("initial read = %+v, %v", first.answer, first.err)
+				}
+				body = first.answer.Body
+			}
+			var relation struct {
+				BlockedBy []string `json:"blocked_by"`
+			}
+			if err := json.Unmarshal(body, &relation); err != nil || !slices.Equal(relation.BlockedBy, []string{blocker}) {
+				t.Fatalf("fixture rendered blocked_by = %v, %v. Want %s", relation.BlockedBy, err, blocker)
+			}
+			writer := workerTLSWithdrawProject(t, ctx, db, served, "VAULT")
+			defer writer.Rollback(context.WithoutCancel(ctx))
+			workerTLSRequireWriter(t, "revoke blocker access", writer.Commit(ctx))
+			close(release)
+			if beforeRelease {
+				answer := <-got
+				if len(answer.answer.Body) != 0 {
+					t.Errorf("released %d bytes of stale issue detail", len(answer.answer.Body))
+				}
+				workerTLSRequireCode(t, answer.err, agentwire.CodeCallRefused)
+			} else {
+				workerTLSRequireCode(t, workerTLSText(ctx, client, run, blocker), agentwire.CodeCallRefused)
+			}
+			workerTLSRequireRefusalEnd(t, db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+		})
+	}
 	t.Run("read_release_after_revocation", func(t *testing.T) {
 		t.Parallel()
 		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -926,6 +1086,7 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 	for _, deadline := range []struct{ name, reason string }{
 		{"cookie_expires_during_publication", goingGrantSignInExpired},
 		{"token_expires_during_publication", goingGrantTokenExpired},
+		{"iap_expires_during_publication", goingGrantSignInExpired},
 	} {
 		t.Run(deadline.name, func(t *testing.T) {
 			t.Parallel()
@@ -936,7 +1097,8 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 			s7Exec(t, db, `create function await_publication_expiry() returns trigger language plpgsql as $$
 				begin
 					if new.name = 'text' then
-						perform pg_sleep_until((select coalesce(g.expires_at, token.expires_at)
+						perform pg_sleep_until((select case when g.kind = 'iap' then transaction_timestamp() + interval '2 seconds'
+							else coalesce(g.expires_at, token.expires_at) end
 							from going_run_grants g left join agent_tokens token on token.id = g.token_id where g.run_id = new.run_id));
 					end if;
 					return new;
@@ -950,6 +1112,9 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 					returning id
 				) update going_run_grants set kind = 'token', token_id = token.id, generation = null, expires_at = null
 					from token where run_id = $1`, id)
+			} else if deadline.name == "iap_expires_during_publication" {
+				s7Exec(t, db, `update going_runs set level = 'fast', budget_used = '{"working_ms":88000}' where id = $1`, id)
+				s7Exec(t, db, `update going_run_grants set kind = 'iap', generation = null, expires_at = null where run_id = $1`, id)
 			} else {
 				s7Exec(t, db, `update going_run_grants set expires_at = clock_timestamp() + interval '2 seconds' where run_id = $1`, id)
 			}
@@ -962,6 +1127,33 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 			workerTLSRequireRefusalEnd(t, db, client, run, agentwire.StateStopped, deadline.reason)
 		})
 	}
+	t.Run("renew_refreshes_lapsed_membership", func(t *testing.T) {
+		t.Parallel()
+		w, issuer := newRenewableCommandWitness(t)
+		id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns,
+			goingRunInput{Words: "Read the timetable"}, ""))
+		const instance = "renew-refreshes-membership"
+		client := workerTLSClientFor(t, w.server)
+		run := s7Claim(t, client, id, instance)
+		tag, err := w.db.Pool.Exec(t.Context(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, commandWitnessAlice)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("age the membership confirmation: %s, %v", tag, err)
+		}
+		before := issuer.Refreshes()
+		answer, err := client.Renew(t.Context(), agentwire.RenewRequest{
+			Instance: instance, Leases: []agentwire.Lease{{Run: id, LeaseToken: run.LeaseToken}},
+		})
+		if err != nil || len(answer.Renewed) != 1 || len(answer.Stopped)+len(answer.Lost) != 0 ||
+			answer.Renewed[0].Run != id || !answer.Renewed[0].EndsAt.After(run.LeaseEndsAt) {
+			t.Fatalf("renewal with lapsed membership = %+v, %v", answer, err)
+		}
+		if got := issuer.Refreshes() - before; got != 1 {
+			t.Errorf("issuer refreshes during renewal = %d, want 1", got)
+		}
+		if got := workerTLSReadRun(t, w.db, id); got.state != "working" || got.ends != 0 {
+			t.Errorf("renewed run = %+v, want working with no terminal event", got)
+		}
+	})
 	for _, method := range []string{"chat", "renew"} {
 		t.Run(method+"_ends_revoked_run", func(t *testing.T) {
 			t.Parallel()

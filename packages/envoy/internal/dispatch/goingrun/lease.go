@@ -417,6 +417,17 @@ func ReadLease(ctx context.Context, q store.Queryer, id, token string) (ActiveLe
 	return lease, err
 }
 
+// WorkBudgetDeadline fixes the remaining work interval at the transaction's start.
+func WorkBudgetDeadline(ctx context.Context, tx pgx.Tx, id string) (time.Time, error) {
+	var deadline time.Time
+	err := tx.QueryRow(ctx, `
+		select transaction_timestamp() + make_interval(secs =>
+		  greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
+		from going_runs r where id = $1::uuid
+	`, id).Scan(&deadline)
+	return deadline, err
+}
+
 // ReserveDecision charges one batch to a live run before Dispatch contacts the provider.
 // The lease's row lock serializes competing batches and Stop.
 func ReserveDecision(ctx context.Context, pool *store.Pool, id, token string) (int, time.Duration, error) {

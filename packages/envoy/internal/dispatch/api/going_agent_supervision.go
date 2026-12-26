@@ -62,12 +62,23 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 				return nil
 			}
 		}
-		until, err := goingrun.RenewChecked(a.publicationContext(ctx, named.Run), a.s.deps.Store.Pool, named.Run, req.Instance, named.LeaseToken, confirm)
+		renew := func() (time.Time, error) {
+			return goingrun.RenewChecked(a.publicationContext(ctx, named.Run), a.s.deps.Store.Pool, named.Run, req.Instance, named.LeaseToken, confirm)
+		}
+		until, err := renew()
+		var refusal *agentwire.Error
+		if a.private != nil && errors.As(err, &refusal) && refusal.Code == agentwire.CodeSignInUnavailable {
+			_, refreshed := a.authorizeCall(ctx, agentwire.CallRequest{Run: named.Run, LeaseToken: named.LeaseToken})
+			if refreshed == nil || refreshed.Code == agentwire.CodeGrantEnded {
+				until, err = renew()
+			} else {
+				err = refreshed
+			}
+		}
 		if err == nil {
 			answer.Renewed = append(answer.Renewed, agentwire.RenewedLease{Run: named.Run, EndsAt: until})
 			continue
 		}
-		var refusal *agentwire.Error
 		if a.private != nil && errors.As(err, &refusal) {
 			answer.Lost = append(answer.Lost, named.Run)
 			continue

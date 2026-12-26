@@ -312,21 +312,28 @@ func (a *AgentListener) publicationContext(ctx context.Context, run string) cont
 	if a.private == nil {
 		return ctx
 	}
-	return goingrun.WithPublicationCheck(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return a.markDeniedPublication(checkWorkerGrantDeadline(ctx, tx, run))
+	return goingrun.WithPublicationCheck(ctx, func(ctx context.Context, tx pgx.Tx) (func(context.Context, pgx.Tx) error, error) {
+		deadline, err := goingrun.WorkBudgetDeadline(ctx, tx, run)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return a.markDeniedPublication(checkWorkerGrantDeadline(ctx, tx, run, deadline))
+		}, nil
 	})
 }
 
-func checkWorkerGrantDeadline(ctx context.Context, tx pgx.Tx, run string) error {
+func checkWorkerGrantDeadline(ctx context.Context, tx pgx.Tx, run string, workDeadline time.Time) error {
 	var reason *string
 	if err := tx.QueryRow(ctx, `
 		select case
 			when g.kind = 'sign_in' and g.expires_at <= clock_timestamp() then $2::text
+			when g.kind = 'iap' and $4::timestamptz <= clock_timestamp() then $2::text
 			when g.kind = 'token' and token.expires_at <= clock_timestamp() then $3::text
 		end
 		from going_run_grants g left join agent_tokens token on token.id = g.token_id
 		where g.run_id = $1::uuid
-	`, run, goingGrantSignInExpired, goingGrantTokenExpired).Scan(&reason); err != nil {
+	`, run, goingGrantSignInExpired, goingGrantTokenExpired, workDeadline).Scan(&reason); err != nil {
 		return err
 	}
 	if reason == nil {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -234,6 +235,27 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.sequence = &issue.LastSeq
 	}
+	var landingConn *pgx.Conn
+	var workDeadline time.Time
+	var commitRefusal *agentwire.Error
+	writeContext := ctx
+	if a.private != nil {
+		writeContext = store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if tx.Conn() != landingConn {
+				return nil
+			}
+			landingConn = nil
+			if err := a.s.confirmGoingApproval(ctx, tx, request.Run, plan.Number, caller.actor.ID); err != nil {
+				return err
+			}
+			if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
+				return err
+			}
+			err := checkWorkerGrantDeadline(ctx, tx, request.Run, workDeadline)
+			errors.As(err, &commitRefusal)
+			return err
+		})
+	}
 	mutation.keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
@@ -241,6 +263,13 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		current, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return refused
+		}
+		if a.private != nil {
+			var err error
+			workDeadline, err = goingrun.WorkBudgetDeadline(ctx, tx, request.Run)
+			if err != nil {
+				return err
+			}
 		}
 		if err := a.s.confirmGoingApproval(ctx, tx, request.Run, plan.Number, current.actor.ID); err != nil {
 			return err
@@ -260,9 +289,16 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			landing.Answer.Body = mutation.answerBody
 		}
 		landing.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
+		if err := goingplan.KeepLanding(ctx, tx, request.Run, landing, "done"); err != nil {
+			return err
+		}
+		landingConn = tx.Conn()
+		return nil
 	}
-	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
+	answer := a.s.serveGoingWrite(writeContext, caller, calls[0], mutation)
+	if commitRefusal != nil {
+		return none, commitRefusal
+	}
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
@@ -318,93 +354,84 @@ func goingLandedAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswe
 }
 
 func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallRequest, landing goingplan.Landing, state string) error {
-	tx, err := a.s.begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
-		return err
-	}
-	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
-		return refusal
-	}
-	lease, err := goingrun.ReadLease(ctx, tx, req.Run, req.LeaseToken)
-	if err != nil {
-		return err
-	}
-	if err := a.s.confirmGoingApproval(ctx, tx, req.Run, landing.Plan, lease.Login); err != nil {
-		return err
-	}
-	if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return goingrun.WithLeasedPublication(a.publicationContext(ctx, req.Run), a.s.deps.Store.Pool, req.Run, req.LeaseToken, func(tx pgx.Tx) error {
+		current, refusal := a.authorizeCallOn(ctx, tx, req, true)
+		if refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		if _, refusal := holdGoingCookie(ctx, tx, req.Run); refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		if err := a.s.confirmGoingApproval(ctx, tx, req.Run, landing.Plan, current.actor.ID); err != nil {
+			return err
+		}
+		if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
+			return err
+		}
+		if a.private != nil {
+			if err := a.s.confirmGoingApproval(ctx, tx, req.Run, landing.Plan, current.actor.ID); err != nil {
+				return err
+			}
+		}
+		return goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken)
+	})
 }
 
 func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int) *agentwire.Error {
-	tx, err := a.s.begin(ctx)
-	if err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	current, refusal := a.authorizeCallOn(ctx, tx, req, true)
-	if refusal != nil {
-		return refusal
-	}
-	reader, err := a.s.goingPlanReader(ctx, tx, current.actor)
-	if err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	row := plan.Rows[index]
-	if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
-		return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
-	}
-	before, err := reader.Observe(ctx, row.Change())
-	var refused goingplan.Refusal
-	if errors.As(err, &refused) {
-		return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
-	}
-	if err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	projected := row
-	projected.Observation = before
-	paths, err := goingPlanSources(&goingplan.Plan{Rows: []goingplan.Row{projected}})
-	if err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	if err := checkWorkerSourcePaths(ctx, tx, current, agentwire.KindPlan, paths); err != nil {
-		var denied *agentwire.Error
-		if errors.As(err, &denied) && denied.Code == agentwire.CodeCallRefused {
+	err := goingrun.WithLeasedPublication(a.publicationContext(ctx, req.Run), a.s.deps.Store.Pool, req.Run, req.LeaseToken, func(tx pgx.Tx) error {
+		current, refusal := a.authorizeCallOn(ctx, tx, req, true)
+		if refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		reader, err := a.s.goingPlanReader(ctx, tx, current.actor)
+		if err != nil {
+			return err
+		}
+		row := plan.Rows[index]
+		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
 			return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
 		}
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
-	}
-	if _, refused := holdGoingCookie(ctx, tx, req.Run); refused != nil {
-		return refused
-	}
-	plan.State = "waiting"
-	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
-	plan.Version, err = goingplan.Version(plan)
-	if err == nil {
-		err = goingplan.UpdateReview(ctx, tx, plan)
-	}
-	if err == nil {
-		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
-	}
-	if err == nil {
-		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
-			return refusal
+		before, err := reader.Observe(ctx, row.Change())
+		var refused goingplan.Refusal
+		if errors.As(err, &refused) {
+			return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
 		}
-		err = goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
-	}
-	if err == nil {
-		err = tx.Commit(ctx)
-	}
+		if err != nil {
+			return err
+		}
+		projected := row
+		projected.Observation = before
+		paths, err := goingPlanSources(&goingplan.Plan{Rows: []goingplan.Row{projected}})
+		if err != nil {
+			return err
+		}
+		if err := checkWorkerSourcePaths(ctx, tx, current, agentwire.KindPlan, paths); err != nil {
+			var denied *agentwire.Error
+			if errors.As(err, &denied) && denied.Code == agentwire.CodeCallRefused {
+				return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
+			}
+			return err
+		}
+		if _, refusal := holdGoingCookie(ctx, tx, req.Run); refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		plan.State = "waiting"
+		plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+		plan.Version, err = goingplan.Version(plan)
+		if err != nil {
+			return err
+		}
+		if err := goingplan.UpdateReview(ctx, tx, plan); err != nil {
+			return err
+		}
+		if err := goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State); err != nil {
+			return err
+		}
+		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		return goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
+	})
 	if err != nil {
 		return goingWorkerError(agentwire.CallCall, req.Run, err)
 	}
