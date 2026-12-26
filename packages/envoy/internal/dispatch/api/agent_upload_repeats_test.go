@@ -686,9 +686,15 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 	duplicateInvalid, duplicateInvalidType := multipartActor(t, actor, false,
 		[2]string{"metadata", "valid"}, [2]string{"metadata", "🙂\xff"}, [2]string{"metadata", "\x00"})
 	truncatedInvalid, truncatedInvalidType := multipartActor(t, wrongActor, true, [2]string{"metadata", "\x00"})
+	mediaJSON := []byte(`{"name":"note.md","content":"text","actor":` + actor + `}`)
+	wrongMediaJSON := []byte(`{"name":"note.md","content":"text","actor":` + wrongActor + `}`)
+	mediaMultipart, _ := multipartActor(t, actor, false)
+	wrongMediaMultipart, _ := multipartActor(t, wrongActor, false)
 	for _, input := range []struct {
 		name, contentType, code string
 		body                    []byte
+		message                 string
+		query                   string
 	}{
 		{
 			name: "trailing-json", contentType: "application/json", code: "INVALID_JSON",
@@ -717,19 +723,73 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		{name: "multipart-invalid-fields-sort-before-wire-order", contentType: sortedInvalidType, code: "INVALID_UTF8", body: sortedInvalid},
 		{name: "multipart-first-invalid-duplicate-value", contentType: duplicateInvalidType, code: "INVALID_UTF8", body: duplicateInvalid},
 		{name: "multipart-parser-error-before-text-invalidity", contentType: truncatedInvalidType, code: "ARTIFACT_INPUT", body: truncatedInvalid},
+		{
+			name: "media-json-invalid-parameter-own", contentType: "application/json; charset", code: "ARTIFACT_INPUT",
+			body: mediaJSON, message: "invalid artifact input type",
+		},
+		{
+			name: "media-json-invalid-parameter-wrong", contentType: "application/json; charset", code: "ARTIFACT_INPUT",
+			body: wrongMediaJSON, message: "invalid artifact input type",
+		},
+		{
+			name: "media-multipart-invalid-parameter-own", contentType: "multipart/form-data; boundary=agent-parser-error; charset", code: "ARTIFACT_INPUT",
+			body: mediaMultipart, message: "invalid artifact input type",
+		},
+		{
+			name: "media-multipart-invalid-parameter-wrong", contentType: "multipart/form-data; boundary=agent-parser-error; charset", code: "ARTIFACT_INPUT",
+			body: wrongMediaMultipart, message: "invalid artifact input type",
+		},
+		{
+			name: "media-json-conflicting-parameters", contentType: "application/json; charset=utf-8; charset=us-ascii", code: "ARTIFACT_INPUT",
+			body: wrongMediaJSON, message: "invalid artifact input type",
+		},
+		{
+			name: "media-type-absent", code: "ARTIFACT_INPUT",
+			body: wrongMediaJSON, message: "invalid artifact input type",
+		},
+		{
+			name: "media-type-unsupported", contentType: "text/plain", code: "ARTIFACT_INPUT",
+			body: wrongMediaJSON, message: "artifact input must be JSON or multipart",
+		},
+		{
+			name: "media-multipart-invalid-parameter-before-query", contentType: "multipart/form-data; boundary=agent-parser-error; charset", code: "ARTIFACT_INPUT",
+			body: wrongMediaMultipart, message: "invalid artifact input type", query: "actor=" + url.QueryEscape(actor) + "&x=;",
+		},
+		{
+			name: "media-multipart-boundary-absent-before-query", contentType: "multipart/form-data", code: "ARTIFACT_INPUT",
+			body: wrongMediaMultipart, message: "invalid multipart body: no multipart boundary param in Content-Type", query: "x=;",
+		},
+		{
+			name: "media-multipart-boundary-empty-before-query", contentType: `multipart/form-data; boundary=""`, code: "ARTIFACT_INPUT",
+			body: wrongMediaMultipart, message: "invalid multipart body: multipart: boundary is empty", query: "x=;",
+		},
+		{
+			name: "media-json-valid-parameters", contentType: `Application/JSON; charset="utf-8"`, code: "INVALID_JSON",
+			body: []byte(`{"name":42,"actor":` + wrongActor + `}`), message: "invalid JSON body",
+		},
+		{
+			name: "media-multipart-extended-boundary", contentType: "multipart/form-data; boundary*=utf-8''agent-parser-error", code: "INVALID_JSON",
+			body: badMultipartActor, message: "invalid multipart actor",
+		},
 	} {
 		t.Run(input.name, func(t *testing.T) {
 			digestRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
+			digestRequest.URL.RawQuery = input.query
 			digestRequest.Header.Set("Content-Type", input.contentType)
 			digestRequest.SetPathValue("session_id", agentSession)
 			digest := requestDigestOf(t, digestRequest, pattern)
 			if len(input.body) == 0 || int64(len(input.body)) > keyedBodyMax || digest == seedDigest {
 				t.Fatal("the malformed body must be complete, within the upload limit and different from the saved upload")
 			}
-			baseline := rig.serve(request(t, bytes.NewReader(input.body), len(input.body), input.contentType, "", false))
+			baselineRequest := request(t, bytes.NewReader(input.body), len(input.body), input.contentType, "", false)
+			baselineRequest.URL.RawQuery = input.query
+			baseline := rig.serve(baselineRequest)
 			baseCode, baseMessage := refusalOf(t, baseline)
 			if baseline.Code != http.StatusBadRequest || baseCode != input.code || baseMessage == "" {
 				t.Fatalf("unkeyed parser control: status=%d body=%s, want 400 %s with an explanation", baseline.Code, baseline.Body.String(), input.code)
+			}
+			if input.message != "" && baseMessage != input.message {
+				t.Fatalf("unkeyed parser refusal=%q, want %q", baseMessage, input.message)
 			}
 			for _, state := range []struct {
 				name               string
@@ -778,6 +838,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							t.Fatalf("end the upload's run: rows=%d err=%v", tag.RowsAffected(), err)
 						}
 						heldRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
+						heldRequest.URL.RawQuery = input.query
 						heldRequest.Header.Set("Content-Type", input.contentType)
 						heldRequest.Header.Set(contracts.GoingRunHeader, run)
 						heldRequest.SetPathValue("session_id", agentSession)
@@ -866,6 +927,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						}
 					}
 					sentRequest := request(t, sent, len(input.body), input.contentType, key, false)
+					sentRequest.URL.RawQuery = input.query
 					if run != "" {
 						sentRequest.Header.Set(contracts.GoingRunHeader, run)
 					}
@@ -930,6 +992,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 								t.Fatalf("end the stored parser failure's run: rows=%d err=%v", tag.RowsAffected(), err)
 							}
 							controlRequest := request(t, bytes.NewReader(input.body), len(input.body), input.contentType, "", false)
+							controlRequest.URL.RawQuery = input.query
 							controlRequest.Header.Set(contracts.GoingRunHeader, run)
 							control := rig.serve(controlRequest)
 							if code, _ := refusalOf(t, control); control.Code != http.StatusNotFound || code != apicode.GoingRequestNotFound.V1Name() {
@@ -939,6 +1002,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						}
 						resent := &agentUploadRepeatBody{Reader: bytes.NewReader(input.body)}
 						repeatRequest := request(t, resent, len(input.body), input.contentType, key, false)
+						repeatRequest.URL.RawQuery = input.query
 						if run != "" {
 							repeatRequest.Header.Set(contracts.GoingRunHeader, run)
 						}
@@ -958,6 +1022,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						}
 						correctedBody := &agentUploadRepeatBody{Reader: bytes.NewReader(valid.Bytes())}
 						correctedRequest := request(t, correctedBody, valid.Len(), validType, key, false)
+						correctedRequest.URL.RawQuery = input.query
 						if run != "" {
 							correctedRequest.Header.Set(contracts.GoingRunHeader, run)
 						}
