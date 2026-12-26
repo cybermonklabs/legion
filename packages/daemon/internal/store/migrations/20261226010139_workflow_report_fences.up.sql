@@ -1,4 +1,3 @@
--- Way back:
 -- begin;
 -- drop trigger if exists workflow_report_launches_tree_fence on workflow_report_launches;
 -- drop trigger if exists workflow_report_launches_truncate_fence on workflow_report_launches;
