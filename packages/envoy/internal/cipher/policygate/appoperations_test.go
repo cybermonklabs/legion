@@ -265,6 +265,15 @@ func TestCompareAgreesOnRefusalsOfTheSameStage(t *testing.T) {
 			routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none"), signingAnswer("FIRST_APP", "777", "321"), true},
 		{"both admitted and both signed with the same App",
 			signingAnswer("FIRST_APP", "321", "321"), signingAnswer("FIRST_APP", "321", "321"), false},
+		// The one pair stageNotAsked exists to quiet: the conversion owed this credential no
+		// profile, so the converted side asked no policy and the legacy admission contradicts
+		// nothing.
+		{"admitted but unable to sign, beside a converted side never asked",
+			signingAnswer("FIRST_APP", "777", ""), routeAnswer{status: 403, code: "APP_REPOSITORY_NOT_PERMITTED", reason: "none", stage: stageNotAsked}, false},
+		// Only the converted side can carry the stage. A legacy side carrying it must not agree
+		// with whatever stands beside it, so the predicate is no wider than its one producer.
+		{"a legacy side marked never asked, beside a policy refusal",
+			routeAnswer{status: 503, code: "APP_SOURCE_UNSERVED", stage: stageNotAsked}, routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := Report{}

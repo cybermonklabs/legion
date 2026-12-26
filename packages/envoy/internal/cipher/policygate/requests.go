@@ -108,11 +108,16 @@ func (a routeAnswer) String() string {
 
 // stagesAgree reports whether two refusals say the same thing about policy. An admission does
 // not agree with a refusal, in either direction, and nothing agrees with an undecided answer. A
-// side that was never asked contradicts nothing: only a credential the conversion classified as
-// unserved, whose converted row is absent, produces it, and report.go files that credential
-// itself, as Unknown under P20 or as an expected unserved refusal.
+// converted side that was never asked contradicts nothing: only a credential the conversion
+// classified as unserved, whose converted row is absent, produces it, and report.go files that
+// credential itself, as Unknown under P20 or as an expected unserved refusal.
+//
+// Only an after can carry stageNotAsked: compareAppOperations sets it on the converted answer
+// alone, and the legacy side is built by routeRefusal, signingAnswer and validateOperation,
+// none of which sets it. The predicate is written to be no wider than that one producer, so a
+// later side that did carry it would be reported rather than quietly agreeing with anything.
 func stagesAgree(before, after answerStage) bool {
-	if before == stageNotAsked || after == stageNotAsked {
+	if after == stageNotAsked {
 		return true
 	}
 	return before == after && before != stageUndecided

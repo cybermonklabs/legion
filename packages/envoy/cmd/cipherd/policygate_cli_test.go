@@ -44,9 +44,13 @@ func TestPolicyGateRejectsNonlocalGitHubTestBases(t *testing.T) {
 
 // The host override takes the same refusal as the base one, on the host alone and with no base
 // set: the broker's own start refuses the setting outside a development store, and the gate
-// subcommand does not take that path, so it applies the guard itself. A development store with a
-// host the proxy could bind is the near miss that must be accepted, or the refusal above would
-// pass for any reason at all.
+// subcommand does not take that path, so it applies the guard itself. Three mechanisms refuse
+// the four rows, and they are not the same one: the production store by the guard proper
+// (refuseAirlockTestSettingsInProduction), the port by rulehost.Refusal, and the upper-case host
+// and the wildcard by parseAirlockTestHost's own clauses — rulehost admits a leading wildcard
+// label, so a wildcard would pass if that clause were removed. A development store with a host
+// the proxy could bind is the near miss that must be accepted, or the refusals would pass for a
+// guard that refuses everything.
 func TestPolicyGateRejectsTheGitHubTestHostOutsideADevelopmentStore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
