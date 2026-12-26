@@ -98,6 +98,7 @@ bun_test_parts(
             _HARD_BREAK_GRID,
         ] + _MARKDOWN_ONLY_HELPERS,
     ) + [
+        "scripts/parity-oracle.ts",
         "src/tests/harness.ts",
         "tests/fixtures/receipt-pairing.json",
         ":sdk_tarballs",
@@ -105,6 +106,8 @@ bun_test_parts(
         "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
         "//packages/envoy/cmd/dispatch:reads_proof_editor",
         "//packages/envoy/going:reads_proof_editor",
+        "//patches:all_files",
+        "//:package.json",
     ],
     parts = [
         [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "e"],
@@ -113,7 +116,7 @@ bun_test_parts(
         [path for path in _MAIN_TESTS if not path.startswith("tests/") or "t" <= path[6]],
     ],
     tags = ["resources:memory:1200"],
-    tools = ["tar"],
+    tools = ["git", "tar"],
 )
 
 bun_test_parts(

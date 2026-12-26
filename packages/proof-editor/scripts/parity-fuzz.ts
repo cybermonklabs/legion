@@ -12,6 +12,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { boundBlockNesting } from "../src/block-nesting.js";
 import { directiveContainerSyntax } from "../src/directive-container.js";
+import {
+  checkVersions,
+  type Dependency,
+  dependencyTree,
+  locate,
+  oracleManifest,
+  packages,
+  patchState,
+  type Tree,
+} from "./parity-oracle.js";
 
 const packageDirectory = join(import.meta.dir, "..");
 const repository = join(packageDirectory, "..", "..");
@@ -44,69 +54,8 @@ function options(): Settings {
   };
 }
 
-const packages = [
-  {
-    name: "micromark",
-    sources: [{ file: "lib/initialize/document.js", marker: "lazyScanFrom" }],
-  },
-  {
-    name: "micromark-core-commonmark",
-    sources: [
-      { file: "lib/label-end.js", marker: "_labelEndSeen" },
-      { file: "lib/list.js", marker: "markdownLineEnding" },
-    ],
-  },
-  {
-    name: "micromark-extension-gfm-footnote",
-    sources: [{ file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" }],
-  },
-  {
-    name: "mdast-util-from-markdown",
-    sources: [
-      { file: "lib/index.js", marker: "function prepareList(events, start, length, insertions)" },
-    ],
-  },
-] as const;
-
-type Tree = Record<string, string>;
-
-function locate(from: string): Tree {
-  const at: Tree = {};
-  const resolve = (name: string, source: string): string => {
-    at[name] = dirname(Bun.resolveSync(name, source));
-    return at[name];
-  };
-  const remarkParse = resolve("remark-parse", from);
-  const fromMarkdown = resolve("mdast-util-from-markdown", remarkParse);
-  resolve("micromark", fromMarkdown);
-  resolve("micromark-core-commonmark", from);
-  const remarkGfm = resolve("remark-gfm", from);
-  const gfm = resolve("micromark-extension-gfm", remarkGfm);
-  resolve("micromark-extension-gfm-footnote", gfm);
-  resolve("mdast-util-gfm", remarkGfm);
-  return at;
-}
-
-function patchState(at: Tree): Record<string, boolean> {
-  const state: Record<string, boolean> = {};
-  for (const { name, sources } of packages) {
-    state[name] = sources.every(({ file, marker }) =>
-      readFileSync(join(at[name], file), "utf8").includes(marker)
-    );
-  }
-  return state;
-}
-
-function installOracle(directory: string, at: Tree): Tree {
-  const dependencies: Record<string, string> = {};
-  for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
-    dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
-  }
-  const manifest = `${JSON.stringify(
-    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
-    null,
-    2
-  )}\n`;
+function installOracle(directory: string, expected: Record<string, Dependency>): Tree {
+  const manifest = oracleManifest(expected);
   mkdirSync(directory, { recursive: true });
   const manifestPath = join(directory, "package.json");
   const installed = join(directory, "node_modules");
@@ -120,6 +69,7 @@ function installOracle(directory: string, at: Tree): Tree {
     });
     if (install.exitCode !== 0) throw new Error(`bun install in ${directory} failed`);
   }
+  checkVersions(expected, directory);
   return locate(directory);
 }
 
@@ -511,13 +461,9 @@ interface Family {
 
 const settings = options();
 const patchedAt = locate(packageDirectory);
-const oracleAt = installOracle(settings.oracle, patchedAt);
-const patched = patchState(patchedAt);
-const unpatched = patchState(oracleAt);
-for (const { name } of packages) {
-  if (!patched[name]) throw new Error(`${name} in this workspace carries no patch`);
-  if (unpatched[name]) throw new Error(`${name} in the oracle carries its patch`);
-}
+const oracleAt = installOracle(settings.oracle, dependencyTree(patchedAt));
+patchState(patchedAt, true);
+patchState(oracleAt, false);
 console.log(`patched: ${dirname(dirname(patchedAt.micromark))}`);
 console.log(`oracle:  ${dirname(dirname(oracleAt.micromark))}`);
 for (const { name } of packages) {
