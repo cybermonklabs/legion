@@ -635,7 +635,12 @@ func (pk *pkgIndex) boundReceiver(s sourceExpr, depth int) sourceExpr {
 
 func (pk *pkgIndex) policyFallbacks(target *ast.Field) []spanSource {
 	durations := pk.durationNames()
-	sources := map[string]spanSource{}
+	type found struct {
+		f    *srcFile
+		line int
+		src  spanSource
+	}
+	sources := map[string]found{}
 	unresolved := false
 	var consider func(sourceExpr, int) bool
 	consider = func(s sourceExpr, depth int) bool {
@@ -648,8 +653,8 @@ func (pk *pkgIndex) policyFallbacks(target *ast.Field) []spanSource {
 		}
 		v, ok := pk.vars[id.Name]
 		if ok && (id.Obj == nil || id.Obj.Decl == v.spec) {
-			if src, _, _, ok := pk.constSource(id.Name, durations); ok {
-				sources[id.Name] = src
+			if src, f, line, ok := pk.constSource(id.Name, durations); ok {
+				sources[id.Name] = found{f, line, src}
 				return true
 			}
 			return false
@@ -663,7 +668,11 @@ func (pk *pkgIndex) policyFallbacks(target *ast.Field) []spanSource {
 	active := map[*funcDecl]bool{}
 	var scan func(*funcDecl, sourceExpr, int)
 	scan = func(fd *funcDecl, s sourceExpr, depth int) {
-		if depth > maxDepth || active[fd] || fd.f.scope || fd.fd.Body == nil {
+		if active[fd] || fd.f.scope || fd.fd.Body == nil {
+			return
+		}
+		if depth > maxDepth {
+			unresolved = true
 			return
 		}
 		active[fd] = true
@@ -718,13 +727,21 @@ func (pk *pkgIndex) policyFallbacks(target *ast.Field) []spanSource {
 							returnsPolicy = positivePolicyGuard(guard.Cond, ret.Results[0])
 						}
 					}
-					if returnsPolicy && i+1 < len(x.List) {
-						if ret, ok := x.List[i+1].(*ast.ReturnStmt); ok {
-							for _, value := range ret.Results {
-								if !consider(s.with(value), 0) {
-									unresolved = true
-								}
-							}
+					if !returnsPolicy {
+						continue
+					}
+					if i+1 >= len(x.List) {
+						unresolved = true
+						continue
+					}
+					ret, ok := x.List[i+1].(*ast.ReturnStmt)
+					if !ok || len(ret.Results) == 0 {
+						unresolved = true
+						continue
+					}
+					for _, value := range ret.Results {
+						if !consider(s.with(value), 0) {
+							unresolved = true
 						}
 					}
 				}
@@ -740,11 +757,20 @@ func (pk *pkgIndex) policyFallbacks(target *ast.Field) []spanSource {
 	if unresolved {
 		return nil
 	}
-	out := make([]spanSource, 0, len(sources))
-	for _, src := range sources {
-		out = append(out, src)
+	list := make([]found, 0, len(sources))
+	for _, source := range sources {
+		list = append(list, source)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].at < out[j].at })
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].f.path != list[j].f.path {
+			return list[i].f.path < list[j].f.path
+		}
+		return list[i].line < list[j].line
+	})
+	out := make([]spanSource, len(list))
+	for i, source := range list {
+		out[i] = source.src
+	}
 	return out
 }
 

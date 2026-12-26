@@ -234,6 +234,9 @@
 // establishes a constant. A guard must compare the returned identifier with
 // literal zero using > or !=, with swapped operands and equivalent negations
 // supported. Reversed, arithmetic and unrelated predicates prove no default.
+// A recognized positive policy guard without an immediately following fallback
+// return is unresolved. Assignment-form defaults such as
+// "if w == 0 { w = d }" are not recognized or reported by this policy resolver.
 // A policy receiver's method may substitute its actual production-default
 // argument in that same rule. A directly passed identifier declared as
 // time.Duration is a scalar copy, not a mutation of the caller's value.
@@ -257,6 +260,9 @@
 // Duration projection methods may retain their terminal constants/floor
 // expressions, but cannot turn a foreign policy receiver into family evidence.
 // Function/result recursion stops at depth 12 and revisiting a declaration.
+// Exceeding the policy fallback scan's depth bound makes that family unresolved;
+// revisiting an active declaration still stops the recursion cycle.
+// Policy defaults sort by file path, then numeric source line.
 // The census and -defaults exit 2 when a D5, D6 or D7 span has no constant,
 // or a recognized policy fallback slot cannot resolve to one.
 //

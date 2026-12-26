@@ -10,6 +10,9 @@ body: |-
   acknowledgements separate from the public JetStream publisher, and client
   teardown cleans up their private publisher. clock.Deadline.WithWallDeadline
   preserves exact deadlines and explicit unbounded mode.
+  Span census retains safe duration-value copies, refuses visibly address-exposed
+  defaults and incomplete recognized policy paths, and sorts policy defaults by
+  their source file and numeric line.
 time: 2026-12-25T20:40:00Z
 custom:
   Issue: INFRA-8447
