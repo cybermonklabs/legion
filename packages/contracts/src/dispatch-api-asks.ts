@@ -188,7 +188,9 @@ export const askFields = {
   rewrite: TextRewriteSchema.optional(),
 };
 
-export const AskSchema = z.strictObject(askFields).readonly();
+export const AskSchema = z
+  .strictObject({ ...askFields, question_document: z.string().nullable().optional() })
+  .readonly();
 
 export type Ask = Omit<
   AskWithTrees,
