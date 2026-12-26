@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/store/supersedecases"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,13 +97,20 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	prefix := migrationSubset(t, files, func(v int) bool { return prefixVersions[v] })
 	seeded := supersedeSeededDatabase(t, ctx, prefix)
 	admin := adminDatabaseURL(t)
+	copies, err := testdb.OpenAdminPool(admin.String())
+	if err != nil {
+		return fmt.Errorf("open the supersede database admin pool: %w", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the supersede admin pool to come back, so the pool closes", copies.Close)
+	})
 	mixes := supersedeMixes(pairs)
 	mixes = append(mixes, slices.Clone(mixes[0]))
 
 	databases := make([]supersedeDatabase, len(mixes))
 	runErrors := make([]error, len(mixes))
 	for i := range mixes {
-		databases[i].store = openSupersedeStore(t, admin, seeded)
+		databases[i].store = openSupersedeStore(t, copies, seeded)
 	}
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
@@ -112,7 +120,7 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			history, err := runSupersedeHistory(t, ctx, admin, &databases[i], set, pairs, skipped, i == len(mixes)-1)
+			history, err := runSupersedeHistory(t, ctx, admin, copies, &databases[i], set, pairs, skipped, i == len(mixes)-1)
 			if err != nil {
 				runErrors[i] = fmt.Errorf("supersede %s: %w", history, err)
 				return
@@ -400,7 +408,7 @@ func supersedeHistoryName(pairs []supersedePairCase, skipped []bool) string {
 	return fmt.Sprintf("applied=%v skipped=%v", appliedNames, skippedNames)
 }
 
-func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, database *supersedeDatabase, set []pgmigrate.Migration, pairs []supersedePairCase, skipped []bool, repeated bool) (string, error) {
+func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, copies *testdb.AdminPool, database *supersedeDatabase, set []pgmigrate.Migration, pairs []supersedePairCase, skipped []bool, repeated bool) (string, error) {
 	t.Helper()
 	store := database.store
 	history := supersedeHistoryName(pairs, skipped)
@@ -447,7 +455,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, datab
 				}
 			}
 			if !repeated && (m.DownName != "" || !skipped[ni] && len(pair.entry.Exceptions) != 0) {
-				preN, err = supersedeCopy(t, ctx, admin, store)
+				preN, err = supersedeCopy(t, ctx, admin, copies, store)
 				if err != nil {
 					return history, err
 				}
@@ -500,16 +508,19 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, datab
 					supersedeDiscard(t, admin, preN)
 					return history, err
 				}
-				postN, err := supersedeCopy(t, ctx, admin, store)
+				postN, err := supersedeCopy(t, ctx, admin, copies, store)
 				if err != nil {
 					supersedeDiscard(t, admin, preN)
 					return history, err
 				}
-				probeBefore, err := supersedeCopy(t, ctx, admin, preN)
-				if err != nil {
-					supersedeDiscard(t, admin, preN)
-					supersedeDiscard(t, admin, postN)
-					return history, err
+				probeBefore := preN
+				if m.DownName != "" {
+					probeBefore, err = supersedeCopy(t, ctx, admin, copies, preN)
+					if err != nil {
+						supersedeDiscard(t, admin, preN)
+						supersedeDiscard(t, admin, postN)
+						return history, err
+					}
 				}
 				probeErr := supersedeProbe(ctx, probeBefore, pair, "pre-N")
 				if probeErr == nil {
@@ -573,9 +584,9 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, datab
 	return history, nil
 }
 
-func openSupersedeStore(t *testing.T, admin url.URL, template string) *Store {
+func openSupersedeStore(t *testing.T, copies *testdb.AdminPool, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), copyOfTemplate(t, admin, template))
+	store, err := Open(context.Background(), copies.DatabaseOn(t, template, "dispatch_test"))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -587,13 +598,13 @@ func openSupersedeStore(t *testing.T, admin url.URL, template string) *Store {
 	return withTestDeadline(t, store)
 }
 
-func supersedeCopy(t *testing.T, ctx context.Context, admin url.URL, store *Store) (*Store, error) {
+func supersedeCopy(t *testing.T, ctx context.Context, admin url.URL, copies *testdb.AdminPool, store *Store) (*Store, error) {
 	t.Helper()
 	dsn := store.Pool.Config().ConnString()
 	dbName := store.Pool.Config().ConnConfig.Database
 	store.Pool.Close()
 	store.Pool = nil
-	clone := openSupersedeStore(t, admin, dbName)
+	clone := openSupersedeStore(t, copies, dbName)
 	reopened, err := Open(ctx, dsn)
 	if err != nil {
 		supersedeDiscard(t, admin, clone)

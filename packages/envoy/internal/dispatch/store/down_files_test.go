@@ -26,10 +26,18 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 	admin := adminDatabaseURL(t)
 	var store *Store
 	var next int
+	fail := func(err error) {
+		t.Log(err)
+		failures = append(failures, err)
+	}
 	applyAgain := func(through int) {
-		for _, pending := range migrations[next:through] {
-			if err := store.applyMigration(ctx, migrations, pending); err != nil {
-				failures = append(failures, fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
+		for offset, pending := range migrations[next:through] {
+			apply := applyForTemplate
+			if offset == 0 {
+				apply = (*Store).applyMigration
+			}
+			if err := apply(store, ctx, migrations, pending); err != nil {
+				fail(fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
 				store.Pool.Close()
 				store = nil
 				return
@@ -64,9 +72,9 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
-			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
+			fail(fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
 		} else if diff := schemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
-			failures = append(failures, fmt.Errorf(
+			fail(fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
 		} else {

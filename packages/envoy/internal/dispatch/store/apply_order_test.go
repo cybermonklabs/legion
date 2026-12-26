@@ -139,50 +139,16 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 		}
 	}
 
-	deployedFiles, freshFiles := map[int]appliedFile{}, map[int]appliedFile{}
-	for _, migration := range baseSet {
-		deployedFiles[migration.Version] = appliedFileOf(t, base, migration)
-		if migration.Version < lowestAdded {
-			freshFiles[migration.Version] = deployedFiles[migration.Version]
-		}
-	}
-	for _, migration := range headSet {
-		if migration.Version >= lowestAdded {
-			freshFiles[migration.Version] = appliedFileOf(t, head, migration)
-		}
-	}
-	for _, migration := range added {
-		deployedFiles[migration.Version] = freshFiles[migration.Version]
-	}
-	for version, pinned := range pinnedByThePrefix(baseSet, lowestAdded) {
-		deployedFiles[version], freshFiles[version] = pinned, pinned
-	}
-	acceptSkippedChecksums := func(applied map[int]appliedFile, previouslyApplied map[int]appliedFile) {
-		for _, old := range headSet {
-			next, ok := pgmigrate.SupersededBy(headSet, old)
-			if !ok {
-				continue
-			}
-			if _, alreadyApplied := previouslyApplied[old.Version]; alreadyApplied {
-				continue
-			}
-			file := applied[old.Version]
-			file.checksum = next.AppliedChecksum()
-			applied[old.Version] = file
-		}
-	}
-	beforeDeployed := map[int]appliedFile{}
-	for _, migration := range baseSet {
-		beforeDeployed[migration.Version] = appliedFileOf(t, base, migration)
-	}
-	acceptSkippedChecksums(deployedFiles, beforeDeployed)
-	beforeFresh := pinnedByThePrefix(baseSet, lowestAdded)
+	var prefix []pgmigrate.Migration
 	for _, migration := range baseSet {
 		if migration.Version < lowestAdded {
-			beforeFresh[migration.Version] = appliedFileOf(t, base, migration)
+			prefix = append(prefix, migration)
 		}
 	}
-	acceptSkippedChecksums(freshFiles, beforeFresh)
+	prefixFiles := appliedFilesAfterRun(t, base, prefix, nil)
+	deployedFiles := appliedFilesAfterRun(t, base, baseSet, prefixFiles)
+	deployedFiles = appliedFilesAfterRun(t, head, headSet, deployedFiles)
+	freshFiles := appliedFilesAfterRun(t, head, headSet, prefixFiles)
 	var differences []string
 	for i, store := range deployed {
 		differences = append(differences, appliedChecksumMismatches(t, ctx, store, fmt.Sprintf("the deployed order's clone %d", i+1), deployedFiles)...)
@@ -222,22 +188,41 @@ func appliedFileOf(t *testing.T, fsys fs.FS, migration pgmigrate.Migration) appl
 	return appliedFile{name: migration.Name, checksum: pgmigrate.Checksum(text)}
 }
 
-func pinnedByThePrefix(baseSet []pgmigrate.Migration, lowestAdded int) map[int]appliedFile {
-	var prefix []pgmigrate.Migration
-	for _, migration := range baseSet {
-		if migration.Version < lowestAdded {
-			prefix = append(prefix, migration)
+func appliedFilesAfterRun(t *testing.T, fsys fs.FS, set []pgmigrate.Migration, before map[int]appliedFile) map[int]appliedFile {
+	t.Helper()
+	applied := make(map[int]appliedFile, len(set))
+	maps.Copy(applied, before)
+	recorded := make(map[int]bool, len(before))
+	for version := range before {
+		recorded[version] = true
+	}
+	plan := pgmigrate.PlanRun(set, recorded, pgmigrate.Through(math.MaxInt), pgmigrate.NormalRun)
+	if baseline := plan.Baseline; baseline != nil {
+		for _, covered := range baseline.Baseline.Covers {
+			applied[covered.Version] = appliedFile{name: covered.Identity.Name, checksum: covered.Applied, baseline: baseline.Name}
+		}
+		for _, migration := range set {
+			if migration.Baseline != nil && migration.Version <= baseline.Version {
+				applied[migration.Version] = appliedFileOf(t, fsys, migration)
+			}
 		}
 	}
-	pinned := map[int]appliedFile{}
-	baseline := pgmigrate.PlanRun(prefix, nil, pgmigrate.Through(math.MaxInt), pgmigrate.NormalRun).Baseline
-	if baseline == nil {
-		return pinned
+	for _, migration := range plan.Steps {
+		if _, alreadyApplied := applied[migration.Version]; !alreadyApplied {
+			applied[migration.Version] = appliedFileOf(t, fsys, migration)
+		}
 	}
-	for _, covered := range baseline.Baseline.Covers {
-		pinned[covered.Version] = appliedFile{name: covered.Identity.Name, checksum: covered.Applied, baseline: baseline.Name}
+	for _, old := range set {
+		if _, alreadyApplied := applied[old.Version]; alreadyApplied {
+			continue
+		}
+		if next, ok := pgmigrate.SupersededBy(set, old); ok {
+			file := appliedFileOf(t, fsys, old)
+			file.checksum = applied[next.Version].checksum
+			applied[old.Version] = file
+		}
 	}
-	return pinned
+	return applied
 }
 
 func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, which string, applied map[int]appliedFile) []string {

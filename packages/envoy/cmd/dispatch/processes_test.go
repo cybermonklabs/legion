@@ -96,7 +96,20 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 func stop(t *testing.T, processes ...*dispatchProcess) {
 	t.Helper()
 	for _, p := range processes {
-		p.Terminate(t)
+		signalled := p.Terminate(t)
+		t.Cleanup(func() {
+			select {
+			case <-p.Exited:
+				return
+			default:
+			}
+			budget := "no deadline"
+			if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+				budget = giveUp.Sub(signalled).Round(time.Millisecond).String()
+			}
+			t.Logf("Dispatch pid %d had not exited after its SIGTERM at %s, when the test's waits had %s left; its whole output:\n%s",
+				p.Cmd.Process.Pid, signalled.Format(time.RFC3339Nano), budget, p.Output.String())
+		})
 	}
 	for _, p := range processes {
 		p.WaitExit(t, "SIGTERM")
