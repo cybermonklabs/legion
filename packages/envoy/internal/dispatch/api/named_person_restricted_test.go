@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -192,8 +193,21 @@ type namedPersonRoute struct {
 	explicitMention        bool
 }
 
+//nolint:paralleltest // two API-version worlds hold independent servers and databases beyond one test connection slot.
 func TestARestrictedMemberNamesOnlyPeopleItSees(t *testing.T) {
-	t.Parallel()
+	var running sync.WaitGroup
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		running.Go(func() {
+			t.Run(version[5:], func(t *testing.T) {
+				checkNamedPersonVersion(t, version)
+			})
+		})
+	}
+	running.Wait()
+}
+
+func checkNamedPersonVersion(t *testing.T, version string) {
+	t.Helper()
 	f := newNamedPersonFixture(t)
 
 	closed := createdIssue(t, "seed an issue to close", f.send(t, http.MethodPost, "/api/v1/issues",
@@ -241,53 +255,52 @@ func TestARestrictedMemberNamesOnlyPeopleItSees(t *testing.T) {
 		return map[string]any{"body": "The notes are ready.", "mentions": []map[string]string{{"target": "person:" + login}}}
 	}
 
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		handoff := namedPersonRoute{name: "hand off ask", method: http.MethodPut, path: "/asks/{id}/asked-of", input: askedOf,
-			ok: http.StatusOK, refused: []namedPersonRefusedTarget{answeredHandoff, closedIssueAsk}}
-		answer := namedPersonRoute{name: "mention in answer", method: http.MethodPost, path: "/asks/{id}/answer",
-			ok: http.StatusOK, refused: []namedPersonRefusedTarget{answeredAnswer, closedIssueAnswer}, mentionEvent: "ask.answered"}
+	comparison := newNamedPersonFixture(t)
+	handoff := namedPersonRoute{name: "hand off ask", method: http.MethodPut, path: "/asks/{id}/asked-of", input: askedOf,
+		ok: http.StatusOK, refused: []namedPersonRefusedTarget{answeredHandoff, closedIssueAsk}}
+	answer := namedPersonRoute{name: "mention in answer", method: http.MethodPost, path: "/asks/{id}/answer",
+		ok: http.StatusOK, refused: []namedPersonRefusedTarget{answeredAnswer, closedIssueAnswer}, mentionEvent: "ask.answered"}
+	if version == "/api/v2" {
+		handoff.method, handoff.path = http.MethodPatch, "/asks/{id}"
+		answer.method, answer.path = http.MethodPut, "/asks/{id}/state"
+		answer.refused[0].code = "ASK_ANSWERED"
+	}
+	answer.input = func(login string) map[string]any {
+		input := map[string]any{"text": link(login), "expected_edited_at": nil}
 		if version == "/api/v2" {
-			handoff.method, handoff.path = http.MethodPatch, "/asks/{id}"
-			answer.method, answer.path = http.MethodPut, "/asks/{id}/state"
-			answer.refused[0].code = "ASK_ANSWERED"
+			input["state"] = "answered"
 		}
-		answer.input = func(login string) map[string]any {
-			input := map[string]any{"text": link(login), "expected_edited_at": nil}
-			if version == "/api/v2" {
-				input["state"] = "answered"
-			}
-			return input
-		}
-		for _, route := range []namedPersonRoute{
-			handoff,
-			{name: "assign issue", method: http.MethodPatch, path: "/issues/{id}", id: f.issue, input: assignee,
-				ok: http.StatusOK, refused: []namedPersonRefusedTarget{closedIssue}},
-			{name: "ask on issue", method: http.MethodPost, path: "/issues/{id}/asks", id: f.issue, input: createAskedOf,
-				ok: http.StatusCreated, refused: []namedPersonRefusedTarget{closedIssue}},
-			{name: "ask on document", method: http.MethodPost, path: "/artifacts/{id}/asks", id: docID, input: createAskedOf,
-				ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}},
-			{name: "mention in issue ask", method: http.MethodPost, path: "/issues/{id}/asks", id: f.issue, input: mentionQuestion,
-				ok: http.StatusCreated, refused: []namedPersonRefusedTarget{closedIssueMention}, mentionEvent: "ask.opened"},
-			{name: "mention in document ask", method: http.MethodPost, path: "/artifacts/{id}/asks", id: docID, input: mentionQuestion,
-				ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}, mentionEvent: "ask.opened"},
-			answer,
-			{name: "mention in issue comment", method: http.MethodPost, path: "/issues/{id}/comments", id: f.issue, input: mentionBody,
-				ok: http.StatusCreated, mentionEvent: "comment.created"},
-			{name: "explicit mention in issue comment", method: http.MethodPost, path: "/issues/{id}/comments", id: f.issue, input: mentionExplicit,
-				ok: http.StatusCreated, mentionEvent: "comment.created", explicitMention: true},
-			{name: "mention in document comment", method: http.MethodPost, path: "/artifacts/{id}/comments", id: docID, input: mentionBody,
-				ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}, mentionEvent: "comment.created"},
-			{name: "explicit mention in document comment", method: http.MethodPost, path: "/artifacts/{id}/comments", id: docID, input: mentionExplicit,
-				ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}, mentionEvent: "comment.created", explicitMention: true},
-			{name: "mention in issue message", method: http.MethodPost, path: "/issues/{id}/messages", id: f.issue, input: mentionBody,
-				ok: http.StatusCreated, mentionEvent: "message.created"},
-		} {
-			t.Run(version[5:]+"/"+route.name, func(t *testing.T) { f.checkNamedPersonRoute(t, version, route) })
-		}
+		return input
+	}
+	for _, route := range []namedPersonRoute{
+		handoff,
+		{name: "assign issue", method: http.MethodPatch, path: "/issues/{id}", id: f.issue, input: assignee,
+			ok: http.StatusOK, refused: []namedPersonRefusedTarget{closedIssue}},
+		{name: "ask on issue", method: http.MethodPost, path: "/issues/{id}/asks", id: f.issue, input: createAskedOf,
+			ok: http.StatusCreated, refused: []namedPersonRefusedTarget{closedIssue}},
+		{name: "ask on document", method: http.MethodPost, path: "/artifacts/{id}/asks", id: docID, input: createAskedOf,
+			ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}},
+		{name: "mention in issue ask", method: http.MethodPost, path: "/issues/{id}/asks", id: f.issue, input: mentionQuestion,
+			ok: http.StatusCreated, refused: []namedPersonRefusedTarget{closedIssueMention}, mentionEvent: "ask.opened"},
+		{name: "mention in document ask", method: http.MethodPost, path: "/artifacts/{id}/asks", id: docID, input: mentionQuestion,
+			ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}, mentionEvent: "ask.opened"},
+		answer,
+		{name: "mention in issue comment", method: http.MethodPost, path: "/issues/{id}/comments", id: f.issue, input: mentionBody,
+			ok: http.StatusCreated, mentionEvent: "comment.created"},
+		{name: "explicit mention in issue comment", method: http.MethodPost, path: "/issues/{id}/comments", id: f.issue, input: mentionExplicit,
+			ok: http.StatusCreated, mentionEvent: "comment.created", explicitMention: true},
+		{name: "mention in document comment", method: http.MethodPost, path: "/artifacts/{id}/comments", id: docID, input: mentionBody,
+			ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}, mentionEvent: "comment.created"},
+		{name: "explicit mention in document comment", method: http.MethodPost, path: "/artifacts/{id}/comments", id: docID, input: mentionExplicit,
+			ok: http.StatusCreated, refused: []namedPersonRefusedTarget{linked}, mentionEvent: "comment.created", explicitMention: true},
+		{name: "mention in issue message", method: http.MethodPost, path: "/issues/{id}/messages", id: f.issue, input: mentionBody,
+			ok: http.StatusCreated, mentionEvent: "message.created"},
+	} {
+		t.Run(route.name, func(t *testing.T) { f.checkNamedPersonRoute(t, version, route, &comparison) })
 	}
 }
 
-func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, route namedPersonRoute) {
+func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, route namedPersonRoute, comparison *namedPersonFixture) {
 	t.Helper()
 	send := func(id, by, named string) *httptest.ResponseRecorder {
 		return f.send(t, route.method, version+strings.Replace(route.path, "{id}", id, 1), route.input(named), by)
@@ -350,7 +363,6 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 		accept(accessOwner, namedPersonOwnerUnlisted, false)
 
 		if route.mentionEvent != "" && !route.explicitMention {
-			comparison := newNamedPersonFixture(t)
 			unknown := comparison.markdownMentionResponse(t, version, route, namedPersonUnknown)
 			for _, named := range outside {
 				accept(accessRestricted, named, false)

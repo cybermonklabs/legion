@@ -39,6 +39,10 @@ body: |-
   shared session-id validator before removal events or unproven-removal times can change.
   Oversized or control-character ids answer 400; a concurrent turn-on is checked again before
   the removal request is recorded. The effective-off legacy behavior is unchanged.
+  The restricted-member naming proof runs its two API versions in isolated worlds and reuses one
+  comparison fixture in each, keeping every route, refusal and non-disclosure check.
+  The stream-timing proof waits for a going request's stored ending before its slow writer moves
+  the shared clock, so the stream it times always ends.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657
