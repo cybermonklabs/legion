@@ -179,6 +179,9 @@ func suspendAtTimeout(m *Machine, ctx context.Context, _ Event) error {
 	if m.held == nil {
 		return nil
 	}
+	if p := m.claim.Pending; p != nil && p.ConfirmedAt.IsZero() {
+		m.acceptPromptResults(ctx)
+	}
 	if m.claim.State == StateWorking {
 		m.log.Warn("supervise: the agent's turn has not ended; suspending it mid-turn", "by", m.held.By, "deadline", m.held.Deadline)
 		if err := m.interrupted(ctx, "the held suspension's deadline ended the task's turn", ordinaryEnd); err != nil {

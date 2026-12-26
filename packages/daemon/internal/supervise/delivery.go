@@ -1148,6 +1148,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.putPending(ctx); err != nil {
 		m.issued = live
 		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
+		if m.resultWorking {
+			return err
+		}
 		return nil
 	}
 	prompt := m.composePrompt(d)
@@ -1289,12 +1292,18 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
+	if r := m.ordinaryResult; r != nil && m.claim.Pending.ID == r.receipt.delivery && m.claim.Pending.ConfirmedAt.IsZero() {
+		r.receipt.confirmed = true
+	}
 	m.confirmCarryingMemory(news, m.carried)
 	method := m.pendingWriteMethod()
 	if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
 		return err
 	}
 	if m.deps.TaskConfirmed != nil {
+		if r := m.ordinaryResult; r != nil && r.receipt.confirmed {
+			r.receipt.confirmationTold = true
+		}
 		m.deps.TaskConfirmed(m.current())
 	}
 	return nil
@@ -1561,7 +1570,9 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	}
 	method := "PutDelivery"
 	var err error
-	if untold || handshakeMoved || keptEarlier {
+	if m.promptResultConfirmationUnwritten(p.ID) && m.takesPromptResults(m.Deciding()) {
+		m.carryPending = true
+	} else if untold || handshakeMoved || keptEarlier {
 		method = "PutClaimAndDelivery"
 		err = m.putClaimAndDelivery(ctx, stored, next)
 		m.recorded(ctx, err)

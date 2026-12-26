@@ -50,10 +50,20 @@ body: |-
   in an open round's pod is sent the round's open by the next pass, a walk that holds the round
   included, and asked by the pass after it; a round's end reaches every claim of the issue under
   the lock that guards those opens.
-  Terminal prompt results received during a refused claim-write recovery retain their original
-  process and send identity. Their accounting is checkpointed once, with remaining retry and
-  completion work retried separately, so a received answer ends the silent-failure run without
-  spending it twice or overriding an operator's stop or suspension.
+  Terminal prompt results received during unread, deferred claim-write recovery retain their
+  original process and send identity, including recovery that crosses their wait for the lock.
+  Ordinary results keep their existing handling; a replay during later unread recovery reconciles
+  unfinished ordinary accounting and completion work instead of discarding it or counting stored
+  progress again. Successful repairs preserve each result's stored stages before later outcomes
+  advance the same counters, and confirmation and provider-error notices finish once.
+  Recovery accounting and its terminal mark share one checkpoint, including notice-triggering
+  observations and combined legacy results. Remaining retry, completion and notice work is retried
+  separately, so a received answer ends the silent-failure run without spending it twice. Recovery
+  keeps RPC completion bookkeeping and accepted stop deadlines, including clean results whose
+  confirmation has not committed. Legacy checkpoint comparisons include stored read marks.
+  A later turn end supersedes a deferred busy action, whose unrelated turn cannot confirm the
+  rejected task; a refused resend write retains its post-turn work. An unsuccessful runtime stop
+  or close does not suppress the result's remaining work.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
   replacement completion; a replacement that ends in a keep, and a probe, log their duration too.

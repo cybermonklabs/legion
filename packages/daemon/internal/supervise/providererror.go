@@ -23,6 +23,22 @@ func promptRetryDelay(attempt int) time.Duration {
 	return min(promptRetryFirst<<min(max(attempt-1, 0), 5), promptRetryMax)
 }
 
+func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
+	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
+	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
+		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean,
+		line:   "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
+		attrs:  []any{"delivery", r.DeliveryID, "retryable", r.Retryable, "provider", r.Provider, "code", r.Code},
+		turn:   "this claim's turn",
+		next:   fmt.Sprintf("the daemon keeps the task and sends it again every %s at most", promptRetryMax),
+		before: func(ctx context.Context) error { return m.takeBackPending(ctx, taskRead) },
+	})
+	if err != nil || failed {
+		return err
+	}
+	return m.providerErrorClears(ctx, cause)
+}
+
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
 	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
 	turn := providerErrorTurn{
@@ -68,6 +84,10 @@ type providerErrorTurn struct {
 func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
 	class, notice := m.applyProviderError(t)
 	if notice != nil {
+		if r := m.ordinaryResult; r != nil {
+			notice.result = &r.receipt
+			r.receipt.notice = notice
+		}
 		m.awaitRecord(afterRecord{told: notice})
 	}
 	if t.before != nil {
@@ -166,11 +186,15 @@ func (m *Machine) providerErrorsNotice(model, cause, next string) *providerError
 type providerErrorNotice struct {
 	claim         Claim
 	model, reason string
+	result        *promptResultReceipt
 }
 
 func (m *Machine) tellProviderErrorRun(n providerErrorNotice) {
 	if m.deps.ProviderErrorRunReached == nil {
 		return
+	}
+	if n.result != nil {
+		n.result.noticeTold = true
 	}
 	m.log.Warn("supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached",
 		"providerErrorRun", n.claim.ProviderErrorRun, "model", n.model, "reason", n.reason)

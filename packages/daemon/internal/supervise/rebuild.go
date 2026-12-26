@@ -38,7 +38,7 @@ func (m *Machine) withheld() error {
 	if err := m.refused(); err != nil {
 		return err
 	}
-	if _, waits := m.writesWait(); waits && !asksAnEnd(m.Deciding()) {
+	if _, waits := m.writesWait(); waits && !m.takesPromptResults(m.Deciding()) {
 		return errWritesWait
 	}
 	return nil
@@ -92,6 +92,16 @@ func (m *Machine) armWindowEnd() {
 	m.armAt(TimerWindowEnd, until, "")
 }
 
+func (m *Machine) oweRead(store string) {
+	if m.rereadOwed == "" {
+		m.readEpisode++
+		view := *m.view.Load()
+		view.readEpisode = m.readEpisode
+		m.view.Store(&view)
+	}
+	m.rereadOwed = store
+}
+
 func (m *Machine) settleRefusal(ctx context.Context) {
 	refusal := m.refusal
 	if refusal == nil {
@@ -109,7 +119,7 @@ func (m *Machine) deferRefusal() {
 	}
 	m.refusal = nil
 	m.giveBackHeld()
-	m.rereadOwed = refusal.store
+	m.oweRead(refusal.store)
 	m.arm(TimerReread, 0, "")
 }
 
@@ -119,12 +129,15 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	cancel()
 	probe := m.deps.Timeouts.Probe
 	if err != nil || !found {
-		m.rereadOwed = store
+		m.oweRead(store)
 		m.arm(TimerReread, probe, "")
 		m.logStoreFailure(ctx, err, slog.LevelWarn, rereadFailed, "store", store, "found", found, "retry", probe)
 		return
 	}
 	owed, dropped := m.rereadOwed != "", m.rereadDropped
+	if owed {
+		m.readEpisode++
+	}
 	m.rereadOwed, m.rereadDropped = "", nil
 	advance := m.rereadWork(&row)
 	m.rebuild(ctx, row)

@@ -280,7 +280,7 @@ run_case() {
   docker run --rm --name "$driver" --network kind --cpus 2 --memory 3g --user "$(id -u):$(id -g)" \
     --entrypoint /bin/bash -v "$work:$work" -v "$evidence:$evidence" \
     -e HOME="$dir/home" -e TMPDIR="$dir/tmp" -e XDG_CACHE_HOME="$dir/tmp/cache" \
-    -e LEGION_E2E_WORK="$dir" -e LEGION_E2E_CASE="$variant" \
+    -e LEGION_E2E_WORK="$dir" -e LEGION_E2E_ARM="$arm" -e LEGION_E2E_CASE="$variant" \
     -e LEGION_E2E_REVISION="$revision" -e LEGION_E2E_IMAGE="$arm_image" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \

@@ -2112,9 +2112,9 @@ func rebuildOverARefusedMark(t *testing.T, h *harness, handle func(Event), first
 	t.Helper()
 	handle(StreamTurnStart{Claim: testToken})
 	handle(StreamTurnEnd{Claim: testToken})
-	h.store.fail("PutClaim", checkRefusal())
+	h.store.fail("MarkDeliveryRan", checkRefusal())
 	_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
-	h.store.fail("PutClaim", nil)
+	h.store.fail("MarkDeliveryRan", nil)
 	if lines := h.logs.lines(RereadLine); len(lines) != 1 {
 		t.Fatalf("lines of the read after the refused write = %v, want one", lines)
 	}

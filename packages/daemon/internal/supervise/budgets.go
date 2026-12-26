@@ -572,10 +572,10 @@ var answeredNoticeUnwritten = storeFailureLines{
 	stopped: "supervise: the daemon's stop cut short the notice that the far side keeps answering the pending task's sends with a failure; it is told at the next sweep after the start",
 }
 
-func (m *Machine) tellAnsweredFailures(ctx context.Context) {
+func (m *Machine) tellAnsweredFailures(ctx context.Context) error {
 	p := m.claim.Pending
-	if p == nil || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil {
-		return
+	if p == nil || m.resultCheckpointOwed(p.ID) || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil {
+		return nil
 	}
 	reason := fmt.Sprintf("The %s claim %s did not get its task %s: %d sends of this task have failed with an answer since it was queued. "+
 		"A worker that answers is not stopped, so the daemon keeps the worker and sends the task again at each sweep.",
@@ -594,11 +594,12 @@ func (m *Machine) tellAnsweredFailures(ctx context.Context) {
 	})
 	if err != nil {
 		m.logStoreFailure(ctx, err, slog.LevelWarn, answeredNoticeUnwritten, "delivery", p.ID, "answeredFailures", p.AnsweredFailures)
-		return
+		return err
 	}
 	p.AnsweredTold = true
 	if told {
 		m.log.Warn("supervise: the far side keeps answering the pending task's sends with a failure; the issue's architect is told",
 			"delivery", p.ID, "answeredFailures", p.AnsweredFailures)
 	}
+	return nil
 }

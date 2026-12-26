@@ -277,6 +277,13 @@ A fact passes through one pipeline:
   A join and a round's end take one lock, and the end sets its mark and sends the end to every supervised claim of the issue under that lock, so a machine that takes a join's open first takes the end after it.
   A project release holds the scheduler apart from the sweep, so that no sweep step holds a round: each pass reads the release's mark under the walk's turn and does nothing while it holds, and a release that has set its mark takes that turn and waits for each registered operation to end before it records, reads or deletes anything, so no replacement record is written over a pod the release deleted.
 
+- A terminal prompt result received during unread claim recovery keeps its original process, task and send identity until its accounting and remaining work finish.
+  Arrival captures published identity and local unread-episode provenance before waiting for the machine lock, so recovery cannot rebind or discard the result while it waits.
+  Ordinary synchronous results retain their own handling; a write cooldown alone does not select retained recovery.
+  An ordinary result counts as handled for later replay only once its accounting is stored; a replay during later unread recovery applies what the stored row does not yet hold and finishes its pending confirmation or notice without repeating one already sent.
+  A retained result checkpoints its accounting with the claim and delivery before a later send or silent charge; its retry, retirement and notices finish separately, without applying the accounting twice.
+  Completed ownership only deduplicates, and a later rebuild never revives its continuation.
+
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
 

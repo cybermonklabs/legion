@@ -69,13 +69,16 @@ Retain each evidence tree's relative layout when collecting receipts from differ
 
 Each schema-one receipt records its group, full tested SHA, pinned base and standing SHAs, and exactly that group's cases.
 Each case records its test, arm revision, driver and arm image digests, executable SHA-256, original driver exit status, and relative paths plus SHA-256 hashes for its driver log, status file, executable-hash file, daemon log, pod log and cohort.
+Every cohort also records the arm and variant observed from the driver's environment, its source revision, its environment image and the loaded `provenance.configuration.runtime.kubernetes.image`.
+Both worker-image references must be digest-pinned to the case's arm image.
+The receipt writer parses and validates these fields for every selected case, not only the main and H report inputs.
 The receipt also binds every selected image's revision, digest and captured version file.
 `head-main-holding` additionally binds both captured cohorts, their combined cohort, the report output and all four controls' output.
 The receipt stores no trusted pass flag.
 
 `--verify-receipts` is offline and needs only Bash and Bun; it reads the supplied full Git commit SHA without querying a registry or service.
 It requires every listed group exactly once with exactly its prescribed cases.
-It rejects mixed tested SHAs, changed control pins, mixed image digests for any revision, mismatched version files, absent or edited artifacts, changed statuses, and logs that fail the same validator used during execution.
+It rejects mixed tested SHAs, changed control pins, mixed image digests for any revision, mismatched version files, absent or edited artifacts, changed statuses, malformed cohorts, observed identities that contradict the inventory or receipt, and logs that fail the same validator used during execution.
 In particular, a head driver needs its own anchored Go test PASS line, and a setup-only negative control cannot pass.
 Verification recombines the two captured cohorts, compares the combined cohort exactly, requires the report evaluator to pass, reruns all four controls and compares their retained output.
 Only successful verification of all fourteen groups prints `pod update scheduling kind e2e: PASS (verified complete proof receipts)`.
@@ -98,6 +101,15 @@ The script checks each selected control image's `legion version` against its rev
 The base and partial controls share one image, so they still differ only in the scheduler.
 The driver container runs the head's image, which only hosts the arm's test binary, and so does the fake broker, which only the head and holdgate trees configure their pods for: the script lays the broker fixture over neither control tree.
 Before each case deletes its Sandboxes, the script keeps that case's pod and launcher logs as `<arm>-<case>/pods.log`; the cluster's tokens are the run's placeholders.
+
+The script supplies `LEGION_E2E_ARM`, `LEGION_E2E_CASE`, `LEGION_E2E_REVISION` and `LEGION_E2E_IMAGE` to the driver.
+The fixture requires all four and copies them into `cohort.json` as `provenance.arm`, `provenance.variant`, `provenance.revision` and `provenance.image`.
+It also records `api.SettingsOf(r.cfg)` as `provenance.configuration`, including the worker image loaded for the Sandbox runtime.
+The receipt verifier rejects a missing, malformed or contradictory configured worker image even when the environment image is correct and artifact hashes have been recomputed.
+An external driver that invokes the test binary directly must supply the selected arm and variant as well as that arm's full revision and digest-pinned worker-image reference.
+`LEGION_E2E_CASE` is `main` or `records` for those tests, and the selected hold variant for `TestPodUpdateSchedulingHoldsLive`.
+Grouped runners that invoke this script need no new caller-supplied setting.
+Existing cohorts without the observed arm, variant or configured worker image cannot verify as complete proof receipts.
 
 ## Real parts and substitutions
 
@@ -258,6 +270,19 @@ Every control is judged on the times it reached: a committed ask row, a runtime 
 A log line an old build does not write fails no control on its own.
 The base must fail on missing or late P and Q C enqueues, read from the committed ask rows, on P's decision before its bound and on Q's decision deadline, both read from the runtime replacement calls, while still collecting Q's observation.
 The partial fix must fail Q's enqueue and decision deadlines while P blocks its independent loop inline.
+A missing enqueue requires the fixture's anchored `FAIL ask-row/<token>: exactly one committed ask required; got 0`.
+A duplicate-row failure alone cannot qualify as missing or late.
+A late enqueue requires `FAIL ask-deadline/<token>:` plus that claim's existing `CLAIM-TIMES` committed-row history.
+The earliest `rowAt` must be after `max(openedAt, lastReady)` plus two minutes.
+A timely first enqueue disqualifies the control even if a later duplicate misses the deadline.
+The validator reads all committed rows, without relying on production enqueue logs that an archived daemon does not write.
+Base and partial must each establish `ok setup-margin/SCHED-1` and `ok setup-margin/SCHED-2`.
+Partial must also establish `ok P-answer-margin` and `ok Q-both-barriers`, and must not print `FAIL P-call-before-Q:` at Q's earlier resume checkpoint.
+`P-call-before-Q` has no positive line, and a later passing Q barrier cannot repair that failed precondition.
+Holdgate must establish `ok watch-before-bound/holding`; a failed or missing watch window cannot qualify its hold-crossing failure.
+Standing must establish `ok setup-margin/SCHED-40`.
+An explicit failure of any setup key required by that arm rejects the control even if it also prints the positive line.
+Base's expected `P-call-before-Q` and `Q-both-barriers` failures remain allowed, as do old controls' `Q-sole-unanswered` and absent-instrumentation failures.
 The H mutant must fail at `hold-crossed/holding`, not at setup or a timeout.
 The runtime's final replacement checks remain real in that mutant.
 The standing control holds every walk and ask pass in a held read, so it must miss C's ask deadline and Q's decision deadline by more than 30 seconds each (`within-30s/ask/…-sched-40-tester`, `within-30s/call/SCHED-40`).
@@ -354,7 +379,7 @@ It prints that line through `lib/run-verdict.sh`, only for a run that reached it
 A head case holds only when its driver exits zero and prints its test's own `--- PASS` line at line start, optionally preceded by the Go output marker `\x16`: a driver that skipped, or whose `-test.run` matched no test, exits zero too.
 The receipt command applies that same case validator during live execution and offline verification.
 A failed control must still print its named missing-ask, decision or hold-crossing failures, not a setup or timeout failure.
-`OBSERVATIONS-COMPLETE` distinguishes completed deadline collection from setup failure.
+`OBSERVATIONS-COMPLETE` records completed deadline collection; the validator separately requires the control arm's setup margins, answer margin and runtime-barrier evidence.
 Each case's driver log carries `IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime`, which the image-probe stand-in prints when boot hands it the Sandbox runtime.
 The script fails a case whose driver log lacks that line.
 The evidence keeps each case's driver output, actual daemon JSON log, independent claim snapshots, captured enqueue rows and publication times, runtime-call intervals, the cohort report input and the output of the report and its controls.

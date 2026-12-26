@@ -93,7 +93,10 @@ var schedulingBroker func(t *testing.T, path string) func(http.Handler) http.Han
 
 func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim.Role) *schedulingRig {
 	t.Helper()
-	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_STORE_DSN"} {
+	for _, name := range []string{
+		"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST",
+		"LEGION_E2E_WORK", "LEGION_E2E_STORE_DSN", "LEGION_E2E_ARM", "LEGION_E2E_CASE", "LEGION_E2E_REVISION",
+	} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is required; run scripts/e2e/pod-update-scheduling-kind.sh", name)
 		}
@@ -742,7 +745,9 @@ func (r *schedulingRig) finish() {
 	failed := slices.Clone(r.failures)
 	r.mu.Unlock()
 	bundle := map[string]any{"schema": 1, "source": "fixture", "observedAt": time.Now().UTC(), "observationStarted": r.started,
-		"clockKnown": true, "provenance": map[string]any{"revision": os.Getenv("LEGION_E2E_REVISION"), "image": os.Getenv("LEGION_E2E_IMAGE"), "configuration": api.SettingsOf(r.cfg)},
+		"clockKnown": true, "provenance": map[string]any{
+			"arm": os.Getenv("LEGION_E2E_ARM"), "variant": os.Getenv("LEGION_E2E_CASE"),
+			"revision": os.Getenv("LEGION_E2E_REVISION"), "image": os.Getenv("LEGION_E2E_IMAGE"), "configuration": api.SettingsOf(r.cfg)},
 		"claims": r.selected, "rounds": r.rounds, "slowSteps": r.slowSteps, "snapshots": r.snapshots, "runtimeCalls": r.rt.observations(), "failures": failed}
 	for _, key := range []string{"claims", "rounds", "slowSteps", "snapshots"} {
 		if bundle[key] == nil {

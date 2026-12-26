@@ -13,7 +13,6 @@ type answerForm struct {
 	name         string
 	busy         bool
 	answersFirst bool
-	terminal     bool
 	answer       func(h *harness)
 }
 
@@ -64,17 +63,17 @@ func answerForms() []answerForm {
 			settles(h, StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: "the model provider refused the request",
 				Outcome: runtime.OutcomePromptRefused, Unanswered: true, SendID: send})
 		}},
-		{name: "Oh My Pi runs no turn for the re-send", terminal: true, answer: func(h *harness) {
+		{name: "Oh My Pi runs no turn for the re-send", answer: func(h *harness) {
 			send := resend(h)
 			settles(h, StreamPromptResult{Claim: testToken, DeliveryID: h.pending().ID, SendID: send, AgentInvoked: false, Error: "the command ran locally",
 				Outcome: runtime.OutcomeNoTurnRun})
 		}},
-		{name: "Oh My Pi runs no turn for the re-send, busy", terminal: true, busy: true, answer: func(h *harness) {
+		{name: "Oh My Pi runs no turn for the re-send, busy", busy: true, answer: func(h *harness) {
 			send := resend(h)
 			settles(h, StreamPromptResult{Claim: testToken, DeliveryID: h.pending().ID, SendID: send, AgentInvoked: false, Error: busyWords,
 				Outcome: runtime.OutcomeAgentBusy})
 		}},
-		{name: "a late answer to the prompt whose wait ran out", terminal: true, answersFirst: true, answer: func(h *harness) {
+		{name: "a late answer to the prompt whose wait ran out", answersFirst: true, answer: func(h *harness) {
 			first := h.prompts()[0]
 			settles(h, StreamPromptResult{Claim: testToken, DeliveryID: first.DeliveryID, SendID: first.SendID, AgentInvoked: false, Error: "the command ran locally",
 				Outcome: runtime.OutcomeNoTurnRun})
@@ -106,12 +105,8 @@ func TestNoAnswerKindsMarkOrCountReachesTheStoreWhileItsSettlementWriteIsOwed(t 
 			}
 			_ = h.handle(h.sweepEvent())
 			prompts := h.prompts()
-			if tc.terminal {
-				if len(prompts) != before {
-					t.Fatalf("an unfinished terminal checkpoint sent %d prompts, want none", len(prompts)-before)
-				}
-			} else if len(prompts) <= before {
-				t.Fatalf("control: no send after the answer (%d prompts, %d before it), so no write of the delivery alone came after it (state %s)", before, len(prompts), h.claim().State)
+			if len(prompts) <= before {
+				t.Fatalf("control: no send after the answer (%d prompts, %d before it), so no write of the delivery alone came after it (state %s)", len(prompts), before, h.claim().State)
 			}
 			stored := h.store.load(testToken)
 			last := prompts[len(prompts)-1].SendID
@@ -148,18 +143,14 @@ func TestAStreamResultThatRanNoTurnCountsOnceWhenReplayedAfterItsWriteFailed(t *
 	before := len(h.prompts())
 	_ = h.handle(h.sweepEvent())
 	prompts := h.prompts()
-	if len(prompts) != before {
-		t.Fatalf("an unfinished terminal checkpoint sent %d prompts, want none", len(prompts)-before)
+	if len(prompts) <= before {
+		t.Fatalf("control: no send after the result, so no write of the delivery alone came after it (state %s)", h.claim().State)
 	}
 	stored := h.store.load(testToken)
 	if stored.Pending == nil || !slices.ContainsFunc(stored.Pending.IssuedSends, func(s IssuedSend) bool { return s.Request == prompts[len(prompts)-1].SendID }) {
 		t.Fatalf("control: the store does not hold the send after the result, so no write of the delivery came after it")
 	}
 
-	if stored.Pending.AnsweredFailures != 0 ||
-		slices.ContainsFunc(stored.Pending.IssuedSends, func(s IssuedSend) bool { return s.ResultApplied || s.Answered }) {
-		t.Fatalf("the failed full checkpoint leaked terminal accounting: %+v", stored.Pending)
-	}
 	h.store.fail("PutClaim", nil)
 	h.restart()
 	if err := result(); err != nil {

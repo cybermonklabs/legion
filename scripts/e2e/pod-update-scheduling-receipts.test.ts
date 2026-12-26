@@ -90,23 +90,30 @@ function digestOf(revision: string): string {
 function logOf(id: string): string {
   if (id.startsWith("head-")) return `${probe}\x16--- PASS: ${testOf(id)} (1.00s)\n`;
   const lines = ["OBSERVATIONS-COMPLETE"];
-  if (id === "holdgate-holding") lines.push("FAIL hold-crossed/holding: synthetic");
-  else if (id === "standing-records") {
+  if (id === "holdgate-holding") {
+    lines.push("ok watch-before-bound/holding", "FAIL hold-crossed/holding: synthetic");
+  } else if (id === "standing-records") {
+    lines.push("ok setup-margin/SCHED-40");
     lines.push("FAIL within-30s/ask/synthetic-sched-40-tester: synthetic");
     lines.push("FAIL within-30s/call/SCHED-40: synthetic");
   } else {
+    lines.push("ok setup-margin/SCHED-1", "ok setup-margin/SCHED-2");
+    if (id === "partial-main") lines.push("ok P-answer-margin", "ok Q-both-barriers");
     lines.push("Q-BOUND-OBSERVED");
-    lines.push("FAIL ask-row/synthetic-sched-2-tester: synthetic");
+    lines.push("FAIL ask-row/synthetic-sched-2-tester: exactly one committed ask required; got 0");
     lines.push("FAIL decided-by-deadline/SCHED-2: synthetic");
   }
   if (id === "base-main") {
-    lines.push("FAIL ask-deadline/synthetic-sched-1-tester: synthetic");
+    lines.push("FAIL ask-row/synthetic-sched-1-tester: exactly one committed ask required; got 0");
     lines.push("FAIL decided-before-bound/SCHED-1: synthetic");
   }
   return `${probe}${lines.join("\n")}\n`;
 }
 
-function cohort(holding: boolean) {
+function cohort(caseId: string) {
+  const holding = caseId.endsWith("-holding");
+  const [arm, variant] = caseId.split("-");
+  const revision = revisionOf(caseId);
   const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
   const id = holding ? "synthetic-H" : "synthetic-main";
   return {
@@ -116,7 +123,13 @@ function cohort(holding: boolean) {
     observationStarted: at(0),
     observedAt: at(holding ? 16 : 15),
     clockKnown: true,
-    provenance: { revision: sha },
+    provenance: {
+      arm,
+      variant,
+      revision,
+      image: `synthetic@${digestOf(revision)}`,
+      configuration: { runtime: { kubernetes: { image: `synthetic@${digestOf(revision)}` } } },
+    },
     claims: [
       {
         id,
@@ -237,13 +250,13 @@ function evidence() {
             driverExecutableHash: keep("driver-executable.sha256", `${executableHash}\n`),
             daemonLog: keep("daemon.jsonl", '{"synthetic":true}\n'),
             podsLog: keep("pods.log", "synthetic pod logs\n"),
-            cohort: keep("cohort.json", `${JSON.stringify(cohort(id === "head-holding"))}\n`),
+            cohort: keep("cohort.json", `${JSON.stringify(cohort(id))}\n`),
           },
         };
       }),
     };
     if (group === "head-main-holding") {
-      const combined = combine(cohort(false), cohort(true));
+      const combined = combine(cohort("head-main"), cohort("head-holding"));
       const report = evaluate(combined);
       expect(report.verdict).toBe("pass");
       receipt.report = {
@@ -457,12 +470,12 @@ const refusals: Refusal[] = [
     at: 0,
     change: (paths) =>
       editReceipt(paths[0], (receipt) => {
-        const main = cohort(false);
+        const main = cohort("head-main");
         main.claims[0].enqueues = [];
         const report = reportOf(receipt);
         replaceArtifact(paths[0], receipt.cases[0].artifacts.cohort, JSON.stringify(main));
         report.mainCohort = receipt.cases[0].artifacts.cohort;
-        const combined = combine(main, cohort(true));
+        const combined = combine(main, cohort("head-holding"));
         replaceArtifact(paths[0], report.combinedCohort, JSON.stringify(combined));
       }),
   },
@@ -473,7 +486,7 @@ const refusals: Refusal[] = [
     change: (paths) =>
       editReceipt(paths[0], (receipt) => {
         const { combinedCohort } = reportOf(receipt);
-        replaceArtifact(paths[0], combinedCohort, JSON.stringify(cohort(false)));
+        replaceArtifact(paths[0], combinedCohort, JSON.stringify(cohort("head-main")));
       }),
   },
   {
@@ -514,14 +527,206 @@ for (const { name, kind, at, change } of refusals) {
   });
 }
 
-test("a complete evidence set is accepted, with a receipt the writer made", () => {
+for (const [field, changed, alternate, kind] of [
+  ["arm", "partial", "base", "cohort-arm"],
+  ["variant", "pause", "gone", "cohort-variant"],
+  ["revision", otherSha, sha, "cohort-revision"],
+  ["image", `synthetic@${otherDigest}`, `synthetic@${headDigest}`, "cohort-image"],
+] as const) {
+  test(`every cohort must retain its observed ${field} even when its hash is updated`, () => {
+    const { receipts } = evidence();
+    for (const file of receipts) {
+      for (const [index, entry] of readReceipt(file).cases.entries()) {
+        const original = readFileSync(join(dirname(file), entry.artifacts.cohort.path), "utf8");
+        const captured = JSON.parse(original);
+        captured.provenance[field] = captured.provenance[field] === changed ? alternate : changed;
+        editReceipt(file, (receipt) => {
+          replaceArtifact(file, receipt.cases[index].artifacts.cohort, JSON.stringify(captured));
+        });
+        let refusal: unknown;
+        try {
+          verifyReceipts(sha, receipts);
+        } catch (error) {
+          refusal = error;
+        }
+        if (!(refusal instanceof ReceiptError))
+          throw new Error(`not refused: ${entry.id} ${field}: ${String(refusal)}`);
+        expect(refusal.kind).toBe(kind);
+        expect(refusal.receipt).toBe(file);
+        editReceipt(file, (receipt) => {
+          replaceArtifact(file, receipt.cases[index].artifacts.cohort, original);
+        });
+      }
+    }
+    verifyReceipts(sha, receipts);
+  });
+}
+
+for (const [name, configuration] of [
+  ["missing configuration", undefined],
+  ["missing runtime", {}],
+  ["malformed runtime", { runtime: [] }],
+  ["missing kubernetes", { runtime: {} }],
+  ["missing image", { runtime: { kubernetes: {} } }],
+  ["non-string image", { runtime: { kubernetes: { image: 42 } } }],
+  ["unpinned image", { runtime: { kubernetes: { image: "synthetic:latest" } } }],
+  ["empty image reference", { runtime: { kubernetes: { image: `@${headDigest}` } } }],
+  ["whitespace image reference", { runtime: { kubernetes: { image: ` @${headDigest}` } } }],
+  ["multiple image separators", { runtime: { kubernetes: { image: `synthetic@@${headDigest}` } } }],
+  ["malformed digest", { runtime: { kubernetes: { image: "synthetic@sha256:bad" } } }],
+  ["contradictory digest", { runtime: { kubernetes: { image: `synthetic@${otherDigest}` } } }],
+] as const) {
+  test(`every cohort refuses a configured worker image with ${name} after rehashing`, () => {
+    const { directory, receipts } = evidence();
+    for (const file of receipts) {
+      for (const [index, entry] of readReceipt(file).cases.entries()) {
+        const originalReceipt = readFileSync(file, "utf8");
+        const path = join(dirname(file), entry.artifacts.cohort.path);
+        const original = readFileSync(path, "utf8");
+        const captured = JSON.parse(original);
+        captured.provenance.configuration = configuration;
+        const combinedPath = entry.id === "head-main" ? join(directory, "cohort.json") : undefined;
+        const originalCombined = combinedPath ? readFileSync(combinedPath, "utf8") : undefined;
+        editReceipt(file, (receipt) => {
+          replaceArtifact(file, receipt.cases[index].artifacts.cohort, JSON.stringify(captured));
+          if (originalCombined) {
+            const combined = JSON.parse(originalCombined);
+            combined.provenance.configuration = configuration;
+            const report = reportOf(receipt);
+            report.mainCohort = receipt.cases[index].artifacts.cohort;
+            replaceArtifact(file, report.combinedCohort, JSON.stringify(combined));
+          }
+        });
+        const refusal =
+          /cohort-configured-image: .*provenance\.configuration\.runtime\.kubernetes\.image/;
+        expect(() => verifyReceipts(sha, receipts)).toThrow(refusal);
+        rmSync(file);
+        expect(() =>
+          writeReceipt(directory, JSON.parse(originalReceipt).group, sha, {
+            head: `synthetic@${headDigest}`,
+            base: `synthetic@${baseDigest}`,
+            standing: `synthetic@${standingDigest}`,
+          })
+        ).toThrow(refusal);
+        expect(existsSync(file)).toBe(false);
+        writeFileSync(path, original);
+        if (combinedPath && originalCombined) writeFileSync(combinedPath, originalCombined);
+        writeFileSync(file, originalReceipt);
+      }
+    }
+    verifyReceipts(sha, receipts);
+  });
+}
+
+test("a positive head case still rejects duplicate asks through its driver status", () => {
+  const { directory, receipts } = evidence();
+  const id = "head-gone";
+  const file = receipts[2];
+  const log = `${probe}${enqueueControl("SCHED-2", [
+    "2026-01-01T00:01:00Z",
+    "2026-01-01T00:01:30Z",
+  ])}OBSERVATIONS-COMPLETE\n--- FAIL: ${testOf(id)} (1.00s)\n`;
+  expect(validateCase({ id, arm: "head", test: testOf(id) }, 1, log)).toEqual([
+    { kind: "case-status", message: "the head driver exited 1" },
+  ]);
+  editReceipt(file, (receipt) => {
+    const entry = receipt.cases[0];
+    entry.exitStatus = 1;
+    replaceArtifact(file, entry.artifacts.exitStatus, "1\n");
+    replaceArtifact(file, entry.artifacts.driverLog, log);
+  });
+  expect(() => verifyReceipts(sha, receipts)).toThrow("case-status");
+  const live = Bun.spawnSync([
+    process.execPath,
+    join(import.meta.dir, "pod-update-scheduling-receipts.ts"),
+    "validate-case",
+    id,
+    join(directory, id, "driver.status"),
+    join(directory, id, "driver.log"),
+  ]);
+  expect(live.exitCode).toBe(1);
+  expect(live.stderr.toString()).toContain("case-status");
+  rmSync(file);
+  expect(() => writeReceipt(directory, id, sha, { head: `synthetic@${headDigest}` })).toThrow(
+    "case-status"
+  );
+  expect(existsSync(file)).toBe(false);
+});
+
+for (const [name, body, kind] of [
+  ["invalid JSON", "{", "cohort-json"],
+  ["a non-object", "null", "schema"],
+  ["an array", "[]", "schema"],
+  ["a missing schema", "{}", "cohort-schema"],
+  [
+    "a malformed claims array",
+    JSON.stringify({ ...cohort("head-gone"), claims: [null] }),
+    "cohort-schema",
+  ],
+  [
+    "a malformed rounds array",
+    JSON.stringify({ ...cohort("head-gone"), rounds: {} }),
+    "cohort-schema",
+  ],
+  [
+    "a malformed slow-steps array",
+    JSON.stringify({ ...cohort("head-gone"), slowSteps: null }),
+    "cohort-schema",
+  ],
+  [
+    "a missing provenance",
+    JSON.stringify({ ...cohort("head-gone"), provenance: undefined }),
+    "schema",
+  ],
+  [
+    "an unpinned image",
+    JSON.stringify({
+      ...cohort("head-gone"),
+      provenance: { ...cohort("head-gone").provenance, image: "synthetic:latest" },
+    }),
+    "cohort-image",
+  ],
+]) {
+  test(`verification refuses a non-report cohort with ${name} and an updated hash`, () => {
+    const { receipts } = evidence();
+    editReceipt(receipts[2], (receipt) => {
+      replaceArtifact(receipts[2], receipt.cases[0].artifacts.cohort, body);
+    });
+    let refusal: unknown;
+    try {
+      verifyReceipts(sha, receipts);
+    } catch (error) {
+      refusal = error;
+    }
+    if (!(refusal instanceof ReceiptError)) throw new Error(`not refused: ${String(refusal)}`);
+    expect(refusal.kind).toBe(kind);
+    expect(refusal.receipt).toBe(receipts[2]);
+  });
+}
+
+test("the writer refuses a gone cohort relabeled as pause without leaving a receipt", () => {
+  const { directory, receipts } = evidence();
+  const pause = join(directory, "head-pause", "cohort.json");
+  writeFileSync(pause, JSON.stringify(cohort("head-gone")));
+  rmSync(receipts[9]);
+  expect(() =>
+    writeReceipt(directory, "head-pause", sha, { head: `synthetic@${headDigest}` })
+  ).toThrow("cohort-variant");
+  expect(existsSync(receipts[9])).toBe(false);
+});
+
+test("a complete evidence set is accepted, with every receipt the writer made", () => {
   const { directory, receipts } = evidence();
   verifyReceipts(sha, receipts);
-  rmSync(receipts[0]);
-  const written = writeReceipt(directory, "head-main-holding", sha, {
-    head: `synthetic@${headDigest}`,
-  });
-  expect(written).toBe(receipts[0]);
+  for (const [index, [group]] of groups.entries()) {
+    rmSync(receipts[index]);
+    const written = writeReceipt(directory, group, sha, {
+      head: `synthetic@${headDigest}`,
+      base: `synthetic@${baseDigest}`,
+      standing: `synthetic@${standingDigest}`,
+    });
+    expect(written).toBe(receipts[index]);
+  }
   verifyReceipts(sha, receipts);
 });
 
@@ -556,6 +761,248 @@ test("a control needs a nonzero status and each of its named lines", () => {
     }
   }
 });
+
+for (const [id, keys] of [
+  ["base-main", ["setup-margin/SCHED-1", "setup-margin/SCHED-2"]],
+  [
+    "partial-main",
+    ["setup-margin/SCHED-1", "setup-margin/SCHED-2", "P-answer-margin", "Q-both-barriers"],
+  ],
+  ["holdgate-holding", ["watch-before-bound/holding"]],
+  ["standing-records", ["setup-margin/SCHED-40"]],
+] as const) {
+  test(`${id} needs established setup even after completing its expected failures`, () => {
+    const entry = { id, arm: id.split("-")[0], test: testOf(id) };
+    for (const key of keys) {
+      const log = logOf(id);
+      for (const invalid of [
+        log.replace(`ok ${key}\n`, ""),
+        log.replace(`ok ${key}\n`, `FAIL ${key}: synthetic setup failure\n`),
+        `${log}FAIL ${key}: contradictory synthetic setup failure\n`,
+      ]) {
+        expect(validateCase(entry, 1, invalid).map(({ kind }) => kind)).toEqual(["case-setup"]);
+      }
+    }
+  });
+}
+
+test("base barrier failures and old controls' absent instrumentation remain accepted", () => {
+  for (const id of ["base-main", "partial-main", "standing-records"]) {
+    const entry = { id, arm: id.split("-")[0], test: testOf(id) };
+    const failures = [
+      "FAIL Q-sole-unanswered: synthetic",
+      "FAIL final-ask-count/synthetic: synthetic",
+      "FAIL ask-log/synthetic: synthetic",
+    ];
+    if (id === "base-main") {
+      failures.push("FAIL P-call-before-Q: synthetic", "FAIL Q-both-barriers: synthetic");
+    }
+    expect(validateCase(entry, 1, `${logOf(id)}${failures.join("\n")}\n`)).toEqual([]);
+  }
+});
+
+for (const key of ["P-call-before-Q", "P-answer-margin"]) {
+  test(`partial setup refuses ${key} failure despite a later passing Q barrier`, () => {
+    const { directory, receipts } = evidence();
+    const id = "partial-main";
+    const file = receipts[11];
+    const log = logOf(id).replace("ok Q-both-barriers\n", "");
+    const invalid = `${log}FAIL ${key}: synthetic setup failure\nok Q-both-barriers\n`;
+    expect(validateCase({ id, arm: "partial", test: testOf(id) }, 1, invalid)).toEqual([
+      {
+        kind: "case-setup",
+        message: expect.stringContaining(key),
+      },
+    ]);
+    editReceipt(file, (receipt) => {
+      replaceArtifact(file, receipt.cases[0].artifacts.driverLog, invalid);
+    });
+    expect(() => verifyReceipts(sha, receipts)).toThrow("case-setup");
+    const live = Bun.spawnSync([
+      process.execPath,
+      join(import.meta.dir, "pod-update-scheduling-receipts.ts"),
+      "validate-case",
+      id,
+      join(directory, id, "driver.status"),
+      join(directory, id, "driver.log"),
+    ]);
+    expect(live.exitCode).toBe(1);
+    expect(live.stderr.toString()).toContain("case-setup");
+    expect(live.stderr.toString()).toContain(key);
+    rmSync(file);
+    expect(() =>
+      writeReceipt(directory, id, sha, {
+        head: `synthetic@${headDigest}`,
+        base: `synthetic@${baseDigest}`,
+      })
+    ).toThrow("case-setup");
+    expect(existsSync(file)).toBe(false);
+  });
+}
+
+function enqueueControl(issue: "SCHED-1" | "SCHED-2", times: readonly string[]): string {
+  const token = `synthetic-${issue.toLowerCase()}-tester`;
+  const deadline = "2026-01-01T00:02:00Z";
+  const count =
+    times.length === 1
+      ? `ok ask-row/${token}`
+      : `FAIL ask-row/${token}: exactly one committed ask required; got ${times.length}`;
+  const checks = times.map((at) => {
+    const [seconds, fraction = ""] = at.slice(0, -1).split(".");
+    const normalized = `${seconds}.${fraction.padEnd(9, "0")}Z`;
+    return normalized <= "2026-01-01T00:02:00.000000000Z"
+      ? `ok ask-deadline/${token}`
+      : `FAIL ask-deadline/${token}: enqueue ${at} after deadline ${deadline}`;
+  });
+  const row = {
+    claim: token,
+    issue,
+    role: "tester",
+    round: `synthetic-${issue}-round`,
+    session: "synthetic-session",
+    openedAt: "2026-01-01T00:00:00Z",
+    lastReady: "2026-01-01T00:00:00Z",
+    committedRows: times.map((rowAt, index) => ({ rowId: String(index + 1), rowAt })),
+  };
+  return `${[count, ...checks, `CLAIM-TIMES ${JSON.stringify(row)}`].join("\n")}\n`;
+}
+
+for (const [name, times, accepted] of [
+  ["missing enqueue", [], true],
+  ["late first enqueue", ["2026-01-01T00:02:01Z"], true],
+  ["two late enqueues", ["2026-01-01T00:03:00Z", "2026-01-01T00:02:01Z"], true],
+  ["timely enqueue", ["2026-01-01T00:01:00Z"], false],
+  ["duplicate timely enqueues", ["2026-01-01T00:01:00Z", "2026-01-01T00:01:30Z"], false],
+  ["timely first and late second", ["2026-01-01T00:01:00Z", "2026-01-01T00:03:00Z"], false],
+  [
+    "late row before timely row in evidence",
+    ["2026-01-01T00:03:00Z", "2026-01-01T00:01:00Z"],
+    false,
+  ],
+  ["first enqueue exactly at deadline", ["2026-01-01T00:02:00Z"], false],
+  ["first enqueue one microsecond late", ["2026-01-01T00:02:00.000001Z"], true],
+] as const) {
+  test(`enqueue controls judge the first committed row: ${name}`, () => {
+    const { directory, receipts } = evidence();
+    for (const [index, id, issue] of [
+      [10, "base-main", "SCHED-1"],
+      [10, "base-main", "SCHED-2"],
+      [11, "partial-main", "SCHED-2"],
+    ] as const) {
+      const file = receipts[index];
+      const token = `synthetic-${issue.toLowerCase()}-tester`;
+      const original = logOf(id);
+      const log = original.replace(
+        `FAIL ask-row/${token}: exactly one committed ask required; got 0\n`,
+        enqueueControl(issue, times)
+      );
+      const entry = { id, arm: id.split("-")[0], test: testOf(id) };
+      expect(validateCase(entry, 1, log).map(({ kind }) => kind)).toEqual(
+        accepted ? [] : ["case-control"]
+      );
+      editReceipt(file, (receipt) => {
+        replaceArtifact(file, receipt.cases[0].artifacts.driverLog, log);
+      });
+      const live = Bun.spawnSync([
+        process.execPath,
+        join(import.meta.dir, "pod-update-scheduling-receipts.ts"),
+        "validate-case",
+        id,
+        join(directory, id, "driver.status"),
+        join(directory, id, "driver.log"),
+      ]);
+      expect(live.exitCode).toBe(accepted ? 0 : 1);
+      expect(live.stdout.toString()).toBe("");
+      if (accepted) {
+        expect(live.stderr.toString()).toBe("");
+        verifyReceipts(sha, receipts);
+      } else {
+        expect(live.stderr.toString()).toContain("case-control");
+        expect(() => verifyReceipts(sha, receipts)).toThrow("case-control");
+      }
+      rmSync(file);
+      const write = () =>
+        writeReceipt(directory, id, sha, {
+          head: `synthetic@${headDigest}`,
+          base: `synthetic@${baseDigest}`,
+        });
+      if (accepted) expect(write()).toBe(file);
+      else {
+        expect(write).toThrow("case-control");
+        expect(existsSync(file)).toBe(false);
+        writeFileSync(join(directory, id, "driver.log"), original);
+        write();
+      }
+      editReceipt(file, (receipt) => {
+        replaceArtifact(file, receipt.cases[0].artifacts.driverLog, original);
+      });
+    }
+  }, 30_000);
+}
+
+for (const [name, change] of [
+  ["absent committed history", (row) => delete row.committedRows],
+  ["empty committed history", (row) => (row.committedRows = [])],
+  ["malformed committed time", (row) => (row.committedRows = [{ rowAt: "not-a-time" }])],
+  ["another claim", (row) => (row.claim = "synthetic-sched-1-tester")],
+  ["another issue", (row) => (row.issue = "SCHED-1")],
+  ["another role", (row) => (row.role = "implementer")],
+  ["unreadable snapshot opening", (row) => (row.openedAt = "not-a-time")],
+  ["unreadable snapshot readiness", (row) => (row.lastReady = "not-a-time")],
+  ["first enqueue timely for later readiness", (row) => (row.lastReady = "2026-01-01T00:02:00Z")],
+  ["first enqueue timely for later opening", (row) => (row.openedAt = "2026-01-01T00:02:00Z")],
+] satisfies [string, (row: Record<string, unknown>) => unknown][]) {
+  test(`a late enqueue control needs its own complete committed history: ${name}`, () => {
+    const id = "partial-main";
+    const control = enqueueControl("SCHED-2", ["2026-01-01T00:03:00Z"]);
+    const changed = control
+      .split("\n")
+      .map((line) => {
+        if (!line.startsWith("CLAIM-TIMES ")) return line;
+        const row = JSON.parse(line.slice("CLAIM-TIMES ".length));
+        change(row);
+        return `CLAIM-TIMES ${JSON.stringify(row)}`;
+      })
+      .join("\n");
+    const log = logOf(id).replace(
+      "FAIL ask-row/synthetic-sched-2-tester: exactly one committed ask required; got 0\n",
+      changed
+    );
+    expect(
+      validateCase({ id, arm: "partial", test: testOf(id) }, 1, log).map(({ kind }) => kind)
+    ).toEqual(["case-control"]);
+  });
+}
+
+for (const [index, id, key] of [
+  [10, "base-main", "setup-margin/SCHED-1"],
+  [11, "partial-main", "Q-both-barriers"],
+  [12, "holdgate-holding", "watch-before-bound/holding"],
+  [13, "standing-records", "setup-margin/SCHED-40"],
+] as const) {
+  for (const [name, log] of [
+    ["missing", logOf(id).replace(`ok ${key}\n`, "")],
+    ["failed", logOf(id).replace(`ok ${key}\n`, `FAIL ${key}: synthetic setup failure\n`)],
+    ["contradictory", `${logOf(id)}FAIL ${key}: contradictory synthetic setup failure\n`],
+  ]) {
+    test(`offline verification and the writer refuse ${id} with ${name} ${key}`, () => {
+      const { directory, receipts } = evidence();
+      editReceipt(receipts[index], (receipt) => {
+        replaceArtifact(receipts[index], receipt.cases[0].artifacts.driverLog, log);
+      });
+      expect(() => verifyReceipts(sha, receipts)).toThrow("case-setup");
+      rmSync(receipts[index]);
+      expect(() =>
+        writeReceipt(directory, id, sha, {
+          head: `synthetic@${headDigest}`,
+          base: `synthetic@${baseDigest}`,
+          standing: `synthetic@${standingDigest}`,
+        })
+      ).toThrow("case-setup");
+      expect(existsSync(receipts[index])).toBe(false);
+    });
+  }
+}
 
 test("the complete proof keeps its order and a group selects its own cases", () => {
   expect(parseSelection([]).cases.map(({ id }) => id)).toEqual([
@@ -706,4 +1153,39 @@ test("build-only builds the selected driver alone and reaches no image or cluste
   expect(built[0]).toEndWith("/head.test ./internal/daemon");
   expect(existsSync(sealed.reached)).toBe(false);
   expect(existsSync(join(evidenceDirectory, "head-records", "receipt.json"))).toBe(false);
+}, 30_000);
+
+test("the live case CLI requires established setup for completed controls", () => {
+  const { directory } = evidence();
+  for (const [id, key] of [
+    ["base-main", "setup-margin/SCHED-2"],
+    ["partial-main", "setup-margin/SCHED-2"],
+    ["holdgate-holding", "watch-before-bound/holding"],
+    ["standing-records", "setup-margin/SCHED-40"],
+  ]) {
+    const log = join(directory, id, "driver.log");
+    for (const [body, accepted] of [
+      [logOf(id), true],
+      [logOf(id).replace(`ok ${key}\n`, ""), false],
+      [logOf(id).replace(`ok ${key}\n`, `FAIL ${key}: synthetic setup failure\n`), false],
+      [`${logOf(id)}FAIL ${key}: contradictory synthetic setup failure\n`, false],
+    ] as const) {
+      writeFileSync(log, body);
+      const result = Bun.spawnSync([
+        process.execPath,
+        join(import.meta.dir, "pod-update-scheduling-receipts.ts"),
+        "validate-case",
+        id,
+        join(directory, id, "driver.status"),
+        log,
+      ]);
+      expect(result.exitCode).toBe(accepted ? 0 : 1);
+      expect(result.stdout.toString()).toBe("");
+      if (accepted) expect(result.stderr.toString()).toBe("");
+      else {
+        expect(result.stderr.toString()).toContain("case-setup");
+        expect(result.stderr.toString()).toContain(key);
+      }
+    }
+  }
 }, 30_000);

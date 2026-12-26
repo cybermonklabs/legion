@@ -40,7 +40,6 @@ type ReportEvidence = {
   controlsOutput: Artifact;
 };
 
-/** A group's retained case, image and optional report evidence. */
 export type Receipt = {
   schema: 1;
   group: string;
@@ -92,7 +91,6 @@ const GROUPS: Record<string, ProofCase[]> = {
   "standing-records": [proofCase("standing", "records", 14)],
 };
 
-/** Identifies the retained evidence and machine-readable rule that failed. */
 export class ReceiptError extends Error {
   constructor(
     readonly receipt: string,
@@ -104,7 +102,6 @@ export class ReceiptError extends Error {
   }
 }
 
-/** Parses selectors before the runner creates evidence or checks runtime tools. */
 export function parseSelection(args: string[]): Selection {
   const refuse = (): never => {
     throw new ReceiptError(
@@ -147,13 +144,79 @@ export function parseSelection(args: string[]): Selection {
   };
 }
 
-/** Applies the live proof's positive and negative driver-log acceptance rules. */
+function rfc3339Nanos(value: unknown): bigint | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(
+    value
+  );
+  if (!match) return undefined;
+  const wholeSecondsMs = Date.parse(`${match[1]}${match[3]}`);
+  if (!Number.isFinite(wholeSecondsMs)) return undefined;
+  return BigInt(wholeSecondsMs) * 1_000_000n + BigInt((match[2] ?? "").padEnd(9, "0"));
+}
+
+function missedEnqueue(lines: string[], issue: string): boolean {
+  const suffix = `-${issue.toLowerCase()}-tester`;
+  if (
+    lines.some((line) => {
+      const missing = /^FAIL ask-row\/([^:\s]+): exactly one committed ask required; got 0$/.exec(
+        line
+      );
+      return missing?.[1].endsWith(suffix) ?? false;
+    })
+  )
+    return true;
+  for (const line of lines) {
+    if (!line.startsWith("CLAIM-TIMES ")) continue;
+    let row: Record<string, unknown>;
+    try {
+      const value: unknown = JSON.parse(line.slice("CLAIM-TIMES ".length));
+      if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+      row = value as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (
+      row.issue !== issue ||
+      row.role !== "tester" ||
+      typeof row.claim !== "string" ||
+      !row.claim.endsWith(suffix) ||
+      !lines.some((candidate) => candidate.startsWith(`FAIL ask-deadline/${row.claim}:`)) ||
+      !Array.isArray(row.committedRows) ||
+      row.committedRows.length === 0
+    )
+      continue;
+    const opened = rfc3339Nanos(row.openedAt);
+    const ready = rfc3339Nanos(row.lastReady);
+    if (opened === undefined || ready === undefined) continue;
+    let first: bigint | undefined;
+    let valid = true;
+    for (const written of row.committedRows) {
+      if (typeof written !== "object" || written === null || Array.isArray(written)) {
+        valid = false;
+        break;
+      }
+      const at = rfc3339Nanos((written as Record<string, unknown>).rowAt);
+      if (at === undefined) {
+        valid = false;
+        break;
+      }
+      if (first === undefined || at < first) first = at;
+    }
+    let deadline = opened + 120_000_000_000n;
+    if (ready > opened) deadline = ready + 120_000_000_000n;
+    if (valid && first !== undefined && first > deadline) return true;
+  }
+  return false;
+}
+
 export function validateCase(
   entry: Pick<ProofCase, "id" | "arm" | "test">,
   status: number,
   log: string
 ): { kind: string; message: string }[] {
   const findings: { kind: string; message: string }[] = [];
+  const lines = log.split("\n").map((line) => (line.startsWith("\x16") ? line.slice(1) : line));
   const check = (condition: boolean, kind: string, message: string): void => {
     if (!condition) findings.push({ kind, message });
   };
@@ -166,10 +229,7 @@ export function validateCase(
     check(status === 0, "case-status", `the head driver exited ${status}`);
     if (status === 0) {
       check(
-        log.split("\n").some((line) => {
-          const plain = line.startsWith("\x16") ? line.slice(1) : line;
-          return plain.startsWith(`--- PASS: ${entry.test} (`);
-        }),
+        lines.some((line) => line.startsWith(`--- PASS: ${entry.test} (`)),
         "case-pass",
         `the head driver printed no --- PASS line for ${entry.test}: it skipped, or -test.run matched no test`
       );
@@ -180,6 +240,30 @@ export function validateCase(
       "case-boundary",
       `${entry.arm} control failed to reach its assertion boundary (status ${status})`
     );
+    const setup =
+      entry.arm === "base"
+        ? ["setup-margin/SCHED-1", "setup-margin/SCHED-2"]
+        : entry.arm === "partial"
+          ? ["setup-margin/SCHED-1", "setup-margin/SCHED-2", "P-answer-margin", "Q-both-barriers"]
+          : entry.arm === "holdgate"
+            ? ["watch-before-bound/holding"]
+            : entry.arm === "standing"
+              ? ["setup-margin/SCHED-40"]
+              : [];
+    for (const key of setup) {
+      check(
+        lines.includes(`ok ${key}`) && !lines.some((line) => line.startsWith(`FAIL ${key}:`)),
+        "case-setup",
+        `${entry.id}: ${key} must be established without a setup-envelope failure`
+      );
+    }
+    if (entry.arm === "partial") {
+      check(
+        !lines.some((line) => line.startsWith("FAIL P-call-before-Q:")),
+        "case-setup",
+        `${entry.id}: P-call-before-Q must not fail at Q's resume checkpoint`
+      );
+    }
     if (entry.arm === "holdgate") {
       check(
         log.includes("FAIL hold-crossed/holding:"),
@@ -204,9 +288,9 @@ export function validateCase(
         "control omitted Q bound observation"
       );
       check(
-        /FAIL ask-(row|deadline)\/.*sched-2-tester:/.test(log),
+        missedEnqueue(lines, "SCHED-2"),
         "case-control",
-        "control did not reject missing or late Q C enqueue"
+        "control did not establish a missing or late first Q C enqueue"
       );
       check(
         log.includes("FAIL decided-by-deadline/SCHED-2:"),
@@ -215,9 +299,9 @@ export function validateCase(
       );
       if (entry.arm === "base") {
         check(
-          /FAIL ask-(row|deadline)\/.*sched-1-tester:/.test(log),
+          missedEnqueue(lines, "SCHED-1"),
           "case-control",
-          "base did not reject missing or late P C enqueue"
+          "base did not establish a missing or late first P C enqueue"
         );
         check(
           log.includes("FAIL decided-before-bound/SCHED-1:"),
@@ -250,7 +334,6 @@ function artifactSchema(value: unknown, file: string): Artifact {
   };
 }
 
-/** Reads and validates the schema of a retained proof receipt. */
 export function readReceipt(file: string): Receipt {
   let raw: unknown;
   try {
@@ -347,6 +430,88 @@ function retained(file: string, artifact: Artifact): string {
   return body.toString("utf8");
 }
 
+function readCohort(
+  body: string,
+  file: string,
+  entry: CaseReceipt,
+  definition: ProofCase
+): Record<string, unknown> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(body);
+  } catch (error) {
+    throw new ReceiptError(file, "cohort-json", `${entry.id}: ${String(error)}`);
+  }
+  const cohort = object(raw, file, `${entry.id} cohort`);
+  if (
+    cohort.schema !== 1 ||
+    cohort.source !== "fixture" ||
+    ["claims", "rounds", "slowSteps"].some((key) => {
+      const rows = cohort[key];
+      return (
+        !Array.isArray(rows) ||
+        rows.some((row) => typeof row !== "object" || row === null || Array.isArray(row))
+      );
+    })
+  )
+    throw new ReceiptError(
+      file,
+      "cohort-schema",
+      `${entry.id}: expected schema 1, fixture source and claims, rounds and slowSteps object arrays`
+    );
+  const provenance = object(cohort.provenance, file, `${entry.id} cohort provenance`);
+  if (provenance.arm !== definition.arm)
+    throw new ReceiptError(
+      file,
+      "cohort-arm",
+      `${entry.id}: captured arm differs from the inventory`
+    );
+  if (provenance.variant !== definition.variant)
+    throw new ReceiptError(
+      file,
+      "cohort-variant",
+      `${entry.id}: captured variant differs from the inventory`
+    );
+  if (provenance.revision !== entry.armRevision)
+    throw new ReceiptError(
+      file,
+      "cohort-revision",
+      `${entry.id}: captured revision differs from the arm revision`
+    );
+  const image = typeof provenance.image === "string" ? provenance.image.split("@") : [];
+  if (image.length !== 2 || !image[0] || image[1] !== entry.armImageDigest)
+    throw new ReceiptError(
+      file,
+      "cohort-image",
+      `${entry.id}: captured worker image differs from the arm image digest`
+    );
+  const configured = (
+    provenance.configuration as
+      | { runtime?: { kubernetes?: { image?: unknown } } }
+      | undefined
+      | null
+  )?.runtime?.kubernetes?.image;
+  const configuredImage = typeof configured === "string" ? configured.split("@") : [];
+  const field = "provenance.configuration.runtime.kubernetes.image";
+  if (
+    configuredImage.length !== 2 ||
+    !/^\S+$/.test(configuredImage[0]) ||
+    !DIGEST.test(configuredImage[1])
+  )
+    throw new ReceiptError(
+      file,
+      "cohort-configured-image",
+      `${entry.id}: ${field} must name a digest-pinned worker image`
+    );
+  if (configuredImage[1] !== entry.armImageDigest)
+    throw new ReceiptError(
+      file,
+      "cohort-configured-image",
+      `${entry.id}: ${field} differs from the arm image digest`
+    );
+  return cohort;
+}
+
 function verifyGroup(
   file: string,
   receipt: Receipt,
@@ -396,6 +561,7 @@ function verifyGroup(
     if (!firstLine.startsWith("legion ") || !firstLine.endsWith(` commit ${image.revision}`))
       throw new ReceiptError(file, "image-version", `version file must name ${image.revision}`);
   }
+  const cohorts: Record<string, unknown>[] = [];
   for (const [index, entry] of receipt.cases.entries()) {
     const definition = expected[index];
     if (entry.test !== definition.test || entry.armRevision !== revisionOf(definition.arm))
@@ -430,6 +596,7 @@ function verifyGroup(
       );
     const finding = validateCase(definition, entry.exitStatus, artifacts.driverLog)[0];
     if (finding) throw new ReceiptError(file, finding.kind, finding.message);
+    cohorts.push(readCohort(artifacts.cohort, file, entry, definition));
   }
   if (receipt.group !== "head-main-holding") {
     if (receipt.report !== undefined)
@@ -452,31 +619,11 @@ function verifyGroup(
       "report must use the selected cases' cohorts"
     );
   try {
-    const main = object(JSON.parse(body.mainCohort), file, "main cohort");
-    const holding = object(JSON.parse(body.holdingCohort), file, "H cohort");
-    if (
-      !Array.isArray(main.claims) ||
-      !Array.isArray(holding.claims) ||
-      !Array.isArray(main.rounds) ||
-      !Array.isArray(holding.rounds)
-    )
-      throw new ReceiptError(
-        file,
-        "report-combination",
-        "cohorts require claims and rounds arrays"
-      );
-    for (const cohort of [main, holding]) {
-      if (object(cohort.provenance, file, "cohort provenance").revision !== expectedSha)
-        throw new ReceiptError(
-          file,
-          "tested-sha",
-          "captured cohort provenance differs from the tested SHA"
-        );
-    }
+    const [main, holding] = cohorts;
     const combined = {
       ...main,
-      claims: [...main.claims, ...holding.claims],
-      rounds: [...main.rounds, ...holding.rounds],
+      claims: [...(main.claims as unknown[]), ...(holding.claims as unknown[])],
+      rounds: [...(main.rounds as unknown[]), ...(holding.rounds as unknown[])],
       observedAt: holding.observedAt,
     };
     const captured = object(JSON.parse(body.combinedCohort), file, "combined cohort");
@@ -504,7 +651,6 @@ function verifyGroup(
   }
 }
 
-/** Verifies an exact complete proof using retained artifacts and the expected commit SHA. */
 export function verifyReceipts(expectedSha: string, files: string[]): void {
   if (!SHA.test(expectedSha))
     throw new ReceiptError("receipts", "tested-sha", "expected SHA must be a full commit SHA");
@@ -520,7 +666,6 @@ export function verifyReceipts(expectedSha: string, files: string[]): void {
   if (missing.length > 0) throw new ReceiptError("receipts", "group-missing", missing.join(", "));
 }
 
-/** Writes a group's receipt only after all retained evidence passes validation. */
 export function writeReceipt(
   directory: string,
   group: string,

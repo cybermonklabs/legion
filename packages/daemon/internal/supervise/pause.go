@@ -217,7 +217,9 @@ func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 		c.Pending = &pending
 	}
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
-	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
+	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) })
+	m.promptResultCheckpointWritten(c, c.Pending, err)
+	if err != nil {
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)

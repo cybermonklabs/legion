@@ -69,6 +69,25 @@ Paths are relative to the receipt, not the working directory.
 Sibling evidence can use `..`, so retain the evidence tree's layout when copying a group.
 The executable is removed with the build scratch tree; its retained hash file binds the receipt to the hash captured before the driver ran.
 The per-case cohort retains the independently selected snapshots, enqueue rows, publication observations and runtime intervals collected by the fixture.
+Every case's cohort must be a schema-one object with `source: "fixture"` and `claims`, `rounds` and `slowSteps` arrays of objects.
+Its `provenance` records the driver's run environment:
+
+| Field | Value |
+| --- | --- |
+| `arm` | `LEGION_E2E_ARM`, matching the inventory's arm |
+| `variant` | `LEGION_E2E_CASE`, matching the inventory's variant |
+| `revision` | `LEGION_E2E_REVISION`, matching the case's `armRevision` |
+| `image` | `LEGION_E2E_IMAGE`, a nonempty image reference followed by `@` and the case's `armImageDigest` |
+| `configuration` | The fixture's existing captured daemon settings, including `runtime.kubernetes.image` pinned to the case's `armImageDigest` |
+
+The runner supplies all four identity inputs to every case, including the archived controls.
+The fixture requires them before starting the daemon.
+Base and partial provenance uses the pinned base revision and image; standing uses its own pin; head and holdgate use the tested revision and head image.
+Synthetic test evidence retains `synthetic: true` and uses those same arm-specific identities with synthetic image references.
+Receipts and cohorts remain schema one, but cohorts without these observed identity fields are refused.
+The configured image is read from `api.SettingsOf(r.cfg)`, independently of the environment image.
+Both digests must match the case's verified arm image.
+A missing, malformed or contradictory configured image is refused as `cohort-configured-image`, naming `provenance.configuration.runtime.kubernetes.image`.
 
 `report` holds artifact references named `mainCohort`, `holdingCohort`, `combinedCohort`, `reportOutput` and `controlsOutput`.
 The first two must be the corresponding selected cases' cohort references.
@@ -86,12 +105,32 @@ Every referenced artifact must exist and match its SHA-256, and retained status 
 
 A head case requires status zero, its own Go test's `--- PASS: <test> (` at line start with an optional leading `\x16`, and `IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime`.
 A control requires a nonzero status, `OBSERVATIONS-COMPLETE`, the same image-probe marker, and every named behavioral failure for its arm.
-Base and partial require Q's bound observation and enqueue and decision failures; base also requires P's enqueue and pre-bound decision failures.
-Holdgate requires H's hold-crossing failure.
+Base and partial require Q's bound observation and a missing or late first C enqueue and decision failure; base also requires P's missing or late first C enqueue and pre-bound decision failure.
+Both require `ok setup-margin/SCHED-1` and `ok setup-margin/SCHED-2`.
+Partial additionally requires `ok P-answer-margin` and `ok Q-both-barriers`, and refuses `FAIL P-call-before-Q:` at Q's resume checkpoint.
+`P-call-before-Q` has no positive line.
+A later passing Q barrier does not excuse either failed P precondition.
+Holdgate requires H's hold-crossing failure and `ok watch-before-bound/holding`, with no failed watch-window setup.
 Standing requires C's ask and Q's decision failures beyond thirty seconds.
+Standing also requires `ok setup-margin/SCHED-40`.
+Each required setup key must have its exact positive line and no `FAIL <key>:` line, even if `OBSERVATIONS-COMPLETE` and all expected behavioral failures are present.
+Base's expected `FAIL P-call-before-Q:` and `FAIL Q-both-barriers:` remain allowed.
+Old controls may also fail `Q-sole-unanswered` and instrumentation checks that their daemon source does not implement.
 A setup failure or an unmatched test cannot supply those observations.
 
-Verification also requires the combined cohort to equal the two retained cohorts' combination, both cohort provenances to name the tested SHA, the report verdict to pass, and all four controls to run cleanly.
+An anchored `FAIL ask-row/<token>: exactly one committed ask required; got 0` establishes a missing enqueue without requiring new production log markers.
+A nonzero row count alone does not establish a missing or late enqueue.
+For a late enqueue, the validator requires that token's `FAIL ask-deadline/<token>:` and its existing `CLAIM-TIMES` observation.
+That observation must identify the selected issue's tester claim and retain a nonempty `committedRows` array with valid `rowAt` timestamps.
+The earliest committed time must be strictly later than `max(openedAt, lastReady)` plus two minutes, compared at RFC 3339 nanosecond precision.
+A timely first row followed by a late duplicate does not qualify.
+This uses the fixture's complete committed history, not its production-log-derived `enqueues`, so an archived daemon's absent instrumentation cannot hide a timely row.
+The live CLI, receipt writer and offline verifier use the same retained driver-log observation.
+Positive head cases still fail when the fixture rejects duplicate committed asks and returns a nonzero status.
+
+Verification parses every case's cohort and compares its observed arm and variant with the inventory, its revision with the case's verified arm revision, and both its environment and configured worker-image digests with the case's verified arm image.
+It rejects malformed or contradictory cohort evidence even when the artifact hashes have been recomputed.
+The main and H report still requires their exact combination, a passing report verdict and all four controls running cleanly.
 No receipt success flag is trusted.
 Only a complete accepted set prints `pod update scheduling kind e2e: PASS (verified complete proof receipts)`.
 The SHA-256 references detect changed retained bytes; receipts are not signed attestations.
@@ -104,7 +143,12 @@ bazel test --config=ci //scripts:bun_test_pod_update_scheduling_receipts
 ```
 
 The test constructs explicitly synthetic evidence in its own temporary directory.
-It accepts a complete set and refuses missing or duplicated groups, misplaced cases, mixed revisions or digests, setup-only controls, missing PASS lines, changed statuses and missing or edited evidence.
+It accepts a complete set, rewrites every group through the receipt writer, and refuses missing or duplicated groups, misplaced cases, mixed revisions or digests, setup-only controls, missing PASS lines, changed statuses and missing or edited evidence.
+For every case it changes each observed identity field independently while updating the artifact hash, and requires a provenance refusal rather than a hash refusal.
+It checks malformed non-report cohorts, a gone cohort relabeled as pause, failed or missing setup margins, contradictory setup lines, partial P precondition failures and a missing partial runtime barrier.
+It changes the configured image independently for every report and non-report cohort, recomputes artifact hashes, and requires both verification and the writer to refuse the evidence.
+Its live CLI, writer and offline controls distinguish missing and late first enqueues from timely duplicates, including a timely first row followed by a late second row.
+Expected base barrier failures and old controls' absent instrumentation remain accepted.
 It also checks the report combination and controls, the default case order, every group's case selection, and selector refusal before setup tools can run.
 It runs `--build-only` for one head group with stand-in `go` and `git` commands, and requires one driver build and no image or cluster tool.
 The Bazel target is small, has a sixty-second deadline and one shard, and declares the shell entry point, the shell helpers it sources, the inventory helper and the report evaluator as inputs.

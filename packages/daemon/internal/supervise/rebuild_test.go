@@ -296,7 +296,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			refuse()
 			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
 		}},
-		{"PutClaimAndDelivery", func(h *harness, _ *pauseFlag, refuse func()) error {
+		{"MarkDeliveryRan", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateWorking)
 			ran := h.promptInTurn()
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
@@ -394,9 +394,13 @@ var rebuildFields = map[string]string{
 	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
+	"readEpisode":           "kept: local unread-episode provenance, published at ingress and compared after the mutex wait",
 	"rereadDropped":         "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
 	"writesWaitUntil":       "set by the rebuild: the state of the rule itself, the end of the window after a read that lands (D5)",
 	"resultReceipts":        "kept: terminal receipts fenced against the raw rebuilt row before live issued sends merge, with accounting and continuation cursors retained",
+	"normalResults":         "kept: exact completed ordinary result identities fence duplicates during a later unread episode",
+	"unfinishedResults":     "kept: unfinished ordinary results retain their own write progress until an unread replay takes ownership",
+	"ordinaryResult":        "kept: the current ordinary handler's accounting journal, cleared by its caller after the decision returns",
 	"resultWorking":         "kept: the current continuation's settlement guard, cleared by its caller after the decision returns",
 	"registeredPods":        built + ": the row's joined with memory's, and no fake process registers in a pod",
 	"claim":                 built,
