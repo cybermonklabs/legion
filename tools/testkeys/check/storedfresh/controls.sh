@@ -55,7 +55,10 @@ fire() { # NAME CONDITION-TEXT  (reads the test's own exit)
 # st.pkg.ID in its place the key no longer moves when the package changes, so the run takes the
 # summary an earlier commit wrote as the current one.
 build_tool() { # name sed-expression
-	local name=$1 expr=$2 copy=$D/$name-tools
+	# Two statements: bash expands every word of one `local` before it assigns any of them, so a
+	# second name on the same line reads the first as unset, and `set -u` ends the run there.
+	local name=$1 expr=$2
+	local copy=$D/$name-tools
 	if [ -x "$D/$name/testkeys-traced" ]; then
 		say "$name: already built"
 		return 0
