@@ -273,9 +273,10 @@ deadlines hold with the others running beside them.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
-SIGINT and leaves running on a SIGTERM. That server reads its standard input, a pipe from
-Playwright, and exits when the pipe closes, which the kernel does when the runner ends however
-it ends, so a signalled run leaves no static server behind and no port held.
+SIGINT and leaves running on a SIGTERM. Playwright starts that server with a pipe as its
+standard input. When the Playwright process exits, the pipe closes and the server exits,
+releasing its port. A shell around Playwright that dies on its own leaves the pipe open, so the
+server serves until Playwright itself ends.
 
 Playwright's UI mode starts the stacks itself. The UI server runs `globalSetup`
 when a client connects rather than when it begins listening, so a session
