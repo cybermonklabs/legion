@@ -517,6 +517,13 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
 The dashboard tests set up the disk stall that the read-mark test needs.
 
+Each target keeps its scratch files, PostgreSQL's data and the browser's profile among them, in
+memory, so a machine whose disk is busy does not use up the target's 60 seconds.
+Where `$TMPDIR` is not on a tmpfs, `e2e/multiprocess-run.sh` moves it to a directory of its own on
+`/dev/shm`, and removes that directory once the run and `e2e/reaper.ts` have ended, also when Bazel
+stops the target at its limit.
+Where `/dev/shm` has too little room, the files stay on the disk and the log says so.
+
 The dashboard targets take `//packages/dispatch:e2e_chromium_netlink.so`, built from
 `e2e/chromium-netlink.c` by Bazel's registered Linux C toolchain with shared linking, PIC and `-O2`.
 Their `dispatch_e2e_chromium_netlink` tool sets `DISPATCH_E2E_CHROMIUM_NETLINK` to the artifact's
@@ -531,13 +538,6 @@ Each dashboard shard starts from a copy of `//packages/dispatch:empty_postgres_t
 (`DISPATCH_E2E_PG_TEMPLATE`), a cluster that a Bazel action makes with the `vector` extension and no
 Dispatch table, so no shard runs `initdb` and Dispatch A still migrates an empty database at its boot.
 `e2e/build-postgres-template.sh` makes it, and the layout shards' migrated cluster too.
-
-A dashboard shard keeps its scratch files, PostgreSQL's data and the browser's profile among them, in
-memory, so a machine whose disk is busy does not use up the shard's 60 seconds.
-Where `$TMPDIR` is not on a tmpfs, `e2e/multiprocess-run.sh` moves it to a directory of its own on
-`/dev/shm`, and removes that directory once the run and `e2e/reaper.ts` have ended, also when Bazel
-stops the shard at its limit.
-Where `/dev/shm` has too little room, the files stay on the disk and the log says so.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
