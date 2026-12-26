@@ -113,24 +113,28 @@ const fallbackSupersessionScope = fallbackCommitScope +
 	` and (check_version = $5 or check_sha256 = $6 or check_version = any($7::integer[]))`
 
 func equivalentFallbackVersions(ctx context.Context, q queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
-	rows, err := q.Query(ctx, `select distinct check_version from check_results where `+fallbackCommitScope+`
+	rows, err := q.Query(ctx, `select distinct check_version, check_sha256 from check_results where `+fallbackCommitScope+`
 		and check_version <> $5 and check_sha256 <> $6`, check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256)
 	if err != nil {
 		return nil, fmt.Errorf("read fallback versions of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
 	}
-	versions, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+	stamps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (checkWordStamp, error) {
+		var stamp checkWordStamp
+		err := row.Scan(&stamp.version, &stamp.digest)
+		return stamp, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read fallback versions of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
 	}
 	var words checkWordsMemo
-	matching := versions[:0]
-	for _, version := range versions {
-		moved, err := words.checkWordsMoved(ctx, q, check, &displaymodel.CheckResult{CheckVersion: int(version)})
+	matching := make([]int32, 0, len(stamps))
+	for _, stamp := range stamps {
+		moved, err := words.checkWordsMoved(ctx, q, check, &displaymodel.CheckResult{CheckVersion: stamp.version, CheckSHA256: stamp.digest})
 		if err != nil {
 			return nil, err
 		}
 		if !moved {
-			matching = append(matching, version)
+			matching = append(matching, int32(stamp.version))
 		}
 	}
 	return matching, nil

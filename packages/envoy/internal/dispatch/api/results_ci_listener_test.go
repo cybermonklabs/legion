@@ -657,7 +657,7 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 			original := decodeBody[recordedResult](t, response).Result
 			uploadDocument(t, handler, owner, "verification.md", ciCheckBlock("fixture", attrs+wordsMovedBranch))
 			current := checkOf(t, readResults(t, handler, issue.Key), "fixture")
-			markedText := ciCheckBlock("fixture", attrs+` branches="older"`)
+			markedText := ":::check{#fixture when=\"before_merge\" " + attrs + " branches=\"older\"}\nThe server builds at the head.\n:::"
 			if row.changed {
 				markedText = strings.Replace(markedText, "builds", "starts", 1)
 			}
@@ -700,6 +700,15 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 			} else if check.CI == nil || check.CI.State != model.CIStateUnread ||
 				!strings.Contains(check.CI.Detail, "superseded the agent's result") || check.PassStands.Answer != model.PassStandsUnknown {
 				t.Errorf("fresh historical marker did not veto the fallback: CI=%+v standing=%+v", check.CI, check.PassStands)
+			}
+			f.beforeRead = func(context.Context) {}
+			response = recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": "tester"}))
+			if row.changed {
+				if response.Code != http.StatusCreated {
+					t.Errorf("different historical words refused a fresh fallback: %d %s", response.Code, response.Body.String())
+				}
+			} else if response.Code != http.StatusConflict {
+				t.Errorf("equivalent historical marker allowed a fresh fallback: %d %s", response.Code, response.Body.String())
 			}
 		})
 	}

@@ -48,6 +48,7 @@ type checkStateCI struct {
 	result     *displaymodel.CheckResult
 	fallback   bool
 	failedJobs cichecks.FailedRuns
+	recordGap  bool
 }
 
 func (h checkStateHead) usesBridge(check displaymodel.CheckBlock) bool {

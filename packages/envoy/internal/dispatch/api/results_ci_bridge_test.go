@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -630,6 +632,15 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			statements.mu.Unlock()
 			if extra != 0 {
 				t.Errorf("already-loaded matching supersession markers sent %d extra supersession SQL queries, want 0", extra)
+			}
+			logs := &logtest.Buffer{}
+			gateDeps := served.deps
+			gateDeps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+			if got, err := NewGateReader(gateDeps, nil).ResultsAt(t.Context(), issue.Key, headCommit, repo, "main", 70); err != nil || !got.Read {
+				t.Errorf("loaded marker gate read: %+v (%v)", got, err)
+			}
+			if afterGapLog := logs.Lines("dispatch: merge gate: the listener's CI record cannot decide a check"); afterGapLog != "" {
+				t.Errorf("a complete record with a marker veto logged a missing-record fact: %s", afterGapLog)
 			}
 		})
 	}

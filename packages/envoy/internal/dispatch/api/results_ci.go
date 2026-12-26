@@ -287,7 +287,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					return nil, err
 				}
 				atHead[key] = answer.ci
-				if gate != nil && answer.ci != nil && answer.ci.Case == ciCaseRecordUndecided {
+				if gate != nil && answer.recordGap && answer.ci != nil && answer.ci.Case == ciCaseRecordUndecided {
 					_, alreadyLogged := ciRecordCannotDecide(selected, "")
 					if !alreadyLogged && !fallbackGapsLogged[key][p.name] {
 						bucket := bridgeReads[key]

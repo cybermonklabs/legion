@@ -464,8 +464,8 @@ func (b *costBuild) deliver(t *testing.T) {
 			suite := state.SuiteFacts[strconv.FormatInt(head.namedSuite(), 10)]
 			complete := found && buildHeld && lintHeld && build.Conclusion == "skipped" && lint.Conclusion == "success" &&
 				suite.Known() && suite.Path == costNamedWorkflow && suite.Event == "pull_request" &&
-				state.SettledEmitted && state.Claim == nil && len(state.HeadRecords) == 0
-			return fmt.Sprintf("head=%d found=%t build=%t lint=%t suite=%+v claim=%+v folded=%d", head.number, found, buildHeld, lintHeld, suite, state.Claim, len(state.HeadRecords)), complete
+				state.SettledEmitted && state.Claim == nil
+			return fmt.Sprintf("head=%d found=%t build=%t lint=%t suite=%+v claim=%+v", head.number, found, buildHeld, lintHeld, suite, state.Claim), complete
 		})
 		key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(head.number), head.commit())
 		testwait.Until(t, "the complete fallback fixture record to carry its verified settlement", func() (string, bool) {
@@ -744,7 +744,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Run("no marked read lists the workflow runs of any head", func(t *testing.T) {
 		requireRan(t, builds...)
 		for _, b := range builds {
-			for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
+			for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback, costStepUnmarkedOne, costStepUnmarkedMany, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
 				if heads := costWorkflowRunListings(b.steps.of(step)); len(heads) != 0 {
 					t.Errorf("%s: the %s listed the workflow runs of %q", step, b.name, heads)
 				}

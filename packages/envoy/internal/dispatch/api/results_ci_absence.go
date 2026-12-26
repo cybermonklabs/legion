@@ -248,14 +248,18 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 	}
 	if cichecks.IsWholeSuiteJob(name) {
 		if bucket.problem != "" {
-			return bridgeUnreadCase(check, name, at, bucket.problem, words, unreadCase), nil
+			answer := bridgeUnreadCase(check, name, at, bucket.problem, words, unreadCase)
+			answer.recordGap = true
+			return answer, nil
 		}
 		return checkStateCI{}, nil
 	}
 	selected, runs, problem := bucket.selection(ciMap, name, !keepExpired, at)
 	if problem != "" && (eventSelectionAbsent(selected) || selected.Case == cichecks.CaseReadFailed ||
 		selected.Case == "" && selected.Conclusion != "" && delivery.ProofOfCheckRun(selected.Conclusion).Verdict != model.CIStateFail) {
-		return bridgeUnreadCase(check, name, at, problem, words, unreadCase), nil
+		answer := bridgeUnreadCase(check, name, at, problem, words, unreadCase)
+		answer.recordGap = true
+		return answer, nil
 	}
 	return eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, rememberCI, supersessions, words, unreadCase)
 }
