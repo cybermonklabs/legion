@@ -2126,3 +2126,38 @@ test("the hover card keeps the newer answer after an act writes both cached shap
     getIssue.mockRestore();
   }
 });
+
+test("the hover card takes the later of two answers whose moments differ only in their fraction", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const base = issues["CORE-1"] as IssueDetails;
+  // As text ".12Z" sorts before ".1Z"; as a moment it is later.
+  const whole = { ...base, title: "Renamed since", updated_at: "2026-09-09T00:00:00.12Z" };
+  const narrow = { ...base, updated_at: "2026-09-09T00:00:00.1Z" };
+  client.setQueryData(["issue", "CORE-1", "full"], whole, { updatedAt: Date.now() - 60_000 });
+  client.setQueryData(["issue", "CORE-1"], narrow, { updatedAt: Date.now() });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    expect(
+      screen.getByRole("tooltip"),
+      "the card took the earlier answer, ordering the moments as text"
+    ).toHaveTextContent("Renamed since");
+  } finally {
+    answered.resolve(narrow);
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});

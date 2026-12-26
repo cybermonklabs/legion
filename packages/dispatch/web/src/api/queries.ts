@@ -152,9 +152,14 @@ export function heldIssueQuery(client: QueryClient, key: string | undefined) {
   // The issue's own `updated_at` orders the two answers. A cache time orders writes, not answers:
   // an act that shows its own result in both entries advances both cache times and changes neither
   // answer, which would hand the reader the older of the two.
-  if (whole.data.updated_at !== narrow.data.updated_at) {
-    return issueQuery(key, whole.data.updated_at > narrow.data.updated_at);
-  }
+  // The two moments are compared as moments: `2026-09-09T00:00:00.12Z` is later than
+  // `…00.1Z` and earlier as text. A moment either answer does not carry leaves the order to the
+  // cache times.
+  const told =
+    isTimestamp(whole.data.updated_at) && isTimestamp(narrow.data.updated_at)
+      ? compareTimestamps(whole.data.updated_at, narrow.data.updated_at)
+      : 0;
+  if (told !== 0) return issueQuery(key, told > 0);
   return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
 }
 
