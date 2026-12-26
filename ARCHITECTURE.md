@@ -110,6 +110,7 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
+  It publishes the same Legion worker payload separately so another image can copy the files without inheriting Legion's operating system or toolchain layers.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra`.
 

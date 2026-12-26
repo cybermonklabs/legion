@@ -428,3 +428,41 @@ One commit ⇒ one image, with one exception:
 a fresh pod still loads the image's own copies of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from the commit, never from an npm release, but a role relaunched onto a newer plugin contract in a kept pod loads the release's published pair, installed from npm under the generation directory ([Contract discipline](contract-discipline.md#contract-discipline))
 — what the image does take from npm is pinned:
 the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language servers all by the committed lockfiles under `packages/daemon/docker/` (`codegraph`, `omp-plugins`, `language-servers`), and `agent-browser`'s skill files by the sha512 the registry gives its package (`ARG AGENT_BROWSER_PACKAGE_SHA512`).
+
+## Distribution image
+
+To keep the operating-system and toolchain layers cached across Legion releases, copy Legion's files as the final filesystem layer:
+
+```dockerfile
+FROM ghcr.io/cybermonklabs/legion-dist@sha256:<distribution-index-digest> AS legion-dist
+FROM <your-linux-amd64-worker-base>
+COPY --from=legion-dist / /
+```
+
+Use the digest in the summary of the release workflow's `dist_publish` job for `legion-v<version>`.
+The registry tags that same index with `<version>`.
+The distribution index's attestation uses `.github/workflows/release.yaml@refs/heads/main` as its signer.
+To recover a release after an infrastructure failure in a distribution job, re-run the failed jobs of that run.
+Re-running all jobs can skip the distribution if the Legion release already exists.
+GitHub creates the package as private on the first upload.
+After the release confirms the tag names the index that passed the private-name scan, a package administrator can make it public.
+The distribution image has no operating system or entry point and cannot run by itself.
+
+Use a Linux amd64 base with glibc 2.41 or newer, the supported baseline from Debian 13.
+The base provides the Legion user and writable home, the launcher mount points, CA certificates, shells, and any tools your worker needs.
+Install Git at `/usr/bin/git`, Jujutsu at `/usr/local/bin/jj`, GitHub CLI at `/usr/local/libexec/gh-real`, and kubectl at `/usr/local/bin/kubectl` for the copied wrappers.
+Put `/opt/legion/bin` and `/opt/omp/bin` first on `PATH`.
+Legion's bundled plugins run on Oh My Pi or Bun, both included.
+Supply Node.js and npm in the base if it installs or uses Claude Code or runs CodeGraph.
+Set the final image's `LEGION_LEAK_CHECK_TAG` to the value in the distribution image's configuration.
+Install the matching Gitleaks tool separately and set `PUBLIC_LEAK_CHECK_GITLEAKS` to its path.
+
+The `legion-dist` download on the release workflow run lists every packaged file and link in `dist-files.txt`.
+The distribution does not carry cloud SDKs, build toolchains, browsers, CodeGraph, or a home directory.
+Run the worker probe as the Legion user on the completed image, with the base tools installed:
+
+```sh
+legion probe-image --omp /opt/omp/bin/omp \
+  --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy \
+  --skip-agent-models
+```

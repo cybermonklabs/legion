@@ -1,5 +1,10 @@
 name: Stage worker notice sources
 description: Restore the Bazel repository cache and stage the worker's checksum-pinned notices.
+inputs:
+  save-repository-cache:
+    description: Save the restored notice cache on a main branch push if the cache key missed.
+    default: 'true'
+    required: false
 runs:
   using: composite
   steps:
@@ -25,7 +30,9 @@ runs:
         mkdir "$RUNNER_TEMP/worker-notice-sources"
         tar -xf "${prefix}bin/bazel/images/worker-notice-sources.tar" -C "$RUNNER_TEMP/worker-notice-sources"
     - name: Save the worker notice repository cache on main
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.notice-cache.outputs.cache-hit != 'true'
+      if: >-
+        inputs.save-repository-cache == 'true' && github.event_name == 'push' &&
+        github.ref == 'refs/heads/main' && steps.notice-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/worker-notice-repository-cache

@@ -122,6 +122,27 @@ printf '{}\n' > "$legion_package/package.json"
 restore_audited
 run_tree "$legion_tree" packages/pi-legion
 check "the six unchanged files pass on a merge group" "$(is "$status" 0)"
+
+image_tree="$work/term-image-tree"
+image_pi=opt/legion/pi-legion/node_modules/compound-engineering
+image_claude=opt/legion/claude-envoy/legion/roles
+mkdir -p "$image_tree/$(dirname "$image_pi")"
+cp -R "$audited_root" "$image_tree/$image_pi"
+persona=skills/ce-doc-review/references/personas/product-lens-reviewer.md
+for role in architect planner; do
+  target="$image_tree/$image_claude/$role/compound-engineering/$persona"
+  mkdir -p "$(dirname "$target")"
+  cp "$audited_saved/$persona" "$target"
+done
+PRIVATE_NAME_INCLUDE_BINARY=yes run_tree "$image_tree" .
+check "the image's byte-identical copies pass, including two copies of the same persona" "$(is "$status" 0)"
+PRIVATE_NAME_INCLUDE_BINARY=yes run_tree_as "$noun" "$image_tree" .
+check "any copy still fails if the audited name is a deployment term" "$(is "$status" 1)"
+check "the deployment term is named" "$(contains "$out" 'names a term of the deployment')"
+printf '\n# local change\n' >> "$target"
+PRIVATE_NAME_INCLUDE_BINARY=yes run_tree "$image_tree" .
+check "a copy of the persona with changed bytes fails" "$(is "$status" 1)"
+check "the other copies are still audited" "$(contains "$out" '^check-private-names: 1 finding(s)')"
 noun_rule="(^|[^[:alnum:]])($noun|$caps)([^[:alnum:]]|\$)"
 expected=$(printf '%s\n' \
   "docs/guides/ce-babysit-pr.md:159: $noun " \
