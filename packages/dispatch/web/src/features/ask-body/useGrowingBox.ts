@@ -52,7 +52,14 @@ export function useGrowingBox(
         const target = (): number => drawnHeight(floorSource, box.getBoundingClientRect().width);
         const matched = (): boolean =>
           Math.abs(box.getBoundingClientRect().height - target()) <= SAME_HEIGHT_PX;
+        let frame = 0;
+        let capped = 0;
+        let handed = false;
         const hand = (): void => {
+          if (handed) return;
+          handed = true;
+          cancelAnimationFrame(frame);
+          window.clearTimeout(capped);
           flushSync(() => reached.current?.());
         };
         const land = (): void => {
@@ -61,8 +68,6 @@ export function useGrowingBox(
           box.getBoundingClientRect();
           hand();
         };
-        let frame = 0;
-        let capped = 0;
         if (reduced) {
           frame = requestAnimationFrame(land);
         } else {
@@ -73,6 +78,7 @@ export function useGrowingBox(
           };
           frame = requestAnimationFrame(watch);
           capped = window.setTimeout(() => {
+            if (handed) return;
             const to = target();
             if (to <= 0) {
               cancelAnimationFrame(frame);
@@ -87,6 +93,7 @@ export function useGrowingBox(
           }, LONGEST_WAIT_MS);
         }
         return () => {
+          handed = true;
           cancelAnimationFrame(frame);
           window.clearTimeout(capped);
         };
