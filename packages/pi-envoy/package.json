@@ -3,6 +3,11 @@
   "version": "16.12.1",
   "license": "Apache-2.0",
   "type": "module",
+  "bin": {
+    "omp-session-store-canary": "bin/omp-session-store-canary",
+    "omp-session-store-check": "bin/omp-session-store-check",
+    "omp-session-store-lease-check": "bin/omp-session-store-lease-check"
+  },
   "omp": {
     "extensions": [
       "extensions/envoy.ts"
@@ -23,7 +28,7 @@
     "bin"
   ],
   "scripts": {
-    "build": "bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils && ../envoy-client/scripts/build-dispatch-cli.sh dist",
+    "build": "bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils && ../envoy-client/scripts/build-dispatch-cli.sh dist && bash ../envoy-client/scripts/build-session-front-door.sh",
     "prepack": "../../scripts/pi-plugin-prepack.sh",
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",

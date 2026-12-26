@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  The actor session provider uses runtime credential files, exact-holder leases, and paged image transfers over HTTPS.

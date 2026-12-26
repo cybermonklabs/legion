@@ -238,6 +238,11 @@
     "packages/pi-envoy": {
       "name": "@sjawhar/pi-envoy",
       "version": "16.12.1",
+      "bin": {
+        "omp-session-store-canary": "bin/omp-session-store-canary",
+        "omp-session-store-check": "bin/omp-session-store-check",
+        "omp-session-store-lease-check": "bin/omp-session-store-lease-check",
+      },
       "devDependencies": {
         "@biomejs/biome": "2.5.15",
         "@legion/cipher-client": "workspace:*",

@@ -8,6 +8,12 @@ This package has no release of its own, so nothing renders its changelog entries
 readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
 history before that and stops where the fragments begin.
 
+## Session storage
+
+The actor session storage provider uses the runtime's Cipher token and proof key files to reach
+the session store over HTTPS. [`@sjawhar/pi-envoy`](../pi-envoy/README.md#actor-session-storage)
+packages the provider and its three commands.
+
 ## Session answers
 
 `@legion/envoy-client/session-answers` owns the 72-hour window and the capped rendering used by Claude Code's answers hook.

@@ -254,6 +254,7 @@ bun_script_test(
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
         "//packages/contracts:api_documents",
+        ":session_front_door_tests",
     ],
     tools = ["node"],
 )
@@ -537,6 +538,50 @@ bun_build(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+filegroup(
+    name = "session_front_door",
+    srcs = glob(
+        ["session-front-door/*.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "session-front-door/*-fixture.ts",
+            "session-front-door/provider-fault-fullbuffer.ts",
+        ],
+    ) + ["scripts/build-session-front-door.sh"],
+    visibility = ["//packages/pi-envoy:__pkg__"],
+)
+
+bun_test(
+    name = "bun_test_session_front_door",
+    size = "small",
+    srcs = glob(["session-front-door/*.test.ts"], exclude = ["session-front-door/pod-fan-boundary.test.ts"]),
+    bun_args = ["session-front-door", "--path-ignore-patterns", "pod-fan-boundary.test.ts"],
+    data = [":session_front_door_tests"],
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_pod_fan_session_store",
+    size = "small",
+    srcs = ["session-front-door/pod-fan-boundary.test.ts"],
+    bun_args = ["session-front-door/pod-fan-boundary.test.ts"],
+    data = [
+        ":srcs",
+        "//:tree",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = None,
+)
+
+filegroup(
+    name = "session_front_door_tests",
+    srcs = glob(["session-front-door/*.ts"], exclude = ["session-front-door/pod-fan-boundary.test.ts"]) + [
+        ":srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//packages/pi-envoy:__pkg__"],
 )
 
 exports_files(

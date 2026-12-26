@@ -14,7 +14,7 @@ tarballs=("$destination"/*.tgz)
 [ "${#tarballs[@]}" -eq 1 ] && [ -f "${tarballs[0]}" ] ||
   { echo "pack-check.sh: $destination holds no one tarball after the pack" >&2; exit 1; }
 tar tzf "${tarballs[0]}" > "$scratch/listing"
-for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/using-dispatch/SKILL.md package/dist/skills/asking-well/SKILL.md; do
+for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/using-dispatch/SKILL.md package/dist/skills/asking-well/SKILL.md package/dist/session-front-door.js package/bin/omp-session-store-canary package/bin/omp-session-store-check package/bin/omp-session-store-lease-check; do
   grep -qxF "$shipped" "$scratch/listing" || { echo "::error::the pi-envoy tarball does not ship $shipped" >&2; exit 1; }
 done
 for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-fast-feedback/ package/dist/skills/legion-stalled-work/ package/dist/skills/legion-retro/; do

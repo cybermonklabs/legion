@@ -13,6 +13,9 @@ claude-envoy is the same design for Claude Code.
 - The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
 
+- Actor session storage: the host loads `dist/session-front-door.js` before extensions.
+  The provider uses the host's storage classes. The three store commands run separately from Oh My Pi.
+
 ## Invariants
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
@@ -64,7 +67,8 @@ claude-envoy is the same design for Claude Code.
 
 ## Build and deploy
 
-`scripts/pi-plugin-prepack.sh` packs both Oh My Pi plugins: for this one, the entry and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and this plugin's share of `skills/` (root `ARCHITECTURE.md`, "Skills, in `skills/`").
+`scripts/pi-plugin-prepack.sh` bundles the extension, Dispatch and the session storage provider into `dist/`.
+It puts the three session store executables in `bin/` and stages this plugin's share of `skills/`.
 The release workflow (`.github/workflows/release.yaml`) points the manifest at the bundle in a tree it discards, packs, publishes to npm and tags `pi-envoy-v<version>`; nothing commits a version.
 A session installs it with `omp plugin install @sjawhar/pi-envoy`, the worker image carries it, and this checkout's root `package.json` loads the source entry (`README.md`, "Published package").
 
