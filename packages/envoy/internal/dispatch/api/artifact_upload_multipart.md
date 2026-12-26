@@ -9,20 +9,21 @@ The derived source retains the Go Authors' copyright notices and the full BSD-3-
 
 Only v1 upload repeats already observed in flight or left to their key after a refused run use this reader.
 Normal uploads keep `http.Request.ParseMultipartForm(1 << 20)` and its standard file-memory, temporary-file and form limits.
-The repeat reader has no writer, `ReadForm`, temporary-file machinery or retained file payload.
+The repeat reader has no writer, temporary-file machinery or retained file payload.
 Its private reader and part types expose no reusable multipart API outside the upload implementation.
 
 The generic keyed-request layer bounds original wire bytes to the route's 26 MiB limit, computes the original-body digest, applies the read deadline and drains any epilogue.
 The upload reader validates every named non-file text value while retaining only the first selected `actor` value and the earliest text refusal in the normal parser's sorted-field, per-field value order.
 Header maps are released when the reader advances.
 Unnamed parts advance with the normal parser's skipped-part semantics, including ignored decoder errors while discarding them.
-Each part's MIME headers have an 11 MiB accounted-memory limit, including distinct-key overhead rather than a raw header-wire-size limit.
-Only the first value of each canonical header key is retained, including an empty value; every duplicate is still validated and charged to the text budget.
-This accepts headers that `ReadForm(1 << 20)` can accept but public `NextPart` rejects under its fixed 10 MiB bound.
-The discarded-repeat path adds no form-part or file-header count limit and does not read or change GODEBUG.
+Ordinary `ReadForm(1 << 20)` byte accounting governs admission: an 11 MiB aggregate memory budget, a 1 MiB in-memory file budget, distinct-key and per-value overheads, cumulative file-header sizes after quoted-printable transfer-header removal, remaining memory passed into later part headers, and fitting-versus-spilling decoded file effects.
+Only the first value of each canonical header key is retained in the observer's header map, including an empty value; every duplicate is still validated and charged to the text budget.
+Each inspection drives one real `multipart.Reader.ReadForm(math.MaxInt64)` over a metadata-only stream with empty payloads and every actual unfolded header entry, synchronized synchronously through `iter.Pull` at each validated header and completed header block.
+That standard parser applies the process's effective part-count and header-count settings directly without parsing or mutating `GODEBUG`, importing runtime internals or substituting fixed defaults; call-stack-conditioned bisect settings keep standard Go behavior.
+Earlier ordinary syntax, decoding or byte failures stop and join the count parser before returning; retained metadata stays bounded by ordinary eligibility and the existing wire and deadline limits.
 
 The retained subset preserves the standard boundary scanner, LF compatibility, final-boundary handling, MIME-header syntax and unfolding, first duplicate values, public MIME canonicalization, filename normalization and quoted-printable decoding.
-The header subset omits the standard library's private header-count setting and string interning cache.
+The header subset omits the standard library's string interning cache and delegates count policy to the real standard parser.
 Normal and repeat parsing share complete request Content-Type validation, text validation, the actor field's JSON validation, query-before-multipart `FormValue` precedence and API error mapping.
 The caller gate and both readers consume one complete Content-Type classification, including any refusal.
 Invalid media types or parameters and unsupported types receive the ordinary artifact-input refusal before form parsing or actor establishment.

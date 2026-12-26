@@ -394,6 +394,8 @@ func checkArtifactMultipartCountConfiguration(t *testing.T, maxParts, maxHeaders
 	file.headers += strings.Repeat("X-Count:\r\n", 3)
 	quoted := file
 	quoted.headers = strings.Replace(quoted.headers, "X-Count:\r\n", "Content-Transfer-Encoding: quoted-printable\r\n", 1)
+	foldedTransfer := file
+	foldedTransfer.headers = strings.Replace(foldedTransfer.headers, "X-Count:\r\n", "Content-Transfer-Encoding: quoted-printable\r\n \r\n", 1)
 	for _, row := range []struct {
 		name  string
 		parts []artifactMultipartEligibilityPart
@@ -402,6 +404,7 @@ func checkArtifactMultipartCountConfiguration(t *testing.T, maxParts, maxHeaders
 		{name: "file-header-count-exact", parts: []artifactMultipartEligibilityPart{file, file}},
 		{name: "file-header-count-exhausts-later-text-header", parts: []artifactMultipartEligibilityPart{file, file, artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)}},
 		{name: "quoted-printable-header-removal-leaves-later-header-room", parts: []artifactMultipartEligibilityPart{quoted, file, artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)}},
+		{name: "empty-continuation-keeps-transfer-header-in-file-count", parts: []artifactMultipartEligibilityPart{foldedTransfer, file, artifactMultipartEligibilityText("actor", artifactMultipartEligibilityActor)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			body, contentType := artifactMultipartEligibilityBody(row.parts...)
@@ -453,6 +456,7 @@ func TestArtifactMultipartEligibilityHeaderLookahead(t *testing.T) {
 	}{
 		{name: "valid-header-at-eof", headers: "X-Valid: complete\r\n", eof: true, status: 400},
 		{name: "large-valid-header-at-eof", headers: "X-Valid: " + strings.Repeat("h", 8193) + "\r\n", eof: true, status: 400},
+		{name: "over-count-complete-header-at-eof", headers: strings.Repeat("X-Count:\r\n", 9), eof: true, status: 413},
 		{name: "count-before-malformed-next-entry", headers: strings.Repeat("X-Count:\r\n", 9) + "!Bad: invalid\x00value\r\n", status: 413},
 		{name: "malformed-entry-before-count", headers: "!Bad: invalid\x00value\r\n" + strings.Repeat("X-Count:\r\n", 9), status: 400},
 		{name: "large-header-count-before-malformed-next-entry", headers: "X-Large: " + strings.Repeat("h", 8193) + "\r\n" + strings.Repeat("X-Count:\r\n", 8) + "9-Bad: invalid\x00value\r\n", status: 413},

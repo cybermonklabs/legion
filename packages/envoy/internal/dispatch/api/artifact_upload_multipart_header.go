@@ -18,48 +18,73 @@ type artifactMultipartHeaderReader struct {
 	buf    []byte
 }
 
-func readArtifactMultipartHeader(reader *bufio.Reader, memory int64) (textproto.MIMEHeader, error) {
+func readArtifactMultipartHeader(reader *bufio.Reader, memory int64, counts *artifactMultipartCount) (textproto.MIMEHeader, int64, error) {
+	if memory < 0 {
+		return nil, 0, multipart.ErrMessageTooLarge
+	}
 	r := artifactMultipartHeaderReader{reader: reader}
 	header := make(textproto.MIMEHeader)
+	size := int64(400)
+	var transferSize int64
 	if peek, err := reader.Peek(1); err == nil && (peek[0] == ' ' || peek[0] == '\t') {
 		line, err := r.readLine(80)
 		if err != nil {
-			return header, err
+			return header, 0, err
 		}
-		return header, textproto.ProtocolError(fmt.Sprintf("malformed MIME header initial line: %q", line))
+		return header, 0, textproto.ProtocolError(fmt.Sprintf("malformed MIME header initial line: %q", line))
 	}
 	for {
 		line, err := r.readContinuedLine(memory)
 		if len(line) == 0 {
-			return header, err
+			if err == nil && counts != nil {
+				err = counts.endHeaders()
+			}
+			if strings.EqualFold(header.Get("Content-Transfer-Encoding"), "quoted-printable") {
+				size -= transferSize
+			}
+			return header, size, err
 		}
 		name, value, found := bytes.Cut(line, []byte{':'})
 		if !found {
-			return header, textproto.ProtocolError(fmt.Sprintf("malformed MIME header line: %q", line))
+			return header, 0, textproto.ProtocolError(fmt.Sprintf("malformed MIME header line: %q", line))
 		}
 		key, ok := artifactMultipartHeaderKey(name)
 		if !ok {
-			return header, textproto.ProtocolError(fmt.Sprintf("malformed MIME header line: %q", line))
+			return header, 0, textproto.ProtocolError(fmt.Sprintf("malformed MIME header line: %q", line))
 		}
 		for _, c := range value {
 			if c != '\t' && (c < ' ' || c == 0x7f) {
-				return header, textproto.ProtocolError(fmt.Sprintf("malformed MIME header line: %q", line))
+				return header, 0, textproto.ProtocolError(fmt.Sprintf("malformed MIME header line: %q", line))
+			}
+		}
+		if counts != nil {
+			next := byte('\r')
+			if peek, _ := reader.Peek(1); len(peek) > 0 && peek[0] != '\n' {
+				next = peek[0]
+			}
+			if err := counts.header(line, next); err != nil {
+				return header, 0, err
 			}
 		}
 		value = bytes.TrimLeft(value, " \t")
 		_, present := header[key]
+		charge := int64(len(value))
 		if !present {
-			memory -= int64(len(key)) + 200
+			charge += int64(len(key)) + 200
 		}
-		memory -= int64(len(value))
+		memory -= charge
 		if memory < 0 {
-			return header, multipart.ErrMessageTooLarge
+			return header, 0, multipart.ErrMessageTooLarge
+		}
+		size += charge
+		if key == "Content-Transfer-Encoding" {
+			transferSize += charge
 		}
 		if !present {
 			header[key] = []string{string(value)}
 		}
 		if err != nil {
-			return header, err
+			return header, 0, err
 		}
 	}
 }

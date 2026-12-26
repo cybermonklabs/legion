@@ -39,8 +39,9 @@ body: |-
   corrected-body `422 KEY_REUSED`; multipart temporary-file `5xx` failures release the key.
   Repeats observed in flight still discard file payloads without temporary files, keep their read
   deadline and immediate Expect refusal, and rejudge settled or released keys without running
-  the repeat. Ordinary and discarded inspection share complete request Content-Type, typed JSON
-  and storable-text validity before establishing the actor. Complete admission is kept separate from unrelated query or upload-semantic
+  the repeat. Ordinary and discarded inspection share complete request Content-Type, ordinary
+  multipart byte and count eligibility, typed JSON and storable-text validity before establishing
+  the actor. Complete admission is kept separate from unrelated query or upload-semantic
   errors; an unestablished or refused actor cannot receive a saved or recovered upload success.
   Malformed keys refuse before upload parsing. A completely received different body keeps
   `422 KEY_REUSED` when parsing cannot establish an actor, but an established wrong actor still

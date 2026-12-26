@@ -37,7 +37,7 @@ func TestArtifactMultipartHeaderKeepsFirstValue(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			header, err := readArtifactMultipartHeader(bufio.NewReader(strings.NewReader(row.input)), 4096)
+			header, _, err := readArtifactMultipartHeader(bufio.NewReader(strings.NewReader(row.input)), 4096, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -57,7 +57,7 @@ func TestArtifactMultipartHeaderRejectsInvalidDuplicate(t *testing.T) {
 		"X: first\r\nx: invalid\x00value\r\n\r\n",
 		"X: first\r\nx: second\r\n\tinvalid\x7fvalue\r\n\r\n",
 	} {
-		_, err := readArtifactMultipartHeader(bufio.NewReader(strings.NewReader(input)), 4096)
+		_, _, err := readArtifactMultipartHeader(bufio.NewReader(strings.NewReader(input)), 4096, nil)
 		var protocolError textproto.ProtocolError
 		if !errors.As(err, &protocolError) {
 			t.Fatalf("invalid duplicate error = %v, want textproto.ProtocolError", err)
@@ -77,7 +77,7 @@ func TestArtifactMultipartHeaderAccountsForDiscardedDuplicateValues(t *testing.T
 		{name: "over bound", memory: 512, wantErr: multipart.ErrMessageTooLarge},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, err := readArtifactMultipartHeader(bufio.NewReader(strings.NewReader(input)), row.memory)
+			_, _, err := readArtifactMultipartHeader(bufio.NewReader(strings.NewReader(input)), row.memory, nil)
 			if !errors.Is(err, row.wantErr) {
 				t.Fatalf("header error = %v, want %v", err, row.wantErr)
 			}
@@ -88,7 +88,7 @@ func TestArtifactMultipartHeaderAccountsForDiscardedDuplicateValues(t *testing.T
 func TestArtifactMultipartHeaderBoundsRetainedEmptyDuplicates(t *testing.T) {
 	t.Parallel()
 	input := strings.Repeat("x:\r\nX:\r\n", 10000) + "\r\n"
-	header, err := readArtifactMultipartHeader(bufio.NewReader(strings.NewReader(input)), 1024)
+	header, _, err := readArtifactMultipartHeader(bufio.NewReader(strings.NewReader(input)), 1024, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

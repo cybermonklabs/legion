@@ -28,6 +28,7 @@ type artifactMultipartReader struct {
 
 type artifactMultipartPart struct {
 	header            textproto.MIMEHeader
+	headerSize        int64
 	reader            *artifactMultipartReader
 	disposition       string
 	dispositionParams map[string]string
@@ -62,7 +63,7 @@ func (r *artifactMultipartStickyReader) Read(p []byte) (n int, err error) {
 	return n, r.err
 }
 
-func (r *artifactMultipartReader) nextPart() (*artifactMultipartPart, error) {
+func (r *artifactMultipartReader) nextPart(memory int64, counts *artifactMultipartCount) (*artifactMultipartPart, error) {
 	if r.currentPart != nil {
 		_, _ = io.Copy(io.Discard, r.currentPart)
 		r.currentPart.header = nil
@@ -83,11 +84,14 @@ func (r *artifactMultipartReader) nextPart() (*artifactMultipartPart, error) {
 		}
 		if r.isBoundaryDelimiterLine(line) {
 			r.partsRead++
-			header, err := readArtifactMultipartHeader(r.bufReader, 11<<20)
+			if err := counts.beginPart(); err != nil {
+				return nil, err
+			}
+			header, size, err := readArtifactMultipartHeader(r.bufReader, memory, counts)
 			if err != nil {
 				return nil, err
 			}
-			part := &artifactMultipartPart{header: header, reader: r}
+			part := &artifactMultipartPart{header: header, headerSize: size, reader: r}
 			part.content = artifactMultipartPartReader{part}
 			if strings.EqualFold(header.Get("Content-Transfer-Encoding"), "quoted-printable") {
 				header.Del("Content-Transfer-Encoding")
