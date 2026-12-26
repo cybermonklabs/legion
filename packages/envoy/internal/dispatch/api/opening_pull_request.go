@@ -1,0 +1,103 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+var openingPullURLPattern = regexp.MustCompile(refs.PullRequestURLPattern)
+
+func openingPullURLParts(raw string) (repository, number string, ok bool) {
+	parts := openingPullURLPattern.FindStringSubmatch(strings.TrimSpace(raw))
+	if parts == nil || parts[2] == "." || parts[2] == ".." {
+		return "", "", false
+	}
+	return strings.ToLower(parts[1] + "/" + parts[2]), parts[3], true
+}
+
+type issueCreationExternal struct {
+	reference string
+	link      model.ExternalLink
+}
+
+// An explicit pull URL already states its provenance in the creation event's link.
+func (external issueCreationExternal) shorthand() (repository, number string) {
+	if external.link.Kind == "github_issue" {
+		repository, number, _ = strings.Cut(external.reference, "#")
+	}
+	return repository, number
+}
+
+func parseIssueCreationExternal(raw string) (issueCreationExternal, error) {
+	if repo, number, ok := openingPullURLParts(raw); ok {
+		return issueCreationExternal{
+			reference: repo + "#" + number,
+			link:      model.ExternalLink{URL: "https://github.com/" + repo + "/pull/" + number, Kind: "github_pr"},
+		}, nil
+	}
+	repo, number, err := externalRef(raw)
+	if err != nil {
+		return issueCreationExternal{}, err
+	}
+	return issueCreationExternal{
+		reference: repo + "#" + number,
+		link:      model.ExternalLink{URL: externalURL(repo, number), Kind: "github_issue"},
+	}, nil
+}
+
+func lockExternalIssueCreation(ctx context.Context, tx pgx.Tx, reference string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || $1, 0))`, reference)
+}
+
+func (s *server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Request, input createIssueInput, external issueCreationExternal, existingKey string, actor model.Actor) {
+	var existingProject string
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+		select project_key from issues where key = $1
+	`, existingKey).Scan(&existingProject); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if existingProject != input.Project {
+		linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
+		if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
+			linked = "an issue of another project"
+		}
+		writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
+			"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
+		return
+	}
+	var opening *model.OpeningGitHubReference
+	if repository, number := external.shorthand(); repository != "" {
+		var err error
+		opening, err = s.retryOpeningImport(r.Context(), existingKey, repository, number)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor, opening)
+}
+
+func (s *server) answerExternalCreateRace(w http.ResponseWriter, r *http.Request, tx pgx.Tx, input createIssueInput, external issueCreationExternal, actor model.Actor) {
+	if err := tx.Rollback(r.Context()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	existingKey, err := s.resolveIssueRef(r.Context(), external.reference)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.answerExistingExternalCreate(w, r, input, external, existingKey, actor)
+}

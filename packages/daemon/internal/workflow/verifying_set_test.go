@@ -2,12 +2,10 @@ package workflow
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -514,74 +512,11 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 					child, check)
 			}
 		}},
-		{name: "an architect's done on a child running at the release", run: func(t *testing.T, r *retroRig) {
-			r.seedOwner(t)
-			r.root(t, phase.Implementing)
-			r.member(t, child, "LEGION-208", phase.Admitted, 43)
-			firstStep(t, r.pool, r.engine, child)
-			r.walkTo(t, child, phase.Reviewing)
-			merge := retroOpened.Add(-time.Hour)
-			seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: child, Repo: "sjawhar/legion", Number: 43,
-				Branch: "legion/" + child, HeadSHA: retroHead(43), MergeSHA: "merge-43", Base: "main", MergedAt: merge, Failing: []string{}})
-			seedRecord(t, r.pool, func(tx pgx.Tx) error {
-				_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, child, record.Merge{Number: 43, Head: retroHead(43), SHA: "merge-43",
-					Base: "main", Repo: "sjawhar/legion", MergedAt: merge})
-				return err
-			})
-			issue := issueRecord(t, r.pool, child)
-			if issue.Merge.Number != 43 || issue.Merge.SHA != "merge-43" {
-				t.Fatalf("premise: the snapshot of %s = %+v, want #43 at merge-43", child, issue.Merge)
-			}
-			if row, found := runRetroOf(t, r.pool, child, issue.Generation); !found || !row.startedAt.Equal(retroOpened) {
-				t.Fatalf("premise: the run_retros row of %s = %+v (found %t), want its start at %s, after #43's merge", child, row, found, retroOpened.Format(time.RFC3339))
-			}
-			r.at(3 * time.Hour)
-			r.owner(t, child, record.DoneStatus)
-			if got := issueAt(t, r.pool, child); got != phase.Reviewing {
-				t.Fatalf("after the owning architect's done on %s it stands in %s, want reviewing: its own merge, which main recorded, sets the done back as on main",
-					child, got)
-			}
-			told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
-			setBack := func(n record.Notice) bool {
-				return strings.Contains(n.Reason, "The daemon set your done on "+child+" back.")
-			}
-			if !slices.ContainsFunc(told, setBack) {
-				t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
-			}
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.run(t, newRetroRig(t))
 		})
-	}
-}
-
-func TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeIsSetBack(t *testing.T) {
-	t.Parallel()
-	const child = "LEGION-209"
-	r := newRetroRig(t)
-	r.seedOwner(t)
-	relinkedEarlierRunMerge(t, r)
-
-	r.at(5 * time.Hour)
-	r.owner(t, child, record.DoneStatus)
-	if issue := issueRecord(t, r.pool, child); issue.Phase == phase.Done || issue.Status == record.DoneStatus {
-		t.Fatalf("after the owning architect's done on %s it stands in %s at %s, want it out of done: the owning architect's done on a next change "+
-			"a person's request started is set back, since its checks or a person close it", child, issue.Phase, issue.Status)
-	}
-	told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
-	setBack := 0
-	for _, notice := range told {
-		if strings.Contains(notice.Reason, "The daemon set your done on "+child+" back.") {
-			setBack++
-		}
-	}
-	if setBack != 1 {
-		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
-	}
-	if check := productionCheck(t, r.pool, child); check != nil {
-		t.Fatalf("after the owning architect's done on %s its check = %+v, want none: GitHub merged #43 before the run began", child, check)
 	}
 }
 

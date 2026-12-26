@@ -16,14 +16,6 @@ func CheckGeneration(check ProductionCheck) uint64 {
 	return check.OpenedGeneration
 }
 
-// FreshWorkerSlot is the slot of a merge check when none of its task's runs can supply the worker.
-func (c ProductionCheck) FreshWorkerSlot() claim.Agent {
-	if c.Task == "" || c.MergeSHA == "" || c.Generation == 0 || c.OpenedGeneration == 0 || c.OpenedAt.IsZero() {
-		return ""
-	}
-	return claim.Agent("production-" + c.ID())
-}
-
 func CheckWorker(ctx context.Context, store Store, tx pgx.Tx, issue, project string, check ProductionCheck) (claim.Token, error) {
 	generation := CheckGeneration(check)
 	if !claim.IsIssueKey(issue) {
@@ -57,23 +49,19 @@ func CheckWorker(ctx context.Context, store Store, tx pgx.Tx, issue, project str
 		return "", err
 	}
 	own, err := claim.NewToken(projectToken, issue, check.Role)
+	if err != nil || !found {
+		return own, err
+	}
+	worker, ours := run.ClaimOf(projectToken)
+	if !ours || worker == own {
+		return own, nil
+	}
+	claims, err := store.RoleClaims(ctx, tx, []claim.Token{worker})
 	if err != nil {
 		return "", err
 	}
-	if worker, ours := run.ClaimOf(projectToken); found && ours {
-		if worker == own {
-			return worker, nil
-		}
-		claims, err := store.RoleClaims(ctx, tx, []claim.Token{worker})
-		if err != nil {
-			return "", err
-		}
-		if held := claims[worker]; held == nil || held.Role == check.Role {
-			return worker, nil
-		}
-	}
-	if slot := check.FreshWorkerSlot(); slot != "" {
-		return claim.AgentToken(projectToken, issue, slot)
+	if held := claims[worker]; held == nil || held.Role == check.Role {
+		return worker, nil
 	}
 	return own, nil
 }

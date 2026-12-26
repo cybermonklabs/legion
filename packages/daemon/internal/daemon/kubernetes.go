@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/rest"
@@ -152,8 +151,6 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
-	opts.PauseStopCovers = p.launchRounds.stopCovers
-	opts.PauseStopKept = p.launchRounds.kept
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
 	if o.editSandboxOptions != nil {
@@ -304,6 +301,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
+	plugins, _ := ResolvedPlugins(cfg)
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, DispatchProject: cfg.Project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
@@ -323,6 +321,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		SessionStore:            k.SessionStore,
 		CaptureSessionEvidence:  k.CaptureSessionEvidence,
 		Setup:                   k.Setup,
+		Plugins:                 plugins,
 		TestPostgres:            k.TestPostgres,
 		TestPostgresDisk:        testPostgresDisk,
 		MemoryGuard:             launcherMemoryGuard(k.MemoryGuard.IssuePods),
@@ -356,7 +355,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(), SHA256ReviewHeads: api.DaemonAPISHA256ReviewHeads(),
 		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }
 
@@ -502,7 +501,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, sandboxAgentStore{st}, cached, renames
+		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps
 		opts.KeptPodStart = keptPodStart(st, opts.Project)
@@ -518,6 +517,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 				return nil, err
 			}
 			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
+			opts.GitHubRepositoryCredential = appauth.GitHubRepositoryCredential(apps, serving)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -530,37 +530,6 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		listener.SetLauncherResolver(rt.LauncherResolver())
 		return rt, nil
 	}
-}
-
-type sandboxAgentStore struct{ *store.Store }
-
-func (s sandboxAgentStore) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
-	agents, err := s.Store.PlanAgents(ctx, project, issue)
-	if err != nil {
-		return nil, err
-	}
-	records := record.NewStore()
-	return store.ReadOnly(ctx, s.Pool(), "read active production-check agents of "+issue, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
-		checks, err := records.OpenProductionChecksOfIssue(ctx, tx, issue)
-		if err != nil {
-			return nil, err
-		}
-		for _, check := range checks {
-			slot := check.FreshWorkerSlot()
-			if slot == "" {
-				continue
-			}
-			worker, err := record.CheckWorker(ctx, records, tx, issue, check.Project, check)
-			if err != nil {
-				return nil, err
-			}
-			selected, _ := worker.Slot()
-			if of, ok := worker.Project(); ok && of == project && selected == slot {
-				agents[slot] = check.Role
-			}
-		}
-		return agents, nil
-	})
 }
 
 func keptPodStart(st *store.Store, project string) runtime.KeptPodStart {

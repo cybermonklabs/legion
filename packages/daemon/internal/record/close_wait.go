@@ -425,10 +425,10 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 
 func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
 	merge, known := f.CheckMerge(check)
-	if !known || !merge.HeadConfirmed || merge.Head == "" {
+	if !known || merge.Head == "" {
 		return CheckWait{}, false
 	}
-	if check.PassStands.Answer == dispatch.PassStandsUnknown && check.PassStands.Reason == dispatch.PassStandsReasonReadFailed {
+	if check.PassStands.Answer == dispatch.PassStandsUnknown && dispatch.ReadsAsReadFailed(check.PassStands.Reason) {
 		return CloseCheckOf(check), true
 	}
 	subject, atHead := f.subjectAtHead(check, merge)
@@ -436,7 +436,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	subjects := check.PassStands.Subjects
 	if useApplicableSubjects {
 		for _, subject := range subjects {
-			if !subject.Basis.Merged || !atHead && f.basisNamesMerge(subject.Basis, merge) {
+			if !subject.Basis.Merged {
 				return CheckWait{}, false
 			}
 		}
@@ -482,17 +482,12 @@ func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) bool {
 
 func (f CloseFacts) mergeHeadIsBasis(check dispatch.CheckBlock, merge Merge) bool {
 	for _, basis := range check.ComparedWith {
-		if basis.Kind == dispatch.CheckBasisPullRequest && f.Renames.Same(f.basisRepository(basis), merge.Repo) &&
-			(sameCommit(basis.Commit, merge.Head) || basis.PullRequest != nil && *basis.PullRequest == merge.Number) {
+		if basis.Kind == dispatch.CheckBasisPullRequest && sameCommit(basis.Commit, merge.Head) &&
+			f.Renames.Same(f.basisRepository(basis), merge.Repo) {
 			return true
 		}
 	}
 	return false
-}
-
-func (f CloseFacts) basisNamesMerge(basis dispatch.CheckBasis, merge Merge) bool {
-	return basis.Kind == dispatch.CheckBasisPullRequest && basis.PullRequest != nil &&
-		*basis.PullRequest == merge.Number && f.Renames.Same(f.basisRepository(basis), merge.Repo)
 }
 
 func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispatch.PassStandsSubject, bool) {

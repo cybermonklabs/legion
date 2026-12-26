@@ -224,11 +224,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return err
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		start, err := e.childArchitectStart(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		if err := e.StartAdmittedChildArchitect(ctx, tx, issue); err != nil {
 			return err
 		}
 	}

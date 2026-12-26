@@ -32,12 +32,14 @@ import (
 type v87Claim struct {
 	Token, State, Session, Role, Issue string
 	Generation                         uint64
+	Over                               string `json:",omitempty"`
 }
 
 type v87Snapshot struct {
-	Rows     map[string]json.RawMessage
-	Claims   []v87Claim
-	Versions []int
+	Rows             map[string]json.RawMessage
+	Claims           []v87Claim
+	Versions         []int
+	claimIssueStatus map[string]string
 }
 
 func proveV87EarlyCohort(t *testing.T) {
@@ -248,10 +250,15 @@ func migrateV87Early(t *testing.T, db earlyV87Databases, dsn string, before v87S
 		t.Fatalf("v87 candidate migration ran %d migrations: %v", n, err)
 	}
 	out := snapshotV87(t, dsn, db.project)
-	if !slices.Equal(before.Claims, out.Claims) {
-		for _, claim := range before.Claims {
-			if !slices.Contains(out.Claims, claim) {
-				t.Fatalf("v87 lost or changed the earlier claim %s before boot", claim.Token)
+	wantClaims := v87ClaimsAfterMigration(before, out)
+	if !slices.Equal(wantClaims, out.Claims) {
+		for _, want := range wantClaims {
+			i := slices.IndexFunc(out.Claims, func(got v87Claim) bool { return got.Token == want.Token })
+			if i < 0 {
+				t.Fatalf("v87 migration lost the earlier claim %s before boot", want.Token)
+			}
+			if got := out.Claims[i]; got != want {
+				t.Fatalf("v87 migration changed claim %s before boot: got %+v, want %+v", want.Token, got, want)
 			}
 		}
 		t.Fatal("v87 migration added an unexpected project claim before boot")
@@ -261,6 +268,33 @@ func migrateV87Early(t *testing.T, db earlyV87Databases, dsn string, before v87S
 		t.Fatalf("v87 second migration ran %d migrations, want zero: %v", n, err)
 	}
 	return st, out
+}
+
+func v87ClaimsAfterMigration(before, after v87Snapshot) []v87Claim {
+	applied := func(version int) bool {
+		return slices.Contains(after.Versions, version) && !slices.Contains(before.Versions, version)
+	}
+	suspensionRemoved := applied(20261225235301)
+	claimsOver := applied(20261225235304)
+	want := slices.Clone(before.Claims)
+	for i := range want {
+		c := &want[i]
+		if suspensionRemoved && c.State == "suspended" {
+			c.State = "queued"
+		}
+		if !claimsOver {
+			continue
+		}
+		switch c.State {
+		case "retired":
+			c.State = "queued"
+		case "launch_uncertain":
+			c.State = "launching"
+		}
+		status := after.claimIssueStatus[c.Issue]
+		c.Over = strconv.FormatBool(c.State == "queued" && (status == "done" || status == "triage" || status == "icebox"))
+	}
+	return want
 }
 
 func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
@@ -303,11 +337,13 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 		s.Rows[tab] = rows
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_object('token', token, 'state', state, 'session', session,
-		'role', role, 'issue', issue, 'generation', generation) order by token), '[]'),
-		(select array_agg(version order by applied_at desc, version desc) from schema_version)
-		from claims where lower(project) = lower($1)`, project).Scan(&raw, &s.Versions); err != nil {
-		t.Fatalf("read v87 claims and schema versions: %v", err)
+	if err := tx.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_object('token', c.token, 'state', c.state, 'session', c.session,
+		'role', c.role, 'issue', c.issue, 'generation', c.generation, 'over', to_jsonb(c)->>'over') order by c.token), '[]'),
+		(select array_agg(version order by applied_at desc, version desc) from schema_version),
+		coalesce(jsonb_object_agg(i.key, i.status) filter (where i.key is not null), '{}')
+		from claims c left join issues i on i.key = c.issue where lower(c.project) = lower($1)`,
+		project).Scan(&raw, &s.Versions, &s.claimIssueStatus); err != nil {
+		t.Fatalf("read v87 claims, their issue statuses, and schema versions: %v", err)
 	}
 	if err := json.Unmarshal(raw, &s.Claims); err != nil || len(s.Claims) == 0 || len(s.Versions) == 0 {
 		t.Fatal("v87 snapshot did not enumerate claims and the recorded migrations")
@@ -523,8 +559,8 @@ func verifyV87ParentWaitsOnItsOpenChild(t *testing.T, r *stepRecordsRig, board *
 		r.waitPhaseOf(old.Issue, phase.Implementing)
 		continuing := r.d.claim(implementer)
 		if continuing.Issue != old.Issue || continuing.Role != claim.RoleImplementer || continuing.Session != waiting.Session ||
-			continuing.State == string(supervise.StateFailed) || continuing.State == string(supervise.StateRetired) {
-			t.Fatalf("v87 legacy parent's claim %s reads issue %s, role %s, session %q and state %s after the return to implementing, want %s's implementer still in session %q, neither failed nor retired",
+			continuing.State == string(api.ClaimWordOf(supervise.StateFailed)) {
+			t.Fatalf("v87 legacy parent's claim %s reads issue %s, role %s, session %q and state %s after the return to implementing, want %s's implementer still in session %q, not failed",
 				implementer, continuing.Issue, continuing.Role, continuing.Session, continuing.State, old.Issue, waiting.Session)
 		}
 		composedCapture(t, "v87-child-close-cli.json", map[string]any{"child": child, "exit": code, "stdout": string(out.stdout),

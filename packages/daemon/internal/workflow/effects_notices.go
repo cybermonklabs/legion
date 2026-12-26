@@ -12,16 +12,21 @@ import (
 )
 
 func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, status, reason string) error {
-	if status == "" || issue.Status == status {
-		if reason == "" {
-			return nil
+	switch {
+	case status == record.DoneStatus && issue.DispatchStatus != record.DoneStatus:
+		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+			return err
 		}
+		return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, reason, issue.Generation))
+	case status == PhaseStatus(phase.Implementing) && issue.DispatchStatus == "todo":
+		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+		return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.DispatchStatus, reason))
+	case reason != "":
 		return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: reason})
 	}
-	if record.OutOfWorkflow(status) {
-		return e.enqueue(ctx, tx, issue.Key, record.CloseStatusWrite(status, issue.Status, "", issue.Generation))
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.Status, reason))
+	return nil
 }
 
 func moveReason(trigger TriggerKind, from, to phase.Phase, by claim.Role, reason string) string {

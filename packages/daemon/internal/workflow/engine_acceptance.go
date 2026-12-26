@@ -108,15 +108,6 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if signOffAccepts(s, pr) {
-		if err := e.store.DropSetBacksOver(ctx, tx, s.issue.Key, PhaseStatus(phase.Retro)); err != nil {
-			return intake.Result{}, err
-		}
-	}
 	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task)
 	return intake.Result{Refusal: refusal}, err
 }
@@ -157,27 +148,14 @@ func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
 	return claim.Role(w.Steps[place.Position-2].Role), true
 }
 
-func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error) {
+func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (*intake.Refusal, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
-		return nil, err == nil, err
+		return nil, err
 	}
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
-		return refusal, false, err
+		return refusal, err
 	}
-	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
-	if err != nil || refusal != nil {
-		return refusal, false, err
-	}
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return nil, false, err
-	}
-	return nil, signOffAccepts(s, pr), nil
-}
-
-func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
-	at := s.at()
-	row, ok := s.walk.row(at, TriggerSignOff, record.TaskPlace{}, transitionSnapshot(at, pr))
-	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)
+	_, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
+	return refusal, err
 }

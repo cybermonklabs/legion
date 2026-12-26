@@ -10,11 +10,26 @@
         }
       ]
     },
+    "architect_session": {
+      "type": "string"
+    },
+    "archives": {
+      "items": {
+        "$ref": "#/components/schemas/TaskArchive"
+      },
+      "type": "array"
+    },
     "artifact_id": {
       "type": [
         "null",
         "string"
       ]
+    },
+    "cancellations": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskCancellation"
+      },
+      "type": "array"
     },
     "generation": {
       "type": [
@@ -22,11 +37,22 @@
         "integer"
       ]
     },
-    "merging_tasks": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
+    "plan_attempt": {
+      "type": "string"
+    },
+    "plan_group": {
+      "enum": [
+        "owner",
+        "default",
+        "owner-alone"
+      ],
+      "type": "string"
+    },
+    "previous_version": {
+      "type": "integer"
+    },
+    "production_check_role": {
+      "type": "string"
     },
     "source": {
       "enum": [
@@ -47,6 +73,12 @@
         "array",
         "null"
       ]
+    },
+    "transfers": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskTransfer"
+      },
+      "type": "array"
     },
     "version": {
       "type": [

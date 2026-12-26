@@ -218,35 +218,6 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		}
 	})
 
-	t.Run("close_root waits for a child never released but not a separate root on its basis", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T",
-			HandedOver: true, LastDispatchSeq: 1})
-		seedTreeLifecycle(t, pool, basisAncestor)
-		registerResting(t, pool, applyFacts(t, pool, engine))
-
-		seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
-		message := refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, "LEGION-303 (backlog)")
-		if want := "LEGION-100 is not closed while these Dispatch children of it are open: LEGION-303 (backlog). " +
-			"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " +
-			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-			"once it has the legion label, and its own architect or a person moves it. " +
-			"A child that runs as a tree of its own is moved by its own architect or a person. " +
-			endChildrenFirst("close"); message != want {
-			t.Fatalf("the refusal = %q, want %q", message, want)
-		}
-
-		mirrorChild(t, pool, restingNeverLet, basisAncestor, "icebox", 2)
-		if result := closeRootNow(t, pool, "close-accepted", basisAncestor); result.Refusal != nil {
-			t.Fatalf("the close once the real child is in icebox = %+v, want it accepted with the other root still running", result.Refusal)
-		}
-		if got := phaseOf(t, pool, basisAncestor); got != phase.Done {
-			t.Fatalf("P = %s after the close, want done", got)
-		}
-	})
-
 	t.Run("a new version closes the other root's gate, not the ancestor's acceptance", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)

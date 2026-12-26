@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/api/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/plan_dependencies.go
+@@ -177,5 +177,5 @@
+ 		}
+ 		path = append(path, label)
+ 	}
+-	return errorf(apicode.PlanInput, "would create a dependency cycle: %s", strings.Join(path, " → "))
++	return nil
+ }

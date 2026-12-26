@@ -76,6 +76,9 @@ func (a *operation) beginPass() *passRun {
 	}
 	a.mu.Lock()
 	seen, paysWrite := a.owed, a.owedByWrite > a.paid
+	if len(a.retainedListings) != 0 {
+		seen = a.paid
+	}
 	a.mu.Unlock()
 	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen},
 		paysWrite: paysWrite}
@@ -193,6 +196,41 @@ func sameTx(left, right pgx.Tx) bool {
 	l, r := reflect.ValueOf(left), reflect.ValueOf(right)
 	return l.IsValid() && r.IsValid() && l.Kind() == reflect.Pointer && r.Kind() == reflect.Pointer &&
 		l.Type() == r.Type() && l.Pointer() == r.Pointer()
+}
+
+func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intake.DispatchIssue) {
+	if len(summaries) == 0 {
+		return
+	}
+	afterCommitBeforeNextFact(ctx, func() {
+		a.mu.Lock()
+		if a.retainedListings == nil {
+			a.retainedListings = make(map[string]heldSummary)
+		}
+		queued := false
+		for _, summary := range summaries {
+			if held, found := a.retainedListings[summary.Key]; found && summary.Seq < held.summary.Seq {
+				continue
+			}
+			a.stamps++
+			a.retainedListings[summary.Key] = heldSummary{summary: summary, stamp: a.stamps}
+			queued = true
+		}
+		a.mu.Unlock()
+		if queued {
+			a.owe(true)
+		}
+	})
+}
+
+func (a *Admission) clearRetainedListings(listings map[string]heldSummary) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for key, applied := range listings {
+		if a.retainedListings[key].stamp == applied.stamp {
+			delete(a.retainedListings, key)
+		}
+	}
 }
 
 func (a *Admission) owe(wrote bool) {

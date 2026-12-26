@@ -28,10 +28,9 @@ type BlockerGeneration struct {
 }
 
 type BlockerPlan struct {
-	Generation   uint64            `json:"generation"`
-	MadeAt       time.Time         `json:"made_at"`
-	Tasks        []BlockerPlanTask `json:"tasks"`
-	MergingTasks *[]string         `json:"merging_tasks,omitempty"`
+	Generation uint64            `json:"generation"`
+	MadeAt     time.Time         `json:"made_at"`
+	Tasks      []BlockerPlanTask `json:"tasks"`
 }
 
 type BlockerPlanTask struct {

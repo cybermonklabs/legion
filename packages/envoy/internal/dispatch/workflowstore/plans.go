@@ -38,8 +38,8 @@ func JoinedSteps(word string) []string {
 var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 
 // planFact is the one fact of a plan that a later version replaces whole: its source, its
-// document, its version, its tasks and its merging task IDs.
-var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks, AttributeMergingTasks}
+// document, its version and its tasks.
+var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}
 
 // PlansChannel is the Postgres notification channel a write of a plan signals its issue on, with
 // the issue's key as its payload. A plan is an input of the issue's stored Legion facts, since the
@@ -58,13 +58,15 @@ const PlansChannel = "dispatch_workflow_plans"
 // The issue, project and generation are set by the first write that names them. An ID already
 // tied to another issue is refused ErrPlanOtherIssue.
 //
-// A higher document version replaces the plan fact whole. A default plan has no document and
-// counts as version zero, so an owner's plan replaces it and a default plan cannot replace an
-// owner's plan. A lower version leaves the fact intact. A write of the same version, source and
-// document can fill missing block IDs, attesters or merging task IDs without changing held values.
+// A higher document version replaces the source, document, version and tasks together (planFact).
+// A default plan has no document and counts as version zero, so an owner's plan replaces it
+// and a default plan cannot replace an owner's plan. A lower version leaves the fact intact.
+// A write of the same version, source and document can fill a recorded task's missing block ID
+// or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
+// record missing metadata without taking a new plan version.
 //
 // Every write names the generation, source and tasks, and an owner's plan also names its
-// document and version. Needs, attesters and merging task IDs name tasks of the plan, and an
+// document and version. A task's needs and its attesters each name tasks of the plan, and an
 // attester's place counts from 1. Invalid input is refused ErrPlanInput before writing.
 //
 // Only a write that appends a tuple signals PlansChannel. It sends the signal in the caller's
@@ -78,7 +80,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
-	recordMergingTasks := false
+	maySetProductionRole := true
 	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
@@ -88,27 +90,15 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 					return nil, fmt.Errorf("decode the version of plan %s: %w", id, err)
 				}
 			}
-			if version < heldVersion {
-				return nil, nil
+			if write.TextEditBaseVersion != nil && heldVersion != *write.TextEditBaseVersion {
+				return nil, ErrTaskStale
 			}
-			var storedMergingTasks *planMergingTasks
-			if raw, holds := held[AttributeMergingTasks]; holds {
-				if err := json.Unmarshal(raw, &storedMergingTasks); err != nil {
-					return nil, fmt.Errorf("decode the merging tasks of plan %s: %w", id, err)
-				}
-			}
-			hasMergingTasks := storedMergingTasks.forVersion(heldVersion) != nil
+			maySetProductionRole = version >= heldVersion
 			if version > heldVersion {
-				recordMergingTasks = write.MergingTasks != nil || hasMergingTasks
-				return planFact, nil
+				return append(slices.Clone(planFact), AttributeProductionCheckRole, attributePlanTextEditReceipt), nil
 			}
 			raw, holdsTasks := held[AttributeTasks]
-			if !holdsTasks {
-				recordMergingTasks = len(held) == 0 && write.MergingTasks != nil
-				return nil, nil
-			}
-			fillMergingTasks := write.MergingTasks != nil && !hasMergingTasks
-			if !fillMergingTasks && !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
+			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
 				return task.BlockID != "" || task.Attesters != nil
 			}) {
 				return nil, nil
@@ -116,18 +106,12 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if same, err := sameDocument(id, held, stated); err != nil || !same {
 				return nil, err
 			}
-			var heldTasks []PlanTask
-			if err := json.Unmarshal(raw, &heldTasks); err != nil {
+			var heldStoredTasks []storedPlanTask
+			if err := json.Unmarshal(raw, &heldStoredTasks); err != nil {
 				return nil, fmt.Errorf("decode the tasks of plan %s: %w", id, err)
 			}
-			byID := make(map[string]*PlanTask, len(heldTasks))
-			for i := range heldTasks {
-				byID[heldTasks[i].ID] = &heldTasks[i]
-			}
-			recordMergingTasks = fillMergingTasks && !slices.ContainsFunc(*write.MergingTasks, func(task string) bool {
-				return byID[task] == nil
-			})
-			if !fillPlanTaskMetadata(byID, write.Tasks) && !recordMergingTasks {
+			heldTasks := restorePlanTasks(heldStoredTasks)
+			if !fillPlanTaskMetadata(heldTasks, write.Tasks) {
 				return nil, nil
 			}
 			tasks, err := planTasksAttribute(id, heldTasks)
@@ -136,10 +120,10 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			}
 			stated[slices.IndexFunc(stated, func(a attribute) bool { return a.name == AttributeTasks })] = tasks
 			// IssuesPlans pairs the tasks and version tuples from the same write.
-			return []string{AttributeVersion, AttributeTasks, AttributeMergingTasks}, nil
+			return []string{AttributeVersion, AttributeTasks}, nil
 		},
 		sets: func(_ map[string]json.RawMessage, name string) bool {
-			return name != AttributeMergingTasks || recordMergingTasks
+			return name != AttributeProductionCheckRole || maySetProductionRole
 		},
 	})
 	var other *nodeOfAnotherIssue
@@ -227,10 +211,50 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	}
 
 	if write.Tasks == nil {
-		return "", nil, refusal(ErrPlanInput, "tasks is required: a list of tasks, each {id, steps}")
+		return "", nil, refusal(ErrPlanInput, "tasks is required")
 	}
-	if len(write.Tasks) == 0 {
+	if len(write.Tasks) == 0 && !write.CancelAll {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
+	}
+	if taskPlan(write.Tasks) {
+		if err := validateTaskPlan(write.Tasks); err != nil {
+			return "", nil, err
+		}
+		if write.Group != "" {
+			switch write.Group {
+			case "owner", "default", "owner-alone":
+			default:
+				return "", nil, refusal(ErrPlanInput, "invalid plan experiment group %q", write.Group)
+			}
+			if write.Group == "owner-alone" && !ownerOnlyPlan(write.Tasks) {
+				return "", nil, refusal(ErrPlanInput, "the owner-alone plan requires implementation and acceptance by the architect")
+			}
+			stated = append(stated, attribute{AttributePlanGroup, write.Group, write.Group})
+		}
+		if write.ProductionCheckRole != nil {
+			role := *write.ProductionCheckRole
+			if role != "" && role != "tester" {
+				return "", nil, refusal(ErrPlanInput, "production_check_role must be tester or empty")
+			}
+			stated = append(stated, attribute{AttributeProductionCheckRole, role, role})
+		}
+		if write.TextEditBaseVersion != nil {
+			base := *write.TextEditBaseVersion
+			if base < 1 || base >= document.Version {
+				return "", nil, refusal(ErrPlanInput, "a plan text edit must advance its selected version")
+			}
+			receipt := planTextEditReceipt{Version: document.Version, BaseVersion: base}
+			body, err := json.Marshal(receipt)
+			if err != nil {
+				return "", nil, err
+			}
+			stated = append(stated, attribute{attributePlanTextEditReceipt, receipt, string(body)})
+		}
+		tasks, err := planTasksAttribute(id, write.Tasks)
+		if err != nil {
+			return "", nil, err
+		}
+		return id, append(stated, tasks), nil
 	}
 	named := map[string]bool{}
 	for _, task := range write.Tasks {
@@ -284,29 +308,40 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	merging := attribute{AttributeMergingTasks, nil, "null"}
-	if write.MergingTasks != nil {
-		for _, id := range *write.MergingTasks {
-			if !named[id] {
-				return "", nil, refusal(ErrPlanInput, "merging_tasks holds %q, which names no task of this plan", id)
-			}
-		}
-		resolved := planMergingTasks{Version: document.Version, IDs: append([]string{}, (*write.MergingTasks)...)}
-		text, err := json.Marshal(resolved)
-		if err != nil {
-			return "", nil, fmt.Errorf("encode the merging tasks of plan %s: %w", id, err)
-		}
-		merging = attribute{AttributeMergingTasks, json.RawMessage(text), string(text)}
-	}
-	return id, append(stated, tasks, merging), nil
+	stated = append(stated, tasks)
+	return id, stated, nil
 }
 
 func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
-	text, err := json.Marshal(tasks)
+	var stored []storedPlanTask
+	if tasks != nil {
+		stored = make([]storedPlanTask, len(tasks))
+		for i, task := range tasks {
+			stored[i] = storedPlanTask{PlanTask: task, SlotKey: task.slotKey}
+		}
+	}
+	text, err := json.Marshal(stored)
 	if err != nil {
 		return attribute{}, fmt.Errorf("encode the tasks of plan %s: %w", id, err)
 	}
 	return attribute{AttributeTasks, json.RawMessage(text), string(text)}, nil
+}
+
+type storedPlanTask struct {
+	PlanTask
+	SlotKey string `json:"slot_key,omitempty"`
+}
+
+func restorePlanTasks(stored []storedPlanTask) []PlanTask {
+	if stored == nil {
+		return nil
+	}
+	tasks := make([]PlanTask, len(stored))
+	for i, task := range stored {
+		tasks[i] = task.PlanTask
+		tasks[i].slotKey = task.SlotKey
+	}
+	return tasks
 }
 
 // sameDocument reports whether held records the source and document that stated names.
@@ -323,10 +358,12 @@ func sameDocument(id string, held map[string]json.RawMessage, stated []attribute
 	return true, nil
 }
 
-// fillPlanTaskMetadata fills only missing metadata of tasks already held, matched by slug.
-// An empty attester list records that none are required, unlike a nil list. An incoming
-// list can fill a nil list only if every attester task is already in the stored plan.
-func fillPlanTaskMetadata(byID map[string]*PlanTask, incoming []PlanTask) bool {
+// An empty attester list records that none are required, unlike a nil list.
+func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
+	byID := make(map[string]*PlanTask, len(held))
+	for i := range held {
+		byID[held[i].ID] = &held[i]
+	}
 	changed := false
 	for i := range incoming {
 		incomingTask := &incoming[i]
@@ -334,6 +371,7 @@ func fillPlanTaskMetadata(byID map[string]*PlanTask, incoming []PlanTask) bool {
 		if task == nil {
 			continue
 		}
+		sameBlock := task.BlockID != "" && task.BlockID == incomingTask.BlockID
 		if task.BlockID == "" && incomingTask.BlockID != "" {
 			task.BlockID = incomingTask.BlockID
 			changed = true
@@ -343,32 +381,46 @@ func fillPlanTaskMetadata(byID map[string]*PlanTask, incoming []PlanTask) bool {
 			task.Attesters = incomingTask.Attesters
 			changed = true
 		}
+		if !sameBlock {
+			continue
+		}
+		if task.Text == "" && incomingTask.Text != "" {
+			task.Text = incomingTask.Text
+			changed = true
+		}
+		if task.Guidance.Skills == "" && incomingTask.Guidance.Skills != "" {
+			task.Guidance.Skills = incomingTask.Guidance.Skills
+			changed = true
+		}
+		if task.Guidance.Docs == "" && incomingTask.Guidance.Docs != "" {
+			task.Guidance.Docs = incomingTask.Guidance.Docs
+			changed = true
+		}
+		if task.Role == incomingTask.Role && task.RolePrompt == nil && incomingTask.RolePrompt != nil {
+			task.RolePrompt = incomingTask.RolePrompt
+			changed = true
+		}
 	}
 	return changed
 }
 
+type planTextEditReceipt struct {
+	Version     int `json:"version"`
+	BaseVersion int `json:"base_version"`
+}
+
 // planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
-	Issue        string            `json:"issue"`
-	Project      string            `json:"project"`
-	Generation   int64             `json:"generation"`
-	Source       string            `json:"source"`
-	ArtifactID   string            `json:"artifact_id"`
-	Version      int               `json:"version"`
-	Tasks        []PlanTask        `json:"tasks"`
-	MergingTasks *planMergingTasks `json:"merging_tasks"`
-}
-
-type planMergingTasks struct {
-	Version int      `json:"version"`
-	IDs     []string `json:"ids"`
-}
-
-func (tasks *planMergingTasks) forVersion(version int) *[]string {
-	if tasks == nil || tasks.Version != version {
-		return nil
-	}
-	return &tasks.IDs
+	Issue               string               `json:"issue"`
+	Project             string               `json:"project"`
+	Generation          int64                `json:"generation"`
+	Source              string               `json:"source"`
+	Group               string               `json:"plan_group"`
+	ProductionCheckRole string               `json:"production_check_role"`
+	ArtifactID          string               `json:"artifact_id"`
+	Version             int                  `json:"version"`
+	TextEditReceipt     *planTextEditReceipt `json:"text_edit_receipt"`
+	Tasks               []storedPlanTask     `json:"tasks"`
 }
 
 // planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan
@@ -380,11 +432,21 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 		return Plan{}, fmt.Errorf("decode the attributes of plan %s: %w", id, err)
 	}
 	plan := Plan{
-		ID: id, Issue: held.Issue, Project: held.Project, Source: held.Source,
-		Generation: held.Generation, Tasks: held.Tasks, MergingTasks: held.MergingTasks.forVersion(held.Version),
+		ID: id, Issue: held.Issue, Project: held.Project, Source: held.Source, Group: held.Group,
+		Generation: held.Generation, Tasks: restorePlanTasks(held.Tasks),
+		ProductionCheckRole: held.ProductionCheckRole,
 	}
 	if held.ArtifactID != "" {
 		plan.Document = &PlanDocument{ArtifactID: held.ArtifactID, Version: held.Version}
 	}
+	if held.TextEditReceipt != nil && held.TextEditReceipt.Version == held.Version {
+		plan.TextEditBaseVersion = &held.TextEditReceipt.BaseVersion
+	}
 	return plan, nil
+}
+
+func ownerOnlyPlan(tasks []PlanTask) bool {
+	return len(tasks) == 2 &&
+		slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Role == "implementer" && task.Agent == "owner" }) &&
+		slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Role == "acceptance" && task.Agent == "owner" })
 }

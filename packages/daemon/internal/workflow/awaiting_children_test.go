@@ -387,20 +387,6 @@ func TestTheMoveKeepsTheHeldStart(t *testing.T) {
 	}
 }
 
-func TestTheMoveWritesInProgressOverAnotherStatus(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	cwSeedParent(t, pool, cwParent, phase.Testing, 42)
-	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-
-	cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerTesterPassed, phase.Reviewing,
-		record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "")
-
-	if want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "testing", "")}; !slices.Equal(statusWrites(t, pool, cwParent), want) {
-		t.Fatalf("status writes = %+v, want %+v", statusWrites(t, pool, cwParent), want)
-	}
-}
-
 func sameChildrenWait(a, b *record.ChildrenWait) bool {
 	return a != nil && b != nil && a.Start == b.Start && a.Task == b.Task && a.Reason == b.Reason && a.Since.Equal(b.Since)
 }
@@ -488,51 +474,6 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		}
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
-		}
-	})
-}
-
-func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
-	t.Parallel()
-	openBackstops := func(t *testing.T, pool *pgxpool.Pool) int {
-		t.Helper()
-		var open int
-		if err := pool.QueryRow(t.Context(), "select count(*) from pod_wake_backstops where issue = $1 and not fired", cwParent).Scan(&open); err != nil {
-			t.Fatalf("count the open backstops: %v", err)
-		}
-		return open
-	}
-	back := intake.BackwardMove{Issue: cwParent, Requester: claim.RoleImplementer, To: phase.Planning, Reason: "the plan missed a case"}
-
-	t.Run("with the pod tables", func(t *testing.T) {
-		rig := newWakeRig(t)
-		seedMirrorChild(t, rig.pool, cwChild, "todo", cwParent)
-		armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
-		armBackstop(t, rig.pool, claim.RoleTester, wakeAt.Add(2*time.Hour))
-
-		rig.apply("back", back)
-
-		if got := storedIssue(t, rig.pool, cwParent).Phase; got != phase.AwaitingChildren {
-			t.Fatalf("the parent = %s, want awaiting_children", got)
-		}
-		if open := openBackstops(t, rig.pool); open != 0 {
-			t.Fatalf("open backstops after the move = %d, want none", open)
-		}
-	})
-
-	t.Run("without them", func(t *testing.T) {
-		pool := migratedPool(t)
-		cwSeedParent(t, pool, cwParent, phase.Implementing, 42)
-		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-		armBackstop(t, pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
-
-		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("back", back)
-
-		if got := storedIssue(t, pool, cwParent).Phase; got != phase.AwaitingChildren {
-			t.Fatalf("the parent = %s, want awaiting_children", got)
-		}
-		if open := openBackstops(t, pool); open != 1 {
-			t.Fatalf("open backstops after the move = %d, want the one armed: an engine with no pod tables cancels nothing", open)
 		}
 	})
 }
@@ -804,10 +745,8 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 		name  string
 		waits bool
 		at    phase.Phase
-		want  []record.StatusWrite
 	}{
-		{name: "the owner of the parent's wait waits beside the move", waits: true, at: phase.Testing,
-			want: []record.StatusWrite{record.OrdinaryStatusWrite("testing", "in_progress", "")}},
+		{name: "the owner of the parent's wait waits beside the move", waits: true, at: phase.Testing},
 		{name: "the twin: no child", at: phase.Implementing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -832,8 +771,8 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != tc.at {
 				t.Fatalf("%s after a's implementation stands in %s, want %s", root.Key, issue.Phase, tc.at)
 			}
-			if got := statusWrites(t, pool, root.Key)[before:]; !slices.Equal(got, tc.want) {
-				t.Fatalf("the status writes of a's move = %+v, want %+v: one write of the status of where the tasks put %s, none where it stands", got, tc.want, root.Key)
+			if got := statusWrites(t, pool, root.Key)[before:]; len(got) != 0 {
+				t.Fatalf("the status writes of a's move = %+v, want none: the daemon writes no display stage", got)
 			}
 		})
 	}

@@ -82,7 +82,7 @@ func startRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) 
 	return rows
 }
 
-func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase, role claim.Role, status string, keeps bool) int64 {
+func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase, role claim.Role, keeps bool) int64 {
 	t.Helper()
 	if got := issuePhase(t, pool); got != want {
 		t.Fatalf("the issue is in %s, want %s: the transition applies in the fact's own transaction", got, want)
@@ -99,8 +99,8 @@ func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase,
 		where kind = 'dispatch_status' and issue = $1 order by id desc limit 1), '')`, returnIssue).Scan(&written); err != nil {
 		t.Fatalf("read the Dispatch status write: %v", err)
 	}
-	if written != status {
-		t.Fatalf("the Dispatch status write says %q, want %q", written, status)
+	if written != "" {
+		t.Fatalf("the Dispatch status write says %q, want none: the daemon writes no display stage", written)
 	}
 	return entry
 }
@@ -130,26 +130,10 @@ func assertOwesOneStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry
 	}
 }
 
-func assertNotStranded(t *testing.T, pool *pgxpool.Pool, role claim.Role, token claim.Token, stands phase.Phase) {
+func assertStartForCountsTheQueuedStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, token claim.Token, stands phase.Phase) {
 	t.Helper()
-	project, err := claim.ProjectToken("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	live := supervise.Claim{Token: token, Project: project, Tree: returnIssue, Issue: returnIssue, Role: role, Generation: 1, State: supervise.StateIdle}
-	suspended := live
-	suspended.State = supervise.StateSuspended
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		store := record.NewStore()
-		for _, c := range []supervise.Claim{live, suspended} {
-			stranded, err := Stranded(t.Context(), tx, store, "LEGION", nil, []supervise.Claim{c}, nil, time.Now().UTC())
-			if err != nil {
-				return err
-			}
-			if len(stranded) != 0 {
-				t.Fatalf("Stranded names %+v for the %s claim, want nothing: its start is queued, held for the issue's slot", stranded, c.State)
-			}
-		}
 		root, err := store.Issue(t.Context(), tx, returnIssue)
 		if err != nil {
 			return err
@@ -205,7 +189,6 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 		engine       func() *Engine
 		role         claim.Role
 		want         phase.Phase
-		status       string
 		keeps        bool
 		task         string
 	}{
@@ -222,7 +205,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			second: intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the migration is still to be written"},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
-			role:   claim.RoleImplementer, want: phase.Implementing, status: "in_progress", task: "the migration is still to be written",
+			role:   claim.RoleImplementer, want: phase.Implementing, task: "the migration is still to be written",
 		},
 		{
 			name: "a backward move",
@@ -234,7 +217,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			},
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
-			role:   claim.RoleReviewer, want: phase.Reviewing, status: "needs_review", task: "the packet names no migration",
+			role:   claim.RoleReviewer, want: phase.Reviewing, task: "the packet names no migration",
 		},
 		{
 			name: "an operator's retry of the current entry",
@@ -270,13 +253,13 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 				}
 			}
 
-			entry := assertTransitionApplied(t, pool, tc.want, tc.role, tc.status, tc.keeps)
+			entry := assertTransitionApplied(t, pool, tc.want, tc.role, tc.keeps)
 			task := startTask(t, pool, tc.role)
 			if task == "" || !strings.Contains(task, tc.task) {
 				t.Fatalf("the %s's task %q, want the last transition's, naming %q", tc.role, task, tc.task)
 			}
 			assertOwesOneStart(t, pool, tc.role, entry, task, engine.now())
-			assertNotStranded(t, pool, tc.role, token, tc.want)
+			assertStartForCountsTheQueuedStart(t, pool, tc.role, token, tc.want)
 			assertTheSlotDeliversOnce(t, pool, tc.role, entry, task, engine.now())
 		})
 	}

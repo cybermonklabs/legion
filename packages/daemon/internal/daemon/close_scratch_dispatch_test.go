@@ -105,10 +105,6 @@ func (d *failingStatus) IssueEvent(ctx context.Context, key string, id int64) (j
 	return d.Client.IssueEvent(ctx, key, id)
 }
 
-func (d *failingStatus) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
-
 func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)

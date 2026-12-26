@@ -32,10 +32,9 @@ type issueBlockerGeneration struct {
 }
 
 type issueBlockerPlan struct {
-	Generation   int64              `json:"generation"`
-	MadeAt       time.Time          `json:"made_at"`
-	Tasks        []issueBlockerTask `json:"tasks" nullable:"false"`
-	MergingTasks *[]string          `json:"merging_tasks,omitempty" nullable:"false"`
+	Generation int64              `json:"generation"`
+	MadeAt     time.Time          `json:"made_at"`
+	Tasks      []issueBlockerTask `json:"tasks" nullable:"false"`
 }
 
 type issueBlockerTask struct {
@@ -93,9 +92,7 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		for j, task := range version.Plan.Tasks {
 			tasks[j] = issueBlockerTask{ID: task.ID, Needs: task.Needs}
 		}
-		plans[i] = issueBlockerPlan{
-			Generation: version.Plan.Generation, MadeAt: version.Made, Tasks: tasks, MergingTasks: version.Plan.MergingTasks,
-		}
+		plans[i] = issueBlockerPlan{Generation: version.Plan.Generation, MadeAt: version.Made, Tasks: tasks}
 	}
 
 	steps, err := workflowstore.IssueSteps(ctx, pool, key)

@@ -28,6 +28,14 @@ import (
 
 type Fact interface{ namedIssue() (string, bool) }
 
+type DispatchReport struct {
+	Issue   string
+	Run     string
+	Receipt string
+}
+
+func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
+
 type DispatchIssue struct {
 	Key          string
 	CreatedAt    time.Time
@@ -53,10 +61,6 @@ type DispatchIssue struct {
 	DaemonActor bool
 
 	PersonActor string
-
-	WriteID string
-
-	WriteSeq int64
 
 	Requester claim.Role
 
@@ -90,11 +94,26 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
-	StatusChanged bool
+	StatusChanged   bool
+	VerifiedCloseAt *time.Time
+	TaskRootHistory *TaskRootHistoryRead `json:",omitempty"`
+	TaskCloseRetros []TaskCloseRetro     `json:"-"`
 
 	LabelSetter string
 
 	OutdatedBy int64
+}
+
+type TaskCloseRetro struct {
+	claim.TaskLaunch
+	TeamRun string
+	Session string
+}
+
+// TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
+type TaskRootHistoryRead struct {
+	After   int64
+	Through int64
 }
 
 type PullRequestLink struct {
@@ -553,18 +572,21 @@ type DispatchCheckState struct {
 	Roles           []string
 	Results         []string
 	CICase          string
+	FailedCIRunIDs  []int64
 	Serial          int64
 }
 
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
 
 type DispatchResultChanged struct {
-	Key      string
-	Seq      int64
-	ResultID string
-	Check    string
-	Verdict  string
-	Commit   string `json:",omitempty"`
+	Key        string
+	Seq        int64
+	ResultID   string
+	Check      string
+	Verdict    string
+	Commit     string    `json:",omitempty"`
+	RecordedAt time.Time `json:",omitzero"`
+	Retracted  bool      `json:",omitempty"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
@@ -595,16 +617,6 @@ type IssueStatus struct {
 
 	Labels []string
 	Rank   string
-
-	Source *TodoSource
-}
-
-type TodoSource struct {
-	Reading DispatchIssue
-
-	LinksAfter int64
-
-	Change *StatusChange
 }
 
 type ControllerTick struct {
@@ -629,7 +641,9 @@ type OwedPass struct {
 
 func (OwedPass) namedIssue() (string, bool) { return "", false }
 
-type ProjectResumed struct{}
+type ProjectResumed struct {
+	Pause int64
+}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
@@ -792,12 +806,13 @@ type PullRequestDraft struct {
 func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
 
 type PullRequestMerged struct {
-	Repo     string
-	Number   int
-	MergeSHA string
-	HeadSHA  string
-	Base     string
-	MergedAt time.Time
+	Repo      string
+	Number    int
+	MergeSHA  string
+	HeadSHA   string
+	Base      string
+	MergedAt  time.Time
+	TaskIssue string
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
@@ -1308,28 +1323,12 @@ type CloseRoot struct {
 	Reason     string
 	By         claim.Token
 	Generation uint64
-	Held       *HeldRead
 }
-
-type HeldRead struct {
-	Branches []BranchRead
-}
-
-type BranchRead struct {
-	Branch           string
-	Ahead            int
-	OpenPullRequests []int
-}
-
-const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
 func (f CloseRoot) Message() string {
-	if f.Held != nil {
-		return "Closed by its architect before its work ran: " + f.Reason
-	}
-	return "Closed by its architect before its first phase: " + f.Reason
+	return "Closed at its architect's request: " + f.Reason
 }
 
 type ClaimFailed struct {
@@ -1511,10 +1510,6 @@ type IssueLinks struct {
 
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }
 
-type CutoverMergerRepair struct{}
-
-func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
-
 type OwnersAcceptanceRepair struct{}
 
 func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
@@ -1601,17 +1596,7 @@ const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
-	ListenerWakeReady    = "listener_ready"
 )
-
-type PodBackstopDue struct {
-	ID    int64
-	Issue string
-	Claim claim.Token
-	Role  claim.Role
-}
-
-func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 
 type OlderPluginTask struct {
 	Issue string

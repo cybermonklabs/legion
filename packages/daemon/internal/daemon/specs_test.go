@@ -14,10 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func noAppOwners(appauth.AppRole) []string { return nil }
@@ -622,6 +626,58 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 	}
 }
 
+func TestAnExactReviewLaunchUsesItsAssignedBase(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		issue = "S1-2"
+		repo  = "acme/widgets"
+		head  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		base  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		later = "cccccccccccccccccccccccccccccccccccccccc"
+	)
+	s := specs{
+		stateDir: t.TempDir(), project: "s1", prompts: composer,
+		hostWorkspaces: true,
+		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error {
+			return nil
+		},
+	}
+	token, err := claim.NewToken("s1", issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := supervise.Claim{Token: token, Project: "s1", Issue: issue, Tree: issue, Role: claim.RoleReviewer}
+	for _, tc := range []struct {
+		name, assigned, pullBase, want string
+	}{
+		{"assigned commit", base, later, base},
+		{"legacy commit", "", later, later},
+		{"legacy branch name", "", "main", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launch := taskLaunchSpec{
+				Definition: dispatch.WorkflowTask{Role: string(claim.RoleReviewer)},
+				Placement:  report.Placement{Repository: repo, Revision: head, PullRequest: 17},
+				ReviewBase: tc.assigned,
+				Snapshot: dispatch.WorkflowSnapshot{Issue: issue,
+					PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 17, Head: head, Base: tc.pullBase}}},
+			}
+			got, err := s.SpawnSpec(withTaskLaunch(t.Context(), launch), worker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ReviewHead != head || got.ReviewBase != tc.want || got.Env[workspace.ReviewBaseEnv] != tc.want {
+				t.Fatalf("review range %s to %s (environment base %q), want %s to %s",
+					got.ReviewBase, got.ReviewHead, got.Env[workspace.ReviewBaseEnv], tc.want, head)
+			}
+		})
+	}
+}
+
 func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -962,24 +1018,6 @@ func TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession(t *testin
 				t.Fatalf("Plugins = %+v, want nil", spec.Plugins)
 			}
 		})
-	}
-}
-
-func TestSpawnSpecPluginsCoversTheDaemonsControllerToo(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: "kubernetes", plugins: pair, appOwners: noAppOwners}
-	c := supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController, Session: "sess-1", PluginContract: 23}
-	spec, err := s.SpawnSpec(context.Background(), c)
-	if err != nil {
-		t.Fatalf("SpawnSpec: %v", err)
-	}
-	if spec.Plugins == nil || *spec.Plugins != *pair {
-		t.Fatalf("the controller's Plugins = %+v, want %+v", spec.Plugins, pair)
 	}
 }
 

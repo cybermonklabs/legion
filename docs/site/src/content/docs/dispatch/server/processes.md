@@ -194,7 +194,7 @@ What the two processes share, and what each keeps to itself:
   Where a REST call's primary limit holds past the hold of every transport, the row's cause, process and start are the REST hold's, and the hold of every transport, a secondary limit (the one limit that moves it on such a row), keeps its own start (`shared_started_at`, migration `20261223003600`), since a `github_rate` message names a hold by its scope and its start: the messages report such a secondary limit as a hold of its own, and the REST primary limit as a hold of each REST resource it stops (`core`, `search` and `code_search` of an installation, `core` of an App or a user), each named `<scope>/<resource>@<start>`.
   When a query with an installation token meets a secondary limit, Dispatch also records the limit under `graphql` and pauses every installation's GraphQL queries for the wait GitHub gave, as a precaution.
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`, which is sent past a REST call's primary limit alone and held by the part of a hold that holds every transport.
-  The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
+  The GitHub proxy answers a held read as the [access log](/legion/dispatch/server/access-log/#handler-error-lines) page says, beside its other answers to GitHub's failures.
   When a rate limit or a permission refusal prevents intake from storing a merge or deploy run, intake saves the accepted envelope before acknowledging it.
   A delivery reconcile pass retries the saved pull request or run by ID, without searching for merges or listing deploy runs.
   The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) stops.
@@ -202,6 +202,11 @@ What the two processes share, and what each keeps to itself:
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
+
+- <a id="github-proxy-memory"></a>Each process keeps the GitHub proxy's memory to itself (`internal/dispatch/githubapi/cache.go`), so two processes can answer one read differently for a while.
+  A process remembers up to `proxyAbsentRepositories` repositories with no installation, or a suspended one, each for `proxyAbsentWindow`, and answers each with the same `404` again without asking GitHub.
+  It keeps a `200` answer from GitHub whose body fits in `proxyCacheBodyLimit` until it evicts it, or until a later answer of the same read replaces or removes it, unless that later answer is a `5xx`, a limit or no answer.
+  A kept answer is served only while it was validated at most `proxyStaleIfError` ago and no newer check-run read marked it stale.
 
 - Dispatch processes share two PostgreSQL advisory locks per GitHub App installation, one for bulk GraphQL reads and one for targeted reads.
   A query holds its lock for one request and any work to record the response's cooldown.
@@ -259,8 +264,8 @@ What the two processes share, and what each keeps to itself:
   The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.ListenerConnections`):
   those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
-- A Delivery page configuration warning is logged once across the processes.
-  Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
+- A warning of a deploy run that counts as no deploy is logged once across the processes.
+  Each reconcile pass judges the deploy runs on `main` of the last 28 days that completed at least five minutes before it, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
   the process whose insert into `delivery_run_warnings` (migration `0161`) writes the run's row logs it, and every other process finds the row and stays quiet.
   A database that cannot record the row leaves the process to log it anyway.
 
@@ -319,11 +324,11 @@ What the two processes share, and what each keeps to itself:
   The metric `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}` is `1` when missing and `0` when present, with no sample while presence is unknown and no metric family when NATS is disabled.
 
 - Each build's dashboard assets are in the database.
-  `envoy-dispatch migrate` publishes the release's web dist assets before the rollout, or, with `DISPATCH_MIGRATE_STEP` off, every process publishes its own at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`); every process answers a local miss under `/assets/` from there (see `internal/dispatch/routes` package documentation), so a page of one build served by one process is served its chunks by a process of another build.
+  `envoy-dispatch migrate` publishes the release's web dist assets before the rollout, or, with `DISPATCH_MIGRATE_STEP` off, every process publishes its own at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`); every process answers a local miss under `/assets/` from there (`staticHandler` and `serveRetainedAsset` in `internal/dispatch/routes/router.go`), so a page of one build served by one process is served its chunks by a process of another build.
   The published files include the `.br` and `.gz` copy the web build writes beside each JavaScript, CSS and SVG file of at least 1 KiB (`packages/dispatch/web/src/precompressed-assets.ts`).
   They include each chunk's source map too: every web build writes a hidden map of each chunk, the Web Workers' bundles among them, into `dist/source-maps`, outside `dist/assets` (no chunk names its map), and the publish stores each map under `source-maps/<file name>`, linked to the build as its assets are, so the prune deletes a map once no build it keeps links it, as it deletes an asset.
   A chunk that a later build leaves unchanged keeps the map stored first, and the publish logs no collision for the later build's map of it.
-  No map is served from the dist: `/source-maps` and every path below it answer `404` to every caller (see `internal/dispatch/routes` package documentation), and a signed-in caller reads a map at `GET /api/v2/source-maps/{file}` (see the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)).
+  No map is served from the dist: `/source-maps` and every path below it answer `404` to every caller (`sourceMapRoots` and `staticHandler` in `internal/dispatch/routes/router.go`), and a signed-in caller reads a map at `GET /api/v2/source-maps/{file}` (see the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)).
   A publish fails where the database refuses the write, or where the build holds a file over 8 MiB, a map among them, which CI's `bun run check:asset-sizes` in `packages/dispatch` refuses first:
   `envoy-dispatch migrate` then exits 1, so the rollout does not start, and with the step off the process exits before it is ready, so a rolling update keeps the processes it would have replaced.
   A publish of a build already stored writes no bytes.
@@ -520,6 +525,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A second member rests on the same deploy order, Dispatch before the daemon: the `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`).
   A Dispatch of the release before drops it, so the plan reads its attesters as not recorded, `null`, which is not the `[]` of a task that needs no attestation, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
   Block IDs (`block_id`, `task_block_id`, `attester_block_id`) rest on it too and gate the check (`docs/rollbacks/20261222161400_attestation_block_identity.md`): an older Dispatch keeps verdicts under the slug; a newer one fills only plan-task IDs and hides verdicts whose IDs differ from the plan's.
+  Plan writes carrying `cancellations` or `fixes_defect` use the same deploy order.
+  Complete the Dispatch rollout and verify every serving process supports both fields before enabling any daemon or other client that sends them.
+  A plan write reaching a previous build can succeed after that build discards both fields.
+  If it removed a task, sending the write to a newer process again cannot recover the reason for the earlier removal.
+  Before rolling back Dispatch, disable plan writes that depend on either field and keep the expanded database schema so a forward redeploy can read the recorded reasons and replay answers.
+  Do not resume those writes until every serving process supports them again.
   The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
@@ -533,10 +544,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Routes.**
   A route is added freely.
-  Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`), and it answers a known path asked with a method it does not serve the same way (see `internal/dispatch/routes` package documentation).
+  Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`).
+  A path under the server's roots (`serverRoots` in `internal/dispatch/routes/router.go`) asked with a method that no route there serves falls through to `/`, which is `staticHandler`, and is answered the same way.
   The page (`web/src/api/client.ts`), on either code, and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`), on `404 NOT_FOUND` alone (`isNoRoute` in each), send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
+  The GitHub proxy, `/api/github/rest/`, is mounted for every method, so it answers every method but `GET` itself: once the caller passes sign-in and the restricted-member check, it answers `405 METHOD_NOT_ALLOWED` (`proxyREST`), which neither client retries as a no-route response.
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
@@ -576,7 +589,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    This build serves manifest version 22.
+    This build serves manifest version 24 and creates `plan_task`'s `fixes_defect`, readable from version 23.
 
   - Task attributes.
     Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
@@ -595,12 +608,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
     An omitted `size` stays absent; an empty list records no extra skills or documents.
     Version 20 reads a task's optional `pull_request`, a string such as `acme/widgets#41`.
     Version 20 also reads `attests`, references to `plan_task` blocks in the same plan.
-    Versions 20 to 22 preserve both attributes on an edit and refuse to introduce them; creation of `pull_request` is staged for version 23, and of `attests` for version 24, provisionally, until the daemon release that reads it.
+    This build preserves both attributes on an edit and refuses to introduce them.
+    Creation of `pull_request` and `attests` is staged for version 25, pending the daemon release that reads them.
+    A task's optional `fixes_defect` names the UUID of the defect report that task fixes.
 
   - Where a task works.
     Version 22 reads a task's optional `workspace`, where the task works: `issue`, its issue's working copy, which its steps share; `worktree`, a working copy of its own; or `pod`, a pod of its own.
     The manifest gives it no default: an omitted `workspace` stays absent, and means `issue`.
-    Version 22 keeps a `workspace` a document holds on every edit, and refuses a write that introduces it into a document that holds none; creation is staged for version 24, provisionally: it moves to the writer raise that lands with the daemon release that places a task by it.
+    This build preserves a stored `workspace` and refuses a write that introduces it.
+    Creation is staged for version 25, pending the daemon release that places tasks by this field.
     No build creates it before every Legion daemon that reads plans from this Dispatch places a task by it: an older daemon reads no `workspace`, so it would put a task that asks for a working copy or a pod of its own in the copy it chooses itself.
 
   - The roll from 15 to 16.
@@ -634,7 +650,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     [Migration `20261222142100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222142100_graph_supertags_plan_task_workspace.up.sql) follows the raises to 20 (`20261222135642`) and 21 (`20261222135742`): it adds `plan_task`'s `workspace`, read from 22, moves every block type from 21 to 22, and moves the creation those raises staged at 22: `pull_request` to 23, and `attests`, `workspace` and the issue-tree form of `needs` to 24.
     The three at 24 are provisional: each moves to the writer raise that lands with the daemon release that reads it, and a later unrelated raise moves each still-staged element's creation to its own version plus one.
     The way back is the migration's down file, which leaves the schema a reader reads as `20261222135742` left it, appending tuples and deleting no node or tuple, run with a delete of version `20261222142100` from `schema_migrations` in one transaction.
-    A rollback of the image alone also serves: a build of 19, 20 or 21 installs the store's schema at its own version, without what it does not read, reads and writes every document that holds none of that, and answers `409 DOC_NEWER_CONTENT` for a document that holds it; no build before 23 creates `pull_request`, and none before 24 creates `attests`, `workspace` or an issue-tree need, outside a test process, so no document a deployment serves holds one before then.
+    A build of 19, 20 or 21 installs the store's schema at its own version and answers `409 DOC_NEWER_CONTENT` for a document containing an element that version cannot read.
     The roll from 21 to 22 makes no page read-only: a process of 22 registers 22/18, since it creates no element that 21 does not, and a process of 21 registers 21/18.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.

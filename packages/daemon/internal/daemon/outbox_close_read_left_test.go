@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -14,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -102,7 +100,7 @@ func (r *closeReadLeftRig) seed(issue record.Issue) {
 func (r *closeReadLeftRig) merged(key string) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: 42, Head: "1111111111111111111111111111111111111111", HeadConfirmed: true,
+		_, err := r.records.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: 42, Head: "1111111111111111111111111111111111111111",
 			SHA: closeReadLeftMerge, Base: "main", Repo: "acme/widgets", MergedAt: r.entered})
 		return err
 	}); err != nil {
@@ -356,14 +354,6 @@ func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 				}); err != nil {
 					r.t.Fatalf("record the pass at the merged head of %s: %v", issue.Key, err)
 				}
-				r.runner.tokens = roleTokens{}
-				r.runner.githubAPI = githubtest.Server(r.t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-					if req.URL.Path != "/repos/acme/widgets/git/ref/heads/main" {
-						githubtest.Unexpected(r.t, w, req)
-						return
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": closeReadLeftMerge}})
-				}})
 			},
 			event: intake.DispatchArtifact{Key: closeReadLeftIssue, ArtifactID: verification, Kind: intake.DispatchArtifactVersion, Version: 1,
 				Mark: record.EventMark{Seq: 3}},

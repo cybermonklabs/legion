@@ -1,3 +1,4 @@
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import {
@@ -23,7 +24,7 @@ export function legionToolDefinition() {
     name: LEGION_TOOL_NAME,
     description: legionToolDescription({
       envoyPublish: "mcp__legion__envoy_publish",
-      before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
+      before: PHASE_OP_SENTENCES.readRecord,
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
@@ -40,6 +41,7 @@ export interface LegionToolRuntime {
   readonly env?: PhaseOpRuntime["env"]
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
   readonly branchHead: PhaseOpRuntime["branchHead"]
+  readonly dispatch?: (sessionID: string) => Promise<DispatchClient | undefined>
   readonly onWaitDeclared?: (id: string) => void | Promise<void>
 }
 
@@ -54,6 +56,7 @@ export async function executeLegionTool(
       "this session has no Legion claim yet: the pane registers with the daemon once its first turn starts",
     )
   }
+  const { dispatch } = runtime
   return executePhaseOp(
     {
       daemon: runtime.daemon,
@@ -61,6 +64,7 @@ export async function executeLegionTool(
       build: BUILD,
       handoffReport: runtime.handoffReport,
       branchHead: runtime.branchHead,
+      ...(dispatch === undefined ? {} : { dispatch: () => dispatch(claim.sessionID) }),
       ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),
       ...(runtime.env === undefined ? {} : { env: runtime.env }),
       ...(signal === undefined ? {} : { restart: { signal } }),

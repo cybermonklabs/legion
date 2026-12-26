@@ -300,6 +300,14 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 		if err := validateAttributeValue(n.Type, name, definition, value); err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
+		if planNeedAttribute(n.Type, name, definition) && !rolePlanTask(n) {
+			values, _ := stringSlice(value)
+			for _, need := range values {
+				if _, issue := issuePlanNeedTarget(need); issue {
+					return fmt.Errorf("%w: %w: plan_task needs %q require a task that declares a role without steps or an owner", ErrSchema, ErrBlockPointer, need)
+				}
+			}
+		}
 	}
 	return nil
 }

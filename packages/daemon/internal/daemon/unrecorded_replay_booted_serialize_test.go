@@ -42,6 +42,9 @@ func (r *replayRow) awaitSerialized(what string, wait *replayIdentityWait) {
 	}) {
 		t.Fatalf("%s neither waited on #%d's identity lock nor committed", what, r.number)
 	}
+	if r.recorded() {
+		t.Fatalf("%s recorded #%d before the kept fact released its identity lock", what, r.number)
+	}
 }
 
 func (r *replayRow) serializeEnds(recorder string) {
@@ -154,9 +157,11 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 				r.handedOff()
 			case "boot links":
 				r.pull.arm()
-				b.showLinks(r)
-				r.hold("before", replayIsOpenedRead)
-				isRecorder = replayIsBoot
+				r.queueRetainedLinkRead()
+				isRecorder = func(source, _ string, fact intake.Fact) bool {
+					_, linked := fact.(intake.PullRequestLinkReadDone)
+					return source == "outbox" && linked
+				}
 			}
 			dequeue := r.eventID("dequeue")
 			read := r.hold("before", isRecorder)

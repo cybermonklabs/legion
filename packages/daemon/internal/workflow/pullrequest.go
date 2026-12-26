@@ -358,6 +358,14 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
 	}
+	taskObservation := e.taskSynchronize && askMergeState && fact.ReadHeadSHA == ""
+	if taskObservation {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		runs.taskPullObservation = pr.Issue
+	}
 	if fact.ReadHeadSHA != "" && (pr.HeadSHA != fact.ReadHeadSHA || !pr.HeadUpdatedAt.Equal(fact.ReadHeadUpdatedAt)) {
 		e.logOnCommit(ctx, "workflow: the record changed after a head read looked it up; the synchronize is dropped",
 			"issue", pr.Issue, "pullRequest", pr.Number, "readHead", fact.ReadHeadSHA, "readClock", fact.ReadHeadUpdatedAt,
@@ -431,6 +439,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		if err := e.reaskRound(ctx, tx, s, pr, prior, byDraft); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if taskObservation {
+		return intake.Result{}, nil
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 }
@@ -579,60 +590,36 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 }
 
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
-	if !s.reviewRoundOpen() {
-		if by == byPush || by == byReopen {
-			_, err := e.applyDirectReview(ctx, tx, s, pr)
-			return err
-		}
+	if !s.reviewRoundOpen() || s.walk.Wait == record.StepWaitVerifying {
 		return nil
 	}
 	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
 	pending := batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
 		return pending.scope.issue.Key == s.issue.Key && pending.scope.walk.Task == s.walk.Task
 	})
-	var reviewer record.PhaseRow
-	var pulls roundPulls
-	var before round
-	if !pending {
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
-		found := e.withPull(pulls, prior)
-		if batch != nil {
-			for _, held := range batch.priors {
-				found = e.withPull(found, held)
-			}
-		}
-		before = e.reviewRound(s.roundAt(), reviewer, found)
-	}
-	applied := false
-	if by == byPush || by == byReopen {
-		var err error
-		if applied, err = e.applyDirectReview(ctx, tx, s, pr); err != nil {
-			return err
-		}
-	}
-	switch {
-	case pending:
+	if pending {
 		return nil
-	case batch != nil:
+	}
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return err
+	}
+	found := e.withPull(pulls, prior)
+	if batch != nil {
+		for _, held := range batch.priors {
+			found = e.withPull(found, held)
+		}
+	}
+	before := e.reviewRound(s.roundAt(), reviewer, found)
+	if batch != nil {
 		batch.rounds = append(batch.rounds, heldRound{scope: s, before: before, by: by})
 		return nil
-	case applied:
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
 	}
-	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
-	return err
+	return e.tellStuckRound(ctx, tx, s, reviewer, e.reviewRound(s.roundAt(), reviewer, pulls), before, by)
 }
 
 func (e *Engine) holdPrior(ctx context.Context, prior record.PullRequest) {
@@ -676,7 +663,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 		if err != nil {
 			return err
 		}
-		if !s.reviewRoundOpen() {
+		if !s.reviewRoundOpen() || s.walk.Wait == record.StepWaitVerifying {
 			continue
 		}
 		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -691,7 +678,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 		if err != nil {
 			return err
 		}
-		if _, err := e.settleRound(ctx, tx, s, reviewer, pulls, pending.before, pending.by); err != nil {
+		if err := e.tellStuckRound(ctx, tx, s, reviewer, e.reviewRound(s.roundAt(), reviewer, pulls), pending.before, pending.by); err != nil {
 			return err
 		}
 	}
@@ -719,8 +706,13 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if pr.State == record.PullRequestMerged {
 		return intake.Result{}, nil
 	}
-	if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
-		return intake.Result{}, err
+	if fact.TaskIssue != "" && fact.TaskIssue != pr.Issue {
+		return intake.Result{}, fmt.Errorf("pull request %s#%d now belongs to %s instead of %s", pr.Repo, pr.Number, pr.Issue, fact.TaskIssue)
+	}
+	if fact.TaskIssue == "" {
+		if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
+			return intake.Result{}, err
+		}
 	}
 	prior := *pr
 	if fact.HeadSHA != "" {
@@ -742,6 +734,14 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, *pr, e.now()); err != nil {
 		return intake.Result{}, err
+	}
+	if fact.TaskIssue != "" {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		runs.taskPullObservation = issue.Key
+		return intake.Result{}, nil
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
 	if err != nil {
@@ -785,11 +785,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
-	pr.HeadSHA = fact.HeadSHA
-	pr.HeadConfirmed = validMergeHead(fact.HeadSHA)
-	if pr.HeadSHA == "" {
-		pr.Run = nil
-	}
 	pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
 }
 
@@ -871,7 +866,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err := e.moveTask(ctx, tx, &s, row.To, row.ToPlace, record.TaskDone); err != nil {
 		return nil, err
 	}
-	if status != "" {
+	if status != "" && status != record.DoneStatus {
 		s.issue.Status = status
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
@@ -1295,6 +1290,7 @@ type MergeAt struct {
 	PullRequest *record.PullRequest
 	Task        string
 	Merger      claim.Token
+	RunID       string
 	Left        string
 }
 
@@ -1366,6 +1362,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	if ran && run.Mark == record.RunOpen && run.Ref.Generation() == issue.Generation && run.Role == claim.RoleMerger &&
 		(assignedLink || run.PullRequest.Names(repo, number)) {
 		at.Task, at.Merger = runTask, run.Claim
+		at.RunID = cmp.Or(run.Kept.ID, StepID(key, run.Ref.Generation(), run.Ref.Place(), run.Ref.Starts()))
 	}
 	return at, nil
 }

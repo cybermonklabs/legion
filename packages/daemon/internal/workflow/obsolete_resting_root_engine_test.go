@@ -82,7 +82,6 @@ func runBoundaryCases(t *testing.T, otherRoot bool) {
 		{"completed_retro_stays_completed", completedRetroStaysCompleted},
 		{"open_child_does_not_hold_the_retro_start", openChildDoesNotHoldTheRetroStart},
 		{"open_child_holds_the_sign_off", openChildHoldsTheSignOff},
-		{"open_child_holds_the_close", openChildHoldsTheClose},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -237,37 +236,6 @@ func openChildHoldsTheSignOff(t *testing.T, otherRoot bool) {
 	mirrorChild(t, pool, restingNeverLet, basisAncestor, "done", 2)
 	assertBasisSignOffStartsRetro(t, pool, engine)
 	assertOtherRootStillImplementing(t, pool, otherRoot)
-}
-
-func openChildHoldsTheClose(t *testing.T, otherRoot bool) {
-	t.Helper()
-	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T",
-		HandedOver: true, LastDispatchSeq: 1})
-	seedTreeLifecycle(t, pool, basisAncestor)
-	if otherRoot {
-		registerResting(t, pool, applyFacts(t, pool, engine))
-		assertOtherRootRestsOnTheAncestor(t, pool)
-	}
-	seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
-
-	message := refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, restingNeverLet+" (backlog)")
-	if strings.Contains(message, gatedRoot) {
-		t.Fatalf("the refusal %q names %s, which is no child of the ancestor", message, gatedRoot)
-	}
-	if got := phaseOf(t, pool, basisAncestor); got != phase.Admitted {
-		t.Fatalf("the ancestor after the refused close = %s; want it still admitted", got)
-	}
-
-	mirrorChild(t, pool, restingNeverLet, basisAncestor, "icebox", 2)
-	if result := closeRootNow(t, pool, "close-accepted", basisAncestor); result.Refusal != nil {
-		t.Fatalf("the close once the child is in icebox = %+v, want it accepted", result.Refusal)
-	}
-	if got := phaseOf(t, pool, basisAncestor); got != phase.Done {
-		t.Fatalf("the ancestor after the close = %s, want done", got)
-	}
 }
 
 func assertOtherRootStillImplementing(t *testing.T, pool *pgxpool.Pool, otherRoot bool) {

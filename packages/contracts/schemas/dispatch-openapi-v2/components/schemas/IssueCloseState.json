@@ -1,0 +1,56 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "blockers": {
+      "items": {
+        "$ref": "#/components/schemas/IssueCloseBlocker"
+      },
+      "type": "array"
+    },
+    "disposition": {
+      "enum": [
+        "verified",
+        "ordinary",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueCloseRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "revision": {
+      "format": "int64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "closed"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "revision",
+    "state",
+    "blockers",
+    "disposition",
+    "request"
+  ],
+  "type": "object"
+}

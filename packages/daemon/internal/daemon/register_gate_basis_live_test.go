@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
@@ -353,15 +352,7 @@ func (r *registerGateBasisLive) refusedOnAnAcceptedBasis() {
 		"spec": requirementsMarkdown("Uplink", "u1", "u2")}))
 	r.setStatus(ancestor.Key, "in_progress")
 	approved := r.approve(ancestor.PrimaryArtifactID).Version
-	client := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil))
-	read, err := client.IssueRow(t.Context(), ancestor.Key)
-	if err != nil {
-		t.Fatalf("read %s before its acceptance: %v", ancestor.Key, err)
-	}
-	accepted, err := client.SetAcceptanceStatus(t.Context(), dispatch.AcceptanceWrite{Key: "legion:sign_off:" + ancestor.Key + ":live", Issue: ancestor.Key, Status: "retro", Sequence: read.LastSeq})
-	if err != nil || accepted.Status != "retro" {
-		t.Fatalf("the acceptance of %s, written as its daemon's sign_off writes it, = %+v, %v; want retro", ancestor.Key, accepted, err)
-	}
+	r.setStatus(ancestor.Key, "retro")
 	root := r.create(asSession, "Buoy maintenance roster", map[string]any{"labels": []string{"legion"}})
 	r.admit(root.Key)
 	r.setUnder(root, ancestor)
@@ -401,7 +392,7 @@ func (r *registerGateBasisLive) readsTheBasis(answer registerGateAnswer, basis s
 func (r *registerGateBasisLive) namesTheAncestor(root, ancestor scratchIssue, message string) {
 	r.t.Helper()
 	if !strings.Contains(message, "\n- The ancestor is "+ancestor.Key+".") {
-		r.t.Fatalf("the gate-opened message on %s does not name %s as the ancestor:\n%s", root.Key, ancestor.Key, message)
+		r.t.Fatalf("the gate-opened comment on %s does not name %s as the ancestor:\n%s", root.Key, ancestor.Key, message)
 	}
 }
 

@@ -61,6 +61,15 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return nil, err
 	}
+	launches, err := record.TaskReportLaunches(ctx, tx, s.issue.Key, s.walk.Task)
+	if err != nil {
+		return nil, err
+	}
+	for _, launch := range launches {
+		if err := e.enqueue(ctx, tx, s.issue.Key, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Cancel: true}); err != nil {
+			return nil, err
+		}
+	}
 	stood, err := e.store.Issue(ctx, tx, s.issue.Key)
 	if err != nil {
 		return nil, err
@@ -295,6 +304,16 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
 		return nil
 	}
+	added, err := e.addImplementer(ctx, tx, s.issue, s.plan, s.walk.Task)
+	if err != nil {
+		return err
+	}
+	if added {
+		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
+			return err
+		}
+		steps = s.walk.steps()
+	}
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 		return err
 	}
@@ -312,10 +331,8 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		to = phase.AwaitingChildren
 	}
 	status := PhaseStatus(to)
-	if status != issue.DispatchStatus {
-		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.DispatchStatus, "")); err != nil {
-			return err
-		}
+	if err := e.status(ctx, tx, issue, status, ""); err != nil {
+		return err
 	}
 	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err

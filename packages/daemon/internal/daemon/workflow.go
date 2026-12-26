@@ -50,10 +50,14 @@ type workflowRuntime struct {
 	admission                                                          *admit.Admission
 	handlers                                                           []intake.Handler
 	dispatch                                                           dispatch.Client
+	taskIssues                                                         *taskIssueQueue
+	taskReady                                                          chan struct{}
+	completeReport                                                     api.ReportCompleter
 	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                                      *startFailureQueue
 	alerts                                                             *alertline.Route
 	putProjectController                                               func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	requestClose                                                       func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
 	controllerP0                                                       bool
 	blockerEvidence                                                    func(context.Context, string) (dispatch.BlockerEvidence, error)
 	recordStore                                                        *record.Postgres
@@ -82,6 +86,7 @@ type workflowRuntime struct {
 	catchUpBound, catchUpEvery                                         time.Duration
 	outbox                                                             *outbox
 	outboxWake                                                         atomic.Pointer[outbox]
+	overSupervisor                                                     atomic.Pointer[supervisor]
 	gatewayClassLane                                                   atomic.Pointer[outbox]
 	stopGatewayClassLane                                               func()
 	stopLaunchMarks                                                    func()
@@ -106,11 +111,9 @@ type workflowRuntime struct {
 	workerTicks                                                        <-chan time.Time
 	owedWorkerEvents                                                   func(context.Context)
 	keptSweepTicks                                                     <-chan time.Time
-	idlePeriod                                                         time.Duration
 	idleStore                                                          *store.Store
 	idleRuntime                                                        issuePods
 	idleTick                                                           time.Duration
-	idleRepositoryDrifted                                              func(ctx context.Context, issue string) bool
 	releaseMark                                                        *projectRelease
 	releaseStopped                                                     *releaseStoppedClaims
 	now                                                                func() time.Time
@@ -258,7 +261,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
+		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
@@ -305,8 +308,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	} else {
 		w.recordStore = record.NewStore()
 	}
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
-		gateSteps: cfg.Gates.Steps(), publishGates: true}
+	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, overMoved: w.overMoved,
+		log: log, catchUps: w.catchUps, gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {
@@ -331,10 +334,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
+	engineCfg.FinalWriteStarted = w.finalWriteStarted
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.BootRelaunches = w.bootRelaunches
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source
@@ -342,21 +347,17 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
-	releaseToken, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		return nil, err
-	}
-	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
-		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
-	})
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, workflowReportWake{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
+		return nil, err
+	}
+	if err := w.configureTaskWorkflow(cfg, client); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -514,9 +515,6 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
 						fact.ActorSession = change.Actor.ID
-					}
-					if change.WriteID != "" {
-						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
 					}
 				}
 			}

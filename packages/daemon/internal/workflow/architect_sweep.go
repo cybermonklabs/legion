@@ -47,7 +47,7 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 
 func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (string, bool) {
 	if run.Claim == nil {
-		if queuedStart(run) {
+		if run.StartQueued() {
 			return "has a start still queued", true
 		}
 		return "", false
@@ -112,7 +112,7 @@ func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root rec
 }
 
 func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
-	if record.OnNextChange(root) {
+	if record.OnNextChange(root) && root.Readmitted() == nil {
 		stands, err := e.architectWorkStands(ctx, tx, root)
 		if err != nil {
 			return err

@@ -417,3 +417,24 @@ func TestCanMoveBackDistinguishesEarlierPlacesFromRepeatedRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestBackwardHookPhasePairsMatchTheHistoricalLines(t *testing.T) {
+	t.Parallel()
+	expected := map[phase.Phase][]phase.Phase{
+		phase.Planning:     {phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Implementing: {phase.Planning, phase.Implementing, phase.Step},
+		phase.Testing:      {phase.Planning, phase.Implementing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Reviewing:    {phase.Planning, phase.Implementing, phase.Testing, phase.Accepting, phase.Step},
+		phase.Accepting:    {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step},
+		phase.Step:         {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Retro:        {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Merging:      {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step, phase.Retro},
+	}
+	for _, from := range phase.All {
+		for _, to := range phase.All {
+			if got, want := CanMoveBack(from, to), slices.Contains(expected[from], to); got != want {
+				t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, got, want)
+			}
+		}
+	}
+}

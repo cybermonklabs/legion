@@ -9,32 +9,19 @@ import {
   messageFields,
   versionFields,
 } from "@legion/contracts";
+import { WriteRecipientsSchema } from "@legion/contracts/dispatch-api-v2";
 import { z } from "zod";
 
-export const writeRecipientsRow = z.looseObject({
-  known: z.boolean(),
+const writeRecipient = WriteRecipientsSchema.shape.items.unwrap().element;
+export const writeRecipientsRow = WriteRecipientsSchema.loose().extend({
   items: z.array(
-    z.looseObject({
-      kind: z.string(),
-      id: z.string(),
-      state: z.string(),
-      session_id: z.string().optional(),
+    writeRecipient.loose().extend({
       attempts: z
-        .array(
-          z.looseObject({
-            item_id: z.string().optional(),
-            target: z.string(),
-            session_id: z.string().optional(),
-            state: z.string(),
-            kept: z.boolean(),
-            attempt: z.number().int(),
-            delivery: z.string(),
-          })
-        )
+        .array(writeRecipient.shape.attempts.unwrap().element.partial({ item_id: true }).loose())
         .optional(),
     })
   ),
-  event_ids: z.array(z.number().int()),
+  event_ids: WriteRecipientsSchema.shape.event_ids.unwrap(),
 });
 
 export type WriteRecipientRow = z.output<typeof writeRecipientsRow>["items"][number];
@@ -199,6 +186,19 @@ const updatedIssue = writeObject({
 
 export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
 
+const checkResultRecorded = writeObject({
+  line: z.string(),
+  result: z.looseObject({
+    id: z.string(),
+    verdict: z.string(),
+    role: z.string(),
+    check_block_id: z.string(),
+    check_issue_key: z.string(),
+    commit_sha: z.string(),
+  }),
+});
+const checkResultDryRun = storesNothing(z.looseObject({ line: z.string() }));
+
 export const WRITE_ROWS = {
   issue: writeObject({
     key: issueFields.key,
@@ -298,18 +298,10 @@ export const WRITE_ROWS = {
     reason: z.string().nullable(),
     actor,
   }),
-  recordResult: writeObject({
-    line: z.string(),
-    result: z.looseObject({
-      id: z.string(),
-      verdict: z.string(),
-      role: z.string(),
-      check_block_id: z.string(),
-      check_issue_key: z.string(),
-      commit_sha: z.string(),
-    }),
-  }),
-  dryRunResult: storesNothing(z.looseObject({ line: z.string(), result: z.unknown() })),
+  recordResult: checkResultRecorded,
+  dryRunResult: checkResultDryRun,
+  carryResult: checkResultRecorded,
+  dryRunCarryResult: checkResultDryRun,
   retractResult: writeObject({
     result_id: z.string(),
     reason: z.string(),

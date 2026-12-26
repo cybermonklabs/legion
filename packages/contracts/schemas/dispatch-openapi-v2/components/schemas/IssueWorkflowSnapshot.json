@@ -1,0 +1,146 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "admission": {
+      "$ref": "#/components/schemas/WorkflowAdmissionFacts"
+    },
+    "approval": {
+      "$ref": "#/components/schemas/WorkflowApprovalBasis"
+    },
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowIssueAsk"
+      },
+      "type": "array"
+    },
+    "attempts": {
+      "items": {
+        "$ref": "#/components/schemas/TaskAttempt"
+      },
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCheckSet"
+      },
+      "type": "array"
+    },
+    "children": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowChildSnapshot"
+      },
+      "type": "array"
+    },
+    "ci_failures": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCIFailure"
+      },
+      "type": "array"
+    },
+    "defects": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDefect"
+      },
+      "type": "array"
+    },
+    "failure_rounds": {
+      "items": {
+        "$ref": "#/components/schemas/TaskFailureRound"
+      },
+      "type": "array"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "labeled": {
+      "type": "boolean"
+    },
+    "open": {
+      "type": "boolean"
+    },
+    "opening_github_reference": {
+      "$ref": "#/components/schemas/OpeningGitHubReference"
+    },
+    "opening_pull_request": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ResultPullRequest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowParentTask"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "people": {
+      "$ref": "#/components/schemas/WorkflowPeople"
+    },
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/PlanRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "plan_task": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TaskSlot"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/TaskPull"
+      },
+      "type": "array"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "status": {
+      "type": "string"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskSlot"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "status",
+    "labeled",
+    "parent",
+    "children",
+    "admission",
+    "plan",
+    "people",
+    "asks",
+    "approval",
+    "opening_pull_request"
+  ],
+  "type": "object"
+}

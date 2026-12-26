@@ -102,13 +102,8 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		held.Ref.Position() != place || held.Claim != token || held.Entry.Entry != entry || !held.PullRequest.Names(repo, 42) {
 		t.Fatalf("predecessor review run = %+v; want the open reviewer at default/4, entry 7, on pull request 42", held)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
-		Role: role, Generation: 1, ServingGeneration: generation, State: supervise.StateFailed,
-		Session: session, SessionFile: "/tmp/review-session.jsonl", GivenEntry: entry, ServedEntry: entry,
-		Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
-		FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}); err != nil {
-		t.Fatalf("record the failed reviewer on its given entry: %v", err)
-	}
+	putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: role, generation: int64(generation), given: int64(entry),
+		session: session, sessionFile: "/tmp/review-session.jsonl"}, now)
 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if state == "approved" {
@@ -161,16 +156,20 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	if got := roleStartRows(t, pool, key, role); len(got) != 0 {
 		t.Fatalf("predecessor held reviewer has %d queued starts; want none", len(got))
 	}
-	before, ok, err := st.ClaimOfProject(ctx, "legion", token)
-	if err != nil || !ok || before.State != supervise.StateFailed || before.GivenEntry != entry ||
-		before.ServedEntry != entry || before.Pending != nil {
-		t.Fatalf("predecessor reviewer claim = %+v (found %t, error %v); want failed with entry 7 given and served, no pending delivery", before, ok, err)
+	var beforeState string
+	var beforeGiven, beforeServed int64
+	var beforePending bool
+	if err := pool.QueryRow(ctx, `select c.state, c.given_entry, c.served_entry,
+		exists (select 1 from pending_task_deliveries d where d.claim_token = c.token)
+		from claims c where c.project = 'legion' and c.token = $1`, string(token)).
+		Scan(&beforeState, &beforeGiven, &beforeServed, &beforePending); err != nil || beforeState != string(supervise.StateFailed) ||
+		beforeGiven != int64(entry) || beforeServed != int64(entry) || beforePending {
+		t.Fatalf("predecessor reviewer claim is %s, given %d, served %d, pending delivery %t (%v); want failed with entry 7 given and served, no pending delivery",
+			beforeState, beforeGiven, beforeServed, beforePending, err)
 	}
 	assertHandoff()
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the held review: %v", err)
-	}
+	applyObsoleteHoldsByHand(t, st)
 	if issue := readIssue(t, pool, key); issue == nil || issue.Phase != phase.Reviewing || issue.Generation != generation {
 		t.Fatalf("after migration, issue = %+v; want its hold cleared, still reviewing at generation 1", issue)
 	}
@@ -189,12 +188,18 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		t.Fatalf("after migration, %s has %d obligations and %d points, task %s waiting for %q; want no debt for %s and the task running with no wait",
 			key, obligations, points, taskState, wait, subject)
 	}
+	if run := roleEntryRun(t, pool, key, role); run.Ref != held.Ref || run.Mark != record.RunOpen ||
+		run.Entry != held.Entry || run.Claim != token || !run.PullRequest.Names(repo, number) {
+		t.Fatalf("migration changed the open review run: before %+v; after %+v", held, run)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the held review: %v", err)
+	}
+	assertHandoff()
 	after, ok, err := st.ClaimOfProject(ctx, "legion", token)
 	if err != nil || !ok || after.State != supervise.StateFailed || after.GivenEntry != entry ||
-		after.ServedEntry != entry || after.Pending != nil {
-		t.Fatalf("after migration, reviewer claim = %+v (found %t, error %v); want it as it was: failed with entry 7 given and served, no pending delivery", after, ok, err)
-	}
-	if run := roleEntryRun(t, pool, key, role); run.Ref != held.Ref || run.Mark != record.RunOpen || run.Entry != held.Entry || run.Claim != token {
-		t.Fatalf("migration changed the open review run: before %+v; after %+v", held, run)
+		after.ServedEntry != entry || after.Pending != nil || after.Session != session {
+		t.Fatalf("after migration, reviewer claim = %+v (found %t, error %v); want failed with session %s and entry 7 given and served, no pending delivery",
+			after, ok, err, session)
 	}
 }

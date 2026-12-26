@@ -13,7 +13,6 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    embedsrcs = ["workspace-after-release.txt"],
     importpath = "github.com/sjawhar/legion/daemon/internal/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -42,6 +41,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -95,7 +95,6 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
-        "//packages/daemon/internal/issuelock",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
@@ -124,6 +123,7 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_tools//go/packages",

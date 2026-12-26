@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "number"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/api/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/task_take_authority.go
+@@ -205,6 +205,10 @@
+ func requireTaskSourceApproval(ctx context.Context, tx pgx.Tx, issue string, task workflowstore.PlanTask) error {
+ 	if !task.RequiresSourceApproval() {
+ 		return nil
+ 	}
++	if err := tx.QueryRow(ctx, `select coalesce(parent_key, key) from issues where key = $1`, issue).
++		Scan(&issue); err != nil {
++		return err
++	}
+ 	record, err := readDesignGateRecord(ctx, tx, issue)
+ 	if err != nil {

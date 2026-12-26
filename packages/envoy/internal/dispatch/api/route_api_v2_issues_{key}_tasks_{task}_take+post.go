@@ -1,0 +1,22 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/take", Auth: authBearer, Versions: onlyV2,
+		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
+		Description: "Take a task at its saved readiness revision. Use @plan for the issue's plan task. The proven executing daemon supplies the durable request ID. For another issue's work it names its active team issue and confirms capability for the source repository and role. An exact retry returns the current grant.",
+		Handler:     s.takeTask, Resource: "take", Kind: kindSingleton, Key: "{task}",
+		Body:         requestBody{Kind: bodyJSON, Type: workflowstore.TaskTake{}},
+		Shape:        routeShape{Status: http.StatusOK, Response: workflowstore.TaskGrant{}},
+		NoRequestKey: true, NoCommand: "program-only:task-workflow",
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+			runReportMissingRefusal, runReportConflictRefusal},
+	}
+})

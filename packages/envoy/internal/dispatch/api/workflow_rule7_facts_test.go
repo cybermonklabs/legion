@@ -1,0 +1,229 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type rule7Snapshot struct {
+	Status   string          `json:"status"`
+	Labeled  *bool           `json:"labeled"`
+	Parent   json.RawMessage `json:"parent"`
+	Children json.RawMessage `json:"children"`
+	Tasks    []struct {
+		Key        string          `json:"key"`
+		Role       string          `json:"role"`
+		Serves     json.RawMessage `json:"serves"`
+		Occurrence json.RawMessage `json:"merge_occurrence"`
+		Child      json.RawMessage `json:"child"`
+		Cancelled  bool            `json:"cancelled"`
+	} `json:"tasks"`
+	Admission *struct {
+		Eligible  bool     `json:"eligible"`
+		Rank      *string  `json:"rank"`
+		BlockedBy []string `json:"blocked_by"`
+	} `json:"admission"`
+	CIFailures []struct {
+		Head  string          `json:"head"`
+		Check string          `json:"check"`
+		Log   json.RawMessage `json:"log_url"`
+		Job   json.RawMessage `json:"job_name"`
+	} `json:"ci_failures"`
+}
+
+func readRule7(t *testing.T, rig taskWorkflowRig, issue string) rule7Snapshot {
+	t.Helper()
+	return readRule7As(t, rig, issue, "alice")
+}
+
+func readRule7As(t *testing.T, rig taskWorkflowRig, issue, caller string) rule7Snapshot {
+	t.Helper()
+	path := "/api/v2/issues/" + issue + "/workflow"
+	return decodeBody[rule7Snapshot](t, wantStatus(t, "read "+path, dispatchRequest(t, rig.handler,
+		http.MethodGet, path, nil, caller), http.StatusOK))
+}
+
+func writeRule7Issue(t *testing.T, rig taskWorkflowRig, issue string, body map[string]any) {
+	t.Helper()
+	wantStatus(t, "update "+issue, dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+issue, body, "alice"), http.StatusOK)
+}
+
+func newRule7Issue(t *testing.T, rig taskWorkflowRig, title string) string {
+	t.Helper()
+	return decodeBody[model.Issue](t, wantStatus(t, "create "+title, dispatchRequest(t, rig.handler, http.MethodPost,
+		"/api/v1/issues", map[string]any{"project": legionProjectOf(rig.issue.Key), "title": title, "force": true}, "alice"), http.StatusCreated)).Key
+}
+
+func TestWorkflowSnapshotReadsIssueStatusLabelsRankAndActiveBlockers(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	key := rig.issue.Key
+	blocker := newRule7Issue(t, rig, "Actual blocker")
+	writeRule7Issue(t, rig, blocker, map[string]any{"status": "todo"})
+	writeRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion", "triage"}, "rank": map[string]string{"before": blocker}})
+	first := readRule7(t, rig, key)
+	if first.Status != "todo" || first.Labeled == nil || !*first.Labeled || first.Admission == nil || !first.Admission.Eligible || first.Admission.Rank == nil || *first.Admission.Rank == "" || first.Admission.BlockedBy == nil {
+		t.Fatalf("the admitted issue's snapshot lacks the live status, label, rank or eligibility: %+v / %+v", first, first.Admission)
+	}
+
+	writeRule7Issue(t, rig, key, map[string]any{"rank": map[string]string{"after": blocker}, "blocked_by": []string{blocker}})
+	blocked := readRule7(t, rig, key)
+	var rank string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select rank from issues where key = $1`, key).Scan(&rank); err != nil {
+		t.Fatal(err)
+	}
+	if rank == *first.Admission.Rank || blocked.Admission == nil || blocked.Admission.Eligible || blocked.Admission.Rank == nil || *blocked.Admission.Rank != rank || !slices.Equal(blocked.Admission.BlockedBy, []string{blocker}) {
+		t.Fatalf("the committed rank %q and open blocker %s did not reach the snapshot: %+v", rank, blocker, blocked.Admission)
+	}
+
+	writeRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	unblocked := readRule7(t, rig, key)
+	if unblocked.Admission == nil || !unblocked.Admission.Eligible || unblocked.Admission.BlockedBy == nil || len(unblocked.Admission.BlockedBy) != 0 {
+		t.Fatalf("the satisfied blocker still prevents admission: %+v", unblocked.Admission)
+	}
+	writeRule7Issue(t, rig, key, map[string]any{"labels": []string{"triage"}})
+	unlabeled := readRule7(t, rig, key)
+	if unlabeled.Labeled == nil || *unlabeled.Labeled || unlabeled.Admission == nil || unlabeled.Admission.Eligible {
+		t.Fatalf("removing the Legion label did not suspend eligibility: %+v / %+v", unlabeled, unlabeled.Admission)
+	}
+	writeRule7Issue(t, rig, key, map[string]any{"status": "backlog", "labels": []string{"Legion"}})
+	backlog := readRule7(t, rig, key)
+	if backlog.Status != "backlog" || backlog.Labeled == nil || !*backlog.Labeled || backlog.Admission == nil || backlog.Admission.Eligible {
+		t.Fatalf("the backlog snapshot does not show the committed status and label: %+v / %+v", backlog, backlog.Admission)
+	}
+}
+
+func TestWorkflowSnapshotWillNotInferATaskFromTheIssueParent(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	root := rig.issue.Key
+	child := newRule7Issue(t, rig, "Looks like work")
+	writeRule7Issue(t, rig, child, map[string]any{"parent": root})
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	p, c := readRule7(t, rig, root), readRule7(t, rig, child)
+	if string(c.Parent) != "null" || string(p.Children) != "[]" {
+		t.Fatalf("an issue parent alone supplied a task binding: parent=%s children=%s", c.Parent, p.Children)
+	}
+	if len(p.Tasks) != 1 || p.Tasks[0].Key != "default/work" || p.Tasks[0].Role != "implementer" ||
+		string(p.Tasks[0].Child) != "null" || string(p.Tasks[0].Serves) != "null" || string(p.Tasks[0].Occurrence) != "null" {
+		t.Fatalf("the ordinary task has the wrong selected role or duty/child bindings: %+v", p.Tasks)
+	}
+}
+
+func TestWorkflowSnapshotRetainsRoleOfNeverLaunchedCancelledTask(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	work := map[string]any{"id": "work", "role": "implementer"}
+	rig.setPlan(t, work, map[string]any{"id": "removed-review", "role": "reviewer"})
+	response := wantStatus(t, "select a plan without the unstarted reviewer",
+		rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+			"source": "default", "generation": 2, "tasks": []map[string]any{work},
+		}), http.StatusOK)
+	selected := decodeBody[model.PlanRecord](t, response)
+	if len(selected.Tasks) != 1 || selected.Tasks[0].ID != "work" {
+		t.Fatalf("replacement plan still names the old task: %+v", selected.Tasks)
+	}
+	got := readRule7(t, rig, rig.issue.Key)
+	for _, slot := range got.Tasks {
+		if slot.Key == "default/removed-review" {
+			if !slot.Cancelled || slot.Role != "reviewer" {
+				t.Fatalf("removed slot %+v lost its cancelled flag or recorded role", slot)
+			}
+			return
+		}
+	}
+	t.Fatalf("snapshot dropped the cancelled slot: %+v", got.Tasks)
+}
+
+func TestWorkflowSnapshotKeepsTheSelectedCIFailureLogLink(t *testing.T) {
+	const firstURL = "https://github.com/acme/widgets/actions/runs/101/job/200"
+	const otherURL = "https://github.com/acme/widgets/actions/runs/102/job/201"
+	const firstJob = "Linux / verify (Go 1.27)"
+	const otherJob = "Linux / rerun"
+	jsonStringOrNull := func(value string) string {
+		t.Helper()
+		if value == "" {
+			return "null"
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	for _, item := range []struct{ name, logURL, job string }{
+		{"selected job and URL", firstURL, firstJob},
+		{"selected job without a URL", "", firstJob},
+		{"unavailable job and URL", "", ""},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, joinedTask())
+			join := f.take(t, "join", f.team)
+			f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+			publish := func(head, resultID, logURL, job string) {
+				t.Helper()
+				result := placedResult("build", "ci", "fail", head)
+				result.ID = resultID
+				state := stateAtSubject(stateCheckBlock("build", checkStatesJob), checkStateSubject{
+					repo: settlementRepo, head: head, pullRequests: []checkStatePullRequest{{number: settlementPull}},
+				}, checkStateCI{ci: &model.CheckCI{Run: job, Result: result.ID, State: "fail", Case: "failure", URL: logURL}, result: &result},
+					true, []displaymodel.CheckResult{result})
+				if state.state != "no" || state.reason != "fail" || state.ciCase != "failure" {
+					t.Fatalf("the CI fixture did not derive a failed selected check: %+v", state)
+				}
+				f.publishAt(t, head, nil, state)
+			}
+			publish(lifecycleNextHead, "provider-run-201", otherURL, otherJob)
+			if failures := readRule7(t, f.taskWorkflowRig, f.issue.Key).CIFailures; len(failures) != 0 {
+				t.Fatalf("the same check on a different head recorded a failure here: %+v", failures)
+			}
+			publish(taskWorkflowHead, "provider-run-200", item.logURL, item.job)
+			wantLog, wantJob := jsonStringOrNull(item.logURL), jsonStringOrNull(item.job)
+			read := func() {
+				t.Helper()
+				failures := readRule7(t, f.taskWorkflowRig, f.issue.Key).CIFailures
+				if len(failures) != 1 || failures[0].Head != taskWorkflowHead || failures[0].Check != "build" ||
+					string(failures[0].Log) != wantLog || string(failures[0].Job) != wantJob {
+					t.Fatalf("snapshot failures %+v, want the exact failed subject with log_url %s and job_name %s", failures, wantLog, wantJob)
+				}
+			}
+			read()
+			publish(taskWorkflowHead, "provider-run-202", otherURL, otherJob)
+			read()
+		})
+	}
+}
+
+func TestWorkflowTaskWakeCanBeExcludedWithoutLosingCheckState(t *testing.T) {
+	f := newTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	attempt := f.take(t, "test", f.team)
+	worker := f.worker(t, "session-tester")
+	binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+	pass := checkStateAt{check: "proof", state: "yes", version: 1}
+	f.publishAt(t, taskWorkflowHead, nil, pass)
+	var basis string
+	if err := f.database.Pool.QueryRow(t.Context(), `update check_state_serials set basis_owed = pg_current_xact_id()
+		where issue_key = $1 returning basis_owed::text`, f.issue.Key).Scan(&basis); err != nil {
+		t.Fatal(err)
+	}
+	f.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Test found the evidence", Commit: taskWorkflowHead, Body: "{}"})
+	settled := f.publishAt(t, taskWorkflowHead, &basis, pass)
+	if len(settled) != 1 || settled[0].Type != report.TaskChangedEvent {
+		t.Fatalf("basis-only readiness did not write a task wake: %+v", settled)
+	}
+	feed := "/api/v1/issues/" + f.issue.Key + "/events"
+	all := readFeed(t, f.handler, feed)
+	if !slices.ContainsFunc(all, func(e pagedEvent) bool { return e.Type == report.TaskChangedEvent && e.ID == settled[0].ID }) ||
+		!slices.ContainsFunc(all, func(e pagedEvent) bool { return e.Type == model.CheckStateChangedEventType }) {
+		t.Fatalf("the actual feed did not contain both the settled wake and standing check publication: %+v", all)
+	}
+	filtered := readFeed(t, f.handler, feed+"?exclude_types="+report.TaskChangedEvent)
+	if expected := withoutTypes(all, report.TaskChangedEvent); !slices.Equal(filtered, expected) {
+		t.Fatalf("filtered feed %+v, want the actual feed without task wakes %+v", filtered, expected)
+	}
+}

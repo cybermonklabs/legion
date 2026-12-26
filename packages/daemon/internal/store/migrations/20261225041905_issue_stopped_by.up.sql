@@ -1,0 +1,28 @@
+-- 20261225041905_issue_stopped_by.up.sql — which stop holds an issue (record.Issue.StoppedBy).
+--
+-- A person's backlog, icebox or triage of a running issue, or the removal of its legion label,
+-- stops the issue and each open issue beneath it. An issue the stop reaches
+-- beneath the stopped one keeps its Dispatch status, so its status cannot say that its work is
+-- stopped. stopped_by holds the key of the issue whose stop left it: the workflow writes it on each
+-- open issue a stop reaches, also one that waits for its tree at done with Dispatch status todo,
+-- and clears it when a person or the project's controller moves that issue's own status. Until
+-- then the root's resume does not re-enter it, a done root's linger does not hand it over, and an
+-- architect's rerun does not run it again. '' is an issue no stop holds, which is every row this
+-- migration finds: no release before this one stopped an issue beneath the one a person moved.
+--
+-- The release before reads and writes no stopped_by, so it runs over the column untouched. It
+-- refuses an outbox payload field it does not know (record.decodeOutboxJSON), and this release's
+-- stop queues end_session rows carrying release: true, which ends the process through the
+-- runtime's release. A rollback past this migration runs its way back first, the last paragraph of
+-- this header (migrations.WayBack), with every daemon of the database stopped: it drops the column,
+-- takes release off each queued supervise row, so the release before ends that process with a plain
+-- stop, and deletes this migration's version row, so a roll forward runs this file again. Each issue
+-- a stop held then runs again at its tree's next return, as the release before would run it. Each
+-- statement runs again with no error.
+--
+-- begin;
+-- alter table issues drop column if exists stopped_by;
+-- update outbox set payload = payload - 'release' where kind = 'supervise' and payload ? 'release';
+-- delete from schema_version where version = 20261225041905;
+-- commit;
+alter table issues add column stopped_by text not null default '';

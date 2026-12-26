@@ -1454,7 +1454,9 @@ func TestAClosedIssueReachesItsPlanRolesClaim(t *testing.T) {
 		pool := migratedPool(t)
 		engine := closingTree(t, pool, "")
 		applyRefusingNothing(t, pool, engine, merged)
-		readPassing(t, applyFacts(t, pool, engine), "LEGION-209")
+		apply := applyFacts(t, pool, engine)
+		readPassing(t, apply, "LEGION-209")
+		closeAskedThenClosed(t, pool, apply, "LEGION-209")
 		wantEachRole(t, superviseRequests(t, pool, "issue_close"), "LEGION-209", "")
 	})
 	t.Run("a merged child with a production check", func(t *testing.T) {
@@ -1467,7 +1469,7 @@ func TestAClosedIssueReachesItsPlanRolesClaim(t *testing.T) {
 		pool := migratedPool(t)
 		applyRefusingNothing(t, pool, closingTree(t, pool, ""), intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
-		wantEachRole(t, superviseRequests(t, pool, "suspend"), "LEGION-209", "")
+		wantEachRole(t, superviseRequests(t, pool, "end_session"), "LEGION-209", "")
 		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
 			t.Fatalf("issue_close rows %v, want none for a move to backlog", closed)
 		}
@@ -1479,7 +1481,7 @@ func TestAClosedIssueReachesItsPlanRolesClaim(t *testing.T) {
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
 		applyRefusingNothing(t, pool, returnEngine(), intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 			intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-		wantEachRole(t, superviseRequests(t, pool, "suspend"), root.Key, "")
+		wantEachRole(t, superviseRequests(t, pool, "end_session"), root.Key, "")
 		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
 			t.Fatalf("issue_close rows %v, want none for a root, whose tree lingers", closed)
 		}
@@ -1500,7 +1502,9 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	})
 
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-	readPassing(t, applyFacts(t, pool, engine), "LEGION-209")
+	apply := applyFacts(t, pool, engine)
+	readPassing(t, apply, "LEGION-209")
+	closeAskedThenClosed(t, pool, apply, "LEGION-209")
 
 	if closed := superviseRequests(t, pool, "issue_close"); closed["LEGION-209/checker"] != 1 {
 		t.Fatalf("issue_close rows %v, want one for the checker, whose task the plan in force no longer holds", closed)
@@ -1518,6 +1522,7 @@ func TestALingersEndClosesAPlanRolesClaim(t *testing.T) {
 		Clock: func() time.Time { return stepClock }}, nil, testCore)
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 		passingRead(root.Key, root.Generation))
+	closeAskedThenClosed(t, pool, applyFacts(t, pool, engine), root.Key)
 
 	applyRefusingNothing(t, pool, engine, intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
 

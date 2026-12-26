@@ -242,6 +242,21 @@ func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, 
 	return tag.RowsAffected() == 1, nil
 }
 
+// RetractCheckResultDefect withdraws the check defect with the same result identity.
+func (s *Postgres) RetractCheckResultDefect(ctx context.Context, tx pgx.Tx, issue, check, result, head string, at time.Time) error {
+	if issue == "" || check == "" || result == "" || at.IsZero() {
+		return fmt.Errorf("the check result retraction requires its issue, check, receipt and time")
+	}
+	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $5, withdraw_reason = 'Dispatch retracted result ' || $3
+		where issue = $1 and check_block = $2 and result_id = $3 and head = $4 and kind = 'check' and `+openDefect,
+		issue, check, result, head, at)
+	if err != nil {
+		return fmt.Errorf("withdraw check %s result %s of %s: %w", check, result, issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error {
 	if generation == 0 || generation > maxInt64 {
 		return fmt.Errorf("carry the defects %v of %s: generation %d is no generation of a change", ids, issue, generation)

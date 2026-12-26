@@ -249,7 +249,7 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 			record.PlanTask{Issue: key, Generation: generation, Task: "z", PlanVersion: 1, BlockText: "Review a and b.",
 				Needs: []string{"a", "b"}, State: record.TaskWaiting})
 		steps = append(steps, step("b", 1, "implementer", "implementation"), step("b", 2, "tester", "testing"),
-			step("z", 1, "reviewer", "review"))
+			step("z", 1, "implementer", "implementation"), step("z", 2, "reviewer", "review"))
 		held = "b"
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -288,13 +288,8 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 		t.Fatalf("load the predecessor's wait on the children beside a held task: %v", err)
 	}
 	if beside {
-		failed := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
-			Role: claim.RoleTester, Generation: 1, ServingGeneration: generation, GivenEntry: entry, ServedEntry: entry,
-			State: supervise.StateFailed, Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
-			FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
-		if err := st.PutClaim(ctx, failed); err != nil {
-			t.Fatalf("record the failed testing claim: %v", err)
-		}
+		putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: claim.RoleTester, generation: int64(generation),
+			given: int64(entry)}, now)
 	}
 	read := func() (issuePhase, state, waitStart, waitOwner string) {
 		t.Helper()

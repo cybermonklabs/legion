@@ -176,10 +176,12 @@ var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
+	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
 	"internal/dispatch/api/inbox_dismiss.go":                         {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":                            {"inboxReadLockThreads", "lockInboxThreads"},
 	"internal/dispatch/api/issue_parent.go":                          {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
 	"internal/dispatch/api/message_delivery.go":                      {"lockDeliveredMessage", "lockWithdrawnMessages"},
+	"internal/dispatch/api/opening_pull_request.go":                  {"lockExternalIssueCreation"},
 	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
 	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
 	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptTx"},
@@ -187,6 +189,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
+	"internal/dispatch/api/task_pull_binding.go":                     {"lock"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
 	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
 	"internal/dispatch/cievents/lanestart.go":                        {"laneControlLock", "lockLaneControls"},
@@ -269,7 +272,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going_grant.go": {
-		"goingGrantCallerOn": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
+		"goingGrantCallerChecked": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
@@ -323,7 +326,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
 		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/stored_attribution.go": {
-		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
+		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source from pull_request_heads h", rowLockReadsItsAnswer}},
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/store.go": {
 		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id, run_attempt, $12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
@@ -365,6 +368,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"ReleaseInstance": {{"select id::text from going_runs where lease_owner = $1 and state = 'working' order by id for no key update", rowLockReadsItsAnswer}},
 		"ReserveDecision": {{"with held as materialized ( select id, lease_ends_at,", lockInsideALargerStatement}},
 		"lockLease":       {{"with lease as materialized ( select lease_ends_at from going_runs", lockInsideALargerStatement}}},
+	"internal/dispatch/goingrun/plan_transition.go": {
+		"LockOwned": {{"select r.state, statement_timestamp() + make_interval(secs =>", rowLockReadsItsAnswer}}},
 	"internal/dispatch/goingrun/terminal.go": {
 		"Stop": {{"select r.state from going_runs r where", rowLockReadsItsAnswer}}},
 	"internal/dispatch/graphcensus/backfill_asks.go": {

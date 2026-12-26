@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -82,6 +85,9 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 
 type Delivery struct {
 	ID                      string
+	TaskLaunch              *claim.TaskLaunch
+	TaskLaunchProof         claim.TaskLaunchProof
+	ObservedTaskModel       bool
 	Task                    string
 	Reason                  string
 	MinPluginContract       int
@@ -109,6 +115,9 @@ type Delivery struct {
 	SendFailures            int
 	LastSendFailureAt       time.Time
 	LastSendError           string
+	AnsweredFailures        int
+	AnsweredTold            bool
+	IssuedSends             []IssuedSend
 	Kept                    []byte
 	Resume                  []byte
 	News                    []byte
@@ -121,6 +130,18 @@ type Delivery struct {
 	RoundNamed              bool
 	Agent                   plan.AgentID
 	StartAt                 StartAt
+}
+
+// IssuedSend is a send of its delivery this daemon issued, kept with the delivery so that a daemon
+// started after it counts the send's first answer and no repeat of it. The machine sets a
+// delivery's IssuedSends, at most maxIssuedSends of them, each time it writes the delivery, and
+// reads them back when it is built from the row. A send is written before its prompt goes out,
+// and its Answered mark only in the write that carries its answer's count and the end of the
+// silent run.
+type IssuedSend struct {
+	Request    string
+	Generation uint64
+	Answered   bool
 }
 
 type StartAt struct {
@@ -205,10 +226,10 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
-	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
+	if d.TaskLaunch == nil && c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.RoundSentence("")
 	}
-	if reviewround.IsHead(c.ReviewLaunchHead) {
+	if d.TaskLaunch == nil && commitid.Valid(c.ReviewLaunchHead) {
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
@@ -266,6 +287,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if pending := m.claim.Pending; pending != nil {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil
+		}
+		if pending.TaskLaunch != nil {
+			return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
 		}
 		if pending.ConfirmedAt.IsZero() {
 			drop, err := m.deadPendingDrop(ctx, *pending)
@@ -364,6 +388,10 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: request.StartAt}
+	if request.TaskLaunch != nil {
+		launch := *request.TaskLaunch
+		d.TaskLaunch, d.TaskLaunchProof = &launch, request.TaskLaunchProof
+	}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		stored := m.stored()
 		if request.PhaseAssignment {
@@ -447,7 +475,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
-	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.launchWaits() || m.processGone || m.podReplacementHolds() {
 		return nil
 	}
 	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
@@ -467,7 +495,22 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if m.staleRefusesClaim() {
+		if m.staleHeldDelivery != p.ID {
+			m.staleHeldDelivery = p.ID
+			m.log.Info("supervise: the process speaks another plugin contract, so this daemon refuses its every legion call; the task waits for the process the refresh lane's relaunch starts",
+				"delivery", p.ID, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+		}
 		return nil
+	}
+	if p.TaskLaunch != nil {
+		if _, awaiting := m.timers[TimerTurn]; awaiting {
+			return nil
+		}
+		conn, ok := m.deps.Conns.Conn(m.claim.Token)
+		if !ok {
+			return nil
+		}
+		return deliver(ctx, conn)
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
@@ -575,7 +618,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		return deliver(ctx, conn)
 	}
-	askAgent := m.askFirst && !m.askFirstNeverTakes(ctx, *p)
+	askAgent := m.askFirst && !m.askFirstNeverTakes(*p)
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
@@ -694,20 +737,8 @@ func unsentStart(d Delivery, role claim.Role) bool {
 
 func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.DeliveredAt.IsZero() }
 
-func (m *Machine) askFirstNeverTakes(ctx context.Context, d Delivery) bool {
-	if m.asksRoot(d) || unsentNews(d) || unsentStart(d, m.claim.Role) || unacknowledgedLook(d) {
-		return true
-	}
-	if d.Phase == "" || !d.DeliveredAt.IsZero() {
-		return false
-	}
-	reviews, err := m.reviewsRecordedHead(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the question a restart left takes no turn for its phase task, which goes again",
-			"delivery", d.ID, "error", err)
-		return true
-	}
-	return reviews
+func (m *Machine) askFirstNeverTakes(d Delivery) bool {
+	return m.asksRoot(d) || unsentNews(d) || unsentStart(d, m.claim.Role) || unacknowledgedLook(d) || (d.Phase != "" && d.DeliveredAt.IsZero())
 }
 
 func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
@@ -839,6 +870,59 @@ func (m *Machine) dropPending(ctx context.Context) error {
 }
 
 var ErrTaskSending = wait.New("the task is on its way to the agent")
+
+func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, askerGone func() bool) AskedTask {
+	m.mu.Lock()
+	defer m.unlock()
+	p := m.claim.Pending
+	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
+		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
+		(m.claim.State != StateReady && m.claim.State != StateIdle) {
+		return AskedTask{}
+	}
+	m.asked = askedTask{delivery: id}
+	return AskedTask{Task: p.Task, DeliveryID: id}
+}
+
+func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
+	m.mu.Lock()
+	defer m.unlock()
+	pending := m.claim.Pending
+	if pending == nil || pending.ID != id || request.Claim != m.claim.Token || request.TaskLaunch == nil {
+		return ErrDeliveryPending
+	}
+	if pending.TaskLaunch != nil {
+		if *pending.TaskLaunch == *request.TaskLaunch && pending.TaskLaunchProof == request.TaskLaunchProof {
+			return nil
+		}
+		return ErrDeliveryPending
+	}
+	if !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult() {
+		return ErrDeliveryPending
+	}
+	launch := *request.TaskLaunch
+	next := Delivery{ID: id, Role: pending.Role, QueuedAt: pending.QueuedAt,
+		Task: request.Task, PlanTask: request.PlanTask, Kept: pending.Kept, News: pending.News,
+		TaskLaunch: &launch, TaskLaunchProof: request.TaskLaunchProof}
+	if err := m.putDelivery(ctx, next); err != nil {
+		return err
+	}
+	m.claim.Pending = &next
+	return nil
+}
+
+func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if p := m.claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch {
+		return nil
+	}
+	m.forgetSend()
+	m.forgetOutstanding()
+	m.asked = askedTask{}
+	m.disarm(TimerTurn)
+	return m.retirePending(ctx)
+}
 
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
 	m.mu.Lock()
@@ -991,11 +1075,6 @@ func (m *Machine) retirePending(ctx context.Context) error {
 }
 
 func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed bool) error {
-	if len(m.owedStops()) > 0 {
-		if err := m.putClaimAndPending(ctx); err != nil {
-			return m.claimWriteFailed("PauseStopped", err)
-		}
-	}
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
@@ -1028,7 +1107,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	}
 	retired.Budgets.Deaths = 0
 	retired.EndedWork.SentAgain = ""
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		return m.deps.Store.RetireDelivery(ctx, retired, p.ID)
 	})
 	if errors.Is(err, ErrOtherDelivery) {
@@ -1045,6 +1124,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
+	retired.Over = m.claim.Over
 	if p.ID == m.askConfirmed {
 		kept := *p
 		m.askRetired, m.askConfirmed = &kept, ""
@@ -1106,15 +1186,33 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 	return state.IsStreaming, true
 }
 
+var sendUnstored = storeFailureLines{
+	failed:  "supervise: the daemon's store did not record the send before its prompt; the prompt was not sent and the delivery waits",
+	stopped: "supervise: the daemon's stop cut short the record of the send before its prompt; the prompt was not sent and the delivery waits",
+}
+
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
-	if err := m.currentWorkingCopy(ctx); err != nil {
-		return err
+	if m.claim.Pending.TaskLaunch == nil {
+		if err := m.currentWorkingCopy(ctx); err != nil {
+			return err
+		}
 	}
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
-	prompt := m.composePrompt(d)
-	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
 	prompted := runtime.NewSend(d.ID)
+	prompted.TaskLaunch = d.TaskLaunch
+	live := m.issued
+	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
+	if err := m.putPending(ctx); err != nil {
+		m.issued = live
+		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
+		return nil
+	}
+	prompt := m.composePrompt(d)
+	if d.TaskLaunch == nil && m.deps.ReportTaskText != nil {
+		prompt += m.deps.ReportTaskText(ctx, m.claim, d)
+	}
+	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
 	var workerEvent workerevent.Event
 	if recordsPrompt {
 		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
@@ -1312,7 +1410,7 @@ func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis
 	if p != nil && m.unansweredPrompt.delivery == p.ID {
 		return news, turnByUnansweredPrompt
 	}
-	if m.askFirst && (p == nil || !m.askFirstNeverTakes(ctx, *p)) {
+	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) {
 		return news, turnByQuestion
 	}
 	return news, turnNone
@@ -1350,11 +1448,14 @@ func (m *Machine) settle(ctx context.Context) error {
 			}
 		}
 	}
+	if p.TaskLaunch != nil {
+		return nil
+	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
-	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
-	if !turnOver && !suspended {
+	ended := m.endRetires != "" && p.ID == m.endRetires
+	if !turnOver && !ended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
-			(m.claim.State != StateSuspended && m.claim.State != StateFailed) {
+			(m.claim.State != StateQueued && m.claim.State != StateFailed) {
 			return nil
 		}
 		holds, err := m.lookHolds(ctx, *p)
@@ -1365,9 +1466,15 @@ func (m *Machine) settle(ctx context.Context) error {
 			return nil
 		}
 	}
-	completed := turnOver && !suspended && p.Ran && m.completedTask == p.ID &&
-		m.claim.State != StateFailed && m.claim.State != StateRetired && !m.claim.answeredOpenRound()
-	return m.retirePendingWithCompletion(ctx, completed)
+	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
+		m.claim.State != StateFailed && !m.claim.answeredOpenRound()
+	if err := m.retirePendingWithCompletion(ctx, completed); err != nil {
+		return err
+	}
+	if ended {
+		m.endRetires = ""
+	}
+	return nil
 }
 
 func (m *Machine) sendUnproven() bool {
@@ -1384,6 +1491,25 @@ func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool
 		return err
 	}
 	return m.chargePrompt(ctx, o)
+}
+
+func (m *Machine) promptAnswered(ctx context.Context, read bool, why string, a taskAnswer) error {
+	p := m.claim.Pending
+	p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(why))
+	err := m.takeBackPending(ctx, read)
+	m.disownTurn()
+	return errors.Join(err, m.settleAnswer(ctx, a))
+}
+
+func (m *Machine) promptAnsweredBusy(ctx context.Context, a taskAnswer) error {
+	err := m.takeBackPending(ctx, taskUnread)
+	m.disownTurn()
+	return errors.Join(err, m.recordBusyTurn(ctx), m.settleAnswer(ctx, a))
+}
+
+func (d *Delivery) failedSend(at time.Time, kept string) {
+	d.SendFailures++
+	d.LastSendFailureAt, d.LastSendError = at, kept
 }
 
 func interruptedTask(cause string) string {
@@ -1681,10 +1807,10 @@ func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal
 	if row.act == nil {
 		return
 	}
-	from, held := m.claim.State, m.held != nil
+	from := m.claim.State
 	*err = errors.Join(*err, row.act(m, ctx, *early))
 	if m.refusal == nil {
-		*err = errors.Join(*err, m.outsideRow(row, from, held))
+		*err = errors.Join(*err, m.outsideRow(row, from))
 	}
 }
 

@@ -83,7 +83,9 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		if err := e.status(ctx, tx, issue, status, ""); err != nil {
 			return err
 		}
-		s.issue.Status = status
+		if status != record.DoneStatus {
+			s.issue.Status = status
+		}
 	}
 	if writeStatus {
 		_, err = e.putScopeAt(ctx, tx, &s, at, heldAt, stored, nil, false)
@@ -96,11 +98,6 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	issue = s.issue
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 		return err
-	}
-	if waits && e.cfg.Pods != nil {
-		if err := e.cfg.Pods.CancelPodBackstops(ctx, tx, issue.Key); err != nil {
-			return err
-		}
 	}
 	owned := s.pullRequestTask()
 	if err := e.clearForwardReads(ctx, tx, issue.Key, func(pr record.PullRequest) bool { return waits || pr.Task == owned }); err != nil {
@@ -430,7 +427,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.status(ctx, tx, issue, status, ""); err != nil {
 		return err
 	}
-	if status != "" {
+	if status != "" && status != record.DoneStatus {
 		back.issue.Status = status
 	}
 	if _, err := e.putScopeAt(ctx, tx, back, at, hold, stored, nil, false); err != nil {

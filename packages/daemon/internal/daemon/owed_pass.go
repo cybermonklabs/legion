@@ -4,14 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	clocks "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const owedPassRest = 2 * time.Second
@@ -117,6 +123,82 @@ func (d owedPassDue) eventID(project, boot string) string {
 	return fmt.Sprintf("owed-pass:%s:%s:%d:%d", project, boot, d.count, end)
 }
 
+func (w *workflowRuntime) applyAdmissionFact(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
+	var result intake.Result
+	err := store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			result.Duplicate = true
+			return nil
+		}
+		result, err = w.admission.Apply(ctx, tx, fact)
+		return err
+	})
+	return result, err
+}
+
+func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Context, error) {
+	if w.taskIssues == nil {
+		return ctx, nil
+	}
+	keys, err := store.ReadOnly(ctx, w.pool, "read the issues of the owed admission pass", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		live, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return nil, err
+		}
+		listed, err := w.records.DispatchIssues(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return nil, err
+		}
+		keys := make(map[string]struct{}, len(live))
+		for _, issue := range live {
+			if !record.OutOfWorkflow(issue.Status) {
+				keys[issue.Key] = struct{}{}
+			}
+		}
+		for _, row := range listed {
+			fact := intake.DispatchIssue{
+				Key: row.Key, Status: row.Status, Parent: row.Parent, HandedOver: dispatch.CarriesLegionLabel(row.Labels),
+			}
+			if fact.AdmissionBound() {
+				keys[row.Key] = struct{}{}
+			}
+		}
+		return slices.Sorted(maps.Keys(keys)), nil
+	})
+	if err != nil {
+		return ctx, err
+	}
+	return w.admission.ReadTaskAdmission(ctx, keys), nil
+}
+
+func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
+	ctx, err := w.readOwedTaskAdmission(ctx)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	work, err := store.ReadOnly(ctx, w.pool, "read retained tree work for admission", w.admission.RetainedWork)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if work.Settle {
+		if err := store.TransactScoped(ctx, w.pool, "settle retained tree work for admission", treelock.Exclusive(), w.admission.ReconcileRetainedTrees); err != nil {
+			return intake.Result{}, err
+		}
+		ctx, err = w.readOwedTaskAdmission(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+	}
+	if work.PromoteMember {
+		return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
+	}
+	return w.applyAdmissionFact(ctx, owedPassSource, eventID, fact)
+}
+
 func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 	o := w.owedPasses
 	if o == nil {
@@ -129,9 +211,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 	}
 	apply := o.apply
 	if apply == nil {
-		apply = func(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
-			return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
-		}
+		apply = w.applyOwedAdmissionPass
 	}
 	timer := o.clock.NewTimer(time.Hour)
 	timer.Stop()

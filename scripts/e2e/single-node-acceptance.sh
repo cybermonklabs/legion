@@ -667,10 +667,10 @@ agent_turns() {
 }
 
 counter_db() { docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tAc "$1"; }
-counter_suspend_queued() {
+counter_park_queued() {
   local seen
   seen=$(counter_db "select 1 from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue'
-    and row->>'kind' = 'supervise' and row->'payload'->>'op' = 'suspend' and at >= '$1' limit 1") || return 1
+    and row->>'kind' = 'supervise' and row->'payload'->>'op' in ('end_session', 'suspend') and at >= '$1' limit 1") || return 1
   [ "$seen" = 1 ]
 }
 counter_legacy_branch_visible() {
@@ -1206,15 +1206,15 @@ run_two_merges() {
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
       [ -z "$run_open" ] || note "$issue did not reach done within 90 minutes"
       judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json")
+      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}") || judge_status=$?
       control=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}" --drop-merge left) ||
         control_status=$?
+      printf '%s\n' "$judged" >"$run_dir/judge.txt"
       printf '%s\n' "$control" >"$run_dir/judge-one-merge-control.txt"
+      while IFS= read -r line; do note "judge: $line"; done <<<"$judged"
       note "judge without left's merge, the one-merge control: $(tail -n1 <<<"$control")"
       [ "$control_status" = 1 ] && [[ $(tail -n1 <<<"$control") == "FAIL: expected two merges into "*"; observed 1" ]] ||
         fail "the one-merge control did not reject exactly one observed merge: $(tail -n1 <<<"$control")"
-      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}") || judge_status=$?
-      printf '%s\n' "$judged" >"$run_dir/judge.txt"
-      while IFS= read -r line; do note "judge: $line"; done <<<"$judged"
       [ "$judge_status" = 0 ] && [[ $(tail -n1 <<<"$judged") == PASS:* ]] ||
         fail "the judge says: $(tail -n1 <<<"$judged")"
       [ -z "$run_open" ] || fail "$issue did not reach done during the bounded watch"
@@ -1278,7 +1278,7 @@ EOF
   zero_start=$(counter_window_start)
   seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
   dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
-  until_true 300 "the daemon to queue suspension of the idle issue" counter_suspend_queued "$zero_start"
+  until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued "$zero_start"
   verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$zero_start")
   [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon parking $issue reads '$verdict', not ZERO 0"
   jq -e '.observedOps > 0' "$evidence/counter/observed-zero/verdict.json" >/dev/null ||

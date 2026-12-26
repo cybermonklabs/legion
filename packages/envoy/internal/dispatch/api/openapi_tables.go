@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var schemaNames = map[reflect.Type]string{
@@ -29,6 +30,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(openAskOwner{}):                    "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
 	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(workflowstore.PlanTask{}):          "AttemptPlanTask",
 
 	reflect.TypeOf(acceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(acceptedDelivery{}):         "AcceptedMessageDelivery",
@@ -44,6 +46,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issueSummaryDocument{}):     "IssueReferenceSummaryDocument",
 	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
 	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
+	reflect.TypeOf(carryCheckResultInput{}):    "CarryCheckResultInput",
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
 	reflect.TypeOf(definitionRead{}):           "Definition",
 	reflect.TypeOf(reviewer.Definition{}):      "DefinitionMeaning",
@@ -110,9 +113,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(measures.LeadTimeTiming{}):            "DeliveryLeadTimeTiming",
 	reflect.TypeOf(delivery.DeliveryPRView{}):            "DeliveryPR",
 	reflect.TypeOf(delivery.DeliveryRunView{}):           "DeliveryRun",
-	reflect.TypeOf(delivery.DeliveryRunDetailView{}):     "DeliveryRunDetail",
 	reflect.TypeOf(delivery.DeliveryRunJobView{}):        "DeliveryRunJob",
-	reflect.TypeOf(delivery.DeliveryRunJobDetailView{}):  "DeliveryRunJobDetail",
 	reflect.TypeOf(delivery.DeliveryRunProductionView{}): "DeliveryRunProduction",
 	reflect.TypeOf(measures.Result{}):                    "DeliveryMeasures",
 	reflect.TypeOf(delivery.SessionGroup{}):              "DeliverySessionGroup",
@@ -127,10 +128,6 @@ var schemaNames = map[reflect.Type]string{
 
 	reflect.TypeOf(legion.Settings{}):  "LegionSetting",
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
-
-	reflect.TypeOf(telemetry.CIJob{}):    "ProjectCIJob",
-	reflect.TypeOf(telemetry.CIRun{}):    "ProjectCIRun",
-	reflect.TypeOf(telemetry.LeadTime{}): "ProjectLeadTime",
 
 	reflect.TypeOf(telemetry.IssueSegment{}): "IssueSegmentFigure",
 	reflect.TypeOf(telemetry.IssueStage{}):   "IssueStageFigure",

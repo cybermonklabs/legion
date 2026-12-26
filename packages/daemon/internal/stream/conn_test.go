@@ -346,12 +346,13 @@ func TestAToolStepEventRecordsACallsEndAndAnUnmodelledFrameIsDropped(t *testing.
 func TestAMessageEndNamesTheModelThatAnswered(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
+	sequence := h.conn().Sequence()
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"implement the plan"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"<synthetic>"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":""}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
 	p.conn.Close()
-	want := Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration}
+	want := Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: sequence}
 	if got := h.next(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event = %#v, want %#v: the user's and the synthetic message name no model that answered", got, want)
 	}
@@ -366,16 +367,17 @@ func TestAMessageEndNamesTheModelThatAnswered(t *testing.T) {
 func TestAMessageEndNamingAModelNoStoreTakesAnswersWithNoModel(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
+	sequence := h.conn().Sequence()
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"first","model":"first-model"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"secret\u0000model"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"secret\u0000provider","model":"second-model"}}`)})
 	p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
 	p.conn.Close()
 	for _, want := range []Event{
-		Answered{Claim: testClaim, Provider: "first", Model: "first-model", Generation: testGeneration},
-		Answered{Claim: testClaim, Generation: testGeneration},
-		Answered{Claim: testClaim, Generation: testGeneration},
-		Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration},
+		Answered{Claim: testClaim, Provider: "first", Model: "first-model", Generation: testGeneration, ConnSequence: sequence},
+		Answered{Claim: testClaim, Generation: testGeneration, ConnSequence: sequence},
+		Answered{Claim: testClaim, Generation: testGeneration, ConnSequence: sequence},
+		Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: sequence},
 		Closed{Claim: testClaim},
 	} {
 		if got := h.next(); !reflect.DeepEqual(got, want) {

@@ -16,7 +16,7 @@ import (
 )
 
 const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinked + `, repo, number, branch, base, base_moved, head_sha,
-	head_confirmed, head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
+	head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at, merge_read_fence,
@@ -27,10 +27,7 @@ const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 
 	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs,
 	'merges', t.merges, 'doesNotMerge', t.does_not_merge, 'state', t.state,
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
-	from plan_tasks t where t.issue = i.key and t.generation = i.generation),
-	'steps', (select json_object_agg(steps.task, steps.types)
-		from (select s.task, json_agg(json_build_object('type', s.type) order by s.position) as types
-			from plan_steps s where s.issue = i.key and s.generation = i.generation group by s.task) steps))
+	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
 	from issues i where i.key = pull_requests.issue)`
 
 const pullRequestLinked = `exists (select 1 from pull_request_links l where lower(l.repo) = lower(pull_requests.repo)
@@ -906,7 +903,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	var mergedAt, draftAt, draftChangedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
-		&pr.HeadConfirmed, &pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
+		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
@@ -923,18 +920,17 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	}
 	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
 	var of struct {
-		GitHubRepo    string                `json:"githubRepo"`
-		Repo          string                `json:"repo"`
-		DefaultBranch string                `json:"defaultBranch"`
-		Tasks         []PlanTask            `json:"tasks"`
-		Steps         map[string][]PlanStep `json:"steps"`
+		GitHubRepo    string     `json:"githubRepo"`
+		Repo          string     `json:"repo"`
+		DefaultBranch string     `json:"defaultBranch"`
+		Tasks         []PlanTask `json:"tasks"`
 	}
 	if err := json.Unmarshal(plan, &of); err != nil {
 		return nil, fmt.Errorf("decode the plan of %s: %w", pr.Issue, err)
 	}
 	var stored *StoredPlan
 	if of.Tasks != nil {
-		stored = &StoredPlan{Tasks: of.Tasks, Steps: of.Steps}
+		stored = &StoredPlan{Tasks: of.Tasks}
 	}
 	scanned.classify(Issue{Key: pr.Issue, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch}, stored)
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {

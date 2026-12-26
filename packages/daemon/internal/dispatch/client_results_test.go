@@ -70,6 +70,8 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonFail, Results: []string{first}, Commit: c2}}}},
 		{fixture: "code-pass-and-fail", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonPassAndFail, Results: []string{first, second}, Commit: c1}}}},
+		{fixture: "code-fail-then-recovery", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
+			PassStands: PassStands{Answer: PassStandsYes, Results: []string{first}, Commit: c1}}}},
 		{fixture: "code-no-result", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}}}},
 		{fixture: "code-no-merge", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{}, ComparedNothing: "not_merged",
@@ -194,9 +196,6 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 	withChildren := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts&include=children"}
 	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "include=children"}
 	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
-	warned := func(refused, read string) loggedLine {
-		return loggedLine{level: slog.LevelWarn, message: fallback, attrs: map[string]string{"issue": "ACME-1", "refused": refused, "read": read}}
-	}
 	written := func(status int, body string) issueRowAnswer {
 		return issueRowAnswer{status: status, contentType: "application/json", body: body}
 	}
@@ -222,8 +221,8 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 		{name: "b. a Dispatch with neither /api/v2 read",
 			answers:  []issueRowAnswer{issueRowFixture(t, http.StatusBadRequest, "query-key-unknown.json"), includeRefused, detailV1Body},
 			requests: []madeRead{withChildren, detailV2, detailV1}, want: backlogChild,
-			warns: []loggedLine{warned("400 QUERY_KEY_UNKNOWN", "GET /api/v2/issues/ACME-1?include=children"),
-				warned("400 INVALID_QUERY", "GET /api/v1/issues/ACME-1")}},
+			warns: []loggedLine{issueFallbackWarning(fallback, withChildren, detailV2, "400 Bad Request"),
+				issueFallbackWarning(fallback, detailV2, detailV1, "400 Bad Request")}},
 		{name: "c. an answer with no children member", answers: []issueRowAnswer{issueRowFixture(t, http.StatusOK, "row.json")},
 			requests: []madeRead{withChildren},
 			fails:    "Dispatch's answer of GET /api/v2/issues/ACME-1?exclude=artifacts&include=children has no children member"},

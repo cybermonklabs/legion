@@ -160,7 +160,12 @@ function describe(
                 event,
                 "payload.ask_question",
                 event.payload.ask_question,
-                textSourceOf("ask", event.payload.ask_id, event.issue_key)
+                textSourceOf(
+                  "ask",
+                  event.payload.ask_id,
+                  event.issue_key,
+                  event.ask_question_document
+                )
               ),
               "”",
             ];
@@ -231,7 +236,7 @@ function describe(
           event,
           "payload.rewrite.original.body",
           event.payload.rewrite.original.body,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
         "”",
       ];
@@ -345,6 +350,10 @@ function describe(
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "closed");
+    case "pull_request.finalized": {
+      const { repository, number, state, base } = event.payload;
+      return `recorded that pull request ${repository}#${number} ${state === "merged" ? `merged into ${base}` : "closed without merging"}`;
+    }
     case "role.undelivered": {
       const head = `did not deliver event ${event.payload.event_id} (${event.payload.event_type}) to role ${event.payload.role}`;
       const keeps = event.payload.keeps;
@@ -352,6 +361,12 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    case "workflow.task.changed":
+      return `updated task ${event.payload.task}`;
+    case "workflow.wait.acknowledged":
+      return "acknowledged a workflow wait";
+    case "workflow.wait.declared":
+      return "declared a workflow wait";
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;

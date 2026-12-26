@@ -142,6 +142,23 @@ func apply(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID strin
 	}
 }
 
+func applyDispatchClose(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
+	t.Helper()
+	recorded := issue(t, pool, key)
+	closes := 0
+	for _, row := range effects(t, pool) {
+		if write, ok := row.payload.(record.StatusWrite); ok && row.issue == key && write.Kind == record.CloseStatusRow {
+			closes++
+		}
+	}
+	if closes != 1 || recorded.Status == record.DoneStatus {
+		t.Fatalf("before Dispatch's close %s stands at %s with %d close requests queued, want one request and the status Dispatch showed kept", key, recorded.Status, closes)
+	}
+	apply(t, pool, admission, "dispatch-closed-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: recorded.LastDispatchSeq + 1,
+		Type: "issue.closed", Status: record.DoneStatus, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
+		HandedOver: recorded.HandedOver, DaemonActor: true}, engine)
+}
+
 var notStateRows = func() string {
 	var kinds []string
 	for _, kind := range record.LaneKinds(record.LaneState) {

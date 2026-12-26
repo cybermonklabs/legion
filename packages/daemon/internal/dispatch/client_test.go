@@ -356,6 +356,18 @@ type madeRead struct {
 	method, path, query string
 }
 
+func issueFallbackWarning(message string, from, to madeRead, status string) loggedLine {
+	request := func(read madeRead) string {
+		if read.query != "" {
+			return read.method + " " + read.path + "?" + read.query
+		}
+		return read.method + " " + read.path
+	}
+	return loggedLine{level: slog.LevelWarn, message: message, attrs: map[string]string{
+		"issue": "ACME-1", "refused": request(from) + ": HTTP " + status, "next_read": request(to),
+	}}
+}
+
 type issueRowAnswer struct {
 	status      int
 	contentType string
@@ -411,8 +423,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	row := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts"}
 	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", ""}
 	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
-	warned := func(refused, read string) loggedLine {
-		return loggedLine{level: slog.LevelWarn, message: fallback, attrs: map[string]string{"issue": "ACME-1", "refused": refused, "read": read}}
+	warned := func(from, to madeRead, status string) loggedLine {
+		return issueFallbackWarning(fallback, from, to, status)
 	}
 	refused := func(status int, code string) func(error) bool {
 		return func(err error) bool {
@@ -450,27 +462,27 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	}{
 		{name: "a. a Dispatch with the row read", answers: []issueRowAnswer{rowBody}, requests: []madeRead{row}, want: acme1},
 		{name: "b. a Dispatch without it", answers: []issueRowAnswer{queryKeyUnknown, detailV2Body}, requests: []madeRead{row, detailV2},
-			want: acme1, warns: []loggedLine{warned("400 QUERY_KEY_UNKNOWN", "GET /api/v2/issues/ACME-1")}},
+			want: acme1, warns: []loggedLine{warned(row, detailV2, "400 Bad Request")}},
 		{name: "c. an issue that does not exist", answers: []issueRowAnswer{issueNotFound}, requests: []madeRead{row},
 			fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 		{name: "d. an issue that does not exist, on a Dispatch without the row read", answers: []issueRowAnswer{queryKeyUnknown, issueNotFound},
 			requests: []madeRead{row, detailV2}, fails: refused(http.StatusNotFound, IssueNotFound), missing: true,
-			warns: []loggedLine{warned("400 QUERY_KEY_UNKNOWN", "GET /api/v2/issues/ACME-1")}},
+			warns: []loggedLine{warned(row, detailV2, "400 Bad Request")}},
 		{name: "e. a Dispatch with no /api/v2", answers: []issueRowAnswer{noRouteV1, noRouteV1, detailV1Body},
 			requests: []madeRead{row, detailV2, detailV1}, want: acme1,
-			warns: []loggedLine{warned("404 NOT_FOUND", "GET /api/v2/issues/ACME-1"), warned("404 NOT_FOUND", "GET /api/v1/issues/ACME-1")}},
+			warns: []loggedLine{warned(row, detailV2, "404 Not Found"), warned(detailV2, detailV1, "404 Not Found")}},
 		{name: "f. an issue that does not exist, on a Dispatch with no /api/v2", answers: []issueRowAnswer{noRouteV1, noRouteV1, notFoundV1},
 			requests: []madeRead{row, detailV2, detailV1}, fails: refused(http.StatusNotFound, "NOT_FOUND"), missing: true,
-			warns: []loggedLine{warned("404 NOT_FOUND", "GET /api/v2/issues/ACME-1"), warned("404 NOT_FOUND", "GET /api/v1/issues/ACME-1")}},
+			warns: []loggedLine{warned(row, detailV2, "404 Not Found"), warned(detailV2, detailV1, "404 Not Found")}},
 		{name: "g. a /api/v2 router's 404", answers: []issueRowAnswer{noRouteV2, detailV2Body}, requests: []madeRead{row, detailV2},
-			want: acme1, warns: []loggedLine{warned("404 NO_ROUTE", "GET /api/v2/issues/ACME-1")}},
+			want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
 		{name: "h. a codeless 404 from a proxy",
 			answers:  []issueRowAnswer{{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"}, detailV2Body},
-			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned("404", "GET /api/v2/issues/ACME-1")}},
+			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
 		{name: "i. a credential the row read refuses",
 			answers: []issueRowAnswer{{status: http.StatusForbidden, contentType: "application/json",
 				body: `{"code":"OAUTH_SCOPE_REQUIRED","error":"this read needs a scope the credential does not hold"}`}, detailV2Body},
-			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned("403 OAUTH_SCOPE_REQUIRED", "GET /api/v2/issues/ACME-1")}},
+			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned(row, detailV2, "403 Forbidden")}},
 		{name: "j. an outage", answers: []issueRowAnswer{{status: http.StatusServiceUnavailable, contentType: "application/json", body: `{"error":"maintenance"}`}},
 			requests: []madeRead{row}, fails: refused(http.StatusServiceUnavailable, "")},
 		{name: "k. a rate limit",
@@ -535,6 +547,26 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a wrapped client supplies its own issue row", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("the wrapped client sent an unexpected %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer server.Close()
+		httpClient := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+		client := issueRowOverride{HTTPClient: httpClient}
+
+		got, path, err := ReadIssueRowWithPath(t.Context(), client, "ACME-1")
+		if err != nil || got.Key != "ACME-1" || path != "" {
+			t.Errorf("issue row = %#v, path = %q, error = %v; want the wrapper's row without an HTTP path", got, path, err)
+		}
+	})
+}
+
+type issueRowOverride struct{ *HTTPClient }
+
+func (issueRowOverride) IssueRow(_ context.Context, key string) (Issue, error) {
+	return Issue{Key: key}, nil
 }
 
 func TestTheClientNamesItself(t *testing.T) {
@@ -782,96 +814,6 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	if written.Key != "LEGION-4" || written.Status != "testing" || written.LastSeq != 12 || written.Parent == nil || *written.Parent != "LEGION-1" ||
 		!written.HandedOver || written.ResolvedRepo != "acme/widgets" || len(written.BlockedBy) != 1 || written.Claim != nil || written.ClaimUnread {
 		t.Fatalf("written issue = %#v, want LEGION-4 as the PATCH answered it, at sequence 12", written)
-	}
-}
-
-func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testing.T) {
-	var refuse, foreignShape bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
-		var body map[string]json.RawMessage
-		decodeJSON(t, r, &body)
-		field, sent := body["refuse_open_foreign_children"]
-		sequence := body["expected_sequence"]
-		switch {
-		case string(body["status"]) == `"testing"`:
-			if sent || string(sequence) != "11" {
-				t.Fatalf("SetStatusAt sent refuse_open_foreign_children %s and expected_sequence %s, want no such field at expected_sequence 11", field, sequence)
-			}
-		case string(field) != "true" || string(body["status"]) != `"retro"` || string(sequence) != "12":
-			t.Fatalf("acceptance write = %v, want status retro with refuse_open_foreign_children true at expected_sequence 12", body)
-		}
-		switch {
-		case refuse:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			_, _ = w.Write([]byte(`{"code":"FOREIGN_CHILD_OPEN","error":"LEGION-4 has an open child of another project","issues":[{"key":"OTHR-5","project":"OTHR","status":"triage"}]}`))
-		case foreignShape:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			_, _ = w.Write([]byte(`{"code":"ISSUE_DUPLICATE","error":"a near duplicate","issues":"LEGION-9"}`))
-		default:
-			writeJSON(t, w, map[string]any{"key": "LEGION-4", "status": "retro", "last_seq": 13})
-		}
-	}))
-	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-
-	if _, err := client.SetStatusAt(context.Background(), Issue{Key: "LEGION-4", LastSeq: 11}, "testing"); err != nil {
-		t.Fatalf("set status: %v", err)
-	}
-	read := AcceptanceWrite{Key: "accept-1", Issue: "LEGION-4", Status: "retro", Sequence: 12}
-	written, err := client.SetAcceptanceStatus(context.Background(), read)
-	if err != nil || written.Status != "retro" || written.LastSeq != 13 {
-		t.Fatalf("acceptance write = %#v, %v; want retro at sequence 13", written, err)
-	}
-	refuse = true
-	_, err = client.SetAcceptanceStatus(context.Background(), read)
-	children, open := ForeignChildrenOpen(err)
-	if !open || len(children) != 1 || children[0] != (ForeignChild{Key: "OTHR-5", Project: "OTHR", Status: "triage"}) {
-		t.Fatalf("the refused acceptance write = %v, children %#v, want FOREIGN_CHILD_OPEN naming OTHR-5 (OTHR, triage)", err, children)
-	}
-	refuse, foreignShape = false, true
-	_, err = client.SetAcceptanceStatus(context.Background(), read)
-	var refusal *Error
-	if _, open := ForeignChildrenOpen(err); open || !errors.As(err, &refusal) || refusal.Code != "ISSUE_DUPLICATE" || refusal.Message != "a near duplicate" || len(refusal.Issues) != 0 {
-		t.Fatalf("another refusal carrying an issues list = %#v, want ISSUE_DUPLICATE with its message and no children", err)
-	}
-}
-
-func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *testing.T) {
-	var body string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		_, _ = w.Write([]byte(body))
-	}))
-	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	read := AcceptanceWrite{Key: "close-1", Issue: "LEGION-4", Status: "done", Sequence: 12}
-
-	body = `{"code":"PARENT_STATUS_CONFLICT","error":"this change would leave a parent's status out of line with its children's.","issues":[` +
-		`{"key":"OTHR-5","title":"Tidal gauge","status":"icebox","relation":"child"},` +
-		`{"key":"LEGION-6","title":"Ledger","status":"in_progress","relation":"child"},` +
-		`{"key":"OTHR-8","title":"Tide table","status":"todo","relation":"descendant"},` +
-		`{"key":"OTHR-1","title":"Billing","status":"backlog","relation":"parent"}]}`
-	_, err := client.SetAcceptanceStatus(context.Background(), read)
-	children, open := ForeignChildrenOpen(err)
-	if want := []ForeignChild{
-		{Key: "OTHR-5", Project: "OTHR", Status: "icebox"}, {Key: "LEGION-6", Project: "LEGION", Status: "in_progress"},
-		{Key: "OTHR-8", Project: "OTHR", Status: "todo"},
-	}; !open || !slices.Equal(children, want) {
-		t.Fatalf("the acceptance write the parent status rule refused = %v, children %#v (open %v), want %#v", err, children, open, want)
-	}
-
-	body = `{"code":"PARENT_STATUS_CONFLICT","error":"this change would leave a parent's status out of line with its children's.","issues":[` +
-		`{"key":"OTHR-1","title":"Billing","status":"backlog","relation":"parent"}]}`
-	read.Status = "retro"
-	_, err = client.SetAcceptanceStatus(context.Background(), read)
-	var refusal *Error
-	if _, open := ForeignChildrenOpen(err); open || !errors.As(err, &refusal) || refusal.Code != ParentStatusConflict || len(refusal.Issues) != 0 {
-		t.Fatalf("a parent status refusal naming its parent alone = %#v, want PARENT_STATUS_CONFLICT with no children", err)
 	}
 }
 
@@ -2047,22 +1989,6 @@ func clientWrites() []clientWrite {
 				return err
 			},
 			body: `{"status":"in_progress","expected_sequence":12,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
-		},
-		{
-			method: "SetAcceptanceStatus", route: "PATCH /api/v1/issues/OTHER-7",
-			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.SetAcceptanceStatus(ctx, AcceptanceWrite{Key: "accept-7", Issue: "OTHER-7", Status: "retro", Sequence: 12})
-				return err
-			},
-			body: `{"status":"retro","expected_sequence":12,"refuse_open_foreign_children":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
-		},
-		{
-			method: "SetStatusMarked", route: "POST /api/v2/issues/OTHER-7/status-writes",
-			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.SetStatusMarked(ctx, Issue{Key: "OTHER-7", Status: "testing", LastSeq: 12}, "todo", "0193a5c2-7d4e-7f10-9b2c-3d4e5f6a7b8c", 0)
-				return err
-			},
-			body: `{"status":"todo","expected_sequence":12,"write_id":"0193a5c2-7d4e-7f10-9b2c-3d4e5f6a7b8c","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "ReleaseClaim", route: "DELETE /api/v1/issues/OTHER-7/claim",

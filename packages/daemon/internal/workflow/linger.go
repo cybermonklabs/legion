@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,14 +17,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
-	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
+func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, nativeRetros ...claim.Token) error {
+	return e.leaveCutting(ctx, tx, issue, status, by, true, nativeRetros...)
+}
+
+func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool, nativeRetros ...claim.Token) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by, cutsTurn, nativeRetros); err != nil {
 		return err
 	}
 	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
-func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool, nativeRetros []claim.Token) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
 		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
@@ -46,6 +51,11 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
 		return err
+	}
+	if record.VerificationParked(issue) {
+		if err := e.resumeChecks(ctx, tx, issue); err != nil {
+			return err
+		}
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() {
@@ -79,7 +89,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return err
 		}
-		if err := e.beginLinger(ctx, tx, issue, status, plan, by); err != nil {
+		if err := e.beginLinger(ctx, tx, issue, status, plan, by, cutsTurn, nativeRetros...); err != nil {
 			return err
 		}
 		if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -120,7 +130,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	op := record.SuperviseOp("suspend")
+	op := record.SuperviseOp("end_session")
 	if status == "done" {
 		op = "issue_close"
 	}
@@ -129,51 +139,59 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	podFree := len(retro) == 0
-	var checking []claim.Token
-	if e.checkRole() != "" {
+	var checking claim.Token
+	if len(merges) > 0 && e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		for _, check := range checks {
-			if !check.Open() || !check.CanRunIn(issue) {
-				continue
+		task, err := e.mergingTask(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
+		if checking, err = checkWorker(ctx, e.store, tx, issue, next); err != nil {
+			return err
+		}
+		if checking != "" {
+			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
+			for _, pr := range merges {
+				merge := e.mergeOf(issue, *pr)
+				podFree = podFree && slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
+					return e.checkStands(issue, check, merge)
+				})
 			}
-			worker, err := checkWorker(ctx, e.store, tx, issue, check)
+		}
+	}
+	if status != "done" && e.checkRole() != "" {
+		merged := pr != nil && pr.State == record.PullRequestMerged
+		if !merged {
+			set, err := e.pullRequestSet(ctx, tx, issue.Key)
 			if err != nil {
 				return err
 			}
-			checking = spareClaim(checking, worker)
+			merged = slices.ContainsFunc(set, func(row record.PullRequest) bool { return row.State == record.PullRequestMerged })
 		}
-		podFree = podFree && len(checking) == 0
-		for _, pr := range merges {
-			merge := e.mergeOf(issue, *pr)
-			if slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, merge) }) {
-				continue
+		if merged {
+			open, err := e.store.NewestOpenProductionCheck(ctx, tx, issue.Key)
+			if err != nil {
+				return err
 			}
-			podFree = false
-			task := pr.Task
-			if task == "" {
-				if task, err = e.mergingTask(ctx, tx, issue); err != nil {
+			if open != nil {
+				if checking, err = checkWorker(ctx, e.store, tx, issue, *open); err != nil {
 					return err
 				}
+				if checking != "" {
+					podFree = false
+				}
 			}
-			next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
-			worker, err := checkWorker(ctx, e.store, tx, issue, next)
-			if err != nil {
-				return err
-			}
-			checking = spareClaim(checking, worker)
 		}
 	}
-	spared := slices.Clone(retro)
-	for _, worker := range checking {
-		spared = spareClaim(spared, worker)
-	}
-	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
+	spared := spareClaim(slices.Clone(retro), checking)
+	if err := e.everyClaim(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking...); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -391,7 +409,7 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
 		return err
 	}
-	return e.leave(ctx, tx, root, root.Status, "Legion's admission")
+	return e.leaveCutting(ctx, tx, root, root.Status, "Legion's admission", !root.HandedOver)
 }
 
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
@@ -546,7 +564,7 @@ func changedInRun(made time.Time, own bool, issue record.Issue, run *record.RunR
 		return true
 	}
 	if run == nil {
-		return own || !closableAtPhase(issue.Phase)
+		return own || issue.Phase != phase.Admitted && issue.Phase != phase.AwaitingPerson
 	}
 	return !madeBeforeStart(made, run.StartedAt)
 }
@@ -834,7 +852,46 @@ func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
 }
 
-func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
+func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, root record.Issue, retros []intake.TaskCloseRetro) ([]claim.Token, error) {
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		return nil, err
+	}
+	var kept []claim.Token
+	for _, retro := range retros {
+		if retro.Issue != root.Key {
+			continue
+		}
+		var token claim.Token
+		err := tx.QueryRow(ctx, `
+			select c.token
+			from task_agent_launches l
+			join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
+			join issues i on i.key = team.issue
+			join claims c on c.token = l.claim_token and c.issue = i.key
+			left join pending_task_deliveries d on d.claim_token = c.token
+			where l.issue = $1 and c.tree = $1 and c.project = $2
+			  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
+			  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
+			  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')
+			  and c.generation = l.process_generation and c.process_ended_generation is distinct from c.generation
+			  and c.locator = l.process_locator
+			  and (d.claim_token is null or (d.delivery_id = l.binding_id::text and
+			       d.task_launch @> jsonb_build_object('delivery_id', d.delivery_id, 'issue', l.issue, 'task', l.task_key,
+			           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))`,
+			root.Key, project, retro.Task, retro.Attempt, retro.Launch, retro.TeamRun, retro.Session).Scan(&token)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		kept = spareClaim(kept, token)
+	}
+	return kept, nil
+}
+
+func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string, cutsTurn bool, nativeRetros ...claim.Token) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
@@ -871,10 +928,14 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			}
 			spared[member.Key] = spareClaim(spared[member.Key], worker)
 		}
-		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
+		keep := spared[member.Key]
+		if member.Key == root.Key {
+			keep = slices.Concat(keep, nativeRetros)
+		}
+		if err := e.everyClaim(ctx, tx, member, "end_session", cutsTurn, fmt.Sprintf("the tree of %s lingers", root.Key), keep...); err != nil {
 			return err
 		}
-		if len(spared[member.Key]) > 0 {
+		if len(keep) > 0 {
 			continue
 		}
 		if err := e.enqueue(ctx, tx, member.Key, record.IssueSuspend{
@@ -976,7 +1037,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		return intake.Result{}, err
 	}
 	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
-		return e.suspendAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
+		return e.endArchitectAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
 	}
 	open, err := e.checksTheLingerWaitsOn(ctx, tx, issue.Tree)
 	if err != nil {
