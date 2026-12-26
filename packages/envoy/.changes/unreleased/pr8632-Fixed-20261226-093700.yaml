@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The infrastructure module declares the AWS credentials dependency used by its seed
+  tests as direct, so the workspace import checksum check accepts the module files.
+time: 2026-12-26T09:37:00Z
+custom:
+  Issue: pr8632
