@@ -34,7 +34,6 @@ type Inputs struct {
 	Experiments  []config.Experiment
 	Claims       []supervise.Claim
 	ClaimsOf     func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
-	Stranded     []supervise.Claim
 	Reports      map[claim.Token]capabilities.Report
 	Wakes        []api.WakeWaiting
 	Now          time.Time
@@ -329,8 +328,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			waitPR := roundPullRequest(set, merge)
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
-			var merging string
-			var merges, mergingRead bool
+			var merging, verifying string
+			var merges, mergingRead, verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
@@ -339,17 +338,23 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
-				if view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying) {
+				if view.Tasks[i].Wait == string(record.StepWaitVerifying) {
+					if !verifyingRead {
+						verifying, verifies = (&record.StoredPlan{Tasks: tasks}).VerifyingTask()
+						verifyingRead = true
+					}
+					if verifies {
+						view.Tasks[i].WaitsFor = &api.AgentStepView{Task: verifying}
+					}
+				}
+				if view.Tasks[i].MergeWait != nil {
 					if !mergingRead {
 						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
 						mergingRead = true
 					}
-				}
-				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && merges {
-					view.Tasks[i].WaitsFor = &api.AgentStepView{Task: merging}
-				}
-				if view.Tasks[i].MergeWait != nil && merges && task.Task == merging {
-					view.MergeWait = view.Tasks[i].MergeWait
+					if merges && task.Task == merging {
+						view.MergeWait = view.Tasks[i].MergeWait
+					}
 				}
 			}
 		}
@@ -449,7 +454,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
 		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
-		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims,
 	})
 	projected.Admission.Slots = &reading
 	for key, holder := range holders {
@@ -478,7 +483,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		projected.Issues[issue.Key] = view
 	}
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, in.Stranded, rows, facts)
+	whyStates(&projected, own, running, rows, facts)
 	for _, issue := range own {
 		view, shown := projected.Issues[issue.Key]
 		if !shown {
