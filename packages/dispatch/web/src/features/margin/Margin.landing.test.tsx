@@ -1514,6 +1514,23 @@ test("a passive host swap on Threads keeps the same margin Thread without focusi
   }
 });
 
+test("pressing Back and reopening the same phone margin Thread focuses Reply", async () => {
+  const fixture = await closeFixture("Thread", { path: "/issues/CORE-1/threads" });
+  try {
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    expect(fixture.dialog.isConnected).toBe(false);
+
+    const card = await screen.findByTestId(`margin-comment-${comment.id}`);
+    await fixture.user.click(within(card).getByRole("button", { expanded: false }));
+    const reopened = screen.getByRole("dialog", { name: "Thread" });
+    const reply = within(reopened).getByRole("textbox", { name: "Reply" });
+    await nextFrame();
+    expect(document.activeElement).toBe(reply);
+  } finally {
+    fixture.restore();
+  }
+});
+
 test("an automatic move to Inbox during a stored host swap closes a Thread inside Details without returning focus", async () => {
   const fixture = await closeFixture("Thread", {
     inDetails: true,
