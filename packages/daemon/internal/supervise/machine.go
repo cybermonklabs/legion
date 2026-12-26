@@ -2635,20 +2635,34 @@ func (m *Machine) startFresh(ctx context.Context, token string, a *admission, ca
 		}
 		m.forget(abandoned)
 		m.lostCause = cause
+	}
+	tellLost := func() {
 		if m.deps.SessionLost != nil {
 			m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
 		}
 	}
 	// The forgetting of the lost session is a write, so it runs outside the runtime's start, like
 	// any launch write: the start is admitted (a gate refusal keeps the session, as the fresh
-	// fallback a gate refuses keeps its old session), the forget is persisted, and only then the
-	// process starts. A refusal after admission, such as a pod round's, leaves the session forgotten.
+	// fallback a gate refuses keeps its old session), the forget is written, and only then the
+	// process starts. A refusal after admission, such as a pod round's, leaves the session
+	// forgotten. The report of the lost session waits for the write after this one, the launching
+	// write of the start itself, so a reader hears of it once the fresh start is under way.
 	if err := m.admitOnce(ctx, a); err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, m.denied(ctx, err)
 	}
 	forget()
+	// A changed role profile tells its forget with the forget's own write: that claim keeps running
+	// its old session until the write lands, so a reader that sees the write sees the report with it.
+	// Every other cause lost its session already, and its report waits for the launching write of the
+	// start itself.
+	if cause == SessionLossProfileChanged {
+		tellLost()
+	}
 	if err := m.persist(ctx); err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
+	}
+	if cause != SessionLossProfileChanged {
+		tellLost()
 	}
 	m.rememberSpawnSpec(&spec)
 	loc, err := m.spawn(ctx, a, spec, nil)
