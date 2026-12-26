@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const codexLifecycleReceiptTimeout = 30 * time.Second
@@ -20,7 +22,7 @@ type codexRoleInput struct {
 
 func startCodexLifecycle(ctx context.Context, env []string, dir, bun, entry, codex string) (io.WriteCloser, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(ctx, bun, entry, "lifecycle", codex)
+	cmd := exec.CommandContext(ctx, bun, runtime.CodexRoleArgs(entry, "lifecycle", codex)...)
 	cmd.Env, cmd.Dir = env, dir
 	in, err := cmd.StdinPipe()
 	if err != nil {

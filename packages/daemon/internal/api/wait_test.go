@@ -334,7 +334,8 @@ func TestCodexWaitNewsExemptsOnlyIssuedUpdateAskKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	unissued := record.UpdateAskKey(token, 72, at)
-	if kept, err := store.PublishedNoticeKeyKept(ctx, pool, unissued); err != nil || kept || !record.IsUpdateAskKey(token, unissued) {
+	_, valid := record.CanonicalUpdateAskKey(token, unissued)
+	if kept, err := store.PublishedNoticeKeyKept(ctx, pool, unissued); err != nil || kept || !valid {
 		t.Fatalf("the control key %q must be valid and unissued, got kept %t, error %v", unissued, kept, err)
 	}
 	const forwarded = "envoy.role.forward."
