@@ -9,16 +9,6 @@
           "encoded": "{\"v\":1,\"kind\":\"mark\",\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"actor\":\"actor-7\",\"n\":3,\"binding_generation\":2}"
         },
         {
-          "name": "an empty host, kept as given",
-          "subject": "notifications.envoy.mark.owner.legion.ses_mark_a",
-          "encoded": "{\"v\":1,\"kind\":\"mark\",\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"actor\":\"actor-7\",\"n\":3,\"binding_generation\":2,\"host\":\"\"}"
-        },
-        {
-          "name": "an empty title, kept as given",
-          "subject": "notifications.envoy.mark.owner.legion.ses_mark_a",
-          "encoded": "{\"v\":1,\"kind\":\"mark\",\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"actor\":\"actor-7\",\"n\":3,\"binding_generation\":2,\"title\":\"\"}"
-        },
-        {
           "name": "a mark with a host and a title",
           "subject": "notifications.envoy.mark.owner.legion.ses_mark_a",
           "encoded": "{\"v\":1,\"kind\":\"mark\",\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"actor\":\"actor-7\",\"n\":3,\"binding_generation\":2,\"host\":\"devbox-1\",\"title\":\"Fix the flaky test\"}"
@@ -119,6 +109,13 @@
           "reason": "not UTF-8"
         },
         {
+          "name": "an empty title",
+          "subject": "notifications.envoy.mark.owner.legion.ses_mark_a",
+          "encoded": "{\"v\":1,\"kind\":\"mark\",\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"actor\":\"actor-7\",\"n\":3,\"binding_generation\":2,\"title\":\"\"}",
+          "field": "title",
+          "reason": "title is empty"
+        },
+        {
           "name": "N of 0",
           "subject": "notifications.envoy.mark.owner.legion.ses_mark_a",
           "encoded": "{\"v\":1,\"kind\":\"mark\",\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"actor\":\"actor-7\",\"n\":0,\"binding_generation\":2}",
@@ -186,14 +183,6 @@
         {
           "name": "a title and a host holding every byte below 0x20 and 0x7f",
           "encoded": "{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"host\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\",\"title\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}"
-        },
-        {
-          "name": "an empty host, kept as given",
-          "encoded": "{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"host\":\"\",\"visibility\":{\"projects\":[]},\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}"
-        },
-        {
-          "name": "an empty title, kept as given",
-          "encoded": "{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"title\":\"\",\"visibility\":{\"projects\":[]},\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}}"
         },
         {
           "name": "an empty project list",
@@ -955,12 +944,6 @@
           "reason": "unknown version 2"
         },
         {
-          "name": "a message of kind marked_mail_rewake, the id word of a re-store",
-          "encoded": "{\"v\":1,\"marked_mail_rewake\":{\"session\":\"ses_mark_a\",\"oldest_waiting_at\":\"2026-12-24T10:00:00.123456789Z\"}}",
-          "field": "",
-          "reason": "a lane message of no form"
-        },
-        {
           "name": "a planted second value",
           "encoded": "{\"v\":1,\"marked_mail\":{\"session\":\"ses_mark_a\",\"oldest_waiting_at\":\"2026-12-24T10:00:00.123456789Z\"}}{\"v\":1}",
           "field": "",
@@ -1104,29 +1087,39 @@
     "Held": {
       "valid": [
         {
-          "name": "the empty marker",
-          "encoded": "",
+          "name": "a held session",
+          "encoded": "{\"held_at\":\"2026-12-24T10:05:30Z\"}"
+        },
+        {
+          "name": "a held session at every bound",
+          "encoded": "{\"held_at\":\"2026-12-24T23:59:59.999999999Z\"}",
           "largest": true
         }
       ],
       "refused": [
         {
-          "name": "an empty JSON object",
+          "name": "no time",
           "encoded": "{}",
-          "field": "",
-          "reason": "not the empty marker"
+          "field": "held_at",
+          "reason": "missing field held_at"
         },
         {
-          "name": "a held_at time",
-          "encoded": "{\"held_at\":\"2026-12-24T10:05:30Z\"}",
-          "field": "",
-          "reason": "not the empty marker"
+          "name": "Go's zero time",
+          "encoded": "{\"held_at\":\"0001-01-01T00:00:00Z\"}",
+          "field": "held_at",
+          "reason": "held_at is not a canonical RFC 3339 time in UTC"
         },
         {
-          "name": "one space",
-          "encoded": " ",
+          "name": "an unknown field",
+          "encoded": "{\"held_at\":\"2026-12-24T10:05:30Z\",\"x\":1}",
+          "field": "x",
+          "reason": "unknown field x"
+        },
+        {
+          "name": "a planted second value",
+          "encoded": "{\"held_at\":\"2026-12-24T10:05:30Z\"}{\"v\":1}",
           "field": "",
-          "reason": "not the empty marker"
+          "reason": "not one JSON value"
         }
       ]
     },
@@ -1170,67 +1163,6 @@
         {
           "name": "a planted second value",
           "encoded": "{\"stream_id\":\"MARKS8d4Zp\"}{\"v\":1}",
-          "field": "",
-          "reason": "not one JSON value"
-        }
-      ]
-    },
-    "FanoutIdentityRecord": {
-      "valid": [
-        {
-          "name": "envoy_fanout's identity alone",
-          "encoded": "{\"stream_id\":\"FANOUT5c2W\"}"
-        },
-        {
-          "name": "with the envoy_session_marks identity that partition 0 wrote it under",
-          "encoded": "{\"stream_id\":\"FANOUT5c2W\",\"marks_stream_id\":\"MARKS8d4Zp\"}"
-        },
-        {
-          "name": "both identities at every bound",
-          "encoded": "{\"stream_id\":\"{{x*64}}\",\"marks_stream_id\":\"{{z*64}}\"}",
-          "largest": true
-        }
-      ],
-      "refused": [
-        {
-          "name": "a marks_stream_id of 65 characters",
-          "encoded": "{\"stream_id\":\"FANOUT5c2W\",\"marks_stream_id\":\"{{x*65}}\"}",
-          "field": "marks_stream_id",
-          "reason": "marks_stream_id is not a stream identity"
-        },
-        {
-          "name": "a marks_stream_id holding a space",
-          "encoded": "{\"stream_id\":\"FANOUT5c2W\",\"marks_stream_id\":\"MARKS 8d4\"}",
-          "field": "marks_stream_id",
-          "reason": "marks_stream_id is not a stream identity"
-        },
-        {
-          "name": "an empty marks_stream_id",
-          "encoded": "{\"stream_id\":\"FANOUT5c2W\",\"marks_stream_id\":\"\"}",
-          "field": "marks_stream_id",
-          "reason": "marks_stream_id is not a stream identity"
-        },
-        {
-          "name": "a marks_stream_id that is no string",
-          "encoded": "{\"stream_id\":\"FANOUT5c2W\",\"marks_stream_id\":7}",
-          "field": "marks_stream_id",
-          "reason": "marks_stream_id is not a stream identity"
-        },
-        {
-          "name": "no stream_id",
-          "encoded": "{\"marks_stream_id\":\"MARKS8d4Zp\"}",
-          "field": "stream_id",
-          "reason": "missing field stream_id"
-        },
-        {
-          "name": "a generation field",
-          "encoded": "{\"stream_id\":\"FANOUT5c2W\",\"generation\":1}",
-          "field": "generation",
-          "reason": "unknown field generation"
-        },
-        {
-          "name": "a planted second value",
-          "encoded": "{\"stream_id\":\"FANOUT5c2W\"}{\"v\":1}",
           "field": "",
           "reason": "not one JSON value"
         }
@@ -1628,23 +1560,14 @@
       "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
       "kind": "marked_mail",
       "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "120", "97", "15"],
-      "id": "envoy-fanout:marked_mail:7bedb8a66d810a57a263ec58a622030a9e8f9fb6d8bcc6a6f3b09436f7d8d58f",
-      "distinct_from": "a first wake: the session, the lane, P and the lowest unhandled record"
+      "id": "envoy-fanout:marked_mail:7bedb8a66d810a57a263ec58a622030a9e8f9fb6d8bcc6a6f3b09436f7d8d58f"
     },
     {
-      "name": "a re-store: the id word marked_mail_rewake, the session, the lane, P and the re-wake interval's index",
-      "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
-      "kind": "marked_mail_rewake",
-      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "120", "20446"],
-      "id": "envoy-fanout:marked_mail_rewake:a69170a547800d10a3c17c23a92449d95b10a3ea8254faed1ffe4dd4c49cab70"
-    },
-    {
-      "name": "a copy wake whose lowest unhandled record equals the re-store's interval index",
+      "name": "a re-store: the session, the lane and the re-wake interval",
       "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
       "kind": "marked_mail",
-      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "120", "20446"],
-      "id": "envoy-fanout:marked_mail:7134214b2c0ff3c8a1be5774bef0197333f020bea148d77eaa67938bbc4839c7",
-      "distinct_from": "a re-store: the id word marked_mail_rewake, the session, the lane, P and the re-wake interval's index"
+      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "20446"],
+      "id": "envoy-fanout:marked_mail:6160a0aee570829c5b2874af7344922dcb10f0526cc7f4ee0ab2ec583e7a96f1"
     },
     {
       "name": "a restore wake: the owner lane, the bucket and its new identity",

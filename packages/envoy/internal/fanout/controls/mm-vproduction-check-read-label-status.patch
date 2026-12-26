@@ -1,0 +1,15 @@
+Control mm-vproduction-check-read-label-status of marks-v-production (5): a check mode that gives the label step, which makes no request, an http_status.
+It must fail TestTheCheckReadModeExitsByItsSteps:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestTheCheckReadModeExitsByItsSteps$' ./fanoutcmd/
+
+--- a/packages/envoy/infra/fanoutcmd/check_read_report.go
++++ b/packages/envoy/infra/fanoutcmd/check_read_report.go
+@@ -157,7 +157,7 @@
+ 	case skipped:
+ 		step.Skipped = true
+ 	case checked:
+-		step.OK = o.ok
++		step.OK, step.HTTPStatus = o.ok, http.StatusOK
+ 	default:
+ 		return step, errors.New("label has no outcome")
+ 	}

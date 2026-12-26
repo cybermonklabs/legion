@@ -1,0 +1,15 @@
+Control mm-vproduction-wait-first-replica of marks-v-production (6): a wait-object that returns once the first replica reads 1.
+It must fail TestWaitObjectWaitsForEveryReplica, then TestMarksVProductionObject:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestWaitObjectWaitsForEveryReplica$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/wait.go
++++ b/packages/envoy/internal/fanout/turnon/wait.go
+@@ -50,7 +50,7 @@
+ 		return nil, err
+ 	}
+ 	var waiting []string
+-	for _, t := range targets {
++	for _, t := range targets[:1] {
+ 		instance := t.Labels[instanceLabel]
+ 		i := slices.IndexFunc(series, func(s Sample) bool { return s.Labels[instanceLabel] == instance })
+ 		switch {

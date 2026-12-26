@@ -1,7 +1,7 @@
 Control mm-vcopy-cr20-no-gate-while-held of copy-rules CR20: the owner records no gate while one of its
 sessions is held, so one unreadable key keeps marks-reconciled unwritten.
 It must fail TestAnUnreadableSessionKeyHoldsOnlyItsSession:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSession$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSession' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go
