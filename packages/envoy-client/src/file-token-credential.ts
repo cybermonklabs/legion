@@ -30,7 +30,7 @@ function readNamed(variable: string, filePath: string): string {
   }
 }
 
-function tokenIn(filePath: string): string {
+export function tokenIn(filePath: string): string {
   const token = readNamed(TOKEN_FILE_VAR, filePath).trim();
   if (token === "") {
     throw new Error(
@@ -45,14 +45,14 @@ function tokenIn(filePath: string): string {
   return holdSecret(token);
 }
 
-async function keyIn(filePath: string): Promise<DpopKey> {
+export async function keyIn(filePath: string, now?: () => number): Promise<DpopKey> {
   const pem = readNamed(DPOP_KEY_FILE_VAR, filePath).trim();
   if (!PKCS8_PEM.test(pem)) {
     throw new Error(
       `${DPOP_KEY_FILE_VAR} names ${filePath}, which does not hold one P-256 private key in PKCS#8 PEM`
     );
   }
-  return await importDpopKey(pem, `${DPOP_KEY_FILE_VAR}'s key ${filePath}`);
+  return await importDpopKey(pem, `${DPOP_KEY_FILE_VAR}'s key ${filePath}`, now);
 }
 
 export function fileTokenCredential(

@@ -9,6 +9,52 @@ phase worker or the controller with — is the separate plugin `@sjawhar/pi-legi
 beside this one in a Legion deployment; it reaches this plugin through the in-process interface
 described in `packages/pi-shared/src/interface.ts`.
 
+## Actor session storage
+
+An Agent Substrate actor can save and reopen its own Oh My Pi session over HTTPS.
+Set these variables in the actor's environment, not in Oh My Pi settings:
+
+```dotenv
+OMP_SESSION_STORAGE=module
+OMP_SESSION_STORAGE_MODULE=/opt/legion/pi-envoy/dist/session-front-door.js
+OMP_SESSION_FRONT_DOOR_URL=https://sessions.internal.example
+OMP_SESSION_HOLDER_FILE=/run/omp-session/holder
+```
+
+Use the HTTPS origin from the deployment. The actor supplies its Cipher access token
+and its P-256 proof key through `DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`.
+The provider reads both files on every request, verifies the server certificate, and refuses redirects.
+The provider writes the holder file with mode `0600` before claiming the lease.
+It renews the lease every ten seconds. A transport outage leaves pending entries with Oh My Pi.
+
+The provider stages uploads and restores images in 4 MiB pages. Bounded-memory restore requires
+an Oh My Pi host with `SessionBlobTier.readToFile`. A host without that method uses its whole-image
+callback. This module does not change the engineering pod's direct database path.
+
+The worker image and `npm install -g @sjawhar/pi-envoy` supply three commands:
+
+- `omp-session-store-lease-check --session <id>` checks the exact holder from the holder file.
+  Exit `0` confirms a live lease. Exit `3` means the lease is not confirmed. Exit `4` means no
+  answer from the store or Cipher. Exit `2` means a usage or configuration error.
+- `omp-session-store-canary --session <id>` reads the assigned transcript and checks that a
+  request without proof is refused. Repeat `--refuse-dial <host:port>` for each blocked database
+  address. Use `--disposable` only on staging to exercise a write, read and removal.
+  `--unauthenticated` makes one credential-free request and reports its HTTP status or transport error.
+- `omp-session-store-check --help` lists the staging verification command's inputs.
+  It writes JSON results without credentials or transcript content. It refuses production.
+  For a peer boundary check, set `OMP_SESSION_STORE_EXPECTED_OWNER` and `OMP_SESSION_STORE_EXPECTED_DATABASE` from the fixture configuration.
+  Pass a hash the peer can read as `--unassigned <hash>`.
+  Run the historical unassigned-row check separately, without peer options.
+  Run `--checks alternate --path <path>` on an assigned disposable transcript.
+  The check appends a blank line while holding each lease. It does not change the session header.
+
+The manually dispatched `Session Store Provider Fault Image` workflow accepts `fixture=staging`.
+Use the digest in its summary to copy `/session-front-door-fault-fullbuffer.js` into the isolated
+restore check. The fault module requires the staging store. It is not part of the worker image
+or plugin package.
+
+## Envoy messaging
+
 A topic subscription is an interest registered with the listener, which filters the session's own
 durable consumer on it; the session's NATS connection holds one subject, the relay the listener
 serves that consumer on. A role claim is

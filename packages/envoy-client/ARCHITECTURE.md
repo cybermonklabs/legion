@@ -16,6 +16,11 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
 
+- Actor session storage: the provider uses only the runtime's Cipher token and proof key files.
+  It uses the host's storage and error classes rather than importing the host.
+  The server checks the same lease row the SQL store uses before changing a session or its image references.
+  Appends keep their operation identifier through transport retries. Image bytes travel in 4 MiB pages.
+
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 
 It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host package.

@@ -1114,6 +1114,11 @@ RUN if printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; then \
         printf '%s\n' "$LEGION_REVISION" > "$dir/build-commit" && chmod 0444 "$dir/build-commit"; \
       done; \
     fi
+RUN set -eu; \
+    for command in omp-session-store-lease-check omp-session-store-canary omp-session-store-check; do \
+      test -x "/opt/legion/pi-envoy/bin/$command"; \
+      ln -s "../pi-envoy/bin/$command" "/opt/legion/bin/$command"; \
+    done
 USER 1000:1000
 ARG JJ_TOOL
 RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
@@ -1203,6 +1208,10 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
     rm /tmp/dispatch-help; \
+    test -r /opt/legion/pi-envoy/dist/session-front-door.js; \
+    omp-session-store-lease-check --help; \
+    omp-session-store-canary --help; \
+    omp-session-store-check --help; \
     agent_secrets="$(command -v agent-secrets)"; test "$agent_secrets" = /opt/legion/bin/agent-secrets; \
     harness="$(command -v legion-harness)"; test "$harness" = /opt/legion/bin/legion-harness; \
     "$harness" run --help >/dev/null; \

@@ -56,14 +56,14 @@ function signedJws(
   return `${signingInput}.${signature.toString("base64url")}`;
 }
 
-function dpopKey(privateKey: KeyObject, publicJwk: JWK): DpopKey {
+function dpopKey(privateKey: KeyObject, publicJwk: JWK, now: () => number = Date.now): DpopKey {
   const header = { typ: "dpop+jwt", alg: ALGORITHM, jwk: publicJwk };
   const signed = (htm: string, htu: string, nonce?: string, accessToken?: string): string => {
     const claims: Record<string, string | number> = {
       jti: randomUUID(),
       htm,
       htu,
-      iat: Math.floor(Date.now() / 1000),
+      iat: Math.floor(now() / 1000),
     };
     if (nonce !== undefined && nonce !== "") claims["nonce"] = nonce;
     if (accessToken !== undefined && accessToken !== "") {
@@ -116,9 +116,13 @@ function pkcs8Key(pkcs8Pem: string, name: string): KeyObject {
   }
 }
 
-export async function importDpopKey(pkcs8Pem: string, name: string): Promise<DpopKey> {
+export async function importDpopKey(
+  pkcs8Pem: string,
+  name: string,
+  now?: () => number
+): Promise<DpopKey> {
   const privateKey = pkcs8Key(pkcs8Pem, name);
-  return dpopKey(privateKey, publicJwkOf(privateKey, name));
+  return dpopKey(privateKey, publicJwkOf(privateKey, name), now);
 }
 
 export const SESSION_PROOF_TYPE = "agent-secrets-proof+jwt";

@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  The plugin packages the actor's HTTPS session provider, an exact-holder lease check, a read-only canary, and a staging check command.

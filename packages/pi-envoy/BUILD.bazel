@@ -22,6 +22,7 @@ _SRCS = glob(
 _PACK_DATA = _SRCS + [
     "README.md",
     "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:session_front_door",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
     "//scripts:bundled-dependencies.ts",
@@ -189,7 +190,10 @@ bun_test(
     size = "small",
     srcs = ["scripts/prepack.test.ts"],
     bun_args = _TIMEOUT,
-    data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
+    data = _TEST_DATA + _PACKS + [
+        "//packages/envoy-client:session_front_door_tests",
+        "//scripts/e2e/lib:pack-plugin.sh",
+    ],
     script = None,
     tools = ["tar"],
 )
