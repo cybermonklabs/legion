@@ -210,6 +210,7 @@ func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 	reconciler.Engine.store = observed
 	var refs []record.StepRef
 	var counts [3]int
+	var lineCounts [3]int
 	var seeded int
 	for i, size := range [...]int{1, 49, 200} {
 		for ; seeded < size; seeded++ {
@@ -242,10 +243,132 @@ func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 		counts[i] = meter.statements
 		t.Logf("%d standing waits: %d SQL statements in SettleFact, %s per fact", size, counts[i], elapsed)
 		assertCurrentOpenWaits(t, pool, size)
+		inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+			issues, err := observed.LiveIssues(ctx, tx, "LEGION")
+			if err != nil {
+				return err
+			}
+			meter := &waitSQLMeter{Tx: tx}
+			facts, err := record.ReadLineFacts(ctx, meter, observed, "LEGION", issues, nil)
+			if err != nil {
+				return err
+			}
+			if len(facts.DeclaredWaits) != size || len(facts.DeclaredWaitReturns) != 0 {
+				t.Fatalf("want %d standing waits and no returns, got %d and %d", size, len(facts.DeclaredWaits), len(facts.DeclaredWaitReturns))
+			}
+			for _, ref := range refs {
+				if got := facts.DeclaredWaits[ref.Issue()].ID; got != ref.Issue() {
+					t.Fatalf("wait of %s = %q, want its own declaration", ref.Issue(), got)
+				}
+			}
+			lineCounts[i] = meter.statements
+			t.Logf("%d standing waits: %d SQL statements in ReadLineFacts", size, meter.statements)
+			return nil
+		})
 	}
 	if counts[0] == 0 || counts[0] != counts[1] || counts[0] != counts[2] {
 		t.Fatalf("want a nonzero constant SQL statement count for 1, 49, and 200 waits; got %v", counts)
 	}
+	if lineCounts[0] == 0 || lineCounts[0] != lineCounts[1] || lineCounts[0] != lineCounts[2] {
+		t.Fatalf("want constant admission SQL for 1, 49, and 200 waits; got %v", lineCounts)
+	}
+}
+
+func TestAdmissionKeepsTheFirstStandingWaitOfAnIssue(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Implementing)
+	first := walkSecondAgent(t, root.Key, claim.RoleImplementer)
+	second := agentClaim(t, root.Key, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber+1))
+	runs := seedTwoImplementerTasks(t, pool, root, first, second, "work of a", "work of b")
+	for _, run := range runs {
+		id := run.Ref.Task().String()
+		seedClaimSessionAs(t, pool, run.Claim, run.Role, id)
+		seedOpenRunWait(t, pool, run, id, id)
+	}
+	other := seedWaitTester(t, pool)
+	seedOpenRunWait(t, pool, other, "outside", "ses")
+	tag, err := pool.Exec(t.Context(), `update phases set decision = '[]'::jsonb where issue = $1 and role = $2`, other.Ref.Issue(), string(other.Role))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set an undecodable phase outside the line: %s, %v", tag, err)
+	}
+	inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		facts, err := record.ReadLineFacts(ctx, tx, record.NewStore(), "OTHER", []record.Issue{root}, nil)
+		if err != nil {
+			return err
+		}
+		if len(facts.DeclaredWaits) != 0 || len(facts.DeclaredWaitReturns) != 0 {
+			t.Fatal("a different project saw a declared wait or return")
+		}
+		return nil
+	})
+	root.ReleasedForWaitAt = new(waitTesterClock())
+	check := func(want string, returned bool) {
+		t.Helper()
+		inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+			facts, err := record.ReadLineFacts(ctx, tx, record.NewStore(), root.Project, []record.Issue{root}, nil)
+			if err != nil {
+				return err
+			}
+			got, waiting := facts.DeclaredWaits[root.Key]
+			_, back := facts.DeclaredWaitReturns[root.Key]
+			if waiting != (want != "") || got.ID != want || back != returned {
+				t.Fatalf("standing wait %q (present %t), returned %t; want %q, returned %t", got.ID, waiting, back, want, returned)
+			}
+			return nil
+		})
+	}
+	check("a", false)
+	seedClaimSessionAs(t, pool, first, claim.RoleImplementer, "new-a")
+	check("b", false)
+	seedClaimSessionAs(t, pool, second, claim.RoleImplementer, "new-b")
+	check("", true)
+	root.Generation++
+	check("", false)
+}
+
+func TestAdmissionReadsTheRetroPhaseOnlyWhenTheMergeWaitNoLongerStands(t *testing.T) {
+	t.Parallel()
+	rig, root := retroAtTheMerge(t)
+	records := rig.engine.store
+	var runs []record.Run
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		runs, err = records.OpenRuns(t.Context(), tx, []string{root.Key})
+		return err
+	})
+	if len(runs) != 2 || runs[0].Ref.Kind() != record.PlaceMerge || runs[1].Ref.Kind() != record.PlaceRetro {
+		t.Fatalf("want a merge and a retro in order, got %+v", runs)
+	}
+	for _, run := range runs {
+		id := run.Ref.Kind()
+		seedClaimSessionAs(t, rig.pool, run.Claim, run.Role, id)
+		seedOpenRunWait(t, rig.pool, run, id, id)
+	}
+	tag, err := rig.pool.Exec(t.Context(), `update phases set decision = '[]'::jsonb where issue = $1`, root.Key)
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("set an undecodable phase for the retro: %s, %v", tag, err)
+	}
+	issue := issueRecord(t, rig.pool, root.Key)
+	inFactTx(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		facts, err := record.ReadLineFacts(ctx, tx, records, root.Project, []record.Issue{*issue}, nil)
+		if err != nil {
+			return fmt.Errorf("the standing merge wait should skip the retro: %w", err)
+		}
+		if got := facts.DeclaredWaits[root.Key].ID; got != record.PlaceMerge {
+			t.Fatalf("standing wait = %q, want the merger's wait", got)
+		}
+		return nil
+	})
+	seedClaimSessionAs(t, rig.pool, runs[0].Claim, runs[0].Role, "replacement")
+	inFactTx(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.ReadLineFacts(ctx, tx, records, root.Project, []record.Issue{*issue}, nil)
+		var decodeErr *json.UnmarshalTypeError
+		if !errors.As(err, &decodeErr) || decodeErr.Value != "array" {
+			t.Fatalf("after the merger changed sessions: got %v, want the retro's phase decode error", err)
+		}
+		return nil
+	})
 }
 
 func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {

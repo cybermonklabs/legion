@@ -198,7 +198,7 @@ var waitStepStandingsSQL = builtSQL(`select w.issue, w.generation, w.claim, w.at
 	stepStandsFence("w.issue", "w.generation", "w.claim", "w.at", "") + `
 	from unnest($1::text[], $2::bigint[], $3::text[], $4::text[]) as w(issue, generation, claim, at)`)
 
-func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, error) {
+func readWaitState(ctx context.Context, tx pgx.Tx, project string, runs []Run) (*waitStateRows, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
@@ -231,7 +231,7 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 	if err != nil {
 		return nil, fmt.Errorf("read the issues and roots of waiting runs: %w", err)
 	}
-	state := waitStateRows{issues: make(map[string]*Issue, len(issues))}
+	state := &waitStateRows{issues: make(map[string]*Issue, len(issues))}
 	for i := range issues {
 		state.issues[issues[i].Key] = &issues[i]
 	}
@@ -278,6 +278,14 @@ func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string,
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the sessions of waiting runs: %w", err)
+	}
+	return state, nil
+}
+
+func (s *Postgres) WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, error) {
+	state, err := readWaitState(ctx, tx, project, runs)
+	if err != nil || state == nil {
+		return nil, err
 	}
 	causes := make(map[StepRef]string)
 	for _, run := range runs {
