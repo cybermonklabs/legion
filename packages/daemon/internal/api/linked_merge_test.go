@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -44,6 +45,7 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 		{name: "existing entry no longer names the current base", review: "APPROVED", check: "SUCCESS", route: "existing-base-moved", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "existing entry disappeared", review: "APPROVED", check: "SUCCESS", route: "existing-removed", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "existing entry was replaced", review: "APPROVED", check: "SUCCESS", route: "existing-replaced", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
+		{name: "existing entry disappears while recording the dependency", review: "APPROVED", check: "SUCCESS", route: "existing-removed-during-mark", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "changes requested with passing required checks", review: "CHANGES_REQUESTED", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW", word: "CHANGES_REQUESTED"},
 		{name: "approved but a required check failed", review: "APPROVED", check: "FAILURE", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_CHECK", word: "required-build"},
 		{name: "configured required check absent", review: "APPROVED", check: "SUCCESS", route: "missing-check", status: http.StatusConflict, refusal: "REQUIRED_CHECK", word: "required-build"},
@@ -66,8 +68,9 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var submissions atomic.Int32
+			var entryRemoved atomic.Bool
 			h := newHarness(t)
-			github := linkedMergeGitHub(t, h, tc.review, tc.check, tc.route, &submissions)
+			github := linkedMergeGitHub(t, h, tc.review, tc.check, tc.route, &submissions, &entryRemoved)
 			records := record.NewStore()
 			h.handler = NewServer("127.0.0.1", 8437, Options{
 				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
@@ -121,10 +124,16 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 				}
 				decodeInto(t, minted, &grant)
 			}
-			got := h.request(http.MethodPost, linkedMergeRoute, map[string]any{
+			request := map[string]any{
 				"grantId": grant.GrantID, "issue": linkedMergeIssue, "repo": linkedMergeRepo,
 				"pullRequest": linkedMergePull, "head": linkedMergeHead,
-			}, nil)
+			}
+			var got *httptest.ResponseRecorder
+			if tc.route == "existing-removed-during-mark" {
+				got = linkedMergeWhileEntryDisappears(t, h, request, &entryRemoved)
+			} else {
+				got = h.request(http.MethodPost, linkedMergeRoute, request, nil)
+			}
 			if got.Code != tc.status {
 				t.Fatalf("request dependency merge: got HTTP %d %s, want %d", got.Code, got.Body, tc.status)
 			}
@@ -150,7 +159,7 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 			if !tc.unlinked {
 				var dependency bool
 				err := h.store.Pool().QueryRow(h.ctx, `select exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = $3)`, linkedMergeIssue, linkedMergeRepo, linkedMergePull).Scan(&dependency)
-				wantDependency := tc.status == http.StatusOK || wantWrites == 1
+				wantDependency := tc.status == http.StatusOK || wantWrites == 1 || tc.route == "existing-removed-during-mark"
 				if err != nil || dependency != wantDependency {
 					t.Errorf("persisted merge dependency = %t, %v, want %t", dependency, err, wantDependency)
 				}
@@ -158,6 +167,35 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 			assertLinkedMergeIssueStillImplements(t, h)
 		})
 	}
+}
+
+func linkedMergeWhileEntryDisappears(t *testing.T, h *harness, request map[string]any, entryRemoved *atomic.Bool) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx := testwait.Context(t)
+	tx, err := h.store.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var holder int32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid() from pull_request_links
+		where issue = $1 and repo = $2 and number = $3 for update`, linkedMergeIssue, linkedMergeRepo, linkedMergePull).Scan(&holder); err != nil {
+		t.Fatalf("lock the dependency link: %v", err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- h.requestUnsettled(http.MethodPost, linkedMergeRoute, request, nil)
+	}()
+	testwait.Eventually(t, "the dependency writer to wait on its link", func() bool {
+		var waiting bool
+		err := h.store.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`, holder).Scan(&waiting)
+		return err == nil && waiting
+	})
+	entryRemoved.Store(true)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return testwait.Receive(t, "the linked merge request to answer after the lock is released", answered)
 }
 
 type linkedMergeTestTokens struct {
@@ -205,7 +243,7 @@ func assertLinkedMergeIssueStillImplements(t *testing.T, h *harness) {
 	}
 }
 
-func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, submissions *atomic.Int32) string {
+func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, submissions *atomic.Int32, entryRemoved *atomic.Bool) string {
 	t.Helper()
 	base := "main"
 	if route == "managed-base" {
@@ -273,6 +311,9 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 					currentEntry = "null"
 				case "existing-replaced":
 					currentEntry = `{"id":"queue-entry-replacement"}`
+				}
+				if entryRemoved.Load() {
+					currentEntry = "null"
 				}
 				fmt.Fprintf(w, `{"data":{"node":{"id":"PR_5792","state":"OPEN","baseRefName":%q,"headRefOid":%q,"mergeQueueEntry":%s}}}`, target, head, currentEntry)
 				return

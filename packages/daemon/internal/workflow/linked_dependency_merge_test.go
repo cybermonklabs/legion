@@ -103,26 +103,28 @@ func TestLinkedPrerequisiteCannotDeliverATaskWithoutAnImplementer(t *testing.T) 
 func TestTransferredLinkedPrerequisiteCannotDeliverTheReceivingTask(t *testing.T) {
 	t.Parallel()
 	const current, previous = "acme/widgets", "acme/old-widgets"
+	renames := ghrepo.MustRenames(ghrepo.MustRename(previous, current))
 	for _, tc := range []struct {
-		name, sourceRepo string
-		wantDependency   bool
+		name, sourceRepo, destinationRepo string
+		wantDependency                    bool
 	}{
-		{"same repository name", current, true},
-		{"previous repository name", previous, true},
-		{"same number in an unrelated repository", "acme/gadgets", false},
+		{"same repository name", current, current, true},
+		{"previous repository name", previous, current, true},
+		{"recipient still uses the previous name", current, previous, true},
+		{"same number in an unrelated repository", "acme/gadgets", current, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			linkedDependencyTransfer(t, tc.sourceRepo, current, previous, tc.wantDependency)
+			linkedDependencyTransfer(t, tc.sourceRepo, tc.destinationRepo, renames, tc.wantDependency)
 		})
 	}
 }
 
-func linkedDependencyTransfer(t *testing.T, sourceRepo, repo, previous string, wantDependency bool) {
+func linkedDependencyTransfer(t *testing.T, sourceRepo, repo string, renames ghrepo.Renames, wantDependency bool) {
 	t.Helper()
 	const source, key, task = "LEGION-209", "LEGION-208", "verify"
 	pool := migratedPool(t)
 	engine := noCheckEngine()
-	engine.cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(previous, repo))
+	engine.cfg.RepositoryRenames = renames
 	issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Repo: repo, GitHubRepo: repo,
 		DefaultBranch: "main", Generation: 1, Status: "in_progress"}
 	original := issue

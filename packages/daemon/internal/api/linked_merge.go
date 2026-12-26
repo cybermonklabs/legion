@@ -144,13 +144,7 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 		}
 		gh.Token = write.Token
 	}
-	still, err := linkedQueuePositionStillStands(ctx, gh, pull)
-	if err != nil {
-		s.linkedMergeGitHubFailure(w, r, "could not confirm the pull request's current base, head and queue entry", err)
-		return
-	}
-	if !still {
-		s.writeFailure(w, r, http.StatusConflict, "LINKED_MERGE_STALE", "the pull request's base, head, state or queue entry changed. Submit a new request")
+	if !s.confirmLinkedQueuePosition(ctx, w, r, gh, pull) {
 		return
 	}
 
@@ -171,10 +165,24 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 			s.linkedMergeGitHubFailure(w, r, "GitHub did not confirm the enqueue", err)
 			return
 		}
+	} else if !s.confirmLinkedQueuePosition(ctx, w, r, gh, pull) {
+		return
 	}
 	s.log.Info("api: controller queued linked dependency", "session", grant.Session, "issue", req.Issue,
 		"repo", target.String(), "pullRequest", req.PullRequest, "head", req.Head, "queueEntry", entry)
 	s.writeAnswer(w, r, AnswerLinkedMerge, http.StatusOK, LinkedMergeResponse{Head: req.Head, QueueEntry: entry})
+}
+
+func (s *server) confirmLinkedQueuePosition(ctx context.Context, w http.ResponseWriter, r *http.Request, gh githubrest.Client, pull *linkedQueuePull) bool {
+	still, err := linkedQueuePositionStillStands(ctx, gh, pull)
+	if err != nil {
+		s.linkedMergeGitHubFailure(w, r, "could not confirm the pull request's current base, head and queue entry", err)
+		return false
+	}
+	if !still {
+		s.writeFailure(w, r, http.StatusConflict, "LINKED_MERGE_STALE", "the pull request's base, head, state or queue entry changed. Submit a new request")
+	}
+	return still
 }
 
 func (s *server) linkedMergeSubject(ctx context.Context, req LinkedMergeRequest, repo ghrepo.Repository) (*record.Issue, *record.PullRequestLink, string, error) {
