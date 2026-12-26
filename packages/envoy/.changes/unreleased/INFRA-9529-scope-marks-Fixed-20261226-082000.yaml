@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Comment scope invalidation carries each reached comment's owner through the reply and quote
+  walk instead of reading the comments table again for owners. It preserves the descendants,
+  owner-specific marks and marking order, including deferred transaction-final changes.
+time: 2026-12-26T08:20:00Z
+custom:
+    Issue: INFRA-9529

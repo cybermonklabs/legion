@@ -96,7 +96,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			batched := &batchEvent{
 				pendingEvent: pendingEvent{event: event, routing: routing{route: new(roleTarget)}},
 				item:         item,
-				delivered:    map[string]struct{}{},
+				delivered:    recordedSet{},
 			}
 			deps := Deps{Store: database}
 			want := newWanted()

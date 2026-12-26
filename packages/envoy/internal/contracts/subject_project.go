@@ -60,6 +60,13 @@ func roleLaneProject(rest []string) string {
 	return RoleProject(rest[0])
 }
 
+func githubRepository(tokens []string) string {
+	if len(tokens) < 2 || (tokens[0] == "_" && tokens[1] == "_") {
+		return ""
+	}
+	return tokens[0] + "/" + tokens[1]
+}
+
 type subjectProjectRow struct {
 	family string
 	read   func(rest []string) (project, repo string)
@@ -80,6 +87,7 @@ func init() {
 		{family: "notifications.dispatch.document.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.project.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.record.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
+		{family: native.DispatchAgentPrefix + ">", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.server.>", read: noProject},
 		{family: "notifications.agent.>", read: func(rest []string) (string, string) {
 			if len(rest) >= 2 {
@@ -94,12 +102,8 @@ func init() {
 			}
 			return NoProject, ""
 		}},
-		{family: "notifications.github.>", read: func(rest []string) (string, string) {
-			if len(rest) >= 2 {
-				return "", rest[0] + "/" + rest[1]
-			}
-			return "", ""
-		}},
+		{family: native.GithubMergeStatePrefix + ">", read: func(rest []string) (string, string) { return "", githubRepository(rest[1:]) }},
+		{family: "notifications.github.>", read: func(rest []string) (string, string) { return "", githubRepository(rest) }},
 		{family: "notifications.slack.>", read: noProject},
 		{family: "notifications.ghostwispr.>", read: noProject},
 		{family: "notifications.whatsapp.>", read: noProject},
@@ -120,6 +124,13 @@ func init() {
 			}
 			return NoProject, ""
 		}},
+		{family: native.NoticePrefix + ">", read: func(rest []string) (string, string) {
+			if len(rest) >= 2 {
+				return projectOfToken(rest[0]), ""
+			}
+			return NoProject, ""
+		}},
+		{family: native.BrokerWakePrefix + ">", read: noProject},
 		{family: "notifications.envoy.resume.>", read: noProject},
 		{family: GithubRateTopicPrefix + ">", read: noProject},
 		{family: "envoy.private.direct_send.>", read: noProject},

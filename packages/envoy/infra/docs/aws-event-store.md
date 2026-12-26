@@ -149,6 +149,10 @@ not read. The user data is the cloud-config's gzipped bytes, which a release of 
 with a newer Go can change with no change of the cloud-config: `TestEventStoreUserDataMatchesItsGolden`
 pins them, so such a release says so in its changelog, and its first apply replaces the instance.
 
+The reader configuration is one of those embedded files.
+Changing its filters replaces the instance even when the ClickHouse image and stored data are unchanged.
+Rolling back to different embedded configuration replaces the instance again; it does not roll back the retained volume.
+
 The data volume is protected, so a destroy, or an update that would delete it, stops at it. To
 remove a store, run `pulumi state unprotect` on `<N>-data`'s URN; the destroy then leaves the
 volume in AWS (`retainOnDelete`), to delete by hand once its data is no longer needed.
