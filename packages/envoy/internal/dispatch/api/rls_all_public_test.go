@@ -57,8 +57,8 @@ func newAllPublicPair(t *testing.T, world *driveWorld) allPublicPair {
 // store meets no policy answers it on the same state. The state is the read drive's seeded store
 // (newDriveWorld), every kind of state a GET row reads. Each row is read at its drive's target
 // (readRowDrives, getWriteDrives) with the drive's writing token, from the baseline and then from
-// the request store's server, each server's work awaited after its read, in the order the GETs
-// that write need (sendOrder). It fails, naming the row, for a row whose two answers differ in
+// the request store's server, each server's work awaited after its read, in mounted route order.
+// It fails, naming the row, for a row whose two answers differ in
 // status or in any member but those its drive names; for a row whose baseline
 // answers another status than its drive reads, since two refusals alike prove nothing; and for a
 // GET row with no drive.
@@ -84,7 +84,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("the server mounts no GET row with a drive, so the walk compared nothing")
 	}
-	for _, name := range sendOrder(t, names, drives) {
+	for _, name := range names {
 		drive := drives[name]
 		target := world.fill(t, drive.target)
 		baseline := pair.baseline.serve(t, writer.request(t, target))
