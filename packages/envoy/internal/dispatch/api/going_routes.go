@@ -372,7 +372,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !state.Withdrawn && len(frames) != 0 {
-			visible, err := s.canReplayShortCard(ctx, id, actor)
+			visible, err := access.RunSourcesSeen(ctx, s.deps.Store.Pool, id, actor)
 			if err != nil {
 				return
 			}

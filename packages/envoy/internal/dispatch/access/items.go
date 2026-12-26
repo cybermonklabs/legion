@@ -1,6 +1,65 @@
 package access
 
-import "fmt"
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// Each read route's own test of one item (api's sight): one row, true where the viewer whose
+// VisibilityArgument is bound at $2 may read the item whose key or id is bound at $1, and no row
+// where the store holds no such item.
+var (
+	SightIssue    = `select ` + IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
+	SightDocument = `select ` + DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
+	SightAsk      = `select ` + ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
+	SightComment  = `select ` + ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
+	SightMessage  = `select ` + MessageClause("m", "$2") + ` from messages m where m.id = $1`
+)
+
+// Item names one item by the kind a search hit gives it (issue, document, ask, comment or message)
+// and its key or id.
+type Item struct{ Kind, ID string }
+
+// SeesItems reports whether viewer may read every item, each by its read route's own test. An
+// item of another kind, one the store no longer holds, or one whose id its table cannot read is
+// not seen.
+func SeesItems(ctx context.Context, q store.Queryer, viewer model.Viewer, items []Item) (bool, error) {
+	argument := VisibilityArgument(viewer)
+	for _, item := range items {
+		var row pgx.Row
+		switch item.Kind {
+		case "issue":
+			row = q.QueryRow(ctx, SightIssue, item.ID, argument)
+		case "document":
+			row = q.QueryRow(ctx, SightDocument, item.ID, argument)
+		case "ask":
+			row = q.QueryRow(ctx, SightAsk, item.ID, argument)
+		case "comment":
+			row = q.QueryRow(ctx, SightComment, item.ID, argument)
+		case "message":
+			row = q.QueryRow(ctx, SightMessage, item.ID, argument)
+		default:
+			return false, nil
+		}
+		var sees bool
+		err := row.Scan(&sees)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows) || store.ReadSQLState(err).DataException():
+			return false, nil
+		case err != nil:
+			return false, err
+		case !sees:
+			return false, nil
+		}
+	}
+	return true, nil
+}
 
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
