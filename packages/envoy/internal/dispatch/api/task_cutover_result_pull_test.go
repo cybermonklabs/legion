@@ -54,6 +54,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 				now := time.Now().UTC()
 				head := delivery.PullRequestHead{
 					Repo: repo, Number: pull, HeadSHA: tc.pullHead, HeadRef: "legion/work", BaseRef: "main",
+					PullRepositoryID: 31, PullRequestID: pull,
 					State: state, AttributionComplete: true, AttributionSource: "none", URL: url,
 					EventAt: &now, CheckedAt: &now,
 				}

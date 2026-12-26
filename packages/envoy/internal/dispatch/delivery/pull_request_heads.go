@@ -1805,8 +1805,6 @@ const PullRequestHeadBatch = 200
 // reconcile's own refresh (RefreshPullRequestHead), MarkPullRequestHeadChecked for a row it could
 // not read at all, the read-through, and a complete envelope that says the state. A merge
 // envelope that leaves an attributed pull without both GitHub IDs keeps it due for a refresh.
-// Keep the reset on the event path for read/write parity because answeredHeadsRelation passes
-// an empty fromEvent to headLaidRules and therefore omits event writes.
 // Other refreshes stamp the current rule
 // whether or not GitHub's answer attributed the row or let it read every source (but for a commit
 // list GitHub failed to return now, above), and the row comes
@@ -1815,6 +1813,8 @@ const PullRequestHeadBatch = 200
 // gains is filled: rule 6's refresh stores each merged row's merge commit and merge time from
 // GitHub's answer (headRow, upsertHeadRow). The `checked_at is null` of the unread term keeps
 // that bound: without it every row would come back every pass for ever.
+// Keep the upsertHeadEnvelopeIdentityDue reset on the event path for read/write parity because
+// answeredHeadsRelation passes an empty fromEvent to headLaidRules and therefore omits event writes.
 //
 // Each term of each select below is a partial index: pull_request_heads_open_stale (checked_at)
 // where `state = 'open'`, pull_request_heads_merged_unread, which 20261128191029 rebuilds on

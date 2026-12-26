@@ -43,11 +43,7 @@ import {
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
-import {
-  DISPATCH_IN_PROCESS_DEADLINE_MS,
-  DispatchClient,
-  DispatchWriteLandedError,
-} from "@legion/envoy-client/dispatch-http"
+import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
@@ -2671,8 +2667,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
-        dispatch: () =>
-          userTurnDispatchClient(identity, configFile, DISPATCH_IN_PROCESS_DEADLINE_MS),
       }
       const answer = await answerLegionTool(
         legionRuntime,

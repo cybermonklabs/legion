@@ -24,9 +24,7 @@ func pauseHolding(deps *Deps, controller bool) (int64, bool) {
 	return pause, open && pause > 0
 }
 
-func (m *Machine) launchMet() bool {
-	return m.wake != nil || m.relaunch != nil || m.reportRelaunch != nil
-}
+func (m *Machine) launchMet() bool { return m.wake != nil || m.relaunch != nil }
 
 func (m *Machine) pauseGate(ctx context.Context, waiting *wake, pause int64) error {
 	waiting.pause = pause

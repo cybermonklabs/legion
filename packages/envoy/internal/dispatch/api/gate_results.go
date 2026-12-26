@@ -86,23 +86,22 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
 	}
-	var taskFailures []string
-	var passed bool
+	var taskResult taskGateResult
 	plan, err := workflowstore.NewestPlan(ctx, g.s.deps.Store.Pool, issueKey)
 	if err == nil && plan.TaskForm() {
 		var snapshot issueWorkflowSnapshot
 		snapshot, err = g.s.readIssueWorkflow(ctx, issueKey)
 		if err == nil {
-			passed, taskFailures, err = g.taskMergeEvidence(ctx, snapshot.TaskWorkflow, head, repo, base, number)
+			taskResult, err = g.taskMergeEvidence(ctx, snapshot.TaskWorkflow, head, repo, base, number)
 		}
 	} else if err == nil {
-		passed, err = g.acceptanceAt(ctx, issueKey, head, repo, base, number, row.HeadRef)
+		taskResult.accepted, err = g.acceptanceAt(ctx, issueKey, head, repo, base, number, row.HeadRef)
 	}
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
-	results.Failing = append(results.Failing, taskFailures...)
+	results.Failing = append(results.Failing, taskResult.failing...)
 	for _, u := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
 			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
@@ -110,7 +109,13 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if len(results.Failing) > 0 {
 		results.StaleHead = stale
 	}
-	results.AcceptanceRequired, results.AcceptancePassed = true, passed
+	results.AcceptanceRequired, results.AcceptancePassed = true, taskResult.accepted
+	if receipt := taskResult.forwardedReceipt; receipt != "" && row.Open && row.HeadSHA == head &&
+		results.Read && results.AcceptancePassed && len(results.Failing) == 0 {
+		if err := g.recordTaskCarry(ctx, issueKey, receipt, repo, number, base, head); err != nil {
+			return mergebot.IssueResults{}, err
+		}
+	}
 	return results, nil
 }
 

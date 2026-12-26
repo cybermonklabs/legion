@@ -10,6 +10,18 @@
     "head": {
       "type": "string"
     },
+    "job_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "log_url": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "repository": {
       "type": "string"
     },
@@ -31,7 +43,9 @@
     "repository",
     "head",
     "check",
-    "serial"
+    "serial",
+    "log_url",
+    "job_name"
   ],
   "type": "object"
 }

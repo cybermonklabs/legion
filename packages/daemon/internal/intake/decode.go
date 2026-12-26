@@ -12,10 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -456,7 +454,6 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
 	"check.state_changed",
-	report.Event,
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
@@ -519,15 +516,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
-	case report.Event:
-		var wake report.Wake
-		if err := json.Unmarshal(event.Payload, &wake); err != nil {
-			return nil, fmt.Errorf("decode Dispatch report wake: %w", err)
-		}
-		if uuid.Validate(wake.Run) != nil || uuid.Validate(wake.Receipt) != nil {
-			return nil, errors.New("Dispatch report wake requires a run and receipt ID")
-		}
-		return DispatchReport{Issue: event.IssueKey, Run: wake.Run, Receipt: wake.Receipt}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		var artifact struct {
 			ArtifactID     string          `json:"artifact_id"`

@@ -225,7 +225,7 @@ func (rig *inclusionCloseRig) acceptIdentityProbeReport(t *testing.T, attempt st
 		Issue: rig.issue, Run: attempt, Launch: 1, Status: report.Accepted,
 		Facts: report.Facts{Summary: fmt.Sprintf("Report the accepted head for pull request %d", inclusionPull), Verdict: "pass", Commit: headCommit,
 			PullRequest: &report.ResultPullRequest{Repository: closeRepo, Number: inclusionPull}},
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
