@@ -424,6 +424,9 @@ func ls11StripRequestInfo(header []byte) ([]byte, error) {
 			}
 		}
 	}
+	if !seen {
+		return nil, errors.New("routed header lacks Nats-Request-Info")
+	}
 	return out, nil
 }
 

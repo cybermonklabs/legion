@@ -387,7 +387,7 @@ func TestLongStop11FullRoutedAdmissionAccountsImportHeaders(t *testing.T) {
 	if err != nil || rawErr != nil || full <= raw || full-raw != without-rawWithout || full-without != 42 {
 		t.Fatalf("routed=%d/%d raw=%d/%d: %v, %v", full, without, raw, rawWithout, err, rawErr)
 	}
-	for _, name := range []string{"omitted member", "duplicate member", "changed body", "changed extra header", "changed raw header bytes", "different connection", "reversed members", "unknown request metadata", "duplicate request metadata"} {
+	for _, name := range []string{"omitted member", "duplicate member", "changed body", "changed extra header", "changed raw header bytes", "different connection", "reversed members", "missing request metadata", "unknown request metadata", "duplicate request metadata"} {
 		t.Run(name, func(t *testing.T) {
 			changed := append([]fanouttest.SocketDelivery(nil), deliveries...)
 			switch name {
@@ -405,6 +405,8 @@ func TestLongStop11FullRoutedAdmissionAccountsImportHeaders(t *testing.T) {
 				changed[1].Conn = 2
 			case "reversed members":
 				changed[0], changed[1] = changed[1], changed[0]
+			case "missing request metadata":
+				changed[1].Header = b.Entries[1].Header
 			case "unknown request metadata":
 				changed[1].Header = bytes.Replace(changed[1].Header, []byte(`"rtt":123`), []byte(`"future":123`), 1)
 			case "duplicate request metadata":
