@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -283,6 +284,33 @@ func roomTermsReopen(t *testing.T, handler http.Handler, database *store.Store, 
 	return dispatchRequest(t, handler, method, path, body, "alice")
 }
 
+func roomTermsCopiedAskState(t *testing.T, document *crdt.Doc, source string) pmdoc.AskState {
+	t.Helper()
+	tree, err := pmdoc.Read(document.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, found := pmdoc.AskStateOpen, 0
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.ID() != "close-decision" {
+			return true
+		}
+		found++
+		ask := pmdoc.AskOf(node)
+		if copied, _ := ask.CopiedFrom(); copied != source {
+			t.Errorf("stored question is copied from %q, want %s", copied, source)
+		}
+		if held, stated := ask.State(); stated {
+			state = held
+		}
+		return true
+	})
+	if found != 1 {
+		t.Fatalf("stored document holds %d close-decision blocks, want one", found)
+	}
+	return state
+}
+
 func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 	t.Parallel()
 	for _, door := range []string{"PATCH", "status-writes", "status-change", "boot"} {
@@ -297,6 +325,17 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 			markDeleted(t, tree.database, deleted.ID, 1)
 			peer := connectBrowserPeer(t, documentServiceIn(t, tree.deps.Docs), ancestor.notes.ID)
 			testcleanup.Add(t, peer.close)
+			var advancingPeer *syncedPeer
+			if door == "PATCH" {
+				second := storetest.SecondProcess(t, tree.database)
+				documents := docs.New(docs.Deps{
+					Store: second, Identity: headerIdentity(second), Origins: testOrigins,
+					Settle: time.Hour, CloseMargin: time.Hour,
+				})
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+				advancingPeer = connectBrowserPeer(t, documents, ancestor.notes.ID)
+				testcleanup.Add(t, advancingPeer.close)
+			}
 			for _, issue := range []formIssue{leaf.issue, ancestor.issue, zero} {
 				setIssueStatus(t, tree.handler, issue.Key, "done")
 			}
@@ -338,6 +377,7 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 				run = func() { answered <- roomTermsReopen(t, handler, tree.database, leaf.issue.Key, door) }
 			}
 			browserWritten := false
+			var discoveredHead int64
 			if door == "PATCH" {
 				var once sync.Once
 				trace.mu.Lock()
@@ -347,10 +387,59 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 						return
 					}
 					once.Do(func() {
-						peer.appendParagraph(t, "Live browser text survives restoration.")
+						persisted := docs.NewPgVersioned(tree.database)
+						closed, err := persisted.LoadDocument(t.Context(), ancestor.notes.ID)
+						if err != nil || closed.Doc == nil {
+							t.Fatalf("load the closed copy: %v (stamp %+v)", err, closed.Stamp)
+						}
+						defer closed.Doc.Destroy()
+						if state := roomTermsCopiedAskState(t, closed.Doc, ancestor.ask); state != pmdoc.AskStateResolved {
+							t.Fatalf("the closed copy's question is %q, want resolved before restoration", state)
+						}
+						replacement, err := pmdoc.Read(closed.Doc.GetXmlFragment("prosemirror"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						advancingPeer.transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+							fragment.Delete(txn, 0, len(fragment.Children()))
+							return pmdoc.Update(txn, fragment, replacement)
+						})
+						advancingPeer.appendParagraph(t, "Live browser text survives restoration.")
+						advancingPeer.barrier(t)
+						testwait.Until(t, "the other process's browser edit to advance the stored head (head)", func() (int64, bool) {
+							stored, err := persisted.LoadDocument(t.Context(), ancestor.notes.ID)
+							if err != nil || stored.Doc == nil {
+								t.Fatalf("load the browser edit: %v (stamp %+v)", err, stored.Stamp)
+							}
+							defer stored.Doc.Destroy()
+							if stored.Stamp.Version <= closed.Stamp.Version ||
+								!strings.Contains(renderDocument(t, stored.Doc), "Live browser text survives restoration.") {
+								return stored.Stamp.Version, false
+							}
+							if state := roomTermsCopiedAskState(t, stored.Doc, ancestor.ask); state != pmdoc.AskStateResolved {
+								t.Fatalf("the browser's replacement question is %q, want resolved before restoration", state)
+							}
+							discoveredHead = stored.Stamp.Version
+							return discoveredHead, true
+						})
 						peer.barrier(t)
+						if err := peer.connection().AskForDocument(); err != nil {
+							t.Fatal(err)
+						}
+						resident, err := docspeer.AnswerDoc(testwait.Receive(t, "the writer's resident room before reservation", peer.connection().Answers))
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer resident.Destroy()
+						if strings.Contains(renderDocument(t, resident), "Live browser text survives restoration.") {
+							t.Fatal("the writer's resident room already holds the other process's browser edit")
+						}
+						if state := roomTermsCopiedAskState(t, resident, ancestor.ask); state != pmdoc.AskStateResolved {
+							t.Fatalf("the writer's resident question is %q, want resolved before restoration", state)
+						}
 						browserWritten = true
-						t.Logf("browser append reached active-document discovery on writer PID %d before room reservation", backend)
+						t.Logf("writerPID=%d discoveryArtifact=%s previousHead=%d advancedHead=%d residentBehind=true",
+							backend, ancestor.notes.ID, closed.Stamp.Version, discoveredHead)
 					})
 				}
 				trace.mu.Unlock()
@@ -400,6 +489,22 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 			trace.requireNoLaterRoom(t, pid)
 			if door == "PATCH" && (!browserWritten || !strings.Contains(documentMarkdown(t, tree.handler, ancestor.notes.ID), "Live browser text survives restoration.")) {
 				t.Error("the discovery-time browser append did not run or its content was lost")
+			}
+			if door == "PATCH" {
+				stored, err := docs.NewPgVersioned(tree.database).LoadDocument(t.Context(), ancestor.notes.ID)
+				if err != nil || stored.Doc == nil {
+					t.Fatalf("load the restored copy: %v (stamp %+v)", err, stored.Stamp)
+				}
+				defer stored.Doc.Destroy()
+				if stored.Stamp.Version <= discoveredHead {
+					t.Errorf("restoration left the copy at head %d, want past the discovery head %d", stored.Stamp.Version, discoveredHead)
+				}
+				if state := roomTermsCopiedAskState(t, stored.Doc, ancestor.ask); state != pmdoc.AskStateOpen {
+					t.Errorf("the current stored copy's question is %q, want open after restoration", state)
+				}
+				if !strings.Contains(renderDocument(t, stored.Doc), "Live browser text survives restoration.") {
+					t.Error("the current stored copy lost the discovery-time browser text")
+				}
 			}
 		})
 	}
