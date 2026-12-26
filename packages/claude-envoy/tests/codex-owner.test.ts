@@ -32,6 +32,7 @@ import {
   waitForOwnership,
   withSharedCodexMutation,
 } from "../src/codex/codex-owner"
+import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import {
   codexEndedFile,
   codexSessionRecordFile,
@@ -40,7 +41,6 @@ import {
   watchRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -474,7 +474,7 @@ describe("the owner of a codex process's Envoy session", () => {
       const directory = join(root, "c")
       await registerServer(directory, 101, "s101")
       const abort = new AbortController()
-      const table = probeOf({ 101: "s101", [process.pid]: "me" })
+      const table = probeOf({ 101: "s101", 303: "me" })
       let looks = 0
       const probe: ProcessProbe = {
         ...table,
@@ -487,7 +487,7 @@ describe("the owner of a codex process's Envoy session", () => {
       const state = () => `${looks} looks, published ${published.join(", ") || "nothing"}`
       const waited = waitForOwnership(
         directory,
-        process.pid,
+        303,
         "me",
         abort.signal,
         (entry) => published.push(entry.seq),
@@ -621,10 +621,11 @@ describe("watching the record", () => {
     async () => {
       useRowGuard(WAITING_ROW_TIMEOUT_MS)
       const record = codexSessionRecordFile(root, 9)
+      const started = await processStartedLater(process.pid)
       await writeCodexSessionRecord(record, {
         codex_executable: null,
         codex_home: "/h",
-        codex_started: processStarted(process.pid) ?? "1",
+        codex_started: started ?? "1",
         cwd: "/w",
         session_id: "s-1",
         source: null,
@@ -634,7 +635,7 @@ describe("watching the record", () => {
       const seen: [string, boolean][] = []
       const stop = watchRecord(
         record,
-        process.pid,
+        Promise.resolve(started),
         (sessionId) => sessionEnded(codexEndedFile(root, 9, sessionId)),
         (next, ended) => seen.push([next.session_id, ended]),
         50,

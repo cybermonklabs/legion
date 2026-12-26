@@ -558,7 +558,7 @@ write_step_models_agents() {
   claims=$(claims_list) || fail "legion claims list failed, so no agents file was written"
   cp -- "$profile_agent/config.yml" "$dir/omp-config.yml" ||
     fail "could not keep a copy of the Oh My Pi profile's settings $profile_agent/config.yml in $dir"
-  omp_model=$(bun -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
+  omp_model=$("$bun_bin" -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
     fail "the Oh My Pi profile's settings $profile_agent/config.yml give no modelRoles.default"
   while IFS=$'\t' read -r token role file; do
     if [ "$role" = implementer ]; then
@@ -705,10 +705,7 @@ write_role_apps
 
 
 
-bun_pin=$(tr -d '[:space:]' <"$root/.bun-version")
-bun_running=$(bun --version 2>/dev/null | tr -d '[:space:]') || bun_running=
-[ "$bun_running" = "$bun_pin" ] ||
-  fail "refusing to run under Bun ${bun_running:-<no version>}: .bun-version pins $bun_pin, and the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568). Put the pinned Bun first on PATH ($(command -v bun) is the one found)"
+bun_bin=$(pinned_bun "the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568)") || exit 1
 read_app_logins
 
 
@@ -720,7 +717,8 @@ read_app_logins
 
 
 
-realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
+realbin=$(real_bin_path "$work/realbin" gh jj tmux)
+ln -sfn "$bun_bin" "$realbin/bun"
 route_proof_human_gh
 require_proof_human
 note_github_route
@@ -734,7 +732,7 @@ resolve_claude_code
 
 claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) ||
   fail "Claude Code: $claude_bin is a wrapper, and $claude_exe"
-note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
+note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $bun_bin"
 mkdir -p "$state" "$work/xdg" "$work/tmux"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
@@ -762,10 +760,10 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token" &&
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
 chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
-(cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion)
+(cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion && go build -o "$work/legiond" ./cmd/legiond)
 (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
   go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
+built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
@@ -774,7 +772,7 @@ note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_
 
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 
-(cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+(cd "$root" && "$bun_bin" install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
 dispatch_broker_start
 start_listener
@@ -784,7 +782,7 @@ dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude b
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 
 
-bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
+"$bun_bin" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
 
 
 

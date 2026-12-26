@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// pushPromisors are the promisor remotes of the clone a push is made from
-// (Guard.promisorRemotes): none for a push of deletions alone, which reads nothing of the
-// repository and runs no git for this; none where the push runs under GIT_NO_LAZY_FETCH, under
-// which git fetches no object a read lacks (promisor-remote.c's fetch_objects), so the guard
-// fetches none either; and none where the configuration cannot be read, which leaves every read
-// to fetch what it lacks.
 func (g *Guard) pushPromisors(ctx context.Context, req PushRequest) []string {
 	if !req.addsObjects() {
 		return nil
@@ -36,32 +30,6 @@ func (g *Guard) pushPromisors(ctx context.Context, req PushRequest) []string {
 	return remotes
 }
 
-// prefetch fetches into a partial clone, with one git fetch from its promisor remotes, each blob
-// the read of a push's records asks git for (Guard.pushRecords) that the clone lacks. Without it,
-// git fetches each such blob alone as a read reaches it, one fetch from the promisor remote a
-// blob, and 25 such fetches from GitHub took 121.1 s in one measured push. Guard.Push runs it
-// before the shared check, whose reads of the push's files then find them too. read is what
-// Guard.readPush read of the push; Guard.relistPush corrects its commits after the shared check.
-//
-// The blobs are listed with the read's own walk of the push (Guard.walkPush): each blob an
-// update's tag chain ends at, the files of each tree one ends at, and the files of each commit the
-// read reads (Guard.fileBlobs). The ones the clone lacks are found with one cat-file
-// --batch-check that fetches nothing (Guard.lackedObjects), and fetched as git fetches an object a
-// read lacks, all of them on one fetch's standard input (Guard.fetchObjects).
-//
-// It decides nothing but where the promisor stalls. The read that follows reads every object: it
-// fetches a blob the prefetch did not, as it reads it, and a blob fetched that it does not read
-// costs that blob's bytes alone. A partial clone that lacks none of the blobs fetches nothing. A
-// listing that fails fetches nothing and says nothing, and the read then fetches each blob it
-// lacks; where the walk or a merge's listing failed, the read fails the same way, as it runs them
-// again. A fetch that fails writes one line (Guard.noteLine), and the read then fetches each blob
-// it lacks. Only full object ids are fetched: a name a pre-push line hands the hook for a blob is
-// the pushing session's own text, which git fetch would read as a refspec.
-//
-// Guard.Push runs it under a watch (Guard.watched), and where the watch ends ctx, as when the
-// promisor takes the fetch and never answers, it answers the failure of the step the watch stopped,
-// which refuses the push before the shared check runs: the shared check and the read would wait on
-// the same promisor. It answers nil in every other case.
 func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string, read *pushRead) error {
 	stalled := func(err error) error {
 		if stalledBy(ctx) > 0 {
@@ -110,18 +78,6 @@ func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string,
 	return nil
 }
 
-// promisorRemotes are the remotes git fetches an object a partial clone lacks from, in the order
-// it tries them (promisor-remote.c's promisor_remote_init, git 2.47.3): each remote whose
-// remote.<name>.promisor is true or that has a remote.<name>.partialclonefilter, in the order the
-// configuration first names it, and last the one extensions.partialClone names. A name that
-// begins with a slash is none, as git refuses it for a promisor (promisor_remote_new). None is a
-// clone that is not partial. The configuration is read as Guard.pushConfiguration reads it, every
-// scope down to the push's command line and without GIT_CONFIG (withoutConfigFile), since the git
-// that fetches reads every scope; but git reads extensions.partialClone from the repository's own
-// file alone (setup.c's read_repository_format), so it is read only where --show-scope calls it
-// local. A remote git does not take for a promisor must not be named here: a fetch with a filter
-// from it (Guard.fetchObjects) makes the clone partial, writing remote.<name>.promisor and
-// remote.<name>.partialclonefilter to the repository's file.
 func (g *Guard) promisorRemotes(ctx context.Context, dir string) ([]string, error) {
 	var stderr strings.Builder
 	status, out, err := g.run(ctx, child{
@@ -134,7 +90,6 @@ func (g *Guard) promisorRemotes(ctx context.Context, dir string) ([]string, erro
 	case err != nil:
 		return nil, procgroup.Said(err, gitSaid(stderr.String()))
 	case status == 1:
-		// git config --get-regexp exits 1 where no key matches.
 		return nil, nil
 	case status != 0:
 		return nil, gitExited("git config", status, stderr.String())
@@ -168,10 +123,6 @@ func (g *Guard) promisorRemotes(ctx context.Context, dir string) ([]string, erro
 	return remotes, nil
 }
 
-// configTrue is whether value is true as git reads a boolean setting (config.c's
-// git_parse_maybe_bool, then git_config_int): a key with no value at all, true, yes, on, or a
-// number other than 0. A number git reads with a k, m or g suffix is not read so here; such a
-// remote is then taken for no promisor, and a read fetches from it.
 func configTrue(value string, valued bool) bool {
 	if !valued {
 		return true
@@ -184,12 +135,6 @@ func configTrue(value string, valued bool) bool {
 	return err == nil && number != 0
 }
 
-// fileBlobs adds to wanted each blob Guard.fileLines and Guard.mergeLines ask cat-file for of
-// commits and trees, with no blob read: a merge's from the listing mergeLines reads
-// (Guard.mergeFiles), the merge's file at each path it lists and each parent's file it is
-// compared with; every other commit's from one diff-tree of them all against their parents, a
-// root commit's against the tree that holds nothing; and each tree's from one diff-tree against
-// the tree that holds nothing (Guard.diffBlobs).
 func (g *Guard) fileBlobs(ctx context.Context, dir string, commits []pushCommit, trees []string, wanted map[string]bool) error {
 	var others strings.Builder
 	for _, commit := range commits {
@@ -219,8 +164,6 @@ func (g *Guard) fileBlobs(ctx context.Context, dir string, commits []pushCommit,
 	return nil
 }
 
-// wantEntry adds to wanted the blobs a read of entry asks cat-file for (fileReader.read): its own
-// and each one it is compared with, none where nothing of it is read.
 func wantEntry(wanted map[string]bool, entry rawEntry) {
 	if entry.ours == "" {
 		return
@@ -231,29 +174,12 @@ func wantEntry(wanted map[string]bool, entry rawEntry) {
 	}
 }
 
-// diffBlobs runs one git diff-tree with renames off and args after it,
-//
-//	git diff-tree -r --raw -z --no-renames <args>
-//
-// and adds to wanted, of each diff it writes, each blob Guard.fileLines asks cat-file for of the
-// same diff with renames on (-M). An entry that neither adds nor removes a file is read as
-// fileLines reads it (rawHead): a changed file's blob and the one it changes, and the blob of a
-// file changed to a blob. A diff that adds a file can pair it with a file it removes as a rename,
-// which fileLines reads both of, so where one adds a file that no file it removes pairs with by
-// its blob, each blob of a file it removes that no file it adds pairs with is wanted too, and so
-// is each unpaired added file's. A file added with the blob of one removed is a rename -M finds by
-// the blob's id, and neither is read, where both are symbolic links or neither is: -M pairs no
-// symbolic link with a regular file so (diffcore-rename.c's find_identical_files, git 2.47.3), and
-// lists each as added or removed. Each diff of commits git reads on its standard input starts with
-// the commit's id, which closes the diff before it.
 func (g *Guard) diffBlobs(ctx context.Context, c child, wanted map[string]bool, args ...string) error {
 	shape := errors.New("git diff-tree wrote an entry of a shape it does not write")
-	// file is a file a diff adds or removes: its blob, and whether it is a symbolic link.
 	type file struct {
 		blob string
 		link bool
 	}
-	// added and removed count, for the diff being read, the files it adds and removes.
 	added, removed := map[file]int{}, map[file]int{}
 	end := func() {
 		unpaired := false
@@ -292,7 +218,6 @@ func (g *Guard) diffBlobs(ctx context.Context, c child, wanted map[string]bool, 
 				if theirs, ours, status, ok = rawMeta(meta); !ok {
 					return shape
 				}
-				// The field's first two words are the modes rawMeta has read.
 				modes := strings.Fields(meta[1:])
 				theirLink, ourLink = linkMode(modes[0]), linkMode(modes[1])
 				head = true
@@ -322,11 +247,8 @@ func (g *Guard) diffBlobs(ctx context.Context, c child, wanted map[string]bool, 
 	return err
 }
 
-// lackedObjects are those of ids the clone does not hold, read with one cat-file --batch-check
-// that fetches nothing (fetchesNothing), which answers "<id> missing" for each.
 func (g *Guard) lackedObjects(ctx context.Context, dir string, ids []string) ([]string, error) {
-	out, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing, stdin: strings.NewReader(strings.Join(ids, "\n") + "\n")}, nil,
-		"cat-file", "--batch-check=%(objectname)")
+	out, err := g.batchCheck(ctx, dir, fetchesNothing, "%(objectname)", ids)
 	if err != nil {
 		return nil, err
 	}
@@ -339,10 +261,6 @@ func (g *Guard) lackedObjects(ctx context.Context, dir string, ids []string) ([]
 	return lacked, nil
 }
 
-// fetchObjects fetches ids into the clone from the first of remotes that serves them, with the
-// fetch git itself runs for the objects a read lacks (promisor-remote.c's fetch_objects, git
-// 2.47.3), the ids on its standard input; a `--` puts the remote's name past the options. It
-// answers each fetch's failure where every one failed.
 func (g *Guard) fetchObjects(ctx context.Context, dir string, remotes, ids []string) error {
 	asked := strings.Join(ids, "\n") + "\n"
 	var failed []error

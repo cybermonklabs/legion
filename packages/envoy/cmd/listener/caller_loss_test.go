@@ -10,8 +10,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,8 +58,6 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 			case "withdrawal mark":
 				setTakeoverFaults(t, rig.cfg, takeoverFaultSet{lateMarkRead: cutHere})
 			}
-			// A walk's release can lose its connection too. Exercise the late check's own
-			// result before that independent loss can make the guard wait retryable.
 			guard := heldKeptRoleGuard(t, rig.cfg.roleKeepDrains, rig.role)
 			defer guard.letGo()
 			handover := keptLaneHandover{cfg: &rig.cfg, guard: guard, lane: keptLane{role: rig.role}}
@@ -108,23 +106,27 @@ func TestATakeoverWhoseGrantProbeLosesItsConnectionRunsAfterReconnect(t *testing
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
 	cfg := rig.cfg()
-	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	probeLost := make(chan struct{})
+	noteLoss := sync.OnceFunc(func() { close(probeLost) })
+	cfg.consumerGrant = answeredBy(func(ctx context.Context) (bool, error) {
+		held, err := delivery.holdsConsumerGrant(ctx)
+		if errors.Is(err, bus.ErrRequestLostWithConnection) && bus.RequestUnsent(err) {
+			noteLoss()
+		}
+		return held, err
+	})
 	if state := readGrantCache(delivery); state != (grantCacheState{}) {
 		t.Fatalf("the fresh session delivery already knows the grant: %+v", state)
 	}
 	hold.Cut()
 	t.Cleanup(hold.Restore)
-	// ProbeConsumerCalls is loss-at-once on this client; the main client stays live.
 	testwait.Until(t, "the cut session-consumer connection to answer the probe unsent", func() (error, bool) {
 		err := delivery.consumers.ProbeConsumerCalls(rig.ctx)
 		return err, errors.Is(err, bus.ErrRequestLostWithConnection) && bus.RequestUnsent(err)
 	})
-	guard := heldKeptRoleGuard(t, cfg.roleKeepDrains, role)
 	ended := make(chan error, 1)
-	go func() {
-		defer guard.letGo()
-		ended <- handOverTakenRole(rig.ctx, cfg, role, guard)
-	}()
+	go func() { ended <- handOverTakenRole(rig.ctx, cfg, role) }()
+	testwait.Receive(t, "the takeover's grant probe to lose the connection", probeLost)
 	guardCtx, cancel := context.WithTimeout(rig.ctx, lockLetGoBound)
 	release, taken := cfg.roleKeepDrains.hold(guardCtx, role)
 	cancel()

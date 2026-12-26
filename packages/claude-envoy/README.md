@@ -34,7 +34,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   it, after the lost-`DISPATCH_URL` text when `DISPATCH_TOKEN_FILE` is set). Before that, whether
   Dispatch is on or off, a checkout's
   `.opencode/envoy.json`, which is not read, is one `envoy: <file> is not read: mkdir -p … && mv …`
-  line while the checkout has no `.envoy/envoy.json`. The `dispatch` command reads the file
+  line, its paths each one shell word, while the checkout has no `.envoy/envoy.json`. The `dispatch` command reads the file
   `ENVOY_CONFIG_FILE` names whenever `DISPATCH_HOST` is set (`dispatch login` reads none, and
   `dispatch proxy` none without `DISPATCH_TOKEN_BROKER=1`). A subagent's Bash can lack what the
   hook writes there (Claude Code issue 46696); its `dispatch` command, finding no
@@ -49,16 +49,19 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   its own, puts what people wrote to the session in the last 72 hours (answers to its asks, replies
   to its comments, comments on documents it wrote, messages to it) into the
   context, read from `GET /api/v1/agents/{session_id}/answers` for the hook input's `session_id`,
-  which at `SubagentStart` is the parent's: the same list, under 8,000 characters, that every
-  Oh My Pi model request carries (`@legion/envoy-client/session-answers`). It prints within 800 ms
-  of its start, Bun's start-up included, or 150 ms after its own code begins when the start-up alone
+  which at `SubagentStart` is the parent's.
+  The list stays under 8,000 characters.
+  The hook prints within 800 ms of its start, Bun's start-up included, or 150 ms after its own code begins when the start-up alone
   took longer, carrying the last list read (`answers.json` in the session's Dispatch state
   directory) when Dispatch has not answered by then, or one line saying the list could not be read
   and why when no list read before has an item to show, and exits 50 ms after that, always with
-  status 0 and with no output when there is nothing to show; its `timeout` is 5 s. A Dispatch build
-  older than the answers route answers its own `404 NOT_FOUND` "no route for …": the hook then adds
-  no line (a list read before from it is still carried, its left-out line naming no command) and
-  writes one line to stderr naming that Dispatch. A proxy's 404 page or a 200 that is no answers
+  status 0 and with no output when there is nothing to show. Its `timeout` is 20 s, the same as the
+  hooks beside it, in Claude Code and in Codex: the `timeout` counts Bun's start-up of the hook,
+  which on a starved host takes seconds, and a hook cancelled before it exits loses its list. Where
+  Bun starts it later than the hooks beside it, the session waits for it, up to 20 s. A Dispatch
+  build older than the answers route answers its own `404 NOT_FOUND` "no route for …": the hook then
+  adds no line (a list read before from it is still carried, its left-out line naming no command)
+  and writes one line to stderr naming that Dispatch. A proxy's 404 page or a 200 that is no answers
   list is a failed read like any other. A `!` command
   in envoy.json runs in a process of its own that the hook starts detached, one per session at a
   time, and waits on until that same deadline: a slower command costs that hook the fresh list,
@@ -809,6 +812,7 @@ CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
 The plugin ships the skills this section names.
 `claude-envoy:using-dispatch` explains the work record, `claude-envoy:asking-well` covers questions
 for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
+`claude-envoy:dispatch-decision-support` finds linked earlier answers and repository principles for the caller's ask, without choosing for the person.
 `claude-envoy:dispatch-first` is the injected routing text.
 `claude-envoy:envoy`, `claude-envoy:agent-secrets`, `claude-envoy:asd-ste100` and
 `claude-envoy:plain-words` cover messaging, credentials and writing.
@@ -825,7 +829,7 @@ With Dispatch configured, the `dispatch-first` hook puts its routing text into e
 The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
 The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root).
-A phase worker on Claude Code gets them from its role's generated plugins under `legion/` (below).
+A phase worker on Claude Code loads this plugin alongside its role's generated plugins under `legion/` (below).
 Link another root skill here only when a standalone Claude Code session needs it.
 
 ## Legion phase workers

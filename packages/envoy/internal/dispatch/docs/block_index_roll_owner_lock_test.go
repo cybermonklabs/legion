@@ -11,20 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestATickLocksNoOwnerOfACommentThatNamesANode holds the block-index tick's read of the events
-// after its build's cursor (readEventsAfterCursor) to the owner locks it takes: those of the
-// comments the events name whose row names no node, and no other. Every tick reads the event of
-// each comment written since its cursor, and the row of a comment this build writes names its node
-// from the write that stores it, so a tick that locked the owner of every comment its page names
-// would wait for, and hold up, the writers of every issue a recent comment was written on, though
-// it has nothing to write for any of those comments.
-//
-// The comment is written after this build's cursor as the release before this one writes one
-// (commentAsThePreviousRelease), and then given its node by the write the tick and the backfill
-// give one (refs.CommentsNamingNoNode, refs.CommentWrite's Queue), so its row names its node while
-// its comment.created is still unread. The test then holds the owner lock of the comment's issue,
-// CORE-1, and runs the tick's read: it must answer, having read that event and written no comment,
-// with no backend waiting on an owner lock.
 func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

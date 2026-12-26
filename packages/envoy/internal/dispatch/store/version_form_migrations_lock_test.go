@@ -16,33 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// versionFormMigrations are the migrations that keep the stored form of each document version
-// (artifact_version_forms), the SQL functions that read it, and the version forms each server
-// process reads (server_process_version_forms), in version order. A deploy applies them while the
-// processes of the release before them still read and write artifact_versions and
-// server_processes.
 var versionFormMigrations = []string{
 	"20261222010748_artifact_versions_text_form.up.sql",
 	"20261222010749_artifact_version_text_functions.up.sql",
 	"20261222010750_server_processes_version_forms.up.sql",
 }
 
-// heldTables are the tables the previous release's processes read and write while a deploy
-// applies versionFormMigrations: each read of a document version reads artifact_versions, and
-// every page reads server_processes and every heartbeat writes it.
 var heldTables = []string{"artifact_versions", "server_processes"}
 
-// heldTableModes are the modes no migration of versionFormMigrations may take on a table of
-// heldTables. Each conflicts with the ROW EXCLUSIVE an open write holds, and ACCESS EXCLUSIVE with
-// an open read's ACCESS SHARE too, so the migration waits behind them and every read and write
-// that comes after it waits behind the migration. SHARE is what create index takes, SHARE ROW
-// EXCLUSIVE what create trigger and a foreign key take, and ACCESS EXCLUSIVE what alter table add
-// column takes.
 var heldTableModes = []string{"ShareLock", "ShareRowExclusiveLock", "AccessExclusiveLock"}
 
-// previousReleaseLocks are the locks an open request of the previous release holds on each of
-// heldTables: a read's ACCESS SHARE and a write's ROW EXCLUSIVE, as lock table names them (mode)
-// and as pg_locks names them (lockMode).
 var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 	{"artifact_versions", "access share", "AccessShareLock"},
 	{"artifact_versions", "row exclusive", "RowExclusiveLock"},
@@ -50,41 +33,6 @@ var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 	{"server_processes", "row exclusive", "RowExclusiveLock"},
 }
 
-// No migration of versionFormMigrations takes a lock that waits behind the previous release's
-// reads or writes of artifact_versions or server_processes. Each of the test's two databases is
-// migrated by every embedded migration but versionFormMigrations, a superset of the previous
-// release's set, and holds a document version and a registered server process
-// (previousReleaseStore).
-//
-// Each migration's statements run as the runner runs them, in a transaction that reads its own
-// backend's relation locks from pg_locks and then rolls back (migrationLocks). The test logs every
-// lock, one line each, and fails on each lock heldTableLockFindings names: a mode of heldTableModes
-// on a table of heldTables, or ACCESS EXCLUSIVE on a relation that existed before the migration.
-// A migration's statements can read what an earlier one of the set creates (the functions read
-// artifact_version_forms), so these reads run on a database of their own, which the runner moves
-// forward past each migration once its locks are read (MigrateThrough), as a deploy leaves the
-// migrations before the next. On the other database, sessions of their own hold each of
-// previousReleaseLocks, each idle in its open transaction, and Migrate, the runner a boot runs,
-// applies the pending migrations, under production's lock discipline, while every held lock stays
-// granted.
-//
-// The controls show the test fails on a migration that waits: one that runs alter table
-// artifact_versions add column, and one that runs alter table server_processes add column, each
-// numbered below versionFormMigrations, so the runner meets it before any of them still pending,
-// at the highest version below them that no embedded migration holds (freeVersionsBelow): the
-// runner refuses two migrations of one version, and the versions just below the set can be
-// another change's migrations.
-// The lock read names the control's ACCESS EXCLUSIVE lock on its table, and the runner, beside the
-// same held locks, queues behind them and gives up after its last attempt, naming the lock and
-// the sessions holding it. A control's store runs under production's Timeout on a fake clock, as
-// TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does: the error's lock and holders are
-// what the lock watch read during a wait, a reading that must land before Postgres ends that wait
-// (watchReadsTheWait says why that keeps production's Timeout), and the runner's pauses between
-// attempts run on the fake, which the test moves past (everyAttemptTimesOut). Each control's store
-// retries under threeAttempts, so its runner gives up after three attempts rather than go on for
-// production's three minutes (pgmigrate.LockTimeoutRetryBudget). It gives up threeAttemptCount waits
-// of LockTimeout after its first wait began, 15 s, and takes no pause on the wall clock; the control
-// fails a runner that gives up sooner.
 func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -134,13 +82,14 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	})
 
 	controlVersions := freeVersionsBelow(t, migrations[0].Version, len(heldTables))
+	const controlLockTimeout = time.Second
 	for i, table := range heldTables {
 		t.Run("control: alter table "+table+" add column", func(t *testing.T) {
 			name := fmt.Sprintf("%d_control_%s_add_column.up.sql", controlVersions[i], table)
 			statement := "alter table " + table + " add column lock_control integer"
 			control := controlMigration(t, name, statement)
-			store.locking = threeAttempts
-			fake := underLocking(store, 0)
+			store.locking.RetryBudget = threeAttempts
+			fake := underLocking(store, controlLockTimeout)
 
 			locks := migrationLocks(t, store, control)
 			for _, lock := range locks {
@@ -166,16 +115,12 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				defer close(done)
 				migrated <- store.migrate(runCtx, set)
 			}()
-			// A failure before the runner returns ends its run here, before the holders' sessions
-			// close and before the next control's runner asks for the migration key.
 			t.Cleanup(func() {
 				testwait.Returns(t, "the control's runner to return once its context is cancelled", func() {
 					cancel()
 					<-done
 				})
 			})
-			// The first attempt's wait for the table, which the runner's pause after it, or the
-			// runner's return, says is over.
 			pause := fake.Now().Add(retryPause(1))
 			began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 			everyAttemptTimesOut(t, store, fake, table, "AccessExclusiveLock")
@@ -201,9 +146,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 					t.Errorf("the runner's error lacks %q: %v", want, err)
 				}
 			}
-			if gaveUp := threeAttemptCount * pgmigrate.LockTimeout; waited < gaveUp {
+			if gaveUp := threeAttemptCount * controlLockTimeout; waited < gaveUp {
 				t.Errorf("the runner gave up %s after its first wait for the lock began, on the database's clock, short of %d attempts of the %s lock timeout",
-					waited.Round(time.Millisecond), threeAttemptCount, pgmigrate.LockTimeout)
+					waited.Round(time.Millisecond), threeAttemptCount, controlLockTimeout)
 			}
 			if slices.Contains(recordedVersions(t, store), control.Version) {
 				t.Errorf("the runner recorded %s, which gave up", name)
@@ -224,8 +169,6 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	}
 }
 
-// versionFormSet is the embedded migrations versionFormMigrations names, in version order. It
-// fails t when the set lacks one, since the test would then hold nothing about it.
 func versionFormSet(t *testing.T) []pgmigrate.Migration {
 	t.Helper()
 	var set []pgmigrate.Migration
@@ -240,8 +183,6 @@ func versionFormSet(t *testing.T) []pgmigrate.Migration {
 	return set
 }
 
-// freeVersionsBelow is the count highest versions below version that no embedded migration holds,
-// highest first.
 func freeVersionsBelow(t *testing.T, version, count int) []int {
 	t.Helper()
 	held := map[int]bool{}
@@ -260,11 +201,6 @@ func freeVersionsBelow(t *testing.T, version, count int) []int {
 	return free
 }
 
-// previousReleaseStore is a database of the test's own migrated by every embedded migration but
-// versionFormMigrations: a copy of the template migrated through the last migration below first,
-// the lowest of them (openMigratedTestStore), moved forward by the rest of that set (applyAbove).
-// The previous release's set is a subset of it. It holds a version of a project document and a
-// registered server process: a row of each of the two tables the previous release reads.
 func previousReleaseStore(t *testing.T, first int) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -279,7 +215,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		return slices.Contains(versionFormMigrations, migration.Name)
 	})
 	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, latestVersion, nil)
+	applyAbove(t, store, base, below, latestVersion)
 	if _, err := store.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('LOCK', 'Locks', 'alice@example.com')
@@ -300,9 +236,6 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 	return store
 }
 
-// relationLock is one lock a backend holds on a relation, as pg_locks gives it: the relation's
-// name (regclass), the mode, and whether the relation existed before the transaction that took the
-// lock began.
 type relationLock struct {
 	name, mode string
 	existed    bool
@@ -315,13 +248,6 @@ func (l relationLock) String() string {
 	return fmt.Sprintf("%s on %s", l.mode, l.name)
 }
 
-// migrationLocks runs migration's statements on store's database as the runner runs them
-// (Locking.Exec: its pin, its SHARE UPDATE EXCLUSIVE first lock on each existing table the
-// migration locks in a mode an autovacuum blocks, then the statements), reads every relation lock
-// that transaction's backend then holds from pg_locks, before any commit, and rolls the
-// transaction back, leaving the database as it found it. Each lock says whether its relation was in
-// pg_class before the transaction began. The read's own ACCESS SHARE lock on the pg_locks view is
-// left out: the migration does not take it.
 func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) []relationLock {
 	t.Helper()
 	ctx := context.Background()
@@ -373,7 +299,6 @@ func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) [
 	return locks
 }
 
-// lockFinding is a lock no migration of versionFormMigrations may take, and why.
 type lockFinding struct {
 	lock   relationLock
 	reason string
@@ -381,9 +306,6 @@ type lockFinding struct {
 
 func (f lockFinding) String() string { return f.lock.String() + ", " + f.reason }
 
-// heldTableLockFindings are the locks of locks that wait behind the previous release's open reads
-// or writes: a mode of heldTableModes on a table of heldTables, and ACCESS EXCLUSIVE on any
-// relation that existed before the migration, which waits behind every open read of it.
 func heldTableLockFindings(locks []relationLock) []lockFinding {
 	var findings []lockFinding
 	for _, lock := range locks {
@@ -399,16 +321,11 @@ func heldTableLockFindings(locks []relationLock) []lockFinding {
 	return findings
 }
 
-// heldLock is a session of its own, idle in an open transaction that holds lockMode on table
-// (holdLock), and its backend's pid.
 type heldLock struct {
 	table, lockMode string
 	pid             uint32
 }
 
-// holdThePreviousReleasesLocks takes each of previousReleaseLocks in a session of its own, idle in
-// its open transaction until t ends (holdLock), and answers the holders once pg_locks shows each
-// lock granted (heldLockProblems).
 func holdThePreviousReleasesLocks(t *testing.T, store *Store) []heldLock {
 	t.Helper()
 	holders := make([]heldLock, 0, len(previousReleaseLocks))
@@ -421,9 +338,6 @@ func holdThePreviousReleasesLocks(t *testing.T, store *Store) []heldLock {
 	return holders
 }
 
-// heldLockProblems reads, for each of holders, whether its session is still idle in its open
-// transaction and whether pg_locks still shows its lock granted, and answers a line for each that
-// is not.
 func heldLockProblems(t *testing.T, store *Store, holders []heldLock) []string {
 	t.Helper()
 	var problems []string
@@ -447,7 +361,6 @@ func heldLockProblems(t *testing.T, store *Store, holders []heldLock) []string {
 	return problems
 }
 
-// controlMigration is the migration of the file name holding statement, as the runner loads it.
 func controlMigration(t *testing.T, name, statement string) pgmigrate.Migration {
 	t.Helper()
 	migrations, err := pgmigrate.LoadBuilt(fstest.MapFS{"migrations/" + name: {Data: []byte(statement)}}, "migrations")

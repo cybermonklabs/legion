@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,16 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// accessDeniedCode is ClickHouse's exception code for a statement its login may not run.
 const accessDeniedCode = 497
 
-// repositoryLanes are the event store's GitHub and CI tables, whose rows name a repository and no
-// project, each with the view legion_reader reads it through and the stream and lane of
-// events.bus_freshness its rows count in.
 var repositoryLanes = []struct{ table, view, stream, lane string }{
 	{"github_deliveries", "github_deliveries_public", "ENVOY_NOTIFICATIONS", "github"},
 	{"ci_jobs", "ci_jobs_public", "ENVOY_CI_EVENTS", "ci"},
@@ -28,10 +28,6 @@ var repositoryLanes = []struct{ table, view, stream, lane string }{
 	{"ci_markers", "ci_markers_public", "ENVOY_CI_EVENTS", "ci"},
 }
 
-// repositoryEnvelopeRows are, for repository (owner/name as GitHub writes it), the rows of
-// events.bus_in the reader inserts for: a pull request review, as the listener's webhook route
-// builds it (contracts.GithubEnvelopes); and a workflow_job, a marker of one and a workflow_run, as
-// its CI lane builds them (GithubCIEnvelope, GithubCIMarkerEnvelope).
 func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	t.Helper()
 	owner, name, _ := strings.Cut(repository, "/")
@@ -89,14 +85,11 @@ func repositoryEnvelopeRows(t *testing.T, repository string) []string {
 	return rows
 }
 
-// repositoriesSeen is the repositories the rows of events.<table> name as login reads them.
 func repositoriesSeen(t *testing.T, eventStore *telemetrytest.Store, login telemetry.Login, table string) string {
 	t.Helper()
 	return eventStore.Query(t, login, "SELECT arraySort(groupUniqArray(repository)) FROM events."+table)
 }
 
-// freshRepositoryRows is how many rows events.bus_freshness counts for stream and lane as
-// legion_reader reads it, and how many rows of repositories (a SQL list) the lane's tables hold.
 func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, lane, repositories string) (fresh, held int) {
 	t.Helper()
 	number := func(login telemetry.Login, query string) int {
@@ -116,31 +109,40 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 	return fresh, held
 }
 
-// legion_reader reads no GitHub or CI row of a private project's repository, with the repositories
-// set through the writers Dispatch has: PRIV, private, has its default repository (acme/priv-default,
-// set by the statement PUT /api/v1/projects/{key}/default-repository runs) and an issue naming
-// another (acme/priv-issue, by the issue create's insert); PUB, public, has the same two kinds.
-// Dispatch's boot snapshot (projectVisibilities, then telemetry.StoreSnapshot) is read from those
-// rows. legion_reader reads GitHub's and the CI lane's rows only through their views (repositoryLanes),
-// is refused each table, and reads in each view no row before any snapshot; after the snapshot,
-// the rows of PUB's repositories and of a repository no project names (acme/loose-repo), and none of
-// PRIV's, its default matched whatever case GitHub writes it in (Acme/Priv-Default). bus_freshness
-// counts each lane through the views. Later visibility events, which name no repository, keep the
-// snapshot's repositories, so PUB made private by one hides its repositories too. Every row is a
-// real producer's envelope, inserted as the reader inserts. Controls: a later boot's snapshot of the
-// same projects without their repositories, which is what a read of repo_projects alone gives,
-// since nothing writes that table now, shows legion_reader PRIV's rows; and the views as they were
-// before the repository filter (the GitHub view keeping a row of no project, the CI tables read
-// whole) show them too.
+func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
+	testRepositoriesNamedAfterBoot(t, keptEventStore(t))
+}
+
 func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
+	testPrivateRepositoryReads(t, keptEventStore(t))
+}
+
+func keptEventStore(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	options := telemetrytest.EnvOptions()
+	options.KeepStore = true
+	return telemetrytest.Start(t, options)
+}
+
+func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
 	ctx := t.Context()
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	eventStore.Migrate(t)
+	eventStore.MigrateSchema(t)
+	admin := eventStore.Client(telemetrytest.Admin)
+	for _, table := range []string{"bus", "project_visibility", "project_visibility_ranked", "github_deliveries", "ci_jobs", "ci_runs", "ci_markers"} {
+		if err := admin.Exec(ctx, "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
+			t.Fatalf("clear events.%s: %v", table, err)
+		}
+	}
+	if err := admin.Exec(ctx, "DROP USER IF EXISTS "+telemetrytest.Reader.User+", "+telemetrytest.DispatchReader.User); err != nil {
+		t.Fatalf("clear the reader logins: %v", err)
+	}
 	eventStore.GrantReaders(t)
+	eventStore.StartReader(t)
 	database, err := store.Open(ctx, telemetrytest.DispatchDatabaseURL(t))
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply Dispatch's migrations: %v", err)
@@ -207,9 +209,6 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 		}
 	}
 
-	// Control: a later boot's snapshot that reads no repository, then the boot after it, which reads
-	// them again. A snapshot row's written_at counts milliseconds, and the later row decides, so each
-	// insert waits until ClickHouse's clock has passed the rows before it.
 	withoutRepositories := slices.Clone(snapshot)
 	for index := range withoutRepositories {
 		withoutRepositories[index].Repositories = nil
@@ -245,7 +244,6 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	eventStore.Settle(t)
 	seen("after PRIV and PUB are made private by events that name no repository", "['acme/loose-repo']")
 
-	admin := eventStore.Client(telemetrytest.Admin)
 	for _, lane := range repositoryLanes {
 		before := "SELECT * FROM events." + lane.table
 		if lane.table == "github_deliveries" {
@@ -259,5 +257,149 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 		} else {
 			t.Logf("control: events.%s as it was before the repository filter shows legion_reader rows of %s", lane.view, got)
 		}
+	}
+}
+
+const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
+
+func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Store) {
+	ctx := t.Context()
+	databaseURL := telemetrytest.DispatchDatabaseURL(t)
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open Dispatch's database: %v", err)
+	}
+	storetest.WithTestDeadline(t, database)
+	t.Cleanup(database.Pool.Close)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply Dispatch's migrations: %v", err)
+	}
+	booted := uniqueProjectKey(t, "PB")
+	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`); err != nil {
+		t.Fatalf("seed a person before Dispatch boots: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, owner, visibility) values ($1, 'At boot', 'olga@example.com', 'olga@example.com', 'public')`, booted); err != nil {
+		t.Fatalf("seed a project before Dispatch boots: %v", err)
+	}
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: eventStore.NATSURL, SkipProvision: true, Env: map[string]string{
+		"DISPATCH_CLICKHOUSE_URL":             eventStore.URL,
+		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
+		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
+	}})
+	process.waitHealthy(t)
+	process.awaitLog(t, "msg="+strconv.Quote(telemetry.SnapshotLine))
+	if snapshot := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+booted+"'"); snapshot == "0" {
+		t.Fatalf("the boot stored no snapshot row of %s, so the public views read no repository at all", booted)
+	}
+	if err := eventStore.Client(telemetrytest.Admin).Exec(ctx, "DROP USER IF EXISTS "+telemetrytest.Reader.User+", "+telemetrytest.DispatchReader.User); err != nil {
+		t.Fatalf("clear the reader logins: %v", err)
+	}
+	eventStore.GrantReaders(t)
+
+	tag := strings.ToLower(uniqueProjectKey(t, ""))
+	added, public := "acme/added-"+tag, "acme/public-"+tag
+	other, private := uniqueProjectKey(t, "PO"), uniqueProjectKey(t, "PV")
+	for _, project := range []string{other, private} {
+		process.createProject(t, project, "A project made after Dispatch started")
+	}
+	if _, err := database.Pool.Exec(ctx, "update projects set visibility = 'private' where key = $1", private); err != nil {
+		t.Fatalf("make %s private: %v", private, err)
+	}
+	name := func(project, repository string) {
+		t.Helper()
+		if _, err := process.tryCall(http.MethodPut, "/api/v1/projects/"+project+"/default-repository", fmt.Sprintf(`{"repo":%q}`, repository), http.StatusOK); err != nil {
+			t.Fatalf("name %s %s's default repository: %v", repository, project, err)
+		}
+	}
+	name(other, public)
+
+	var rows []string
+	for _, repository := range []string{added, public} {
+		rows = append(rows, repositoryEnvelopeRows(t, repository)...)
+	}
+	if err := eventStore.Client(telemetrytest.Admin).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+strings.Join(rows, "\n")+"\n"); err != nil {
+		t.Fatalf("insert the GitHub and CI rows: %v", err)
+	}
+	named := "'" + added + "', '" + public + "'"
+	seen := func(login telemetry.Login, view string) string {
+		t.Helper()
+		return repositoriesSeen(t, eventStore, login, view+" WHERE repository IN ("+named+")")
+	}
+	both := "['" + added + "','" + public + "']"
+	for _, lane := range repositoryLanes {
+		if stored := seen(telemetrytest.Admin, lane.table); stored != both {
+			t.Fatalf("events.%s holds rows of %s, want a row of each of %s", lane.table, stored, named)
+		}
+		if got := seen(telemetrytest.Reader, lane.view); got != both {
+			t.Fatalf("before %s names %s, legion_reader reads rows of %s in events.%s, want %s: no project names %s yet", private, added, got, lane.view, both, added)
+		}
+	}
+	t.Logf("before %s, private, names %s, legion_reader reads rows of %s in each lane's view", private, added, both)
+
+	namedAt := time.Now()
+	name(private, added)
+	deadline := namedAt.Add(repositoryNamedAfterBootHiddenWithin)
+	views := make([]string, 0, len(repositoryLanes))
+	for _, lane := range repositoryLanes {
+		views = append(views, lane.view)
+	}
+	got := both
+	poll := func(check func() bool) {
+		testwait.Until(t, "each lane's view to leave out "+added+" or the bound to pass", func() (string, bool) { return got, check() })
+	}
+	if view, hidden := hiddenBy(deadline, time.Now, poll, views, func(view string) bool {
+		got = seen(telemetrytest.Reader, view)
+		return got == "['"+public+"']"
+	}); !hidden {
+		t.Fatalf("%s after the private project %s named %s, legion_reader still reads rows of %s in events.%s, want of %s alone\nevents.project_visibility holds (project, visibility, event id, snapshot, repositories):\n%s",
+			repositoryNamedAfterBootHiddenWithin, private, added, got, view, public,
+			eventStore.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, repositories FROM events.project_visibility WHERE project_key IN ('"+other+"', '"+private+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
+	}
+	t.Logf("%s after the private project %s named %s, legion_reader reads rows of %s alone in each lane's view", time.Since(namedAt).Round(100*time.Millisecond), private, added, public)
+}
+
+func hiddenBy(deadline time.Time, now func() time.Time, poll func(check func() bool), views []string, hidden func(view string) bool) (string, bool) {
+	for _, view := range views {
+		late := false
+		poll(func() bool {
+			ok := hidden(view)
+			late = now().After(deadline)
+			return ok || late
+		})
+		if late {
+			return view, false
+		}
+	}
+	return "", true
+}
+
+func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	deadline := start.Add(repositoryNamedAfterBootHiddenWithin)
+	views := []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}
+	run := func(lastCheck time.Duration, hiddenAfter int) (string, bool, int, time.Duration) {
+		at, calls := start, 0
+		view, hidden := hiddenBy(deadline, func() time.Time { return at }, func(check func() bool) {
+			for !check() {
+				at = at.Add(100 * time.Millisecond)
+			}
+		}, views, func(view string) bool {
+			calls++
+			if view == views[len(views)-1] {
+				at = at.Add(lastCheck)
+			}
+			return calls > hiddenAfter
+		})
+		return view, hidden, calls, at.Sub(start)
+	}
+	if view, hidden, calls, elapsed := run(16*time.Second, 0); hidden || view != "ci_markers_public" || calls != 4 {
+		t.Errorf("three immediate successes and a last check that succeeds after %s: hidden=%t view=%q calls=%d, want not hidden at ci_markers_public after 4 calls", elapsed, hidden, view, calls)
+	}
+	if view, hidden, calls, elapsed := run(14*time.Second, 0); !hidden || calls != 4 {
+		t.Errorf("control: three immediate successes and a last check that succeeds after %s: hidden=%t view=%q calls=%d, want hidden after 4 calls", elapsed, hidden, view, calls)
+	}
+	if view, hidden, calls, elapsed := run(0, 1<<30); hidden || view != "github_deliveries_public" {
+		t.Errorf("a repository that never leaves: hidden=%t view=%q calls=%d elapsed=%s, want not hidden at github_deliveries_public", hidden, view, calls, elapsed)
 	}
 }

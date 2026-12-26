@@ -72,6 +72,10 @@ func (r *seedRun) drawComponentText() (title, prose string) {
 }
 
 func (r *seedRun) writeArchitecture(ctx context.Context) error {
+	hasKind, err := r.hasColumn(ctx, "component_depends", "kind")
+	if err != nil {
+		return err
+	}
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		for index, project := range r.plan.projects {
 			snapshot := int64(index + 1)
@@ -103,13 +107,19 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 				return fmt.Errorf("component %s/%s: %w", project.Key, component.ID, err)
 			}
 		}
+		insert := `insert into component_depends (project_key, from_id, to_id) values ($1, $2, $3)`
+		if hasKind {
+			insert = `insert into component_depends (project_key, from_id, to_id, kind) values ($1, $2, $3, $4)`
+		}
 		for _, component := range r.plan.components {
-			if component.Depends == "" {
+			if component.Depends.ID == "" {
 				continue
 			}
-			if _, err := tx.Exec(ctx, `
-				insert into component_depends (project_key, from_id, to_id) values ($1, $2, $3)
-			`, r.plan.projects[component.Project].Key, component.ID, component.Depends); err != nil {
+			arguments := []any{r.plan.projects[component.Project].Key, component.ID, component.Depends.ID}
+			if hasKind {
+				arguments = append(arguments, string(component.Depends.Kind))
+			}
+			if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
 				return fmt.Errorf("component dependency %s: %w", component.ID, err)
 			}
 		}

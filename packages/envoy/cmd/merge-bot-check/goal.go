@@ -309,11 +309,11 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if land.Tree, err = c.tree(ctx, o.repo, land.Commit); err != nil {
 				return err
 			}
-			run, err := goalStagingRun(landing.staging)
+			push, err := goalStagingPush(landing.staging)
 			if err != nil {
 				return err
 			}
-			land.Evidence, err = c.evidence(ctx, o.repo, run)
+			land.Evidence, err = c.evidence(ctx, o.repo, push.Run)
 			if err != nil {
 				if ctx.Err() != nil || !knownFailedCI(land.Evidence) {
 					return err
@@ -325,6 +325,19 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			}
 			if runVerdictJob(land.Evidence.Jobs) == mergebot.CICheck {
 				return nil
+			}
+			if len(push.BaseRuns) != 0 {
+				land.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, landing.staging.BaseSHA, push.BaseRuns, c.goalBaseFailures)
+				if err != nil {
+					return err
+				}
+				legs, err := goalReplayedBase(land.Evidence, push.BaseRuns, land.BaseEvidence)
+				if err != nil {
+					return err
+				}
+				if !goalNeedsMainRecord(legs) {
+					return nil
+				}
 			}
 			if !publicationsRead {
 				publications, pubErr = c.recordPublications(ctx, o.repo)
@@ -485,11 +498,25 @@ func knownFailedCI(e runEvidence) bool {
 	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
 }
 
+const (
+	mainCacheWorkflowPath = ".github/workflows/main-cache.yaml"
+	mainCacheJob          = "main-cache"
+)
+
+func knownFailedMainCache(e runEvidence) bool {
+	if len(e.Jobs) != 1 || e.Jobs[0].Name != mainCacheJob || e.Run.Path != mainCacheWorkflowPath ||
+		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
+		return false
+	}
+	j := e.Jobs[0]
+	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
+}
+
 func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
 	var listing struct {
 		Runs []workflowRun `json:"workflow_runs"`
 	}
-	path := fmt.Sprintf("/repos/%s/actions/workflows/ci.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
+	path := fmt.Sprintf("/repos/%s/actions/workflows/main-cache.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
 		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
 	if err := c.get(ctx, path, &listing); err != nil {
 		return nil, err
@@ -498,7 +525,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
 	})
 	for _, run := range listing.Runs {
-		if run.ID <= 0 || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.HeadRepository.FullName != repo ||
+		if run.ID <= 0 || run.HeadSHA == "" || run.Path != mainCacheWorkflowPath || run.HeadRepository.FullName != repo ||
 			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
 			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
 			continue
@@ -507,7 +534,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		if err != nil {
 			return nil, err
 		}
-		if !knownFailedCI(runEvidence{Run: run, Jobs: jobs}) {
+		if !knownFailedMainCache(runEvidence{Run: run, Jobs: jobs}) {
 			continue
 		}
 		file, err := c.goalBazelEvidence(ctx, repo, run)

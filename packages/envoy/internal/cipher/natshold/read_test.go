@@ -11,11 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// testPool is a pool on a migrated schema of the test's own, and that schema's name, which the
-// hold's read names its table by.
 func testPool(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	dsn := storetest.URL(t)
@@ -31,8 +30,6 @@ func testPool(t *testing.T) (*pgxpool.Pool, string) {
 	return pool, parsed.Query().Get("search_path")
 }
 
-// The read answers no row as not found, a stored row as it is stored, and an error for a table it
-// cannot read: every one of those is a reading the auth service must tell apart.
 func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 	pool, schema := testPool(t)
 	ctx := context.Background()
@@ -57,15 +54,6 @@ func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 	}
 }
 
-// The read takes its own deadline, ReadDeadline, over the connection's acquire and the whole
-// transaction, whatever deadline its caller's context carries: a read held behind a lock on the row
-// fails with its deadline rather than waiting, though its caller's context has none.
-//
-// The lock is a real Postgres's, so the test keeps a wall-clock bound, but waits on the fact: the
-// read returns an error that is its deadline's, and the bound is a ceiling a loaded machine does
-// not reach (ReadDeadline and ten seconds), so the test fails only when the read waits on the lock,
-// which it then does until the holder's rollback when the test ends. The read is not shorter than
-// its deadline, since a timer does not fire early.
 func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 	pool, schema := testPool(t)
 	ctx := context.Background()
@@ -87,12 +75,7 @@ func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 		_, _, err := natshold.Read(ctx, pool, schema)
 		done <- err
 	}()
-	const ceiling = natshold.ReadDeadline + 10*time.Second
-	select {
-	case err = <-done:
-	case <-time.After(ceiling):
-		t.Fatalf("a read held behind an exclusive lock had not returned after %s, its deadline being %s", ceiling, natshold.ReadDeadline)
-	}
+	err = testwait.Receive(t, "a read held behind an exclusive lock to return at its deadline of "+natshold.ReadDeadline.String(), done)
 	elapsed := time.Since(started)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a read held behind an exclusive lock answered %v after %s, want its deadline's error", err, elapsed)

@@ -54,7 +54,6 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); err != nil {
 		t.Fatalf("fresh membership: %v", err)
 	}
-	// An old domain sign-in with no stored subject is ended by a renewal, without contacting Google.
 	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
 		t.Fatal(err)
 	}

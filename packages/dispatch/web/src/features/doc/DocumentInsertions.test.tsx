@@ -73,7 +73,6 @@ interface Attempt {
   answer(response: Response): void;
 }
 
-/** Records each multipart request before giving the test its answer. */
 function uploadRoute() {
   const attempts: Attempt[] = [];
   async function record(request: Request) {
@@ -92,7 +91,10 @@ function uploadRoute() {
   }
   answerRequests(
     http.post("/api/v1/issues/CORE-1/artifacts", ({ request }) => record(request)),
-    http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request))
+    http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request)),
+    http.get("/api/v1/request-keys/:key/received", () =>
+      HttpResponse.json({ length: 0, received: 0 })
+    )
   );
   return {
     attempts,
@@ -346,7 +348,6 @@ test.each([
       view.unmount();
     }
   } finally {
-    // Give any held first attempt its answer after the client stopped listening to it.
     for (const attempt of route.attempts) attempt.answer(refusal("try again", 503));
     fake.dispose();
     realClock();
