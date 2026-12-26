@@ -79,7 +79,8 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
 			}
-			if len(answer.Unmerged) > 0 && view.facts.ReadCounts() {
+			if len(answer.Unmerged) > 0 && view.facts.ReadCounts() &&
+				(answer.TaskAncestry == nil || e.sameRepository(answer.TaskAncestry.Repo, issue.Repo)) {
 				view.facts.Unmerged = answer.Unmerged
 			}
 		}
@@ -142,6 +143,8 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		Withdrawn: slices.Clone(old.Withdrawn)}
 	if view.answer == nil {
 		stored.VerificationArtifactID = old.VerificationArtifactID
+	} else if ancestry := view.answer.TaskAncestry; ancestry != nil && e.sameRepository(ancestry.Repo, issue.Repo) && view.facts.ReadCounts() {
+		stored.TaskAncestry = ancestry
 	}
 	var keeps bool
 	stored.Failed, keeps = failedRead(view, old)
@@ -523,6 +526,9 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 		Failure: fact.Failure, RecordedAt: e.now()}
 	var answer *record.CheckReadAnswer
 	if fact.Answer != nil && fact.Failure == "" {
+		if ancestry := fact.Answer.TaskAncestry; ancestry != nil && !e.sameRepository(ancestry.Repo, issue.Repo) {
+			return intake.Result{}, fmt.Errorf("the task ancestry read of %s used repository %s, but the issue now names %s", issue.Key, ancestry.Repo, issue.Repo)
+		}
 		encoded, err := json.Marshal(fact.Answer)
 		if err != nil {
 			return intake.Result{}, fmt.Errorf("store the read of %s's checks: %w", fact.Issue, err)
@@ -543,13 +549,13 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	if err != nil || !kept {
 		return intake.Result{}, err
 	}
-	if answer != nil && len(answer.HeldCarriedHeads) > 0 {
+	if answer != nil && len(answer.ProvedUnmergedHeads) > 0 {
 		stored, err := storedWaitOf(*issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		if readCounted(&read, stored, issue.Generation) {
-			if err := e.store.ProveCarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation, answer.HeldCarriedHeads, read.ReadAt); err != nil {
+			if err := e.store.ProveUnmergedHeads(ctx, tx, issue.Key, issue.Generation, answer.ProvedUnmergedHeads, read.ReadAt); err != nil {
 				return intake.Result{}, err
 			}
 		}

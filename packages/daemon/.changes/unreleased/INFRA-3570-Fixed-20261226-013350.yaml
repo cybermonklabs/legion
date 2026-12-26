@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The daemon rechecks carried task commits against merged pull-request heads even when the next
+  change opens no pull request. A counted ancestry proof retires only the reasons it resolves.
+  The close-wait document shows the merged heads used for task ancestry.
+time: 2026-12-26T01:33:50Z

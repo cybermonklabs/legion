@@ -22,10 +22,11 @@ const (
 )
 
 var (
-	mergedLine    = regexp.MustCompile("^" + linePattern(mergedLineForm, numberGroup, numberGroup, textGroup) + "$")
-	endedLine     = regexp.MustCompile("^" + linePattern(endedLineForm, numberGroup, textGroup) + "$")
-	openLine      = regexp.MustCompile("^" + linePattern(openLineForm, numberGroup, textGroup) + "$")
-	reasonLine    = regexp.MustCompile("^" + linePattern(reasonLineForm, wordGroup, numberGroup) + "(?:,|" + linePattern(reasonCheckForm) + ")")
+	mergedLine = regexp.MustCompile("^" + linePattern(mergedLineForm, numberGroup, numberGroup, textGroup) + "$")
+	endedLine  = regexp.MustCompile("^" + linePattern(endedLineForm, numberGroup, textGroup) + "$")
+	openLine   = regexp.MustCompile("^" + linePattern(openLineForm, numberGroup, textGroup) + "$")
+	reasonLine = regexp.MustCompile("^" + linePattern(reasonLineForm, wordGroup, numberGroup) +
+		"(?:,|" + linePattern(reasonCheckForm) + "|" + linePattern(reasonHeadForm) + ")")
 	withdrawnLine = regexp.MustCompile("^" + linePattern(withdrawnLineForm, wordGroup, numberGroup, textGroup) + "$")
 )
 

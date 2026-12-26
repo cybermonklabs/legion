@@ -259,7 +259,7 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 
 type closeHeads struct {
 	candidates  []record.UnmergedHead
-	carried     []record.UnmergedHead
+	unproved    []record.UnmergedHead
 	mergedHeads []string
 }
 
@@ -305,12 +305,12 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 				}
 			}
 		}
-		carried, err := r.records.CarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
+		unproved, err := r.records.UnprovedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return err
 		}
-		heads.candidates = append(heads.candidates, carried...)
-		heads.carried = carried
+		heads.candidates = append(heads.candidates, unproved...)
+		heads.unproved = unproved
 		sets, err := r.records.PullRequestSetsOf(ctx, tx, issues)
 		if err != nil {
 			return err
@@ -397,13 +397,16 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 		return record.CheckReadAnswer{Results: results}, err
 	}
 	answer.MergeAncestry = ancestry
-	if answer.Unmerged, answer.HeldCarriedHeads, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
+	if answer.Unmerged, answer.ProvedUnmergedHeads, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
 		return record.CheckReadAnswer{Results: results}, err
+	}
+	if len(heads.candidates) > 0 {
+		answer.TaskAncestry = &record.TaskAncestryRead{Repo: issue.Repo, MergedHeads: heads.mergedHeads}
 	}
 	return answer, nil
 }
 
-func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged []record.UnmergedHead, heldCarried []string, err error) {
+func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged []record.UnmergedHead, proved []string, err error) {
 	judged := make(map[string]bool, len(heads.candidates))
 	var github githubrest.Client
 	var repository ghrepo.Repository
@@ -450,12 +453,12 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 			unmerged = append(unmerged, candidate)
 		}
 	}
-	for _, carried := range heads.carried {
-		if judged[carried.Head] {
-			heldCarried = append(heldCarried, carried.Head)
+	for _, candidate := range heads.unproved {
+		if judged[candidate.Head] {
+			proved = append(proved, candidate.Head)
 		}
 	}
-	return unmerged, heldCarried, nil
+	return unmerged, proved, nil
 }
 
 func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, results dispatch.IssueResults) ([]record.MergeAncestry, error) {

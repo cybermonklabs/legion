@@ -473,6 +473,198 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 	}
 }
 
+func TestANoPullRequestChangeRechecksItsCarriedUnmergedHead(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "Initial state")
+	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The earlier task passed")
+	merged := repo.Commit(t, "task", map[string]string{"repair": "included\n"}, "Merge after the earlier task")
+	squash := repo.Commit(t, "main", map[string]string{"task": "work\n", "repair": "included\n"}, "Squash the merge")
+	unmerged := repo.Commit(t, "unmerged", map[string]string{"task": "other work\n"}, "Work outside the merge")
+	primary := repo.Commit(t, "primary", map[string]string{"primary": "separate work\n"}, "The primary pull request")
+	primarySquash := repo.Commit(t, "main", map[string]string{"primary": "separate work\n"}, "Squash the primary pull request")
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	for _, tc := range []struct {
+		name, head                     string
+		wantOpen, secondary, movesRepo bool
+	}{
+		{name: "held by the pull request head", head: passed},
+		{name: "genuinely unmerged", head: unmerged, wantOpen: true},
+		{name: "the counted read displays both merged heads", head: passed, secondary: true},
+		{name: "an in-flight read cannot prove work after a repository correction", head: passed, movesRepo: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			mergedAt := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+			now := mergedAt.Add(time.Minute)
+			issue := waitingIssue(t, mergedAt, record.StoredWait{Entered: mergedAt})
+			issue.Merge = record.Merge{Number: 71, Repo: issue.Repo, Base: "main", Head: merged, SHA: squash, MergedAt: mergedAt}
+			if tc.secondary {
+				issue.Merge.Head, issue.Merge.SHA = primary, primarySquash
+			}
+			putOutboxIssue(t, pool, records, issue)
+			clock := func() time.Time { return now }
+			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
+			var reasonID int64
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, issue.Merge); err != nil {
+					return err
+				}
+				if tc.secondary {
+					if _, err := records.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation - 1,
+						Kind: record.DefectKindUnmergedHead, Head: unmerged, UnmergedTask: "other", Text: "Task other passed at " + unmerged,
+						ReportedAt: mergedAt.Add(-time.Hour), CarriedBy: issue.Generation}); err != nil {
+						return err
+					}
+				}
+				var err error
+				reasonID, err = records.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation - 1,
+					Kind: record.DefectKindUnmergedHead, Head: tc.head, UnmergedTask: "t", Text: "Task t passed at " + tc.head,
+					ReportedAt: mergedAt.Add(-time.Hour), CarriedBy: issue.Generation})
+				if err != nil {
+					return err
+				}
+				if err := records.MergeDefects(ctx, tx, issue.Key, issue.Generation, mergedAt); err != nil {
+					return err
+				}
+				_, err = engine.StartNextChange(ctx, tx, issue, nil, workflow.ChangeInPlace(issue))
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			started := storedIssueOf(t, ctx, pool, records, issue.Key)
+			if started.Generation != issue.Generation+1 || started.NextChange != started.Generation ||
+				started.Merge.Head != issue.Merge.Head || started.Merge.SHA != issue.Merge.SHA {
+				t.Fatalf("the next change did not preserve the merge at pull-request head %s and squash %s: %+v", issue.Merge.Head, issue.Merge.SHA, started)
+			}
+			var carried, open bool
+			if err := pool.QueryRow(ctx, `select carried_by = $2, merged_at is null from defects where id = $1`,
+				reasonID, started.Generation).Scan(&carried, &open); err != nil || !carried || !open {
+				t.Fatalf("reason %d carried and open = %t, %t, error %v; want the same reason open in the next generation", reasonID, carried, open, err)
+			}
+
+			if tc.secondary {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: issue.Repo, Number: 72}}); err != nil {
+						return err
+					}
+					return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 72, Branch: "task",
+						Base: "main", HeadSHA: merged, MergeSHA: squash, State: record.PullRequestMerged, MergedAt: now, Failing: []string{}})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			started.Phase = phase.Planning
+			putOutboxIssue(t, pool, records, *started)
+			handler := &outboxFactHandler{}
+			board := &closeReadBoard{results: dispatch.IssueResults{Issue: issue.Key}}
+			board.results.Checks = []dispatch.CheckBlock{{
+				BlockID: "c-replacement", When: dispatch.CheckAfterMerge,
+				ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Repo: issue.Repo, Branch: "main", MergeCommit: issue.Merge.SHA}},
+				PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+			}}
+			const newRepo = "acme/replacement"
+			if tc.movesRepo {
+				board.onResults = func() {
+					if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+						changed, err := records.CorrectIssueRepository(ctx, tx, issue.Key, newRepo, "main", newRepo, now)
+						if err == nil && !changed {
+							t.Error("the repository correction did not change the issue")
+						}
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: github,
+				dispatch: board, handlers: []intake.Handler{handler, engine}, now: clock}
+			now = now.Add(time.Minute)
+			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: started.Generation}, now)
+			row.ID = 97
+			readErr := runner.execute(ctx, row)
+			if !tc.movesRepo && readErr != nil {
+				t.Fatal(readErr)
+			}
+			got := storedIssueOf(t, ctx, pool, records, issue.Key)
+			var proved bool
+			if err := pool.QueryRow(ctx, `select merged_at is null, unmerged_head_proved_at is not null from defects where id = $1`, reasonID).
+				Scan(&open, &proved); err != nil {
+				t.Fatal(err)
+			}
+			if tc.movesRepo {
+				if readErr == nil || !strings.Contains(readErr.Error(), "the task ancestry read") {
+					t.Errorf("the read of the previous repository returned %v, want a retry", readErr)
+				}
+				if got.Repo != newRepo || got.Generation != started.Generation || got.NextChange != started.Generation || !open || proved {
+					t.Errorf("the corrected issue is in %s at generation %d with next change %d and reason open=%t proved=%t",
+						got.Repo, got.Generation, got.NextChange, open, proved)
+				}
+				return
+			}
+			if tc.secondary {
+				document, err := record.CloseWaitDocument(*got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("Primary squash %s.\n%s", primarySquash, document)
+				want := "The merged heads supplied to the task ancestry read were `" + primary + "`, `" + merged + "`."
+				if !slices.Contains(strings.Split(document, "\n"), want) {
+					t.Errorf("close-wait.md lacks the full merged-head set %q:\n%s", want, document)
+				}
+				read, err := record.ParseCloseWaitDocument(document)
+				if err != nil || read.NextChange == nil || len(read.NextChange.Reasons) != 1 ||
+					read.NextChange.Reasons[0].Kind != record.DefectKindUnmergedHead {
+					t.Errorf("close-wait.md reads back as %+v, error %v; want the still-open change with only its unmerged reason", read, err)
+				}
+				wantUnmerged := []unmergedHeadEvidence{{Task: "other", Head: unmerged}}
+				if heads := capturedUnmergedHeads(t, handler); open || !proved || !slices.Equal(heads, wantUnmerged) {
+					t.Errorf("secondary merge left the earlier reason open=%t proved=%t and reported unmerged heads %+v, want it proved and only %+v unmerged",
+						open, proved, heads, wantUnmerged)
+				}
+				return
+			}
+			if tc.wantOpen {
+				want := []unmergedHeadEvidence{{Task: "t", Head: tc.head}}
+				if unmerged := capturedUnmergedHeads(t, handler); !slices.Equal(unmerged, want) {
+					t.Errorf("the close read reported unmerged heads %+v, want %+v", unmerged, want)
+				}
+				if !open || proved || got.NextChange != started.Generation {
+					t.Fatalf("the genuinely unmerged reason %d is open=%t proved=%t with next change %d, want it still open and holding change %d",
+						reasonID, open, proved, got.NextChange, started.Generation)
+				}
+				return
+			}
+			if open || !proved || got.NextChange != 0 || got.Phase != phase.Verifying {
+				t.Fatalf("reason %d is open=%t proved=%t with next change %d in %s after reading merged pull-request head %s and squash %s; want it proved and the no-PR change ended",
+					reasonID, open, proved, got.NextChange, got.Phase, merged, squash)
+			}
+
+			now = now.Add(time.Minute)
+			row.ID++
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			got = storedIssueOf(t, ctx, pool, records, issue.Key)
+			var wait record.StoredWait
+			if err := json.Unmarshal(got.CloseWait, &wait); err != nil {
+				t.Fatal(err)
+			}
+			if got.Phase != phase.Verifying || got.ClosedOnChecksAt != nil || !slices.ContainsFunc(wait.Checks, func(check record.WaitCheck) bool {
+				return check.ID == "c-replacement" && check.Reason == dispatch.PassStandsReasonNoResult
+			}) {
+				t.Fatalf("after proving the head, phase = %s, checks = %+v; want verifying with c-replacement still waiting for a result", got.Phase, wait.Checks)
+			}
+		})
+	}
+}
+
 func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	t.Parallel()
 	runner := &outbox{}

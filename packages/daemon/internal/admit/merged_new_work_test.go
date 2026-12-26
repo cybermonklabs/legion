@@ -1648,7 +1648,7 @@ func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
 			var candidates []record.UnmergedHead
 			inTx(t, pool, func(tx pgx.Tx) {
 				var err error
-				candidates, err = record.NewStore().CarriedUnmergedHeads(t.Context(), tx, carryChild, 2)
+				candidates, err = record.NewStore().UnprovedUnmergedHeads(t.Context(), tx, carryChild, 2)
 				if err != nil {
 					t.Fatal(err)
 				}
