@@ -484,6 +484,7 @@ filegroup(
         "src/dispatch-proxy-command.ts",
         "src/errors.ts",
         "src/go-space.ts",
+        "src/shell-quote.ts",
     ],
     visibility = ["//docs/site:__pkg__"],
 )
@@ -562,6 +563,6 @@ filegroup(
     visibility = ["//visibility:private"],
 )
 
-all_files(include_sleep_rule = False)
+all_files()
 
 workspace_sources(name = "tree")

@@ -13,7 +13,7 @@ lint=(env SHELLCHECK_OPTS=--severity=warning actionlint -config-file .github/act
   -shellcheck "$(command -v shellcheck)" -pyflakes=)
 other_workflows=()
 for workflow in "${workflows[@]}"; do
-  if [[ $workflow == .github/workflows/ci.yaml || $workflow == .github/workflows/main-cache.yaml ]]; then
+  if [[ $workflow == .github/workflows/ci.yaml ]]; then
     sed 's/^      - wait: free-disk$/      - run: ":"/' "$workflow" |
       "${lint[@]}" -stdin-filename "$workflow" -
   else

@@ -1,4 +1,3 @@
-# Refresh the repository cache that pull-request and staging CI restore.
 name: Bazel repository cache
 
 on:

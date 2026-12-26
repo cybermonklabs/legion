@@ -22,6 +22,7 @@ func TestStoredRunWaitMigrationRollsBackTimersAndPreservesQueuedWakeWork(t *test
 		('supervise', 'LEGION-208', '{"op":"start","role":"implementer","waitId":"wait-a","wakeKind":"wait_time","wakeDetail":true,"task":"continue"}', 0, now(), '')`); err != nil {
 		t.Fatal(err)
 	}
+	runTheWaysBack(t, openWayBackConn(t, st), version, 0, "LEGION")
 	back := wayBackOf(t, version, "stored-run waits")
 	for range 2 {
 		if _, err := st.Pool().Exec(ctx, back); err != nil {

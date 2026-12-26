@@ -12,13 +12,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
+  GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
+  GitHub reports merge conflicts and does not start this job until they are resolved.
   Bazel-diff selects the affected targets.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
-  `repository-cache.yaml` saves the Bazel repository cache on each push to `main`, and `ci` restores it.
+  The `ci` job starts without a restored Bazel repository cache and uses the remote action cache when configured.
+  The separate `repository-cache.yaml` workflow fetches and saves Bazel's repository cache on pushes to `main`.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.
@@ -39,7 +42,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
-  If checker files change, the comparison base's checker runs on both trees concurrently.
+  If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
   Before the candidate's checker starts, the comparison saves new findings from the base checker.
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
