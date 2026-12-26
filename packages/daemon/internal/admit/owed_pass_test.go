@@ -363,7 +363,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				t.Fatal("the listing holds no root, want LEGION-102 held behind the stream")
 			}
 			oweOnePass(t, pool, a)
-			return intake.DispatchConsumerPosition{AckFloorStream: 3}
+			return givenUpSnapshotPosition(t, pool, a)
 		}},
 		"Handover": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
 			t.Helper()

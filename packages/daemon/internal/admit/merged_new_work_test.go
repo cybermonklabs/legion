@@ -283,6 +283,7 @@ func mnwMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission, moves ...i
 func mnwListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, summary dispatch.IssueSummary) {
 	t.Helper()
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{summary}, summary.LastSeq, summary.LastSeq, true)
+	applyProvedBootListing(t, pool, admission)
 }
 
 func mnwStarted(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tree string, parent *string, role claim.Role) record.Issue {

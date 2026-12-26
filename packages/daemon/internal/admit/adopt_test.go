@@ -144,6 +144,7 @@ func TestBootReconcileAdoptsAQueuedRootUnderALiveTree(t *testing.T) {
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: child, ResolvedRepo: "acme/widgets", Title: child, Status: "todo", Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: 2},
 	}, 10, 10, true)
+	applyProvedBootListing(t, pool, admission)
 	assertJoinedAndPlanning(t, pool, child, tree, 2)
 }
 
@@ -350,7 +351,7 @@ func TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases(t *testing.T) {
 		t.Fatalf("held %s = %#v, want it left its own root at generation 1", child, got)
 	}
 
-	applyFact(t, pool, admission, "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5})
+	applyFact(t, pool, admission, "position-reached", givenUpSnapshotPosition(t, pool, admission))
 	if admission.Held() {
 		t.Fatal("the hold is still standing once the consumer reached its position")
 	}

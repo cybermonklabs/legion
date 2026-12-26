@@ -316,6 +316,27 @@ func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project s
 	return given, true, nil
 }
 
+func (s *Postgres) GivenUpDispatchEvents(ctx context.Context, tx pgx.Tx, project, consumer string, streamCreated time.Time, floor int64, eventIDs []string) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, `select event_id from intake_failures
+		where project = $1 and consumer = $2
+		and (stream_created = $3 or (stream_created is null and stored_at >= $3))
+		and stream_seq <= $4 and given_up_at is not null
+		and event_source = 'dispatch' and event_id = any($5)`, project, consumer, streamCreated.Truncate(time.Microsecond), floor, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		found[id] = true
+	}
+	return found, rows.Err()
+}
+
 func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, decodeError string, now time.Time) (IntakeFailure, bool, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
 		headers, payload, first_failed_at, updated_at, deliveries, ended_delivery, last_error, given_up_at, give_up_reason, stream_created)

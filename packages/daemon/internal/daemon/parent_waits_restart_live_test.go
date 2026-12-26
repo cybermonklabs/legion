@@ -60,9 +60,11 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 	r.undisturbed(before, mark, "testing", echo)
 	r.restart(func() {
 		r.seq = echo
-		r.board.retainStatusChange(r.child, echo, "testing", r.key, true)
+		testing := r.board.retainStatusChange(r.child, echo, "testing", r.key, true)
 		r.board.listing()
-		r.dispatchCaughtUp()
+		r.beforeBootListing("retro", echo-1)
+		seedBootDispatchWatermark(t, r.st.Pool(), r.child, echo-1)
+		giveUpBootDispatchUpdates(t, r.js, r.st.Pool(), r.board, testing.raw)
 	})
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.LastDispatchSeq != echo {
@@ -78,8 +80,9 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 	for _, changed := range [][]string{{"title"}, nil} {
 		r.restart(func() {
 			r.seq++
-			r.board.retainIssueUpdate(r.child, r.seq, "testing", r.key, false, changed...)
-			r.dispatchCaughtUp()
+			update := r.board.retainIssueUpdate(r.child, r.seq, "testing", r.key, false, changed...)
+			r.beforeBootListing("testing", r.seq-1)
+			giveUpBootDispatchUpdates(t, r.js, r.st.Pool(), r.board, update.raw)
 		})
 		child, mirror := r.childAndMirror(r.child)
 		if child == nil || child.Phase != phase.Done || child.Status != "done" || child.DispatchStatus != "testing" || child.LastDispatchSeq != r.seq ||
@@ -113,10 +116,12 @@ func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
 	r.undisturbed(before, mark, "testing", echo)
 	r.restart(func() {
 		r.seq = moved
-		r.board.retainStatusChange(r.child, echo, "testing", r.key, true)
-		r.board.retainStatusChange(r.child, moved, "in_progress", r.key, false)
+		testing := r.board.retainStatusChange(r.child, echo, "testing", r.key, true)
+		inProgress := r.board.retainStatusChange(r.child, moved, "in_progress", r.key, false)
 		r.board.listing()
-		r.dispatchCaughtUp()
+		r.beforeBootListing("retro", echo-1)
+		seedBootDispatchWatermark(t, r.st.Pool(), r.child, echo-1)
+		giveUpBootDispatchUpdates(t, r.js, r.st.Pool(), r.board, testing.raw, inProgress.raw)
 	})
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.LastDispatchSeq != moved {
@@ -155,10 +160,11 @@ func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing
 	r.undisturbed(before, mark, "testing", observed)
 	r.restart(func() {
 		r.seq = back
-		r.board.retainStatusChange(r.child, away, "in_progress", r.key, false)
-		r.board.retainStatusChange(r.child, back, "testing", r.key, false)
+		inProgress := r.board.retainStatusChange(r.child, away, "in_progress", r.key, false)
+		testing := r.board.retainStatusChange(r.child, back, "testing", r.key, false)
 		r.board.listing()
-		r.dispatchCaughtUp()
+		r.beforeBootListing("testing", observed)
+		giveUpBootDispatchUpdates(t, r.js, r.st.Pool(), r.board, inProgress.raw, testing.raw)
 	})
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != "testing" || child.DispatchStatus != "testing" || child.LastDispatchSeq != back ||
@@ -170,6 +176,16 @@ func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing
 		observed, away, back, child.Status, child.LastDispatchSeq)
 	r.tick()
 	r.heldOn(r.child, "the person's testing round trip the caught-up listing applied holds the parent")
+}
+
+func (r *parentWaitsCloseLive) beforeBootListing(status string, revision int64) {
+	r.t.Helper()
+	r.dispatchCaughtUp()
+	child, mirror := r.childAndMirror(r.child)
+	if child == nil || child.Phase != phase.Done || child.Status != "done" || child.DispatchStatus != status || child.LastDispatchSeq != revision {
+		r.t.Fatalf("before accounting for the listing's events: child %+v, mirror %+v, want the committed close with Dispatch showing %s at %d",
+			child, mirror, status, revision)
+	}
 }
 
 func (r *parentWaitsCloseLive) dispatchCaughtUp() {

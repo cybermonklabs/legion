@@ -77,8 +77,9 @@ type Admission struct {
 
 type operation struct {
 	*Admission
-	fact factRun
-	last *passJudgement
+	fact      factRun
+	last      *passJudgement
+	releasing map[string]heldSummary
 }
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
@@ -348,7 +349,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return nil, nil, nil
 	}
 	if _, ok := fact.(intake.ControllerTick); ok {
-		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick)
+		_, returned, err := a.promoteOn(ctx, tx, signals.PassTick)
 		return returned, nil, err
 	}
 	if handover, ok := fact.(intake.Handover); ok {
@@ -376,7 +377,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
 		if _, deadline := fact.(intake.SignalDeadline); deadline {
-			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
+			_, returned, err := a.promoteOn(ctx, tx, signals.PassDeadline)
 			return returned, nil, err
 		}
 		if passFact(fact) {
@@ -448,13 +449,20 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	a.mu.Lock()
 	hold, held := a.pending[observation.Key]
 	a.mu.Unlock()
-	if held && observation.Seq <= hold.summary.Seq {
+	if held && observation.Seq < hold.summary.Seq && !matchesHeldRoot(observation, hold.summary) {
 		return a.issuePass(ctx, tx, reparents)
 	}
 	if err := a.putNewRoot(ctx, tx, observation, true); err != nil {
 		return nil, nil, err
 	}
 	return a.issuePass(ctx, tx, reparents || observation.Parent != "")
+}
+
+func matchesHeldRoot(observed, listed intake.DispatchIssue) bool {
+	return observed.Status == listed.Status && observed.HandedOver == listed.HandedOver &&
+		observed.Title == listed.Title && observed.Parent == listed.Parent && observed.ResolvedRepo == listed.ResolvedRepo &&
+		observed.Rank == listed.Rank && observed.Priority == listed.Priority && observed.Resolved == listed.Resolved &&
+		slices.Equal(observed.Blockers, listed.Blockers)
 }
 
 func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, *intake.Refusal, error) {
@@ -895,11 +903,11 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	live := record.LiveRoots(issues, facts)
 
-	caughtUp := position.Reached(target)
+	holdBehind := boot || !position.Reached(target)
 	deferred := make(map[string]intake.DispatchIssue)
 	var refused []string
 	for _, summary := range parentsFirst(summaries) {
-		outcome, err := a.applySummary(ctx, tx, summary, live, !caughtUp)
+		outcome, err := a.applySummary(ctx, tx, summary, live, holdBehind || a.held(summary.Key))
 		if err != nil {
 			return nil, err
 		}
@@ -1806,10 +1814,10 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 }
 
 func (a *operation) promote(ctx context.Context, tx pgx.Tx) (int, []string, error) {
-	return a.promoteHolds(ctx, tx, true, signals.PassEvent)
+	return a.promoteOn(ctx, tx, signals.PassEvent)
 }
 
-func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, released []string, err error) {
+func (a *operation) promoteOn(ctx context.Context, tx pgx.Tx, kind signals.PassKind) (admitted int, released []string, err error) {
 	run := a.beginPass()
 	defer func() {
 		if run != nil {
@@ -1831,15 +1839,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err != nil {
 		return 0, nil, err
 	}
-	read, err := a.adoptQueuedRoots(ctx, tx, respectHolds)
+	read, err := a.adoptQueuedRoots(ctx, tx)
 	if err != nil {
 		return 0, nil, err
 	}
 	issues, slots, facts := read.issues, read.slots, read.facts
-	heldKeys := a.catchingUpFor
-	if respectHolds {
-		heldKeys = func(key string) bool { return a.held(key) || a.catchingUpFor(key) }
-	}
+	heldKeys := func(key string) bool { return a.held(key) || a.catchingUpFor(key) }
 	_, changed, err := a.engine.ReconcileAwaiting(ctx, tx, a.project, issues, heldKeys)
 	if err != nil {
 		return 0, nil, fmt.Errorf("reconcile the roots waiting on a person: %w", err)
@@ -1909,7 +1914,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, append(released, waiting...), err
 	}
 	released = append(released, waiting...)
-	unslotted, err := a.releaseUnslotted(ctx, tx, issues, record.LiveRoots(issues, facts), facts.ChildWaits, respectHolds)
+	unslotted, err := a.releaseUnslotted(ctx, tx, issues, record.LiveRoots(issues, facts), facts.ChildWaits)
 	if err != nil {
 		return 0, released, err
 	}
@@ -2304,12 +2309,12 @@ func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, wait
 	return true
 }
 
-func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []record.Issue, live map[string]struct{},
-	waits map[string]record.ChildWait, respectHolds bool,
+func (a *operation) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []record.Issue, live map[string]struct{},
+	waits map[string]record.ChildWait,
 ) (bool, error) {
 	released := false
 	for _, issue := range issues {
-		if respectHolds && a.held(issue.Key) {
+		if a.held(issue.Key) {
 			continue
 		}
 		why, awaiting, err := a.awaitingUnresumable(ctx, tx, issue)
@@ -2406,9 +2411,14 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 }
 
 func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) ([]string, error) {
-	releasing := a.releasable(position)
-	caughtUp := releasing != nil
-	if caughtUp {
+	releasing, replay, err := a.prepareHoldRelease(ctx, tx, position)
+	if err != nil {
+		return nil, err
+	}
+	if position.HoldProof != nil && len(releasing) == 0 {
+		return nil, nil
+	}
+	if len(replay) > 0 {
 		issues, err := a.liveIssues(ctx, tx)
 		if err != nil {
 			return nil, fmt.Errorf("list admission issues: %w", err)
@@ -2418,12 +2428,14 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			return nil, err
 		}
 		live := record.LiveRoots(issues, facts)
-		held := make([]intake.DispatchIssue, 0, len(releasing))
-		for _, hold := range releasing {
-			held = append(held, hold.summary)
-		}
-		slices.SortFunc(held, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
-		for _, summary := range parentsFirst(held) {
+		slices.SortFunc(replay, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
+		for _, summary := range parentsFirst(replay) {
+			proof := position.HoldProof.Keys[summary.Key]
+			if proof.Child != nil || proof.State != nil {
+				if _, err := blockers.NewMirror(a.store, a.project).Apply(ctx, tx, summary); err != nil {
+					return nil, fmt.Errorf("mirror the confirmed Dispatch issue %s: %w", summary.Key, err)
+				}
+			}
 			outcome, err := a.applySummary(ctx, tx, summary, live, false)
 			if err != nil {
 				return nil, err
@@ -2438,30 +2450,210 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		}
 	}
 	var admitted int
-	if caughtUp {
+	if len(releasing) > 0 {
+		for key := range releasing {
+			for _, id := range position.HoldProof.Keys[key].InitialReceipts {
+				if _, err := a.store.MarkProcessed(ctx, tx, "dispatch", id); err != nil {
+					return nil, err
+				}
+			}
+		}
 		pg.OnCommit(ctx, func() {
-			a.log.Info("admission: the Dispatch consumer has caught up; releasing held roots",
+			a.log.Info("admission: releasing held roots whose Dispatch events are accounted for",
 				"count", len(releasing), "ack_floor", position.AckFloorStream, "idle", position.Idle, "admitted", admitted)
 		})
 	}
-	admitted, returned, err := a.promoteHolds(ctx, tx, !caughtUp, signals.PassEvent)
+	a.releasing = releasing
+	admitted, returned, err := a.promote(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	if !caughtUp {
+	if len(releasing) == 0 {
 		return returned, nil
 	}
 	pg.OnCommit(ctx, func() { a.clearReleased(releasing) })
 	return returned, nil
 }
 
-func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[string]heldSummary {
+func (a *Admission) holdSnapshot() (int64, map[string]heldSummary) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.pending) == 0 || !position.Reached(a.target) {
-		return nil
+	return a.target, maps.Clone(a.pending)
+}
+
+func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx) (int64, map[string]intake.DispatchHold, error) {
+	target, pending := a.holdSnapshot()
+	if len(pending) == 0 {
+		return target, nil, nil
 	}
-	return maps.Clone(a.pending)
+	progress, err := a.store.DispatchHoldProgress(ctx, tx, slices.Collect(maps.Keys(pending)))
+	if err != nil {
+		return 0, nil, fmt.Errorf("read how far the daemon applied the held issues' events: %w", err)
+	}
+	candidates := make(map[string]intake.DispatchHold, len(progress))
+	for key, row := range progress {
+		hold := pending[key]
+		candidates[key] = intake.DispatchHold{
+			Stamp: hold.stamp, AppliedSeq: row.Seq, WorkflowSeq: row.WorkflowSeq, ListedSeq: hold.summary.Seq,
+			Unrecorded: row.Unrecorded, RootParent: row.RootParent,
+		}
+	}
+	return target, candidates, nil
+}
+
+func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) (map[string]heldSummary, []intake.DispatchIssue, error) {
+	target, pending := a.holdSnapshot()
+	proof := position.HoldProof
+	if proof == nil || proof.Target != target || len(proof.Keys) == 0 {
+		return nil, nil, nil
+	}
+	verified := proof.Keys
+	var keys []string
+	checkedKeys := make(map[string]struct{}, len(verified))
+	for key, proof := range verified {
+		if proof.SnapshotSeq > 0 && (position.AckFloorStream < target || proof.SnapshotSeq > proof.ListedSeq) {
+			continue
+		}
+		if hold, held := pending[key]; held && hold.stamp == proof.Stamp && hold.summary.Seq == proof.ListedSeq {
+			keys = append(keys, key)
+			checkedKeys[key] = struct{}{}
+			if proof.NonWorkflowParent != nil {
+				checkedKeys[proof.RootParent] = struct{}{}
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil, nil
+	}
+	progress, err := a.store.DispatchHoldProgress(ctx, tx, slices.Collect(maps.Keys(checkedKeys)))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read how far the daemon applied the held issues' events: %w", err)
+	}
+	ready := make(map[string]heldSummary, len(keys))
+	dependents := make(map[string][]string)
+	for _, key := range keys {
+		row, found := progress[key]
+		if !found {
+			continue
+		}
+		hold := pending[key]
+		proof := verified[key]
+		if row.Unrecorded != proof.Unrecorded || row.Seq < proof.AppliedSeq || row.WorkflowSeq < proof.WorkflowSeq ||
+			proof.CheckedSeq < max(proof.AppliedSeq, proof.ListedSeq, row.KnownSeq) {
+			continue
+		}
+		if child := proof.Child; child != nil && proof.SnapshotSeq == 0 {
+			releasable, err := a.prepareHeldChildRelease(ctx, tx, *child, pending)
+			if err != nil {
+				return nil, nil, fmt.Errorf("prepare the release of held child %s: %w", key, err)
+			}
+			if !releasable {
+				continue
+			}
+		}
+		ready[key] = hold
+		dependencies := row.Dependencies
+		if proof.Unrecorded {
+			dependencies = append(slices.Clone(proof.Blockers), proof.Parent)
+		}
+		if proof.State != nil && !proof.Unrecorded {
+			dependencies = append(dependencies, proof.State.Blockers...)
+			dependencies = append(dependencies, proof.State.Parent)
+		}
+		if row.Seq < proof.SnapshotSeq && proof.Child == nil && proof.State == nil {
+			dependencies = append(dependencies, hold.summary.Blockers...)
+			dependencies = append(dependencies, hold.summary.Parent)
+		}
+		nonWorkflowParent := ""
+		if checked := proof.NonWorkflowParent; checked != nil && row.RootParent == proof.RootParent {
+			parent, held := pending[row.RootParent]
+			parentProgress := progress[row.RootParent]
+			if held && parent.stamp == checked.Stamp && parentProgress.Unrecorded && parentProgress.KnownSeq <= checked.CheckedSeq {
+				nonWorkflowParent = row.RootParent
+			}
+		}
+		for _, dependency := range dependencies {
+			if _, held := pending[dependency]; held && dependency != key && dependency != nonWorkflowParent {
+				dependents[dependency] = append(dependents[dependency], key)
+			}
+		}
+	}
+	var waiting []string
+	for key := range dependents {
+		if _, caughtUp := ready[key]; !caughtUp {
+			waiting = append(waiting, key)
+		}
+	}
+	for len(waiting) > 0 {
+		key := waiting[len(waiting)-1]
+		waiting = waiting[:len(waiting)-1]
+		for _, dependent := range dependents[key] {
+			if _, caughtUp := ready[dependent]; caughtUp {
+				delete(ready, dependent)
+				waiting = append(waiting, dependent)
+			}
+		}
+	}
+	var replay []intake.DispatchIssue
+	for key, hold := range ready {
+		if state := verified[key].State; state != nil {
+			replay = append(replay, prepareConfirmedDispatchState(*state, hold.summary))
+			continue
+		}
+		if progress[key].Seq < verified[key].SnapshotSeq {
+			if child := verified[key].Child; child != nil {
+				replay = append(replay, *child)
+				continue
+			}
+			replay = append(replay, hold.summary)
+		}
+	}
+	return ready, replay, nil
+}
+
+func prepareConfirmedDispatchState(state, listed intake.DispatchIssue) intake.DispatchIssue {
+	if state.Seq != listed.Seq {
+		return state
+	}
+	state.LabelSetter = listed.LabelSetter
+	state.DaemonActor, state.StatusMoveSeq, state.PersonActor = listed.DaemonActor, listed.StatusMoveSeq, listed.PersonActor
+	state.ActorSession, state.WriteID, state.WriteSeq = listed.ActorSession, listed.WriteID, listed.WriteSeq
+	state.Ancestry, state.PreparedAgainst = listed.Ancestry, listed.PreparedAgainst
+	if state.ResolvedRepo == listed.ResolvedRepo {
+		state.RepositoryRead, state.RepositoryRefusal, state.RepositoryRefusalKind =
+			listed.RepositoryRead, listed.RepositoryRefusal, listed.RepositoryRefusalKind
+	}
+	return state
+}
+
+func (a *Admission) prepareHeldChildRelease(ctx context.Context, tx pgx.Tx, child intake.DispatchIssue, pending map[string]heldSummary) (bool, error) {
+	if _, held := pending[child.Parent]; held {
+		return false, nil
+	}
+	parent, err := a.store.Issue(ctx, tx, child.Parent)
+	if err != nil || parent == nil {
+		return err == nil, err
+	}
+	if _, held := pending[parent.Tree]; held {
+		return false, nil
+	}
+	root, err := record.ReadLiveTreeRoot(ctx, a.store, tx, parent.Tree, a.engine.GatedSteps())
+	if err != nil || root == nil {
+		return err == nil, err
+	}
+	if _, err := blockers.NewMirror(a.store, a.project).Apply(ctx, tx, child); err != nil {
+		return false, err
+	}
+	if err := a.engine.RecordChildInLiveTree(ctx, tx, *root, child); err != nil {
+		return false, err
+	}
+	recorded, err := a.store.Issue(ctx, tx, child.Key)
+	return recorded != nil, err
+}
+
+func (a *operation) held(key string) bool {
+	_, releasing := a.releasing[key]
+	return !releasing && a.Admission.held(key)
 }
 
 func (a *Admission) clearReleased(releasing map[string]heldSummary) {

@@ -229,11 +229,11 @@ func (b *liveDispatch) listing() {
 	b.lists = true
 }
 
-func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
-	b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
+func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) liveDispatchEvent {
+	return b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
 }
 
-func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent string, daemon bool, changed ...string) {
+func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent string, daemon bool, changed ...string) liveDispatchEvent {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	issue, held := b.issues[key]
@@ -253,7 +253,7 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 	if len(changed) > 0 {
 		payload["changed"] = changed
 	}
-	b.keepEvent(key, seq, "issue.updated", actor, payload)
+	return b.keepEvent(key, seq, "issue.updated", actor, payload)
 }
 
 func (b *liveDispatch) writeHandoff(key, word string, req *http.Request, w http.ResponseWriter) {

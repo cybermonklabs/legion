@@ -38,7 +38,8 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 		t.Fatalf("LEGION-756 while held = %#v, want it untouched until release", got)
 	}
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+	position := givenUpSnapshotPosition(t, pool, admission)
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", position, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 
@@ -78,8 +79,15 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-757", ResolvedRepo: "acme/widgets", Title: "park2", Status: "done", Rank: "A", HandedOver: true, LastSeq: 2},
 	}, 10, 10, true)
+	if !admission.held("LEGION-757") {
+		t.Fatal("LEGION-757 is not held after an idle, caught-up reconcile without proof for the issue")
+	}
+	if got := issue(t, pool, "LEGION-757"); got.Phase != phase.Implementing || got.Status != "in_progress" || got.LingerUntil != nil {
+		t.Fatalf("LEGION-757 before proof = %#v, want it implementing at in_progress without a linger", got)
+	}
+	applyProvedBootListing(t, pool, admission)
 	if admission.Held() {
-		t.Fatal("Held() = true after an idle, caught-up reconcile; want nothing held")
+		t.Fatal("Held() = true after the proved release, want nothing held")
 	}
 
 	got := issue(t, pool, "LEGION-757")
@@ -113,6 +121,7 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-CHILD", ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &parent, Rank: "B", LastSeq: 5},
 	}, 10, 10, true)
+	applyProvedBootListing(t, pool, admission)
 
 	got := issue(t, pool, "LEGION-CHILD")
 	if got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" {
@@ -181,7 +190,8 @@ func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
 					t.Fatalf("finish the set-back: %v", err)
 				}
 			}
-			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, admission.engine, admission); err != nil {
+			position := givenUpSnapshotPosition(t, pool, admission)
+			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", position, admission.engine, admission); err != nil {
 				t.Fatalf("ApplyFact position-reached: %v", err)
 			}
 
@@ -206,7 +216,8 @@ func TestAReleasedRootIgnoresAnOlderLateEvent(t *testing.T) {
 		t.Fatal("Held() = false after seeding a behind labeled record, want it held")
 	}
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+	position := givenUpSnapshotPosition(t, pool, admission)
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", position, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := issue(t, pool, "LEGION-LATE"); !got.HandedOver || got.LastDispatchSeq != 5 {
@@ -259,6 +270,7 @@ func TestANewerTodoListingReadmitsAClosedRoot(t *testing.T) {
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 2},
 	}, 10, 10, true)
+	applyProvedBootListing(t, pool, admission)
 
 	got := issue(t, pool, "LEGION-CLOSED")
 	if got.Title != "renamed" || got.Rank != "B" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 2 {

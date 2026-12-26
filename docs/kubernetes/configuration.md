@@ -604,10 +604,19 @@ Neither the `daemon: true` set of `gcp:NatsHub` and `gcp:ClusteredNatsHub` nor t
 A release that renames one of the daemon's consumers adds the old name to those deletes (`previousConsumerNames` in `internal/intake/consume.go`), so the grant names its delete before that release reaches the daemon.
 These subjects were verified live, before the daemon sent that delete: a server granting exactly them logged no refusal across a boot creating both durables, a restart onto the existing ones, Dispatch and GitHub events acknowledged and a poison message terminated, and its trace showed no other API subject (no `$JS.API.INFO`, no `CONSUMER.DURABLE.CREATE`, which the TypeScript daemon uses instead);
 the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
-The same get confirms the Dispatch consumer idle before admission releases the roots it holds for that consumer to catch up: nats-server answers a publish before it counts the message as pending on a consumer, so the consumer's own count can read idle while a message waits, and the daemon reads the stream for the first message after the consumer's delivered sequence instead.
-When that get does not answer within its bound, because the NATS server is loaded or because the daemon's user lacks the grant (NATS refuses by not answering), a boot's or a recovery's reconcile reads the consumer as not idle and holds the roots its listing shows behind their log, and the hold poller, which reads again on its ticker, takes the consumer's own count, so holds are still released; each logs a WARN line naming both causes.
-The stored-message get reaches a deployment with the envoy-infra release that carries it:
-until then the daemon runs as before, except that a reconcile's holds wait for the poller, and the lag's oldest message is `unavailable`.
+Admission uses the same get to find pending events that could change a held issue's admission, including events stored after reconcile.
+The daemon reads the issue's Dispatch history and checks that it reaches the issue's current revision before releasing the hold.
+At boot, the daemon requires that same evidence for an issue whose local record is missing or behind its listing, even when the consumer is idle.
+A recorded root can release while its Dispatch parent stays held if the daemon verifies the relationship.
+The parent must be top-level, unrecorded, unclaimed and without a handover. Its status must be a known status other than `todo`, with no pending change affecting admission.
+When the Dispatch consumer reports it is idle, the daemon uses the get to confirm that report.
+NATS can acknowledge a publish before it counts the message as pending, so the daemon reads the stream for the first message after the consumer's delivered sequence.
+If NATS does not answer that read, the daemon treats the consumer as busy even when its waiting count is zero.
+Once the acknowledgement floor reaches the reconcile target, a matching recorded give-up can account for a missing event on that issue.
+For a new consumer that starts after messages already in the stream, a matching notification saved at or before that starting position can supply evidence for its issue.
+The daemon records a receipt when it releases the checked issue. If the notification is no longer retained, the issue stays held until it has other evidence.
+Without the stored-message get grant, holds stay in place and the oldest waiting message in the lag report is `unavailable`.
+Restore `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` for the daemon's NATS user so the poller can check pending events again.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.

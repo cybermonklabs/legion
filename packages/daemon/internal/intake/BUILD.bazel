@@ -26,6 +26,7 @@ go_library(
         "giveup.go",
         "goal_check.go",
         "handoff.go",
+        "hold_release.go",
         "kept.go",
         "label_setter.go",
         "linked_pull_requests.go",

@@ -353,6 +353,23 @@ func (c *HTTPClient) SetStatusAtKeyed(ctx context.Context, issue Issue, status, 
 	return c.setStatus(ctx, issue, status, key)
 }
 
+func (c *HTTPClient) ConfirmAdmissionAt(ctx context.Context, key string, seq int64) (bool, error) {
+	var response issueResponse
+	err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), daemonWrite{
+		ExpectedSequence: seq,
+		Actor:            c.actor(key),
+	}, &response)
+	var refusal *Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == "ISSUE_CHANGED" {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	issue := response.issue()
+	return issue.Key == key && issue.LastSeq == seq, nil
+}
+
 func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string) (Issue, error) {
 	var response issueResponse
 	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), key, daemonWrite{
