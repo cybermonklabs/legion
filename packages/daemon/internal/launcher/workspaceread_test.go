@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,21 +48,26 @@ type workspaceReadHelperPlan struct {
 
 func useContainedWorkspaceRead(t *testing.T) string {
 	t.Helper()
+	tmp := namespaceScratch(t, "")
+	launch := containedWorkspaceRead(t, tmp)
+	withLauncher(t, func(cfg *Config) { cfg.workspaceReadLaunch = launch })
+	return tmp
+}
+
+func containedWorkspaceRead(t *testing.T, tmp string) workspaceReadLauncher {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp := namespaceScratch(t, "")
-	previous := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
-		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, MergedHeads: mergedHeads, SystemRoot: roleSystemRoot, VirtualRoot: virtualRoot, VirtualStateDir: virtualStateDir})
+	return func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
+		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads,
+			MergedHeads: mergedHeads, SystemRoot: cover.systemRoot, VirtualRoot: virtualRoot, VirtualStateDir: virtualStateDir})
 		if err != nil {
 			return nil, nil, err
 		}
 		return append([]string{self}, reentry(t, "TestWorkspaceReadHelper")...), []string{workspaceReadEnv + "=" + string(body), "TMPDIR=" + tmp}, nil
 	}
-	t.Cleanup(func() { workspaceReadLaunch = previous })
-	return tmp
 }
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
@@ -75,7 +81,8 @@ func TestWorkspaceReadHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "workspace-read: what this read was given:", err)
 		os.Exit(2)
 	}
-	roleSystemRoot, virtualRoot, virtualStateDir = plan.SystemRoot, plan.VirtualRoot, plan.VirtualStateDir
+	virtualRoot, virtualStateDir = plan.VirtualRoot, plan.VirtualStateDir
+	plan.Cover.systemRoot = plan.SystemRoot
 	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, plan.MergedHeads, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -95,11 +102,18 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
 }
 
-//nolint:paralleltest // it writes the package variable workspaceReadLaunch.
 func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
+	t.Parallel()
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
 	tmp := useContainedWorkspaceRead(t)
+	var ordinary atomic.Bool
+	withLauncher(t, func(cfg *Config) {
+		launch := cfg.workspaceReadLaunch
+		cfg.workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
+			return launch(cover, microVM, dir, issue, budget, allHeads && !ordinary.Load(), mergedHeads)
+		}
+	})
 	root := namespaceScratch(t, "")
 	home := filepath.Join(root, "home")
 	if err := os.MkdirAll(home, 0o755); err != nil {
@@ -119,12 +133,9 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 		}
 		return got
 	}
-	launch := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, _ bool, mergedHeads []string) ([]string, []string, error) {
-		return launch(cover, microVM, dir, issue, budget, false, mergedHeads)
-	}
+	ordinary.Store(true)
 	refused := read("different-scope", true)
-	workspaceReadLaunch = launch
+	ordinary.Store(false)
 	if refused.OK || refused.Error == "" {
 		t.Fatalf("ordinary child answer to a pause-held workspace read = %+v, want refusal", refused)
 	}
@@ -139,11 +150,21 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable workspaceReadLaunch.
 func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
+	t.Parallel()
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
+	var dropHeads atomic.Bool
+	withLauncher(t, func(cfg *Config) {
+		launch := cfg.workspaceReadLaunch
+		cfg.workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
+			if dropHeads.Load() {
+				mergedHeads = nil
+			}
+			return launch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
+		}
+	})
 	root := namespaceScratch(t, "")
 	home := filepath.Join(root, "home")
 	if err := os.MkdirAll(home, 0o755); err != nil {
@@ -169,18 +190,16 @@ func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
 			t.Errorf("read of scope allHeads=%t given the merged head %s = %+v, want no work", allHeads, merged, got)
 		}
 	}
-	launch := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, _ []string) ([]string, []string, error) {
-		return launch(cover, microVM, dir, issue, budget, allHeads, nil)
-	}
+	dropHeads.Store(true)
 	dropped := read("dropped-heads", true, merged)
-	workspaceReadLaunch = launch
+	dropHeads.Store(false)
 	if dropped.Count != 1 || len(dropped.Commits) != 1 || dropped.Commits[0] != merged {
 		t.Fatalf("all-head read whose command line dropped the merged head %s = %+v, want the head counted, as a launcher that does not pass the heads on reads it", merged, dropped)
 	}
 }
 
 func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
+	// Not parallel: it sets PATH and fixture home variables for the whole process with t.Setenv.
 	requireRoleNamespaces(t)
 	for _, tool := range []string{"git", "jj"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -305,6 +324,7 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 	ran()
 }
 
+//nolint:paralleltest // it writes virtualRoot and virtualStateDir.
 func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
@@ -356,6 +376,7 @@ func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing
 	}
 }
 
+//nolint:paralleltest // useVirtualPaths replaces the package-wide virtualRoot, virtualStateDir, and vwsAdminDir until cleanup.
 func TestAFallbackReadPreservesEditsAndPrivateRevsets(t *testing.T) {
 	requireAllHeadsGit(t)
 	for _, allHeads := range []bool{false, true} {
@@ -428,6 +449,7 @@ func TestAFallbackReadPreservesEditsAndPrivateRevsets(t *testing.T) {
 }
 
 func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
+	// Not parallel: it sets PATH for the whole process with t.Setenv so the workspace read finds
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")
@@ -503,6 +525,7 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 }
 
 func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
+	// Not parallel: it sets PATH for the whole process (t.Setenv), where the read finds its jj.
 	if !inMicroVMStage(t) {
 		return
 	}
@@ -511,12 +534,11 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)
 		}
 	}
-	useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")
 	fixture := newReadFixture(t, root, filepath.Join(root, "home"))
 	cover := coverUnder(t, filepath.Join(root, "cover"))
 	read := func() (string, bool, []string, error) {
-		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, cover, fixture.ws, "LEGION-208", time.Minute, false, nil)
+		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, containedWorkspaceRead(t, root), cover, fixture.ws, "LEGION-208", time.Minute, false, nil)
 	}
 	if head, changed, work, err := read(); err != nil || head == "" || changed || len(work) != 0 {
 		t.Fatalf("a microVM pod's read of a clean workspace = %q, %v, %q, %v; want its working copy and no work", head, changed, work, err)

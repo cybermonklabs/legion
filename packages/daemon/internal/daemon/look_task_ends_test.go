@@ -99,7 +99,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	sup.deps.LookHolds = r.answers.lookHolds
 	sup.deps.RootHears = r.answers.rootHears
 	sup.deps.RootTask = r.answers.rootTask
-	sup.OnDurableState(r.answers.terminal)
+	sup.OnDurableState(r.answers.claimDurableState)
 	r.sup, r.rt, r.conns = sup, rt, conns
 
 	r.runner = &outbox{
@@ -249,7 +249,7 @@ func (r *lookEndsRig) readyTester(tree, issue, session string) (claim.Token, *su
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: claim.RoleTester,
 		State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
 	}

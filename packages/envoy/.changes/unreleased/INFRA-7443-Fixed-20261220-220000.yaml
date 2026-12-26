@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A document settlement that reads a browser edit before the room's update observer has run now
+  names that edit's author as the version's latest editor. The settlement's own read credits such
+  an edit and stores it before it versions, but read the edit source from the pending-settlement
+  row as stored, which did not hold the source its own append had queued. So the version named an
+  older editor, or the settlement itself where the row was new; on a closed issue it then kept no
+  editor, and the reopen moved the issue's approval request in the settlement's name, which wakes
+  nobody, instead of the editor's. The settlement now reads the row's edit source and latest person
+  sender as the writes its transaction has queued leave them, and a live write's version reads the
+  latest person sender the same way.
+time: 2026-12-20T22:00:00Z
+custom:
+    Issue: INFRA-7443

@@ -57,10 +57,10 @@ run_site() {
     *) echo "arm.sh: $id names a Docker that is neither job nor test: $docker" >&2; broken=1; return ;;
   esac
   case "$kind" in
-    bazel | script | harness | built) ;;
-    *) echo "arm.sh: $id names a kind that is neither bazel, script, harness nor built: $kind" >&2; broken=1; return ;;
+    bazel | script | harness) ;;
+    *) echo "arm.sh: $id names a kind that is neither bazel, script nor harness: $kind" >&2; broken=1; return ;;
   esac
-  if { [ "$kind" = harness ] || [ "$kind" = built ]; } && [ ! -f "$here/$target" ]; then
+  if [ "$kind" = harness ] && [ ! -f "$here/$target" ]; then
     echo "arm.sh: $id names the harness $target, which control/ does not hold" >&2
     broken=1
     return
@@ -73,13 +73,9 @@ run_site() {
 
   # The build first, outside the forcing: a target that does not build is not a site that Docker
   # refused, and the forcing's window holds the test alone.
-  if [ "$kind" = bazel ] || [ "$kind" = built ]; then
+  if [ "$kind" = bazel ]; then
     status=0
-    if [ "$kind" = bazel ]; then
-      (cd "$checkout" && exec bazel build --config=ci "$target") > "$out/build.log" 2>&1 || status=$?
-    else
-      (cd "$checkout" && exec timeout 1800 bash "$here/$target" build "$checkout") > "$out/build.log" 2>&1 || status=$?
-    fi
+    (cd "$checkout" && exec bazel build --config=ci "$target") > "$out/build.log" 2>&1 || status=$?
     echo "$status" > "$out/build.exit"
     if [ "$status" != 0 ]; then
       echo "row113: $arm $id did not build (exit $status), so its test does not run" >&2
@@ -148,10 +144,6 @@ run_forced() {
       ;;
     harness)
       (cd "$checkout" && exec env -u LEGION_E2E_PG_DSN DOCKER_HOST="$daemon" timeout 1800 bash "$here/$target" "$checkout") \
-        > "$out/run.log" 2>&1 || status=$?
-      ;;
-    built)
-      (cd "$checkout" && exec env -u LEGION_E2E_PG_DSN DOCKER_HOST="$daemon" timeout 1800 bash "$here/$target" run "$checkout") \
         > "$out/run.log" 2>&1 || status=$?
       ;;
   esac

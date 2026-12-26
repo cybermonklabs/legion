@@ -28,7 +28,7 @@ func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing
 	issue := r.issue(7)
 	const task = "Summarize the incident for the operator."
 	r.board.place(issue, "todo", "", false)
-	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait.", Task: task})
+	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait.", Task: task})
 	if got := r.count(`select count(*) from issues where key = $1`, issue); got != 0 {
 		t.Fatalf("records of %s = %d, want none: the operator's spawn is of an issue the daemon keeps no record of", issue, got)
 	}
@@ -115,8 +115,8 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 			r.board.place(owedIssue, "todo", "", false)
 			r.board.place(idleIssue, "todo", "", false)
 			owed := r.d.spawn(api.SpawnRequest{Tree: owedIssue, Issue: owedIssue, Role: claim.RoleArchitect,
-				Prompt: "Reply ready and wait.", Task: task})
-			idle := r.d.spawn(api.SpawnRequest{Tree: idleIssue, Issue: idleIssue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+				OldPrompt: "Reply ready and wait.", Task: task})
+			idle := r.d.spawn(api.SpawnRequest{Tree: idleIssue, Issue: idleIssue, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."})
 			testwait.Eventually(t, "the idle spawn to launch", func() bool { return len(r.rt.launchesOf(idle)) == 1 })
 			up := func(token claim.Token, session string) {
 				t.Helper()
@@ -523,7 +523,7 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 	seedOtherProjectIssue(t, r, issue)
 	const task = "Summarize the incident for the operator."
 	r.board.place(issue, "todo", "", false)
-	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait.", Task: task})
+	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait.", Task: task})
 	pause := r.pauseProject()
 	testwait.Eventually(t, "the pause's stop of the spawn to be held until its agent is ready", func() bool {
 		return r.claim(token).SuspensionHeld
@@ -639,7 +639,7 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 			r.boot()
 			seedOtherProjectIssue(t, r, issue)
 			r.board.place(issue, "todo", "", false)
-			token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: role, Prompt: "Reply ready and wait.",
+			token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: role, OldPrompt: "Reply ready and wait.",
 				Task: "Summarize the incident for the operator."})
 			r.pauseProject()
 			testwait.Eventually(t, "the pause's stop of the spawn to be held until its agent is ready", func() bool {
@@ -724,7 +724,7 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 		return n, *lease
 	}
 	r.board.place(issue, "todo", "", false)
-	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."})
 	testwait.Eventually(t, "the spawn to launch", func() bool { return len(r.rt.launchesOf(token)) == 1 })
 	launched := r.claim(token)
 	const session = "ses-other-architect"

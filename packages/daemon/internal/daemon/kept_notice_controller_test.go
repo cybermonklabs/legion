@@ -42,7 +42,7 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 				Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
 				Role: claim.RoleArchitect, State: tc.state, SuspendedBy: tc.source, Session: oldSession,
-			}, ""); err != nil {
+			}); err != nil {
 				t.Fatalf("create the architect claim: %v", err)
 			}
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")

@@ -6,12 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,6 +35,7 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
+	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
 	out := flag.String("out", "", "the directory that receives data, access and keeper")
 	flag.Parse()
 	paths := map[string]*string{"launcher": launcher, "clickhouse": clickhouse, "config": config, "users": users,
@@ -49,6 +50,13 @@ func run() error {
 		}
 		*path = absolute
 	}
+	if *fill != "" {
+		absolute, err := filepath.Abs(*fill)
+		if err != nil {
+			return err
+		}
+		*fill = absolute
+	}
 	logs, err := os.MkdirTemp("", "storestate")
 	if err != nil {
 		return err
@@ -57,10 +65,11 @@ func run() error {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
-	ports, err := freePorts(5)
+	ports, held, err := reservePorts()
 	if err != nil {
 		return err
 	}
+	defer closePorts(held[:])
 	log, err := os.Create(filepath.Join(logs, "clickhouse.log"))
 	if err != nil {
 		return err
@@ -80,12 +89,32 @@ func run() error {
 			return err
 		}
 		schema := telemetry.NewClient(url, telemetrytest.Schema)
+		var err error
 		if *before > 0 {
-			_, err := telemetry.MigrateBefore(ctx, schema, *before)
+			_, err = telemetry.MigrateBefore(ctx, schema, *before)
+		} else {
+			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+		}
+		if err != nil {
 			return err
 		}
-		_, err := telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
-		return err
+		if err := withoutInsertSyncs(ctx, admin); err != nil || *fill == "" {
+			return err
+		}
+		text, err := os.ReadFile(*fill)
+		if err != nil {
+			return err
+		}
+		statements, err := telemetry.Statements(string(text))
+		if err != nil {
+			return err
+		}
+		for _, statement := range statements {
+			if err := admin.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("fill the store from %s: %w", *fill, err)
+			}
+		}
+		return nil
 	}
 	settle := func() error {
 		deadline := time.Now().Add(2 * time.Minute)
@@ -194,23 +223,42 @@ func keep(server, out string) error {
 	return os.RemoveAll(server)
 }
 
-func freePorts(count int) ([]string, error) {
-	ports := make([]string, 0, count)
-	listeners := make([]net.Listener, 0, count)
-	defer func() {
-		for _, listener := range listeners {
-			_ = listener.Close()
+func reservePorts() ([5]string, [5]int, error) {
+	var ports [5]string
+	var held [5]int
+	for i := range ports {
+		fd, port, err := telemetrytest.ReservePort(&syscall.SockaddrInet6{})
+		if errors.Is(err, syscall.EAFNOSUPPORT) {
+			fd, port, err = telemetrytest.ReservePort(&syscall.SockaddrInet4{})
 		}
-	}()
-	for range count {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
-			return nil, err
+			closePorts(held[:i])
+			return ports, held, err
 		}
-		listeners = append(listeners, listener)
-		ports = append(ports, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+		held[i] = fd
+		ports[i] = strconv.Itoa(port)
 	}
-	return ports, nil
+	return ports, held, nil
+}
+
+func closePorts(held []int) {
+	for _, fd := range held {
+		_ = syscall.Close(fd)
+	}
+}
+
+func withoutInsertSyncs(ctx context.Context, admin *telemetry.Client) error {
+	tables, err := admin.Query(ctx, "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' ORDER BY name FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("list the store's tables: %w", err)
+	}
+	for _, table := range strings.Fields(tables) {
+		statement := "ALTER TABLE events.`" + table + "` MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("turn off the store's insert syncs: %s: %w", statement, err)
+		}
+	}
+	return nil
 }
 
 func withLog(err error, path string) error {

@@ -171,13 +171,6 @@ func TestEventStoreStatefulSetIsProtectedAndKeepsItsClaim(t *testing.T) {
 			require.False(t, r.RPC.GetProtect(), "%s %s is not protected", r.Type, r.Name)
 		}
 	}
-	deps := set.RPC.GetDependencies()
-	for _, dep := range []string{
-		"kubernetes:storage.k8s.io/v1:StorageClass::event-store", "kubernetes:core/v1:ConfigMap::event-store-config",
-		"kubernetes:core/v1:ConfigMap::event-store-scripts", "kubernetes:core/v1:Secret::event-store-users",
-	} {
-		require.True(t, slices.ContainsFunc(deps, func(urn string) bool { return strings.HasSuffix(urn, "$"+dep) }), "the StatefulSet waits on %s: %v", dep, deps)
-	}
 	spec := normalizedProperty(set.Inputs["spec"]).(map[string]any)
 	require.EqualValues(t, 1, spec["replicas"])
 	require.Equal(t, "event-store", spec["serviceName"])

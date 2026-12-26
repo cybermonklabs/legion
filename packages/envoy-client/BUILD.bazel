@@ -484,6 +484,7 @@ filegroup(
         "src/dispatch-proxy-command.ts",
         "src/errors.ts",
         "src/go-space.ts",
+        "src/shell-quote.ts",
     ],
     visibility = ["//docs/site:__pkg__"],
 )
@@ -533,7 +534,10 @@ bun_build(
         "bundle",
     ],
     out_dir = "bundle",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 exports_files(

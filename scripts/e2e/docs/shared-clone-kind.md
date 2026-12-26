@@ -18,10 +18,8 @@ Its cluster is the lib's, `legion-shared-clone-<pid>`, deleted on any exit.
 Run it on a Linux host rather than a GKE Autopilot Job, whose policy disallows privileged containers.
 The pods run the worker image of the checkout's own commit, since the image's `legion` runs each
 pod's `workspace-init`:
-`LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives
-`ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of `worker-image.yaml`
-on the branch publishes.
-The run fails naming the tag if it is absent.
+Set `LEGION_E2E_IMAGE` to the image by digest or leave it unset to use [the registry lookup](./lib/kind-sandbox.md#libkind-sandboxsh).
+If the image is absent, dispatch `worker-image-build.yaml` on a ref at that commit.
 The driver's `legion.yaml` reserves little for the pods (`sharedCloneLiveResources`,
 `internal/daemon/shared_clone_kind_test.go`), so two issue pods and the repository cache fit on one
 node of a hosted runner.
