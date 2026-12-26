@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -31,8 +32,7 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if m.claim.State == StateWorking && !controller {
-		m.holdStaleRelaunch(trigger)
-		return nil
+		return m.holdStaleRelaunch(ctx, trigger)
 	}
 	if !controller && m.refreshCredit == nil {
 		c := m.admitRefresh()
@@ -46,13 +46,31 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
 }
 
-func (m *Machine) holdStaleRelaunch(trigger string) {
+type heldPluginRefresh struct {
+	trigger  string
+	since    time.Time
+	recorded bool
+}
+
+func (m *Machine) holdStaleRelaunch(ctx context.Context, trigger string) error {
 	if m.staleRelaunch == nil {
 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",
 			"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
 			"daemonApiVersion", m.deps.PluginContract, "trigger", trigger)
+		m.staleRelaunch = &heldPluginRefresh{since: m.deps.Clock.Now().UTC()}
 	}
-	m.staleRelaunch = &trigger
+	held := m.staleRelaunch
+	held.trigger = trigger
+	if held.recorded || m.deps.RefreshHeld == nil {
+		return nil
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	if err := m.deps.RefreshHeld(writing, m.current(), m.deps.PluginContract, held.since); err != nil {
+		return err
+	}
+	held.recorded = true
+	return nil
 }
 
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {

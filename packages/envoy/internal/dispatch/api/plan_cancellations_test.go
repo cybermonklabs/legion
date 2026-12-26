@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
@@ -165,5 +166,96 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 		if answer.Code != http.StatusNotFound && answer.Code != http.StatusForbidden {
 			t.Fatalf("unaddressed session %s read the cancellation notice: %d %s", other.Token, answer.Code, answer.Body.String())
 		}
+	}
+}
+
+func TestCancelAllTaskPlanAllowsVerifiedCloseWithAnAgreedPass(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLCAP")
+	prepareCancelAllClose(t, rig)
+	rig.record(t, "k1", "pass", headCommit)
+	rig.passStands(t, "k1", model.PassStandsYes)
+	selectCancelAllPlan(t, rig)
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	if mark := rig.closedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+		t.Fatalf("issue.closed mark = %+v, want verified delivery after cancellation", mark)
+	}
+}
+
+func TestCancelAllTaskPlanKeepsAnAgreedPendingCheckOpen(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLCAQ")
+	prepareCancelAllClose(t, rig)
+	selectCancelAllPlan(t, rig)
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckPending, "k1")
+	if rig.status(t) == "done" || rig.events(t, "issue.closed") != 0 {
+		t.Fatal("the cancellation closed the issue with an agreed check still pending")
+	}
+}
+
+func prepareCancelAllClose(t *testing.T, rig closeRig) {
+	t.Helper()
+	rig.approveVerification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+	rig.protectedMerge(t, 70)
+	rig.seedAttempt(t, "delivered", uuid.NewString(), uuid.NewString(), `{"repository":"`+closeRepo+`","number":70}`)
+}
+
+func selectCancelAllPlan(t *testing.T, rig closeRig) {
+	t.Helper()
+	prior, plan := uuid.NewString(), uuid.NewString()
+	wantStatus(t, "select the two remaining tasks", rig.putPlan(t, prior, map[string]any{
+		"tasks": []any{closeTask("keep", nil), closeTask("drop", nil)},
+	}), http.StatusOK)
+	cancellations := []planTaskCancellation{
+		{Task: "keep", Reason: "The protected merge already delivers the change."},
+		{Task: "drop", Reason: "The agreed check still applies without this task."},
+	}
+	eventsBefore := rig.events(t, model.PlanRecordedEventType)
+	for _, invalid := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"omitted tasks", map[string]any{"cancellations": cancellations}},
+		{"null tasks", map[string]any{"tasks": nil, "cancellations": cancellations}},
+		{"positional steps", map[string]any{"tasks": []any{map[string]any{"id": "keep", "steps": []string{"implementer"}}}, "cancellations": cancellations}},
+		{"no cancellations", map[string]any{"tasks": []any{}}},
+		{"missing cancellation", map[string]any{"tasks": []any{}, "cancellations": cancellations[:1]}},
+	} {
+		wantStatus(t, invalid.name, rig.putPlan(t, plan, invalid.body), http.StatusBadRequest)
+	}
+	if selected, err := workflowstore.NewestPlan(t.Context(), rig.database.Pool, rig.issue); err != nil || selected == nil || selected.ID != prior ||
+		rig.events(t, model.PlanRecordedEventType) != eventsBefore {
+		t.Fatalf("refused amendments changed the selected plan or wrote an event: %+v, %v", selected, err)
+	}
+	input := map[string]any{"tasks": []any{}, "cancellations": cancellations}
+	first := wantStatus(t, "select the explicit empty plan", rig.putPlan(t, plan, input), http.StatusOK)
+	if record := decodeBody[model.PlanRecord](t, first); record.ID != plan || record.Tasks == nil || len(record.Tasks) != 0 {
+		t.Fatalf("cancel-all returned %+v, want plan %s with an empty tasks array", record, plan)
+	}
+	if replay := wantStatus(t, "repeat the cancellation", rig.putPlan(t, plan, input), http.StatusOK); replay.Body.String() != first.Body.String() {
+		t.Fatalf("cancellation replay = %s, want the original %s", replay.Body, first.Body)
+	}
+	if after := rig.events(t, model.PlanRecordedEventType); after != eventsBefore+1 {
+		t.Fatalf("cancel-all and replay wrote %d plan events, want one", after-eventsBefore)
+	}
+	selected, err := workflowstore.NewestPlan(t.Context(), rig.database.Pool, rig.issue)
+	if err != nil || !selected.TaskForm() || selected.ID != plan || selected.Tasks == nil || len(selected.Tasks) != 0 {
+		t.Fatalf("stored selection = %+v (%v), want native plan %s with an empty tasks array", selected, err, plan)
+	}
+	route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.issue + "/workflow"}}
+	snapshot := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the selected workflow",
+		rig.serve(rig.request(t, route, tourRequest{As: rig.daemon}, "")), http.StatusOK))
+	if snapshot.Plan == nil || snapshot.Plan.ID != plan || snapshot.Plan.Tasks == nil || len(snapshot.Plan.Tasks) != 0 {
+		t.Fatalf("workflow has plan %+v, want plan %s with an empty tasks array", snapshot.Plan, plan)
+	}
+	for _, cancellation := range cancellations {
+		slot := taskSlotIn(t, *snapshot.TaskWorkflow, cancellation.Task)
+		if !slot.Cancelled || slot.CancelReason == nil || *slot.CancelReason != cancellation.Reason || slot.Ready || slot.LaunchReady {
+			t.Fatalf("task %s = %+v, want a cancelled slot with its original reason and no work ready", cancellation.Task, slot)
+		}
+	}
+	if len(snapshot.Attempts) != 1 || snapshot.Attempts[0].Task != "delivered" || len(snapshot.PullRequests) != 1 ||
+		snapshot.PullRequests[0].Number != 70 || !snapshot.PullRequests[0].Protected {
+		t.Fatalf("cancel-all changed prior delivery or added work: attempts %+v, pull requests %+v", snapshot.Attempts, snapshot.PullRequests)
 	}
 }

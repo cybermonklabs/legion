@@ -342,7 +342,7 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 		t.Fatalf("the claim whose relaunch the gate refused names wake %+v, want none", held)
 	}
 	if h.m.staleRelaunch != nil {
-		t.Fatalf("the refused relaunch waits for a turn again (%q), want it left to the next sweep: this turn has ended", *h.m.staleRelaunch)
+		t.Fatalf("the refused relaunch waits for a turn again (%q), want it left to the next sweep: this turn has ended", h.m.staleRelaunch.trigger)
 	}
 	gate.wantAsks(t, "the turn's end the gate refused", refreshAsks{asked: 2, granted: 1, released: 1})
 	if lines := h.logs.lines("supervise: this claim's stale-plugin relaunch reached the refresh gate with no credit of its own and the gate is full"); len(lines) != 1 {

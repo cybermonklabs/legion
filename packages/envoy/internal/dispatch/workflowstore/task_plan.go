@@ -14,6 +14,9 @@ import (
 )
 
 func taskPlan(tasks []PlanTask) bool {
+	if len(tasks) == 0 {
+		return tasks != nil
+	}
 	return slices.ContainsFunc(tasks, func(task PlanTask) bool {
 		return task.Role != "" || task.Type != "" || task.Agent != "" || task.Model != "" ||
 			task.Attests != nil || task.Workspace != nil || task.Merges != nil || task.Repository != "" || task.PullRequest != 0 ||

@@ -113,7 +113,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		writeError(w, r, apicode.PlanInput, "an imported plan text edit can only change its document version")
 		return
 	}
-	taskForm := (&workflowstore.Plan{Tasks: tasks}).TaskForm()
+	taskForm := !textEdit && (&workflowstore.Plan{Tasks: tasks}).TaskForm()
 	if !taskForm && len(input.Cancellations) != 0 {
 		writeError(w, r, apicode.PlanInput, "cancellations go only with a plan of tasks")
 		return
@@ -327,6 +327,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
 		ProductionCheckRole: input.ProductionCheckRole,
+		CancelAll:           len(tasks) == 0 && len(reasons) != 0,
 	}, actor, time.Now())
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
@@ -948,6 +949,13 @@ func refusePlanDefectsAndCancellations(
 			return nil, errorf(apicode.PlanInput, "cancellations name task %s twice", cancellation.Task)
 		}
 		reasons[cancellation.Task] = cancellation.Reason
+	}
+	if len(tasks) == 0 {
+		for _, task := range previous.Tasks {
+			if _, named := reasons[task.ID]; !named {
+				return nil, errorf(apicode.PlanInput, "the empty plan needs a cancellation reason for task %s", task.ID)
+			}
+		}
 	}
 	return reasons, nil
 }

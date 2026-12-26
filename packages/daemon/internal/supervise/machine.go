@@ -515,6 +515,7 @@ type Deps struct {
 	PluginContract          int
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c Claim) bool
+	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
 	ProjectReleaseHolds     func() bool
 	PaneDataDirs            func(c Claim) []string
 	TaskConfirmed           func(c Claim)
@@ -683,7 +684,7 @@ type Machine struct {
 	unansweredAsks        int
 	held                  *RequestSuspend
 	heldLaunch            bool
-	staleRelaunch         *string
+	staleRelaunch         *heldPluginRefresh
 	floorHeld             string
 	turnRepoint           *runtime.Observation
 	busyTurn              bool

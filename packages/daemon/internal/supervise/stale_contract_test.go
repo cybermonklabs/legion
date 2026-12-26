@@ -119,7 +119,7 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
 
 	if h.m.staleRelaunch != nil {
-		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %q", *h.m.staleRelaunch)
+		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %q", h.m.staleRelaunch.trigger)
 	}
 	h.wantCalls("Resume", 0)
 }

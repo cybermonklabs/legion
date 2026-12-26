@@ -365,7 +365,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 		return nil
 	}
-	if readyProcess && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt) {
+	if readyProcess && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
 		if outside {
 			return nil
 		}
@@ -630,7 +630,7 @@ func outsideTaskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunc
 }
 
 func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise.Claim, held []store.SavedTaskLaunch,
-	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt,
+	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository string,
 ) bool {
 	want := taskBindingPlace(snapshot, launch.TaskLaunch)
 	if want == nil {
@@ -643,15 +643,20 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 		}
 		want = &report.Placement{Workspace: workspace, PlaceKey: key}
 	}
+	if c.WorkingRepository != nil && !strings.EqualFold(c.WorkingRepository.String(), repository) {
+		return false
+	}
 	for _, previous := range held {
 		if previous.ProcessGeneration != c.Generation {
 			continue
 		}
 		live := taskBindingPlace(snapshot, previous.TaskLaunch)
-		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey
+		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
+			strings.EqualFold(live.Repository, repository)
 	}
 	return c.Issue == snapshot.Issue && cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
-		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue
+		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue &&
+		(c.WorkingRepository != nil || repository == "")
 }
 
 func taskBindingPlace(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunch) *report.Placement {
