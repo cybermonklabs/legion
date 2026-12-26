@@ -380,6 +380,82 @@ func sixthLogExchange(t *testing.T, connection string, e fanouttest.Exchange) {
 	}
 }
 
+var (
+	errSixthStoppedWithoutCheckpoint = errors.New("original stopped without its frontier-free checkpoint request")
+	errSixthWrongStop                = errors.New("original acquisition stop does not match its checkpoint's server refusal")
+)
+
+func sixthRefusalSnapshot(trace *fanouttest.SocketTrace, stop func() error) ([]fanouttest.Exchange, error) {
+	stopped := stop()
+	return trace.Exchanges(), stopped
+}
+
+func sixthCheckpointRefusal(a sixthAcquisition, exchanges []fanouttest.Exchange, stopped error, replaced bool) (string, bool, error) {
+	var request *fanouttest.Exchange
+	for i := range exchanges {
+		if exchanges[i].Subject != fanouttest.StateSubject(listenerwire.CheckpointKey(0)) {
+			continue
+		}
+		if request != nil {
+			return "", false, errors.New("original checkpoint request is ambiguous")
+		}
+		request = &exchanges[i]
+	}
+	if request == nil {
+		if stopped != nil || replaced {
+			return "", false, fmt.Errorf("%w: %v", errSixthStoppedWithoutCheckpoint, stopped)
+		}
+		return "no original-term checkpoint request yet", false, nil
+	}
+	e := *request
+	if sixthHeader(e.Header, jetstream.ExpectedLastSubjSeqHeader) != strconv.FormatUint(a.revision, 10) || sixthHeader(e.Header, jetstream.ExpectedLastSubjSeqSubjHeader) != fanouttest.StateSubject(store.OwnerKey(0)) {
+		return "", false, errors.New("a checkpoint from a different acquisition cannot satisfy the original-term proof")
+	}
+	var fields map[string]json.RawMessage
+	cp, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](e.Data)
+	if err != nil || json.Unmarshal(e.Data, &fields) != nil {
+		return "", false, fmt.Errorf("original checkpoint request does not decode: body=%q error=%v", e.Data, err)
+	}
+	_, carriesFrontier := fields["ends_frontier_at"]
+	if carriesFrontier || !cp.EndsFrontierAt.IsZero() || sixthHeader(e.Header, "Nats-Batch-Commit") != "1" || sixthHeader(e.Header, "Nats-Batch-Id") == "" || sixthHeader(e.Header, jetstream.ExpectedStreamHeader) != fanouttest.StateStream {
+		return "", false, errors.New("original stale checkpoint must be an actual frontier-free state-batch commit under the original owner revision")
+	}
+	if len(e.Replies) == 0 {
+		if stopped != nil || replaced {
+			return "", false, errors.New("original stopped without its checkpoint's actual server reply")
+		}
+		return "original checkpoint awaits its actual server reply", false, nil
+	}
+	if len(e.Replies) != 1 {
+		return "", false, errors.New("original checkpoint server reply is ambiguous")
+	}
+	reply := e.Replies[0]
+	if e.Connection <= 0 || e.ReplySubject == "" || reply.Read <= e.Wrote || reply.Status != "" {
+		return "", false, errors.New("original checkpoint has no causal paired server reply")
+	}
+	for i := range exchanges {
+		other := &exchanges[i]
+		if other != request && other.Connection == e.Connection && other.ReplySubject == e.ReplySubject {
+			return "", false, errors.New("original checkpoint reply subject is shared by another request")
+		}
+	}
+	var answer struct {
+		Error *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error == nil || (answer.Error.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence && answer.Error.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
+		return "", false, fmt.Errorf("original checkpoint has no server owner-condition refusal: body=%q error=%v", reply.Data, err)
+	}
+	if stopped == nil {
+		return "server refused the original checkpoint; awaiting that term's stop", false, nil
+	}
+	var stop *store.StopError
+	var refused *jetstream.APIError
+	if !errors.Is(stopped, store.ErrStateWriteRefused) || !errors.As(stopped, &stop) || stop.Term != a.term || stop.Partition != 0 || !errors.Is(stop.Cause, store.ErrStateWriteRefused) || !errors.As(stop.Err, &refused) || refused.ErrorCode != answer.Error.ErrorCode || !strings.Contains(stop.Err.Error(), "commit the checkpoint") || !strings.Contains(stop.Err.Error(), "state batch "+sixthHeader(e.Header, "Nats-Batch-Id")) {
+		return "", false, fmt.Errorf("%w: original acquisition stop=%v, want exact term %d ErrStateWriteRefused from this checkpoint's server refusal %+v", errSixthWrongStop, stopped, a.term, answer.Error)
+	}
+	return fmt.Sprintf("holder=%s term=%d pointer=%p revision=%d refused=%+v stop=%v", a.holder, a.term, a.p, a.revision, answer.Error, stopped), true, nil
+}
+
 func (o *sixthOriginal) requireRefusal(t *testing.T, r *Rig, current sixthAcquisition, frontier time.Time, after int) {
 	t.Helper()
 	defer func() {
@@ -396,52 +472,26 @@ func (o *sixthOriginal) requireRefusal(t *testing.T, r *Rig, current sixthAcquis
 	}()
 	result := testwait.Until(t, "the original term's frontier-free checkpoint request and server refusal", func() (string, bool) {
 		current.requireCurrent(t, r, "original-checkpoint-refusal")
-		for _, e := range fanouttest.Since(o.ordinary.Exchanges(), after) {
-			if e.Subject != fanouttest.StateSubject(listenerwire.CheckpointKey(0)) {
-				continue
-			}
-			if sixthHeader(e.Header, jetstream.ExpectedLastSubjSeqHeader) != strconv.FormatUint(o.acquisition.revision, 10) || sixthHeader(e.Header, jetstream.ExpectedLastSubjSeqSubjHeader) != fanouttest.StateSubject(store.OwnerKey(0)) {
-				sixthLogExchange(t, "ordinary", e)
-				t.Fatal("a checkpoint from a different acquisition cannot satisfy the original-term proof")
-			}
-			var fields map[string]json.RawMessage
-			cp, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](e.Data)
-			if err != nil || json.Unmarshal(e.Data, &fields) != nil {
-				t.Fatalf("original checkpoint request does not decode: body=%q error=%v", e.Data, err)
-			}
-			_, carriesFrontier := fields["ends_frontier_at"]
-			if carriesFrontier || !cp.EndsFrontierAt.IsZero() || sixthHeader(e.Header, "Nats-Batch-Commit") != "1" || sixthHeader(e.Header, "Nats-Batch-Id") == "" || sixthHeader(e.Header, jetstream.ExpectedStreamHeader) != fanouttest.StateStream {
-				sixthLogExchange(t, "ordinary", e)
-				t.Fatal("original stale checkpoint must be an actual frontier-free state-batch commit under the original owner revision")
-			}
-			reply, answered := e.Last()
-			if !answered {
-				return "original checkpoint awaits its actual server reply", false
-			}
-			var answer struct {
-				Error *jetstream.APIError `json:"error"`
-			}
-			if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error == nil || (answer.Error.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence && answer.Error.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
-				sixthLogExchange(t, "ordinary", e)
-				t.Fatalf("original checkpoint has no server owner-condition refusal: body=%q error=%v", reply.Data, err)
-			}
-			err = o.acquisition.p.Err()
-			if err == nil {
-				return "server refused the original checkpoint; awaiting that term's stop", false
-			}
-			var stop *store.StopError
-			var refused *jetstream.APIError
-			if !errors.Is(err, store.ErrStateWriteRefused) || !errors.As(err, &stop) || stop.Term != o.acquisition.term || stop.Partition != 0 || !errors.Is(stop.Cause, store.ErrStateWriteRefused) || !errors.As(stop.Err, &refused) || refused.ErrorCode != answer.Error.ErrorCode || !strings.Contains(stop.Err.Error(), "commit the checkpoint") || !strings.Contains(stop.Err.Error(), "state batch "+sixthHeader(e.Header, "Nats-Batch-Id")) || o.owner.Load().Err() != err || o.owner.Load().Revision() != o.acquisition.revision || o.f.Owner(0) != o.acquisition.p {
+		replaced := o.f.Owner(0) != o.acquisition.p
+		snapshot, stopped := sixthRefusalSnapshot(o.ordinary, o.acquisition.p.Err)
+		result, ready, err := sixthCheckpointRefusal(o.acquisition, fanouttest.Since(snapshot, after), stopped, replaced)
+		if err != nil {
+			switch {
+			case errors.Is(err, errSixthStoppedWithoutCheckpoint):
+				o.acquisition.phase(t, r, "original-stopped-without-checkpoint", nil)
+			case errors.Is(err, errSixthWrongStop):
 				o.acquisition.phase(t, r, "original-wrong-stop", nil)
-				t.Fatalf("original acquisition stop=%v, want exact term %d ErrStateWriteRefused from this checkpoint's server refusal %+v", err, o.acquisition.term, answer.Error)
 			}
-			return fmt.Sprintf("holder=%s term=%d pointer=%p revision=%d refused=%+v stop=%v", o.acquisition.holder, o.acquisition.term, o.acquisition.p, o.acquisition.revision, answer.Error, err), true
+			t.Fatal(err)
 		}
-		if err := o.acquisition.p.Err(); err != nil || o.f.Owner(0) != o.acquisition.p {
-			o.acquisition.phase(t, r, "original-stopped-without-checkpoint", nil)
-			t.Fatalf("original stopped without its frontier-free checkpoint request: %v", err)
+		if ready {
+			owner := o.owner.Load()
+			if owner == nil || owner.Err() != stopped || owner.Revision() != o.acquisition.revision || o.f.Owner(0) != o.acquisition.p {
+				o.acquisition.phase(t, r, "original-wrong-stop", nil)
+				t.Fatalf("original acquisition identity changed after its checkpoint's refusal: %s", result)
+			}
 		}
-		return "no original-term checkpoint request yet", false
+		return result, ready
 	})
 	t.Logf("sixth original checkpoint refusal: %s", result)
 	commitErr := testwait.Receive(t, "the original partition's actual CommitStep result", o.commit)
