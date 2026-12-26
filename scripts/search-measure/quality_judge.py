@@ -696,14 +696,19 @@ def read_known_grades(query_set, setup):
     sample = setup.sample
     if not sample:
         pool = original if setup.set_judge else pool_grades(query_set)
+        pairs = _sample_pairs(pool)
         if setup.second_uses_pool:
             second_grades = pool
         elif setup.prompt is not None:
             _, saved, _ = setup.inputs[setup.second_model]
-            second_grades = _judgment_grades(_selected_pairs(query_set, saved), {})
+            second_rows = _selected_pairs(query_set, saved)
+            second_grades = _judgment_grades(second_rows, {})
+            if query_set.version >= 3:
+                unjudged.update(_pair_reasons(second_rows, pairs, {}, setup.second_model, "unjudged"))
+                refused.update(_pair_reasons(second_rows, pairs, {}, setup.second_model, "refused"))
         else:
             second_grades = {}
-        sample = {pair: second_grades.get(pair) for pair in _sample_pairs(pool)}
+        sample = {pair: second_grades.get(pair) for pair in pairs}
     return JudgingResult(judge_id, grades, 0, unjudged, refused, setup.second_model,
                          kappa_text(original if setup.set_judge else grades, sample))
 

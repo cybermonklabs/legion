@@ -87,10 +87,11 @@ def reference_set():
         meta=quality_set_test.header(2)))
 
 
-def reference_set_v3(*people):
+def reference_set_v3(*people, earlier_people=()):
+    earlier = [quality_set_test.agent(f"PRE{i:03d}", text=f"old shipment {i}") for i in range(300)]
     client = Dispatch(quality_set_test.data(
-        *(quality_set_test.agent(f"PRE{i:03d}", text=f"old shipment {i}", context=quality_set_test.context())
-          for i in range(300)), meta=quality_set_test.header(2)))
+        *(dict(row, context=quality_set_test.context()) for row in (*earlier, *earlier_people)),
+        meta=quality_set_test.header(2)))
     set_ruling_cases(client)
     rows = [quality_set_test.agent(f"A{i:03d}") for i in range(300)] + list(people)
     client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
@@ -1349,6 +1350,20 @@ class RefusalTest(CommandTest):
                        **PLACEMENT_JUDGES)
         with patch("copy_run.start_check"):
             self.refused(request, "requires a held-out query from people", client=client)
+        self.assertIn(RULING_PIN, client.calls)
+        self.assertFalse(self.runner.scores)
+        self.assertFalse(self.uploads)
+
+    def test_v3_copy_preflight_checks_people_after_v2_exclusions(self):
+        person = quality_set_test.person("P003")
+        earlier = person | {"text": "Where is my spare package"}
+        client = reference_set_v3(person, earlier_people=(earlier,))
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
+        with patch("copy_run.start_check"):
+            self.refused(request, "requires a held-out query from people", client=client)
+        self.assertIn(f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts/set-v2-jsonl-gz/versions/3", client.calls)
         self.assertIn(RULING_PIN, client.calls)
         self.assertFalse(self.runner.scores)
         self.assertFalse(self.uploads)

@@ -15,8 +15,8 @@ from unittest.mock import patch
 import copy_run_test
 from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
-from quality_gate_test import CHANGE, DispatchFixture
-from quality_judge import JudgePrompt
+from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
+from quality_judge import Judge, JudgePrompt
 from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_run import MODES, SavedRun, write_saved_run
 from quality_score import ScoreRefused
@@ -191,8 +191,10 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.run_options.extend((f"--{side}-{suffix}", str(path)))
 
     def write_run(self, path, mode, version, side, lines, *, commit=COMMIT):
-        write_saved_run(path, {"label": f"{side}-{mode}", "mode": mode, "set_version": version,
-                               "commit": commit if side == "change" else "c" * 40}, lines)
+        meta = {"label": f"{side}-{mode}", "mode": mode, "set_version": version}
+        if version >= 3:
+            meta["commit"] = commit if side == "change" else "c" * 40
+        write_saved_run(path, meta, lines)
 
     def gate(self, *extras, status=0, commit=COMMIT, no_judge=True):
         args = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
@@ -274,21 +276,26 @@ class LeaveOutGateTest(unittest.TestCase):
     def test_v3_gate_skips_missing_grades_and_metrics_for_excluded_queries(self):
         by_id, by_wording = self.version_three()
         extra = "issue:ACME-900"
-        path = self.paths["change", "full"]
-        self.write_run(path, "full", 3, "change", [
+        excluded_ids = {by_id, by_wording, self.tuning[0]}
+        step_paths = [self.root / f"step-{mode}.gz" for mode in MODES]
+        paths = self.paths | {("step-1", mode): path for mode, path in zip(MODES, step_paths, strict=True)}
+        expected = [
             answer(qid, ITEM, extra, requests=[request() | {"degraded": "meaning_timeout"}])
-            if qid in (by_id, by_wording, self.tuning[0]) else answer(qid, ITEM) for qid in self.ids
-        ])
-        out, err = self.gate()
+            if qid in excluded_ids else answer(qid, ITEM) for qid in self.ids
+        ]
+        for (side, mode), path in paths.items():
+            self.write_run(path, mode, 3, side, expected)
+        out, err = self.gate("--step", "placement=" + ",".join(map(str, step_paths)))
         self.assertEqual(err, "")
         self.assert_default_sources(out, (by_id, by_wording))
         numbers = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["modes"]["full"]
         self.assertEqual(numbers["degraded"], {"main": 0, "change": 0})
         self.assertEqual(numbers["agreement"]["change"], {"opened": [99, 99], "named": [1, 1]})
-        [payload] = self.records[ISSUE, f"answers-gate-{CHANGE.lower()}-change-full.jsonl.gz"]
-        _, *answers = map(json.loads, gzip.decompress(payload).splitlines())
-        [excluded] = [row for row in answers if row["id"] == by_id]
-        self.assertEqual(excluded["results"], answer(by_id, ITEM, extra)["results"])
+        for side, mode in paths:
+            [payload] = self.records[ISSUE, f"answers-gate-{CHANGE.lower()}-{side}-{mode}.jsonl.gz"]
+            _, *answers = map(json.loads, gzip.decompress(payload).splitlines())
+            self.assertEqual([(row["id"], row["results"]) for row in answers],
+                             [(row["id"], row["results"]) for row in expected])
 
     def test_v3_gate_sends_only_retained_candidates_to_the_judges(self):
         excluded, _ = self.version_three()
@@ -518,19 +525,22 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_gate_refuses_missing_or_mismatched_change_commit_in_either_mode(self):
         self.version_three()
+        self.client.routes[f"/api/v1/issues/{DRY_ISSUE}/artifacts"] = []
         for mode in MODES:
             path = self.paths["change", mode]
             for saved_commit in (None, CHANGED_COMMIT):
-                with self.subTest(mode=mode, saved_commit=saved_commit):
-                    meta = {"mode": mode, "set_version": 3}
-                    if saved_commit is not None:
-                        meta["commit"] = saved_commit
-                    write_saved_run(path, meta, [answer(qid, ITEM) for qid in self.ids])
-                    out, err = self.gate(status=1)
-                    self.assertIn(f"whole change {mode}", err)
-                    self.assertIn("--commit", err)
-                    self.assert_hidden([CHANGED_COMMIT, str(path)], out, err)
-                    self.assertEqual(self.records, {})
+                meta = {"mode": mode, "set_version": 3}
+                if saved_commit is not None:
+                    meta["commit"] = saved_commit
+                write_saved_run(path, meta, [answer(qid, ITEM) for qid in self.ids])
+                for dry_run in (False, True):
+                    with self.subTest(mode=mode, saved_commit=saved_commit, dry_run=dry_run):
+                        args = ("--dry-run", "--record-issue", DRY_ISSUE) if dry_run else ()
+                        out, err = self.gate(*args, status=1)
+                        self.assertIn(f"whole change {mode}", err)
+                        self.assertIn("--commit", err)
+                        self.assert_hidden([CHANGED_COMMIT, str(path)], out, err)
+                        self.assertEqual(self.records, {})
             self.write_run(path, mode, 3, "change", [answer(qid, ITEM) for qid in self.ids])
 
     def test_v3_gate_rejects_unknown_second_judge_argument_and_sample(self):
@@ -776,6 +786,56 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_v3_gate_reports_safe_stored_refusal_attribution(self):
         self.assert_stored_judgment_report("refused", 0, 1)
+
+    def test_v3_gate_retains_sampled_second_judge_failures_offline(self):
+        self.version_three()
+        index = f"/api/v1/issues/{ISSUE}/artifacts"
+        second = Judge("kimi-k3.1-pro", JudgePrompt.parse(PROMPT))
+        self.client.routes[index].extend([
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            {"kind": "file", "slug": "second-judgments", "name": second.filename, "versions": [{"number": 1}]},
+        ])
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        excluded, tuning = self.tuning
+        extra = "issue:ACME-900"
+        self.write_run(self.paths["change", "full"], "full", 3, "change", [
+            answer(qid, ITEM, extra) if qid == tuning else answer(qid, ITEM) for qid in self.ids
+        ])
+
+        def judgment(model, qid, item, grade, **failure):
+            return {"query": qid, "item": item, "grade": grade, "model": model, "prompt": second.prompt.hash,
+                    "at": header(3)["frozen_at"], **failure}
+
+        secret = "synthetic saved judge reason"
+        primary = [
+            judgment(OTHER_MODEL, qid, key, None, refused=secret) if (qid, key) == (tuning, ITEM)
+            else judgment(OTHER_MODEL, qid, key, 3 if key == ITEM else 0)
+            for qid in self.ids for key in ((ITEM,) if qid == self.held[-1] else (ITEM, BAD))
+        ]
+        primary.append(judgment(OTHER_MODEL, tuning, extra, 0))
+        local = self.root / "primary-judgments.jsonl"
+        local.write_text("".join(json.dumps(row) + "\n" for row in primary), encoding="utf-8")
+        secondary = [
+            judgment(second.model, tuning, ITEM, None, refused=secret),
+            judgment(second.model, tuning, BAD, None, unjudged=secret),
+            judgment(second.model, tuning, extra, None, refused=secret),
+            judgment(second.model, excluded, ITEM, None, refused=secret),
+        ]
+        self.client.routes[f"{index}/second-judgments/versions/1"] = (
+            "".join(json.dumps(row) + "\n" for row in secondary).encode())
+        out, err = self.gate("--judge-model", OTHER_MODEL, "--second-judge", second.model,
+                             "--judgments", str(local))
+        self.assertEqual(err, "")
+        self.assertIn(f"refused tuning pair {tuning}|{ITEM} ({second.model})", out)
+        self.assertIn(f"refused tuning pair {tuning}|{ITEM} ({OTHER_MODEL})", out)
+        self.assertIn(f"unjudged tuning pair {tuning}|{BAD} ({second.model})", out)
+        self.assertIn("over 1 pairs", out)
+        self.assertNotIn(extra, out)
+        self.assertNotIn(f"refused tuning pair {excluded}|", out)
+        self.assert_hidden([secret], out, err)
+        stats = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["judge_stats"]
+        self.assertEqual((stats["calls"], stats["unjudged"], stats["refused"]), (0, 1, 2))
+
 
     def assert_stored_judgment_report(self, category, unjudged, refused):
         self.version_three()
