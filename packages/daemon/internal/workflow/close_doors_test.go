@@ -49,32 +49,53 @@ func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 	}
 }
 
+// A done nobody but the daemon is waiting for closes the issue, says what its close waited for
+// and ends what it may end. The close names its own actor now, and the reason it withdraws under
+// follows that actor: a person's done withdraws as closed_by_person, and a done Dispatch names
+// nobody for withdraws as closed_out_of_workflow, since the daemon cannot call it a person's.
+// Everything else the close does is the same for both.
 func TestAPersonsDoneClosesAndSaysWhatWaited(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, "")
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	defect := rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
+	for _, tc := range []struct {
+		name, person, opening, reason string
+	}{
+		{name: "a person's done", person: "a-person", opening: "A person closed " + waitRoot,
+			reason: record.DefectClosedByPerson},
+		{name: "a done Dispatch names nobody for", opening: "An actor Dispatch did not name closed " + waitRoot,
+			reason: record.DefectClosedOutOfWorkflow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			rig.seedRoot(phase.Merging, "retro")
+			rig.mergeRoot()
+			rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, "")
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			defect := rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 
-	rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-	if got := issueAt(t, rig.pool, waitRoot); got != phase.Done {
-		t.Fatalf("%s stands at %s after a person's done, want done", waitRoot, got)
-	}
-	messages := messageBodies(t, rig.pool)
-	if len(messages) != 1 || !strings.Contains(messages[0], "c-after") || !strings.Contains(messages[0], "production check") {
-		t.Fatalf("messages = %q, want one naming the check and the production check the close waited for", messages)
-	}
-	var reason string
-	if err := rig.pool.QueryRow(t.Context(), "select withdraw_reason from defects where id = $1", defect).Scan(&reason); err != nil || reason != "closed_by_person" {
-		t.Fatalf("the defect's withdrawal = %q, %v; want closed_by_person", reason, err)
-	}
-	if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() {
-		t.Fatalf("the production check = %+v, want it open still", check)
-	}
-	if rig.issue(waitRoot).ClosedOnChecksAt != nil {
-		t.Fatalf("a person's close is marked as a close on the checks")
+			rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done",
+				Title: "root", Rank: "U", PersonActor: tc.person})
+			if got := issueAt(t, rig.pool, waitRoot); got != phase.Done {
+				t.Fatalf("%s stands at %s after %s, want done", waitRoot, got, tc.name)
+			}
+			messages := messageBodies(t, rig.pool)
+			if len(messages) != 1 || !strings.HasPrefix(messages[0], tc.opening) || !strings.Contains(messages[0], "c-after") ||
+				!strings.Contains(messages[0], "production check") {
+				t.Fatalf("messages = %q, want one opening %q and naming the check and the production check the close waited for",
+					messages, tc.opening)
+			}
+			var reason string
+			if err := rig.pool.QueryRow(t.Context(), "select withdraw_reason from defects where id = $1", defect).Scan(&reason); err != nil ||
+				reason != tc.reason {
+				t.Fatalf("the defect's withdrawal after %s = %q, %v; want %s", tc.name, reason, err, tc.reason)
+			}
+			if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() {
+				t.Fatalf("the production check = %+v, want it open still", check)
+			}
+			if rig.issue(waitRoot).ClosedOnChecksAt != nil {
+				t.Fatalf("%s is marked as a close on the checks", tc.name)
+			}
+		})
 	}
 }
 

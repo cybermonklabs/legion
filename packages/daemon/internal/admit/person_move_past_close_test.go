@@ -75,7 +75,12 @@ func storedWaitOfRecord(t *testing.T, recorded record.Issue) record.StoredWait {
 // one that carries such a move when the event never reached the daemon live, and the admission is
 // what writes the listing: the record it writes must carry the move's sequence in its stored wait,
 // which record.ChildOpen reads, and must carry none for the daemon's own echo of the status the
-// child ended in.
+// child ended in, and none for a listing that names no actor at all. That last one is reached
+// every time such a child's listing runs ahead of its events: the route reads the event log and
+// takes the newest status change of the window, and a window holding only a comment or a title
+// edit holds no status change, so the fact carries no actor at a sequence past the close. An
+// actor is the whole proof of the writer, and a fact with none proves nothing: the daemon's own
+// echo reaches here with no actor as well.
 func TestTheAdmissionRecordsAPersonsMovePastAChecksCloseFromTheListing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -90,6 +95,8 @@ func TestTheAdmissionRecordsAPersonsMovePastAChecksCloseFromTheListing(t *testin
 		{name: "a person's move listed away from the status the child ended in", listed: "in_progress",
 			person: "smoke", stamps: true},
 		{name: "the daemon's own echo of the status the child ended in", listed: "testing", daemon: true},
+		{name: "a listing past the close whose event window holds no status change, so it names no actor",
+			listed: "testing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

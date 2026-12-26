@@ -144,18 +144,26 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		})
 	}
 
-	t.Run("b/a person's done", func(t *testing.T) {
-		t.Parallel()
-		rig := newWaitRig(t, "")
-		rig.seedRoot(phase.Merging, "retro")
-		rig.mergeRoot()
-		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-		endedByAnAct(t, rig, waitRoot)
-		if messages := messageBodies(t, rig.pool); len(messages) != 1 || !strings.Contains(messages[0], "A person closed") {
-			t.Fatalf("messages = %q, want the one that says a person closed it", messages)
-		}
-	})
+	for _, tc := range []struct{ name, person, opening string }{
+		{name: "b/a person's done", person: "a-person", opening: "A person closed " + waitRoot},
+		{name: "b/a done Dispatch names nobody for", opening: "An actor Dispatch did not name closed " + waitRoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.mergeRoot()
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done",
+				Title: "root", Rank: "U", PersonActor: tc.person})
+			endedByAnAct(t, rig, waitRoot)
+			// The comment of a close names the actor of that close, so the door is read by the
+			// opening of its own actor, not by the word "person" for every closer alike.
+			if messages := messageBodies(t, rig.pool); len(messages) != 1 || !strings.HasPrefix(messages[0], tc.opening) {
+				t.Fatalf("messages = %q, want the one opening %q", messages, tc.opening)
+			}
+		})
+	}
 
 	for _, status := range []string{"backlog", "icebox", "triage"} {
 		t.Run("b/a person's "+status+" of a root", func(t *testing.T) {

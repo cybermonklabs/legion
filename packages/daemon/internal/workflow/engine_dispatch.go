@@ -58,8 +58,18 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.markPersonMovePastClose(ctx, tx, issue, fact); err != nil {
-			return intake.Result{}, err
+		// Only a status move takes a child closed on its checks back into its work. A title or a
+		// rank edit of a person is a fact of a person too, and it moves nothing: stamping it would
+		// put the parent back into awaiting_children, give up its slot and stop the phase it runs,
+		// until Dispatch's close arrives, and without bound where Dispatch refuses the close. The
+		// event's own changed list says it, and only it: the status a person's round trip applies
+		// and the status the child ended in are the same word, and the status Dispatch shows lags
+		// behind the status the child ended in while the daemon's own write waits for its echo,
+		// so neither comparison can stand in for the list.
+		if fact.StatusChanged {
+			if err := e.markPersonMovePastClose(ctx, tx, issue, fact); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
