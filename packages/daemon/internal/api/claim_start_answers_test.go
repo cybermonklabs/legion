@@ -463,13 +463,22 @@ func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
 	}
 }
 
+// architectLaunchRefusal fails an architect's claim. R49 (INFRA-3570) takes an architect's claim out of
+// the launch-failure, death and prompt-retire budgets (supervise.Machine.exhausts), so refused
+// relaunches now hold it rather than fail it. A launch the runtime refuses still fails any claim
+// (Machine.promptRefused into failLaunch, charging no launch failure), which is how
+// internal/daemon/child_architect_revive_test.go fails an architect.
+func architectLaunchRefusal() fake.SpawnResult {
+	return fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}}
+}
+
 func failedRoot(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
 	}
 	h.ready(architectToken, "ses_architect", 1)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
+	refused := architectLaunchRefusal()
 	h.runtime.ScriptResume(refused, refused)
 	m, _ := h.supervisor.Machine(architectToken)
 	if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Gone}}); err == nil {

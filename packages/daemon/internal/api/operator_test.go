@@ -332,7 +332,7 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
+	refused := architectLaunchRefusal()
 	h.runtime.ScriptResume(refused, refused)
 	machine, _ := h.supervisor.Machine(architectToken)
 	gone := runtime.Observation{Locator: *machine.Claim().Locator, Kind: runtime.Gone}
@@ -340,8 +340,8 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 		t.Fatal("the relaunches the runtime refused answered no error")
 	}
 	failed := h.stored(architectToken)
-	if failed.State != supervise.StateFailed || failed.Budgets.LaunchFailures != 3 || failed.SessionFile != "/sessions/ses_architect.jsonl" {
-		t.Fatalf("stored %+v, want the architect failed with its launch budget spent and its session file kept", failed)
+	if failed.State != supervise.StateFailed || failed.Budgets == (supervise.Budgets{}) || failed.SessionFile != "/sessions/ses_architect.jsonl" {
+		t.Fatalf("stored %+v, want the architect failed with a budget charged and its session file kept", failed)
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/retry", nil)
@@ -377,7 +377,7 @@ func TestForgetSessionLetsTheOperatorRetryAFailedArchitectWithAFreshSpawn(t *tes
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
-	refused := fake.SpawnResult{Err: errors.New("the session table holds no such session")}
+	refused := architectLaunchRefusal()
 	h.runtime.ScriptResume(refused, refused)
 	machine, _ := h.supervisor.Machine(architectToken)
 	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
@@ -1447,7 +1447,7 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 
 	failArchitect := func() {
 		t.Helper()
-		refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
+		refused := architectLaunchRefusal()
 		h.runtime.ScriptResume(refused, refused)
 		locator := m.Claim().Locator
 		if locator == nil {
