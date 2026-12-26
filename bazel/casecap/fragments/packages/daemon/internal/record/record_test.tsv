@@ -392,11 +392,11 @@
 ["TestQueuedRootsUnderListsTheLabelledTodoRootsWhoseChainHoldsTheKey"]	300
 ["TestRaiseGatewayClassPassesTheTemplatesCounter"]	300
 ["TestRankLineAcceptsEmptyLine"]	300
-["TestRankLineKeepsReturnedAgeOrder"]	300
 ["TestRankLineLeavesWhatTheDecisionDoesNotRankLast"]	300
 ["TestRankLineRefusesALineOrDecisionItCannotRead"]	300
 ["TestRankLineUsesDispatchBandsAcrossParts"]	300
 ["TestRankLineUsesDispatchOrderWithinAStartingBand"]	300
+["TestRankLineUsesTheDecisionOrderForReturns"]	300
 ["TestRecentClaimIssuesKeepsMainsAnswerInOneStatement"]	300
 ["TestRecentClaimIssuesRetainsShownClaims"]	300
 ["TestRecentClaimIssuesUsesCallersPlannerCost"]	300

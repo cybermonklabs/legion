@@ -270,7 +270,7 @@ func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 		return err
 	}
 	for _, input := range inputs {
-		if input.isBoot() {
+		if input.isBoot() && state.Unread == nil {
 			return a.putRankUnread(ctx, tx, state, record.RankReasonBoot)
 		}
 		if state.Decision != nil && state.Unread == nil {

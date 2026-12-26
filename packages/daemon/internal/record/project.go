@@ -252,21 +252,23 @@ type LineEntry struct {
 }
 
 type LineFacts struct {
-	Lifecycles   map[string]treelifecycle.Lifecycle
-	Owed         map[string]OwedStart
-	OwedRows     []OwedStart
-	Parents      map[string]Issue
-	Roots        map[string]Issue
-	Now          time.Time
-	RankState    RankState
-	RankCurrent  bool
-	RankRanked   int
-	RankRefresh  bool
-	RankReason   string
-	RankFallback bool
-	Held         map[string][]string
-	ChildWaits   map[string]ChildWait
-	Waits        map[string]StartedWait
+	Lifecycles        map[string]treelifecycle.Lifecycle
+	Owed              map[string]OwedStart
+	OwedRows          []OwedStart
+	Parents           map[string]Issue
+	Roots             map[string]Issue
+	Now               time.Time
+	RankState         RankState
+	RankCurrent       bool
+	RankRanked        int
+	RankGrantable     int
+	RankRefresh       bool
+	RankReason        string
+	RankFallback      bool
+	RankCreationOrder bool
+	Held              map[string][]string
+	ChildWaits        map[string]ChildWait
+	Waits             map[string]StartedWait
 	// An empty entry supplies no reason to release a slot. An absent entry uses legacy issue links.
 	TaskIssueWaits      map[string][]string
 	DeclaredWaits       map[string]RunWait
@@ -470,6 +472,15 @@ func CatchesUp(issue Issue) bool {
 }
 
 func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []HeldIssue) {
+	return waiting(issues, slots, facts, true)
+}
+
+// AdmissionCandidates supplies the same candidates without the display's age order.
+func AdmissionCandidates(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []HeldIssue) {
+	return waiting(issues, slots, facts, false)
+}
+
+func waiting(issues []Issue, slots []Slot, facts LineFacts, displayOrder bool) ([]LineEntry, []HeldIssue) {
 	slotted := make(map[string]time.Time, len(slots))
 	for _, slot := range slots {
 		slotted[slot.Issue] = slot.AdmittedAt
@@ -580,34 +591,36 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		}
 		starting = append(starting, entry)
 	}
-	byRank := func(left, right Issue) bool {
-		if left.Tree != right.Tree {
-			return RankLess(byKey[left.Tree], byKey[right.Tree])
+	if displayOrder {
+		byRank := func(left, right Issue) bool {
+			if left.Tree != right.Tree {
+				return RankLess(byKey[left.Tree], byKey[right.Tree])
+			}
+			return RankLess(left, right)
 		}
-		return RankLess(left, right)
+		returnedByRank := facts.Rule.OrMain().Order == LineReturnedByRank
+		sort.Slice(returned, func(i, j int) bool {
+			left, right := returned[i], returned[j]
+			if returnedByRank {
+				return byRank(left.entry.Issue, right.entry.Issue)
+			}
+			leftUndated := left.entry.Kind == LineFirstPhase && left.at.IsZero()
+			rightUndated := right.entry.Kind == LineFirstPhase && right.at.IsZero()
+			if leftUndated != rightUndated {
+				return !leftUndated
+			}
+			if !left.at.Equal(right.at) {
+				return left.at.Before(right.at)
+			}
+			if left.id != right.id {
+				return left.id < right.id
+			}
+			return left.entry.Issue.Key < right.entry.Issue.Key
+		})
+		sort.Slice(starting, func(i, j int) bool {
+			return starting[i].Issue.Key < starting[j].Issue.Key
+		})
 	}
-	returnedByRank := facts.Rule.OrMain().Order == LineReturnedByRank
-	sort.Slice(returned, func(i, j int) bool {
-		left, right := returned[i], returned[j]
-		if returnedByRank {
-			return byRank(left.entry.Issue, right.entry.Issue)
-		}
-		leftUndated := left.entry.Kind == LineFirstPhase && left.at.IsZero()
-		rightUndated := right.entry.Kind == LineFirstPhase && right.at.IsZero()
-		if leftUndated != rightUndated {
-			return !leftUndated
-		}
-		if !left.at.Equal(right.at) {
-			return left.at.Before(right.at)
-		}
-		if left.id != right.id {
-			return left.id < right.id
-		}
-		return left.entry.Issue.Key < right.entry.Issue.Key
-	})
-	sort.Slice(starting, func(i, j int) bool {
-		return starting[i].Issue.Key < starting[j].Issue.Key
-	})
 
 	line := make([]LineEntry, 0, len(returned)+len(starting))
 	for _, waiting := range returned {

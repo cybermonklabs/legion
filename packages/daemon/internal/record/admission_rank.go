@@ -188,6 +188,7 @@ func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ran
 	for i := range band {
 		band[i] = -1
 	}
+	returned := make([][]int, len(decision.Bands))
 	starting := make([][]int, len(decision.Bands))
 	priorities := make([]Priority, len(decision.Bands))
 	named := make(map[string]struct{}, len(line))
@@ -216,7 +217,9 @@ func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ran
 				named[key] = struct{}{}
 				if i, held := at[key]; held && line[i].Part == part.part {
 					band[i] = b
-					if part.part == PartStarting {
+					if part.part == PartReturned {
+						returned[b] = append(returned[b], i)
+					} else {
 						starting[b] = append(starting[b], i)
 					}
 				}
@@ -225,13 +228,10 @@ func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ran
 	}
 	ordered = make([]LineEntry, 0, len(line))
 	for b, rankBand := range decision.Bands {
-		place := 0
-		for i, entry := range line {
-			if band[i] == b && entry.Part == PartReturned {
-				place++
-				entry.Band, entry.Priority, entry.PartPlace = rankBand.Band, priorities[b], place
-				ordered = append(ordered, entry)
-			}
+		for place, i := range returned[b] {
+			entry := line[i]
+			entry.Band, entry.Priority, entry.PartPlace = rankBand.Band, priorities[b], place+1
+			ordered = append(ordered, entry)
 		}
 		for place, i := range starting[b] {
 			entry := line[i]

@@ -19,6 +19,7 @@ type Row struct {
 	Status             string
 	Blockers           []string
 	Seq                int64
+	CreatedAt          *time.Time
 	Merge              *record.BlockerMerge
 	Accepted           map[string]string
 	acceptedGeneration uint64
@@ -28,7 +29,7 @@ func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
 		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge,
-			Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration}
+			CreatedAt: row.CreatedAt, Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration}
 	}
 	return rows
 }
@@ -269,8 +270,12 @@ func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, p
 	}
 	facts.ChildWaits = record.ChildWaitsOf(facts)
 	facts.Waits = startedWaits(rows, issues, started, facts)
-	line, held := record.Waiting(issues, slots, facts)
-	rows, err = loadMissing(ctx, tx, store, project, Judged(issues, record.WaitingIssues(line)), rows)
+	line, held := record.AdmissionCandidates(issues, slots, facts)
+	keys := make([]string, 0, len(line))
+	for _, entry := range line {
+		keys = append(keys, entry.Issue.Key)
+	}
+	rows, err = loadMissing(ctx, tx, store, project, keys, rows)
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}
@@ -278,40 +283,7 @@ func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, p
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}
-	facts.RankCurrent, facts.RankFallback, facts.RankRefresh, facts.RankRanked, facts.RankReason = false, false, false, 0, ""
-	decision, unread := facts.RankState.Decision, facts.RankState.Unread
-	switch {
-	case unread != nil && unread.Reason == record.RankReasonNoRoute:
-		facts.RankReason = unread.Reason
-		line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true
-		return rows, facts, line, held, nil
-	case decision == nil:
-		facts.RankReason = record.RankReasonNoDecision
-	case decision.Project != project:
-		facts.RankReason = record.RankReasonLineChanged
-	}
-	if facts.RankReason != "" {
-		if unread != nil {
-			facts.RankReason = unread.Reason
-		}
-		return rows, facts, line, held, nil
-	}
-	ordered, ranked, ok := record.RankLine(line, *decision)
-	switch {
-	case unread != nil:
-		facts.RankReason = unread.Reason
-	case !ok || ranked < len(line):
-		facts.RankReason = record.RankReasonLineChanged
-	case decision.Expired(facts.Now):
-		facts.RankReason = record.RankReasonExpired
-	default:
-		facts.RankCurrent = true
-		facts.RankRefresh = !decision.CoversHolders(slots) || !decision.CoversReturned(ordered) ||
-			!decision.CoversWaiting(SlotWaiters(line, Blocked(rows, issues, line, facts)))
-	}
-	if ok {
-		line, facts.RankRanked = ordered, ranked
-	}
+	line = orderAdmissionCandidates(project, issues, slots, line, rows, &facts)
 	return rows, facts, line, held, nil
 }
 

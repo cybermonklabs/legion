@@ -380,6 +380,7 @@ type IssueStatus struct {
 	Key string
 
 	Project      string
+	CreatedAt    time.Time
 	Status       string
 	Blockers     []string
 	Seq          int64

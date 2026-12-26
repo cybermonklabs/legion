@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The waiting line's displayed dates no longer set the order in which the daemon grants free slots.
+  The daemon follows the committed Dispatch decision and uses observed issue creation times when it has no committed rank.
+time: 2026-12-26T16:19:20Z
+custom:
+  Issue: INFRA-3570

@@ -888,11 +888,12 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	if rank := got.Admission.Rank; rank == nil || rank.Unread != nil {
 		t.Fatalf("admission.rank with the returned keys swapped = %+v, want the decision current", rank)
 	}
-	if !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the decision's returned keys swapped = %#v, want the returned keys in the line's own order, then Dispatch's, %#v", got.Admission.Waiting, want)
+	swapped := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}
+	if !reflect.DeepEqual(got.Admission.Waiting, swapped) {
+		t.Fatalf("admission.waiting with the decision's returned keys swapped = %#v, want %#v in Dispatch order", got.Admission.Waiting, swapped)
 	}
-	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != nil {
-		t.Fatalf("admission.slots with a decision read for the returned keys in another order = %+v, want no belowFirstWaiting", slots)
+	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting == nil || slots.BelowFirstWaiting.First != "LEGION-12" {
+		t.Fatalf("admission.slots with the swapped return order = %+v, want LEGION-12 first waiting", slots)
 	}
 
 	store.rank.Decision.Bands[0].Returned = []string{"LEGION-10", "LEGION-12"}

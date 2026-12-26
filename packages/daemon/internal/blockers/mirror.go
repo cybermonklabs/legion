@@ -25,7 +25,7 @@ func NewMirror(store record.Store, project string) *Mirror {
 func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
-		observed := intake.IssueStatus{Key: fact.Key, Project: m.project, Status: fact.Status, Blockers: fact.Blockers,
+		observed := intake.IssueStatus{Key: fact.Key, Project: m.project, CreatedAt: fact.CreatedAt, Status: fact.Status, Blockers: fact.Blockers,
 			Seq: fact.Seq, ClaimedBy: fact.ClaimedBy, ClaimKnown: fact.ClaimKnown, Parent: fact.Parent, Labels: fact.Labels, Rank: fact.Rank}
 		reading := readingOf(observed)
 		reading.Applied = true
@@ -67,7 +67,7 @@ func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchRead
 }
 
 func readingOf(observed intake.IssueStatus) record.DispatchReading {
-	reading := record.DispatchReading{Key: observed.Key, Project: observed.Project, Seq: observed.Seq,
+	reading := record.DispatchReading{Key: observed.Key, Project: observed.Project, CreatedAt: observed.CreatedAt, Seq: observed.Seq,
 		Status: record.Carry(observed.Status), Parent: record.Carry(observed.Parent), Blockers: record.Carry(observed.Blockers),
 		Labels: record.Carry(observed.Labels), Rank: record.Carry(observed.Rank)}
 	if observed.ClaimKnown {
@@ -81,7 +81,7 @@ func Observed(project string, summary dispatch.IssueSummary) intake.IssueStatus 
 	if summary.Parent != nil {
 		parent = *summary.Parent
 	}
-	return intake.IssueStatus{Key: summary.Key, Project: project, Status: summary.Status, Blockers: summary.BlockedBy,
+	return intake.IssueStatus{Key: summary.Key, Project: project, CreatedAt: summary.CreatedAt, Status: summary.Status, Blockers: summary.BlockedBy,
 		Seq: summary.LastSeq, RankRevision: summary.RankRevision, ClaimedBy: summary.ClaimedBy, ClaimKnown: !summary.ClaimUnread, Parent: parent,
 		Labels: summary.Labels, Rank: summary.Rank}
 }

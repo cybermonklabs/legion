@@ -39,7 +39,7 @@ func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
 	}
 }
 
-func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
+func TestRankLineUsesTheDecisionOrderForReturns(t *testing.T) {
 	t.Parallel()
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
@@ -59,10 +59,10 @@ func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
 		{PriorityFirst, []RankBand{
 			{Band: "P2", Returned: []string{"A-1", "A-3"}, Starting: []string{"A-5", "A-4"}},
 			{Band: "none", Returned: []string{"A-2"}},
-		}, []string{"A-3", "A-1", "A-5", "A-4", "A-2"}, []string{"P2", "P2", "P2", "P2", "none"},
+		}, []string{"A-1", "A-3", "A-5", "A-4", "A-2"}, []string{"P2", "P2", "P2", "P2", "none"},
 			[]Priority{P2, P2, P2, P2, NoPriority}, []int{1, 2, 1, 2, 1}},
 		{BoardRankAlone, []RankBand{{Band: "all", Returned: []string{"A-1", "A-2", "A-3"}, Starting: []string{"A-5", "A-4"}}},
-			[]string{"A-3", "A-2", "A-1", "A-5", "A-4"}, []string{"all", "all", "all", "all", "all"},
+			[]string{"A-1", "A-2", "A-3", "A-5", "A-4"}, []string{"all", "all", "all", "all", "all"},
 			[]Priority{NoPriority, NoPriority, NoPriority, NoPriority, NoPriority}, []int{1, 2, 3, 1, 2}},
 	} {
 		t.Run(string(tc.setting), func(t *testing.T) {

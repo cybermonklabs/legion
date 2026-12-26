@@ -45,7 +45,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if a.stalledTreeNotice <= 0 {
 		return nil
 	}
-	if !facts.RankCurrent && !facts.RankFallback && facts.RankRanked == 0 && len(line) > 0 {
+	if !facts.RankCurrent && !facts.RankFallback && facts.RankGrantable == 0 && len(line) > 0 {
 		unread := facts.RankState.Unread
 		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
 			return nil
@@ -373,7 +373,7 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 		return true
 	}
 	for _, entry := range holds.line {
-		if !facts.RankCurrent && !facts.RankFallback && entry.Band == "" {
+		if !facts.RankCurrent && !facts.RankFallback && (facts.RankGrantable == 0 || entry.Band == "") {
 			continue
 		}
 		if len(blockers.LineWaitsOn(rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {

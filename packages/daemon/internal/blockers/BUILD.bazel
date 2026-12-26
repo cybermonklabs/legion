@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "accept.go",
         "admission.go",
+        "admission_order.go",
         "blockers.go",
         "merge.go",
         "mirror.go",

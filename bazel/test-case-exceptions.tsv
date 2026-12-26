@@ -6943,11 +6943,11 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestQueuedRootsUnderListsTheLabelledTodoRootsWhoseChainHoldsTheKey"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestRaiseGatewayClassPassesTheTemplatesCounter"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestRankLineAcceptsEmptyLine"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestRankLineKeepsReturnedAgeOrder"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestRankLineLeavesWhatTheDecisionDoesNotRankLast"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestRankLineRefusesALineOrDecisionItCannotRead"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestRankLineUsesDispatchBandsAcrossParts"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestRankLineUsesDispatchOrderWithinAStartingBand"]	300	-
+//packages/daemon/internal/record:record_test	go	["TestRankLineUsesTheDecisionOrderForReturns"]	300	["//packages/daemon/internal/record:record_test","go",["TestRankLineKeepsReturnedAgeOrder"]]
 //packages/daemon/internal/record:record_test	go	["TestRecentClaimIssuesKeepsMainsAnswerInOneStatement"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestRecentClaimIssuesRetainsShownClaims"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestRecentClaimIssuesUsesCallersPlannerCost"]	300	-

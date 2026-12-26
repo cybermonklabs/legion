@@ -426,6 +426,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		returned := bandPart{entry.Band, record.PartReturned}
 		switch {
+		case facts.RankCreationOrder:
+			view.WaitingLine.Reason = "The daemon has no current delivery rank decision. Eligible issues wait in Dispatch creation order."
 		case facts.RankFallback:
 			view.WaitingLine.Reason = fallbackLineReason(entry)
 		case entry.Band == "" && facts.RankRanked > 0:
