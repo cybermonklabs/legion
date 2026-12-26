@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Check an ordinary token exchange's DPoP proof before the subject's and actor's issuer keys are read, so a slow key read no longer makes a fresh proof stale. Record the proof against replay only once the exchange's grant accepts the request. Keep the existing proof lifetime, clock skew, signature checks and replay protection.
+time: 2026-12-23T21:38:00Z
+custom:
+  Issue: INFRA-8088

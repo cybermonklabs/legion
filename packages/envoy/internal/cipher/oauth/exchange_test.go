@@ -815,13 +815,18 @@ func postToken(tokenURL string, form url.Values, proof string) tokenAnswer {
 func waitForBlocked(t *testing.T, pool *pgxpool.Pool, blocker uint32, like string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a statement matching %s to wait on a lock backend %d holds", like, blocker), func() (int, bool) {
-		var waiting int
-		if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where $1 = any(pg_blocking_pids(pid)) and query like $2`, int32(blocker), like).Scan(&waiting); err != nil {
-			t.Fatalf("inspect database locks: %v", err)
-		}
-		return waiting, waiting > 0
+		return blockedOn(t, pool, blocker, like)
 	})
+}
+
+func blockedOn(t *testing.T, pool *pgxpool.Pool, blocker uint32, like string) (int, bool) {
+	t.Helper()
+	var waiting int
+	if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
+		where $1 = any(pg_blocking_pids(pid)) and query like $2`, int32(blocker), like).Scan(&waiting); err != nil {
+		t.Fatalf("inspect database locks: %v", err)
+	}
+	return waiting, waiting > 0
 }
 
 func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, returned <-chan error) {

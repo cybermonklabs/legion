@@ -6,6 +6,15 @@ to the broker, records every request and decision, and releases granted values.
 The broker's documentation, generated reference included, is the "Secrets Broker" section of the
 docs site, built from `docs/site/src/content/docs/broker/`.
 
+For an ordinary token exchange, the broker checks the DPoP proof's signature, algorithm, nonce and
+age before the subject's and actor's issuer keys are read, so a slow key read cannot make a fresh
+proof stale.
+That check writes nothing.
+The broker records the proof against replay only once the grant accepts the request, and then
+checks the proof's key against any key the grant is bound to.
+The proof's lifetime and permitted clock skew are those of every other token request.
+A retry sends a new proof.
+
 ## Build
 
 ```sh

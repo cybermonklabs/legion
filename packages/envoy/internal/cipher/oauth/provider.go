@@ -174,6 +174,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		DefaultRequestedTokenType:   tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
+	proofs := rfc9449.NewDefaultStrategy(cfg, store)
+	cfg.DPoPStrategy = &exchangeProofStrategy{DefaultStrategy: proofs}
 	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(&issuerConfig{cfg}), store: store}
 	var factories []compose.Factory
 	grantTypes := []string{string(oauth2.GrantTypeRefreshToken), string(oauth2.GrantTypeTokenExchange)}
@@ -204,7 +206,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
 		dpopAlgorithms:    cfg.GetDPoPAllowedJWSAlgorithms(context.Background()),
 		reservations:      reservations,
-		holderProofs:      rfc9449.NewDefaultStrategy(cfg, store),
+		holderProofs:      proofs,
 		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
 	}
 	if store != nil {
