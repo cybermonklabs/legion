@@ -79,6 +79,10 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 				"issue", issue)
 			continue
 		}
+		if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
+			s.log.Warn("supervise: the issue's scoped Codex admission holds its pod update", "issue", issue, "error", err)
+			continue
+		}
 		if replace := s.reconcileIssuePodUpdate(ctx, issue, byIssue[issue], waiting[issue], &sweep, s.roundClockAt(now)); replace != nil {
 			replacements = append(replacements, *replace)
 		}

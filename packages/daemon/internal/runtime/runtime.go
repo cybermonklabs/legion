@@ -521,6 +521,7 @@ type SpawnSpec struct {
 	Project           string
 	Tree              string
 	Issue             string
+	KeepIssueVolume   bool
 	Role              claim.Role
 	Generation        uint64
 	BootToken         string
@@ -564,7 +565,7 @@ func (s SpawnSpec) OhMyPiModel() string {
 }
 
 func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
-	if s.PlanRole {
+	if s.PlanRole || s.Backend == BackendCodex {
 		return nil
 	}
 	return byRole[s.Role]

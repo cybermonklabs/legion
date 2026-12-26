@@ -97,16 +97,14 @@ func (r *Runtime) keepsIssueVolume(u *unstructured.Unstructured, since time.Time
 	if !storedOwnsKeptVolume(u) || !u.GetCreationTimestamp().Time.Before(since.Truncate(time.Second)) {
 		return false
 	}
-	if mark, _, _ := unstructured.NestedString(u.Object, "metadata", "annotations", volumeResetAnnotation); mark != "" {
+	if mark, _, _ := unstructured.NestedString(u.Object, "metadata", "annotations", volumeResetAnnotation); mark != "" && !storedOwnsScopedVolume(u) {
 		return false
 	}
 	held, readable := storedClaimTemplates(u)
 	if !readable {
 		return false
 	}
-	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
-	mode, _, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
-	want := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}.templates(r.project, label, mode == workspaceVirtual)
+	want := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}.templates(r.project, u)
 	return diskShapeChange(held, want) == ""
 }
 

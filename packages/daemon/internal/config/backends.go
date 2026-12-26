@@ -13,11 +13,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+const codexIssuesKey = "codex_issues"
+
 func (c Config) BackendFor(role claim.Role) runtime.Backend {
 	if backend, ok := c.WorkerBackends[role]; ok {
 		return backend
 	}
 	return runtime.BackendOmp
+}
+
+// CodexIssue reports exact membership in the operator's list.
+func (c Config) CodexIssue(issue string) bool {
+	return slices.Contains(c.CodexIssues, issue)
+}
+
+// BackendForIssue returns the candidate backend before admission and claim checks.
+func (c Config) BackendForIssue(issue string, role claim.Role) runtime.Backend {
+	if role == claim.RoleImplementer && c.CodexIssue(issue) {
+		return runtime.BackendCodex
+	}
+	return c.BackendFor(role)
 }
 
 func (c Config) Backends() []runtime.Backend {
@@ -31,11 +46,21 @@ func (c Config) Backends() []runtime.Backend {
 			backends = append(backends, backend)
 		}
 	}
+	if len(c.CodexIssues) != 0 && !slices.Contains(backends, runtime.BackendCodex) {
+		backends = append(backends, runtime.BackendCodex)
+	}
 	return backends
 }
 
 func (c Config) CheckCodex() error {
-	if c.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+	field := "worker_backends.implementer"
+	scoped := len(c.CodexIssues) != 0
+	if scoped {
+		field = codexIssuesKey
+		if err := c.checkScopedCodex(); err != nil {
+			return err
+		}
+	} else if c.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
 		return nil
 	}
 	var env map[string]string
@@ -44,28 +69,50 @@ func (c Config) CheckCodex() error {
 		block := c.Runtime.Kubernetes
 		env = block.Pod.Env
 		sandbox := block.Sandbox
-		if !sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume {
-			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true")
+		if !scoped && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
+			return fmt.Errorf("%s: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true", field)
 		}
 		if err := c.CheckKubernetesCodexIdentity(); err != nil {
-			return fmt.Errorf("worker_backends.implementer: %w", err)
+			return fmt.Errorf("%s: %w", field, err)
 		}
 		if !codexGatewayProjection(block.Pod) {
-			return fmt.Errorf("worker_backends.implementer: Kubernetes Codex needs a rotating service account token projected at %s", runtime.CodexPodTokenFile)
+			return fmt.Errorf("%s: Kubernetes Codex needs a rotating service account token projected at %s", field, runtime.CodexPodTokenFile)
 		}
 	case c.Runtime.Tmux != nil:
 		env = c.Runtime.Tmux.PaneEnv
 		if path := env[runtime.CodexTokenFileVariable]; !filepath.IsAbs(path) || path != filepath.Clean(path) {
-			return fmt.Errorf("worker_backends.implementer: runtime.tmux.pane_env.%s must name the gateway token file by a clean absolute path", runtime.CodexTokenFileVariable)
+			return fmt.Errorf("%s: runtime.tmux.pane_env.%s must name the gateway token file by a clean absolute path", field, runtime.CodexTokenFileVariable)
 		}
 	}
 	for _, key := range c.ProviderKeys {
 		if runtime.ReplacedByCodex(key.Env) {
-			return fmt.Errorf("worker_backends.implementer: provider_keys.%s would replace the Codex launch's own session environment", key.Env)
+			return fmt.Errorf("%s: provider_keys.%s would replace the Codex launch's own session environment", field, key.Env)
 		}
 	}
 	if _, err := runtime.ResolveCodexModel(env[runtime.CodexURLVariable], env[runtime.CodexModelVariable]); err != nil {
-		return fmt.Errorf("worker_backends.implementer: %w", err)
+		return fmt.Errorf("%s: %w", field, err)
+	}
+	return nil
+}
+
+func (c Config) checkScopedCodex() error {
+	if c.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
+		return fmt.Errorf("%s requires worker_backends.implementer to be omp", codexIssuesKey)
+	}
+	if c.Runtime.Kubernetes == nil {
+		return fmt.Errorf("%s requires Kubernetes to retain the selected issue's workspace", codexIssuesKey)
+	}
+	sandbox := c.Runtime.Kubernetes.Sandbox
+	for index, issue := range c.CodexIssues {
+		entry := index + 1
+		switch {
+		case claim.ProjectOfKey(issue) != c.Project:
+			return fmt.Errorf("%s entry %d must belong to project %s", codexIssuesKey, entry, c.Project)
+		case sandbox.MicroVM == nil || !sandbox.runsInMicroVM(issue):
+			return fmt.Errorf("%s entry %d needs a microVM. Check %s.type and %s.canary_issues", codexIssuesKey, entry, sandboxKey, sandboxKey)
+		case sandbox.VirtualWorkspace(issue, ""):
+			return fmt.Errorf("%s entry %d needs a retained disk workspace and is named in %s.issues", codexIssuesKey, entry, virtualKey)
+		}
 	}
 	return nil
 }
@@ -100,6 +147,35 @@ func codexGatewayProjection(pod PodConfig) bool {
 		}
 	}
 	return false
+}
+
+func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
+	if file.CodexIssues != nil {
+		return fmt.Errorf("%s is set twice", key)
+	}
+	if value.Kind != yaml.SequenceNode || value.Tag != "!!seq" {
+		return fmt.Errorf("%s must be a list of exact issue keys from project, such as [DEMO-123]", key)
+	}
+	issues := make([]string, 0, len(value.Content))
+	for index, node := range value.Content {
+		if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
+			return fmt.Errorf("%s entry %d must be a string", key, index+1)
+		}
+		issue := node.Value
+		project, number, _ := strings.Cut(issue, "-")
+		if !claim.IsProjectKey(project) || !claim.IsIssueKey(issue) || strings.HasPrefix(number, "0") {
+			return fmt.Errorf("%s entry %d must be an exact issue key, such as DEMO-123", key, index+1)
+		}
+		if earlier := slices.Index(issues, issue); earlier >= 0 {
+			if tokenShaped(issue) {
+				return fmt.Errorf("%s entry %d names the issue entry %d names", key, index+1, earlier+1)
+			}
+			return fmt.Errorf("%s names %s twice", key, issue)
+		}
+		issues = append(issues, issue)
+	}
+	file.CodexIssues = issues
+	return nil
 }
 
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {

@@ -26,14 +26,7 @@ type codexInputs struct {
 
 func (l launch) runsCodex() bool { return runtime.Of(l.spec.Backend) == runtime.BackendCodex }
 
-var errCodexVolume = errors.New("Codex requires a kept issue volume (a non-virtual microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true)")
-
-func (l launch) checkCodexVirtualVolume(existing *sandbox) error {
-	if l.runsCodex() && l.virtual != nil && (existing == nil || !ownsKeptVolume(existing)) {
-		return errCodexVolume
-	}
-	return nil
-}
+var errCodexVolume = errors.New("Codex requires a kept issue volume on a non-virtual microVM")
 
 func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	if !keptVolume(l.kind, l.microVM, false) {

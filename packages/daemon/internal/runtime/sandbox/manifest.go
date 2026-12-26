@@ -496,13 +496,23 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
-		if r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+		virtualRepository := spec.Repository.String()
+		if spec.KeepIssueVolume {
+			virtualRepository = ""
+		}
+		if r.sandboxConfig.VirtualWorkspace(spec.Issue, virtualRepository) {
 			l.virtual = r.sandboxConfig.Virtual
 		}
 	}
 	r.workspaceCache(&l)
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
+	}
+	if spec.KeepIssueVolume {
+		if l.microVM == nil {
+			return launch{}, refuse("a kept issue volume requires a non-virtual microVM")
+		}
+		l.microVM = l.microVM.retainingVolume()
 	}
 	if l.runsCodex() {
 		codex, err := r.codexInputs(l)
@@ -1072,20 +1082,25 @@ func (r *Runtime) operatorOverlays() []string {
 const settingsOverlays = "PI_CONFIG_FILES"
 
 func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
-	overlays, carried := l.overlays(r)
-	told := strings.Join(overlays, ":")
-	env := composeEntry(r.operatorEnv(), settingsOverlays, func(operator string) string {
-		switch {
-		case l.kept != nil, operator == "":
-			return told
-		case told == "":
-			return operator
-		default:
-			return operator + ":" + told
-		}
-	})
+	env := r.operatorEnv()
 	spec := l.spec
-	spec.Variants = carried
+	if l.runsCodex() {
+		env = slices.DeleteFunc(env, func(entry corev1.EnvVar) bool { return entry.Name == settingsOverlays })
+	} else {
+		overlays, carried := l.overlays(r)
+		told := strings.Join(overlays, ":")
+		env = composeEntry(env, settingsOverlays, func(operator string) string {
+			switch {
+			case l.kept != nil, operator == "":
+				return told
+			case told == "":
+				return operator
+			default:
+				return operator + ":" + told
+			}
+		})
+		spec.Variants = carried
+	}
 	return composeEntry(env, runtime.SpendAttributesVariable, func(operator string) string {
 		return runtime.SpendResourceAttributes(operator, spec)
 	})

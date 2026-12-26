@@ -1446,7 +1446,21 @@ A daemon with no `worker_backends` uses the Oh My Pi launcher.
 
 ## Implementer on Codex
 
-Set `worker_backends.implementer: codex` for the role.
+Set `worker_backends.implementer: codex` to select Codex for every implementer in a project.
+For a limited Kubernetes activation, keep the default Oh My Pi implementer and list fresh issue keys in the daemon's configuration.
+
+```yaml
+codex_issues: [EXAMPLE-42]
+```
+
+On a listed issue, the built-in implementer uses Codex. Other roles use their configured backends.
+Configure the issue before its first Legion admission and give it a microVM placement.
+Legion retains that issue's disk from the first role launch, including in a repository that otherwise uses virtual workspaces.
+An issue explicitly named under `virtual.issues` cannot also be listed in `codex_issues`.
+Other issues use their existing volume configuration.
+Keep the key in `codex_issues` for the life of an admitted selected issue. Removing it blocks its future launches and pod replacements until the key is restored.
+Issue and repository authors cannot select this setting. Existing Oh My Pi role overlays still apply to Oh My Pi roles.
+
 Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
 The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
 The Codex launcher refuses a different provider prefix or unknown effort.

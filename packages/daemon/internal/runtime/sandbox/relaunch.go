@@ -65,7 +65,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	r.forget(spec.Claim)
+	if !spec.KeepIssueVolume {
+		r.forget(spec.Claim)
+	}
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
@@ -124,6 +126,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	s, err := r.ensureSandbox(bounded, l)
 	if err != nil {
 		return fail("ensure its sandbox", err)
+	}
+	if spec.KeepIssueVolume {
+		r.forget(spec.Claim)
+	}
+	if ownsScopedVolume(s) && !l.spec.KeepIssueVolume {
+		l.spec.KeepIssueVolume = true
+		l.microVM = l.microVM.retainingVolume()
 	}
 	if l.virtual != nil && keptVolume(l.kind, l.microVM, false) && ownsKeptVolume(s) {
 		l.virtual = nil
@@ -190,9 +199,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
 	installing := l.spec.Plugins != nil
-	replacement := r.supersededDisk(s, l)
-	if replacement == "" {
-		replacement = volumeReset(s, pod)
+	var replacement sandboxReplacement
+	if !l.spec.KeepIssueVolume {
+		replacement = r.supersededDisk(s, l)
+		if replacement == "" {
+			replacement = volumeReset(s, pod)
+		}
 	}
 	if replacement != "" && l.runsCodex() && (spec.ResumeSessionFile != "" ||
 		(spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)) {
@@ -367,7 +379,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		default:
 			if s, err = r.suspendOver(bounded, s, pod, daemonEnd{}); err != nil {
-				return fail("mark its kept volume for the reset", err)
+				return fail("reconcile its suspended Sandbox", err)
 			}
 		}
 		old, err := r.awaitPodGone(bounded, s, replacement == "")
@@ -590,7 +602,9 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
 	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
 		checker: checker, recorded: recorded, virtual: s.Spec.PodTemplate.Metadata.Labels[labelWorkspace] == workspaceVirtual}
-	r.keptOverlays(&kept, s, podUID, seen, l)
+	if !l.runsCodex() {
+		r.keptOverlays(&kept, s, podUID, seen, l)
+	}
 	return kept, true
 }
 
@@ -803,7 +817,18 @@ func (r *Runtime) tryBound(l launch) time.Duration {
 			extra++
 		}
 	}
-	return r.launchBound + time.Duration(relaunchRoleCalls*extra)*apiTimeout
+	bound := r.launchBound + time.Duration(relaunchRoleCalls*extra)*apiTimeout
+	if _, issue := l.kind.(issuePod); issue && !keptVolume(l.kind, r.sandboxConfig.MicroVM, false) {
+		if l.spec.KeepIssueVolume || r.storedScopedVolume(l.name) {
+			bound += r.startBoundFor(true) - r.bootTimeout
+		}
+	}
+	return bound
+}
+
+func (r *Runtime) storedScopedVolume(name string) bool {
+	stored, _ := r.storedObject(name)
+	return storedOwnsScopedVolume(stored)
 }
 
 func cacheWaits(bootTimeout time.Duration) time.Duration {
@@ -939,7 +964,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if strings.HasPrefix(l.name, poolNamePrefix) {
 				return nil, fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", l.name)
 			}
-			if err := l.checkCodexVirtualVolume(nil); err != nil {
+			if err := l.checkIssueVolume(nil); err != nil {
 				return nil, err
 			}
 			created, err := r.createSandbox(ctx, l)
@@ -969,10 +994,13 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if s.Labels[labelProject] != r.project {
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
+		if err := l.checkIssueVolume(s); err != nil {
+			return nil, err
+		}
+		if err := r.checkScopedDisk(s); err != nil {
+			return nil, err
+		}
 		if s.DeletionTimestamp == nil {
-			if err := l.checkCodexVirtualVolume(s); err != nil {
-				return nil, err
-			}
 			if s.Labels[labelTree] == tree {
 				return s, nil
 			}
@@ -1035,6 +1063,21 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	}
 }
 
+func (l launch) checkIssueVolume(s *sandbox) error {
+	if l.spec.KeepIssueVolume && s != nil && !ownsScopedVolume(s) {
+		return errors.New("the existing Sandbox does not own a kept issue volume for scoped retention")
+	}
+	if l.spec.KeepIssueVolume || s != nil && ownsScopedVolume(s) {
+		if l.microVM == nil || l.virtual != nil && s == nil {
+			return errors.New("a kept issue volume requires a non-virtual microVM")
+		}
+	}
+	if l.runsCodex() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
+		return errCodexVolume
+	}
+	return nil
+}
+
 type sandboxReplacement string
 
 const (
@@ -1064,6 +1107,18 @@ func volumeFault(s *sandbox, pod *corev1.Pod) string {
 		return ""
 	}
 	return fmt.Sprintf("%s exited %d in pod %s", container, ended.ExitCode, pod.UID)
+}
+
+func (r *Runtime) checkScopedDisk(s *sandbox) error {
+	if !ownsScopedVolume(s) {
+		return nil
+	}
+	disks := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}
+	want := disks.templatesFor(r.project, s.Labels[labelIssue], false, true)
+	if change := diskShapeChange(s.Spec.VolumeClaimTemplates, want); change != "" {
+		return fmt.Errorf("preserve the issue's kept volume: the configured disk cannot reuse its existing claim (%s)", change)
+	}
+	return nil
 }
 
 func (r *Runtime) supersededDisk(s *sandbox, l launch) sandboxReplacement {
@@ -1961,7 +2016,11 @@ func (r *Runtime) suspendRecordingEnd(ctx context.Context, s *sandbox, pod *core
 
 func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, names suspensionNames) (*sandbox, error) {
 	annotations := names.annotations()
-	if fault := volumeFault(s, pod); fault != "" {
+	if ownsScopedVolume(s) {
+		if _, marked := s.Annotations[volumeResetAnnotation]; marked {
+			annotations[volumeResetAnnotation] = nil
+		}
+	} else if fault := volumeFault(s, pod); fault != "" {
 		annotations[volumeResetAnnotation] = &fault
 	}
 	if s.mode() != modeSuspended {

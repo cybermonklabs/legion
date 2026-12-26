@@ -26,6 +26,9 @@ func (s *supervision) requestPodUpdate(ctx context.Context, issue string) (api.P
 }
 
 func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
+	if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
+		return api.PodUpdateResponse{}, nil, err
+	}
 	turn := s.podUpdateWalkTurn()
 	bound := s.roundRecordBound()
 	waiting, stopWaiting := context.WithTimeout(ctx, bound)

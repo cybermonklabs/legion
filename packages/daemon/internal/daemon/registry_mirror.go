@@ -8,12 +8,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agenthistory"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func registryRecorder(cfg config.Config, p plan, st *store.Store, log *slog.Logger) agenthistory.Recorder {
-	recorder := agenthistory.Recorder{Store: st, Harness: cfg.BackendFor, Now: time.Now, Log: log}
+	recorder := agenthistory.Recorder{
+		Store: st, Harness: cfg.BackendFor, Now: time.Now, Log: log,
+		HarnessForIssue: func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error) {
+			if role == claim.RoleImplementer {
+				kept, err := p.codexIssues.wasAdmitted(ctx, issue)
+				if err != nil {
+					return "", err
+				}
+				if kept {
+					return runtime.BackendCodex, nil
+				}
+			}
+			return cfg.BackendFor(role), nil
+		},
+	}
 	if cfg.EnvoyURL == "" {
 		return recorder
 	}

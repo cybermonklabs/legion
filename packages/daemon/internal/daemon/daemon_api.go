@@ -150,7 +150,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		GitHubAPI:               githubAPI,
 		Grants:                  grants,
 		Releaser:                s.supervisor.deps.Runtime,
-		Trees:                   st,
+		Trees:                   codexOperatorTrees{TreeLifecycles: st, policy: s.plan.codexIssues},
 		Experiments:             cfg.ExperimentsDeclared(),
 		ClaimReady:              claimReadyHook(keeper, claimReady),
 		HandoffCompleted:        handoffCompleted,
