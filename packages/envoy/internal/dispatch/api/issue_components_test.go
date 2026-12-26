@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -35,15 +36,21 @@ func componentTreeFiles() map[string]string {
 
 func newComponentTreeServer(t *testing.T) (http.Handler, *fakeGitHubApp) {
 	t.Helper()
+	handler, fake, _ := newComponentTreeServerWithStore(t)
+	return handler, fake
+}
+
+func newComponentTreeServerWithStore(t *testing.T) (http.Handler, *fakeGitHubApp, *store.Store) {
+	t.Helper()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: componentTreeFiles()}},
 	}
-	handler, _ := newArchitectureSourceServer(t, fake)
+	handler, database := newArchitectureSourceServer(t, fake)
 	createTestProject(t, handler, "CORE")
 	putSource(t, handler, "CORE", "legion/arch", "main")
 	syncComponentTree(t, handler, "legion/arch")
-	return handler, fake
+	return handler, fake, database
 }
 
 func syncComponentTree(t *testing.T, handler http.Handler, repo string) {
@@ -108,6 +115,55 @@ func issueAttachments(component model.ArchitectureTreeComponent) map[string]stri
 		attachments[issue.Key] = how
 	}
 	return attachments
+}
+
+func TestScopedIssueReferenceGraphPreservesComponentAndNodeMetadata(t *testing.T) {
+	t.Parallel()
+	handler, _, database := newComponentTreeServerWithStore(t)
+	issue := createComponentIssue(t, handler, "Before component attachment", nil, nil)
+	path := "/api/v1/issues/" + issue.Key
+	updated := dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{
+		"title":      "After component attachment",
+		"components": map[string]any{"mode": "explicit", "ids": []string{"daemon"}},
+	}, "bob")
+	requireTaken(t, "attach Daemon and change the issue", updated, http.StatusOK)
+	log := dispatchRequest(t, handler, http.MethodGet, path+"/events", nil, "alice")
+	requireTaken(t, "read the issue change event", log, http.StatusOK)
+	events := decodeBody[[]model.Event](t, log)
+	changeAt := slices.IndexFunc(events, func(event model.Event) bool {
+		return event.Type == "issue.updated" && event.Actor.ID == "bob"
+	})
+	if changeAt < 0 || issue.CreatedBy == nil || issue.CreatedAt.IsZero() || events[changeAt].CreatedAt.IsZero() {
+		t.Fatalf("missing original maker or change evidence: issue=%+v events=%+v", issue, events)
+	}
+	change := events[changeAt]
+	var attachedAt time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select updated_at from issue_components where issue_key = $1`, issue.Key).Scan(&attachedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	response := dispatchRequest(t, handler, http.MethodGet, path+"/references?graph=true", nil, "alice")
+	requireTaken(t, "read the scoped issue graph", response, http.StatusOK)
+	graph := decodeBody[issueReferencesRead](t, response).Graph
+	if graph == nil {
+		t.Fatal("missing scoped issue graph")
+	}
+	if graph.Node.Ref != "dispatch://"+issue.Key ||
+		!reflect.DeepEqual(graph.Node.MadeBy, []model.Actor{*issue.CreatedBy}) ||
+		graph.Node.MadeAt == nil || !graph.Node.MadeAt.Equal(issue.CreatedAt) ||
+		!reflect.DeepEqual(graph.Node.ChangedBy, []model.Actor{change.Actor}) ||
+		graph.Node.ChangedAt == nil || !graph.Node.ChangedAt.Equal(change.CreatedAt) {
+		t.Errorf("scoped issue provenance = %+v, want creation from issue and change from event", graph.Node)
+	}
+	if len(graph.Outgoing) != 1 {
+		t.Fatalf("outgoing edges = %+v, want only the Daemon attachment", graph.Outgoing)
+	}
+	edge := graph.Outgoing[0]
+	if edge.Kind != "affects" || edge.Direction != "out" || edge.Node.Kind != "component" || edge.Node.ID != "CORE/daemon" ||
+		edge.Node.Ref != "dispatch://CORE/component/daemon" || edge.Excerpt == nil || edge.Excerpt.Text != "Daemon" ||
+		attachedAt.IsZero() || !edge.CreatedAt.Equal(attachedAt) || edge.SourceSeq != nil {
+		t.Errorf("scoped component edge = %+v, want Daemon attached at %s", edge, attachedAt)
+	}
 }
 
 func TestArchitectureTreeCountsAttachedWork(t *testing.T) {

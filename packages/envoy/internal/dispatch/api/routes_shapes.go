@@ -154,6 +154,7 @@ type eventLogQuery struct {
 
 type issueReferencesQuery struct {
 	Versions  string `query:"versions"`
+	Graph     bool   `query:"graph"`
 	Counts    string `query:"counts" enum:"only"`
 	Direction string `query:"direction" enum:"out,in"`
 	Limit     int    `query:"limit"`
