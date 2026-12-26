@@ -58,11 +58,16 @@ func (m *recordingMinter) mint(account string, scope *policy.GitHubBlock) {
 	m.ask.Scope.Repositories = slices.Compact(m.ask.Scope.Repositories)
 }
 
+// routeAnswer is one side's answer, with the stage it was decided at: admitted by policy, which
+// a signing failure afterwards does not take back; refused by policy; or undecided.
 type routeAnswer struct {
 	status            int
 	code, reason      string
 	credential, appID string
 	mint              mintAsk
+	// admitted marks an answer whose policy admitted the case, a 503 for a credential the route
+	// could not sign with included, so that it agrees with no refusal by policy.
+	admitted bool
 	// undecided marks a refusal that stands for no decision, so that no other refusal agrees.
 	undecided bool
 }
@@ -73,7 +78,9 @@ func routeRefusal(status int, code, reason string) routeAnswer {
 
 // cedarUndecided is the reason ghrequest gives where no policy decided the case: Decide refuses a
 // grant that carries no kind, having evaluated nothing, and Decider.authorize refuses a request
-// whose evaluation failed.
+// whose Cedar answer carries an error. That error is not always a broken policy — Answer.Err also
+// carries an input the request could not supply, such as policy.ErrNoProjectState — so the flag
+// says that nothing decided the case, and no more.
 const cedarUndecided = "error"
 
 func cedarRefusal(code string, out ghrequest.Outcome) routeAnswer {
@@ -94,9 +101,10 @@ func (r *Report) compare(route string, c Case, before, after routeAnswer, allowI
 	if reflect.DeepEqual(before, after) {
 		return
 	}
-	// Two refusals agree only where the new side decided the case. An evaluation error decides
-	// nothing, so an old refusal beside it is no evidence that the answer is unchanged.
-	if before.status != 200 && after.status != 200 && !after.undecided {
+	// Two refusals agree only where both sides reached the same stage. An evaluation error
+	// decides nothing, and a refusal that follows an admission is a credential that could not
+	// sign rather than a policy that refused, so neither agrees with a refusal by policy.
+	if before.status != 200 && after.status != 200 && !after.undecided && before.admitted == after.admitted {
 		return
 	}
 	difference := Difference{Gate: route, Case: c, Before: before.String(), After: after.String()}

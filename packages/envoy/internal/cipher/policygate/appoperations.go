@@ -146,14 +146,21 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 	return nil
 }
 
+// signingAnswer is the answer of a route the policy admitted: it signs with the bound App, or
+// refuses because the credential it would sign with is unserved or is not the App the binding
+// names. Each answer carries that admission, so none of them agrees with a refusal by policy.
 func signingAnswer(credential, boundID, actualID string) routeAnswer {
 	switch {
 	case actualID == "":
-		return routeRefusal(503, "APP_SOURCE_UNSERVED", "")
+		unserved := routeRefusal(503, "APP_SOURCE_UNSERVED", "")
+		unserved.admitted = true
+		return unserved
 	case boundID != actualID:
-		return routeRefusal(503, "APP_BINDING_MISMATCH", "")
+		mismatch := routeRefusal(503, "APP_BINDING_MISMATCH", "")
+		mismatch.admitted = true
+		return mismatch
 	default:
-		return routeAnswer{status: 200, credential: credential, appID: actualID}
+		return routeAnswer{status: 200, credential: credential, appID: actualID, admitted: true}
 	}
 }
 

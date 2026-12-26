@@ -199,3 +199,62 @@ func TestAppOperationEvaluationErrorNeverAgreesWithARefusal(t *testing.T) {
 		t.Fatalf("no difference carries the evaluation error: %+v", r.Differences)
 	}
 }
+
+// Policy admission is the question this gate asks, and a signing failure afterwards does not take
+// it back. So a case one side admits and the other refuses by policy is a difference in both
+// directions, however the admitted side then failed to sign.
+func TestAppOperationComparesAdmissionBeforeSigning(t *testing.T) {
+	// The binding names an App ID the deployment does not serve, so every admitted case ends in
+	// 503 APP_BINDING_MISMATCH on the side that admitted it.
+	in := operationFixture(t, "777")
+	if quiet := operationReport(t, in, nil); quiet.ExitCode() != 0 || len(quiet.Differences) != 0 {
+		t.Fatalf("an unchanged mismatched binding must stay quiet: %+v", quiet)
+	}
+	const outsider = "google:policy-gate-outsider@example.invalid"
+	widened := operationReport(t, in, func(rows *policyrev.Rows) {
+		rows.Policies = append(rows.Policies, policyrev.PolicyRow{
+			ID: "control/app-operation-outsider", Effect: "permit", Credentials: []string{"FIRST_APP"},
+			Text: `permit (principal == Workload::"` + outsider + `", action == Action::"app-operation", ` +
+				`resource == Profile::"` + boundProfile + `") when { context.decision == "automatic" };`,
+		})
+	})
+	if widened.ExitCode() != 1 || !slices.ContainsFunc(widened.Differences, func(d Difference) bool {
+		return d.Case.Principal == outsider && strings.HasSuffix(d.Before, "APP_REPOSITORY_NOT_PERMITTED none") &&
+			strings.HasPrefix(d.After, "503 APP_BINDING_MISMATCH")
+	}) {
+		t.Fatalf("Cedar admitting an account the old side refuses went unreported: exit %d, %+v", widened.ExitCode(), widened.Differences)
+	}
+	narrowed := operationReport(t, in, func(rows *policyrev.Rows) { rows.Policies = nil })
+	if narrowed.ExitCode() != 1 || !slices.ContainsFunc(narrowed.Differences, func(d Difference) bool {
+		return d.Case.Principal == "ns:dispatch" && strings.HasPrefix(d.Before, "503 APP_BINDING_MISMATCH") &&
+			strings.HasSuffix(d.After, "APP_REPOSITORY_NOT_PERMITTED none")
+	}) {
+		t.Fatalf("Cedar refusing a case the old side admits went unreported: exit %d, %+v", narrowed.ExitCode(), narrowed.Differences)
+	}
+}
+
+// The deliberate boundaries of that comparison, at the answers themselves.
+func TestCompareAgreesOnRefusalsOfTheSameStage(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		before, after  routeAnswer
+		wantDifference bool
+	}{
+		{"both admitted, each unable to sign for its own reason",
+			signingAnswer("FIRST_APP", "777", ""), signingAnswer("FIRST_APP", "777", "321"), false},
+		{"both refused by policy, for different reasons",
+			routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none"), routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "forbid"), false},
+		{"an unserved profile beside a policy refusal, neither admitted",
+			routeRefusal(503, "APP_SOURCE_UNSERVED", ""), routeRefusal(403, "GITHUB_REQUEST_NOT_ALLOWED", "none"), false},
+		{"admitted but unable to sign, beside a policy refusal",
+			routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none"), signingAnswer("FIRST_APP", "777", "321"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := Report{}
+			report.compare(appOperationsRoute, Case{}, tc.before, tc.after, false)
+			if got := len(report.Differences) == 1; got != tc.wantDifference {
+				t.Fatalf("difference = %t, want %t: %+v", got, tc.wantDifference, report.Differences)
+			}
+		})
+	}
+}
