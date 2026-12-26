@@ -21,9 +21,8 @@ The daemon's store keeps one row for each pause (`project_pauses`): when it bega
 Who is the controller, with the session it acted from, or the operator.
 A project has at most one open pause, and either caller may end a pause that the other made.
 The record is in the store, so a pause holds across a daemon restart, and only a resume ends it.
-When the operator pauses or resumes the project, the daemon tells the controller, where one is registered: a `project-paused` notice says who paused, when and why, and a `project-resumed` notice says who resumed and when.
-An operator's pause stops the controller too, so its `project-paused` notice reaches the controller when the resume starts it again.
-The controller's own pause or resume sends it no notice.
+Read the open or most recently ended pause in `legion state`.
+Neither action sends a controller notice.
 
 **What the pause holds.**
 Four gates hold the project's work:
@@ -42,8 +41,7 @@ Four gates hold the project's work:
 **What still runs.**
 A person stops the controller by pausing its project: an operator's pause stops the controller as it stops every other role (`store.Pause.HoldsController`).
 Its stop waits for the end of the turn the controller is in, since a pause cuts no running turn, and the pause holds the controller's launches and tasks until the resume.
-The controller's own pause never stops the controller, and holds none of its tasks, notices or ticks:
-the controller is the session that resumes that pause and answers people meanwhile (`supervise.Deps.PausedController`).
+The controller's own pause does not stop the controller or hold its tasks, so it can resume that pause and answer people.
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
 Every outbox row outside the list above runs as before:
 a stop (a `supervise` row of any other op, `issue_suspend`), the take-back of a stopped phase's task (a `supervise` row whose op is `retire_task`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
@@ -134,8 +132,7 @@ The admission pass promotes issues again, and each launch that it causes follows
 A long queue at the resume is not reported as stuck.
 The architect-stall reading reads none of its arms while the project is paused, and after a pause each arm counts its time from no earlier than the end of the latest pause (`stallFloor`, `internal/admit/architect_stall.go`).
 Its took-nothing arm counts nothing while the architect's launch waits in the pacing, and its slow-before-gate arm counts from no earlier than the architect's last ready after the pause's end and, once the architect has confirmed its entry's task, than that confirmation (`tookNothingSince` and `architectSlowBeforeGate`).
-The stalled-tree notice and the entry sweep's gate say nothing while the project is paused, because the admission pass promotes nothing then and the gate answers no (`promoteHolds` and `OwesEntryWork`, `internal/admit/admit.go`).
-After a pause a tree is told it has stopped only once `stalled_tree_notice_hours` has passed since the pause ended, and the notice still names how long the tree has been quiet (`tellStalledTrees`, `internal/admit/stalled.go`).
+While the project is paused, the admission pass promotes nothing and the entry sweep's gate answers no (`promoteHolds` and `OwesEntryWork`, `internal/admit/admit.go`).
 
 **What the state and the log show.**
 While the project is paused, `GET /legion/v1/state` carries `paused`: the pause's `id`, `since`, `by` and `reason`, then `waitsOn`, each claim whose stop the pause still waits on, and `held`, each row that the pause holds, with its kind, its issue, its claim where the row names one, and the seconds it has waited.

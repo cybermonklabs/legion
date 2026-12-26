@@ -542,7 +542,7 @@ func TestAResumedRootIsNotSentBackByAClaimEventOrAMemberLeave(t *testing.T) {
 			tc.after(t, pool, admission)
 			assertAdmittedInItsSlot(t, pool, tc.name)
 			takeArchitectTask(t, pool, "LEGION-100")
-			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+			applyFact(t, pool, admission, "tick", intake.ReconcileTick{})
 			assertAdmittedInItsSlot(t, pool, "the resume task taken")
 			assertNoArchitectSuspension(t, pool, "LEGION-100")
 		})
@@ -576,15 +576,15 @@ func TestAResumeKeepsItsHandBackUntilItsTaskIsTaken(t *testing.T) {
 
 	runQueuedArchitectStarts(t, pool, "LEGION-100")
 	setArchitectState(t, pool, "LEGION-100", supervise.StateLaunching)
-	applyFact(t, pool, admission, "tick-launching", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick-launching", intake.ReconcileTick{})
 	assertHeld("with the claim launching")
 
 	setArchitectState(t, pool, "LEGION-100", supervise.StateReady)
-	applyFact(t, pool, admission, "tick-unconfirmed", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick-unconfirmed", intake.ReconcileTick{})
 	assertHeld("with the task delivered, not yet taken")
 
 	takeArchitectTask(t, pool, "LEGION-100")
-	applyFact(t, pool, admission, "tick-taken", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick-taken", intake.ReconcileTick{})
 	got := issue(t, pool, "LEGION-100")
 	if !got.AwaitingPerson() || got.Answered() || got.Awaiting.GateVersion != 4 || got.Awaiting.Since.Seq != 13 {
 		t.Fatalf("root once its task was taken = %#v, want it waiting on version 4 from the hand-back at 13", got)
@@ -637,7 +637,7 @@ func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 			},
 			clear: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				takeArchitectTask(t, pool, "LEGION-100")
-				applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+				applyFact(t, pool, admission, "tick", intake.ReconcileTick{})
 			}},
 		{name: "the boot's reconcile, once the architect took its task",
 			guard: func(t *testing.T, pool *pgxpool.Pool) {
@@ -1794,7 +1794,7 @@ func TestAnApprovalOpeningTheGateARootWaitsOnIsToldOnceByItsResume(t *testing.T)
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
 		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: 11, At: handedBackAt.Add(time.Minute)}, Actor: alice})
 	assertResumed(t, pool, "was approved")
-	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick", intake.ReconcileTick{})
 	assertResumed(t, pool, "was approved")
 	if opened := gateNotices(t, pool, "LEGION-100", "design-approved"); len(opened) != 0 {
 		t.Fatalf("design-approved notices = %#v, want none for a root its resume tells", opened)

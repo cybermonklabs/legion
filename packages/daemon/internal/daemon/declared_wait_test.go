@@ -258,7 +258,7 @@ func TestWaitSettlementThroughDaemonEntryPoints(t *testing.T) {
 		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 			return records.PutHandover(ctx, tx, record.Handover{Issue: member, Tree: root, Generation: 1})
 		})
-		applyFact(t, pool, "test", "outbox-wait-control", intake.ControllerTick{}, workflow.WaitReconciler{Engine: w.engine})
+		applyFact(t, pool, "test", "outbox-wait-control", intake.ReconcileTick{}, workflow.WaitReconciler{Engine: w.engine})
 		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "")
 		tag, err := pool.Exec(t.Context(), "update claims set session = 'new-session' where token = $1", string(run.Claim))
 		if err != nil || tag.RowsAffected() != 1 {
@@ -322,7 +322,7 @@ func TestWaitSettlementThroughDaemonEntryPoints(t *testing.T) {
 		engine := workflow.New(ProjectRecords("CAPTURE"), workflow.Config{
 			Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(),
 		}, quietLogger(), workflowtest.Core)
-		applyFact(t, pool, "test", "foreign-root-waits", intake.ControllerTick{}, workflow.WaitReconciler{Engine: engine})
+		applyFact(t, pool, "test", "foreign-root-waits", intake.ReconcileTick{}, workflow.WaitReconciler{Engine: engine})
 		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "tree closed or lingers")
 		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
 	})

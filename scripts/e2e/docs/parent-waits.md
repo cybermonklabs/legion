@@ -384,7 +384,7 @@ A single-issue reading keeps its known links.
 For a summary, the same fetched history supplies the newest known links in `(L, V]` through the native issue decoder; no links event there leaves LinksKnown false, and an unreadable links field makes the read inconclusive.
 `takeLinks` applies known links before the observation advances LastDispatchSeq, so the shared fence loses no unseen links edit.
 The mirror still contains only values Dispatch read.
-`IssueStatus.Source` and `TodoSource` live only in the in-process ControllerTick between preparation and its transaction; they are neither decoded client fields nor serialized API/event/database state.
+`IssueStatus.Source` and `TodoSource` live only in the in-process `ReconcileTick` between preparation and its transaction; they are neither decoded client fields nor serialized API/event/database state.
 Mirror status grants no move, person-confirmation or readmission authority.
 
 In `stale-marked-todo`, the failed after-merge HTTP result starts generation 2 and its real marked request creates the kept identity.

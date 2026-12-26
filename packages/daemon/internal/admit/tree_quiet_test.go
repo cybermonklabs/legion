@@ -25,7 +25,6 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
 
 	seedSlotted(t, pool, quietRoot, "U")
 	putIssue(t, pool, record.Issue{Key: quietChild, Tree: quietRoot, Project: testProject, Title: quietChild,
@@ -41,7 +40,6 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	base := movedAt(t, pool, quietDone).Add(time.Minute)
 	at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
 	measuredAt := at(600)
-	admission.now = func() time.Time { return measuredAt }
 
 	records, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
@@ -69,21 +67,7 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 
 	measure := func(what string) record.TreeQuiet {
 		t.Helper()
-		var trees map[string]record.TreeQuiet
-		inTx(t, pool, func(tx pgx.Tx) {
-			issues, err := record.NewStore().TreeIssues(ctx, tx, quietRoot)
-			if err != nil {
-				t.Fatalf("read the issues of %s after %s: %v", quietRoot, what, err)
-			}
-			if trees, _, err = admission.quietTrees(ctx, tx, issues, admission.now()); err != nil {
-				t.Fatalf("measure the trees after %s: %v", what, err)
-			}
-		})
-		quiet, measured := trees[quietRoot]
-		if !measured {
-			t.Fatalf("the measure after %s names no tree %s, only %v", what, quietRoot, trees)
-		}
-		return quiet
+		return measureTreeQuiet(t, pool, quietRoot, measuredAt)
 	}
 	assertQuiet := func(what string, got record.TreeQuiet, movement time.Time, atWork bool) {
 		t.Helper()
@@ -131,6 +115,37 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	if moved.Quiet != 0 {
 		t.Fatalf("the tree %s is quiet for %s at the moment its child moved, want no time at all", quietRoot, moved.Quiet)
 	}
+}
+
+func measureTreeQuiet(t *testing.T, pool *pgxpool.Pool, root string, now time.Time) record.TreeQuiet {
+	t.Helper()
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var quiet record.TreeQuiet
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := t.Context(), record.NewStore()
+		issues, err := records.TreeIssues(ctx, tx, root)
+		if err != nil {
+			t.Fatalf("read the issues of %s: %v", root, err)
+		}
+		keys := make([]string, 0, len(issues))
+		for _, issue := range issues {
+			keys = append(keys, issue.Key)
+		}
+		claims, err := records.ProjectClaims(ctx, tx, project, keys)
+		if err != nil {
+			t.Fatalf("read the claims of %s: %v", root, err)
+		}
+		trees := record.QuietTrees(issues, claims, now)
+		var measured bool
+		quiet, measured = trees[root]
+		if !measured {
+			t.Fatalf("the measure names no tree %s, only %v", root, trees)
+		}
+	})
+	return quiet
 }
 
 func activityAt(t *testing.T, pool *pgxpool.Pool, token claim.Token) time.Time {

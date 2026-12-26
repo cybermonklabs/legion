@@ -63,19 +63,23 @@ func childrenFirstNotices(t *testing.T, pool *pgxpool.Pool, key string) []record
 	return gateNotices(t, pool, key, workflow.ChildrenFirstNoticeKind)
 }
 
+func admissionBlockNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) record.AdmissionBlock {
+	t.Helper()
+	var block record.AdmissionBlock
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx := context.Background()
+		read, err := (&operation{Admission: admission}).finalJudgement(ctx, tx)
+		if err != nil {
+			t.Fatalf("judge admission: %v", err)
+		}
+		block = read.admission(admission.cap).Block
+	})
+	return block
+}
+
 func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record.BlockedIssue {
 	t.Helper()
-	var blocked []record.BlockedIssue
-	inTx(t, pool, func(tx pgx.Tx) {
-		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
-			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		})
-		if err != nil {
-			t.Fatalf("read what is blocked: %v", err)
-		}
-		blocked = read.blocked
-	})
-	return blocked
+	return admissionBlockNow(t, pool, admission).Blocked
 }
 
 func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {

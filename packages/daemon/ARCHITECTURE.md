@@ -149,7 +149,6 @@ A fact passes through one pipeline:
   The daemon neither closes those pull requests nor posts an automatic close comment.
   A merger report can lead the daemon to read GitHub, and is not merge evidence on its own.
   The read and GitHub's delivery apply the same merge fact.
-  The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
 
 ### The pure cores and their runner
 
@@ -183,13 +182,12 @@ A fact passes through one pipeline:
   The root architect's failure notice waits for the next session even when admission queues the start later.
   A root architect's failure and a missing design gate go to its architect, not to the controller.
 
-- `worker_silence_minutes` makes the daemon send the silent agent no task, except that the backstop of an acceptance owner whose pod was released can tell it its owner step again and wake it once its silence passes its bound (`workflow.SilenceBound`).
+- The daemon sends no task just because a worker is silent.
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
   So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
   At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
   The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
   An `owner-step` notice is an Envoy notice and carries no floor.
-  `worker_silence_minutes` bounds only the controller tick's `silent` list and the stalled-tree measure; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
@@ -295,6 +293,8 @@ A fact passes through one pipeline:
 - A person's decision on a root in `backlog` or `icebox` does not change its status or notify the controller.
   Dispatch retains the answer for the next architect to read.
   A root parked while verifying resumes its workflow only when a person moves the root to `todo`.
+
+- The reconciliation tick does not wake the controller.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox can retry the notice until it is delivered or a rule ends it, such as one of `deliverNotice` in `internal/daemon/outbox.go` or of `internal/daemon/notice_exceptions.go`, and a later wake can resume a released claim, as `resumeByRule` in `internal/supervise/table.go` decides.
 

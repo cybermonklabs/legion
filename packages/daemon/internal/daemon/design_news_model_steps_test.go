@@ -206,7 +206,7 @@ func (m *newsModel) do(name string) {
 	case "sweep":
 		m.entryStarts = true
 		m.ticks++
-		applyFact(m.t, m.r.pool, "controller", fmt.Sprintf("tick-%d", m.ticks), intake.ControllerTick{}, m.r.engine, m.r.admission)
+		applyFact(m.t, m.r.pool, "controller", fmt.Sprintf("tick-%d", m.ticks), intake.ReconcileTick{}, m.r.engine, m.r.admission)
 		m.r.sweepNews()
 	case "starts":
 		m.entryStarts = true

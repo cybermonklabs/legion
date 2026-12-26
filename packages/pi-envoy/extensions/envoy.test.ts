@@ -9378,7 +9378,7 @@ describe("envoy OMP extension", () => {
       topic: "notifications.role.legion-acme-controller",
       dedupe_key: "envoy.role.forward.legion-outbox:41",
       issued_at: 1,
-      payload_summary: "tick on ACME",
+      payload_summary: "workspace-kept on ACME",
       payload: readFileSync(
         new URL("../../contracts/fixtures/daemon-notice/controller-wake.json", import.meta.url),
         "utf8"
