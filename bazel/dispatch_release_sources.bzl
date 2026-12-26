@@ -1,6 +1,7 @@
 """Fetch each pinned Dispatch release and its offline build inputs as a Bazel repository."""
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+load(":dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
 load(":dispatch_pins.bzl", "read_dispatch_pins")
 
 _FETCH = """
@@ -72,10 +73,10 @@ def _dispatch_release_source_impl(rctx):
 
     bun = rctx.path(rctx.attr._bun)
     go = rctx.path(rctx.attr._go)
-    pinned = rctx.path(rctx.attr._pinned)
-    downloader = rctx.path(rctx.attr._downloader)
-    install_tar = rctx.path(rctx.attr._install_tar)
-    finalizer = rctx.path(rctx.attr._cyclic_bin_finalizer)
+    pinned = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["pinned"])
+    downloader = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["downloader"])
+    install_tar = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["install_tar"])
+    finalizer = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["finalizer"])
     for path in [bun, go, pinned, downloader, install_tar, finalizer, "/bin/bash", "/usr/bin/git", "/usr/bin/tar"]:
         rctx.watch(path)
 
@@ -120,11 +121,7 @@ _dispatch_release_source = repository_rule(
         "include_pi_shared": attr.bool(),
         "remote": attr.string(mandatory = True),
         "_bun": attr.label(default = Label("@bun//:bun")),
-        "_cyclic_bin_finalizer": attr.label(default = Label("//bazel/bun:finalize-cyclic-bins.mjs")),
-        "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh")),
         "_go": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("bin/go")),
-        "_install_tar": attr.label(default = Label("//packages/envoy/scripts:release-install-tar.sh")),
-        "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh")),
     },
 )
 

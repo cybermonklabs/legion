@@ -547,10 +547,7 @@ deb_package(
 
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")
 
-dispatch_build_pins(
-    name = "dispatch_build_pins",
-    pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
-)
+dispatch_build_pins(name = "dispatch_build_pins")
 
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
