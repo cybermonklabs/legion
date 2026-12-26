@@ -5,6 +5,7 @@ body: |-
   Novel TELEMETRY_RIG_EVENTS cases retain their stride assignment across all eight parts,
   and matching inputs remain deduplicated. The telemetry rig no longer passes an
   ineffective override that attempted to clear TELEMETRY_CLICKHOUSE_STATE.
+  It counts Go's framed test results instead of reporting passing tests as missing.
 time: 2026-12-26T03:58:49Z
 custom:
   Issue: INFRA-9932

@@ -98,6 +98,7 @@ done
 counts="$(
   awk -v names="${tests[*]}" '
     BEGIN { split(names, list, " "); for (i in list) wanted[list[i]] = 1 }
+    { sub(/^\026/, "") }
     /^--- (PASS|FAIL): / && ($3 in wanted) { seen[$3] = 1; if ($2 == "PASS:") pass++; else fail++ }
     END {
       for (name in wanted) if (!(name in seen)) missing = missing (missing == "" ? "" : " ") name
