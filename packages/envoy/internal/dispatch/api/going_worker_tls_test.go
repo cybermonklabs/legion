@@ -30,8 +30,10 @@ import (
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -707,7 +709,7 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 			const title = "Private ferry boarding timetable"
 			issue := workerTLSProjectIssue(t, mux, db, served, "VAULT", title, true)
-			id, _ := s7SignedInQueue(t, mux, db, served, e4PlanWords)
+			id, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, e4PlanWords)
 			client := workerTLSClientFor(t, served)
 			run := s7Claim(t, client, id, name)
 			req := agentwire.CallRequest{
@@ -1028,6 +1030,27 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 	}
 }
 
+func workerTLSQueueAs(t *testing.T, mux http.Handler, db *store.Store, served *server, login, words string) (string, *peoplestore.PgSessionStore) {
+	t.Helper()
+	sessions := peoplestore.NewPgSessionStore(db.Pool)
+	generation, err := sessions.EnsureSession(t.Context(), login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served.deps.Identity = identity.CookieIdentity{Sessions: sessions, SigningKey: testSigningKey}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, testSigningKey, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := served.deps.Origins.Canonical()
+	req := newDispatchRequest(t, http.MethodPost, origin+commandBarRuns, goingRunInput{Words: words}, "")
+	req.AddCookie(cookie)
+	req.Header.Set("Origin", origin)
+	result := httptest.NewRecorder()
+	mux.ServeHTTP(result, req)
+	return s7CreatedRun(t, result), sessions
+}
+
 func workerTLSClientFor(t *testing.T, served *server) agentwire.Client {
 	t.Helper()
 	listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
@@ -1063,15 +1086,15 @@ func workerTLSRequireRefusalEnd(t *testing.T, db *store.Store, client agentwire.
 func workerTLSProjectIssue(t *testing.T, mux http.Handler, db *store.Store, served *server, project, title string, private bool) string {
 	t.Helper()
 	issue := createInteractionIssue(t, mux, project, title, "").Key
-	s7Exec(t, db, `update projects set owner = 'bob' where key = $1`, project)
-	seedMember(t, db, served.deps, "alice", "full", "")
+	s7Exec(t, db, `update projects set owner = $2 where key = $1`, project, commandWitnessBob)
+	seedMember(t, db, served.deps, commandWitnessAlice, "full", "")
 	if private {
 		accessWrite(t, db, "make "+project+" private and admit Alice", func(tx pgx.Tx) error {
-			by := model.BrowserActor("bob")
+			by := model.BrowserActor(commandWitnessBob)
 			if _, _, err := access.SetVisibility(t.Context(), tx, served.deps.Events, project, model.ProjectPrivate, by); err != nil {
 				return err
 			}
-			_, _, err := access.AddPrincipal(t.Context(), tx, served.deps.Events, project, access.PrincipalPerson, "alice", by)
+			_, _, err := access.AddPrincipal(t.Context(), tx, served.deps.Events, project, access.PrincipalPerson, commandWitnessAlice, by)
 			return err
 		})
 	}
@@ -1079,7 +1102,7 @@ func workerTLSProjectIssue(t *testing.T, mux http.Handler, db *store.Store, serv
 }
 
 func workerTLSRemoveProjectAccess(ctx context.Context, tx pgx.Tx, served *server, project string) error {
-	_, _, err := access.RemovePrincipal(ctx, tx, served.deps.Events, project, access.PrincipalPerson, "alice", model.BrowserActor("bob"))
+	_, _, err := access.RemovePrincipal(ctx, tx, served.deps.Events, project, access.PrincipalPerson, commandWitnessAlice, model.BrowserActor(commandWitnessBob))
 	return err
 }
 
@@ -1104,9 +1127,11 @@ func workerTLSAccessPublication(t *testing.T, name string) {
 		other = workerTLSProjectIssue(t, mux, db, served, secondProject, "Secondary ferry timetable", private)
 	}
 	if roster {
+		s7Exec(t, db, `insert into session_projects_filled default values on conflict do nothing`)
+		s7Exec(t, db, `insert into session_projects (session_id, project_key) values ('ses_ferry_claim', $1)`, project)
 		s7Exec(t, db, `update issues set claimed_by = '{"kind":"session","id":"ses_ferry_claim"}', claimed_at = now() where key = $1`, issue)
 	}
-	id, _ := s7SignedInQueue(t, mux, db, served, "Read the ferry timetable")
+	id, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, "Read the ferry timetable")
 	client := workerTLSClientFor(t, served)
 	run := s7Claim(t, client, id, name)
 	read := func(call int, tool string, args json.RawMessage, markers ...string) {
@@ -1143,10 +1168,10 @@ func workerTLSAccessPublication(t *testing.T, name string) {
 	change := func(tx pgx.Tx) error {
 		switch name {
 		case "visible_turns_private":
-			_, _, err := access.SetVisibility(ctx, tx, served.deps.Events, project, model.ProjectPrivate, model.BrowserActor("bob"))
+			_, _, err := access.SetVisibility(ctx, tx, served.deps.Events, project, model.ProjectPrivate, model.BrowserActor(commandWitnessBob))
 			return err
 		case "priorities_after_demotion", "demotion_during_publication", "lock_order_no_cycle":
-			_, err := access.SetMemberKind(ctx, tx, "alice", model.MemberRestricted)
+			_, err := access.SetMemberKind(ctx, tx, commandWitnessAlice, model.MemberRestricted)
 			return err
 		case "cross_project_revocation":
 			return workerTLSRemoveProjectAccess(ctx, tx, served, secondProject)
@@ -1160,6 +1185,7 @@ func workerTLSAccessPublication(t *testing.T, name string) {
 	}
 	defer writer.Rollback(context.WithoutCancel(ctx))
 	if name == "lock_order_no_cycle" {
+		finishRaces := workerTLSParallelGrantWriters(t, ctx, mux, db, served, client)
 		if err := store.LockOwner(ctx, writer, store.ProjectOwner(secondProject)); err != nil {
 			t.Fatal(err)
 		}
@@ -1177,9 +1203,8 @@ func workerTLSAccessPublication(t *testing.T, name string) {
 		}()
 		storetest.WaitForLockWaiters(t, writer, 1)
 		err = workerTLSPublishWhileLocked(t, ctx, writer, 2, client, run, marker)
-		if restrictionErr := <-restricted; restrictionErr != nil {
-			t.Fatalf("restriction failed while publication was in flight: %v", restrictionErr)
-		}
+		workerTLSRequireWriter(t, "restriction", <-restricted)
+		finishRaces()
 	} else {
 		if err := change(writer); err != nil {
 			t.Fatalf("run the access writer: %v", err)
@@ -1202,33 +1227,107 @@ func workerTLSAccessPublication(t *testing.T, name string) {
 	workerTLSRequireRefusalEnd(t, db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
 }
 
+func workerTLSParallelGrantWriters(t *testing.T, ctx context.Context, mux http.Handler, db *store.Store, served *server, client agentwire.Client) func() {
+	t.Helper()
+	deleteID, _ := workerTLSQueueAs(t, mux, db, served, commandWitnessAlice, "Read the ferry schedule")
+	deleting := s7Claim(t, client, deleteID, "grant-deleted-during-publication")
+	signOutID, sessions := workerTLSQueueAs(t, mux, db, served, commandWitnessBob, e4PlanWords)
+	signingOut := s7Claim(t, client, signOutID, "sign-out-during-publication")
+	begin := func() pgx.Tx {
+		t.Helper()
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+		return tx
+	}
+	grant := begin()
+	if _, err := grant.Exec(ctx, `delete from going_run_grants where run_id = $1`, deleteID); err != nil {
+		t.Fatal(err)
+	}
+	grantAnswer := make(chan error, 1)
+	go func() { grantAnswer <- workerTLSText(ctx, client, deleting, "Grant deletion must win") }()
+	storetest.WaitForLockWaiters(t, grant, 1)
+
+	session := begin()
+	if _, err := session.Exec(ctx, `select 1 from user_sessions where login = $1 for update`, commandWitnessBob); err != nil {
+		t.Fatal(err)
+	}
+	signedOut := make(chan error, 1)
+	go func() { signedOut <- sessions.RevokeSessions(ctx, commandWitnessBob) }()
+	storetest.WaitForLockWaiters(t, session, 1)
+	signOutAnswer := make(chan error, 1)
+	go func() {
+		_, err := client.Step(ctx, agentwire.StepRequest{
+			Run: signOutID, LeaseToken: signingOut.LeaseToken, Step: 1, Kind: agentwire.StepModel,
+			Body:   json.RawMessage(`{"clarification":true}`),
+			Frames: []agentwire.Frame{{Name: "reply", Data: json.RawMessage(`{"text":"Which ferry?"}`)}},
+		})
+		signOutAnswer <- err
+	}()
+	finishedEarly := workerTLSWaitWhileLocked(t, ctx, session, 2, signOutAnswer)
+	return func() {
+		t.Helper()
+		workerTLSRequireWriter(t, "grant deletion", grant.Commit(ctx))
+		workerTLSRequireWriter(t, "sign-out gate", session.Commit(ctx))
+		workerTLSRequireWriter(t, "sign-out", <-signedOut)
+		workerTLSRequireCode(t, <-grantAnswer, agentwire.CodeGrantEnded)
+		workerTLSRequireRefusalEnd(t, db, client, deleting, agentwire.StateStopped, agentwire.CodeGrantEnded)
+		err := finishedEarly.err
+		if !finishedEarly.answered {
+			err = <-signOutAnswer
+		}
+		if reply := s7Replies(t, db, signOutID); reply != "" {
+			t.Errorf("the signed-out worker published %q", reply)
+		}
+		workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
+		workerTLSRequireRefusalEnd(t, db, client, signingOut, agentwire.StateStopped, goingGrantSessionEnded)
+	}
+}
+
+func workerTLSRequireWriter(t *testing.T, writer string, err error) {
+	t.Helper()
+	var sqlError interface{ SQLState() string }
+	if errors.As(err, &sqlError) && sqlError.SQLState() == "40P01" {
+		t.Fatalf("%s deadlocked: %v", writer, err)
+	}
+	if err != nil {
+		t.Fatalf("%s failed: %v", writer, err)
+	}
+}
+
 func workerTLSPublishWhileLocked(t *testing.T, ctx context.Context, writer pgx.Tx, waiters int, client agentwire.Client, run *agentwire.ClaimedRun, marker string) error {
 	t.Helper()
 	answer := make(chan error, 1)
 	go func() { answer <- workerTLSText(ctx, client, run, marker) }()
-	type outcome struct {
-		err      error
-		answered bool
+	got := workerTLSWaitWhileLocked(t, ctx, writer, waiters, answer)
+	workerTLSRequireWriter(t, "access writer commit", writer.Commit(ctx))
+	if got.answered {
+		return got.err
 	}
-	got := testwait.Until(t, "publication to wait behind the access writer or answer", func() (outcome, bool) {
+	return <-answer
+}
+
+type workerTLSPublicationOutcome struct {
+	err      error
+	answered bool
+}
+
+func workerTLSWaitWhileLocked(t *testing.T, ctx context.Context, writer pgx.Tx, waiters int, answer <-chan error) workerTLSPublicationOutcome {
+	t.Helper()
+	return testwait.Until(t, "publication to wait behind the writer or answer", func() (workerTLSPublicationOutcome, bool) {
 		select {
 		case err := <-answer:
-			return outcome{err: err, answered: true}, true
+			return workerTLSPublicationOutcome{err: err, answered: true}, true
 		default:
 		}
 		count, err := storetest.LockWaiters(ctx, writer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return outcome{}, count >= waiters
+		return workerTLSPublicationOutcome{}, count >= waiters
 	})
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got.answered {
-		return got.err
-	}
-	return <-answer
 }
 
 func workerTLSParkAfterGrantRevoked(t *testing.T, db *store.Store, client agentwire.Client, run *agentwire.ClaimedRun, marker string) error {
