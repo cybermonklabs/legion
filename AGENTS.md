@@ -66,6 +66,11 @@ For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` f
 - This repository is public: no name of the private infrastructure it deploys into (an account id, IAM role, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
   Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
 
+- For portability, require Theorem deployment resource identifiers as configuration wherever executable code or a deployment manifest needs them.
+  Put examples or placeholders in the local test rig.
+  For example, have Legion require the broker writer's service account in `DISPATCH_BROKER_SERVICE_ACCOUNT`, agent-infra supply its own account, and the local rig supply an example account.
+  Comments and documentation may refer to deployment resources within the privacy rule above.
+
 - Do not add comments except documentation comments on exported names and tool directives.
   A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
   A changelog fragment says what changed.

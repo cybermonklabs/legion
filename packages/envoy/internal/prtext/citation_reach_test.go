@@ -1,4 +1,4 @@
-package delivery
+package prtext
 
 import (
 	"cmp"
@@ -9,8 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -28,7 +26,7 @@ func TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody(t *testing.T) {
 	pathShards := (len(bigPaths) + reachPathShard - 1) / reachPathShard
 	bigParts := make([]reachPart, pathShards)
 	var bigBare []wholeBodyCitation
-	var bigBareReads citebody.Reads
+	var bigBareReads Reads
 	t.Run("corpus", func(t *testing.T) {
 		failFor := func(t *testing.T) func(format string, args ...any) {
 			return func(format string, args ...any) {
@@ -57,14 +55,14 @@ func TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody(t *testing.T) {
 				bigParts[k] = checkReachOfPaths(big, bodies[big], bigPaths[first:last+1], &counts, failFor(t))
 			})
 		}
-		t.Run("the 1 MiB body's bare references and citedIssues' reading", func(t *testing.T) {
+		t.Run("the 1 MiB body's bare references and CitedIssues' reading", func(t *testing.T) {
 			t.Parallel()
 			bigBare, bigBareReads = bareOverTheWholeBody(repo, bodies[big])
 			citationBigBodyReading()
 		})
 	})
 	counts.bodies.Add(1)
-	wantReads := citebody.Reads{Passes: 2}
+	wantReads := Reads{Passes: 2}
 	var credited []wholeBodyCitation
 	for _, part := range append(bigParts, reachPart{reads: bigBareReads}) {
 		addReads(&wantReads, part.reads)
@@ -75,7 +73,7 @@ func TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody(t *testing.T) {
 		t.Errorf("body %d (%d bytes) cites %v within the reach and %v over the whole body: %.300q", big, len(bodies[big]), reading.urls, want, bodies[big])
 	}
 	if reading.reads != wantReads {
-		t.Errorf("body %d: citedIssues read %+v, want %+v: the reach before each path or the body before it where that is shorter, the path, and each credited citation's parts", big, reading.reads, wantReads)
+		t.Errorf("body %d: CitedIssues read %+v, want %+v: the reach before each path or the body before it where that is shorter, the path, and each credited citation's parts", big, reading.reads, wantReads)
 	}
 	bodiesRead, paths, cut, shorterDiffers, creditedPaths, refused := counts.bodies.Load(), counts.paths.Load(), counts.cut.Load(), counts.shorterDiffers.Load(), counts.credited.Load(), counts.refused.Load()
 	t.Logf("%d bodies, %d paths: %d decided over a reach that cut the body, %d of those found another authority over a reach one byte shorter; %d credited, %d refused", bodiesRead, paths, cut, shorterDiffers, creditedPaths, refused)
@@ -111,24 +109,24 @@ func reachShards(bodies []string) []reachShard {
 }
 
 type reachPart struct {
-	reads    citebody.Reads
+	reads    Reads
 	credited []wholeBodyCitation
 }
 
 func checkReachOfBody(i int, repo, body string, counts *reachCounts, fail func(format string, args ...any)) {
 	counts.bodies.Add(1)
-	var reads citebody.Reads
-	got := citedIssues(repo, citebody.New(body, &reads))
+	var reads Reads
+	got := CitedIssues(repo, NewBody(body, &reads))
 	part := checkReachOfPaths(i, body, githubIssuePath.FindAllStringSubmatchIndex(body, -1), counts, fail)
 	bare, bareReads := bareOverTheWholeBody(repo, body)
 	if want := wholeBodyURLs(append(part.credited, bare...)); !slices.Equal(got, want) {
 		fail("body %d (%d bytes) cites %v within the reach and %v over the whole body: %.300q", i, len(body), got, want, body)
 	}
-	wantReads := citebody.Reads{Passes: 2}
+	wantReads := Reads{Passes: 2}
 	addReads(&wantReads, part.reads)
 	addReads(&wantReads, bareReads)
 	if reads != wantReads {
-		fail("body %d: citedIssues read %+v, want %+v: the reach before each path or the body before it where that is shorter, the path, and each credited citation's parts", i, reads, wantReads)
+		fail("body %d: CitedIssues read %+v, want %+v: the reach before each path or the body before it where that is shorter, the path, and each credited citation's parts", i, reads, wantReads)
 	}
 }
 
@@ -176,12 +174,12 @@ var citationBigBodyPaths = sync.OnceValue(func() [][]int {
 
 type citationReading struct {
 	urls  []string
-	reads citebody.Reads
+	reads Reads
 }
 
 var citationBigBodyReading = sync.OnceValue(func() citationReading {
-	var reads citebody.Reads
-	urls := citedIssues("acme/widgets", citebody.New(citationBigBody(), &reads))
+	var reads Reads
+	urls := CitedIssues("acme/widgets", NewBody(citationBigBody(), &reads))
 	return citationReading{urls: urls, reads: reads}
 })
 
@@ -206,9 +204,9 @@ func creditedOverTheWholeBody(body string, match []int) (wholeBodyCitation, bool
 	return wholeBodyCitation{match[0], "https://github.com/" + body[match[2]:match[3]] + "/" + body[match[4]:match[5]] + "/issues/" + body[match[6]:match[7]]}, true
 }
 
-func bareOverTheWholeBody(repo, body string) ([]wholeBodyCitation, citebody.Reads) {
+func bareOverTheWholeBody(repo, body string) ([]wholeBodyCitation, Reads) {
 	var citations []wholeBodyCitation
-	var reads citebody.Reads
+	var reads Reads
 	for _, match := range githubBareReference.FindAllStringSubmatchIndex(body, -1) {
 		citations = append(citations, wholeBodyCitation{match[2], "https://github.com/" + repo + "/issues/" + body[match[2]:match[3]]})
 		addSpan(&reads, match[3]-match[2])
@@ -225,13 +223,13 @@ func wholeBodyURLs(citations []wholeBodyCitation) []string {
 	return urls
 }
 
-func addSpan(reads *citebody.Reads, n int) {
+func addSpan(reads *Reads, n int) {
 	reads.Spans++
 	reads.Handed += n
 	reads.Longest = max(reads.Longest, n)
 }
 
-func addReads(reads *citebody.Reads, part citebody.Reads) {
+func addReads(reads *Reads, part Reads) {
 	reads.Spans += part.Spans
 	reads.Handed += part.Handed
 	reads.Longest = max(reads.Longest, part.Longest)
