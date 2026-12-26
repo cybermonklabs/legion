@@ -157,6 +157,56 @@ func TestCloseDoesNotUseAStoredBeforeMergePassAtAnUnconfirmedHead(t *testing.T) 
 	}
 }
 
+func TestAnUnknownReasonAtTheMergeHeadKeepsTheCloseWaiting(t *testing.T) {
+	t.Parallel()
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge()}
+	passingAtHead := func(answer, reason string) dispatch.CheckBlock {
+		check := cwBeforeMerge("c-before", cwSubject(cwMergeHead, 7, true, dispatch.PassStandsYes, "", "r-head"))
+		check.PassStands.Answer, check.PassStands.Reason = answer, reason
+		return check
+	}
+	readFailed, readFailedCounts := facts.checkAtMergeHead(passingAtHead(dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed), nil)
+	if readFailed.State != CheckStateUnknown || !readFailedCounts {
+		t.Fatalf("a check unknown for %s with a pass at the merge head = %+v, counts %t; want it unknown and counted",
+			dispatch.PassStandsReasonReadFailed, readFailed, readFailedCounts)
+	}
+	fromSubject, fromSubjectCounts := facts.checkAtMergeHead(passingAtHead(dispatch.PassStandsYes, ""), nil)
+	if fromSubject.State != CheckStatePass || !fromSubjectCounts {
+		t.Fatalf("a passing check with a pass at the merge head = %+v, counts %t; want it passed and counted", fromSubject, fromSubjectCounts)
+	}
+	asReadFailed := func(reason string) CheckWait {
+		wait := readFailed
+		wait.Reason = reason
+		return wait
+	}
+	for _, tc := range []struct {
+		reason string
+		want   CheckWait
+	}{
+		{reason: "not_recorded", want: asReadFailed("not_recorded")},
+		{reason: "comparison_budget_spent", want: asReadFailed("comparison_budget_spent")},
+		{reason: "evidence_window_rolled", want: asReadFailed("evidence_window_rolled")},
+		{reason: dispatch.PassStandsReasonPassAndFail, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNotPlaced, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoDeploy, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoResult, want: fromSubject},
+		{reason: dispatch.PassStandsReasonFail, want: fromSubject},
+		{reason: dispatch.PassStandsReasonProgramNotNamed, want: fromSubject},
+		{reason: dispatch.PassStandsReasonDeployNotMerged, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoResultFromDeploy, want: fromSubject},
+		{reason: dispatch.PassStandsReasonNoPullRequestOnBranches, want: fromSubject},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			t.Parallel()
+			got, counts := facts.checkAtMergeHead(passingAtHead(dispatch.PassStandsUnknown, tc.reason), nil)
+			if got != tc.want || !counts {
+				t.Fatalf("checkAtMergeHead for a check unknown for %s with a pass at the merge head = %+v, counts %t; want %+v, counted",
+					tc.reason, got, counts, tc.want)
+			}
+		})
+	}
+}
+
 func cwPart(id string, subjects ...dispatch.PassStandsSubject) dispatch.CheckBlock {
 	check := cwBeforeMerge(id, subjects...)
 	check.Branches = []string{cwPartBranch}
