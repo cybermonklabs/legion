@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When a worker returns to an Anthropic model after using another model, Oh My Pi keeps the previous prompt cache write within reach when the cached history still matches.
+  Subagents also continue when their first transcript write fails. The pending entries stay in memory and can be saved on a later write.
+time: 2026-12-26T07:05:35Z
+custom:
+  Issue: INFRA-9292
