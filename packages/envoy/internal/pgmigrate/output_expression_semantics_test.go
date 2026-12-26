@@ -1,8 +1,6 @@
 package pgmigrate
 
 import (
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -24,6 +22,38 @@ func TestReadStatementsKeepsConflictTargetsAfterOutputExpressions(t *testing.T) 
 		{name: "no_conflict", sql: "insert into public.ib_t (a, b) select mode() within group (order by 1), 2 case returning a end", table: "ib_t"},
 		{name: "case_subquery_join_on_conflict_column", sql: "insert into public.ib_t (a, b) select case when (select l.conflict from (select true as conflict) l join (select 1) r on conflict) then 1 else 2 end case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
 		{name: "case_keyword_identifiers", sql: "insert into public.ib_t (a, b) select case when q.on then q.into else q.returning end case, 2 from (select true as on, 1 as into, 2 as returning) q on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "bare_collate_label", sql: "insert into public.ib_t (a, b) select 1 collate, 2 on conflict (a, b) do nothing returning a collate", table: "ib_t", target: "(a, b)"},
+		{name: "explicit_collate_label", sql: "insert into public.ib_t (a, b) select 1 as collate, 2 on conflict (a, b) do nothing returning a as collate", table: "ib_t", target: "(a, b)"},
+		{name: "real_collation", sql: `insert into public.ib_t (a, b) select 'a' collate "C" case, 2 on conflict (b, a) do nothing returning a end`, table: "ib_t", target: "(b, a)"},
+		{name: "bare_like_label", sql: "insert into public.ib_t (a, b) select 1 like, 2 on conflict (a, b) do nothing returning a like", table: "ib_t", target: "(a, b)"},
+		{name: "real_like", sql: "insert into public.ib_t (a, b) select 'a' like 'b' case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "bare_ilike_label", sql: "insert into public.ib_t (a, b) select 1 ilike, 2 on conflict (a, b) do nothing returning a ilike", table: "ib_t", target: "(a, b)"},
+		{name: "real_ilike", sql: "insert into public.ib_t (a, b) select 'a' ilike 'b' case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "bare_and_label", sql: "insert into public.ib_t (a, b) select 1 and, 2 on conflict (a, b) do nothing returning a and", table: "ib_t", target: "(a, b)"},
+		{name: "real_and", sql: "insert into public.ib_t (a, b) select true and false case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "bare_or_label", sql: "insert into public.ib_t (a, b) select 1 or, 2 on conflict (a, b) do nothing returning a or", table: "ib_t", target: "(a, b)"},
+		{name: "real_or", sql: "insert into public.ib_t (a, b) select true or false case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "bare_is_label", sql: "insert into public.ib_t (a, b) select 1 is, 2 on conflict (a, b) do nothing returning a is", table: "ib_t", target: "(a, b)"},
+		{name: "real_is_predicate", sql: "insert into public.ib_t (a, b) select 1 is null case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "bare_in_label", sql: "insert into public.ib_t (a, b) select 1 in, 2 on conflict (a, b) do nothing returning a in", table: "ib_t", target: "(a, b)"},
+		{name: "real_in", sql: "insert into public.ib_t (a, b) select 1 in (1, 2) case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "bare_between_label", sql: "insert into public.ib_t (a, b) select 1 between, 2 on conflict (a, b) do nothing returning a between", table: "ib_t", target: "(a, b)"},
+		{name: "real_between", sql: "insert into public.ib_t (a, b) select 1 between 0 and 2 case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "is_null_cast", sql: "insert into public.ib_t (a, b) select 1 is null::int case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
+		{name: "parenthesized_is_null_cast", sql: "insert into public.ib_t (a, b) select (1 is null)::int case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
+		{name: "at_local_cast", sql: "insert into public.ib_tz (a, b) select timestamp '2026-01-01' at local::date case, 2 on conflict (a, b) do nothing returning b end", table: "ib_tz", target: "(a, b)"},
+		{name: "parenthesized_at_local_cast", sql: "insert into public.ib_tz (a, b) select (timestamp '2026-01-01' at local)::date case, 2 on conflict (a, b) do nothing returning b end", table: "ib_tz", target: "(a, b)"},
+		{name: "any_cast", sql: "insert into public.ib_t (a, b) select 1 = any(array[2])::int case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
+		{name: "parenthesized_any_cast", sql: "insert into public.ib_t (a, b) select (1 = any(array[2]))::int case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
+		{name: "some_cast", sql: "insert into public.ib_tb (a, b) select 1 = some(array[2])::int case, 2 on conflict (b, a) do nothing returning b end", table: "ib_tb", target: "(b, a)"},
+		{name: "parenthesized_some_cast", sql: "insert into public.ib_tb (a, b) select (1 = some(array[2]))::int case, 2 on conflict (b, a) do nothing returning b end", table: "ib_tb", target: "(b, a)"},
+		{name: "all_cast", sql: "insert into public.ib_t (a, b) select 1 = all(array[2])::int case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
+		{name: "parenthesized_all_cast", sql: "insert into public.ib_t (a, b) select (1 = all(array[2]))::int case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
+		{name: "unicode_uescape", sql: "insert into public.ib_t (a, b) select U&'a!0062' uescape '!' case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
+		{name: "unicode_default_escape", sql: `insert into public.ib_t (a, b) select U&'a\0062' case, 2 on conflict (a, b) do nothing returning a end`, table: "ib_t", target: "(a, b)"},
+		{name: "ordinary_string_control", sql: "insert into public.ib_t (a, b) select 'ab' case, 2 on conflict (a, b) do nothing returning a end", table: "ib_t", target: "(a, b)"},
+		{name: "dollar_quoted_typed_constant", sql: "insert into public.ib_t (a, b) select date $$2000-01-01$$ case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
+		{name: "single_quoted_typed_constant_control", sql: "insert into public.ib_t (a, b) select date '2000-01-01' case, 2 on conflict (b, a) do nothing returning a end", table: "ib_t", target: "(b, a)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want := DML{Writes: []RelationName{{Name: row.table}}}
@@ -47,12 +77,93 @@ func TestReadStatementsKeepsIntoAfterOutputExpressions(t *testing.T) {
 		{name: "leftmost_into_nested_set_operations", sql: "select true into ib_other.created union all select false union all select true", schema: "ib_other"},
 		{name: "public_timestamp_label_union", sql: "select '2026-01-01'::timestamp with time zone case into public.created union all select '2026-01-02'::timestamp with time zone end"},
 		{name: "public_zone_label", sql: "select zone case into public.created from public.ib_z"},
+		{name: "bare_collate_unqualified_into", sql: "select 1 collate into created"},
+		{name: "explicit_collate_unqualified_into", sql: "select 1 as collate into created"},
+		{name: "real_collation_unqualified_into", sql: `select 'a' collate "C" into created`},
+		{name: "bare_collate_public_into", sql: "select 1 collate into public.created"},
+		{name: "explicit_collate_public_into", sql: "select 1 as collate into public.created"},
+		{name: "real_collation_public_into", sql: `select 'a' collate "C" into public.created`},
+		{name: "bare_collate_nonpublic_into", sql: "select 1 collate into ib_other.created", schema: "ib_other"},
+		{name: "explicit_collate_nonpublic_into", sql: "select 1 as collate into ib_other.created", schema: "ib_other"},
+		{name: "real_collation_nonpublic_into", sql: `select 'a' collate "C" into ib_other.created`, schema: "ib_other"},
+		{name: "bare_like_into", sql: "select 1 like into created"},
+		{name: "bare_ilike_into", sql: "select 1 ilike into created"},
+		{name: "bare_and_into", sql: "select 1 and into created"},
+		{name: "bare_or_into", sql: "select 1 or into created"},
+		{name: "bare_is_into", sql: "select 1 is into created"},
+		{name: "bare_in_into", sql: "select 1 in into created"},
+		{name: "bare_between_into", sql: "select 1 between into created"},
+		{name: "is_null_cast_into", sql: "select 1 is null::int case into created"},
+		{name: "at_local_cast_into", sql: "select timestamp '2026-01-01' at local::date case into public.created"},
+		{name: "any_cast_into", sql: "select 1 = any(array[2])::int case into created"},
+		{name: "some_cast_nonpublic_into", sql: "select 1 = some(array[2])::int case into ib_other.created", schema: "ib_other"},
+		{name: "all_cast_into", sql: "select 1 = all(array[2])::int case into public.created"},
+		{name: "unicode_uescape_into", sql: "select U&'a!0062' uescape '!' case into created"},
+		{name: "ordinary_string_into_control", sql: "select 'ab' case into created"},
+		{name: "dollar_quoted_typed_constant_into", sql: "select date $$2000-01-01$$ case into created"},
+		{name: "single_quoted_typed_constant_into_control", sql: "select date '2000-01-01' case into created"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			after := unsafeFollowingAlter()
 			want := CreateTable{Table: RelationName{Schema: row.schema, Name: "created"}}
 			sql := " \n\t" + row.sql + ";\n\t" + after.text + ";"
 			requireRolePieces(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: want}}, refused: row.schema != ""}, after})
+		})
+	}
+}
+
+// RETURNING WITH (OLD AS …, NEW AS …) is PostgreSQL 18's and libpg_query's grammar is PostgreSQL
+// 17's, so these rows hold literal facts and only each control without the option meets libpg_query.
+func TestReadStatementsKeepsReturningWithOutputAliases(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sql, control, target string
+		writes                     []RelationName
+	}{
+		{
+			name:    "insert_conflict_old_and_new",
+			sql:     "insert into public.ib_t (a, b) values (1, 2) on conflict (b, a) do update set b = excluded.b returning with (old as o, new as n) o.a case, n.b end",
+			control: "insert into public.ib_t (a, b) values (1, 2) on conflict (b, a) do update set b = excluded.b returning a case, b end",
+			target:  "(b, a)",
+			writes:  []RelationName{{Name: "ib_t"}},
+		},
+		{
+			name:    "insert_new_only",
+			sql:     "insert into public.ib_t (a, b) values (1, 2) on conflict (a, b) do nothing returning with (new as n) n.a collate",
+			control: "insert into public.ib_t (a, b) values (1, 2) on conflict (a, b) do nothing returning a as collate",
+			target:  "(a, b)",
+			writes:  []RelationName{{Name: "ib_t"}},
+		},
+		{
+			name:    "update_old_and_new",
+			sql:     "update public.ib_t set b = 2 returning with (old as o, new as n) o.a case, n.b end",
+			control: "update public.ib_t set b = 2 returning a case, b end",
+			writes:  []RelationName{{Name: "ib_t"}},
+		},
+		{
+			name:    "delete_old_only",
+			sql:     "delete from public.ib_t where a = 1 returning with (old as o) o.a case",
+			control: "delete from public.ib_t where a = 1 returning a case",
+			writes:  []RelationName{{Name: "ib_t"}},
+		},
+		{
+			name:    "modifying_with_keeps_outer_conflict",
+			sql:     "with d as (update public.ib_source set b = 2 returning with (old as o, new as n) n.a case) insert into public.ib_t (a, b) select 1, 2 on conflict (a, b) do nothing returning a end",
+			control: "with d as (update public.ib_source set b = 2 returning a case) insert into public.ib_t (a, b) select 1, 2 on conflict (a, b) do nothing returning a end",
+			target:  "(a, b)",
+			writes:  []RelationName{{Name: "ib_source"}, {Name: "ib_t"}},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			want := DML{Writes: row.writes}
+			if row.target != "" {
+				want.Conflicts = []Conflict{{Table: RelationName{Name: "ib_t"}, Target: row.target}}
+			}
+			after := unsafeFollowingAlter()
+			control := " \n\t" + row.control + ";\n\t" + after.text + ";"
+			requireRolePieces(t, control, []rolePieceWant{{text: row.control, placed: []Placed{{Statement: want}}}, after})
+			sql := " \n\t" + row.sql + ";\n\t" + after.text + ";"
+			requireRolePiecesFacts(t, sql, []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: want}}}, after})
 		})
 	}
 }
@@ -78,6 +189,8 @@ func TestReadStatementsRefusesCaseSwallowingOuterQueryClauses(t *testing.T) {
 		{"on_conflict", "insert into public.ib_t (a, b) select case when true then 1 on conflict (a, b) do nothing returning a end, 2"},
 		{"returning", "insert into public.ib_t (a, b) select case when true then 1 returning a end, 2"},
 		{"into", "select case when true then 1 into ib_other.created end"},
+		{"into_unqualified", "select case when true then 1 into created end"},
+		{"into_public", "select case when true then 1 into public.created end"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			after := unsafeFollowingAlter()
@@ -85,50 +198,55 @@ func TestReadStatementsRefusesCaseSwallowingOuterQueryClauses(t *testing.T) {
 			if _, err := parseTree(sql); err == nil {
 				t.Fatal("libpg_query accepts the fixture intended to put an outer clause inside CASE")
 			}
-			check := func(reader string, statements []Statement) {
-				t.Helper()
-				if len(statements) != 2 {
-					t.Errorf("%s = %#v, want a refused CASE and the independent unsafe ALTER", reader, statements)
-					return
-				}
-				if why, fix := AnySizeRefusal(Placed{Statement: statements[0]}); why == "" || fix == "" {
-					t.Errorf("%s incomplete mandatory reading has no refusal and remedy: %q; %q", reader, why, fix)
-				}
-				requireRoleFacts(t, reader+" following statement", statements[1:], []Statement{after.placed[0].Statement})
-			}
-			statements, err := ReadStatements(sql)
-			if err != nil {
-				t.Fatalf("ReadStatements: %v", err)
-			}
-			check("ReadStatements", statements)
-			statements, _, err = ReadStatementsAndCalls(sql)
-			if err != nil {
-				t.Fatalf("ReadStatementsAndCalls: %v", err)
-			}
-			check("ReadStatementsAndCalls", statements)
-			texts, err := StatementTexts(sql)
-			if err != nil || !slices.Equal(texts, []string{row.sql, after.text}) {
-				t.Errorf("StatementTexts = %q, %v; want the refused CASE and independent ALTER", texts, err)
-			}
-			reading, err := ReadPieces(sql)
-			if err != nil || len(reading.Pieces) != 2 {
-				t.Fatalf("ReadPieces = %#v, %v; want the refused CASE and independent ALTER", reading, err)
-			}
-			var facts []Statement
-			for i, text := range []string{row.sql, after.text} {
-				piece := reading.Pieces[i]
-				start := strings.Index(sql, text)
-				if piece.Err != nil || piece.Start != start || piece.End != start+len(text) || piece.Text != text {
-					t.Errorf("piece %d = %#v, want [%d:%d] %q", i, piece, start, start+len(text), text)
-				}
-				for _, placed := range piece.Placed {
-					facts = append(facts, placed.Statement)
-				}
-			}
-			check("ReadPieces", facts)
-			if !reflect.DeepEqual(reading.Pieces[1].Placed, after.placed) {
-				t.Errorf("following ALTER placement = %#v, want %#v", reading.Pieces[1].Placed, after.placed)
-			}
+			requireRoleRejection(t, sql, row.sql, after, func(reader string, statements []Statement) {
+				requireOutputClassificationRefusal(t, reader, statements)
+			})
 		})
+	}
+}
+
+func TestReadStatementsRefusesIncompleteOutputProductions(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, sql string }{
+		{"is_not_missing_predicate", "select 1 is not into created"},
+		{"is_distinct_missing_from", "select 1 is distinct into created"},
+		{"is_distinct_from_missing_operand", "select 1 is distinct from into created"},
+		{"not_like_missing_operand", "select 'a' not like into created"},
+		{"not_ilike_missing_operand", "select 'a' not ilike into created"},
+		{"not_in_missing_list", "select 1 not in into created"},
+		{"between_missing_upper_bound", "select 1 between 0 and"},
+		{"collate_missing_qualified_name", `select 'a' collate "C".`},
+		{"at_time_zone_missing_operand", "select timestamp '2026-01-01' at time zone"},
+		{"is_predicate_missing_cast_type", "select 1 is null::"},
+		{"at_local_missing_cast_type", "select timestamp '2026-01-01' at local::"},
+		{"any_missing_operand", "select 1 = any()"},
+		{"some_missing_operand", "select 1 = some()"},
+		{"all_missing_operand", "select 1 = all()"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			after := unsafeFollowingAlter()
+			sql := " \n\t" + row.sql + ";\n\t" + after.text + ";"
+			if _, err := parseTree(sql); err == nil {
+				t.Fatal("libpg_query accepts the fixture intended to have an incomplete mandatory output production")
+			}
+			requireRoleRejection(t, sql, row.sql, after, func(reader string, statements []Statement) {
+				requireOutputClassificationRefusal(t, reader, statements)
+			})
+		})
+	}
+}
+
+func requireOutputClassificationRefusal(t *testing.T, reader string, statements []Statement) {
+	t.Helper()
+	if len(statements) != 1 {
+		t.Errorf("%s = %#v, want one mandatory classification refusal", reader, statements)
+		return
+	}
+	if _, ok := statements[0].(Unclassified); !ok {
+		t.Errorf("%s = %#v, want Unclassified rather than an admitted incomplete reading", reader, statements[0])
+		return
+	}
+	if why, fix := AnySizeRefusal(Placed{Statement: statements[0]}); !strings.HasPrefix(why, "a statement the reader does not classify (") || fix != fixUnclassified {
+		t.Errorf("%s refusal = %q, fix %q; want classification refusal and its classification remedy", reader, why, fix)
 	}
 }

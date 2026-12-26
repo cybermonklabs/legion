@@ -466,7 +466,7 @@ func (s *stmt) functionHeader(i int) (routineHeader, bool) {
 			}
 			next = j + 2
 			if routineLiteral(header.toks[j+1].kind) {
-				if next, complete = header.routineLiteralEnd(j + 1); !complete {
+				if next, complete = header.stringLiteralEnd(j + 1); !complete {
 					return h, false
 				}
 				value, decoded := literalValue(header.sql, header.toks[j+1])
@@ -477,11 +477,11 @@ func (s *stmt) functionHeader(i int) (routineHeader, bool) {
 			}
 		case header.is(j, "as") && h.body < 0:
 			h.body = j + 1
-			if next, complete = header.routineLiteralEnd(h.body); !complete {
+			if next, complete = header.stringLiteralEnd(h.body); !complete {
 				return h, false
 			}
 			if header.punct(next, ",") {
-				if next, complete = header.routineLiteralEnd(next + 1); !complete {
+				if next, complete = header.stringLiteralEnd(next + 1); !complete {
 					return h, false
 				}
 			}
@@ -581,29 +581,6 @@ func routineLiteral(kind sqlTokenKind) bool {
 	return kind == sqlString || kind == sqlDollarString || kind == sqlUnicodeEscape
 }
 
-func (s *stmt) routineLiteralEnd(i int) (int, bool) {
-	if i >= len(s.toks) || !routineLiteral(s.toks[i].kind) {
-		return i, false
-	}
-	next := i + 1
-	if s.toks[i].kind != sqlUnicodeEscape || !s.is(next, "uescape") {
-		return next, true
-	}
-	if next+1 >= len(s.toks) {
-		return next, false
-	}
-	switch s.toks[next+1].kind {
-	case sqlString, sqlDollarString:
-	default:
-		return next, false
-	}
-	value, decoded := literalValue(s.sql, s.toks[next+1])
-	if !decoded || len(value) != 1 || strings.IndexByte("0123456789abcdefABCDEF+'\" \t\n\r\f\v", value[0]) >= 0 {
-		return next + 2, false
-	}
-	return next + 2, true
-}
-
 func (s *stmt) routineSetting(i int) (int, string, bool) {
 	reset := s.is(i, "reset")
 	i++
@@ -660,7 +637,7 @@ func (s *stmt) routineSetting(i int) (int, string, bool) {
 				}
 				i = end
 			}
-			end, complete := s.routineLiteralEnd(i)
+			end, complete := s.stringLiteralEnd(i)
 			if !complete {
 				return end, "", false
 			}
@@ -682,7 +659,7 @@ func (s *stmt) routineSetting(i int) (int, string, bool) {
 			case sqlWord, sqlQuotedIdentifier, sqlNumber:
 				i++
 			case sqlString, sqlDollarString, sqlUnicodeEscape:
-				end, complete := s.routineLiteralEnd(i)
+				end, complete := s.stringLiteralEnd(i)
 				if !complete {
 					return end, "", false
 				}

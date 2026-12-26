@@ -99,17 +99,18 @@ body: |-
   cannot hide inline keys or move statement boundaries. Compound built-in type syntax no longer
   rejects legal named types. Later-index trials judge entry-reachable conflict targets before
   same-piece rebinding and refuse unresolved intermediate targets.
-  Routine headers separate signatures and option values from SQL bodies, and query output labels
-  no longer hide ON CONFLICT targets. Independent-key survival is judged separately from target
-  rebinding, so an unrelated named CHECK drop preserves a guaranteed key without admitting a
-  dropped/recreated key or treating rollback-restored endpoint identities as continuous survival.
+  Routine headers separate signatures and option values from SQL bodies. Unicode literal extents
+  include UESCAPE without requiring decoded setting values; undecoded languages and bodies refuse
+  without publishing a function definition. SELECT and RETURNING output items distinguish legal
+  keyword-shaped labels from complete expressions, preserving ON CONFLICT and SELECT INTO targets.
+  Completed predicates, time-zone expressions and quantified comparisons share postfix handling;
+  Unicode and dollar-quoted typed constants and RETURNING WITH aliases retain their boundaries.
+  Independent-key survival is judged separately from target rebinding. A catalog-proved CHECK-only
+  drop contributes to neither effect set, including a NO INHERIT drop above a descendant's
+  same-named key, while dropped/recreated keys and rollback-restored endpoints still refuse.
   Function lookup visits only same-name overloads, avoiding repeated catalog-wide scans during
   migration guard preparation while retaining definition order and type-move semantics.
-  SELECT and RETURNING output lists consume complete expressions before labels and outer clauses,
-  retaining ON CONFLICT and SELECT INTO facts after aggregate, comparison and time-zone syntax.
-  Routine Unicode values keep their optional UESCAPE boundary without inventing decoded bodies or
-  languages. Catalog-proved CHECK-only drops contribute neither rebinding nor key-destruction
-  effects, including NO INHERIT drops above a descendant's same-named key.
+  The pmdoc comparison-base archive includes the declared prtext dependency that its base imports.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

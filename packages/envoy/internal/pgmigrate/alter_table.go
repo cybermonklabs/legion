@@ -739,6 +739,16 @@ var bConstants = map[string]bool{
 }
 
 func (s *stmt) bOperand(i, b int) (int, bool) {
+	bounded := *s
+	bounded.toks = s.toks[:b]
+	i, ok := bounded.bPrimary(i, b)
+	if !ok {
+		return i, false
+	}
+	return bounded.expressionPostfix(i, b)
+}
+
+func (s *stmt) bPrimary(i, b int) (int, bool) {
 	for i < b && s.operator(i) {
 		i++
 	}
@@ -746,8 +756,13 @@ func (s *stmt) bOperand(i, b int) (int, bool) {
 		return b, false
 	}
 	switch word := s.word(i); {
-	case s.toks[i].kind == sqlString, s.toks[i].kind == sqlDollarString, s.toks[i].kind == sqlUnicodeEscape,
-		s.toks[i].kind == sqlNumber, s.toks[i].kind == sqlParam:
+	case routineLiteral(s.toks[i].kind):
+		end, complete := s.stringLiteralEnd(i)
+		if !complete || end > b {
+			return min(end, b), false
+		}
+		i = end
+	case s.toks[i].kind == sqlNumber, s.toks[i].kind == sqlParam:
 		i++
 	case s.punct(i, "("), s.scopeKeyword(i, "case"):
 		end, _, complete := s.expressionScope(i, b)
@@ -772,8 +787,12 @@ func (s *stmt) bOperand(i, b int) (int, bool) {
 	case s.toks[i].kind == sqlWord && reservedKeywords[word]:
 		return i, false
 	default:
-		if typ, next, ok := s.typeAt(i); ok && next < b && s.toks[next].kind == sqlString && typ.dimensions == 0 {
-			i = next + 1
+		if typ, next, ok := s.typeAt(i); ok && next < b && routineLiteral(s.toks[next].kind) && typ.dimensions == 0 {
+			end, complete := s.stringLiteralEnd(next)
+			if !complete || end > b {
+				return min(end, b), false
+			}
+			i = end
 			if typ.catalog() && typ.name() == "interval" {
 				for i < b && (s.is(i, "year") || s.is(i, "month") || s.is(i, "day") || s.is(i, "hour") || s.is(i, "minute") || s.is(i, "second") || s.is(i, "to")) {
 					i++
@@ -820,11 +839,18 @@ func (s *stmt) bOperand(i, b int) (int, bool) {
 					}
 					i = end
 				} else {
+					if !s.relationIdentifier(i) {
+						return i, false
+					}
 					i++
 				}
 			}
 		}
 	}
+	return min(i, b), i <= b
+}
+
+func (s *stmt) expressionPostfix(i, b int) (int, bool) {
 	for i < b {
 		switch {
 		case s.punct(i, "::"):
@@ -839,7 +865,10 @@ func (s *stmt) bOperand(i, b int) (int, bool) {
 				return end, false
 			}
 			i = end
-		case s.punct(i, ".") && i+1 < b && (isNamePart(s.toks[i+1].kind) || s.punct(i+1, "*")):
+		case s.punct(i, "."):
+			if i+1 >= b || !isNamePart(s.toks[i+1].kind) && !s.punct(i+1, "*") {
+				return i, false
+			}
 			i += 2
 		default:
 			return i, true

@@ -362,6 +362,31 @@ func literalValue(sql string, token sqlToken) (string, bool) {
 	return "", false
 }
 
+func (s *stmt) stringLiteralEnd(i int) (int, bool) {
+	if i >= len(s.toks) || !routineLiteral(s.toks[i].kind) {
+		return i, false
+	}
+	next := i + 1
+	if s.toks[i].kind != sqlUnicodeEscape || !s.is(next, "uescape") {
+		return next, true
+	}
+	if next+1 >= len(s.toks) || !simpleString(s.sql, s.toks[next+1]) {
+		return next, false
+	}
+	value, decoded := literalValue(s.sql, s.toks[next+1])
+	return next + 2, !decoded || unicodeEscapeCharacter(value)
+}
+
+func simpleString(sql string, token sqlToken) bool {
+	switch token.kind {
+	case sqlDollarString:
+		return true
+	case sqlString:
+		return strings.IndexByte("'eE", sql[token.start]) >= 0
+	}
+	return false
+}
+
 func statementEnd(sql string, tokens []sqlToken, from int) (int, bool) {
 	i := from + 1
 	if wordAt(sql, tokens, i) == "or" && wordAt(sql, tokens, i+1) == "replace" {

@@ -308,6 +308,14 @@ func (s *stmt) outputList(q *queryRead, i, b int) int {
 			i = s.queryScope(q, i+1, b)
 		}
 	}
+	if !selectList && s.is(i, "with") {
+		var complete bool
+		i, complete = s.returningOptions(i, b)
+		if !complete {
+			q.unplaced = true
+			return b
+		}
+	}
 	if selectList && (i == b || s.outputEnd(i)) {
 		return i
 	}
@@ -327,7 +335,7 @@ func (s *stmt) outputList(q *queryRead, i, b int) int {
 				return b
 			}
 			i++
-		} else if i < b && !s.outputEnd(i) && isNamePart(s.toks[i].kind) {
+		} else if !s.outputEnd(i) && s.outputLabel(i) {
 			i++
 		}
 		if i == b || s.outputEnd(i) {
@@ -343,6 +351,38 @@ func (s *stmt) outputList(q *queryRead, i, b int) int {
 	return b
 }
 
+func (s *stmt) returningOptions(i, b int) (int, bool) {
+	if !s.punct(i+1, "(") {
+		return i, false
+	}
+	end, _, complete := s.expressionScope(i+1, b)
+	if !complete {
+		return end, false
+	}
+	for i += 2; i < end-1; {
+		if (!s.is(i, "old") && !s.is(i, "new")) || !s.is(i+1, "as") || !s.relationIdentifier(i+2) {
+			return end, false
+		}
+		i += 3
+		if i == end-1 {
+			return end, true
+		}
+		if !s.punct(i, ",") {
+			return end, false
+		}
+		i++
+	}
+	return end, false
+}
+
+var asOnlyOutputLabels = wordSet(`array as char character create day except fetch filter for from grant
+	group having hour intersect into isnull limit minute month notnull offset on order over overlaps
+	precision returning second to union varying where window with within without year`)
+
+func (s *stmt) outputLabel(i int) bool {
+	return i < len(s.toks) && isNamePart(s.toks[i].kind) && !asOnlyOutputLabels[s.word(i)]
+}
+
 func (s *stmt) outputEnd(i int) bool {
 	switch s.word(i) {
 	case "from", "where", "group", "having", "window", "order", "limit", "offset", "fetch",
@@ -354,28 +394,39 @@ func (s *stmt) outputEnd(i int) bool {
 
 func (s *stmt) outputExpression(i, b, minimum int) (int, bool) {
 	i, ok := s.outputOperand(i, b)
-	for ok && i < b {
-		next, precedence := i+1, 0
+	for ok {
+		i, ok = s.expressionPostfix(i, b)
+		if !ok || i >= b {
+			break
+		}
+		next, precedence, optional := i+1, 0, false
 		switch {
 		case s.is(i, "or"):
-			precedence = 1
+			precedence, optional = 1, true
 		case s.is(i, "and"):
-			precedence = 2
+			precedence, optional = 2, true
 		case s.is(i, "is"):
 			if minimum > 3 {
 				return i, true
 			}
-			if s.is(next, "not") {
+			negated := s.is(next, "not")
+			if negated {
 				next++
 			}
 			switch {
-			case s.is(next, "distinct", "from"):
+			case s.is(next, "distinct"):
+				if !s.is(next+1, "from") {
+					return next + 1, false
+				}
 				next, precedence = next+2, 3
 			case s.is(next, "null"), s.is(next, "true"), s.is(next, "false"),
 				s.is(next, "unknown"), s.is(next, "document"), s.is(next, "normalized"):
 				i = next + 1
 				continue
-			case (s.is(next, "nfc") || s.is(next, "nfd") || s.is(next, "nfkc") || s.is(next, "nfkd")) && s.is(next+1, "normalized"):
+			case s.is(next, "nfc"), s.is(next, "nfd"), s.is(next, "nfkc"), s.is(next, "nfkd"):
+				if !s.is(next+1, "normalized") {
+					return next + 1, false
+				}
 				i = next + 2
 				continue
 			case s.is(next, "json"):
@@ -391,7 +442,7 @@ func (s *stmt) outputExpression(i, b, minimum int) (int, bool) {
 				}
 				continue
 			default:
-				return i, false
+				return i, !negated
 			}
 		case s.is(i, "isnull"), s.is(i, "notnull"):
 			if minimum > 3 {
@@ -400,9 +451,12 @@ func (s *stmt) outputExpression(i, b, minimum int) (int, bool) {
 			i++
 			continue
 		case s.is(i, "collate"):
-			n := s.name(i + 1)
-			if !n.ok || n.to > b {
-				return i, false
+			if !s.relationIdentifier(next) {
+				return i, true
+			}
+			n := s.name(next)
+			if !n.ok || n.to > b || s.punct(n.to, ".") {
+				return n.to, false
 			}
 			i = n.to
 			continue
@@ -415,13 +469,18 @@ func (s *stmt) outputExpression(i, b, minimum int) (int, bool) {
 			if minimum > 4 {
 				return i, true
 			}
-			if s.is(i, "not") {
+			mandatory := s.is(i, "not")
+			if mandatory {
 				next++
 			}
 			if s.is(next, "symmetric") || s.is(next, "asymmetric") {
 				next++
+				mandatory = true
 			}
 			lower, complete := s.outputExpression(next, b, 3)
+			if !complete && lower == next && !mandatory {
+				return i, true
+			}
 			if !complete || !s.is(lower, "and") {
 				return lower, false
 			}
@@ -432,17 +491,32 @@ func (s *stmt) outputExpression(i, b, minimum int) (int, bool) {
 			if minimum > 4 {
 				return i, true
 			}
-			if s.is(i, "not") {
+			mandatory := s.is(i, "not")
+			if mandatory {
 				next++
 			}
 			pattern := !s.is(next-1, "in")
+			if !pattern {
+				if !s.punct(next, "(") {
+					return i, !mandatory
+				}
+				if s.punct(next+1, ")") {
+					return next + 2, false
+				}
+				mandatory = true
+			}
 			if s.is(next-1, "similar") {
 				if !s.is(next, "to") {
-					return next, false
+					return i, !mandatory
 				}
 				next++
+				mandatory = true
 			}
-			i, ok = s.outputExpression(next, b, 5)
+			end, complete := s.outputExpression(next, b, 5)
+			if !complete && end == next && !mandatory {
+				return i, true
+			}
+			i, ok = end, complete
 			if ok && pattern && s.is(i, "escape") {
 				i, ok = s.outputExpression(i+1, b, 5)
 			}
@@ -464,7 +538,11 @@ func (s *stmt) outputExpression(i, b, minimum int) (int, bool) {
 		if precedence < minimum {
 			return i, true
 		}
-		i, ok = s.outputExpression(next, b, precedence+1)
+		end, complete := s.outputExpression(next, b, precedence+1)
+		if !complete && end == next && optional {
+			return i, true
+		}
+		i, ok = end, complete
 	}
 	return i, ok && i <= b
 }
@@ -488,9 +566,9 @@ func (s *stmt) outputOperand(i, b int) (int, bool) {
 	}
 	if (s.is(i, "any") || s.is(i, "some") || s.is(i, "all")) && s.punct(i+1, "(") {
 		end, _, complete := s.expressionScope(i+1, b)
-		return end, complete
+		return end, complete && end > i+3
 	}
-	return s.bOperand(i, b)
+	return s.bPrimary(i, b)
 }
 
 func (s *stmt) queryScope(q *queryRead, i, b int) int {

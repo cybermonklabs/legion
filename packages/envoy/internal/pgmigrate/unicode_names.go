@@ -30,7 +30,7 @@ func unicodeNames(text string, tokens []sqlToken) ([]sqlToken, error) {
 			switch {
 			case !ok:
 				return nil, unicodeNameError(text, token.start, end, "its uescape is followed by no plain or E'…' string holding no backslash, nor a dollar quote")
-			case len(value) != 1 || strings.IndexByte("0123456789abcdefABCDEF+'\" \t\n\r\f\v", value[0]) >= 0:
+			case !unicodeEscapeCharacter(value):
 				return nil, unicodeNameError(text, token.start, end, "its uescape names no one byte other than a hex digit, a +, a quote or a space")
 			}
 			escape = value[0]
@@ -48,6 +48,10 @@ func unicodeNames(text string, tokens []sqlToken) ([]sqlToken, error) {
 
 func unicodeName(text string, token sqlToken) bool {
 	return token.kind == sqlUnicodeEscape && text[token.start+2] == '"'
+}
+
+func unicodeEscapeCharacter(value string) bool {
+	return len(value) == 1 && strings.IndexByte("0123456789abcdefABCDEF+'\" \t\n\r\f\v", value[0]) < 0
 }
 
 func unicodeNameError(text string, start, end int, why string) error {

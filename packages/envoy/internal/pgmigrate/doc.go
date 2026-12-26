@@ -274,17 +274,18 @@
 // tables remain structured targets of CREATE TABLE and ALTER TABLE column or constraint additions.
 // Clause recognition distinguishes qualified identifiers, aliases and nested expressions from
 // syntax keywords. Routine headers establish the body boundary before delimiter matching, so
-// argument signatures and option values cannot open a SQL body. A Unicode routine literal's
-// optional UESCAPE is part of its extent; undecoded language and body values yield a refusal,
-// not a definition with missing decoded facts. SELECT and RETURNING output lists consume a
-// complete expression and optional label before outer clauses, preserving conflict and creation
-// targets after aggregate, comparison and time-zone syntax. Expression and SQL BEGIN ATOMIC scopes
-// share one bounded reader: a complete scope ends after its matching closer within the caller's
-// interval; an unfinished scope never becomes a successful overrun. Partial expression
-// classification preserves mandatory relation, schema and partition facts; an unread mandatory
-// fact makes the statement Unclassified at every table size. The generated oracle compares
-// mandatory facts even where size classification remains partial. A named type remains distinct
-// from a compound built-in unless its full syntax matches.
+// argument signatures and option values cannot open a SQL body. A Unicode literal's optional
+// UESCAPE is part of its extent even where the reader does not decode it; undecoded language and
+// body values yield a refusal, not a definition with missing decoded facts. SELECT and RETURNING
+// output items prove a continuation's grammatical role before consuming it: a legal
+// keyword-shaped label stays a label, a started mandatory production must complete, and completed
+// forms share bounded postfix syntax, preserving conflict and creation targets. Expression and SQL
+// BEGIN ATOMIC scopes share one bounded reader: a complete scope ends after its matching closer
+// within the caller's interval; an unfinished scope never becomes a successful overrun.
+// Partial expression classification preserves mandatory relation, schema and partition facts;
+// an unread mandatory fact makes the statement Unclassified at every table size. The generated
+// oracle compares mandatory facts even where size classification remains partial. A named type
+// remains distinct from a compound built-in unless its full syntax matches.
 // [Overloads.Read] keeps deterministic top-level replacement semantics. [FunctionDefinitions] owns
 // possible executable-body candidates and type-name moves as an unordered set for each executing
 // piece. A later deterministic definition replaces a candidate only while its argument-type

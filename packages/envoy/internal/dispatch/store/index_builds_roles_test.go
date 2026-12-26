@@ -351,4 +351,67 @@ func TestGuardOutputExpressionLabelsKeepSelectIntoConfinement(t *testing.T) {
 			})
 		}
 	}
+	for _, row := range []struct {
+		name, sql, holds string
+		before, direct   []string
+		refused          []string
+		public           int
+	}{
+		{name: "function_search_path_bare_collate_into",
+			sql:     "create function public.ib_into() returns integer language sql set search_path to ib_other as $f$ select 1 collate into created; select 1 $f$;\nselect public.ib_into()",
+			refused: []string{"create table created, in the body of ib_into"}},
+		{name: "function_search_path_explicit_as_collate_into",
+			sql:     "create function public.ib_into() returns integer language sql set search_path to ib_other as $f$ select 1 as collate into created; select 1 $f$;\nselect public.ib_into()",
+			refused: []string{"create table created, in the body of ib_into"}},
+		{name: "function_search_path_genuine_collation_before_bare_collate_into",
+			sql:     `create function public.ib_into() returns integer language sql set search_path to ib_other as $f$ select 'a' collate "C" collate into created; select 1 $f$;` + "\nselect public.ib_into()",
+			refused: []string{"create table created, in the body of ib_into"}},
+		{name: "do_body_calls_catalog_function_bare_collate_into",
+			before:  []string{"create function ib_into() returns integer language sql as $f$ select 1 $f$"},
+			direct:  []string{"create or replace function public.ib_into() returns integer language sql set search_path to ib_other as $f$ select 1 collate into created; select 1 $f$"},
+			sql:     "do $$ begin perform public.ib_into(); end $$",
+			refused: []string{"a call of ib_into", "create table created"}},
+		{name: "top_level_bare_collate_into_remedy", sql: "select 1 collate into created union all select 2", public: 1,
+			holds: `(select count(*) = 2 and count(*) filter (where "collate" = 1) = 1 and count(*) filter (where "collate" = 2) = 1 from public.created)
+				and exists (select from pg_attribute where attrelid = 'public.created'::regclass and attname = 'collate' and atttypid = 'integer'::regtype and not attisdropped)`},
+		{name: "function_search_path_bare_collate_data_only",
+			sql:   "create function public.ib_label() returns integer language sql set search_path to ib_other as $f$ select 1 collate $f$;\nselect public.ib_label()",
+			holds: "public.ib_label() = 1 and (select proconfig = array['search_path=ib_other'] from pg_proc where oid = 'public.ib_label()'::regprocedure)"},
+		{name: "do_body_variable_into_bare_collate",
+			sql: "do $$ declare v integer; begin select 1 collate into v; if v is distinct from 1 then raise exception 'bare collate label assigned %', v; end if; end $$"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := guardRow{before: row.before, direct: append([]string{"create schema ib_other"}, row.direct...), bound: guardBelowThings,
+				pending: []string{"create table marker_output_expression (v integer)", row.sql}, refused: row.refused}
+			outcome := rig.run(t, input)
+			outcome.check(t, input)
+			outcome.requireFilesKept(t)
+			var versions, markers, created, foreignCreated, sourceRows int
+			if err := outcome.store.Pool.QueryRow(t.Context(), `select
+				(select count(*) from schema_migrations where version >= 200),
+				(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'marker_output_expression'),
+				(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'created' and relkind = 'r'),
+				(select count(*) from pg_class where relnamespace = 'ib_other'::regnamespace and relname = 'created'),
+				(select count(*) from public.things)`).Scan(&versions, &markers, &created, &foreignCreated, &sourceRows); err != nil {
+				t.Fatal(err)
+			}
+			wantVersions, wantMarkers := 0, 0
+			if row.refused == nil {
+				wantVersions, wantMarkers = 2, 1
+			}
+			if versions != wantVersions || markers != wantMarkers || created != row.public || foreignCreated != 0 || sourceRows != 100 {
+				t.Errorf("body SELECT INTO run left versions=%d markers=%d public tables=%d ib_other tables=%d source rows=%d; want %d, %d, %d, 0, 100",
+					versions, markers, created, foreignCreated, sourceRows, wantVersions, wantMarkers, row.public)
+			}
+			if row.holds != "" {
+				var holds bool
+				if err := outcome.store.Pool.QueryRow(t.Context(), "select "+row.holds).Scan(&holds); err != nil {
+					t.Fatal(err)
+				}
+				if !holds {
+					t.Errorf("the applied run does not hold: %s", row.holds)
+				}
+			}
+		})
+	}
 }
