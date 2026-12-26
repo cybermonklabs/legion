@@ -929,8 +929,7 @@ func refusedSecretEnv(t *testing.T, databaseURL string) []string {
 
 func TestMainLogsRealBoundAddress(t *testing.T) {
 	t.Parallel()
-	databaseURL := storetest.URL(t)
-	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, databaseURL)})
+	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, storetest.URL(t))})
 	addr, boot := broker.Addr, broker.Boot
 	refused := map[string]any{"severity": "ERROR", "name": "example/agent-secrets/untagged-key", "reason": "owner-tag-malformed", "owner": "", "first_load": true}
 	if lines := recordsWith(boot, policy.RefusedMessage, map[string]any{"name": "example/agent-secrets/untagged-key"}); len(lines) != 1 || !carries(lines[0], refused) {
@@ -951,10 +950,6 @@ func TestMainLogsRealBoundAddress(t *testing.T) {
 	}
 
 	requireHealthy(t, addr)
-
-	if status, _, answer := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK || answer["served"] != true {
-		t.Fatalf("a session's reread of SERVICE_KEY = status %d, %v; want served, its owner a service BROKER_SERVICES registers", status, answer)
-	}
 }
 
 func TestTheBinaryLogsOneJSONObjectPerLine(t *testing.T) {
@@ -1017,8 +1012,8 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 	if reads[`read="list"`] < 1 {
 		t.Fatalf("after its boot the broker counts %v store reads; want its boot's whole-namespace loads as read=\"list\"", reads)
 	}
-	if status, _, _ := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK {
-		t.Fatalf("a session's POST /v1/secrets/SERVICE_KEY/reread = %d; want 200", status)
+	if status, _, answer := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK || answer["served"] != true {
+		t.Fatalf("a session's reread of SERVICE_KEY = status %d, %v; want served, its owner a service BROKER_SERVICES registers", status, answer)
 	}
 	after := scrapeMetric(t, metricsAddr, "broker_policy_store_reads_total")
 	if after[`read="describe"`] != reads[`read="describe"`]+1 || after[`read="list"`] != reads[`read="list"`] {

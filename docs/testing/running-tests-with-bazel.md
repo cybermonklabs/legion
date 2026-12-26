@@ -8,16 +8,22 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus s
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //bazel/go:go_name_lists_test                            # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
-bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
+bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
 
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
-The GitHub `ci` job runs only on pull requests.
+For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launcher's API test command](gos-package-deadline.md).
+
+The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
+Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
+This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
+
 A test runs under its own `HOME`.
 A cacheable test under `--config=ci` starts with a fixed `PATH` and declares the managed programs it runs in `tools`.
 The launcher reserves managed program names so that a missing declaration fails even when the runner has that program installed.
@@ -102,6 +108,12 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
+After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
+For a Dispatch test process slot, the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), and names that wait with the seconds left.
+A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subtest that the converter can identify as its child starts.
+The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
+Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.
+The clock can overcount overlapping work in nested tests when it cannot determine when cleanup ran.
 A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
 The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
 Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
@@ -115,6 +127,17 @@ When lowering or removing an exception, update the public test's `case_caps` fra
 If its last row is gone, remove the fragment and the declaration.
 The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
 A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
+The exception's `from` field records where its cap came from, not where the case runs now.
+For a target configured with `shards`, ask its checker for the case's exact name using the same Bazel configuration as the test:
+
+```sh
+bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderItsOwnKind \
+  //packages/envoy/cmd/dispatch:dispatch_test_shards_test
+```
+
+The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
+Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+
 Remove stale rows when deleting statically enumerated cases.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
 

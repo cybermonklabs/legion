@@ -520,7 +520,6 @@ var SelectorKindReads = func() []SelectorKindRead {
 		{Leaf: "pr status", Kind: viaRepo, Argv: []string{"pr", "status", "-R", "octocat/hello"}},
 		{Leaf: "run view", Kind: viaRepo, Argv: []string{"run", "view", "1", "-R", "octocat/hello"}},
 		{Leaf: "run list", Kind: viaRepo, Argv: []string{"run", "list", "-R", "octocat/hello"}},
-		{Leaf: "run watch", Kind: viaRepo, Argv: []string{"run", "watch", "1", "-R", "octocat/hello"}},
 		{Leaf: "issue view", Kind: "argument url", Argv: []string{"issue", "view", "https://github.com/octocat/hello/issues/1", "--json", "number"}},
 		{Leaf: "issue view", Kind: viaRepo, Argv: []string{"issue", "view", "1", "-R", "octocat/hello"}},
 		{Leaf: "issue list", Kind: viaRepo, Argv: []string{"issue", "list", "-R", "octocat/hello"}},

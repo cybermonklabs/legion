@@ -22,7 +22,6 @@ import copy_run_job as job
 import quality_set_test
 from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
-from quality_judge import DEFAULT_KEY_ENV
 from quality_judge_test import PROMPT
 from quality_run import MODES, run_set, write_saved_run
 from quality_set import REFERENCE_SET_ISSUE
@@ -290,8 +289,10 @@ class CommandTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {"TMPDIR": str(self.directory),
-                                                  "ANTHROPIC_BASE_URL": "https://example.invalid",
-                                                  DEFAULT_KEY_ENV: "stand-in-key"}))
+                                                  "ANTHROPIC_BASE_URL": "https://example.invalid"}))
+        self.gateway_token = self.directory / "gateway-token"
+        self.gateway_token.write_text("stand-in-token", encoding="utf-8")
+        self.enterContext(patch("quality_judge.DEFAULT_TOKEN_FILE", str(self.gateway_token)))
         self.kubeconfig = self.directory / "manager kubeconfig"
         self.kubeconfig.touch()
         self.runner = Runner(self.kubeconfig)
@@ -1081,13 +1082,14 @@ class RefusalTest(CommandTest):
     def test_missing_gateway_settings_are_refused_before_kubernetes(self):
         query = quality_set_test.agent(context=quality_set_test.context())
         client = Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2)))
-        for setting, reason in (
-            (DEFAULT_KEY_ENV, f"set the gateway key environment variable {DEFAULT_KEY_ENV}"),
-            ("ANTHROPIC_BASE_URL", "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL"),
-        ):
-            with self.subTest(setting=setting), patch.dict(os.environ):
-                del os.environ[setting]
-                self.refused(spec(set={"issue": "ACME-2"}), reason, client=client)
+        with self.subTest(setting="ANTHROPIC_BASE_URL"), patch.dict(os.environ):
+            del os.environ["ANTHROPIC_BASE_URL"]
+            self.refused(spec(set={"issue": "ACME-2"}),
+                         "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL", client=client)
+        self.gateway_token.unlink()
+        with self.subTest(setting="gateway token file"):
+            self.refused(spec(set={"issue": "ACME-2"}),
+                         f"--gateway-token-file: cannot read bearer file {self.gateway_token}", client=client)
 
     def test_a_missing_judge_prompt_is_refused_before_kubernetes(self):
         query = quality_set_test.agent(context=quality_set_test.context())
