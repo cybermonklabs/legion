@@ -10,10 +10,10 @@
 # what each run analysed is read from outside the tool.
 #
 # Beside them, the independent inventory of the expected names, none of it from testkeys: the test
-# binary built at the commit, the names its -test.list prints, and the names an uncached run of that
-# binary reports, with check/subtestnames as the source-side cross-check. A binary whose SHA-256
-# equals the one an earlier commit of this run already exercised inherits that commit's executed
-# run, and the file .runfrom names it.
+# binary built at the commit, the names its -test.list prints and the SHA-256 of that binary, with
+# check/subtestnames as the source-side list of the names the source fixes. The executed reference
+# of the reported names is made outside this Job, by the repository's own test targets at the
+# commit (reference.sh, through tools/inventory's collect.sh).
 #
 # The unit of work is one (program, variant) over all the commits: it has its own kept store, and
 # nothing of it depends on another program. A finished one is marked in done/ and stored at once, so
@@ -22,28 +22,22 @@
 #
 # Environment: SF_OUT (default $TMPDIR/storedfresh: in a build Job /work itself is root's, and the
 # command runs as uid 1000, so the run writes under TMPDIR, which the pod sets to /work/tmp),
-# SF_COMMITS, SF_PROGRAMS, SF_JOBS,
-# SF_TEST_TIMEOUT (default 20m).
+# SF_COMMITS, SF_PROGRAMS, SF_JOBS, SF_LIST_TIMEOUT (default 120 seconds).
 #
-# The third argument names where the executed reference of the names comes from. `in-pod` (the
-# default) runs each test binary here. `bazel` leaves that out, because the reference comes from
-# the repository's own test targets through a --bazel Job (bazelref.sh): no --script or --go pod of
-# this repository gets PostgreSQL or NATS, so an in-pod run reaches only the programs that need
-# neither.
+# No --script or --go pod of this repository gets PostgreSQL or NATS, so this Job runs no test: it
+# builds each program's test binary and lists its names, and nothing here stands in for the
+# executed reference.
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 shard=${1:?usage: run.sh <shard> <shards>}
-shards=${2:?usage: run.sh <shard> <shards> [in-pod|bazel]}
-reference=${3:-in-pod}
-case $reference in in-pod | bazel) ;; *) echo "the third argument is in-pod or bazel, not '$reference'" >&2; exit 64 ;; esac
+shards=${2:?usage: run.sh <shard> <shards>}
 
 W=${SF_OUT:-${TMPDIR:-/tmp}/storedfresh}
 COMMITS_FILE=${SF_COMMITS:-$here/commits.txt}
 PROGRAMS_FILE=${SF_PROGRAMS:-$here/programs.tsv}
 JOBS=${SF_JOBS:-4}
-TEST_TIMEOUT=${SF_TEST_TIMEOUT:-20m}
 
 mkdir -p "$W"/{results,meta,stores,inventory,logs,trees,done,bin,digests} ||
 	{ echo "FATAL: cannot make $W; give SF_OUT a directory this user can write" >&2; exit 70; }
@@ -181,7 +175,7 @@ run_arm() { # commit dir variant arm store tree cgo tkflags...
 inventory() { # commit dir variant tree cgo goflags...
 	local commit=$1 dir=$2 variant=$3 tree=$4 cgo=$5
 	shift 5
-	local slug out bin pkgdir sha previous
+	local slug out bin pkgdir
 	slug=$(slug_of "$dir")
 	out=$W/inventory/$commit/$slug.$variant
 	mkdir -p "$W/inventory/$commit"
@@ -200,52 +194,32 @@ inventory() { # commit dir variant tree cgo goflags...
 	"$SCANNER" "$pkgdir" >"$out.subtests" 2>"$out.subtests.err"
 	echo "$?" >"$out.subtests.status"
 
-	# The test binary of the commit, and its names. A binary equal to one an earlier commit of this
-	# run already built and ran inherits that commit's executed run, by its SHA-256.
+	# The test binary of the commit and the names it lists. Its SHA-256 goes beside them, so a
+	# reader of the reference can tell a binary that did not change between two commits of the
+	# window from one that did.
 	bin=$W/bin/$slug.$variant.test
 	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS= go test -c -o "$bin" -count=1 "$@" "$dir") >"$out.build.out" 2>&1
 	echo "$?" >"$out.build.status"
 	if [ ! -x "$bin" ]; then
 		echo "the test binary did not build" >"$out.list.err"
 		echo 1 >"$out.list.status"
-		echo 1 >"$out.run.status"
 		return 0
 	fi
-	sha=$(sha256sum "$bin" | cut -d' ' -f1)
-	echo "$sha" >"$out.binsha"
-	previous=""
-	for earlier in "${COMMITS[@]}"; do
-		[ "$earlier" != "$commit" ] || break
-		if [ -f "$W/inventory/$earlier/$slug.$variant.binsha" ] &&
-			[ "$(<"$W/inventory/$earlier/$slug.$variant.binsha")" = "$sha" ] &&
-			[ -s "$W/inventory/$earlier/$slug.$variant.run.jsonl" ]; then
-			previous=$earlier
-			break
-		fi
-	done
-	if [ -n "$previous" ]; then
-		cp "$W/inventory/$previous/$slug.$variant.list" "$out.list"
-		cp "$W/inventory/$previous/$slug.$variant.list.status" "$out.list.status"
-		cp "$W/inventory/$previous/$slug.$variant.run.jsonl" "$out.run.jsonl"
-		cp "$W/inventory/$previous/$slug.$variant.run.status" "$out.run.status"
-		echo "$previous" >"$out.runfrom"
-		return 0
-	fi
-	echo "$commit" >"$out.runfrom"
+	sha256sum "$bin" | cut -d' ' -f1 >"$out.binsha"
 	# -test.list prints the names and runs no test, but TestMain runs before it, and in this
 	# repository a TestMain that opens PostgreSQL or NATS finds neither in a build Job: it can fail,
 	# and it can wait. A bound keeps one program from taking the Job's whole deadline.
 	(cd "$pkgdir" && timeout "${SF_LIST_TIMEOUT:-120}" "$bin" -test.list '.*') >"$out.list" 2>"$out.list.err"
 	echo "$?" >"$out.list.status"
-	if [ "$reference" = bazel ]; then
-		# bazelref.sh writes this program's run.jsonl from the test logs of its own targets, so a
-		# file left here would stand in for an executed reference that this pod never made.
-		rm -f "$out.run.jsonl" "$out.run.status"
-		return 0
-	fi
-	# The executed reference: the binary's own run, uncached, nothing filtered out, every event of
-	# every test it reports. A test the pod cannot run fails or skips here, and stays visible.
-	(cd "$pkgdir" && "$bin" -test.v=true -test.count=1 -test.timeout="$TEST_TIMEOUT" 2>&1 |
+	# A run.jsonl left here would stand in for an executed run this pod never made: the arms make
+	# none, since no --script pod of this repository gets PostgreSQL or NATS and the reference of
+	# the window is reference.sh's. SF_INPOD_REFERENCE=1 asks for the binary's own run here, which
+	# is what controls.sh uses for its one service-free program: a control of the judge needs a
+	# whole row, reference included, and that program needs no server.
+	rm -f "$out.run.jsonl" "$out.run.status" "$out.runfrom"
+	[ "${SF_INPOD_REFERENCE:-0}" = 1 ] || return 0
+	echo "$commit" >"$out.runfrom"
+	(cd "$pkgdir" && "$bin" -test.v=true -test.count=1 -test.timeout="${SF_TEST_TIMEOUT:-20m}" 2>&1 |
 		go tool test2json -t -p "${dir#./}") >"$out.run.jsonl" 2>"$out.run.err"
 	echo "${PIPESTATUS[0]}" >"$out.run.status"
 }

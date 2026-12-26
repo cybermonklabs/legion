@@ -272,6 +272,28 @@ printf '%s\t\t\tthe fixture gives it none\n' "$TARGET" >"$D/filters/$C2.filters.
 expect "a target that declares no filter" INCOMPLETE "declare no filter" "$W"
 filter '.*'
 
+# Every subtest name the executed run reports is accounted for: keyed (a constant name), computed
+# (the scanner names the site that computes it), or unresolved, which leaves the row incomplete.
+# The two worlds differ in one line, the scanner's refusal of TestOne.
+reported() { # the reference reports one more subtest of TestOne
+	printf '{"Action":"run","Test":"TestOne/dyn-7"}\n{"Action":"pass","Test":"TestOne/dyn-7"}\n' >>"$W/inventory/$C2/$SLUG.plain.run.jsonl"
+}
+build "$W"
+reported
+expect "a reported subtest neither constant nor named as computed" INCOMPLETE "neither a constant name nor named as computed" "$W"
+
+build "$W"
+reported
+printf '%s\t?TestOne\ta_test.go:9\ta loop decides its names: n\n' "$DIR" >>"$W/inventory/$C2/$SLUG.plain.subtests"
+expect "a reported subtest the scanner says the code computes" PASS "('TestOne/dyn-7', 'a_test.go:9" "$W"
+
+# A digest line keeps the dot of a dot-directory: `lstrip("./")` takes every leading dot and slash,
+# so `./.gen/g.go` was read as a file of `gen`, a directory the tree does not hold.
+build "$W"
+printf '%s  ./.gen/g.go\n' "$(sum g)" >>"$W/digests/$C2.digests.tsv"
+parsed g.go "$(sum g)"
+expect "a parsed file under a dot-directory of the root" FAIL "['.gen']" "$W"
+
 echo
 echo "compare.py self-test: $pass of $((pass + fail)) cases as wanted"
 exit $((fail > 0))

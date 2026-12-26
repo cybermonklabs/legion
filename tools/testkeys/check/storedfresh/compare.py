@@ -39,7 +39,7 @@ WRITTEN = re.compile(r"^([0-9a-f]{64})\.")
 
 
 def slug(d):
-    return d.lstrip("./").replace("/", "_")
+    return d.removeprefix("./").replace("/", "_")
 
 
 def plain(path):
@@ -122,7 +122,7 @@ def digest_index(workdir, commit):
         index = {}
         for line in text.splitlines():
             digest, _, name = line.partition("  ")
-            name = name.strip().lstrip("./")
+            name = name.strip().removeprefix("./")
             if digest and name:
                 index.setdefault((os.path.basename(name), digest), set()).add(os.path.dirname(name))
     _digests[commit] = index
@@ -276,9 +276,9 @@ def selected(names, targets, filters):
 
 
 verdicts = []
-findings = {"extra": 0, "unresolved": 0, "scanner_only": 0, "run_only": 0, "skipped": 0, "inherited": 0}
+findings = {"extra": 0, "unresolved": 0, "scanner_only": 0, "computed": 0, "skipped": 0, "inherited": 0}
 extra_examples, unresolved_examples = [], []
-scanner_only_examples, run_only_examples, skipped_examples = [], [], []
+scanner_only_examples, computed_examples, skipped_examples = [], [], []
 spared_shown = []
 missing_rows = []
 
@@ -396,11 +396,27 @@ for index, commit in enumerate(COMMITS):
                 findings["scanner_only"] += len(only_scanner)
                 scanner_only_examples.extend((commit, program, variant, n) for n in only_scanner[:3])
                 notes.append("the scanner names %d subtest(s) the run does not report: %s" % (len(only_scanner), only_scanner[:3]))
-            only_run = sorted(n for n in reported_sub - scanned_sub)
-            if only_run:
-                findings["run_only"] += len(only_run)
-                run_only_examples.extend((commit, program, variant, n) for n in only_run[:3])
-                notes.append("the run reports %d subtest(s) the scanner does not name: %s" % (len(only_run), only_run[:3]))
+            # Every subtest name the run reports is accounted for: a constant name is keyed (it is
+            # in the expected set above), a name under a test whose names the scanner refuses is
+            # computed, and the row names the site that computes it. A name that is neither is
+            # unresolved: nothing says whether it must have a key, so the row is incomplete.
+            sites = {r[0][1:]: " ".join(r[1:3]) for r in refusals if r and r[0][1:]}
+            only_run = sorted(n for n in reported_sub - scanned_sub
+                              if n.split("/")[0] in expected_top)
+            computed = [n for n in only_run
+                        if any("/".join(n.split("/")[:i]) in refused_parents
+                               for i in range(1, n.count("/") + 1))]
+            unresolved_run = sorted(set(only_run) - set(computed))
+            if computed:
+                findings["computed"] += len(computed)
+                computed_examples.extend((commit, program, variant, n, sites.get(n.split("/")[0], ""))
+                                         for n in computed[:3])
+                notes.append("the run reports %d subtest(s) the scanner says the code computes: %s"
+                             % (len(computed), [(n, sites.get(n.split("/")[0], "")) for n in computed[:3]]))
+            if unresolved_run:
+                incomplete.append("%d reported subtest(s) are neither a constant name nor named as "
+                                  "computed, so nothing says whether they must have a key: %s"
+                                  % (len(unresolved_run), unresolved_run[:5]))
             notes.append("expected %d (top %d, subtests %d); refusals %d; the run reported %d name(s)"
                          % (len(expected), len(expected_top), len(expected_sub), len(refusals), len(reported)))
         else:
@@ -581,7 +597,7 @@ print("findings (the check's three lists name none of these, so none of them dec
 print("  names keyed that the scanner decides and no run reports: %d, for example %s" % (findings["extra"], extra_examples[:3]))
 print("  names keyed under a test whose names the scanner refuses, so unresolved: %d, for example %s" % (findings["unresolved"], unresolved_examples[:3]))
 print("  subtests the scanner names and the executed run does not report: %d, for example %s" % (findings["scanner_only"], scanner_only_examples[:3]))
-print("  subtests the executed run reports and the scanner does not name: %d, for example %s" % (findings["run_only"], run_only_examples[:3]))
+print("  subtests the executed run reports that the scanner says the code computes: %d, for example %s" % (findings["computed"], computed_examples[:3]))
 print("  tests that skipped themselves in the reference run: %d, for example %s" % (findings["skipped"], skipped_examples[:3]))
 print("  programs whose executed reference was inherited from a byte-identical binary: %d" % findings["inherited"])
 
