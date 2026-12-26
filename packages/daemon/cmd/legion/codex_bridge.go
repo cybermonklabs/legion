@@ -89,7 +89,7 @@ func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
 			return codexbridge.Config{}, errors.New("LEGION_CODEX_BUN and LEGION_CODEX_ROLE_ENTRY must be absolute")
 		}
 		cfg.Register = func(ctx context.Context, nativeEnv []string) error {
-			cmd := exec.CommandContext(ctx, bun, entry, "register")
+			cmd := exec.CommandContext(ctx, bun, runtime.CodexRoleArgs(entry, "register")...)
 			cmd.Env, cmd.Dir = nativeEnv, dir
 			return cmd.Run()
 		}

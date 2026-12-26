@@ -2,7 +2,7 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
 import { recordTakenMessage } from "../taken-messages"
-import { type CodexCommand, fitArgument, queueCodexRelayDelivery, queueMessage } from "./codex-cli"
+import { type CodexCommand, type CodexRelayBinding, fitArgument, queueCodexRelayDelivery, queueMessage } from "./codex-cli"
 import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-inbox"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
@@ -12,7 +12,7 @@ export interface CodexTakes {
     thread: string,
     item: CodexInboxItem,
     transcriptPath: string | null,
-    relay?: { readonly deliveryKey: string; readonly signal: AbortSignal },
+    relay?: { readonly deliveryKey: string; readonly signal: AbortSignal; readonly prepared?: CodexRelayBinding | undefined },
   ): Promise<void>
   observe(event: CodexTranscriptEvent): void
 }
@@ -37,6 +37,7 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
             argument,
             relay.deliveryKey,
             relay.signal,
+            relay.prepared,
           )
         }
       } finally {

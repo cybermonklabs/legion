@@ -14,6 +14,8 @@ type roleEvent struct {
 	Event             string           `json:"event"`
 	Text              string           `json:"text,omitempty"`
 	ClientID          string           `json:"clientId,omitempty"`
+	TurnID            string           `json:"turnId,omitempty"`
+	Digest            string           `json:"digest,omitempty"`
 	LastAssistantText string           `json:"lastAssistantText,omitempty"`
 	Refused           bool             `json:"refused,omitempty"`
 	Outcome           *roleTurnOutcome `json:"outcome,omitempty"`

@@ -531,7 +531,7 @@ type Machine struct {
 	unansweredPrompt      unansweredSend
 	asked                 askedTask
 	askConfirmed          string
-	askRetired            *Delivery
+	askRetired            *retiredAsk
 	unsaved               bool
 	owedWrite             *owedClaimWrite
 	rowState              ClaimState
