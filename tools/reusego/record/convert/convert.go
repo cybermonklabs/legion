@@ -7,14 +7,19 @@
 // becomes one record: its unit is the test, each question names a declaration the test marked, and
 // each answer is the hash the package line gives that declaration.
 //
-// No record this converter writes today can be reused, by design. A record is complete only where
-// it names every input that affects the run, and the answers of today do not: each is the hash of
-// a declaration's own syntax, which stays as it is when a constant, a type or a struct field the
-// declaration refers to moves. ClosesOverReferences holds that rule. Under it a record is complete
-// where its raw file was read whole, each mark names a declaration of a package line, the test
-// line names its package, and the run holds one test line of the test. A record that misses one of
-// those is written with Complete false, and the notes name the cause; they do not repeat the rule
-// of the answers, which every record misses alike.
+// The answers of a run come from one of two places. A run given no answers file is answered by
+// the binary itself, which can hash only each declaration's own syntax: that hash stays as it is
+// when a constant, a type or a struct field the declaration refers to moves, so no such record
+// may ever be reused. A run given the answers file of its commit is answered by the content key
+// of each declaration, which closes over everything the declaration mentions, and a mark the
+// file does not answer leaves that record incomplete rather than answering it loosely. Such a
+// run also asks one question no mark names: what the binary ran before any test.
+//
+// Missing names what a Go test can use and no answer of this converter yet covers, and holds a
+// record incomplete while it names anything. A record that misses something of its own is
+// incomplete too: where its raw file was not read whole, a mark names no declaration of a package
+// line, the test line names no package, or the run holds two test lines of the test. The notes
+// name each such cause; they do not repeat what every record of the run misses alike.
 //
 // A result is only as good as the end of the run that gave it. A test line's result is what
 // t.Failed() says as the test's record closes, and a body that panics or calls runtime.Goexit is
@@ -39,20 +44,25 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/tools/reusego/answers"
+
 	"github.com/sjawhar/legion/tools/reuse"
 )
 
 // RawSuffix ends the name of each raw file in the directory a recorded run writes.
 const RawSuffix = ".jsonl"
 
-// QuestionKind is the kind of every question a converted record asks: the hash of the syntax of
-// one Go declaration, which the question names by its declaration identity.
-const QuestionKind = "go-decl-syntax"
+// SyntaxKind is the kind of the question a run with no answers file asks: the hash of the syntax
+// of one Go declaration, which the question names by its declaration identity. An answer of it
+// never closes over what the declaration refers to, so a record that holds one is never complete.
+const SyntaxKind = "go-decl-syntax"
 
-// ClosesOverReferences reports whether an answer of that question kind moves whenever anything its
-// declaration refers to moves. A record is complete only where this holds for each of its reads.
-// It holds for no kind today: QuestionKind sees a declaration's own syntax and nothing it names.
-func ClosesOverReferences(_ string) bool { return false }
+// Missing names what a Go test can use that no record of this converter yet names: the files and
+// directories it read, the environment variables it read, and the services it reached. While it
+// names anything, no record is complete. A record that named only what the recorder can see would
+// say that a changed data file left the test's inputs as they were, which is the one fault that
+// lets a wrong skip through. The trace of a run closes these three.
+var Missing = []string{"file", "env", "service"}
 
 // Options say which run wrote the raw files, and who writes the records.
 type Options struct {
@@ -69,6 +79,9 @@ type Options struct {
 	Shard int
 	// Exit is the exit status of the test binary. Anything but 0 leaves every record incomplete.
 	Exit int
+	// Answers are the answers of the run's commit, or nil where the run was given none. They
+	// answer each declaration a test marked, and say what the binary ran before any test.
+	Answers *answers.File
 }
 
 func (o Options) runName() string {
@@ -84,10 +97,10 @@ func (o Options) runName() string {
 // it. The error joins each path Run could not read, each line it could make no record of, and each
 // record the store refused; every other record is in the store.
 func Run(ctx context.Context, store reuse.Store, opts Options, paths []string, notes io.Writer) error {
-	return run(ctx, store, opts, paths, notes, ClosesOverReferences)
+	return run(ctx, store, opts, paths, notes, Missing)
 }
 
-func run(ctx context.Context, store reuse.Store, opts Options, paths []string, notes io.Writer, closes func(kind string) bool) error {
+func run(ctx context.Context, store reuse.Store, opts Options, paths []string, notes io.Writer, missing []string) error {
 	expanded, failures := expand(paths)
 	files := make([]*rawFile, 0, len(expanded))
 	lines := map[testName][]string{}
@@ -117,12 +130,11 @@ func run(ctx context.Context, store reuse.Store, opts Options, paths []string, n
 				repeated[line.test] = true
 				fmt.Fprintf(notes, "%s has %d test lines, in %s, so no record of it is complete\n", line.test.name, len(where), strings.Join(slices.Compact(slices.Clone(where)), " and "))
 			}
-			reads, causes := file.reads(line)
+			reads, causes := file.reads(line, opts.Answers)
 			for _, cause := range causes {
 				fmt.Fprintf(notes, "%s: %s %s, so its record is incomplete\n", file.path, line.test.name, cause)
 			}
-			open := func(read reuse.Read) bool { return !closes(read.Question.Kind) }
-			complete := opts.Exit == 0 && file.whole() && len(causes) == 0 && len(where) == 1 && !slices.ContainsFunc(reads, open)
+			complete := opts.Answers.Why() == "" && opts.Exit == 0 && file.whole() && len(causes) == 0 && len(where) == 1 && len(missing) == 0
 			rec := reuse.NewRecord(unitOf(opts.Target, line.test), line.result, opts.runName(), opts.Commit, opts.Writer, reads, complete)
 			if err := store.Add(ctx, rec); err != nil {
 				failures = append(failures, fmt.Errorf("%s: the record of %s: %w", file.path, line.test.name, err))
@@ -133,6 +145,16 @@ func run(ctx context.Context, store reuse.Store, opts Options, paths []string, n
 	}
 	if opts.Exit != 0 {
 		fmt.Fprintf(notes, "the test binary exited with status %d, so no record of the run is complete, of the %d it wrote\n", opts.Exit, written)
+	}
+	var reasons []string
+	if len(missing) > 0 {
+		reasons = append(reasons, "a Go test can use "+strings.Join(missing, ", ")+", and no answer of this converter names those")
+	}
+	if why := opts.Answers.Why(); why != "" {
+		reasons = append(reasons, why+", so each declaration is answered by the hash of its own syntax, which closes over nothing it refers to")
+	}
+	if len(reasons) > 0 && written > 0 {
+		fmt.Fprintf(notes, "no record of this run is complete: %s\n", strings.Join(reasons, "; and "))
 	}
 	return errors.Join(failures...)
 }

@@ -2,7 +2,13 @@
 // tools/reuse.
 //
 //	reuse-record -store <directory> -target <bazel label> -run <id> -commit <40 hex digits> \
-//	  -writer <name> -exit <status> [-shard <n>] <raw file or directory>...
+//	  -writer <name> -exit <status> [-shard <n>] [-answers <file>] <raw file or directory>...
+//
+// Without -answers each record is answered by the running binary alone, which hashes each
+// declaration's own syntax and closes over nothing it refers to, so no such record is complete.
+// With it, each mark is answered by the content key of its declaration, and the run also asks how
+// the binary was built and what it ran before any test. The file is the one testkeys' answers
+// command writes for the same commit and target.
 //
 // Each path names one raw file or the directory the recorded run wrote them into, which stands for
 // every *.jsonl file directly in it, and each test line names the package its test belongs to. The
@@ -21,6 +27,7 @@ import (
 	"os"
 
 	"github.com/sjawhar/legion/tools/reuse"
+	"github.com/sjawhar/legion/tools/reusego/answers"
 	"github.com/sjawhar/legion/tools/reusego/record/convert"
 )
 
@@ -46,6 +53,7 @@ func command(ctx context.Context, args []string, notes io.Writer) int {
 	writer := flags.String("writer", "", "the name of the writer a later decision trusts or does not")
 	shard := flags.Int("shard", 0, "the shard of the test target that ran, counted from 1, and 0 where it has none")
 	exit := flags.Int("exit", -1, "the exit status of the test binary, where anything but 0 leaves every record of the run incomplete")
+	answersPath := flags.String("answers", "", "the file testkeys' answers command wrote for this commit and target; without it no record is complete")
 	if err := flags.Parse(args); err != nil {
 		return codeUsage
 	}
@@ -83,6 +91,18 @@ func command(ctx context.Context, args []string, notes io.Writer) int {
 		return codeFailed
 	}
 	options := convert.Options{Target: *target, Run: *run, Commit: *commit, Writer: *writer, Shard: *shard, Exit: *exit}
+	if *answersPath != "" {
+		file, err := answers.Read(*answersPath)
+		if err != nil {
+			fmt.Fprintln(notes, err)
+			return codeFailed
+		}
+		if file.Commit != *commit || file.Target != *target {
+			fmt.Fprintf(notes, "reuse-record was given the answers of %s at %s, and records %s at %s\n", file.Target, file.Commit, *target, *commit)
+			return codeFailed
+		}
+		options.Answers = file
+	}
 	if err := convert.Run(ctx, records, options, flags.Args(), notes); err != nil {
 		fmt.Fprintln(notes, err)
 		return codeFailed

@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/legion/tools/reuse"
+	"github.com/sjawhar/legion/tools/reusego/answers"
 )
 
 type rawLine struct {
@@ -127,7 +128,7 @@ func (f *rawFile) settle() {
 	}
 	slices.Sort(f.shared)
 	f.shared = slices.DeleteFunc(slices.Compact(f.shared), func(id uint64) bool {
-		_, known := f.declaration(id)
+		_, _, known := f.declaration(id)
 		if !known {
 			f.fault("marks declaration %d outside every test, and no package line names it", id)
 		}
@@ -135,18 +136,40 @@ func (f *rawFile) settle() {
 	})
 }
 
-func (f *rawFile) reads(line testLine) ([]reuse.Read, []string) {
+// reads are the questions one test line asks and the answers it gets, and the causes that leave
+// its record incomplete. Where the answers of the commit are there, each mark is answered by the
+// content key of its declaration, which closes over what the declaration refers to, and the line
+// also asks how the binary was built and what ran before any test. Where they are not, a mark is
+// answered by the hash of the declaration's own syntax, which closes over nothing; the caller
+// names that as the one cause every record of the run shares.
+func (f *rawFile) reads(line testLine, ans *answers.File) ([]reuse.Read, []string) {
 	ids := slices.Concat(line.ids, f.shared)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	reads := make([]reuse.Read, 0, len(ids))
+	closed := ans.Why() == ""
+	reads := make([]reuse.Read, 0, len(ids)+2)
 	var missing []uint64
+	var unanswered []string
 	for _, id := range ids {
-		if read, known := f.declaration(id); known {
-			reads = append(reads, read)
-		} else {
+		name, syntax, known := f.declaration(id)
+		switch {
+		case !known:
 			missing = append(missing, id)
+		case !closed:
+			reads = append(reads, reuse.Read{Question: reuse.Question{Kind: SyntaxKind, Name: name}, Answer: reuse.Answer{Hash: syntax}})
+		default:
+			answer, held := ans.Decl(name)
+			if !held {
+				unanswered = append(unanswered, name)
+				continue
+			}
+			reads = append(reads, reuse.Read{Question: reuse.Question{Kind: answers.DeclKind, Name: name}, Answer: reuse.Answer{Hash: answer}})
 		}
+	}
+	if closed {
+		reads = append(reads,
+			reuse.Read{Question: reuse.Question{Kind: answers.BuildKind, Name: ans.Target}, Answer: reuse.Answer{Hash: ans.Build}},
+			reuse.Read{Question: reuse.Question{Kind: answers.StartupKind, Name: ans.Target}, Answer: reuse.Answer{Hash: ans.Startup}})
 	}
 	var causes []string
 	if line.fault != "" {
@@ -158,25 +181,27 @@ func (f *rawFile) reads(line testLine) ([]reuse.Read, []string) {
 	if len(missing) > 0 {
 		causes = append(causes, fmt.Sprintf("marks %d declarations that no package line of the file names, the first %d", len(missing), missing[0]))
 	}
+	if len(unanswered) > 0 {
+		causes = append(causes, fmt.Sprintf("marks %d declarations the answers of the commit do not answer, the first %s", len(unanswered), unanswered[0]))
+	}
 	if len(ids) == 0 {
 		causes = append(causes, "marks no declaration")
 	}
 	return reads, causes
 }
 
-func (f *rawFile) declaration(id uint64) (reuse.Read, bool) {
+// declaration gives the identity and the syntax hash a package line of this file holds for a
+// mark, and whether one names it.
+func (f *rawFile) declaration(id uint64) (name, syntax string, known bool) {
 	at, found := slices.BinarySearchFunc(f.packages, id, func(p rawLine, id uint64) int { return cmp.Compare(p.Base, id) })
 	if !found {
 		at--
 	}
 	if at < 0 || id-f.packages[at].Base >= uint64(len(f.packages[at].Decls)) {
-		return reuse.Read{}, false
+		return "", "", false
 	}
 	held := f.packages[at]
-	return reuse.Read{
-		Question: reuse.Question{Kind: QuestionKind, Name: held.Decls[id-held.Base]},
-		Answer:   reuse.Answer{Hash: held.Hashes[id-held.Base]},
-	}, true
+	return held.Decls[id-held.Base], held.Hashes[id-held.Base], true
 }
 
 func decodeIDs(encoded string) ([]uint64, error) {
