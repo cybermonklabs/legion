@@ -137,7 +137,7 @@ func (s *roleService) serve(request listenerwire.PublishRequest) listenerAnswer 
 		case scripted.elsewhere:
 			s.outcome[key] = scripted
 		case scripted.delivered:
-			s.outcome[key] = answeredTaken
+			s.outcome[key] = s.targetAnswer(request)
 			s.taken = append(s.taken, key)
 		}
 		return scripted
@@ -150,10 +150,18 @@ func (s *roleService) serve(request listenerwire.PublishRequest) listenerAnswer 
 	case s.other != "":
 		answer = takenBy(s.other)
 	case s.live:
-		answer = answeredTaken
+		answer = s.targetAnswer(request)
 		s.taken = append(s.taken, key)
 	}
 	s.outcome[key] = answer
+	return answer
+}
+
+func (s *roleService) targetAnswer(request listenerwire.PublishRequest) listenerAnswer {
+	answer := answeredTaken
+	if holder := s.listener.holders[strings.TrimPrefix(request.Topic, notify.RoleTopicPrefix)]; holder != "" {
+		answer.body = fmt.Sprintf(`{"holder":%q}`, holder)
+	}
 	return answer
 }
 
@@ -224,7 +232,9 @@ var refusalRows = []refusalRow{
 
 func queueWorkingArchitectsNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	return queueNotice(t, listener, supervise.StateWorking, "ses_live")
+	runner, id, topic := queueNotice(t, listener, supervise.StateWorking, "ses_live")
+	listener.holds(strings.TrimPrefix(topic, notify.RoleTopicPrefix), "ses_live")
+	return runner, id, topic
 }
 
 func queueReleaseAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
@@ -278,6 +288,34 @@ func targetTakes(t *testing.T, listener *listenerStandIn, service *roleService, 
 		listener.holds(role, launchSession(t, runner, role))
 	}
 	service.holderTakes()
+}
+
+func wantHeldDeliveryFinished(t *testing.T, service *roleService, runner *outbox, row refusalRow, topic, key string) {
+	t.Helper()
+	if !row.heldMessage {
+		return
+	}
+	role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
+	launch, err := runner.heldClaim(t.Context(), nil, claim.Token(role))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var holder string
+	service.read(func() {
+		var answer struct {
+			Holder string `json:"holder"`
+		}
+		if err := json.Unmarshal([]byte(service.outcome[key].body), &answer); err != nil {
+			t.Fatal(err)
+		}
+		holder = answer.Holder
+	})
+	if holder == "" || holder != string(launch.Session) {
+		t.Fatalf("the held send under %s reached %q, want its target %q", key, holder, launch.Session)
+	}
+	if remaining := outboxRowsOfKind(t, runner.pool, launch.Issue, row.kind); remaining != 0 {
+		t.Fatalf("after target delivery %d matching %s rows remain for %s, want no original or successor send", remaining, row.kind, launch.Issue)
+	}
 }
 
 func stoppedLaunch(t *testing.T, runner *outbox, role string) *supervise.Machine {
@@ -495,6 +533,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				if _, kept := outboxRowOf(t, runner.pool, id); kept || !slices.Equal(service.takenKeys(), []string{second}) {
 					t.Fatalf("the row is kept: %t, and the holder took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), second)
 				}
+				wantHeldDeliveryFinished(t, service, runner, row, topic, second)
 			})
 		}
 	}
@@ -552,6 +591,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				if _, kept := outboxRowOf(t, runner.pool, id); kept || !slices.Equal(service.takenKeys(), []string{first}) {
 					t.Fatalf("the row is kept: %t, and the holder took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), first)
 				}
+				wantHeldDeliveryFinished(t, service, runner, row, topic, first)
 			})
 		}
 	}
@@ -589,6 +629,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				if _, kept := outboxRowOf(t, runner.pool, id); kept || !slices.Equal(service.takenKeys(), []string{first}) {
 					t.Fatalf("the row is kept: %t, and the target took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), first)
 				}
+				wantHeldDeliveryFinished(t, service, runner, row, topic, first)
 			})
 		}
 		t.Run(row.name+", refused and then another session holding the role", func(t *testing.T) {
@@ -616,6 +657,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 			if _, kept := outboxRowOf(t, runner.pool, id); kept || !slices.Equal(service.takenKeys(), []string{second}) {
 				t.Fatalf("the row is kept: %t, and the target took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), second)
 			}
+			wantHeldDeliveryFinished(t, service, runner, row, topic, second)
 		})
 		for _, then := range []string{"", " before the daemon stops", " whose own id the next launch resumes",
 			" before a stopped launch with a known target", " before a fresh launch stops without registering"} {
@@ -683,9 +725,16 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 							t.Fatalf("the replacement is %s at generation %d with session %q, want a fresh launch after generation %d",
 								got.State, got.Generation, got.Session, generation)
 						}
+						waitWithoutPublishing("while the replacement launch is still registering")
 						registeredLaunchOn(t, runner, machine, "ses_replacement")
 					}
 					waitWithoutPublishing("while ses_other holds the role instead of the recorded target")
+				}
+				if then == " before a stopped launch with a known target" {
+					held, err := runner.heldClaim(t.Context(), nil, claim.Token(role))
+					if err != nil || held.State != supervise.StateQueued || string(held.Session) != target {
+						t.Fatalf("before target delivery the stopped launch is %+v (%v), want queued with its retained target %s", held, err, target)
+					}
 				}
 				targetTakes(t, listener, service, runner, row, topic)
 				runRowAt(t, runner, id, 5*time.Minute)
@@ -696,8 +745,99 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				if _, kept := outboxRowOf(t, runner.pool, id); kept || !slices.Equal(service.takenKeys(), []string{second}) {
 					t.Fatalf("the row is kept: %t, and the target took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), second)
 				}
+				wantHeldDeliveryFinished(t, service, runner, row, topic, second)
 			})
 		}
+		t.Run(row.name+", registration fails between claim snapshots", func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(answeredTaken)
+			runner, id, topic := row.queue(t, listener)
+			role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
+			machine := stoppedLaunch(t, runner, role)
+			retriedIntoAFreshSession(t, runner, machine)
+			clock := runner.supervisor.deps.Clock.(*hourClock)
+			limit := runner.supervisor.deps.Limits.LaunchFailures
+			expireRegistration := func() {
+				t.Helper()
+				watch, watching := machine.RegistrationWatch()
+				if !watching {
+					t.Fatal("the fresh launch has no registration deadline")
+				}
+				var due time.Time
+				clock.mu.Lock()
+				for _, timer := range clock.timers {
+					if !timer.stopped && !timer.due.After(watch.Deadline) && timer.due.After(due) {
+						due = timer.due
+					}
+				}
+				clock.mu.Unlock()
+				if due.IsZero() {
+					t.Fatal("the registration watch has no armed clock timer")
+				}
+				clock.passTheHold(due)
+				if err := decisionsEnded(t, machine); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for failures := machine.Claim().Budgets.LaunchFailures; failures < limit-1; failures++ {
+				expireRegistration()
+			}
+			initial := machine.Claim()
+			if initial.State != supervise.StateLaunching || initial.Generation == 0 || initial.Session != "" ||
+				initial.Budgets.LaunchFailures != limit-1 {
+				t.Fatalf("before delivery the fresh launch is %+v, want launching without a session and one allowed failure remaining", initial)
+			}
+			service.otherHolds(role, "ses_earlier")
+			runRowAt(t, runner, id, 5*time.Minute)
+			if keys := publishedKeys(listener); len(keys) != 0 || refusalsOf(t, runner.pool, id) != 0 {
+				t.Fatalf("the registering launch published %v and counted %d refusals/takes, want the row retained without a publish or count",
+					keys, refusalsOf(t, runner.pool, id))
+			}
+			for _, statement := range []string{
+				`create table ended_held_send (refusals integer not null)`,
+				`create function keep_ended_held_send() returns trigger language plpgsql as $$
+					begin insert into ended_held_send values (old.refusals); return old; end $$`,
+				fmt.Sprintf(`create trigger keep_ended_held_send before delete on outbox for each row when (old.id = %d)
+					execute function keep_ended_held_send()`, id),
+			} {
+				if _, err := runner.pool.Exec(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			betweenReads := false
+			runner.supervisor.deps.DeliveryWaits = func(held supervise.Claim, _ bool, source string) error {
+				if source != outboxHoldSource(id) || held.Token != initial.Token {
+					return nil
+				}
+				if betweenReads || held.State != supervise.StateLaunching || held.Session != "" {
+					t.Fatalf("between-read callback got %+v after already firing: %t", held, betweenReads)
+				}
+				betweenReads = true
+				expireRegistration()
+				if final := machine.Claim(); final.State != supervise.StateFailed || final.Session != "" ||
+					final.Generation != initial.Generation || final.FailureCause != supervise.CauseNeverRegistered ||
+					final.Budgets.LaunchFailures != limit {
+					t.Fatalf("after the final registration deadline the launch is %+v, want failed without a target session and its launch budget spent", final)
+				}
+				return nil
+			}
+			runRowAt(t, runner, id, 5*time.Minute)
+			if !betweenReads {
+				t.Fatal("delivery did not reach the callback between its claim snapshots")
+			}
+			if keys := publishedKeys(listener); len(keys) != 0 || len(service.takenKeys()) != 0 {
+				t.Fatalf("the final failed launch published %v and delivered %v; want no HTTP publication or take", keys, service.takenKeys())
+			}
+			if remaining := outboxRowsOfKind(t, runner.pool, initial.Issue, row.kind); remaining != 0 {
+				t.Fatalf("the final failed launch left %d matching %s rows, want the send ended undelivered with no successor", remaining, row.kind)
+			}
+			var ended, counted int
+			if err := runner.pool.QueryRow(t.Context(), `select count(*), coalesce(sum(refusals), 0) from ended_held_send`).
+				Scan(&ended, &counted); err != nil || ended != 1 || counted != 0 {
+				t.Fatalf("terminal settlement ended %d rows with %d refusals/takes (%v), want one undelivered row and no count", ended, counted, err)
+			}
+		})
 	}
 	t.Run("an architect's notice, a 404 whose body is cut off", func(t *testing.T) {
 		t.Parallel()
@@ -917,6 +1057,10 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		service := listener.answersAsRoleService(answeredTaken)
 		service.holderTakes()
 		runner, source, topic := queueWorkingArchitectsNotice(t, listener)
+		if _, err := runner.pool.Exec(ctx, `update outbox set created_at = $2 where id = $1`,
+			source, time.UnixMicro(1797665400123455).UTC()); err != nil {
+			t.Fatal(err)
+		}
 		original := claimedRow(t, runner, source)
 		decoded, err := record.DecodeOutboxPayload(original)
 		if err != nil {
@@ -940,15 +1084,176 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		var count int
 		var first []byte
 		var resendOf int64
-		if err := runner.pool.QueryRow(ctx, `select created_at, refusals, first_publish, (payload->>'resend_of')::bigint
-			from outbox where id = $1`, copied).Scan(&at, &count, &first, &resendOf); err != nil {
+		var marked bool
+		if err := runner.pool.QueryRow(ctx, `select created_at, refusals, first_publish, (payload->>'resend_of')::bigint,
+			exists (select 1 from processed_events where source = $2 and event_id = $3)
+			from outbox where id = $1`, copied, record.LegacyNoticeCopySource, strconv.FormatInt(copied, 10)).
+			Scan(&at, &count, &first, &resendOf, &marked); err != nil {
 			t.Fatal(err)
 		}
-		if copied == source || at.IsZero() || count != 0 || first != nil || resendOf != source {
-			t.Fatalf("legacy copy %d: created_at %s, refusals %d, saved publication %s, resend_of %d; want a new unpublished row copying %d",
-				copied, at, count, first, resendOf, source)
+		if copied == source || at.UnixMicro() <= 0 || count != 0 || first != nil || resendOf != source || !marked {
+			t.Fatalf("legacy copy %d: created_at %s, refusals %d, saved publication %s, resend_of %d, own origin mark %t; want a new marked unpublished row copying %d",
+				copied, at, count, first, resendOf, marked, source)
 		}
 		return listener, service, runner, source, copied, key
+	}
+	for _, path := range []string{"exception-report", "saved-id-only receipt_timeout"} {
+		for _, pending := range []bool{false, true} {
+			t.Run("an inherited "+path+" copy, source pending "+strconv.FormatBool(pending), func(t *testing.T) {
+				t.Parallel()
+				listener := newListenerStandIn(t, 0, "")
+				service := listener.answersAsRoleService(answeredTaken)
+				service.holderTakes()
+				runner, source, topic := queueWorkingArchitectsNotice(t, listener)
+				sourceAt := time.UnixMicro(1797665400123456).UTC()
+				if _, err := runner.pool.Exec(ctx, `update outbox set created_at = $2 where id = $1`, source, sourceAt); err != nil {
+					t.Fatal(err)
+				}
+				original := claimedRow(t, runner, source)
+				decoded, err := record.DecodeOutboxPayload(original)
+				if err != nil {
+					t.Fatal(err)
+				}
+				notice := decoded.(record.Notice)
+				legacy := fmt.Sprintf("legion-outbox:%d", source)
+				payload, err := json.Marshal(notice)
+				if err != nil {
+					t.Fatal(err)
+				}
+				first := record.FirstPublish{DedupeKey: legacy, Message: noticeSummary(notice.Kind, original.Issue), Payload: string(payload)}
+				if _, err := listener.publisher.Publish(ctx, topic, first.Message, json.RawMessage(first.Payload), legacy); err != nil {
+					t.Fatalf("deliver the original id-only publication: %v", err)
+				}
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := runner.records.KeepFirstPublish(ctx, tx, source, original.LeaseToken, first, nil); err != nil {
+						return err
+					}
+					return runner.records.HoldOutbox(ctx, tx, source, original.LeaseToken, runner.now(), "the source awaits its saved-publication replay")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				replaySource := func() {
+					t.Helper()
+					runRowAt(t, runner, source, 5*time.Minute)
+					sent := listener.publishes()
+					if len(sent) != 2 || sent[1].DedupeKey != legacy || sent[1].Message != first.Message ||
+						sent[1].Payload == nil || *sent[1].Payload != first.Payload ||
+						!slices.Equal(service.takenKeys(), []string{legacy}) {
+						t.Fatalf("the source replayed %+v and delivered %v; want its complete saved id-only publication and no new delivery", sent, service.takenKeys())
+					}
+					if _, kept := outboxRowOf(t, runner.pool, source); kept {
+						t.Fatal("the source stayed queued after its saved id-only publication replayed")
+					}
+				}
+				if !pending {
+					replaySource()
+				}
+				notice.ResendOf, notice.Resends = source, 1
+				copyRow := mustOutboxRow(t, original.Issue, notice, runner.now())
+				if path == "saved-id-only receipt_timeout" {
+					copyRow.CreatedAt = original.CreatedAt
+				}
+				var copied int64
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					copied, err = runner.records.EnqueueID(ctx, tx, copyRow)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				copyAt := rowCreatedAt(t, runner.pool, copied)
+				if copied <= source || copyAt.UnixMicro() <= 0 ||
+					(path == "exception-report" && copyAt.Equal(sourceAt)) ||
+					(path == "saved-id-only receipt_timeout" && !copyAt.Equal(sourceAt)) {
+					t.Fatalf("%s inherited copy %d at %s from source %d at %s has the wrong physical identity", path, copied, copyAt, source, sourceAt)
+				}
+				wantUnpublished := func() {
+					t.Helper()
+					var marked bool
+					var saved, storedPayload []byte
+					var count int
+					if err := runner.pool.QueryRow(ctx, `select first_publish, payload, refusals,
+						exists (select 1 from processed_events where source = $2 and event_id = $3)
+						from outbox where id = $1`, copied, record.LegacyNoticeCopySource, strconv.FormatInt(copied, 10)).
+						Scan(&saved, &storedPayload, &count, &marked); err != nil {
+						t.Fatal(err)
+					}
+					if saved != nil || count != 0 || marked || !rowCreatedAt(t, runner.pool, copied).Equal(copyAt) {
+						t.Fatalf("inherited copy saved %s, counts %d refusals, has origin mark %t; want no publication or mark, count zero and stable physical timestamp", saved, count, marked)
+					}
+					requireSameJSONB(t, runner.pool, storedPayload, copyRow.Payload)
+				}
+				wantUnpublished()
+				if pending {
+					runRowAt(t, runner, copied, 5*time.Minute)
+					var lastError string
+					if err := runner.pool.QueryRow(ctx, `select last_error from outbox where id = $1`, copied).Scan(&lastError); err != nil ||
+						!strings.Contains(lastError, fmt.Sprintf("waits behind its row %d", source)) {
+						t.Fatalf("the inherited copy left last_error %q (%v), want it waiting behind source row %d", lastError, err, source)
+					}
+					if keys := publishedKeys(listener); !slices.Equal(keys, []string{legacy}) {
+						t.Fatalf("the inherited copy published %v while its source was pending, want only the original id-only attempt", keys)
+					}
+					wantUnpublished()
+					replaySource()
+					wantUnpublished()
+				}
+				timed := fmt.Sprintf("legion-outbox:%d:%d", source, copyAt.UnixMicro())
+				service.answer(answeredUnreadTake)
+				runRowAt(t, runner, copied, 5*time.Minute)
+				if keys := publishedKeys(listener); !slices.Equal(keys, []string{legacy, legacy, timed}) ||
+					!slices.Equal(service.takenKeys(), []string{legacy, timed}) {
+					t.Fatalf("inherited first send used %v and delivered %v; want exact timed key %s and two actual deliveries", keys, service.takenKeys(), timed)
+				}
+				var saved []byte
+				var count int
+				if err := runner.pool.QueryRow(ctx, `select first_publish, refusals from outbox where id = $1`, copied).Scan(&saved, &count); err != nil {
+					t.Fatal(err)
+				}
+				var pin record.FirstPublish
+				if err := json.Unmarshal(saved, &pin); err != nil || pin.DedupeKey != timed || count != 0 {
+					t.Fatalf("inherited unread delivery saved %s and count %d (%v), want its timed publication and zero refusals", saved, count, err)
+				}
+				firstCopy := listener.publishes()[2]
+				if pin.Message != firstCopy.Message || firstCopy.Payload == nil || pin.Payload != *firstCopy.Payload {
+					t.Fatalf("inherited unread delivery saved %+v, want complete HTTP publication %+v", pin, firstCopy)
+				}
+				runner = restarted(runner)
+				runner.failFinish = func(record.OutboxRow) error {
+					return errors.New("the inherited delivery's settlement did not commit")
+				}
+				service.holderTakes()
+				runRowAt(t, runner, copied, 5*time.Minute)
+				var samePin bool
+				var storedAt time.Time
+				if err := runner.pool.QueryRow(ctx, `select first_publish = $2::jsonb, refusals, created_at from outbox where id = $1`,
+					copied, string(saved)).Scan(&samePin, &count, &storedAt); err != nil || !samePin || count != 0 || !storedAt.Equal(copyAt) {
+					t.Fatalf("inherited restart retained pin %t, count %d and timestamp %s (%v), want the same pin, zero count and %s", samePin, count, storedAt, err, copyAt)
+				}
+				retry := listener.publishes()[3]
+				if retry.DedupeKey != pin.DedupeKey || retry.Message != pin.Message || retry.Payload == nil || *retry.Payload != pin.Payload ||
+					!slices.Equal(service.takenKeys(), []string{legacy, timed}) {
+					t.Fatalf("inherited restart sent %+v and delivered %v, want the whole timed publication unchanged with no additional delivery", retry, service.takenKeys())
+				}
+				runner = restarted(runner)
+				service.answer(refusedUnclaimed)
+				runRowAt(t, runner, copied, 5*time.Minute)
+				if err := runner.pool.QueryRow(ctx, `select first_publish, refusals, created_at from outbox where id = $1`, copied).
+					Scan(&saved, &count, &storedAt); err != nil || saved != nil || count != 1 || !storedAt.Equal(copyAt) {
+					t.Fatalf("inherited refusal left pin %s, count %d and timestamp %s (%v), want no pin, count one and %s", saved, count, storedAt, err, copyAt)
+				}
+				runner = restarted(runner)
+				service.holderTakes()
+				runRowAt(t, runner, copied, 5*time.Minute)
+				if keys := publishedKeys(listener); !slices.Equal(keys, []string{legacy, legacy, timed, timed, timed, timed + ":r1"}) ||
+					!slices.Equal(service.takenKeys(), []string{legacy, timed, timed + ":r1"}) {
+					t.Fatalf("inherited retry keys %v and deliveries %v, want a stable timed base and :r1 only after its recorded refusal", keys, service.takenKeys())
+				}
+				if _, kept := outboxRowOf(t, runner.pool, copied); kept {
+					t.Fatal("the inherited copy stayed queued after its counted delivery")
+				}
+			})
+		}
 	}
 	for _, gap := range incompleteSavedPublicationCases {
 		for _, callerHasPin := range []bool{false, true} {
@@ -1193,6 +1498,10 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 			if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, key}) || !slices.Equal(service.takenKeys(), []string{key}) {
 				t.Fatalf("HTTP keys %v and deliveries %v; want the unknown legacy attempt retried unchanged", keys, service.takenKeys())
 			}
+			sent := listener.publishes()
+			if sent[2].Message != first.Message || sent[2].Payload == nil || *sent[2].Payload != first.Payload {
+				t.Fatalf("the restarted legacy copy replayed %+v, want saved summary %q and payload %s", sent[2], first.Message, first.Payload)
+			}
 		})
 	}
 	t.Run("a legacy copy after first and second recorded refusals", func(t *testing.T) {
@@ -1275,6 +1584,10 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 			listener, service, runner, source, copied, key := legacyCopy(t)
 			at := runner.now().Add(5 * time.Minute)
 			runner.now = func() time.Time { return at }
+			if _, err := runner.pool.Exec(ctx, `update outbox set created_at = $2 where id = $1`,
+				copied, time.UnixMicro(1797665400123456).UTC()); err != nil {
+				t.Fatal(err)
+			}
 			row := claimedRow(t, runner, copied)
 			if row.ID == source || row.CreatedAt.UnixMicro() <= 0 || row.FirstPublish != nil {
 				t.Fatalf("legacy running row %+v, original row %d; want a distinct unpublished physical row with positive created_at", row, source)
@@ -1328,14 +1641,83 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 				t.Fatalf("legacy receipt_timeout copy %d: resend_of %d, resends %d, reason %q, refusals %d, saved %s, own origin mark %t; want a new unpublished legacy copy of original row %d and its saved instructions",
 					again, resendOf, resends, reason, count, saved, marked, source)
 			}
-			service.holderTakes()
-			runRowAt(t, restarted(runner), again, 5*time.Minute)
+			copyAt := rowCreatedAt(t, runner.pool, again)
+			if copyAt.UnixMicro() <= 0 || copyAt.Equal(row.CreatedAt) || copyAt.UnixMicro() == 1797665400123455 {
+				t.Fatalf("the further physical copy has created_at %s, want a positive timestamp distinct from running row %d at %s", copyAt, copied, row.CreatedAt)
+			}
+			service.answer(answeredBusDown)
+			runner = restarted(runner)
+			runRowAt(t, runner, again, 5*time.Minute)
 			if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, key}) {
 				t.Fatalf("legacy receipt_timeout HTTP keys %v; want the further copy's first send under saved id-only key %s for original row %d, not running row %d or its created_at %s",
 					keys, key, source, copied, row.CreatedAt)
 			}
-			if _, kept := outboxRowOf(t, runner.pool, again); kept || !slices.Equal(service.takenKeys(), []string{key}) {
-				t.Fatalf("the further legacy copy is kept: %t, and the holder took %v; want the row finished and the original attempt taken once", kept, service.takenKeys())
+			if err := runner.pool.QueryRow(ctx, `select first_publish, refusals, created_at from outbox where id = $1`, again).
+				Scan(&saved, &count, &at); err != nil {
+				t.Fatal(err)
+			}
+			var pin record.FirstPublish
+			if err := json.Unmarshal(saved, &pin); err != nil || pin.DedupeKey != key || count != 0 || !at.Equal(copyAt) {
+				t.Fatalf("the further copy after its unknown answer saved %s, count %d, timestamp %s (%v); want its id-only publication, stable timestamp and no refusal",
+					saved, count, at, err)
+			}
+			sent = listener.publishes()
+			if pin.Message != sent[2].Message || sent[2].Payload == nil || pin.Payload != *sent[2].Payload {
+				t.Fatalf("the unknown further copy saved %+v, want the complete first HTTP attempt %+v", pin, sent[2])
+			}
+			runner = restarted(runner)
+			runner.failFinish = func(record.OutboxRow) error {
+				return errors.New("the delivered copy's settlement did not commit")
+			}
+			service.holderTakes()
+			runRowAt(t, runner, again, 5*time.Minute)
+			sent = listener.publishes()
+			if len(sent) != 4 || sent[3].DedupeKey != key || sent[3].Message != pin.Message ||
+				sent[3].Payload == nil || *sent[3].Payload != pin.Payload || !slices.Equal(service.takenKeys(), []string{key}) {
+				t.Fatalf("the unknown further copy replayed %+v and delivered %v; want its complete id-only publication and no second delivery", sent, service.takenKeys())
+			}
+			runner = restarted(runner)
+			service.answer(refusedUnclaimed)
+			runRowAt(t, runner, again, outboxLease+time.Second)
+			var refusedAt time.Time
+			if err := runner.pool.QueryRow(ctx, `select refusals, first_publish, created_at from outbox where id = $1`, again).
+				Scan(&count, &saved, &refusedAt); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 || saved != nil || !refusedAt.Equal(copyAt) {
+				t.Fatalf("the further copy's first refusal left count %d, pin %s and created_at %s; want count 1, cleared pin and stable %s", count, saved, refusedAt, copyAt)
+			}
+			runner = restarted(runner)
+			service.holderTakes()
+			next := fmt.Sprintf("legion-outbox:%d:%d:r1", source, copyAt.UnixMicro())
+			runner.failFinish = func(record.OutboxRow) error {
+				return errors.New("the counted delivery's settlement did not commit")
+			}
+			runRowAt(t, runner, again, 5*time.Minute)
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, key, key, key, next}) {
+				t.Fatalf("the further legacy copy sent %v; want id-only retries followed by original row %d with its own stable timestamp under %s", keys, source, next)
+			}
+			if _, kept := outboxRowOf(t, runner.pool, again); !kept || !slices.Equal(service.takenKeys(), []string{key, next}) ||
+				refusalsOf(t, runner.pool, again) != 1 || !rowCreatedAt(t, runner.pool, again).Equal(copyAt) {
+				t.Fatalf("the further legacy copy is kept: %t, and the holder took %v; want its delivered :r1 attempt retained with count one and its own stable timestamp", kept, service.takenKeys())
+			}
+			runner = restarted(runner)
+			service.answer(refusedGone)
+			runRowAt(t, runner, again, outboxLease+time.Second)
+			if err := runner.pool.QueryRow(ctx, `select refusals, first_publish, created_at from outbox where id = $1`, again).
+				Scan(&count, &saved, &refusedAt); err != nil || count != 2 || saved != nil || !refusedAt.Equal(copyAt) {
+				t.Fatalf("the further copy's second refusal left count %d, pin %s and created_at %s (%v); want count two, no pin and stable %s",
+					count, saved, refusedAt, err, copyAt)
+			}
+			runner = restarted(runner)
+			service.holderTakes()
+			last := fmt.Sprintf("legion-outbox:%d:%d:r2", source, copyAt.UnixMicro())
+			runRowAt(t, runner, again, 5*time.Minute)
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, key, key, key, next, next, last}) {
+				t.Fatalf("the further copy after another recorded refusal sent %v, want its stable timed base through %s", keys, last)
+			}
+			if _, kept := outboxRowOf(t, runner.pool, again); kept || !slices.Equal(service.takenKeys(), []string{key, next, last}) {
+				t.Fatalf("the further legacy copy is kept: %t, and the holder took %v; want its final counted delivery settled", kept, service.takenKeys())
 			}
 		})
 		t.Run("a saved legacy-copy publication across rollback and upgrade, caller has pin "+strconv.FormatBool(callerHasPin), func(t *testing.T) {
@@ -1615,14 +1997,17 @@ func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			listener := newListenerStandIn(t, http.StatusOK, `{}`)
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(answeredTaken)
 			runner, id, topic := row.queue(t, listener)
 			want := record.AfterRefusals(publishKey(t, runner.pool, id), 3)
 			stored(t, runner, id)
+			targetTakes(t, listener, service, runner, row, topic)
 			runRowAt(t, runner, id, 0)
 			if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != want {
 				t.Fatalf("publishes = %+v, want the row's one publish to %s under %s", published, topic, want)
 			}
+			wantHeldDeliveryFinished(t, service, runner, row, topic, want)
 		})
 	}
 	t.Run("the state lane's message", func(t *testing.T) {

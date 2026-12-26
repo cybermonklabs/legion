@@ -17,22 +17,33 @@ body: |-
   `legion-outbox:<id>:<created_at>:r<n>`, and `legion-update-ask:<claim>:<row>:<created_at>:r<n>`.
   A question the answer loop forwards to its running agent counts its refused forwards the same
   way (`answer_questions.forward_refusals`) and goes out again under `legion-answer:<id>:r<n>`.
-  A merge-queue removal or conflict notice waits until its launch records a target session,
-  including after a fresh launch stops before registration. A queued claim with a retained target
-  session still receives the notice. It goes out only while the listener names no other session
-  the role's holder, so an earlier launch's session whose stop has not landed no longer takes it.
+  A merge-queue removal or conflict notice checks its final claim snapshot for a target session,
+  including when a fresh launch stops or exhausts its registration failures before recording one.
+  A queued claim with a retained target session still receives the notice. It goes out only while
+  the listener names no other session the role's holder, so an earlier launch's session whose stop
+  has not landed no longer takes it.
   Where the holder changes between that read and the
   publish and another session takes it, the take is counted once and the row waits while the
   listener names a session other than the launch's, then goes out under the counted key. Every
   other retry sends the key its last attempt sent: no answer at all, an answer whose body cannot be
-  read, a 401, a 421, a 5xx, a 504 and a retry of a settlement after the listener took the send. A
-  notice copy queued again after a failed forward goes out under the key of the attempt whose
-  forward failed: the re-hold reads that key's row, created_at where present and count itself,
-  whoever queues the copy, and refuses a key it cannot read with an error naming it, writing
-  nothing. A legacy id-only copy enqueued by this release records its origin atomically with
+  read, a 401, a 421, a 5xx, a 504 and a retry of a settlement after the listener took the send.
+  Except for older-release unmarked copies with no saved publication, a notice copy queued again
+  after a failed forward goes out under the key of the attempt whose forward failed: the re-hold
+  reads that key's row, created_at where present and count itself, whoever queues the copy, and
+  refuses a key it cannot read with an error naming it, writing nothing.
+  A legacy id-only copy enqueued by this release records its origin atomically with
   enqueue under a dedicated processed_events source, keyed by its physical row, not in Notice
   JSON. It keeps that exact key through unknown retries and restarts until its first recorded
   refusal; its later keys name the original row, the copy's stable created_at and count.
+  An architect-notice copy an older release queued before upgrade or during a permitted rollback,
+  with neither an origin mark nor any saved publication, starts under
+  `legion-outbox:<original row>:<physical copy created_at>`. Both old paths qualify: a listener
+  exception report and a saved id-only publication answered 504 receipt_timeout.
+  The daemon does not recover its key from a surviving source record; the original id-only
+  publication and the inherited timed copy can deliver the same notice twice.
+  The population is unmeasured, and recovery is not proved impossible. This first-copy limitation
+  changes neither new marked copies nor complete saved replay, incomplete-record preservation,
+  later refusal/unknown-outcome retries or the rollback floor.
   A complete saved publication always supplies its saved key, message and payload together,
   including notice-key retention and controller read-back, even if a different candidate was
   composed before the store returned the saved publication. A decoded saved record missing its
