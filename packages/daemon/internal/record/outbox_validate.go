@@ -645,9 +645,6 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	if count < 1 {
 		return fmt.Errorf("an intake-gave-up notice counts one give-up or more, not %d", count)
 	}
-	if most := min(count, giveUpNoticeNames); len(giveUps) < 1 || len(giveUps) > most {
-		return fmt.Errorf("an intake-gave-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
-	}
 	for _, giveUp := range giveUps {
 		if giveUp.ID <= 0 {
 			return fmt.Errorf("an intake-gave-up notice names each give-up by its positive record id, not %d", giveUp.ID)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -371,11 +372,13 @@ func closeProductionLookTree(t *testing.T, r *builderRig, key string) {
 
 func wantOneHeldNotice(t *testing.T, r *builderRig, check record.ProductionCheck) {
 	t.Helper()
-	var notices int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
+	var architect, controller int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) filter (where kind = 'notice'),
+		count(*) filter (where kind = 'controller_notice')
+		from outbox where issue = $1
 		and payload->>'kind' = 'production-check-held' and payload->>'role' = $2`,
-		check.Issue, string(check.Role)).Scan(&notices); err != nil || notices != 1 {
-		t.Fatalf("the held check queued %d held notices for %s (%v); want one", notices, check.Role, err)
+		check.Issue, string(check.Role)).Scan(&architect, &controller); err != nil || architect != 1 || controller != 0 {
+		t.Fatalf("the held check queued %d architect and %d controller notices for %s (%v); want one architect notice", architect, controller, check.Role, err)
 	}
 }
 
@@ -512,6 +515,42 @@ func TestProductionLookHoldsWhenNothingCanReplaceItsPod(t *testing.T) {
 	})
 }
 
+func TestAHeldProductionCheckReachesItsArchitect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		live bool
+	}{{"live architect", true}, {"vacant architect on a lingering tree", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBuilderRig(t)
+			issue := checkRoot()
+			r.put(issue)
+			r.openTree(issue.Key)
+			r.sup.store = r.st
+			r.sup.deps.Runtime = podFacts{lacks: map[claim.Role]string{claim.RoleTester: "old-pod"}}.over(r.rt)
+			listener := newControllerRoleListener()
+			if tc.live {
+				architect := r.live(issue.Key, issue.Key, claim.RoleArchitect)
+				r.admitClaims(architect)
+				r.restoreClaims()
+				listener.answer(architect.Session, notify.StateLive)
+			}
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			clock := func() time.Time { return now }
+			engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, quietLogger(), workflowtest.Core)
+			r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock
+			check := openCheck(issue, "a1b2c3d4")
+			check.Role, check.LookOpen, check.WakeAt, check.BoundAt = claim.RoleTester, false, &now, now.Add(6*time.Hour)
+			putProductionCheck(t, r.pool, r.records, check)
+			runProductionLookWake(t, r, check)
+			r.run()
+			wantOneHeldNotice(t, r, check)
+			assertArchitectFaultAccepted(t, r.runner, listener, issue.Key, "production-check-held",
+				"notifications.role.legion-legion-legion-208-architect", "acme/widgets#42", !tc.live)
+		})
+	}
+}
+
 func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
 	t.Helper()
 	r := newBuilderRig(t)
@@ -564,8 +603,8 @@ func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
 		if got := readCheckOpenedAt(t, r.pool, r.records, check); !got.LookOpen {
 			t.Fatal("the temporarily unread pod ended the current look")
 		}
-		if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 1 {
-			t.Fatalf("the temporarily unread pod queued %d ordinary wait notices; want one", len(notices))
+		if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 0 {
+			t.Fatalf("the temporarily unread pod queued %d ordinary wait notices; want none", len(notices))
 		}
 		return
 	}

@@ -1,11 +1,8 @@
 package daemon
 
 import (
-	"maps"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -33,41 +30,7 @@ func heldRoundRig(t *testing.T, suspendedBy supervise.SuspendSource) *podUpdateR
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("at the bound %s ReplacePod was called %d times under a %s suspension", podUpdateBound, len(calls), suspendedBy)
 	}
-	wantNoRefusedNotice(t, rig)
 	return rig
-}
-
-func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
-	r.t.Helper()
-	registerProjectControllerAs(r.t, r.pool.Config().ConnString(), podUpdateProject, "ses_controller")
-	listener := &holderPublisher{}
-	listener.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: r.pool, records: r.records, notices: listener, supervisor: r.sup,
-		project: podUpdateProject, dispatchProject: "LEGION", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
-		for _, row := range r.rows(kind) {
-			row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-			if err := runner.execute(r.ctx, row); err != nil {
-				r.t.Fatalf("run the %s row %d: %v", kind, row.ID, err)
-			}
-		}
-	}
-	_, delivered := listener.snapshot()
-	byTopic := map[string][]record.Notice{}
-	for _, published := range delivered {
-		if notice, ok := published.payload.(record.Notice); ok && notice.Kind == record.UpdateStalledNotice {
-			byTopic[published.topic] = append(byTopic[published.topic], notice)
-		}
-	}
-	return byTopic
-}
-
-func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.Notice {
-	t.Helper()
-	if len(told) != 1 || len(told[topic]) != 1 {
-		t.Fatalf("the update-stalled notices were published on %v, want one, on %s alone", slices.Sorted(maps.Keys(told)), topic)
-	}
-	return told[topic][0]
 }
 
 func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T) {
@@ -86,12 +49,16 @@ func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T
 			if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
 				t.Fatalf("the sweep wrote %d architect notices, want none: the round's one hold is the %s's", len(rows), tc.by)
 			}
-			notice := toldOn(t, rig.stallDelivery(), controllerRoleTopic)
-			if !strings.Contains(notice.Reason, tc.words) {
-				t.Errorf("the controller's notice says %q, want it to say %q", notice.Reason, tc.words)
+			stalls := rig.stalls()
+			if len(stalls) != 1 {
+				t.Fatalf("at the bound the stall was logged %d times, want once: %+v", len(stalls), stalls)
 			}
-			wantWaiting(t, record.ControllerNotice(notice),
+			if !strings.Contains(stalls[0].Reason, tc.words) {
+				t.Errorf("the stall says %q, want it to say %q", stalls[0].Reason, tc.words)
+			}
+			wantWaiting(t, stalls[0],
 				map[claim.Role]bool{claim.RoleArchitect: false, claim.RoleImplementer: false, claim.RoleTester: true})
+			rig.wantRoundTold(podUpdateRound, claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester)
 		})
 	}
 }

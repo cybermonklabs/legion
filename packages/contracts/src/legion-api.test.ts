@@ -1738,12 +1738,17 @@ test("the pod release records are read with every field optional and each word a
     confirmations: [{ caller: { kind: "a_later_caller" }, usedAct: "a_later_act" }],
   };
   expect(LegionPodReleaseRecordsResponse.parse(later)).toEqual(later);
+  const historical = {
+    observations: [{ controllerNotice: { outboxId: 900002, outcome: "delivered" } }],
+  };
+  expect(LegionPodReleaseRecordsResponse.parse(historical)).toEqual(historical);
   for (const wrong of [
     { observations: [{ podUid: "" }] },
     { observations: [{ observedAt: "not a time" }] },
     { observations: [{ lastReadAt: "not a time" }] },
     { observations: [{ lastEvidence: "one line" }] },
     { observations: [{ architectNotice: { outboxId: 0 } }] },
+    { observations: [{ controllerNotice: { outboxId: 0 } }] },
     { confirmations: [{ id: "3" }] },
     { confirmations: [{ confirmedBy: "" }] },
     { confirmations: [{ startedRow: -1 }] },

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -110,70 +109,4 @@ func TestATickReconcilesAndWakesNobody(t *testing.T) {
 
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	assertArchitectEntry(t, pool, root, 1)
-}
-
-func tellOfProviderErrors(t *testing.T, pool *pgxpool.Pool, admission *Admission, issue string, role claim.Role) {
-	t.Helper()
-	ctx := context.Background()
-	notice := record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: role,
-		Reason: "6 turns in a row ended in a provider error"}
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return admission.TellController(ctx, tx, notice, issue)
-	}); err != nil {
-		t.Fatalf("tell the controller of %s's %s provider errors: %v", issue, role, err)
-	}
-}
-
-func TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	registerController(t, pool)
-	notice := func(issue string, role claim.Role) effect {
-		return effect{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{
-			Kind: record.ProviderErrorsNotice, Role: role,
-			Reason: "6 turns in a row ended in a provider error"}}
-	}
-
-	tellOfProviderErrors(t, pool, admission, "LEGION-209", claim.RoleImplementer)
-	tellOfProviderErrors(t, pool, admission, "LEGION-210", claim.RoleImplementer)
-	tellOfProviderErrors(t, pool, admission, "LEGION-209", claim.RoleArchitect)
-	tellOfProviderErrors(t, pool, admission, "LEGION-209", claim.RoleImplementer)
-
-	assertControllerNotices(t, pool, []effect{
-		notice("LEGION-209", claim.RoleImplementer),
-		notice("LEGION-210", claim.RoleImplementer),
-		notice("LEGION-209", claim.RoleArchitect),
-	})
-}
-
-func TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	registerController(t, pool)
-	const keyed = claim.Token("legion-legion-legion-209-implementer")
-	notice := func(named claim.Token) record.ControllerNotice {
-		return record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Claim: named,
-			Reason: "6 turns in a row ended in a provider error"}
-	}
-	tell := func(named claim.Token) {
-		t.Helper()
-		ctx := context.Background()
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return admission.TellController(ctx, tx, notice(named), "LEGION-209")
-		}); err != nil {
-			t.Fatalf("tell the controller of the provider errors of the claim named %q: %v", named, err)
-		}
-	}
-
-	tell(keyed)
-	tell("")
-	tell(keyed)
-	tell("")
-
-	assertControllerNotices(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-209", payload: notice(keyed)},
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-209", payload: notice("")},
-	})
 }

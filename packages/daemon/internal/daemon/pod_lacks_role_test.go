@@ -378,62 +378,26 @@ func (r *lacksRoleRig) wantStartWaits(row int64) {
 	}
 }
 
-func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
-	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
-		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice))
-	if err != nil {
-		r.t.Fatalf("read the controller's notices of %s: %v", r.issue, err)
-	}
-	defer rows.Close()
-	var notices []record.ControllerNotice
-	for rows.Next() {
-		var payload []byte
-		var notice record.ControllerNotice
-		if err := rows.Scan(&payload); err != nil {
-			r.t.Fatal(err)
-		}
-		if err := json.Unmarshal(payload, &notice); err != nil {
-			r.t.Fatalf("decode a notice of %s: %v", r.issue, err)
-		}
-		notices = append(notices, notice)
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatal(err)
-	}
-	return notices
-}
-
-func (r *lacksRoleRig) wantToldOnce(what string) {
-	r.t.Helper()
-	notices := r.podWaitNotices()
-	if len(notices) != 1 {
-		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
-	}
-	if notices[0].Role != checkerRole {
-		r.t.Errorf("%s: the notice is of %q, want the checker", what, notices[0].Role)
-	}
-	for _, named := range []string{string(checkerRole), r.issue, r.pod} {
-		if !strings.Contains(notices[0].Reason, named) {
-			r.t.Errorf("%s: the notice %q does not name %s", what, notices[0].Reason, named)
-		}
-	}
-}
-
-func (r *lacksRoleRig) awaitTold(what string) {
-	r.t.Helper()
-	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
-		_, gone := r.pods.podOf(r.issue)
-		r.t.Fatalf("%s: %s of sweeps told the controller nothing of the checker's wait on %s, and the wait did not end (pod taken: %t); %s; %s",
-			what, lacksRoleBound, r.pod, gone, r.standing(r.checker()), r.standing(r.implementer()))
-	}
-}
-
 func (r *lacksRoleRig) wantToldNothing(what string) {
 	r.t.Helper()
-	if notices := r.podWaitNotices(); len(notices) != 0 {
-		r.t.Fatalf("%s: the controller was told %+v, want nothing: a round ends the wait", what, notices)
+	if n := r.count(`select count(*) from outbox where kind = $1 and issue = $2`, string(record.OutboxKindControllerNotice), r.issue); n != 0 {
+		r.t.Fatalf("%s: the outbox holds %d controller rows of %s, want none: the daemon queues the controller no notice", what, n, r.issue)
 	}
+}
+
+func (r *lacksRoleRig) wantNoRoundWhile(what string) {
+	r.t.Helper()
+	r.awaitFullSweep()
+	if c := r.claim(r.implementer()); c.UpdateRound != "" {
+		r.t.Fatalf("%s: the implementer records round %q, want none while the pod is kept", what, c.UpdateRound)
+	}
+	if _, gone := r.pods.podOf(r.issue); gone || r.replacedPods(r.issue) != 0 {
+		r.t.Fatalf("%s: the pod was replaced, want it kept", what)
+	}
+	if refused := r.pods.refusalsOf(r.checker()); len(refused) != 0 {
+		r.t.Fatalf("%s: the checker's launches were refused naming %v, want its start still waiting and no launch tried", what, refused)
+	}
+	r.wantToldNothing(what)
 }
 
 func (r *lacksRoleRig) awaitRound(why string) {
@@ -554,11 +518,9 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 			t.Fatal("the resume ended the pod's hold, want it standing until the implementer is ready: the pause owes it a launch in the pod")
 		}
 		r.wantStartWaits(row)
-		r.awaitTold("the hold of the ended pause keeps the pod")
-		r.awaitFullSweep()
-		r.wantToldOnce("the hold of the ended pause keeps the pod")
-		if _, gone := r.pods.podOf(r.issue); gone {
-			t.Fatal("the pod was replaced while the hold of the ended pause stands")
+		r.wantNoRoundWhile("the hold of the ended pause keeps the pod")
+		if !r.openPodHold(r.issue) {
+			t.Fatal("the hold of the ended pause ended while the implementer owed a launch in the pod")
 		}
 
 		r.awaitLaunch(r.implementer(), 1)
@@ -569,7 +531,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.replacedAtTheBound("the start's wait after the pause")
 		r.wantCheckerStarted("the start's wait after the pause")
 		r.wantNoChargedLaunch()
-		r.wantToldOnce("the round that ended the wait")
+		r.wantToldNothing("the round that ended the wait")
 	})
 	t.Run("an idle release", func(t *testing.T) {
 		t.Parallel()
@@ -602,12 +564,8 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.await("the round to read the work and keep the pod", func() bool {
 			return r.count(`select count(*) from idle_release_declines where issue = $1`, r.issue) > 0
 		})
-		r.awaitTold("the decline holds back the round")
-		r.awaitFullSweep()
-		r.wantToldOnce("the decline holds back the round")
-		if _, gone := r.pods.podOf(r.issue); gone || r.replacedPods(r.issue) != 0 {
-			t.Fatal("the pod was replaced while its workspace holds work origin does not hold")
-		}
+		r.await("the round to end with the decline", func() bool { return r.claim(r.implementer()).UpdateRound == "" })
+		r.wantNoRoundWhile("the decline holds back the round")
 
 		r.rt.ScriptWorkspaceWork(r.issue, runtime.WorkspaceWork{})
 		r.clock.advance(time.Minute)

@@ -387,7 +387,6 @@ go_test(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/signals",
         "//packages/daemon/internal/store",
-        "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testpg",

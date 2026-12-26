@@ -457,30 +457,6 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 	return nil
 }
 
-func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
-	session, err := a.store.ControllerSession(ctx, tx, a.project)
-	if err != nil || session == "" {
-		return false, err
-	}
-	of, from, named := "", claim.Role(""), claim.Token("")
-	if record.NoticePerClaim(notice.Kind) {
-		of, from, named = issue, notice.Role, notice.Claim
-	}
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of, from, named)
-	if err != nil || pending {
-		return false, err
-	}
-	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
-	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
-	return err
-}
-
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
 	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
 	if err != nil || pending {

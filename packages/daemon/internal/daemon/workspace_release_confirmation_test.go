@@ -668,7 +668,7 @@ func TestNoReaderConfirmationPreservesPauseAndAllHeadsFences(t *testing.T) {
 		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
 		for _, notice := range rig.notices() {
 			if notice.Kind == record.UpdateStalledNotice {
-				t.Fatalf("the controller was queued %+v, want no update-stalled notice: the pair of a pod no path can read takes its place", notice)
+				t.Fatalf("the controller was queued %+v, want no update-stalled notice: the architect's workspace-no-reader notice takes its place", notice)
 			}
 		}
 		rig.tick()
@@ -807,8 +807,8 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		}
 		out = readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
-		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 2 {
-			t.Fatalf("workspace-no-reader rows = %d, want the first pair alone", queued)
+		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 1 {
+			t.Fatalf("workspace-no-reader rows = %d, want the first architect's notice alone", queued)
 		}
 		wantUnused(t, rig.st, podUpdateIssue, stale.ID)
 	})
@@ -825,7 +825,7 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 			t.Fatal(err)
 		}
 		if told, err := rig.st.DeclinePodReplacement(ctx, "legion", rig.issue.Key, kept); err != nil || !told {
-			t.Fatalf("record the round's keep = %t, %v; want it recorded with its pair of notices", told, err)
+			t.Fatalf("record the round's keep = %t, %v; want it recorded with its architect's notice", told, err)
 		}
 		rig.drain(t)
 		stale := confirmRelease(t, rig.st, rig.issue.Key, readerPod)

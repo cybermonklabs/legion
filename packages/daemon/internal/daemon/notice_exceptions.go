@@ -123,7 +123,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 			return r.toldKept(ctx, tree.root.Key, key)
 		}
-		return r.noReaderNoticeDelivered(ctx, row, payload, reholdMark(key, payload.Resends))
+		return r.noReaderNoticeAccepted(ctx, row, payload, key, store.NoReaderDelivered)
 	case errors.As(published, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout:
 		source := cmp.Or(payload.ResendOf, row.ID)
 		notice = notice.WithPacingOf(payload)
@@ -165,8 +165,8 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return wait.Routine(fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
 				errNoticeWaits, architect, row.Issue, published))
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
-			return err
+		if keepsFaultForNextArchitect(payload.Kind) {
+			return r.retainFaultNotice(ctx, row, payload, payload.PublishKey(row), architect)
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", ended)
@@ -174,6 +174,44 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
+}
+
+func keepsFaultForNextArchitect(kind record.NoticeKind) bool {
+	switch kind {
+	case record.EventGivenUpNotice, record.ClosedCheckFailedNotice, record.MergeUnreadNotice, record.ProductionCheckHeldNotice,
+		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice, record.CoreObligationConfigNotice,
+		"session-store-fault", record.ClaimWriteRefusedNotice, stallBackstopNotice:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *outbox) keepNoticePublishKey(ctx context.Context, row record.OutboxRow, notice record.Notice) (string, error) {
+	var key string
+	if first := row.FirstPublish; first != nil {
+		key = first.DedupeKey
+	} else {
+		key = notice.PublishKey(row)
+	}
+	if err := store.KeepPublishedNoticeKey(ctx, r.pool, key); err != nil {
+		return "", fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
+	}
+	return key, nil
+}
+
+func (r *outbox) retainFaultNotice(ctx context.Context, row record.OutboxRow, payload record.Notice, key string, recipient claim.Token) error {
+	notice, original := payload.Published(row.ID)
+	kept, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(recipient),
+		noticeSummary(notice.Kind, row.Issue), notice, key)
+	if err != nil {
+		return err
+	}
+	outcome := store.NoReaderDelivered
+	if kept {
+		outcome = "retained by Envoy for its architect's next holder"
+	}
+	return r.noReaderNoticeAccepted(ctx, row, payload, original, outcome)
 }
 
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
@@ -218,19 +256,20 @@ func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(con
 	}, nil
 }
 
-func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxRow, notice record.Notice, mark string) error {
+func (r *outbox) noReaderNoticeAccepted(ctx context.Context, row record.OutboxRow, notice record.Notice, key, outcome string) error {
 	observed, ok := noReaderNoticeRow(row.ID, notice)
 	if !ok {
 		return nil
 	}
+	mark := reholdMark(key, notice.Resends)
 	reported := false
 	if err := store.TransactScoped(ctx, r.pool, "record a no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if reported, err = r.records.Processed(ctx, tx, reholdMarks, mark); err != nil || reported {
 			return err
 		}
-		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, store.NoReaderArchitect, "", store.NoReaderDelivered)
+		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, store.NoReaderArchitect, "", outcome)
 	}); err != nil {
-		return fmt.Errorf("record the delivery of the architect's notice row %d of %s's pod that no path can read: %w", observed, row.Issue, err)
+		return fmt.Errorf("record how the architect's notice row %d of %s's pod was accepted: %w", observed, row.Issue, err)
 	}
 	if reported {
 		r.log.Info("outbox notice of a pod that no path can read: the publish was answered after a report of its failed forward, which stands",
@@ -303,7 +342,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	if err != nil {
 		return err
 	}
-	if held.ProjectReleased() || !holdsRole(held) {
+	if !keepsFaultForNextArchitect(notice.Kind) && (held.ProjectReleased() || !holdsRole(held)) {
 		_, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
@@ -317,9 +356,6 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			stopped = !starts
 		}
 		if stopped {
-			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
-				return err
-			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
 			return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark, "not delivered: its architect stopped with its finished tree")

@@ -511,6 +511,7 @@ go_test(
         "apiauth_process_test.go",
         "apiauth_silent_issuer_test.go",
         "apiauth_test.go",
+        "architect_notice_delivery_test.go",
         "away_past_resume_record_fresh_test.go",
         "away_past_resume_record_test.go",
         "bind_evidence_test.go",

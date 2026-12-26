@@ -171,6 +171,9 @@ The daemon is one pipeline, and each stage has one home:
   On a normal stop, supervision waits for this work before the daemon closes the store.
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
+  A failed event addressed to one claim goes to that claim, and a failed issue-wide event to its issue's architect.
+  A late check failure, an unread merge and a held production check (`closed-check-failed`, `merge-unread`, `production-check-held`) go to the issue's own architect, not to the controller.
+  The outbox finishes, without publishing, each queued controller notice of a kind the controller no longer gets.
 
 - When a root architect fails while the daemon runs its tree, the daemon queues a start in the transaction that records the failure.
   The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.
@@ -178,6 +181,12 @@ The daemon is one pipeline, and each stage has one home:
   Failure alone does not restart an architect whose issue waits on that architect's matching open question or approval request.
   The root architect's failure notice waits for the next session even when admission queues the start later.
   A root architect's failure and a missing design gate go to its architect, not to the controller.
+
+- Intake drops a failed Dispatch issue event that names no Legion issue, with a log line and no failure record or notice.
+  It drops such an event at its first failure where the apply failed and the event can neither admit nor hand over an issue, and otherwise only when intake gives it up.
+  An event that can admit or hand over an issue, an input held back, and a failure before the apply retry while the daemon does not know whether the issue is Legion's.
+  GitHub, stream and project events and watched rank cues keep their give-up record.
+  A given-up event that has an owner keeps its record for `legion intake` and sends one `event-given-up` notice to the claim it addressed, or else to its issue's architect.
 
 - The daemon sends no task on its own because an agent is silent.
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.

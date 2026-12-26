@@ -213,7 +213,7 @@ func TestTheSenderSettlesLateParkedAnswerRowsWithoutDelivery(t *testing.T) {
 			if before.count != 2 {
 				t.Fatalf("seeded %d peer rows (%s), want two", before.count, before.json)
 			}
-			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.WorkspaceKeptNotice}, time.Now()))
+			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, root, historicalControllerQuestion(root), time.Now()))
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -229,7 +229,7 @@ func TestTheSenderSettlesLateParkedAnswerRowsWithoutDelivery(t *testing.T) {
 				t.Errorf("LEGION changed CIVIC's queued rows: %s; want %s", untouched.json, before.json)
 			}
 			listener.answer("ses_civic_controller", notify.StateLive)
-			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, peerRoot, record.ControllerNotice{Kind: record.WorkspaceKeptNotice}, time.Now()))
+			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, peerRoot, historicalControllerQuestion(peerRoot), time.Now()))
 			peerClient := &outboxDispatch{issue: dispatch.Issue{Key: peerRoot, Status: "backlog", Labels: []string{"legion"}, HandedOver: true}}
 			peer := &outbox{log: runner.log, pool: runner.pool, records: runner.records, notices: runner.notices,
 				dispatch: peerClient, dispatchProject: "CIVIC", project: "civic", now: runner.now,
@@ -257,11 +257,11 @@ func TestTheSenderSettlesLateParkedAnswerRowsWithoutDelivery(t *testing.T) {
 			}
 			attempts := listener.attemptedTopics()
 			if want := []string{controllerRoleTopic, "notifications.role.legion-civic-controller"}; !slices.Equal(attempts, want) {
-				t.Errorf("sender attempted %v; want one workspace notice attempt per project, %v", attempts, want)
+				t.Errorf("sender attempted %v; want one historical question attempt per project, %v", attempts, want)
 			}
 			published := listener.publishes()
-			if len(published) != 2 || published[0].Message != "workspace-kept on LEGION" || published[1].Message != "workspace-kept on CIVIC-208" {
-				t.Errorf("listener received %+v; want only the two workspace notices", published)
+			if len(published) != 2 || published[0].Message != "agent-question on LEGION-208" || published[1].Message != "agent-question on CIVIC-208" {
+				t.Errorf("listener received %+v; want only the two historical questions", published)
 			}
 			for _, kind := range []record.OutboxKind{record.OutboxKindDispatchStatus, record.OutboxKindControllerNotice} {
 				if n := outboxRowsOfKindAnywhere(t, runner.pool, kind); n != 0 {

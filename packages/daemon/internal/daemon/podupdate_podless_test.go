@@ -109,7 +109,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 		pause             bool
 		replaced, bounded bool
 		lost, answered    []claim.Role
-		told              bool
+		stalled           bool
 	}{
 		{
 			name: "before the bound with every member answered or passed over",
@@ -137,7 +137,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 		{
 			name:  "not while an operator holds a member, past the bound",
 			roles: []podUpdateRole{operatorHeld, answeredThenSuspended(claim.RoleTester)},
-			at:    podUpdateBound.Add(time.Hour), told: true,
+			at:    podUpdateBound.Add(time.Hour), stalled: true,
 		},
 		{
 			name: "a member suspended after its ask holds nothing",
@@ -178,12 +178,12 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 				if messages := rig.messages(); len(messages) != 0 {
 					t.Errorf("the issue was written %q of a pod that is kept", messages)
 				}
-				notices := rig.notices()
+				stalls := rig.stalls()
 				switch {
-				case tc.told && (len(notices) != 1 || !strings.Contains(notices[0].Reason, "An operator suspended")):
-					t.Errorf("the controller was told %+v, want once of the operator's suspension that holds the round past its bound", notices)
-				case !tc.told && len(notices) != 0:
-					t.Errorf("the controller was told %+v, want nothing", notices)
+				case tc.stalled && (len(stalls) != 1 || !strings.Contains(stalls[0].Reason, "An operator suspended")):
+					t.Errorf("the stall was logged %+v, want once of the operator's suspension that holds the round past its bound", stalls)
+				case !tc.stalled && len(stalls) != 0:
+					t.Errorf("the stall was logged %+v, want nothing", stalls)
 				}
 				return
 			}
@@ -199,8 +199,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			if calls := rig.replacements(); len(calls) != 0 {
 				t.Errorf("ReplacePod called %+v, want no replacement through a process: none runs in the pod", calls)
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round its replacement by issue ended", notices)
+			if stalls := rig.stalls(); len(stalls) != 0 {
+				t.Errorf("the stall was logged %+v of a round its replacement by issue ended", stalls)
 			}
 
 			rig.tick()
@@ -660,8 +660,8 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 					t.Errorf("the %s records pod %q after the round's end, want the pod %s it was launched into", role, podOf(c.Locator), pods[i])
 				}
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round the replacement ended", notices)
+			if stalls := rig.stalls(); len(stalls) != 0 {
+				t.Errorf("the stall was logged %+v of a round the replacement ended", stalls)
 			}
 		})
 	}

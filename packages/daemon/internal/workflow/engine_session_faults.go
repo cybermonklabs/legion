@@ -109,8 +109,8 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 		return intake.Result{}, err
 	}
 	e.warnOnCommit(ctx, "workflow: the session store could not be asked for a start", "issue", issue.Key, "role", fact.Role, "detail", fact.Detail)
-	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(record.Notice{
-		Kind: "session-store-fault", Role: fact.Role, Phase: issue.Phase, Reason: told}))
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
+		Kind: "session-store-fault", Role: fact.Role, Phase: issue.Phase, Reason: told})
 }
 
 func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.ClaimWriteRefused) (intake.Result, error) {
@@ -118,16 +118,15 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	tellsArchitect := !claim.IsTreeArchitect(fact.Role, issue.Key, fact.Tree)
-	notice := record.Notice{Kind: record.ClaimWriteRefusedNotice, Role: fact.Role,
-		Reason: claimWriteRefusedReason(issue.Key, fact, tellsArchitect)}
-	if tellsArchitect {
-		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, notice)
+	if claim.IsTreeArchitect(fact.Role, issue.Key, fact.Tree) {
+		return intake.Result{}, nil
 	}
-	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
+		Kind: record.ClaimWriteRefusedNotice, Role: fact.Role, Reason: claimWriteRefusedReason(issue.Key, fact),
+	})
 }
 
-func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsArchitect bool) string {
+func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "The daemon did not keep the new state of the %s claim of %s at generation %d, because the store refused the claim write. ",
 		fact.Role, issue, fact.Generation)
@@ -145,9 +144,7 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 		fmt.Fprintf(&out, "The SQLSTATE is %s, and the constraint is %s. ", fact.SQLState, strconv.Quote(fact.Constraint))
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
-	if tellsArchitect {
-		out.WriteString("Architect: send the project's controller a message with the claim and this notice. ")
-	}
+	out.WriteString("Architect: check whether the role can continue. If a person must decide, open a Dispatch ask on this issue with the claim and this notice. ")
 	fmt.Fprintf(&out, "Operator: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
 		"File the defect with the claim, the SQLSTATE and the constraint.", strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine))
 	return out.String()

@@ -33,6 +33,7 @@ import (
 type listenerRequest struct {
 	method, path string
 	header       http.Header
+	body         []byte
 }
 
 type credentialListener struct {
@@ -45,9 +46,14 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the listener request: %v", err)
+			http.Error(w, "cannot read request", http.StatusBadRequest)
+			return
+		}
 		l.mu.Lock()
-		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
+		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), body: body})
 		l.mu.Unlock()
 		written := strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
 		switch {
@@ -104,6 +110,7 @@ var listenerCalls = []string{
 	"GET /v1/registry/ses-role",
 	"DELETE /v1/sessions/ses-role",
 	"GET /v1/roles/legion-example-controller",
+	"POST /v1/messages/publish",
 }
 
 func requireDPoP(t *testing.T, listenerURL string, request listenerRequest, token string) {
@@ -140,6 +147,27 @@ func requireDPoP(t *testing.T, listenerURL string, request listenerRequest, toke
 	}
 }
 
+func callKeptListener(t *testing.T, cfg config.Config, credential listenerCredential) {
+	t.Helper()
+	if _, _, err := credential.publisher(cfg.EnvoyURL).PublishKept(t.Context(),
+		"notifications.role.legion-example-architect", "read this when the architect returns", nil, "dedupe-kept"); err != nil {
+		t.Fatalf("publish the kept notice: %v", err)
+	}
+}
+
+func requireListenerKeepShape(t *testing.T, request listenerRequest, keep bool, session, duration string) {
+	t.Helper()
+	var body struct {
+		Keep          *bool  `json:"keep"`
+		KeepFor       string `json:"keep_for"`
+		SourceSession string `json:"source_session"`
+	}
+	if err := json.Unmarshal(request.body, &body); err != nil ||
+		body.Keep == nil || *body.Keep != keep || body.SourceSession != session || body.KeepFor != duration {
+		t.Fatalf("publish body %s, error %v; want keep=%t, source session %q, keep time %q", request.body, err, keep, session, duration)
+	}
+}
+
 func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 	t.Parallel()
 	t.Run("no envoy_token_file, under exchange_audience", func(t *testing.T) {
@@ -155,6 +183,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 			t.Fatalf("the boot logged\n%s\nwant the line %s, and no token", logged.String(), line)
 		}
 		callListener(t, cfg, credentials.listener)
+		callKeptListener(t, cfg, credentials.listener)
 		requests := listener.received()
 		var seen []string
 		for _, request := range requests {
@@ -164,6 +193,8 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		if !slices.Equal(seen, listenerCalls) {
 			t.Fatalf("the listener received %v, want %v", seen, listenerCalls)
 		}
+		requireListenerKeepShape(t, requests[1], false, "", "")
+		requireListenerKeepShape(t, requests[len(requests)-1], true, "legion-daemon:EXAMPLE", "60m")
 		if trades := broker.trades.Load(); trades != 1 {
 			t.Fatalf("the broker was asked %d trades, want the one boot made: every call presents the token in hand", trades)
 		}
@@ -183,6 +214,12 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 			t.Fatalf("a daemon that holds the bearer logged %s, want no listener credential line", logged.String())
 		}
 		callListener(t, cfg, credentials.listener)
+		callKeptListener(t, cfg, credentials.listener)
+		requests := listener.received()
+		if len(requests) == 0 {
+			t.Fatal("the listener received no requests under the bearer")
+		}
+		requireListenerKeepShape(t, requests[len(requests)-1], true, "", "")
 		for _, request := range listener.received() {
 			if got, proof := request.header.Get("Authorization"), request.header.Get("DPoP"); got != "Bearer envoy-bearer" || proof != "" {
 				t.Fatalf("%s %s carried Authorization %q and DPoP %q, want the file's bearer and no proof", request.method, request.path, got, proof)

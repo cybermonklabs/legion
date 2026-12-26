@@ -50,14 +50,12 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			t.Cleanup(st.Close)
 			reason := "The daemon keeps the pod pod-a of LEGION-1. No path of the pod can read its workspace."
 			architect := record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}
-			controller := record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}
-			architectRow, controllerRow := mustOutboxRow(t, "LEGION-1", architect, clock), mustOutboxRow(t, "LEGION-1", controller, clock)
+			architectRow := mustOutboxRow(t, "LEGION-1", architect, clock)
 			if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", store.IdleReleaseDecline{At: clock, Role: claim.RoleArchitect,
 				Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-					Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-					Architect:  store.IdleReleaseRow{Kind: string(architectRow.Kind), Payload: architectRow.Payload},
-					Controller: store.IdleReleaseRow{Kind: string(controllerRow.Kind), Payload: controllerRow.Payload}}}); err != nil || !told {
-				t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
+					Evidence:  []string{"architect: the shim refused workspace-work in a response frame"},
+					Architect: store.IdleReleaseRow{Kind: string(architectRow.Kind), Payload: architectRow.Payload}}}); err != nil || !told {
+				t.Fatalf("record the read of pod-a = %t, %v; want its architect's notice queued", told, err)
 			}
 			observed := func() store.NoReaderObservation {
 				t.Helper()
@@ -67,9 +65,20 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 				}
 				return read.Observations[0]
 			}
+			controllerRows := func() int {
+				t.Helper()
+				var rows int
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'controller_notice'
+					and payload->>'kind' = 'workspace-no-reader'`).Scan(&rows); err != nil {
+					t.Fatalf("count the controller's rows: %v", err)
+				}
+				return rows
+			}
 			ids := observed()
+			if ids.Controller != (store.NoReaderDelivery{}) || controllerRows() != 0 {
+				t.Fatalf("the controller's record of the read = %+v and its rows = %d, want neither: the read queues no controller notice", ids.Controller, controllerRows())
+			}
 			architectRow.ID, architectRow.LeaseToken = ids.Architect.OutboxID, leaseOutboxRow(t, pool, ids.Architect.OutboxID)
-			controllerRow.ID, controllerRow.LeaseToken = ids.Controller.OutboxID, leaseOutboxRow(t, pool, ids.Controller.OutboxID)
 
 			if err := runner.notice(ctx, architectRow, architect); err != nil {
 				t.Fatalf("run the architect's row: %v", err)
@@ -79,32 +88,30 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 				(tc.delivered && !got.Architect.DeliveredAt.Equal(clock)) {
 				t.Fatalf("the architect's record after its row = %+v, want the outcome %q, with a moment of delivery only where it was delivered", got.Architect, tc.architect)
 			}
-			if got.Controller.Outcome != "" || !got.Controller.DeliveredAt.IsZero() {
-				t.Fatalf("the controller's record after the architect's row = %+v, want none: the architect's row writes the architect's record alone", got.Controller)
-			}
-			var copies int
-			if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'controller_notice'
-				and payload->>'kind' = 'workspace-no-reader'`).Scan(&copies); err != nil {
-				t.Fatalf("count the controller's rows: %v", err)
-			}
-			if copies != 1 {
-				t.Fatalf("the controller's workspace-no-reader rows = %d, want its own one alone: the architect's notice is no disk notice", copies)
+			if got.Controller != (store.NoReaderDelivery{}) || controllerRows() != 0 {
+				t.Fatalf("the controller's record after the architect's row = %+v and its rows = %d, want neither: the architect's row writes the architect's record alone",
+					got.Controller, controllerRows())
 			}
 
-			if err := runner.controllerNotice(ctx, controllerRow, controller); err == nil {
-				t.Fatal("the controller's row ran while no controller holds its role, want it to wait")
+			controller := record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", controller, clock))
+			var legacy int64
+			if err := pool.QueryRow(ctx, `select id from outbox where kind = 'controller_notice'
+				and payload->>'kind' = 'workspace-no-reader'`).Scan(&legacy); err != nil {
+				t.Fatalf("read the controller's row an earlier release queued: %v", err)
 			}
-			if got := observed(); got.Controller.Outcome != "" || !got.Controller.Queued {
-				t.Fatalf("the controller's record while its row waits = %+v, want no outcome and the row queued", got.Controller)
+			if _, err := pool.Exec(ctx, `update workspace_no_reader_observations set controller_outbox_id = $1
+				where issue = 'LEGION-1' and pod_uid = 'pod-a'`, legacy); err != nil {
+				t.Fatalf("name the earlier release's controller row %d in the record of pod-a: %v", legacy, err)
 			}
-			publisher.holds(legionController, "ses_controller")
-			clock = clock.Add(time.Minute)
-			if err := runner.controllerNotice(ctx, controllerRow, controller); err != nil {
-				t.Fatalf("run the controller's row once the controller holds its role: %v", err)
-			}
+			controllerRow := mustOutboxRow(t, "LEGION-1", controller, clock)
+			controllerRow.ID, controllerRow.LeaseToken = legacy, leaseOutboxRow(t, pool, legacy)
+
+			runner.settle(ctx, controllerRow, runner.controllerNotice(ctx, controllerRow, controller))
 			done := observed()
-			if done.Controller.Outcome != store.NoReaderDelivered || !done.Controller.DeliveredAt.Equal(clock) {
-				t.Fatalf("the controller's record after its row = %+v, want delivered at %s", done.Controller, clock)
+			if done.Controller.OutboxID != legacy || done.Controller.Queued || done.Controller.Outcome != "" || !done.Controller.DeliveredAt.IsZero() {
+				t.Fatalf("the controller's record after the earlier release's row = %+v, want row %d kept as history, no longer queued and with no delivery recorded",
+					done.Controller, legacy)
 			}
 			if done.Architect != got.Architect {
 				t.Fatalf("the architect's record after the controller's row = %+v, want it as the architect's row left it: %+v", done.Architect, got.Architect)

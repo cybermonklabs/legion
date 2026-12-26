@@ -182,6 +182,23 @@ Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
 The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER`, `LEGION_TEST_IMAGE_HELPER_ABSENT` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
+
+To check delivery of daemon notices for an architect, run both steps in one Job:
+
+```sh
+bash scripts/e2e/daemon-go-job.sh --ref HEAD \
+  --env LEGION_TEST_ARCHITECT_NOTICE_DELIVERY=1 \
+  --step 'packages/daemon:./internal/daemon:TestDaemonPublishesArchitectNoticesForEnvoy' \
+  --step 'packages/envoy:./cmd/listener:TestDefaultEnvoyDeliversDaemonsArchitectNotices' \
+  --out /path/to/evidence
+```
+
+The daemon step writes the HTTP request bodies, without credentials, to the Job's artifact directory.
+The listener step submits those bytes through default broker-only admission to the real publish route, using a local broker fixture that answers for a fixed test token.
+It checks live delivery and one-hour retention for the next holder of a vacant role.
+With the role vacant, the test checks that the default listener refuses a bearer, and that even an authorized bearer cannot retain a notice without a sender session.
+It also checks that broker-authenticated notices are refused if the sender session or retention is missing.
+
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
 `--deadline` sets the Job deadline in seconds (default `7200`).

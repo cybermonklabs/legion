@@ -10,15 +10,27 @@ import (
 
 type NoticeKind string
 
+// WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
+const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
+
+// ParentEscalationNotice begins above the architect that requested help.
+const ParentEscalationNotice NoticeKind = "parent-escalation"
+
+// EventGivenUpNotice tells the owner of an event that intake could not process it.
+const EventGivenUpNotice NoticeKind = "event-given-up"
+
+// RoutedEscalationReceiptPrefix plus the target is the processed-events source for a legacy
+// controller copy whose target action was recorded. Its event ID is the copy's OutboxPublishKey.
+const RoutedEscalationReceiptPrefix = "routed-escalation:"
+
+// An open obligation is the owner's to act on; a missing role or model is the issue architect's.
+// The controller and alert kinds remain readable only to settle rows queued by older daemons.
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
+	CoreObligationConfigNotice     NoticeKind = "core-obligation-config"
 	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
 )
-
-func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
-	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
-}
 
 type ObligationRef struct {
 	Kind    string `json:"kind"`
@@ -99,8 +111,25 @@ type ArchitectStall struct {
 	At         time.Time
 }
 
+// AgentDecisionNotice names a person's decision on an ask a stopped agent opened — their answer to
+// it, or their reply that hands it back to the agent — which the daemon's answer loop passed on,
+// with its account (Notice.AgentDecision) and the agent's role, once per decision. It is an
+// architect's notice, sent to the architect that owns the agent's issue while that architect holds
+// its role, and the controller's otherwise, in a controller notice row of the same kind.
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
+// NoticePerClaim is whether one unpublished controller notice of kind stands per claim — the
+// issue, the role and the claim that name it (Notice.Claim, none for the role's own claim) —
+// rather than one per project (admit.Admission.wakeController reads it before it queues a wake).
+//
+// A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
+// is the whole tree's and not one agent's. So its key is the issue alone, which is what an
+// empty role gives it — the role is a term the pending read leaves out when the caller names
+// none (Store.ControllerNoticePending) — and the issue is the tree's root. It is keyed that way
+// because a project can have two trees stopped at once, which is the very shape its controller
+// most needs to read: keyed per project, the second tree's notice would be dropped for as long
+// as the first tree's waited in the outbox, and no pass could tell the controller of it until
+// that first notice was published.
 func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
@@ -113,7 +142,13 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
 	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice || kind == "parked-decision" ||
 		kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
 		kind == TreeStalledNotice || kind == "worker-died" ||
-		kind == ProjectPausedNotice || kind == ProjectResumedNotice
+		kind == ProjectPausedNotice || kind == ProjectResumedNotice ||
+		kind == ArchitectStalledNotice || kind == IntakeGaveUpNotice || kind == ProviderErrorsNotice ||
+		kind == MemoryGuardKillNotice || kind == CoreObligationControllerNotice || kind == ClaimWriteRefusedNotice ||
+		kind == PodWaitHeldNotice || kind == UpdateStalledNotice || kind == WorkspaceKeptNotice ||
+		kind == WorkspaceTakenNotice || kind == WorkspaceNoReaderNotice || kind == ClosedCheckFailedNotice ||
+		kind == MergeUnreadNotice || kind == ProductionCheckHeldNotice || kind == "session-store-fault" ||
+		kind == "worker-stalled" || kind == CoreObligationAlertNotice
 }
 
 // A retired kind whose words reach no other reader: the row the released route wrote was their
@@ -121,7 +156,9 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
 // words still reach a reader elsewhere stays out of here, and its row goes without a line. A
 // release that adds a kind here says in its pull request why that kind's words reach nobody else.
 func RetiredNoticeHasNoOtherReader(kind NoticeKind) bool {
-	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice
+	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice ||
+		kind == MemoryGuardKillNotice || kind == PodWaitHeldNotice ||
+		kind == WorkspaceKeptNotice || kind == WorkspaceTakenNotice
 }
 
 type StoredNotice struct {

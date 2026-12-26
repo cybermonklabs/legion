@@ -1,10 +1,19 @@
 {
-  "issue": "LEGION",
+  "issue": "LEGION-1",
   "notice": {
     "key": "legion-outbox:1:1796011200000000",
-    "kind": "workspace-kept",
+    "kind": "agent-question",
+    "role": "tester",
     "class": "wake",
     "origin": "daemon",
-    "reason": "The operator kept this workspace."
+    "reason": "not_answered",
+    "question": {
+      "id": "q-legacy",
+      "ref": "dispatch://LEGION-1/message/legacy-question",
+      "text": "Did the review start?",
+      "asker": "user:operator",
+      "issue": "LEGION-1",
+      "session": "ses_tester"
+    }
   }
 }
