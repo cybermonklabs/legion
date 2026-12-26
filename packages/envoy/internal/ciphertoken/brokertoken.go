@@ -93,6 +93,7 @@ type Caller struct {
 	ApproveOnly   bool
 	Delegated     bool
 	ActingSession string
+	DeploysOnly   bool
 	Approve       bool
 	Cut           time.Time
 	LegionStatus  bool
@@ -116,6 +117,7 @@ type Options struct {
 	ServesResults     bool
 	ServesApproveOnly bool
 	ServesDelegation  bool
+	ServesDeploys     bool
 }
 
 type Verifier struct {
@@ -143,6 +145,7 @@ type Verifier struct {
 	servesResults     bool
 	servesApproveOnly bool
 	servesDelegation  bool
+	servesDeploys     bool
 }
 
 type proofOrigin struct {
@@ -220,6 +223,7 @@ func New(options Options) (*Verifier, error) {
 		servesResults:     options.ServesResults,
 		servesApproveOnly: options.ServesApproveOnly,
 		servesDelegation:  options.ServesDelegation,
+		servesDeploys:     options.ServesDeploys,
 	}, nil
 }
 
@@ -337,7 +341,7 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if err != nil {
 		return "", timedAnswer{}, Caller{}, err
 	}
-	caller, err := sessionCaller(kept.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
+	caller, err := sessionCaller(kept.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesDeploys)
 	if err != nil {
 		return "", timedAnswer{}, Caller{}, err
 	}
@@ -367,10 +371,10 @@ func (a timedAnswer) check(now time.Duration) error {
 }
 
 func SessionCaller(answer Introspection) (Caller, error) {
-	return sessionCaller(answer, false, false, false, false)
+	return sessionCaller(answer, false, false, false, false, false)
 }
 
-func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation bool) (Caller, error) {
+func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation, servesDeploys bool) (Caller, error) {
 	if !answer.Active {
 		return Caller{}, ErrNotActive
 	}
@@ -385,6 +389,7 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
 		(shape == shapeDelegated && !servesDelegation) ||
+		(shape == shapeDeploys && !servesDeploys) ||
 		(named && len(answer.Projects) > 1) ||
 		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
 		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||

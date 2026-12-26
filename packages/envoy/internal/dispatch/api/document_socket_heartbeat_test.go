@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -208,11 +207,11 @@ func resolvedThrough(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 	t.Helper()
 	looked, refused := logins.looked.Load(), logins.refused.Load()
 	next := driveHeartbeats(t, fake, first, n, every, 1)
-	waitUntil(t, fmt.Sprintf("the lookups of the socket's caller by the %d heartbeats the row moved through to return", n), func() bool {
+	waitUntil(t, fmt.Sprintf("the lookups of the socket's caller by the %d checks the row moved through to return", n), func() bool {
 		return logins.returned() >= looked+int64(n)
 	})
 	if refusals := logins.refused.Load() - refused; refusals != 0 {
-		t.Fatalf("%d of the lookups by the %d heartbeats the row moved through refused the socket's caller, want none: the caller has not ended", refusals, n)
+		t.Fatalf("%d of the lookups by the %d checks the row moved through refused the socket's caller, want none: the caller has not ended", refusals, n)
 	}
 	return next
 }
@@ -222,21 +221,21 @@ func closesAtTheNextLookup(t *testing.T, fake *clocktest.Fake, next time.Time, l
 	logins.end()
 	select {
 	case <-ended:
-		t.Fatalf("%s ended (%s) with the server's clock at the last heartbeat before its caller's end, short of the heartbeat after, want it open until that heartbeat", what, how())
+		t.Fatalf("%s ended (%s) with the server's clock at the last check before its caller's end, short of the check after, want it open until that check", what, how())
 	default:
 	}
 	looked, refused := logins.looked.Load(), logins.refused.Load()
 	fake.Set(next)
-	waitUntil(t, "the lookup of the caller of "+what+" by the first heartbeat after the caller's end to return", func() bool {
+	waitUntil(t, "the lookup of the caller of "+what+" by the first check after the caller's end to return", func() bool {
 		return logins.returned() >= looked+1
 	})
 	if logins.refused.Load() == refused {
-		t.Fatalf("%s: the first heartbeat after its caller's end found the caller still resolving, want it refused", what)
+		t.Fatalf("%s: the first check after its caller's end found the caller still resolving, want it refused", what)
 	}
 	awaitClosed()
 	if after := logins.afterEnd.Load(); after != 1 {
-		t.Fatalf("%s closed after %d lookups of its caller that started once the caller had ended, want one, the heartbeat's after the end: "+
-			"more says the socket outlived a lookup made after the end, none that the close was not that heartbeat's", what, after)
+		t.Fatalf("%s closed after %d lookups of its caller that started once the caller had ended, want one, the check's after the end: "+
+			"more says the socket outlived a lookup made after the end, none that the close was not that check's", what, after)
 	}
 }
 
@@ -602,13 +601,13 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 	t.Parallel()
 	for _, socket := range []struct {
 		name string
-		open func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (open func() bool, serves func(t *testing.T), refused func(t *testing.T))
+		open func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (open func() (bool, string), serves func(t *testing.T), refused func(t *testing.T))
 	}{
-		{"GET /ws/live", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (func() bool, func(*testing.T), func(*testing.T)) {
+		{"GET /ws/live", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (func() (bool, string), func(*testing.T), func(*testing.T)) {
 			rig.broker.Says(token, answer)
 			presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live", presentedHeaders(presented)).read()
-			return client.open,
+			return liveSocketOpen(client),
 				func(t *testing.T) { client.sentNothingUnread(t, "a live socket whose token the broker holds live") },
 				func(t *testing.T) {
 					if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
@@ -616,7 +615,7 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 					}
 				}
 		}},
-		{"GET /ws/doc/{room}, beside a cookie that ended before the upgrade", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (func() bool, func(*testing.T), func(*testing.T)) {
+		{"GET /ws/doc/{room}, beside a cookie that ended before the upgrade", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (func() (bool, string), func(*testing.T), func(*testing.T)) {
 			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 			rig.broker.Says(token, answer)
 			rig.createSpec(t)
@@ -624,14 +623,7 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 				t.Fatalf("sign out: %v", err)
 			}
 			peer := rig.openDocument(t, rig.artifactID, true, presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/doc/"+rig.artifactID, token, nil)))
-			return func() bool {
-					select {
-					case <-peer.connection().Ended:
-						return false
-					default:
-						return true
-					}
-				},
+			return documentSocketOpen(peer),
 				peer.barrier,
 				func(t *testing.T) {
 					connection := peer.connection()
@@ -659,41 +651,16 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 			lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 			rig.logins.looked.Store(0)
 
-			resolve := func(at time.Time) time.Time {
-				t.Helper()
-				reads := rig.verifierClock.reads.Load()
-				next := driveHeartbeats(t, fake, at, 1, heartbeat, 1)
-				waitUntil(t, fmt.Sprintf("the heartbeat %s past the upgrade to resolve the token (a read of the verifier's clock)", at.Sub(opened)), func() bool {
-					return rig.verifierClock.reads.Load() > reads
-				})
-				return next
-			}
-
-			next := opened.Add(heartbeat)
-			for range 3 {
-				next = resolve(next)
-			}
+			next := opened.Add(4 * heartbeat)
+			socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), next, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
 			serves(t)
 
 			rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-			for next.Before(lapsed) {
-				next = resolve(next)
-			}
-			release := rig.verifierClock.hold(t, next)
-			fake.Set(next)
-			after := next.Add(heartbeat)
-			armed := testwait.Until(t, "the heartbeat after the one at the remembered answer's end armed for "+after.Format(time.RFC3339Nano)+", or the socket's end (the deadlines armed)", func() ([]time.Time, bool) {
-				armed := fake.Armed()
-				return armed, !open() || slices.ContainsFunc(armed, after.Equal)
-			})
-			if !open() {
-				t.Fatalf("the socket ended before the server took its heartbeat %s past the upgrade, the first at or past its remembered answer's end (deadlines armed: %v), want it open until that heartbeat: an earlier one closed it",
-					next.Sub(opened), armed)
-			}
-			release()
+			socketChecksResolve(t, rig.served, fake, rig.verifierClock, next, lapsed, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
+			socketClosesAtNext(t, rig.verifierClock, lapsed, socket.name, open)
 			refused(t)
 			if introspections := rig.broker.Count() - asked; introspections != 1 {
-				t.Fatalf("the socket closed after %d introspections since its upgrade, want 1, the heartbeat's at the remembered answer's end: the heartbeats before it are answered from that answer, "+
+				t.Fatalf("the socket closed after %d introspections since its upgrade, want 1, the check's at the remembered answer's end: the checks before it are answered from that answer, "+
 					"and one that kept it past the introspection that refused it asks again", introspections)
 			}
 		})
@@ -721,8 +688,8 @@ func TestADocumentSocketsHeartbeatPresentsNoSpentProof(t *testing.T) {
 
 	driveHeartbeats(t, fake, opened.Add(heartbeat), 4, heartbeat, 1)
 	peer.barrier(t)
-	if asked := rig.verifierClock.reads.Load() - reads; asked < 3 {
-		t.Fatalf("over three heartbeats the socket asked the verifier %d times, want once each: the heartbeat does not ask after the token", asked)
+	if asked := rig.verifierClock.reads.Load() - reads; asked < 4 {
+		t.Fatalf("over four checks the socket asked the verifier %d times, want once each: the check does not ask after the token", asked)
 	}
 }
 
@@ -741,43 +708,11 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	asked := rig.broker.Count()
 	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
-	resolve := func(at time.Time) time.Time {
-		t.Helper()
-		reads := rig.verifierClock.reads.Load()
-		next := driveHeartbeats(t, fake, at, 1, heartbeat, 1)
-		waitUntil(t, fmt.Sprintf("the heartbeat %s past the upgrade to ask after the token (a read of the verifier's clock)", at.Sub(opened)), func() bool {
-			return rig.verifierClock.reads.Load() > reads
-		})
-		return next
-	}
-
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	next := opened.Add(heartbeat)
-	for next.Before(lapsed) {
-		next = resolve(next)
-	}
-	release := rig.verifierClock.hold(t, next)
-	fake.Set(next)
-	after := next.Add(heartbeat)
+	socketChecksResolve(t, rig.served, fake, rig.verifierClock, opened.Add(heartbeat), lapsed, heartbeat, func() bool { return !ended(peer.connection().Ended) }, "the document socket")
 	ended := peer.connection().Ended
-	isOpen := func() bool {
-		select {
-		case <-ended:
-			return false
-		default:
-			return true
-		}
-	}
-	armed := testwait.Until(t, "the heartbeat after the one at the remembered answer's end armed for "+after.Format(time.RFC3339Nano)+", or the socket's end (the deadlines armed)", func() ([]time.Time, bool) {
-		armed := fake.Armed()
-		return armed, !isOpen() || slices.ContainsFunc(armed, after.Equal)
-	})
-	if !isOpen() {
-		t.Fatalf("the document socket ended before the server took its heartbeat %s past the upgrade, the first at or past its remembered answer's end (deadlines armed: %v), want it open until that heartbeat: an earlier one closed it",
-			next.Sub(opened), armed)
-	}
-	release()
-	testwait.Receive(t, "the document socket whose token the broker revoked to close at the first heartbeat at or past its remembered answer's end", ended)
+	socketClosesAtNext(t, rig.verifierClock, lapsed, "the document socket", documentSocketOpen(peer))
+	testwait.Receive(t, "the document socket whose token the broker revoked to close at the first check at or past its remembered answer's end", ended)
 	connection := peer.connection()
 	dropped, err := connection.DroppedWithoutCloseFrame()
 	if code := connection.CloseFrame(); code != 0 {
@@ -787,7 +722,7 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 		t.Fatalf("the document socket whose token the broker revoked did not end in a transport disconnect: last read: %v", err)
 	}
 	if introspections := rig.broker.Count() - asked; introspections != 1 {
-		t.Fatalf("the document socket closed after %d introspections since its upgrade, want 1, the heartbeat's at the remembered answer's end", introspections)
+		t.Fatalf("the document socket closed after %d introspections since its upgrade, want 1, the check's at the remembered answer's end", introspections)
 	}
 }
 
@@ -805,15 +740,7 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 		}
 	}))
 	rig.createSpec(t)
-	var stillLive atomic.Int64
-	rig.served.brokerTokenCheck = func(r *http.Request) error {
-		err := rig.served.brokerTokenStillLive(r)
-		if err == nil {
-			stillLive.Add(1)
-		}
-		return err
-	}
-	door := openedDoor(t, rig.server, rig.artifactID, rig.cookie)
+	door := doorTo(rig.server, rig.artifactID)
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-both-sockets-open"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
@@ -826,17 +753,9 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 	}
 	asked := rig.broker.Count()
 
-	for beat := 1; beat <= 3; beat++ {
-		at := opened.Add(time.Duration(beat) * heartbeat)
-		awaitArmedCountAt(t, fake, "both sockets' heartbeat", at, 2)
-		fake.Set(at)
-		testwait.Until(t, fmt.Sprintf("both sockets' checks at heartbeat %d to find the token live", beat), func() (int64, bool) {
-			checked := stillLive.Load()
-			return checked, checked >= int64(2*beat)
-		})
-	}
+	driveHeartbeats(t, fake, opened.Add(heartbeat), 3, heartbeat, 2)
 	if again := rig.broker.Count() - asked; again < 3 {
-		t.Fatalf("over three heartbeats the sockets asked the broker %d times, want at least once a heartbeat: the row does not hold the bucket against the heartbeat's own introspections", again)
+		t.Fatalf("over three checks the sockets asked the broker %d times, want at least once a check: the row does not hold the bucket against the check's own introspections", again)
 	}
 	document.barrier(t)
 	if !live.open() {

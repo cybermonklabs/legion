@@ -17,11 +17,11 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 	t.Helper()
 	at := first
 	for range n {
-		awaitArmedCountAt(t, fake, "the sockets' heartbeat", at, sockets)
+		awaitArmedCountAt(t, fake, "the sockets' check", at, sockets)
 		fake.Set(at)
 		at = at.Add(every)
 	}
-	awaitArmedAt(t, fake, "the socket's heartbeat after the ones the row moved through", at)
+	awaitArmedCountAt(t, fake, "the sockets' check after the ones the row moved through", at, sockets)
 	return at
 }
 
@@ -31,7 +31,10 @@ func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first ti
 	for range n {
 		checked := served.heartbeatChecks.Load()
 		moved := at
-		at = driveHeartbeats(t, fake, at, 1, every, sockets)
+		awaitArmedCountAt(t, fake, "the sockets' check", at, sockets)
+		fake.Set(at)
+		at = at.Add(every)
+		awaitArmedAt(t, fake, "a socket's check after the one the row moved to", at)
 		checksReturn(t, served, fmt.Sprintf("the %d sockets' checks at %s, and the project reads they started, to return", sockets, moved.Format(time.RFC3339Nano)), checked, sockets, nil)
 	}
 	return at

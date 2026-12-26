@@ -332,6 +332,7 @@ type BlockIndexing struct {
 	firstIndexing  bool
 	publicationSeq *int64
 	won            bool
+	part           bool
 	// form is the database's form, which every read of a stored version the pass makes goes
 	// through (textSince, respelledBlocks): as PlanBlocks took it, and versions.HeadForm for the
 	// typed-node pass's share of an index (planTies, PlanOpenedAskTies), which only the server,
@@ -603,7 +604,7 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
 func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) blockTexts {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
-	b.firstIndexing = len(stored) == 0
+	b.firstIndexing = index.unindexed()
 	// The blocks whose text this version changed (new, changed or restored), and those it
 	// deleted. held is each block's row as the indexing leaves it, which a later indexing of the
 	// document in this transaction plans against (Held): a row the pass writes names its node
@@ -891,10 +892,10 @@ func (b BlockIndexing) Held() BlockIndex {
 // nodes of the blocks it states (graphstore.QueueNodes), then the blocks KeepRespelled kept,
 // which take this text's sha256 and excerpt and keep their changed version and time, then the
 // blocks the version deleted, which document_blocks loses, and the blocks it changed, with their
-// excerpts and their node columns; the text each of those blocks has at this version, recorded in
-// document_block_texts, a deleted block's as no text, after which the edges at it stop resolving
-// until a version holds its id again; the parent of each block it places, with its node columns;
-// the links its blocks hold; and the version recorded as indexed (document_indexed_versions). It
+// excerpts, parents, positions and node columns; the text each of those blocks has at this
+// version, a deleted block's as no text, after which the edges at it stop resolving until a
+// version holds its id again; placements on rows not written above; the links its blocks hold;
+// and the version recorded as indexed (document_indexed_versions). It
 // queues no window of its own. A pass that lost the fence queues nothing of its own: only the node
 // write of what the caller had it state beside it (VersionBlocks.Beside), where there is any. One
 // whose row the fence's statement refuses fails the batch there (queueStand). Whether the stand
@@ -914,7 +915,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		return
 	}
 	artifactID, version := b.artifactID, b.version
-	b.queueStand(batch)
+	if !b.part {
+		b.queueStand(batch)
+	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
@@ -929,22 +932,28 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		`, artifactID, b.deleted)
 	}
 	if len(b.ids) > 0 {
+		parents, positions := b.takeUpsertPlacements()
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s changed", version, artifactID), `
-			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at)
+			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at, parent_block_id, position)
 			select $1::uuid, b.id, a.ref_key || '#' || b.id,
-			       case when octet_length(a.ref_key || '#' || b.id) <= $9 then $8 end,
-			       case when octet_length(a.ref_key || '#' || b.id) <= $9 then a.ref_key || '#' || b.id end,
-			       b.type, b.sum, b.excerpt, b.since, b.since_at
-			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[])
-			     as b (id, type, sum, excerpt, since, since_at)
+			       case when b.position is not null or octet_length(a.ref_key || '#' || b.id) <= $9 then $8 end,
+			       case when b.position is not null then $12::text || '#' || b.id
+			            when octet_length(a.ref_key || '#' || b.id) <= $9 then a.ref_key || '#' || b.id end,
+			       b.type, b.sum, b.excerpt, b.since, b.since_at, b.parent, b.position
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[], $10::text[], $11::int[])
+			     as b (id, type, sum, excerpt, since, since_at, parent, position)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 			on conflict (artifact_id, block_id) do update set
 				type = excluded.type,
 				text_sha256 = excluded.text_sha256,
 				excerpt = excluded.excerpt,
 				changed_version = excluded.changed_version,
-				changed_at = excluded.changed_at
-		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes)
+				changed_at = excluded.changed_at,
+				node_kind = case when excluded.position is not null then excluded.node_kind else document_blocks.node_kind end,
+				node_address = case when excluded.position is not null then excluded.node_address else document_blocks.node_address end,
+				parent_block_id = case when excluded.position is not null then excluded.parent_block_id else document_blocks.parent_block_id end,
+				position = coalesce(excluded.position, document_blocks.position)
+		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes, parents, positions, b.refKey)
 	}
 	if len(b.textIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
@@ -955,6 +964,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	b.queueBlockParents(batch)
 	b.queueBlockRefs(batch)
+	if b.part {
+		return
+	}
 	batch.Queue(fmt.Sprintf("record version %d of %s indexed", version, artifactID), `
 		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
 		on conflict (artifact_id, version) do nothing
@@ -1602,6 +1614,11 @@ func namedNode(refKey, blockID string, fits bool) string {
 		return ""
 	}
 	return blockNodeAddress(refKey, blockID)
+}
+
+func (i BlockIndex) unindexed() bool {
+	return len(i.blocks) == 0 ||
+		i.stand.held && i.stand.version == nil && i.stand.storeVersion == nil && i.stand.latestIndexed == nil
 }
 
 // NodeOf is the node the document_blocks row of block blockID names in the index as it stands -

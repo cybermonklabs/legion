@@ -2573,6 +2573,108 @@ test("Enter in a scope box of a new token keeps the focus in the box while the t
   }
 });
 
+test("an expiry choice of a new token keeps the focus while the token is made", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    const choice = within(dialog).getByRole<HTMLInputElement>("radio", { name: "90 days" });
+    expect(choice).toBeChecked();
+    await pressHeld(user, choice, {
+      name: "90 days",
+      sent: () => createAgentToken.mock.calls.length,
+    });
+    await user.keyboard("{ArrowRight}");
+    expect(within(dialog).getByRole("radio", { checked: true })).toBe(choice);
+    const other = within(dialog).getByRole("radio", { name: "366 days" });
+    act(() => other.focus());
+    await user.keyboard(" ");
+    expect(within(dialog).getByRole("radio", { checked: true })).toBe(choice);
+    expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveTextContent(
+      "Creating token…"
+    );
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    restore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("Enter in the Expiry date box of a new token keeps the focus in the box while the token is made", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "dated");
+    await user.click(within(dialog).getByRole("radio", { name: "A date…" }));
+    const date = within(dialog).getByLabelText<HTMLInputElement>("Expiry date");
+    const picked = dateValue(new Date(Date.now() + 10 * DAY_MS));
+    await user.type(date, picked);
+    await pressHeld(user, date, {
+      name: "Expiry date",
+      sent: () => createAgentToken.mock.calls.length,
+    });
+    expect(date.readOnly).toBe(true);
+    await user.type(date, dateValue(new Date(Date.now() + 20 * DAY_MS)));
+    expect(date).toHaveValue(picked);
+    expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveTextContent(
+      "Creating token…"
+    );
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    restore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("Save in a token's Edit dialog says it is busy while its change is sent", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<never>();
+  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockReturnValue(answer.promise);
+  const restore = renderSection([{ ...token, scopes: ["person"] }]);
+  try {
+    const dialog = await openEdit(user, "architect");
+    await user.click(box("Approve and control credentials", "architect"));
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    await user.click(save);
+    await waitFor(() => expect(setAgentTokenScopes).toHaveBeenCalledTimes(1));
+    expect(save).toHaveAccessibleName("Saving…");
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    restore();
+    setAgentTokenScopes.mockRestore();
+  }
+});
+
+test("Save in a token's Edit dialog gives the focus back to the token's Edit once its write lands", async () => {
+  const user = userEvent.setup();
+  const personOnly: AgentToken = { ...token, scopes: ["person"] };
+  const answer = Promise.withResolvers<AgentToken>();
+  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockReturnValue(answer.promise);
+  const restore = renderSection([personOnly]);
+  try {
+    const edit = await screen.findByRole("button", { name: "Edit architect" });
+    const dialog = await openEdit(user, "architect");
+    await user.click(box("Approve and control credentials", "architect"));
+    act(() => within(dialog).getByRole("button", { name: "Save" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(setAgentTokenScopes).toHaveBeenCalledTimes(1));
+    await act(async () => answer.resolve({ ...personOnly, scopes: ["person", "approve"] }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(scopeLabels("architect")).toEqual(["Act as you", "Approve"]);
+    expect(document.activeElement).toBe(edit);
+  } finally {
+    restore();
+    setAgentTokenScopes.mockRestore();
+  }
+});
+
 test.each([
   { made: ["lost"], name: "Revoke it and mint another" },
   { made: ["first", "second"], name: "Revoke the one created" },
