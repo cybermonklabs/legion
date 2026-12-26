@@ -123,6 +123,29 @@ def shaped_manifests(files, problems, where):
     return kept
 
 
+def export_target(value):
+    """The first `./` string target a package export's value resolves to, or None. An explicit
+    stack walks it, so no nesting can overflow a call stack, and a value the reader does not use,
+    a null, a boolean, a number, a target that is no relative path or a condition it does not
+    name, is skipped, never a refusal: the rule is strict only in what it reads. A condition
+    object is followed by the reader's preference (bun, then import, then default); a fallback
+    array is tried in order, as Node and Bun resolve it."""
+    stack = [value]
+    while stack:
+        current = stack.pop(0)
+        if isinstance(current, str):
+            if current.startswith("./"):
+                return current
+        elif isinstance(current, dict):
+            chosen = next((current[condition] for condition in ("bun", "import", "default") if condition in current),
+                          None)
+            if chosen is not None:
+                stack.insert(0, chosen)
+        elif isinstance(current, list):
+            stack[0:0] = current
+    return None
+
+
 def workspace_exports(files):
     exports = {}
     for path, text in files.items():
@@ -135,14 +158,13 @@ def workspace_exports(files):
         entries = manifest.get("exports")
         if not name:
             continue
-        if not isinstance(entries, dict) or not any(key.startswith(".") for key in entries):
+        if not isinstance(entries, dict) or not any(isinstance(key, str) and key.startswith(".") for key in entries):
             entries = {".": entries or manifest.get("module") or manifest.get("main")}
         for key, entry in entries.items():
-            while isinstance(entry, dict):
-                entry = next((entry[condition] for condition in ("bun", "import", "default") if condition in entry), None)
-            if isinstance(entry, str) and entry.startswith("./"):
+            target = export_target(entry)
+            if isinstance(key, str) and key.startswith(".") and target is not None:
                 suffix = "" if key == "." else key.removeprefix(".")
-                exports[name + suffix] = posixpath.normpath(posixpath.join(posixpath.dirname(path), entry))
+                exports[name + suffix] = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
     return exports
 
 

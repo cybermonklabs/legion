@@ -741,7 +741,7 @@ base = {'good/package.json': head['good/package.json'],
         'array/package.json': '[1, 2, 3]',
         'broken/package.json': '{not json',
         'numeric/package.json': '{"name": 7, "exports": {".": "./i.ts"}}',
-        'exportkey/package.json': '{"name": "e", "exports": {"7": 1}}',
+        'exportkey/package.json': '{"name": "e", "exports": {"7": 1}}',  # exports is not a shape the rule judges: read
         'notes.txt': 'not a manifest'}
 problems = []
 kept_head = shaped_manifests(head, problems, '')
@@ -781,7 +781,7 @@ print(sorted(kept_base), shaped, named, missing_costs_nothing, bytes_reason, oth
 INNER
 ) || status=$?
 check "each unreadable base file is a reason naming it, and the head's command and exports stand" \
-  "$(is "$status:$out" "0:['good/package.json', 'notes.txt']|5|True|True|True|True|['good/package.json']|['good']")"
+  "$(is "$status:$out" "0:['exportkey/package.json', 'good/package.json', 'notes.txt']|4|True|True|True|True|['good/package.json']|['good']")"
 
 echo "case: a null is no shape: every field the rule constrains refuses one, on the head and in the base"
 status=0
@@ -866,6 +866,99 @@ INNER
 ) || status=$?
 check "a null is refused where Bun refuses it and read where Bun reads it, with the findings of both" \
   "$(is "$status:$out" "0:True|[]|True|True|True|a reason|['good/package.json']|['good']|True|[]|True")"
+
+echo "case: exports of any shape never refuse the manifest or raise, and its other findings report"
+status=0
+out=$(cd "$root" && PYTHONPATH="bazel/go:bazel:$script_dir/..:$script_dir/../.." python3 - <<'INNER'
+import os
+import tempfile
+_root = tempfile.mkdtemp()
+os.chdir(_root)
+os.makedirs('pkg', exist_ok=True)
+
+
+def _write(text):
+    with open('pkg/package.json', 'w') as manifest:
+        manifest.write(text)
+    return 'pkg/package.json'
+
+
+import json
+import random
+import sys
+
+import go_name_lists as g
+from casecap.bun_timeouts import export_target, manifest_commands, shaped_manifests, workspace_exports
+
+seed = 6759
+random.seed(seed)
+
+
+def value(depth):
+    """An arbitrary JSON value, every type in every position, to a bounded depth."""
+    kinds = ['null', 'bool', 'int', 'float', 'str', 'dotstr']
+    if depth > 0:
+        kinds += ['list', 'dict']
+    kind = random.choice(kinds)
+    if kind == 'null':
+        return None
+    if kind == 'bool':
+        return random.choice([True, False])
+    if kind == 'int':
+        return random.randint(-5, 5)
+    if kind == 'float':
+        return random.random()
+    if kind == 'str':
+        return random.choice(['x', 'bun', 'import', 'default', 'types', './', 'a/b'])
+    if kind == 'dotstr':
+        return './' + random.choice(['index.ts', 'a.js', 'src/x.ts'])
+    if kind == 'list':
+        return [value(depth - 1) for _ in range(random.randint(0, 4))]
+    keys = random.sample(['.', './x', 'bun', 'import', 'default', 'types', 'node', '7', ''], random.randint(0, 4))
+    return {key: value(depth - 1) for key in keys}
+
+
+# Named members: r33's nested null, and r34's two inputs (a legal boolean arm, and deep nesting).
+named = [
+    {'.': './i.ts', './x': None},
+    {'.': {'bun': './i.ts', 'types': True}},
+]
+deep = './i.ts'
+for _ in range(9000):
+    deep = [deep]
+named.append({'.': deep})
+exports_values = named + [value(random.randint(0, 6)) for _ in range(1000)]
+
+raised = refused_over_exports = lost = 0
+for exports in exports_values:
+    # The manifest's own field, a scripts command, must report whatever its exports hold.
+    manifest = {'name': 'pkg', 'scripts': {'test': 'bun test --timeout 5000'}, 'exports': exports}
+    text = json.dumps(manifest)
+    try:
+        value_head, trouble, _warnings = g.read_manifest(_write(text))
+    except Exception:  # noqa: BLE001 - any raise is the fault this property finds
+        raised += 1
+        continue
+    if value_head is None:
+        refused_over_exports += 1
+        continue
+    # The consumers walk it without raising, and the scripts command still reports.
+    try:
+        problems = []
+        kept = shaped_manifests({'pkg/package.json': text}, problems, 'deadbeef:')
+        commands = list(manifest_commands(kept))
+        workspace_exports(kept)
+        export_target(exports)
+    except Exception:  # noqa: BLE001
+        raised += 1
+        continue
+    if problems or not commands:
+        lost += 1
+print(len(exports_values), raised, refused_over_exports, lost, sep='|')
+INNER
+) || status=$?
+check "over 1003 exports values of every shape, none raises, none refuses over exports, none loses a finding" \
+  "$(is "$status:$out" '0:1003|0|0|0')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
