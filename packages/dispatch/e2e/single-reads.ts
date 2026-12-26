@@ -2,7 +2,7 @@ import type { Page, Response } from "@playwright/test";
 
 const READ_SEVERAL = /^\/api\/v\d+\/reference-reads$/;
 
-function readsOf(url: URL): URL[] {
+export function readsOf(url: URL): URL[] {
   if (!READ_SEVERAL.test(url.pathname)) return [url];
   return url.searchParams.getAll("read").map((read) => new URL(read, url));
 }
@@ -23,6 +23,22 @@ async function membersOf(response: Response): Promise<{ read: string; status: un
   return items.flatMap((item: unknown) => {
     const read = field(item, "read");
     return typeof read === "string" ? [{ read, status: field(item, "status") }] : [];
+  });
+}
+
+export async function answeredReads(
+  response: Response
+): Promise<{ path: string; status: number | null }[]> {
+  const url = new URL(response.url());
+  if (!READ_SEVERAL.test(url.pathname)) {
+    return [{ path: `${url.pathname}${url.search}`, status: response.status() }];
+  }
+  return (await membersOf(response)).map((member) => {
+    const read = new URL(member.read, url);
+    return {
+      path: `${read.pathname}${read.search}`,
+      status: typeof member.status === "number" ? member.status : null,
+    };
   });
 }
 

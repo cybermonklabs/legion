@@ -458,6 +458,7 @@ test("a reply typed at once after the mention the box writes for an agent is sto
     );
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
+    await expect.poll(() => focusedNodeId(page)).toBe(seeded.openAsk);
     await unfoldEveryBranch(page);
     await openEveryDeeperBranch(page);
     const row = await focusRow(page, agents.id);

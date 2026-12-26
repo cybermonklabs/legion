@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, useQuery } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { answerRequests } from "../../__tests__/network";
@@ -15,10 +15,14 @@ import {
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
+import { prependEventToLog } from "../../api/event-feed";
+import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
+import { isLiveQuery, owedRefreshes, refreshQueries } from "../../api/query-refresh";
 import type {
   Comment,
+  DispatchEvent,
   GraphReferences,
   IssueAskRow,
   IssueCoverage,
@@ -37,6 +41,8 @@ import myRepliesBody from "../dashboard/fixtures/my-replies.json";
 import { type WaitingItem, waitingItems } from "../dashboard/useWaitingItems";
 import { decisionBlockId } from "../decision-card/change-anchor";
 import { DocumentRuntime } from "../doc/runtime";
+import { decisionHeading } from "../issue/decision-heading";
+import { IssuePage } from "../issue/IssuePage";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { presetPath } from "./issue-address";
@@ -52,6 +58,7 @@ beforeAll(async () => {
 
 const KEY = "ACME-1";
 const READER = "alice";
+const readCoverage = api.getIssueCoverage.bind(api);
 
 interface Store {
   issue: IssueDetails;
@@ -222,22 +229,22 @@ function Page(): ReactNode {
 function drawPage(
   address: string,
   store: Store,
-  configure: () => void = () => {}
-): RenderResult & { readonly client: QueryClient } {
+  configure: () => void = () => {},
+  page: ReactNode = <Page />
+): RenderResult & { readonly client: QueryClient; readonly runtime: FakeDocumentRuntime } {
   serve(store);
   configure();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
+  const runtime = fakeDocumentRuntime({ text: "The document" });
   const view = render(
     <MemoryRouter initialEntries={[address]}>
       <AppProviders client={client}>
-        <DocumentRuntime.Provider value={fakeDocumentRuntime({ text: "The document" }).runtime}>
-          <Page />
-        </DocumentRuntime.Provider>
+        <DocumentRuntime.Provider value={runtime.runtime}>{page}</DocumentRuntime.Provider>
       </AppProviders>
     </MemoryRouter>
   );
-  return { ...view, client };
+  return { ...view, client, runtime };
 }
 
 const BARE = `/issues/${KEY}`;
@@ -600,3 +607,138 @@ test("the header's count is the length of Dashboard's list at every state", asyn
     view.unmount();
   }
 });
+
+test.each([
+  ["new", "1"],
+  ["today", null],
+] as const)(
+  "%s Dashboard shares one coverage request initially and after a document version removes a waiting decision's ties",
+  async (page, treeHeader) => {
+    const store = fixtures();
+    const decision = store.decisions.entries?.find(
+      (entry) => decisionHeading(entry) === "Draw five items at a time"
+    );
+    const question = store.asks.find(
+      (ask) => ask.question === "What does the line say when nothing waits?"
+    );
+    if (decision === undefined || question === undefined) {
+      throw new Error("the captured reads hold no covered decision and unrelated question");
+    }
+    const block = decisionBlockId(decision);
+    if (block === undefined) throw new Error("the covered decision has no block id");
+    store.decisions = { ...store.decisions, entries: [decision] };
+    store.asks = [question];
+    store.changes = [];
+    store.replies = { ...store.replies, rows: [] };
+    store.issue = {
+      ...store.issue,
+      artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
+        ...artifact,
+        approval: undefined,
+      })),
+      open_asks: [],
+    };
+    const requests: (string | null)[] = [];
+    const view = drawPage(
+      page === "new" ? DASHBOARD : presetPath(KEY, "spec"),
+      store,
+      () => {
+        restoreReads.push(
+          spyOn(api, "getIssueCoverage").mockImplementation(readCoverage),
+          spyOn(api, "getIssueSubscribers").mockResolvedValue([])
+        );
+        answerRequests(
+          http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([])),
+          http.get("/api/v1/issues/:key/coverage", ({ request }) => {
+            const trees = request.headers.get("Dispatch-Trees");
+            requests.push(trees);
+            return Response.json({
+              ...store.coverage,
+              requirements: (store.coverage.requirements ?? []).map((requirement) => {
+                if (trees === "1") return requirement;
+                const { text_tree: _tree, ...plain } = requirement;
+                return plain;
+              }),
+            } satisfies IssueCoverage);
+          })
+        );
+      },
+      page === "new" ? (
+        <Page />
+      ) : (
+        <>
+          <IssuePage />
+          <Where />
+        </>
+      )
+    );
+    try {
+      if (page === "today") {
+        await screen.findByRole("article", { name: "Document" });
+        await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
+        act(() => view.runtime.sync());
+        await waitFor(() =>
+          expect(view.client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0)
+        );
+        expect(requests).toEqual([treeHeader]);
+        await userEvent.setup().click(screen.getByRole("tab", { name: "Dashboard" }));
+      }
+      const card = await screen.findByTestId(itemId(`decision-${block}`));
+      expect(
+        within(card).getByRole("heading", { name: "Draw five items at a time" })
+      ).toBeVisible();
+      const unrelated = await screen.findByTestId(itemId(`question-${question.id}`));
+      expect(unrelated).toBeVisible();
+      await waitFor(() => {
+        expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("2");
+        expect(view.client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
+      });
+      expect(requests).toEqual([treeHeader]);
+
+      const tied = new Set((decision.shaped ?? []).map((link) => link.to.ref));
+      store.coverage = {
+        ...store.coverage,
+        requirements: (store.coverage.requirements ?? []).filter(
+          (requirement) => !tied.has(requirement.ref)
+        ),
+      };
+      expect(store.coverage.requirements?.length).toBeGreaterThan(0);
+      const version: DispatchEvent = {
+        actor: { id: READER, kind: "user" },
+        artifact_id: store.issue.primary_artifact_id,
+        created_at: "2026-11-25T23:00:00Z",
+        id: 48,
+        issue_key: KEY,
+        notify: true,
+        payload: {
+          artifact_id: store.issue.primary_artifact_id,
+          name: "spec.md",
+          version: {
+            authors: [{ id: READER, kind: "user" }],
+            created_at: "2026-11-25T23:00:00Z",
+            named: false,
+            number: 3,
+            summary: null,
+          },
+        },
+        project: "ACME",
+        seq: 48,
+        type: "artifact.version",
+      };
+      act(() => {
+        prependEventToLog(view.client, version);
+        refreshQueries(view.client, eventRefreshTargets(version, READER));
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId(itemId(`decision-${block}`))).toBeNull();
+        expect(unrelated).toBeVisible();
+        expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("1");
+        expect(owedRefreshes(view.client)).toBe(0);
+        expect(view.client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
+      });
+      expect(requests).toEqual([treeHeader, treeHeader]);
+    } finally {
+      view.unmount();
+    }
+  }
+);

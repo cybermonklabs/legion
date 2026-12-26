@@ -1,0 +1,4 @@
+kind: Fixed
+body: API regression tests observe batched statement timeouts, promoted JSON fields, viewer-resolution reads and current successor routes, and compare stored formats with independently captured base answers. The new issue page shares its tree-bearing coverage read across the header, outline and Dashboard; today's Dashboard retains its plain coverage read. Previous-build browser comparisons run as eight small groups under the complete public suite without changing their scenarios or observation windows.
+custom:
+  Issue: INFRA-8500

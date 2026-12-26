@@ -1,4 +1,4 @@
 kind: Fixed
-body: Merge-bot runtime fixtures supply independent pull-request CI evidence and report each requested job attempt accurately, so staging and recovery checks reach their intended assertions.
+body: Merge-bot runtime fixtures supply independent pull-request CI evidence and report each requested job attempt accurately, so staging and recovery checks reach their intended assertions. Staging conclusion checks retain the independent Actions check runs alongside commit statuses when they read issue readiness.
 custom:
   Issue: INFRA-8500
