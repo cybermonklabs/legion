@@ -177,7 +177,7 @@ The daemon takes a ready warm pod's launch turn and:
 The launcher refuses an adoption of another issue, writing nothing.
 The daemon sends the adoption again whenever it rewrites one of those Secrets: at a role's launch and at the minute refresh of the GitHub tokens.
 
-From its adoption on, the warm pod is the issue's pod: every launch of the issue's roles, the update round, the idle release and the close find it through its issue label.
+From its adoption on, the warm pod is the issue's pod: every launch of the issue's roles, the update round and the close find it through its issue label.
 The release deletes it as it deletes an issue's own Sandbox, so it never returns to the pool.
 A launch that cannot complete an adoption replaces the pod with an issue pod of its own shape in the same Sandbox.
 
