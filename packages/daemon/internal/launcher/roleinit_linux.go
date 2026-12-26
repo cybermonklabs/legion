@@ -131,7 +131,7 @@ func roleWorkspaceWithReviewCover(ctx context.Context, cover func(string) error)
 		if err := startInRoleWorkspace(ctx, run, dir, gitBase, target); err != nil {
 			return err
 		}
-		return prepareReviewObjects(ctx, dir)
+		return prepareReviewObjects(ctx, fallbackCheckout(dir))
 	}
 	if err := prepareReviewObjects(ctx, dir); err != nil {
 		return err
@@ -141,8 +141,16 @@ func roleWorkspaceWithReviewCover(ctx context.Context, cover func(string) error)
 
 func startInRoleWorkspace(ctx context.Context, run workspace.Runner, dir, gitBase string, target workspace.Checkout) error {
 	confirmed := target.RequestID != ""
+	log := func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) }
+	issue := dir
+	rel, virtual := inVirtualRoot(dir)
+	switch {
+	case virtual && target.TaskBranch != "":
+		issue = filepath.Join(workspace.WorkspaceRoot(virtualStateDir), rel)
+	case confirmed:
+		issue = fallbackCheckout(dir)
+	}
 	if confirmed || target.TaskBranch != "" {
-		log := func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) }
 		var task workspace.Workspace
 		var err error
 		if confirmed {
@@ -150,15 +158,25 @@ func startInRoleWorkspace(ctx context.Context, run workspace.Runner, dir, gitBas
 				target = workspace.Checkout{}
 			}
 			var copy workspace.Copy
-			copy, err = workspace.PreparePodCheckout(ctx, run, dir, gitBase, target, log)
+			copy, err = workspace.PreparePodCheckout(ctx, run, issue, gitBase, target, log)
 			task = copy.Workspace
 		} else {
-			task, err = workspace.ProvisionTaskAt(ctx, ctx, run, dir, target.TaskBranch, target.Commit, log)
+			task, err = workspace.ProvisionTaskAt(ctx, ctx, run, issue, target.TaskBranch, target.Commit, log)
 		}
 		if err != nil {
 			return fmt.Errorf("prepare the role's working copy: %w", err)
 		}
-		dir = task.Dir
+		start := task.Dir
+		if virtual && target.TaskBranch != "" {
+			start = filepath.Join(filepath.Dir(dir), filepath.Base(task.Dir))
+			if err := linkTaskCopy(start, task.Dir); err != nil {
+				if confirmed {
+					return fmt.Errorf("start the role in %s: %w: %w", start, workspace.ErrWorkspaceUnopenable, err)
+				}
+				return err
+			}
+		}
+		dir = start
 	}
 	if err := os.Chdir(dir); err != nil {
 		if confirmed {
