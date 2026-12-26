@@ -101,6 +101,12 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
+		if engine.cfg.ReadBaseMergeStates != nil {
+			switch fact.(type) {
+			case intake.Push, intake.BasePush:
+				drainBaseRechecks(t, pool, engine)
+			}
+		}
 		factLeft(t, pool)
 		return result
 	}
