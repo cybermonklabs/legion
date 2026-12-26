@@ -32,7 +32,7 @@ import {
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
@@ -62,6 +62,7 @@ import {
   type Request,
   test,
 } from "./test";
+import { seedHistoricalDelivery } from "./two-builds-delivery";
 import {
   type Dist,
   distCommit,
@@ -70,7 +71,13 @@ import {
   pairVerdict,
   readDist,
 } from "./two-builds-pair";
-import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
+import {
+  historicalDeliveryPieces,
+  type LazyPiece,
+  lazyPieces,
+  type WalkRoutePath,
+  walkRoutes,
+} from "./two-builds-routes";
 import { signIn } from "./users";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
@@ -170,7 +177,7 @@ interface Seeded {
   readonly priority: string;
 }
 
-async function seedEveryRoute(): Promise<Seeded> {
+async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
   await seedFakeGithub({
@@ -260,7 +267,11 @@ async function seedEveryRoute(): Promise<Seeded> {
     "replay"
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
-  await seedDeliveryFixture();
+  if (hasChunk(dist, "PRList")) {
+    await seedHistoricalDelivery();
+  } else if (hasChunk(dist, "DeliveryPage")) {
+    await seedDeliverySettings();
+  }
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -357,6 +368,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const deliveryPage = hasChunk(dist, "DeliveryPage");
   return [
     {
       after: (page) => visitInboxOverlays(page, dist),
@@ -618,7 +630,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) =>
         pipelinePage
           ? [heading(page, "Page not found")]
-          : [page.getByRole("region", { name: "Project delivery" })],
+          : [
+              page
+                .getByRole("region", { name: "Project delivery" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/delivery",
     },
     {
@@ -626,7 +642,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) =>
         pipelinePage
           ? [heading(page, "Page not found")]
-          : [page.getByRole("region", { name: "Project pipeline" })],
+          : [
+              page
+                .getByRole("region", { name: "Project pipeline" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/pipeline",
     },
     {
@@ -653,13 +673,20 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
         }
       },
-      loads: ["echarts", "pr-list"],
+      loads: deliveryPage
+        ? hasChunk(dist, "PRList")
+          ? ["echarts", "pr-list"]
+          : ["echarts"]
+        : [],
       route: "/delivery",
-      shows: (page) => [
-        heading(page, "Delivery timeline"),
-        page.getByTestId("delivery-chart").locator("canvas").first(),
-      ],
-      url: `/delivery?${deliveryWindow}`,
+      shows: (page) =>
+        deliveryPage
+          ? [
+              heading(page, "Delivery timeline"),
+              page.getByTestId("delivery-chart").locator("canvas").first(),
+            ]
+          : [heading(page, "Inbox")],
+      url: deliveryPage ? `/delivery?${deliveryWindow}` : "/delivery",
     },
     {
       route: "*",
@@ -743,12 +770,17 @@ async function expectInboxRum(
 
 function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   const planned = visits(seed, dist);
+  const pieces = {
+    ...lazyPieces,
+    ...(hasChunk(dist, "DeliveryPage") ? { echarts: historicalDeliveryPieces.echarts } : {}),
+    ...(hasChunk(dist, "PRList") ? { "pr-list": historicalDeliveryPieces["pr-list"] } : {}),
+  };
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
   ).toEqual([]);
   expect(
-    Object.keys(lazyPieces).filter((piece) =>
+    Object.keys(pieces).filter((piece) =>
       planned.every((visit) => !visit.loads?.includes(piece as LazyPiece))
     ),
     "every lazy piece of e2e/two-builds-routes.ts has a visit that loads it"
@@ -790,7 +822,7 @@ async function walk(
   assetProcess: DispatchProcess
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist);
+  const planned = walkOf(await seedEveryRoute(dist), dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -1069,7 +1101,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(), from.dist);
+  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);

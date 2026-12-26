@@ -1315,6 +1315,19 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+e2e_import_closure(
+    name = "e2e_cross_build_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = {
+        path: modules
+        for path, modules in _E2E_READERS.items()
+        if path != "e2e/shard-weights.json"
+    },
+    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
+    stack = "real",
+)
+
 _CROSS_BUILD_PARTITIONS = [
     "core",
     "lock",
@@ -1343,10 +1356,11 @@ _CROSS_BUILD_PARTITIONS = [
             "e2e/cross-build-run.sh",
             partition,
         ],
-        data = _MULTIPROCESS_DATA + [
-            "e2e/cross-build.multiprocess.e2e.ts",
+        data = _BUILT_DATA + _REAL_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
+            ":e2e_group_inputs",
             _MULTIPROCESS_RELEASE,
+            "//packages/contracts:dist",
         ],
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | {
@@ -1354,7 +1368,7 @@ _CROSS_BUILD_PARTITIONS = [
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         },
         env_inherit = _SEALED_BROWSER_ENV,
-        overlay = API_GENERATED,
+        overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
             "release-comparison",
