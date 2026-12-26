@@ -178,7 +178,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
 	"internal/dispatch/api/going_grant.go":                           {"holdGoingCookie"},
 	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
-	"internal/dispatch/api/going_worker_sources.go":                  {"checkReleasedWorkerSources"},
+	"internal/dispatch/api/going_worker_sources.go":                  {"checkWorkerSourceSet"},
 	"internal/dispatch/api/inbox_dismiss.go":                         {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":                            {"inboxReadLockThreads", "lockInboxThreads"},
 	"internal/dispatch/api/issue_parent.go":                          {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},

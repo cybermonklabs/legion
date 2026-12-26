@@ -332,7 +332,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 				return nil, a.finishRefusedClaim(ctx, run, refusal)
 			}
 			if goingWriteTool(tool) {
-				saved, err := a.savedGoingWrite(ctx, run.ID, step.Number)
+				saved, err := savedGoingWrite(ctx, a.s.deps.Store.Pool, run.ID, step.Number)
 				if err != nil {
 					return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check saved write evidence"))
 				}
@@ -464,14 +464,10 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	// A private worker is untrusted, so a reply or a block it publishes is held to the sources
 	// still visible to the person, not to the worker's own claim of what it used: a reply that
 	// omits sourced_prose_used could still quote evidence the person has since lost access to.
-	if block || (a.private != nil && reply) || (reply && req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil && prose.Used != nil) {
+	saved := block || a.private != nil && reply || (reply && req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil && prose.Used != nil)
+	if saved && a.private == nil {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
-			return agentwire.StepAnswer{}, a.workerPreflightError(ctx, agentwire.CallStep, req.Run, req.LeaseToken, refusal)
-		}
-	}
-	if a.private != nil && !reply && !block {
-		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
-			return agentwire.StepAnswer{}, a.workerPreflightError(ctx, agentwire.CallStep, req.Run, req.LeaseToken, refusal)
+			return agentwire.StepAnswer{}, refusal
 		}
 	}
 	var whole *string
@@ -480,17 +476,17 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		whole = &text
 	}
 	step := goingrun.NewStep{Number: req.Step, Kind: req.Kind, Body: req.Body, Note: req.Note, Whole: whole, Frames: goingFrames(req.Frames),
-		Confirm: a.workerPublicationConfirm(req.Run, req.LeaseToken)}
+		Confirm: a.workerPublicationConfirmEvidence(req.Run, req.LeaseToken, saved)}
 	if reply {
-		caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
+		caller, refusal := a.authorizeWorker(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
 		if refusal != nil {
-			return agentwire.StepAnswer{}, a.workerPreflightError(ctx, agentwire.CallStep, req.Run, req.LeaseToken, refusal)
+			return agentwire.StepAnswer{}, refusal
 		}
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
 			return goingKeepLinkWords(ctx, tx, req.Run, goingReadCaller(caller).actor, frames)
 		}
 	}
-	seq, err := goingrun.Step(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
+	seq, err := goingrun.Step(a.publicationContext(ctx, req.Run), a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
 	return agentwire.StepAnswer{Sequence: seq}, goingWorkerError(agentwire.CallStep, req.Run, err)
 }
 
@@ -501,17 +497,16 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	if len(req.Frames) == 0 || !goingFramesValid(req.Frames) {
 		return agentwire.FramesAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a frames call needs valid frames")
 	}
-	// Every shape a private worker publishes is held, inside the writing transaction, to the
-	// sources the server released to the run and to the person's grant as it stands there.
-	if slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool {
+	saved := slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool {
 		return f.Name == goingBlockFrame || isWorkerDraft(f)
-	}) {
+	})
+	if saved && a.private == nil {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
-			return agentwire.FramesAnswer{}, a.workerPreflightError(ctx, agentwire.CallFrames, req.Run, req.LeaseToken, refusal)
+			return agentwire.FramesAnswer{}, refusal
 		}
 	}
-	seq, err := goingrun.Append(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames),
-		a.workerPublicationConfirm(req.Run, req.LeaseToken))
+	seq, err := goingrun.Append(a.publicationContext(ctx, req.Run), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames),
+		a.workerPublicationConfirmEvidence(req.Run, req.LeaseToken, saved))
 	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)
 }
 
@@ -541,13 +536,8 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	if refusal := goingRunID(req.Run, req.LeaseToken); refusal != nil {
 		return agentwire.EndAnswer{}, refusal
 	}
-	if a.private != nil {
-		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
-			return agentwire.EndAnswer{}, a.workerPreflightError(ctx, agentwire.CallEnd, req.Run, req.LeaseToken, refusal)
-		}
-	}
 	if req.State == agentwire.StateWaiting {
-		err := goingrun.ParkPlan(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, a.workerPublicationConfirm(req.Run, req.LeaseToken))
+		err := goingrun.ParkPlan(a.publicationContext(ctx, req.Run), a.s.deps.Store.Pool, req.Run, req.LeaseToken, a.workerPublicationConfirm(req.Run, req.LeaseToken))
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {
@@ -558,7 +548,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
-	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
+	err := goingrun.Finish(a.publicationContext(ctx, req.Run), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
 		State: req.State, Reason: req.Reason, Offers: req.Offers,
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
@@ -589,19 +579,6 @@ func (a *AgentListener) markDeniedPublication(err error) error {
 		}
 	}
 	return err
-}
-
-func (a *AgentListener) workerPreflightError(ctx context.Context, call, run, token string, refusal *agentwire.Error) *agentwire.Error {
-	if a.private != nil {
-		if end, denied := workerRefusalEnd(refusal); denied {
-			finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), goingClaimWait)
-			defer cancel()
-			if err := goingrun.Finish(a.storeContext(finish), a.s.deps.Store.Pool, run, token, end, nil); err != nil {
-				return goingWorkerError(call, run, err)
-			}
-		}
-	}
-	return refusal
 }
 
 func goingWorkerError(call, run string, err error) *agentwire.Error {

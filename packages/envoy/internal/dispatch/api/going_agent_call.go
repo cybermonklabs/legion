@@ -32,9 +32,9 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	defer cancel()
 	woken, unregister := a.s.goingRunEvents.wait(request.Run)
 	defer unregister()
-	caller, refusal := a.authorizeCall(ctx, request)
+	caller, refusal := a.authorizeWorker(ctx, request)
 	if refusal != nil {
-		return agentwire.CallAnswer{}, a.workerPreflightError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, refusal)
+		return agentwire.CallAnswer{}, refusal
 	}
 	var answer agentwire.CallAnswer
 	switch request.Kind {
@@ -51,6 +51,9 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller)
+		if a.private != nil && request.Row == nil && !goingWriteTool(request.Tool) && (refusal != nil || answer.Status == http.StatusOK && !answer.Cut) {
+			return answer, refusal
+		}
 	case agentwire.KindReadType:
 		var err error
 		answer, err = a.s.goingReadType(ctx, caller.actor, request.Arguments)
@@ -63,10 +66,10 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 			}
 		}
 	case agentwire.KindBlock:
-		answer, refusal = a.blockCall(ctx, request, caller)
-		if refusal != nil && refusal.Code == agentwire.CodeCallRefused {
-			return agentwire.CallAnswer{}, a.workerPreflightError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, refusal)
+		if a.private != nil {
+			return a.workerBlockCall(ctx, request)
 		}
+		answer, refusal = a.blockCall(ctx, a.s.deps.Store.Pool, request, caller)
 	case agentwire.KindPlan:
 		return a.planCall(ctx, request)
 	default:
@@ -75,13 +78,43 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	if refusal != nil && refusal.Code == agentwire.CodeRowWaits {
 		return agentwire.CallAnswer{}, refusal
 	}
-	if _, lost := a.authorizeCall(ctx, request); lost != nil {
-		return agentwire.CallAnswer{}, a.workerPreflightError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, lost)
+	if _, lost := a.authorizeWorker(ctx, request); lost != nil {
+		return agentwire.CallAnswer{}, lost
 	}
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
 	return answer, nil
+}
+
+func (a *AgentListener) authorizeWorker(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
+	if a.private == nil {
+		return a.authorizeCall(ctx, request)
+	}
+	var caller resolvedCaller
+	check := func() *agentwire.Error {
+		err := goingrun.WithLeasedPublication(a.publicationContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) error {
+			current, refusal := a.authorizeCallOn(ctx, tx, request, true)
+			if refusal != nil {
+				return a.markDeniedPublication(refusal)
+			}
+			if _, refusal := holdGoingCookie(ctx, tx, request.Run); refusal != nil {
+				return a.markDeniedPublication(refusal)
+			}
+			caller = current
+			return nil
+		})
+		return goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	refusal := check()
+	if refusal != nil && refusal.Code == agentwire.CodeSignInUnavailable {
+		_, refreshRefusal := a.authorizeCall(ctx, request)
+		if refreshRefusal != nil && refreshRefusal.Code != agentwire.CodeGrantEnded {
+			return resolvedCaller{}, refreshRefusal
+		}
+		refusal = check()
+	}
+	return caller, refusal
 }
 
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
@@ -158,15 +191,15 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		}
 	}()
 	result, err := a.s.deps.Decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
-		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
+		if _, refusal := a.authorizeWorker(ctx, request); refusal != nil {
 			return refusal
 		}
 		return nil
 	})
 	cancel()
 	<-watchDone
-	if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
-		return agentwire.CallAnswer{}, a.workerPreflightError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, refusal)
+	if _, refusal := a.authorizeWorker(ctx, request); refusal != nil {
+		return agentwire.CallAnswer{}, refusal
 	}
 	if err != nil {
 		var refused *agentwire.Error
@@ -216,8 +249,21 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 		}
 	}
 	if a.private != nil && answer.Status == http.StatusOK {
-		if refusal := a.recordReleasedSources(ctx, request.Run, request.Tool, paths, request.Arguments); refusal != nil {
-			return agentwire.CallAnswer{}, refusal
+		err := goingrun.WithLeasedPublication(a.publicationContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) error {
+			current, refusal := a.authorizeCallOn(ctx, tx, request, true)
+			if refusal != nil {
+				return a.markDeniedPublication(refusal)
+			}
+			if err := checkWorkerSourcePaths(ctx, tx, current, request.Tool, paths); err != nil {
+				return a.markDeniedPublication(err)
+			}
+			if _, refusal := holdGoingCookie(ctx, tx, request.Run); refusal != nil {
+				return a.markDeniedPublication(refusal)
+			}
+			return recordGoingSources(ctx, tx, request.Run, request.Tool, paths, request.Arguments)
+		})
+		if err != nil {
+			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
 	return answer, nil

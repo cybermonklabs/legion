@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -304,4 +305,33 @@ func goingBarAct(credential *model.Credential, run string) *model.ActorAct {
 		act.TokenID, act.TokenName, act.Scopes = credential.TokenID, credential.TokenName, actScopes(credential)
 	}
 	return act
+}
+
+func (a *AgentListener) publicationContext(ctx context.Context, run string) context.Context {
+	ctx = a.storeContext(ctx)
+	if a.private == nil {
+		return ctx
+	}
+	return goingrun.WithPublicationCheck(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return a.markDeniedPublication(checkWorkerGrantDeadline(ctx, tx, run))
+	})
+}
+
+func checkWorkerGrantDeadline(ctx context.Context, tx pgx.Tx, run string) error {
+	var reason *string
+	if err := tx.QueryRow(ctx, `
+		select case
+			when g.kind = 'sign_in' and g.expires_at <= clock_timestamp() then $2::text
+			when g.kind = 'token' and token.expires_at <= clock_timestamp() then $3::text
+		end
+		from going_run_grants g left join agent_tokens token on token.id = g.token_id
+		where g.run_id = $1::uuid
+	`, run, goingGrantSignInExpired, goingGrantTokenExpired).Scan(&reason); err != nil {
+		return err
+	}
+	if reason == nil {
+		return nil
+	}
+	ended := goingGrantEnded{Reason: *reason}
+	return &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
 }

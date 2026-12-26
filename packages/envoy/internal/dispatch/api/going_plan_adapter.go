@@ -23,7 +23,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		body []byte
 		plan *goingplan.Plan
 	)
-	err := goingrun.WithLeasedPlan(a.storeContext(ctx), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+	err := goingrun.WithLeasedPlan(a.publicationContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return 0, a.markDeniedPublication(refused)
@@ -53,20 +53,28 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		if refused != nil {
 			return a.markDeniedPublication(refused)
 		}
-		if a.private != nil {
-			if err := recordGoingSources(ctx, tx, request.Run, agentwire.KindPlan, goingPlanSources(plan), nil); err != nil {
-				return err
-			}
-			if err := confirmReleasedWorkerSources(ctx, tx, caller, request.Run); err != nil {
-				return a.markDeniedPublication(err)
-			}
-		}
 		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
 		if err != nil {
 			return err
 		}
 		if err := reader.release(ctx, plan); err != nil {
+			var denied goingplan.Refusal
+			if errors.As(err, &denied) {
+				return a.markDeniedPublication(goingAgentRefusal(agentwire.CodeCallRefused, "%v", err))
+			}
 			return err
+		}
+		if a.private != nil {
+			paths, err := goingPlanSources(plan)
+			if err != nil {
+				return err
+			}
+			if err := recordGoingSources(ctx, tx, request.Run, agentwire.KindPlan, paths, nil); err != nil {
+				return err
+			}
+			if err := confirmReleasedWorkerSources(ctx, tx, caller, request.Run); err != nil {
+				return a.markDeniedPublication(err)
+			}
 		}
 		body, err = json.Marshal(goingPlanCallAnswer(plan))
 		return err

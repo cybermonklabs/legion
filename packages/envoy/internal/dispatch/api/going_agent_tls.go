@@ -70,7 +70,7 @@ func (a *AgentListener) chat(ctx context.Context, req agentwire.Lease) (agentwir
 		if refusal := goingRunID(req.Run, req.LeaseToken); refusal != nil {
 			return agentwire.ChatAnswer{}, refusal
 		}
-		if _, refusal := a.authorizeCall(ctx, authority); refusal != nil {
+		if _, refusal := a.authorizeWorker(ctx, authority); refusal != nil {
 			return agentwire.ChatAnswer{}, refusal
 		}
 	}
@@ -79,7 +79,7 @@ func (a *AgentListener) chat(ctx context.Context, req agentwire.Lease) (agentwir
 		return agentwire.ChatAnswer{}, goingAgentRefusal(agentwire.CodeCallFailed, "the worker chat credential is unavailable")
 	}
 	if leased {
-		if _, refusal := a.authorizeCall(ctx, authority); refusal != nil {
+		if _, refusal := a.authorizeWorker(ctx, authority); refusal != nil {
 			return agentwire.ChatAnswer{}, refusal
 		}
 	}

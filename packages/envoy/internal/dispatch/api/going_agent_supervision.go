@@ -50,16 +50,26 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 			answer.Lost = append(answer.Lost, named.Run)
 			continue
 		}
+		var confirm func(context.Context, pgx.Tx) error
 		if a.private != nil {
-			_, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: named.Run, LeaseToken: named.LeaseToken})
-			if refusal != nil {
-				answer.Lost = append(answer.Lost, named.Run)
-				continue
+			confirm = func(ctx context.Context, tx pgx.Tx) error {
+				if _, refusal := a.authorizeCallOn(ctx, tx, agentwire.CallRequest{Run: named.Run, LeaseToken: named.LeaseToken}, true); refusal != nil {
+					return a.markDeniedPublication(refusal)
+				}
+				if _, refusal := holdGoingCookie(ctx, tx, named.Run); refusal != nil {
+					return a.markDeniedPublication(refusal)
+				}
+				return nil
 			}
 		}
-		until, err := goingrun.Renew(ctx, a.s.deps.Store.Pool, named.Run, req.Instance, named.LeaseToken)
+		until, err := goingrun.RenewChecked(a.publicationContext(ctx, named.Run), a.s.deps.Store.Pool, named.Run, req.Instance, named.LeaseToken, confirm)
 		if err == nil {
 			answer.Renewed = append(answer.Renewed, agentwire.RenewedLease{Run: named.Run, EndsAt: until})
+			continue
+		}
+		var refusal *agentwire.Error
+		if a.private != nil && errors.As(err, &refusal) {
+			answer.Lost = append(answer.Lost, named.Run)
 			continue
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {

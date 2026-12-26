@@ -66,7 +66,7 @@ func goingRosterSources(body []byte) ([]string, error) {
 	return paths, nil
 }
 
-func goingPlanSources(plan *goingplan.Plan) []string {
+func goingPlanSources(plan *goingplan.Plan) ([]string, error) {
 	paths := make([]string, 0, len(plan.Rows))
 	for _, row := range plan.Rows {
 		switch {
@@ -77,8 +77,26 @@ func goingPlanSources(plan *goingplan.Plan) []string {
 		case row.Class == goingtools.Link:
 			paths = append(paths, "/api/v2/asks/"+url.PathEscape(row.Item))
 		}
+		for _, value := range []json.RawMessage{row.Before, row.After} {
+			if len(value) == 0 || !strings.HasPrefix(string(value), "{") {
+				continue
+			}
+			var related struct {
+				Parent       string   `json:"parent"`
+				PriorityFrom string   `json:"priority_from"`
+				Blockers     []string `json:"blocked_by"`
+			}
+			if err := json.Unmarshal(value, &related); err != nil {
+				return nil, err
+			}
+			for _, issue := range append(related.Blockers, related.Parent, related.PriorityFrom) {
+				if text.IsIssueKey(issue) {
+					paths = append(paths, "/api/v2/issues/"+url.PathEscape(issue))
+				}
+			}
+		}
 	}
-	return paths
+	return paths, nil
 }
 
 func argumentsOrNull(args json.RawMessage) any {
@@ -108,28 +126,55 @@ func confirmReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolve
 	return nil
 }
 
+type releasedWorkerSource struct {
+	tool, path string
+}
+
 func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedCaller, run, savedIssue string, hold bool) error {
-	rows, err := tx.Query(ctx, `
-		select tool, path from going_run_sources
-		where run_id = $1::uuid order by released_at limit $2
-	`, run, goingSourceLimit+1)
-	if err != nil {
-		return err
+	read := func(sql string, args ...any) ([]releasedWorkerSource, error) {
+		rows, err := tx.Query(ctx, sql, args...)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (releasedWorkerSource, error) {
+			var s releasedWorkerSource
+			err := row.Scan(&s.tool, &s.path)
+			return s, err
+		})
 	}
-	type released struct {
-		tool, path string
-	}
-	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (released, error) {
-		var s released
-		err := row.Scan(&s.tool, &s.path)
-		return s, err
-	})
+	sources, err := read(`select tool, path from going_run_sources
+		where run_id = $1::uuid and tool <> $2 order by released_at limit $3`, run, agentwire.ReadRoster, goingSourceLimit+1)
 	if err != nil {
 		return err
 	}
 	if len(sources) > goingSourceLimit {
 		return goingAgentRefusal(agentwire.CodeCallRefused, "too many released sources to recheck")
 	}
+	for after := ""; ; {
+		page, err := read(`select tool, path from going_run_sources
+			where run_id = $1::uuid and tool = $2 and path > $3
+			order by path limit $4`, run, agentwire.ReadRoster, after, goingSourceLimit)
+		if err != nil {
+			return err
+		}
+		sources = append(sources, page...)
+		if len(page) < goingSourceLimit {
+			break
+		}
+		after = page[len(page)-1].path
+	}
+	return checkWorkerSourceSet(ctx, tx, caller, sources, savedIssue, hold)
+}
+
+func checkWorkerSourcePaths(ctx context.Context, tx pgx.Tx, caller resolvedCaller, tool string, paths []string) error {
+	sources := make([]releasedWorkerSource, len(paths))
+	for i, path := range paths {
+		sources[i] = releasedWorkerSource{tool: tool, path: path}
+	}
+	return checkWorkerSourceSet(ctx, tx, caller, sources, "", true)
+}
+
+func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller, sources []releasedWorkerSource, savedIssue string, hold bool) error {
 	var issues, projects, sessions, asks []string
 	var needsFullMember bool
 	if savedIssue != "" {
@@ -209,14 +254,16 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 			return goingAgentRefusal(agentwire.CodeCallRefused, "a released source requires full membership")
 		}
 	}
-	if len(issues)+len(projects) > 0 {
-		visible, err := access.IssueAndProjectSourcesVisible(ctx, tx, actor, issues, projects)
+	for len(issues)+len(projects) > 0 {
+		chunk := min(len(issues), goingSourceLimit)
+		visible, err := access.IssueAndProjectSourcesVisible(ctx, tx, actor, issues[:chunk], projects)
 		if err != nil {
 			return err
 		}
 		if !visible {
 			return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
 		}
+		issues, projects = issues[chunk:], nil
 	}
 	if len(sessions)+len(asks) == 0 {
 		return nil
@@ -225,8 +272,10 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 	if err != nil {
 		return err
 	}
-	var visible bool
-	err = tx.QueryRow(ctx, `
+	for len(sessions)+len(asks) > 0 {
+		chunk := min(len(sessions), goingSourceLimit)
+		var visible bool
+		err = tx.QueryRow(ctx, `
 		with viewer as materialized (select `+access.ResolveArgumentSQL("$1")+` as argument)
 		select not exists (
 			select from unnest($2::text[]) as sessions(id), viewer
@@ -236,12 +285,14 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 			left join asks a on a.id = requested.id::uuid
 			where a.id is null or not `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "viewer.argument")+`
 		)
-	`, credential, sessions, asks).Scan(&visible)
-	if err != nil {
-		return err
-	}
-	if !visible {
-		return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
+		`, credential, sessions[:chunk], asks).Scan(&visible)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
+		}
+		sessions, asks = sessions[chunk:], nil
 	}
 	return nil
 }
@@ -286,10 +337,26 @@ func lockGoingSourceProjects(ctx context.Context, tx pgx.Tx, issues, projects, s
 // workerPublicationConfirm is the confirmation a private worker's publication carries, and nil for
 // the local Unix fixture, whose caller is the supervisor rather than an untrusted worker.
 func (a *AgentListener) workerPublicationConfirm(run, token string) func(context.Context, pgx.Tx) error {
+	return a.workerPublicationConfirmEvidence(run, token, false)
+}
+
+func (a *AgentListener) workerPublicationConfirmEvidence(run, token string, saved bool) func(context.Context, pgx.Tx) error {
 	if a.private == nil {
 		return nil
 	}
+	if !saved {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return a.markDeniedPublication(a.confirmWorkerPublication(ctx, tx, run, token))
+		}
+	}
 	return func(ctx context.Context, tx pgx.Tx) error {
-		return a.markDeniedPublication(a.confirmWorkerPublication(ctx, tx, run, token))
+		caller, refusal := a.authorizeCallOn(ctx, tx, agentwire.CallRequest{Run: run, LeaseToken: token}, true)
+		if refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		if refusal := a.verifySavedWorkerEvidence(ctx, tx, caller, run); refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		return a.markDeniedPublication(confirmReleasedWorkerSources(ctx, tx, caller, run))
 	}
 }

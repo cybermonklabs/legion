@@ -208,6 +208,11 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 
 // Renew extends a still-live lease belonging to instance. Expiry cannot be undone by renewal.
 func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (time.Time, error) {
+	return RenewChecked(ctx, pool, id, instance, token, nil)
+}
+
+// RenewChecked confirms worker authority under the lease lock before extending it.
+func RenewChecked(ctx context.Context, pool *store.Pool, id, instance, token string, confirm func(context.Context, pgx.Tx) error) (time.Time, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return time.Time{}, err
@@ -229,14 +234,19 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 		return time.Time{}, err
 	}
 	var until time.Time
-	if err := tx.QueryRow(ctx, `
-		update going_runs set lease_ends_at = statement_timestamp() + make_interval(secs => $3)
-		where id = $1::uuid and lease_owner = $2 and lease_ends_at > statement_timestamp()
-		returning lease_ends_at
-	`, id, instance, leaseTerm.Seconds()).Scan(&until); err != nil {
-		return time.Time{}, err
-	}
-	return until, tx.Commit(ctx)
+	err = withPublicationLocked(ctx, tx, id, func(tx pgx.Tx) error {
+		if confirm != nil {
+			if err := confirm(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRow(ctx, `
+			update going_runs set lease_ends_at = statement_timestamp() + make_interval(secs => $3)
+			where id = $1::uuid and lease_owner = $2 and lease_ends_at > statement_timestamp()
+			returning lease_ends_at
+		`, id, instance, leaseTerm.Seconds()).Scan(&until)
+	})
+	return until, err
 }
 
 // Acquire the row before checking the deadline so lock waits do not let an expired worker write.
@@ -256,7 +266,7 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 // keep runs under the lease lock and returns the inserted plan number, or zero on replay.
 // confirm rechecks the caller's grant after any blocking append and before commit.
 func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, keep func(pgx.Tx) (int, error), confirm func(pgx.Tx) error) error {
-	return withLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+	return WithLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
 		plan, err := keep(tx)
 		if err != nil {
 			return err
@@ -314,7 +324,7 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 		return 0, err
 	}
 	var sequence int64
-	err := withLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+	err := WithLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
 		if step.Confirm != nil {
 			if err := step.Confirm(ctx, tx); err != nil {
 				return err
@@ -366,7 +376,7 @@ func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Fr
 		return 0, err
 	}
 	var sequence int64
-	err := withLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+	err := WithLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
 		if confirm != nil {
 			if err := confirm(ctx, tx); err != nil {
 				return err
