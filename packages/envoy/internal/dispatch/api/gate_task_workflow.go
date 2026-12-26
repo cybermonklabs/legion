@@ -34,15 +34,17 @@ func taskMergeProducer(w *workflowstore.TaskWorkflow, repo string, number int) *
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
-		if slot == nil || slot.Serves != nil || w.TaskResultAttempt(slot) != a || a.Definition.Checking() && a.Definition.Merges == nil {
+		if slot == nil || slot.Serves != nil || w.TaskResultAttempt(slot) != a {
 			continue
 		}
-		if pull := a.ResultPullRequest(); pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repo) {
-			if producer != nil {
-				return nil
-			}
-			producer = a
+		pull := a.ResultPullRequest()
+		if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) || !w.SeparatelyMerges(a.Definition) {
+			continue
 		}
+		if producer != nil {
+			return nil
+		}
+		producer = a
 	}
 	return producer
 }
@@ -60,7 +62,7 @@ type joinedMergeProof struct {
 func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.TaskWorkflow, head, repo, base string, number int) (taskGateResult, error) {
 	issue := w.Issue
 	producer := taskMergeProducer(w, repo, number)
-	if producer == nil || !producer.PassStands || !w.SeparatelyMerges(producer.Definition) {
+	if producer == nil || !producer.PassStands {
 		return taskGateResult{failing: []string{"task_pull_request_binding"}}, nil
 	}
 	contributors := w.MergeContributors(producer)
@@ -374,7 +376,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 	source := taskMergeProducer(held, repo, number)
 	if priorPull == nil || priorPull.State != "open" || priorPull.Head != head || !strings.EqualFold(priorPull.HeadRepository, repo) ||
 		pull == nil || pull.State != "open" || pull.Head != head || pull.Base != priorPull.Base || !strings.EqualFold(pull.HeadRepository, repo) ||
-		source == nil || source.Task != evidence.sourceTask || !source.PassStands || !held.SeparatelyMerges(source.Definition) {
+		source == nil || source.Task != evidence.sourceTask || !source.PassStands {
 		return errReportStale
 	}
 	if !admit {

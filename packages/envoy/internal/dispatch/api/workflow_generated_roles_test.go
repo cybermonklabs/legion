@@ -719,7 +719,9 @@ func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T)
 }
 
 func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
-	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+	reviewTask := reviewOfJoin("review")
+	reviewTask["merges"] = false
+	f := newTaskSettlementFixture(t, joinedTask(), reviewTask)
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
 	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
