@@ -97,8 +97,6 @@ The seed loads and validates the exact prefix independently of the history's adj
 Baselines keep their full execution, version recording, rewritten-table maintenance and replanning; superseding and special migrations keep the full runner.
 Within histories, every superseded or superseding file and every special migration still uses the full runner.
 The setup path keeps each file's transaction, recorded identity, transaction time and transaction ID, and resets migration settings before recording and session state before reuse.
-Its small target (`store_supersede_every_database_test`) compiles a dedicated race binary with `pgquery_cgo` so its parser calls use the pinned native `libpg_query` backend instead of compiling WebAssembly at runtime.
-Production binaries, ordinary store and loader tests and the WebAssembly trap tests keep the default WebAssembly backend; the comparison target proves migration outcomes rather than production WebAssembly trap containment or native C memory safety.
 Other copies use `testdb.DatabaseOn`, which bounds their connections and cleanup.
 Copies made by `testdb.DatabaseOn` close their pools through the shared wait (`testwait.Returns`), so a connection left in use fails the test by name rather than hanging the binary.
 
