@@ -157,3 +157,14 @@ record_wrapper WRAPPER_TEST_WRITES_RAW=1
 printf '%s\n' -store "$work/outputs/reuse/store" -target //fixture:go_test -exit 0 \
   -run run-1 -commit abc -writer who "$work/outputs/reuse/raw" > "$work/converter-expected"
 cmp "$work/converter-expected" "$work/converter-args"
+
+rm -rf "$work/converter-args" "$work/outputs/reuse"
+if record_wrapper LEGION_RECORD_REQUIRED=1 >"$work/required.out" 2>"$work/required.err"; then
+  echo 'a recorded target that wrote no raw file passed' >&2
+  exit 1
+fi
+grep -qF 'is a recorded target and its run wrote no raw file' "$work/required.err"
+
+rm -rf "$work/converter-args" "$work/outputs/reuse"
+record_wrapper LEGION_RECORD_REQUIRED=1 WRAPPER_TEST_WRITES_RAW=1
+cmp "$work/converter-expected" "$work/converter-args"

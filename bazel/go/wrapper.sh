@@ -219,7 +219,13 @@ write_records() {
   inner_exit=$1
   [ -n "$record_raw" ] || return 0
   set -- "$record_raw"/*.jsonl
-  [ -e "$1" ] || return 0
+  if [ ! -e "$1" ]; then
+    # A target declared as recorded that wrote no raw file would otherwise pass while recording
+    # nothing, which reads the same as a clean recorded run.
+    [ -z "${LEGION_RECORD_REQUIRED:-}" ] ||
+      case_error "$target is a recorded target and its run wrote no raw file in $record_raw"
+    return 0
+  fi
   [ -n "$record_commit" ] && [ -n "$record_run" ] ||
     case_error "$target recorded its run: give it --test_arg=--legion-record-commit=<commit> and --test_arg=--legion-record-run=<run>"
   mkdir -p "$record_store"

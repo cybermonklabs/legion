@@ -535,7 +535,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     if record:
         recorded = inner + "_record"
         recorded_binary(name = recorded, binary = ":" + inner, testonly = True, tags = ["manual", "ci-inner"], visibility = ["//visibility:private"])
-        public_tests(name + "_record", recorded, list(attrs.get("args", [])), data, list(tags) + ["manual"], deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
+        recorded_public = dict(public, env = dict(public["env"], LEGION_RECORD_REQUIRED = "1"))
+        public_tests(name + "_record", recorded, list(attrs.get("args", [])), data, list(tags) + ["manual"], deadline, check, tagged, shards, tools, images, services, cacheable, recorded_public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
     if shards:
         # Listing runs TestMain, so it needs the same command-line tools as the shards.
         checker = "//bazel/go:shard-partition-check.sh"
