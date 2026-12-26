@@ -1,0 +1,37 @@
+import type { IssueSummary } from "../../api/types";
+
+export function issue(key: string): IssueSummary {
+  return {
+    key,
+    advances: [],
+    advances_revision: 0,
+    title: `Work ${key}`,
+    status: "todo",
+    priority: null,
+    resolved_priority: null,
+    priority_from: null,
+    rank: key,
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    needs: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    due_date: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    last_seq: 2,
+    open_asks: 0,
+    progress: { tasks: null, children: null },
+    primary_artifact_id: "spec",
+    created_by: { kind: "user", id: "alice" },
+    created_at: "2026-09-10T00:00:00Z",
+    updated_at: "2026-09-10T00:00:00Z",
+    closed_at: null,
+  };
+}

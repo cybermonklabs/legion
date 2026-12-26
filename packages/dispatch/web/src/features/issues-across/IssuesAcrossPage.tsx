@@ -238,7 +238,11 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
           loadingMore={issues.isFetchingNextPage}
           moreError={issues.isFetchNextPageError ? issues.error : undefined}
           onLoadMore={loadMore}
-          total={total}
+          // The server's count can include issues this reader may not see: a shared list takes
+          // the rows out after counting them. While more pages are on offer the count is what the
+          // reader is walking towards; once the server has stopped answering, say only what is
+          // here, rather than a number of issues nobody can reach or name.
+          total={issues.hasNextPage ? total : Math.min(total, rows.length)}
         />
       )}
     </section>
