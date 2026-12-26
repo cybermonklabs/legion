@@ -1,0 +1,281 @@
+#!/usr/bin/env bash
+# c-stored-equals-fresh (dispatch://INFRA-9656/artifact/verification-md): the check's own run.
+#
+#   tools/testkeys/check/storedfresh/run.sh <shard> <shards>
+#
+# For each test program of packages/envoy that falls in this shard, at each commit of commits.txt in
+# order, two runs of testkeys: one with a store kept across the commits, one with a store that holds
+# nothing, so the run can read no stored analysis. Both are made by the traced binary
+# (check/trace), which records every parse, type-check and open from inside the Go toolchain, so
+# what each run analysed is read from outside the tool.
+#
+# Beside them, the independent inventory of the expected names, none of it from testkeys: the test
+# binary built at the commit, the names its -test.list prints, and the names an uncached run of that
+# binary reports, with check/subtestnames as the source-side cross-check. A binary whose SHA-256
+# equals the one an earlier commit of this run already exercised inherits that commit's executed
+# run, and the file .runfrom names it.
+#
+# The unit of work is one (program, variant) over all the commits: it has its own kept store, and
+# nothing of it depends on another program. A finished one is marked in done/ and stored at once, so
+# a pod that dies costs the programs it was holding, not the run. A later run skips the finished
+# ones, and SF_PROGRAMS can name exactly the ones that are left.
+#
+# Environment: SF_OUT (default /work/out/storedfresh), SF_COMMITS, SF_PROGRAMS, SF_JOBS,
+# SF_TEST_TIMEOUT (default 20m), SF_SKIP_FULL_RUN=1 to leave the executed reference out (for a
+# smoke run only: compare.py then reports the subtest half as missing evidence).
+set -uo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$here/../../../.." && pwd)
+shard=${1:?usage: run.sh <shard> <shards>}
+shards=${2:?usage: run.sh <shard> <shards>}
+
+W=${SF_OUT:-/work/out/storedfresh}
+COMMITS_FILE=${SF_COMMITS:-$here/commits.txt}
+PROGRAMS_FILE=${SF_PROGRAMS:-$here/programs.tsv}
+JOBS=${SF_JOBS:-4}
+TEST_TIMEOUT=${SF_TEST_TIMEOUT:-20m}
+
+mkdir -p "$W"/{results,meta,stores,inventory,logs,trees,done,bin} || exit 70
+exec > >(tee -a "$W/logs/run-$shard.log") 2>&1
+
+say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+
+mapfile -t COMMITS < <(grep -v '^#' "$COMMITS_FILE" | grep -v '^$')
+((${#COMMITS[@]})) || { say "FATAL: $COMMITS_FILE names no commit"; exit 70; }
+mapfile -t ROWS < <(grep -v '^#' "$PROGRAMS_FILE" | grep -v '^$')
+((${#ROWS[@]})) || { say "FATAL: $PROGRAMS_FILE names no program"; exit 70; }
+say "commits ${#COMMITS[@]}, programs ${#ROWS[@]}, shard $shard of $shards, jobs $JOBS"
+
+# ---------------------------------------------------------------- the tools of the run
+# SF_BIN names a traced binary that is already built: the negative controls give their own.
+if [ -n "${SF_BIN:-}" ]; then
+	BIN=$SF_BIN
+else
+	if [ ! -x "$W/traced/testkeys-traced" ]; then
+		say "building the traced testkeys from $root"
+		"$root/tools/testkeys/check/trace/build-traced-testkeys.sh" "$W/traced" >"$W/logs/traced-build.out" 2>"$W/logs/traced-build.err" ||
+			{ say "FATAL: the traced build failed"; tail -n 20 "$W/logs/traced-build.err"; exit 70; }
+	fi
+	BIN=$W/traced/testkeys-traced
+	cp -f "$W/traced/traced-build-note.txt" "$W/logs/" 2>/dev/null
+fi
+[ -x "$BIN" ] || { say "FATAL: no $BIN"; exit 70; }
+if [ ! -x "$W/bin/subtestnames" ]; then
+	(cd "$root/tools" && go build -o "$W/bin/subtestnames" ./testkeys/check/subtestnames) ||
+		{ say "FATAL: cannot build check/subtestnames"; exit 70; }
+fi
+SCANNER=$W/bin/subtestnames
+say "tool under test: $BIN, from $(git -C "$root" rev-parse HEAD)"
+if [ ! -f "$W/meta/.fetched" ]; then
+	say "fetching the files of ${#COMMITS[@]} commits"
+	git -C "$root" fetch --no-tags --no-write-fetch-head -q origin "${COMMITS[@]}" >"$W/logs/fetch.out" 2>&1 ||
+		say "WARNING: the fetch of the commits failed; git will fetch each file on demand"
+	: >"$W/meta/.fetched"
+fi
+for c in "${COMMITS[@]}"; do
+	if [ ! -d "$W/trees/$c/.git" ] && [ ! -f "$W/trees/$c/.git" ]; then
+		git -C "$root" worktree add --detach -q "$W/trees/$c" "$c" ||
+			{ say "FATAL: cannot make a worktree at $c"; exit 70; }
+	fi
+	got=$(git -C "$W/trees/$c" rev-parse HEAD)
+	[ "${got#"$c"}" != "$got" ] || { say "FATAL: the worktree of $c holds $got"; exit 70; }
+	if [ ! -s "$W/meta/$c.changed-files" ]; then
+		git -C "$root" diff --name-only "$c~1" "$c" >"$W/meta/$c.changed-files" ||
+			{ say "FATAL: cannot read the diff of $c"; exit 70; }
+		# The check names the packages whose files `git diff` shows changed: the directories of
+		# the Go files of the diff, as paths from the repository's root.
+		grep '\.go$' "$W/meta/$c.changed-files" | sed 's#/[^/]*$##' | sort -u >"$W/meta/$c.changed-dirs"
+	fi
+	say "$c $(git -C "$root" log -1 --format='%h %s' "$c"); $(wc -l <"$W/meta/$c.changed-files") file(s) changed, $(wc -l <"$W/meta/$c.changed-dirs") Go directory(ies)"
+done
+
+# ---------------------------------------------------------------- one program, every commit
+slug_of() { echo "${1#./}" | tr '/' '_'; }
+
+# variant_flags VARIANT: prints, one a line, CGO_ENABLED, the go build flags and the testkeys flags.
+variant_flags() {
+	local v=$1 cgo=0 goflags=() tkflags=() tags=""
+	case $v in
+	plain) ;;
+	race) cgo=1 goflags+=(-race) tkflags+=(-race) ;;
+	tags:*) tags=${v#tags:} ;;
+	race+tags:*) cgo=1 goflags+=(-race) tkflags+=(-race) tags=${v#race+tags:} ;;
+	*) return 1 ;;
+	esac
+	if [ -n "$tags" ]; then goflags+=(-tags "$tags"); tkflags+=(-tags "$tags"); fi
+	printf '%s\n' "$cgo" "${#goflags[@]}" "${goflags[@]}" "${#tkflags[@]}" "${tkflags[@]}"
+}
+
+run_arm() { # commit dir variant arm store tree cgo tkflags...
+	local commit=$1 dir=$2 variant=$3 arm=$4 store=$5 tree=$6 cgo=$7
+	shift 7
+	local slug out start end status
+	slug=$(slug_of "$dir")
+	out=$W/results/$commit/$slug.$variant.$arm
+	mkdir -p "$W/results/$commit"
+	echo "$store" >"$out.store"
+	: >"$out.trace"
+	start=$(date -u +%s.%N)
+	TESTKEYS_TRACE=$out.trace BUILD_WORKSPACE_DIRECTORY=$tree LEGION_PLATFORM=stored-equals-fresh \
+		CGO_ENABLED=$cgo GOFLAGS= \
+		"$BIN" keys -store "$store" -analysed "$out.analysed" "$@" "$dir" \
+		>"$out.keys" 2>"$out.log"
+	status=$?
+	end=$(date -u +%s.%N)
+	echo "$status" >"$out.status"
+	awk -v s="$start" -v e="$end" 'BEGIN { printf "%.2f\n", e - s }' >"$out.wall"
+	return $status
+}
+
+inventory() { # commit dir variant tree cgo goflags...
+	local commit=$1 dir=$2 variant=$3 tree=$4 cgo=$5
+	shift 5
+	local slug out bin pkgdir sha previous
+	slug=$(slug_of "$dir")
+	out=$W/inventory/$commit/$slug.$variant
+	mkdir -p "$W/inventory/$commit"
+	pkgdir=$tree/${dir#./}
+
+	# What the binary of the test program links, for the expected analysis. A directory of the
+	# checkout is written relative to its root, so a package of the module cache is the one whose
+	# directory stays absolute.
+	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS= go list -deps -test "$@" \
+		-f '{{.ImportPath}}	{{.Dir}}	{{join .Deps " "}}' "$dir") 2>"$W/meta/$commit.$slug.$variant.deps.err" |
+		awk -F'\t' -v OFS='\t' -v r="$tree/" '{ if (index($2, r) == 1) $2 = substr($2, length(r) + 1); print }' \
+			>"$W/meta/$commit.$slug.$variant.deps"
+	echo "${PIPESTATUS[0]}" >"$W/meta/$commit.$slug.$variant.deps.status"
+
+	# The source-side list of names, which decides which of the names a run reports are constant.
+	"$SCANNER" "$pkgdir" >"$out.subtests" 2>"$out.subtests.err"
+	echo "$?" >"$out.subtests.status"
+
+	# The test binary of the commit, and its names. A binary equal to one an earlier commit of this
+	# run already built and ran inherits that commit's executed run, by its SHA-256.
+	bin=$W/bin/$slug.$variant.test
+	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS= go test -c -o "$bin" -count=1 "$@" "$dir") >"$out.build.out" 2>&1
+	echo "$?" >"$out.build.status"
+	if [ ! -x "$bin" ]; then
+		echo "the test binary did not build" >"$out.list.err"
+		echo 1 >"$out.list.status"
+		echo 1 >"$out.run.status"
+		return 0
+	fi
+	sha=$(sha256sum "$bin" | cut -d' ' -f1)
+	echo "$sha" >"$out.binsha"
+	previous=""
+	for earlier in "${COMMITS[@]}"; do
+		[ "$earlier" != "$commit" ] || break
+		if [ -f "$W/inventory/$earlier/$slug.$variant.binsha" ] &&
+			[ "$(<"$W/inventory/$earlier/$slug.$variant.binsha")" = "$sha" ] &&
+			[ -s "$W/inventory/$earlier/$slug.$variant.run.jsonl" ]; then
+			previous=$earlier
+			break
+		fi
+	done
+	if [ -n "$previous" ]; then
+		cp "$W/inventory/$previous/$slug.$variant.list" "$out.list"
+		cp "$W/inventory/$previous/$slug.$variant.list.status" "$out.list.status"
+		cp "$W/inventory/$previous/$slug.$variant.run.jsonl" "$out.run.jsonl"
+		cp "$W/inventory/$previous/$slug.$variant.run.status" "$out.run.status"
+		echo "$previous" >"$out.runfrom"
+		return 0
+	fi
+	echo "$commit" >"$out.runfrom"
+	(cd "$pkgdir" && "$bin" -test.list '.*') >"$out.list" 2>"$out.list.err"
+	echo "$?" >"$out.list.status"
+	if [ "${SF_SKIP_FULL_RUN:-0}" = 1 ]; then
+		: >"$out.run.jsonl"
+		echo "skipped" >"$out.run.status"
+		return 0
+	fi
+	# The executed reference: the binary's own run, uncached, nothing filtered out, every event of
+	# every test it reports. A test the pod cannot run fails or skips here, and stays visible.
+	(cd "$pkgdir" && "$bin" -test.v=true -test.count=1 -test.timeout="$TEST_TIMEOUT" 2>&1 |
+		go tool test2json -t -p "${dir#./}") >"$out.run.jsonl" 2>"$out.run.err"
+	echo "${PIPESTATUS[0]}" >"$out.run.status"
+}
+
+one_program() { # dir variant
+	local dir=$1 variant=$2 slug store fresh cgo ngo ntk i
+	slug=$(slug_of "$dir")
+	local flags
+	mapfile -t flags < <(variant_flags "$variant") || { say "SKIP $dir $variant: unknown variant"; return 1; }
+	cgo=${flags[0]}
+	ngo=${flags[1]}
+	local goflags=() tkflags=()
+	for ((i = 0; i < ngo; i++)); do goflags+=("${flags[2 + i]}"); done
+	ntk=${flags[2 + ngo]}
+	for ((i = 0; i < ntk; i++)); do tkflags+=("${flags[3 + ngo + i]}"); done
+
+	store=$W/stores/$slug.$variant
+	rm -rf "$store"
+	mkdir -p "$store"
+	for c in "${COMMITS[@]}"; do
+		local tree=$W/trees/$c
+		run_arm "$c" "$dir" "$variant" kept "$store" "$tree" "$cgo" "${tkflags[@]}"
+		fresh=$(mktemp -d "$W/fresh-XXXXXXXX")
+		run_arm "$c" "$dir" "$variant" fresh "$fresh" "$tree" "$cgo" "${tkflags[@]}"
+		rm -rf "$fresh"
+		inventory "$c" "$dir" "$variant" "$tree" "$cgo" "${goflags[@]}"
+	done
+	rm -f "$W/bin/$slug.$variant.test"
+	: >"$W/done/$slug.$variant"
+	store_program "$slug" "$variant"
+	say "done $dir $variant"
+}
+
+# store_program: put this program's whole result where a dead pod cannot take it with it.
+store_program() {
+	local slug=$1 variant=$2 tar
+	[ -n "${RT_STORE:-}" ] && [ -x "${RT_STORE:-}" ] || return 0
+	tar=$W/logs/$slug.$variant.tar.gz
+	(cd "$W" && tar czf "$tar" \
+		--ignore-failed-read \
+		"done/$slug.$variant" \
+		$(for c in "${COMMITS[@]}"; do
+			printf '%s %s %s %s ' "results/$c/$slug.$variant.kept.keys" "results/$c/$slug.$variant.fresh.keys" \
+				"inventory/$c/$slug.$variant" "meta/$c.$slug.$variant.deps"
+		done) 2>/dev/null) || true
+	"$RT_STORE" put "$tar" "$slug.$variant.tar.gz" >/dev/null 2>&1 || say "WARNING: rt-store put of $slug.$variant failed"
+	rm -f "$tar"
+}
+
+# ---------------------------------------------------------------- the shard
+pending=()
+index=0
+for row in "${ROWS[@]}"; do
+	dir=${row%%$'\t'*}
+	variant=${row#*$'\t'}
+	if ((index % shards == shard)); then
+		if [ -f "$W/done/$(slug_of "$dir").$variant" ]; then
+			say "already done, skipping: $dir $variant"
+		else
+			pending+=("$row")
+		fi
+	fi
+	index=$((index + 1))
+done
+say "this shard holds ${#pending[@]} program(s) still to run"
+if ((${#pending[@]} == 0)); then
+	say "the shard enumerated no program to run: either every one is done or the shard is empty"
+fi
+
+running=0
+for row in "${pending[@]}"; do
+	dir=${row%%$'\t'*}
+	variant=${row#*$'\t'}
+	one_program "$dir" "$variant" &
+	running=$((running + 1))
+	if ((running % JOBS == 0)); then wait; fi
+done
+wait
+
+failed=0
+for row in "${pending[@]}"; do
+	dir=${row%%$'\t'*}
+	variant=${row#*$'\t'}
+	[ -f "$W/done/$(slug_of "$dir").$variant" ] || { say "NOT DONE: $dir $variant"; failed=$((failed + 1)); }
+done
+say "shard $shard: ${#pending[@]} program(s) attempted, $failed not finished"
+exit $((failed > 0))

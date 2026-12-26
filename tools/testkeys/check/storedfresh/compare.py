@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""Decide c-stored-equals-fresh (dispatch://INFRA-9656/artifact/verification-md) from the files
+run.sh wrote.
+
+The verdict follows the words of the check and nothing else.
+
+  Pass: both runs hold every expected key, the two sets are identical, the analysed packages are as
+  expected, and the fresh run analysed every package and read no summary.
+  Fail: two keys differ, the kept run analysed a package outside the expected ones, the fresh run
+  read a stored summary, or the fresh run did not analyse an expected package.
+  Incomplete: a commit has no output, a run lacks an expected key, even where the two sets are
+  equal, or a run has no trace. (With the document's general rule: also when an expected list is
+  empty or cannot be made, or an item has no evidence.)
+
+Nothing here reads testkeys' own report of its work. The expected names come from the test binary
+of the commit: the names its -test.list prints and the names its own uncached run reports, with
+check/subtestnames as the source-side list that says which of the reported names the source fixes
+and which it computes. What each run analysed comes from the toolchain trace, and what it read from
+the store from the open lines of that trace.
+
+A name a run reports that is not expected is a finding, not a verdict: the check's three lists do
+not name one. They are counted and named at the end.
+
+Usage: compare.py WORKDIR COMMITS PROGRAMS [WINDOW]
+"""
+
+import json
+import os
+import re
+import sys
+
+W = sys.argv[1]
+COMMITS = [c.strip() for c in open(sys.argv[2]) if c.strip() and not c.startswith("#")]
+PROGRAMS = [l.rstrip("\n").split("\t") for l in open(sys.argv[3]) if l.strip() and not l.startswith("#")]
+WINDOW = sys.argv[4] if len(sys.argv) > 4 else None
+
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+WRITTEN = re.compile(r"^([0-9a-f]{64})\.")
+
+
+def slug(d):
+    return d.lstrip("./").replace("/", "_")
+
+
+def plain(path):
+    """The import path without go list's test decorations."""
+    path = re.sub(r" \[[^]]*\]$", "", path)
+    return path[: -len(".test")] if path.endswith(".test") else path
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def status_of(path):
+    return (read(path) or "").strip()
+
+
+def keys_of(path):
+    """name -> key or 'not reusable: ...', from a keys run's stdout."""
+    text = read(path)
+    if text is None:
+        return None
+    out = {}
+    for line in text.splitlines():
+        if line.startswith("group ") or "\t" not in line:
+            continue
+        name, value = line.split("\t", 1)
+        out[name] = value
+    return out
+
+
+def trace_of(path):
+    text = read(path)
+    if text is None:
+        return None
+    checked, opens = {}, []
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if parts[0] == "check" and len(parts) >= 3:
+            checked.setdefault(plain(parts[1]), set()).add(parts[2])
+        elif parts[0] == "open" and len(parts) >= 2:
+            opens.append(parts[1])
+    return checked, opens
+
+
+def store_reads(opens, store):
+    """The records a run read rather than wrote, by the recipe in check/trace/README.md."""
+    store = os.path.realpath(store) + "/"
+    written, reads = set(), []
+    for name in opens:
+        if not os.path.realpath(name).startswith(store):
+            continue
+        base = os.path.basename(name)
+        m = WRITTEN.match(base)
+        if m:
+            written.add(m.group(1))
+        elif HEX64.match(base) and base not in written:
+            reads.append(name)
+    return reads
+
+
+def seconds_of(path):
+    text = read(path) or ""
+    m = re.search(r"; ([0-9.]+)s$", text, re.M)
+    return m.group(1) if m else "?"
+
+
+def listed_names(path):
+    """The names the test binary's -test.list printed."""
+    text = read(path)
+    if text is None:
+        return None
+    out = []
+    for line in text.splitlines():
+        if not line or line.startswith(("ok ", "FAIL", "---", "PASS", "?   ", "#")):
+            continue
+        if re.fullmatch(r"[A-Za-z0-9_]+", line):
+            out.append(line)
+    return out
+
+
+def run_names(path):
+    """(reported, result) from the binary's own uncached run, through go tool test2json."""
+    text = read(path)
+    if text is None:
+        return None, None
+    reported, result = set(), {}
+    for line in text.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        name = event.get("Test")
+        if not name:
+            continue
+        action = event.get("Action")
+        if action == "run":
+            reported.add(name)
+        elif action in ("pass", "fail", "skip"):
+            reported.add(name)
+            result[name] = action
+    return reported, result
+
+
+def subtest_names(path):
+    """(names, refusals) from check/subtestnames."""
+    text = read(path)
+    if text is None:
+        return None, None
+    names, refusals = [], []
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        if parts[1].startswith("?"):
+            refusals.append(parts[1:])
+        else:
+            names.append(parts[1])
+    return names, refusals
+
+
+def packages_of(path):
+    """ImportPath -> (dir, deps) from go list -deps -test. A directory of the checkout is written
+    relative to its root, so a package of the module cache is the one with an absolute directory."""
+    text = read(path)
+    if text is None:
+        return None
+    out = {}
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        deps = parts[2].split() if len(parts) > 2 and parts[2] else []
+        out[parts[0]] = (parts[1], deps)
+    return out
+
+
+verdicts = []
+findings = {"extra": 0, "scanner_only": 0, "run_only": 0, "skipped": 0, "inherited": 0}
+extra_examples, scanner_only_examples, run_only_examples, skipped_examples = [], [], [], []
+spared_shown = []
+missing_rows = []
+
+
+def say(commit, program, variant, verdict, line):
+    verdicts.append(verdict)
+    print("%-10s %s %-46s %-12s %s" % (verdict, commit, program, variant, line))
+
+
+for index, commit in enumerate(COMMITS):
+    for program, variant in PROGRAMS:
+        base = "%s/results/%s/%s.%s" % (W, commit, slug(program), variant)
+        inv = "%s/inventory/%s/%s.%s" % (W, commit, slug(program), variant)
+        notes, bad, incomplete = [], [], []
+
+        kept, fresh = keys_of(base + ".kept.keys"), keys_of(base + ".fresh.keys")
+        kept_trace = trace_of(base + ".kept.trace")
+        fresh_trace = trace_of(base + ".fresh.trace")
+        if kept is None or fresh is None:
+            incomplete.append("a run has no output")
+        for arm in ("kept", "fresh"):
+            st = status_of(base + "." + arm + ".status")
+            if st != "0":
+                last = ((read(base + "." + arm + ".log") or "").strip().splitlines() or ["no message"])[-1]
+                incomplete.append("the %s run exited %s: %s" % (arm, st or "?", last[:200]))
+        if kept_trace is None or fresh_trace is None:
+            incomplete.append("a run has no trace")
+        else:
+            for arm, tr in (("kept", kept_trace), ("read-nothing", fresh_trace)):
+                if not tr[0] and not tr[1]:
+                    incomplete.append("the %s run's trace is empty" % arm)
+
+        # ------------------------------------------------ the expected names, from outside testkeys
+        listed = listed_names(inv + ".list")
+        reported, result = run_names(inv + ".run.jsonl")
+        scanned, refusals = subtest_names(inv + ".subtests")
+        expected = set()
+        refused_parents = set()
+        if listed is None or status_of(inv + ".list.status") != "0":
+            incomplete.append("no -test.list for this program: %s"
+                              % (((read(inv + ".list.err") or read(inv + ".build.out") or "").strip().splitlines() or ["no message"])[-1][:200]))
+            listed = None
+        if scanned is None or status_of(inv + ".subtests.status") != "0":
+            incomplete.append("check/subtestnames gave no list: %s"
+                              % (((read(inv + ".subtests.err") or "").strip().splitlines() or ["no message"])[-1][:200]))
+            scanned = None
+        run_status = status_of(inv + ".run.status")
+        if reported is None or run_status not in ("0", "1"):
+            incomplete.append("no executed reference run for this program (exit %s): %s"
+                              % (run_status or "?", ((read(inv + ".run.err") or "").strip().splitlines() or ["no message"])[-1][:200]))
+            reported = None
+        runfrom = (read(inv + ".runfrom") or "").strip()
+        if runfrom and runfrom != commit:
+            findings["inherited"] += 1
+            notes.append("the executed reference is the run of the byte-identical binary at %s" % runfrom)
+
+        if listed is not None and reported is not None and scanned is not None:
+            refused_parents = {r[0][1:] for r in refusals if r and r[0][1:]}
+            top_listed = {n for n in listed if n.startswith(("Test", "Fuzz", "Example"))}
+            # An example without output is compiled and listed but never run; one with output runs.
+            expected_top = {n for n in top_listed if not n.startswith("Example")} | \
+                           {n for n in top_listed if n.startswith("Example") and n in reported}
+            never_ran = sorted(n for n in expected_top if n not in reported)
+            if never_ran:
+                incomplete.append("the reference run reports no event for %d listed test(s): %s"
+                                  % (len(never_ran), never_ran[:5]))
+            skipped = sorted(n for n in expected_top if result.get(n) == "skip")
+            if skipped:
+                findings["skipped"] += len(skipped)
+                skipped_examples.extend((commit, program, variant, n) for n in skipped[:3])
+            scanned_sub = {n for n in scanned if "/" in n}
+            reported_sub = {n for n in reported if "/" in n}
+            expected_sub = scanned_sub & reported_sub
+            expected = expected_top | expected_sub
+            # A constant-named subtest of a test that skipped itself has no evidence either way.
+            blind = sorted(n for n in scanned_sub - reported_sub if n.split("/")[0] in set(skipped))
+            if blind:
+                incomplete.append("%d constant-named subtest(s) of a test that skipped itself have no evidence: %s"
+                                  % (len(blind), blind[:5]))
+            only_scanner = sorted(n for n in scanned_sub - reported_sub if n.split("/")[0] not in set(skipped))
+            if only_scanner:
+                findings["scanner_only"] += len(only_scanner)
+                scanner_only_examples.extend((commit, program, variant, n) for n in only_scanner[:3])
+                notes.append("the scanner names %d subtest(s) the run does not report: %s" % (len(only_scanner), only_scanner[:3]))
+            only_run = sorted(n for n in reported_sub - scanned_sub)
+            if only_run:
+                findings["run_only"] += len(only_run)
+                run_only_examples.extend((commit, program, variant, n) for n in only_run[:3])
+                notes.append("the run reports %d subtest(s) the scanner does not name: %s" % (len(only_run), only_run[:3]))
+            notes.append("expected %d (top %d, subtests %d); refusals %d; the run reported %d name(s)"
+                         % (len(expected), len(expected_top), len(expected_sub), len(refusals), len(reported)))
+        else:
+            incomplete.append("the expected list cannot be made")
+
+        # ------------------------------------------------ the keys
+        if kept is not None and fresh is not None and expected:
+            for arm, got in (("kept", kept), ("read-nothing", fresh)):
+                missing = sorted(n for n in expected if n not in got)
+                if missing:
+                    incomplete.append("the %s run lacks %d expected key(s): %s" % (arm, len(missing), missing[:5]))
+                unkeyed = sorted(n for n in expected if n in got and got[n].startswith("not reusable"))
+                if unkeyed:
+                    incomplete.append("the %s run gives %d expected name(s) no key: %s" % (arm, len(unkeyed), unkeyed[:5]))
+            extra = sorted(n for n in set(kept) | set(fresh) if n not in expected)
+            if extra:
+                findings["extra"] += len(extra)
+                extra_examples.extend((commit, program, variant, n) for n in extra[:3])
+                notes.append("%d name(s) keyed that are not in the expected list: %s" % (len(extra), extra[:3]))
+        if kept is not None and fresh is not None:
+            differ = sorted(n for n in set(kept) | set(fresh) if kept.get(n) != fresh.get(n))
+            if differ:
+                bad.append("%d key(s) differ: %s" % (len(differ), [(n, kept.get(n), fresh.get(n)) for n in differ[:3]]))
+            else:
+                notes.append("%d keys equal" % len(kept))
+
+        # ------------------------------------------------ what each arm analysed, from the trace
+        pkgs = packages_of("%s/meta/%s.%s.%s.deps" % (W, commit, slug(program), variant))
+        changed_dirs = read("%s/meta/%s.changed-dirs" % (W, commit))
+        if pkgs is None or changed_dirs is None or status_of("%s/meta/%s.%s.%s.deps.status" % (W, commit, slug(program), variant)) != "0":
+            incomplete.append("no go list -deps package list for the expected analysis")
+        elif kept_trace is not None and fresh_trace is not None:
+            changed_set = set(changed_dirs.split())
+            changed = {p for p, (d, _) in pkgs.items() if d in changed_set}
+            upper = set(changed)
+            for p, (_, deps) in pkgs.items():
+                if any(c in deps for c in changed):
+                    upper.add(p)
+            own = {plain(p) for p, (d, _) in pkgs.items() if not d.startswith("/")}
+            # The lower bound is per changed directory, not per package of it: a commit that edits
+            # only a file of the external test package leaves the other packages of the directory
+            # unchanged, and this list does not say which files each package compiles.
+            by_dir = {}
+            for p, (d, _) in pkgs.items():
+                if d in changed_set:
+                    by_dir.setdefault(d, set()).add(plain(p))
+            lower_plain = {plain(p) for p in changed}
+            upper_plain = {plain(p) for p in upper}
+            analysed = set(kept_trace[0])
+            fresh_analysed = set(fresh_trace[0])
+            if index > 0:
+                outside = sorted(analysed - upper_plain)
+                if outside:
+                    bad.append("the kept run type-checked %d package(s) outside the changed ones and their dependants: %s"
+                               % (len(outside), outside[:5]))
+                unanalysed = sorted(d for d, ps in by_dir.items() if not ps & analysed)
+                if unanalysed:
+                    bad.append("the kept run type-checked no package of %d changed directory(ies): %s" % (len(unanalysed), unanalysed[:5]))
+                spared = sorted(own - upper_plain)
+                by_fresh = len(set(spared) & fresh_analysed)
+                by_kept = len(set(spared) & analysed)
+                notes.append("own packages outside the changed set and its dependants: %d, of them the read-nothing run type-checked %d and the kept run %d"
+                             % (len(spared), by_fresh, by_kept))
+                if spared and by_fresh > 0 and by_kept == 0:
+                    spared_shown.append((commit, program, variant, len(spared), by_fresh))
+            missed = sorted(own - fresh_analysed)
+            if missed:
+                bad.append("the read-nothing run did not type-check %d own package(s): %s" % (len(missed), missed[:5]))
+            notes.append("kept type-checked %d (changed %d, changed+dependants %d); read-nothing type-checked %d (own %d)"
+                         % (len(analysed), len(lower_plain), len(upper_plain), len(fresh_analysed), len(own)))
+
+        # ------------------------------------------------ the stored records each arm read
+        if fresh_trace is not None:
+            store = (read(base + ".fresh.store") or "").strip()
+            if not store:
+                incomplete.append("the read-nothing run recorded no store directory")
+            else:
+                reads = store_reads(fresh_trace[1], store)
+                if reads:
+                    bad.append("the read-nothing run read %d stored record(s): %s" % (len(reads), reads[:3]))
+        if kept_trace is not None and index > 0:
+            store = (read(base + ".kept.store") or "").strip()
+            got = store_reads(kept_trace[1], store) if store else []
+            notes.append("the kept run read %d stored record(s)" % len(got))
+
+        notes.append("%ss kept, %ss read-nothing" % (seconds_of(base + ".kept.log"), seconds_of(base + ".fresh.log")))
+        verdict = "FAIL" if bad else ("INCOMPLETE" if incomplete else "PASS")
+        say(commit, program, variant, verdict, "; ".join(bad + incomplete + notes))
+
+print()
+
+# ---------------------------------------------------------------- the conditions on the commits
+conditions = []
+if WINDOW:
+    rows = {}
+    for line in open(WINDOW):
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.rstrip("\n").split("\t")
+        rows[parts[0]] = parts[1:]
+    body = [c for c in COMMITS if len(rows.get(c, [])) > 0 and rows[c][0] == "body-only"]
+    types = [c for c in COMMITS if len(rows.get(c, [])) > 1 and rows[c][1] == "type-change"]
+    missing_rows = [c for c in COMMITS if c not in rows]
+    if missing_rows:
+        conditions.append(("INCOMPLETE", "window.tsv has no row for %d commit(s): %s" % (len(missing_rows), missing_rows)))
+    conditions.append(("PASS" if body else "FAIL", "commits whose whole diff is function bodies: %s" % (body or "none")))
+    conditions.append(("PASS" if types else "FAIL", "commits that change a type: %s" % (types or "none")))
+else:
+    conditions.append(("INCOMPLETE", "no window.tsv, so the body-only and type-change conditions have no evidence"))
+if spared_shown:
+    first = spared_shown[0]
+    conditions.append(("PASS", "commits that leave a package outside the changed packages and their dependants, which the read-nothing run analysed and the kept run did not: %d; first %s %s %s (%d outside, %d of them analysed by the read-nothing run, 0 by the kept run)"
+                       % (len({s[0] for s in spared_shown}), first[0], first[1], first[2], first[3], first[4])))
+else:
+    conditions.append(("FAIL", "no commit left a package outside the changed packages and their dependants that the read-nothing run analysed and the kept run did not"))
+
+for state, line in conditions:
+    print("%-10s %s" % (state, line))
+
+# ---------------------------------------------------------------- the findings, which decide nothing
+print()
+print("findings (the check's three lists name none of these, so none of them decides a verdict):")
+print("  names keyed that are not in the expected list: %d, for example %s" % (findings["extra"], extra_examples[:3]))
+print("  subtests the scanner names and the executed run does not report: %d, for example %s" % (findings["scanner_only"], scanner_only_examples[:3]))
+print("  subtests the executed run reports and the scanner does not name: %d, for example %s" % (findings["run_only"], run_only_examples[:3]))
+print("  tests that skipped themselves in the reference run: %d, for example %s" % (findings["skipped"], skipped_examples[:3]))
+print("  programs whose executed reference was inherited from a byte-identical binary: %d" % findings["inherited"])
+
+counts = {}
+for v in verdicts:
+    counts[v] = counts.get(v, 0) + 1
+for state, _ in conditions:
+    counts[state] = counts.get(state, 0) + 1
+print()
+print("c-stored-equals-fresh: %d commits x %d programs = %d expected rows, %d judged; %s"
+      % (len(COMMITS), len(PROGRAMS), len(COMMITS) * len(PROGRAMS), len(verdicts),
+         ", ".join("%s %d" % (k, counts[k]) for k in sorted(counts))))
+if not verdicts:
+    print("c-stored-equals-fresh: INCOMPLETE: this run judged nothing, so it is no pass")
+    sys.exit(2)
+if counts.get("FAIL"):
+    print("c-stored-equals-fresh: FAIL")
+elif counts.get("INCOMPLETE"):
+    print("c-stored-equals-fresh: INCOMPLETE")
+else:
+    print("c-stored-equals-fresh: PASS")
+sys.exit(1 if counts.get("FAIL") or counts.get("INCOMPLETE") else 0)
