@@ -417,9 +417,11 @@ type fixedNameDialer struct {
 	ctx      context.Context
 	address  string
 	attempts chan string
+	forcing  *reconnectForcing
 }
 
 func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
+	entry := d.forcing.dialEntry(address)
 	select {
 	case d.attempts <- address:
 	case <-d.ctx.Done():
@@ -432,11 +434,12 @@ func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	d.forcing.dialed(entry, conn)
 	context.AfterFunc(d.ctx, func() { _ = conn.Close() })
 	return conn, nil
 }
 
-func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
+func websocketTCPRoute(t *testing.T, initial string, forcing *reconnectForcing) (string, *atomic.Value) {
 	t.Helper()
 	listener, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
 	require.NoError(t, err)
@@ -444,6 +447,7 @@ func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
 	var dialer net.Dialer
 	target := &atomic.Value{}
 	target.Store(initial)
+	forcing.bindRoute(target, initial)
 	var workers sync.WaitGroup
 	workers.Add(1)
 	go func() {
@@ -452,6 +456,9 @@ func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
 			in, err := listener.Accept()
 			if err != nil {
 				return
+			}
+			if forcing.accept(in) {
+				continue
 			}
 			out, err := dialer.DialContext(ctx, "tcp", target.Load().(string))
 			if err != nil {
@@ -483,6 +490,7 @@ func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
 
 func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	t.Parallel()
+	forcing := newReconnectForcing(t)
 	keys := testnats.NewCalloutKeys(t)
 	staticSeed, staticKey := testnats.User(t)
 	_, fallbackKey := testnats.User(t)
@@ -502,11 +510,13 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 		opts.Cluster.NoAdvertise = noAdvertise
 	}
 	first := websocketServer(t, r.authConf, ws, certDir, configureCluster)
+	forcing.watch(first)
 	route, err := url.Parse("nats://" + first.ClusterAddr().String())
 	require.NoError(t, err)
 	second := websocketServer(t, r.authConf, ws, certDir, configureCluster, func(opts *natsserver.Options) {
 		opts.Routes = []*url.URL{route}
 	})
+	forcing.watch(second)
 	testwait.Until(t, "both NATS servers to form a route", func() ([2]int, bool) {
 		routes := [2]int{first.NumRoutes(), second.NumRoutes()}
 		return routes, routes[0] > 0 && routes[1] > 0
@@ -532,19 +542,21 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 		}
 		return answer, nil
 	}}
+	deps.Introspect = forcing.introspection(deps.Introspect)
 	callout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{second.ClientURL()},
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
+	t.Cleanup(forcing.release)
 	require.NoError(t, callout.Ready(testwait.Context(t)))
 
 	firstURL, err := url.Parse(first.WebsocketURL())
 	require.NoError(t, err)
 	secondURL, err := url.Parse(second.WebsocketURL())
 	require.NoError(t, err)
-	address, target := websocketTCPRoute(t, firstURL.Host)
-	dialer := fixedNameDialer{ctx: testwait.Context(t), address: address, attempts: make(chan string, 16)}
+	address, target := websocketTCPRoute(t, firstURL.Host, forcing)
+	dialer := fixedNameDialer{ctx: testwait.Context(t), address: address, attempts: make(chan string, 16), forcing: forcing}
 	reconnected := make(chan struct{}, 1)
 	conn, err := natsgo.Connect("wss://nats.internal.example:443/", natsgo.Secure(tlsConfig),
 		natsgo.SetCustomDialer(dialer), natsgo.SkipHostLookup(), natsgo.IgnoreDiscoveredServers(),
@@ -553,11 +565,15 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 			p, err := cipherclient.ConnectionProof(key, token, string(nonce))
 			return []byte(p), err
 		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(100),
+		natsgo.ReconnectErrHandler(func(_ *natsgo.Conn, err error) { forcing.failure("reconnect-attempt", err) }),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { forcing.failure("asynchronous", err) }),
+		natsgo.ClosedHandler(func(conn *natsgo.Conn) { forcing.failure("closed", conn.LastError()) }),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { reconnected <- struct{}{} }))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	require.Equal(t, first.ID(), conn.ConnectedServerId())
 	require.Equal(t, "nats.internal.example:443", testwait.Receive(t, "the initial WSS dial destination", dialer.attempts))
+	forcing.arm()
 	target.Store(secondURL.Host)
 	first.Shutdown()
 	first.WaitForShutdown()
