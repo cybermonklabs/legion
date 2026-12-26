@@ -179,20 +179,6 @@ func (e Value) ParameterObject() Value {
 	return e
 }
 
-func (e Value) SortedList() Value {
-	read := e.read(List(Shape{}, true))
-	if !read.readable {
-		return e
-	}
-	return observed(e.path, slices.SortedFunc(slices.Values(read.value.([]any)), func(a, b any) int {
-		return strings.Compare(jsonValue(a), jsonValue(b))
-	}))
-}
-
-func (e Value) rendered() any {
-	return e.read(Shape{presenceOnly: true}).value
-}
-
 func (e Value) Path() string { return e.path }
 
 func (e Value) RequireText(reason string) string { return e.require(Text, reason).(string) }
@@ -331,6 +317,7 @@ type Shape struct {
 	Nullable     bool
 	presenceOnly bool
 	requireBoth  bool
+	unordered    bool
 }
 
 var (
@@ -342,6 +329,12 @@ var (
 
 func List(item Shape, allowEmpty bool) Shape {
 	return Shape{Kind: reflect.Slice, Items: &item, AllowEmpty: allowEmpty}
+}
+
+func UnorderedList(item Shape) Shape {
+	list := List(item, false)
+	list.unordered = true
+	return list
 }
 
 func Object(fields map[string]Shape) Shape {
@@ -391,27 +384,26 @@ func (shape Shape) accepts(value any) bool {
 	}
 }
 
-type evidenceComparison struct {
-	different bool
-	unread    []string
+func (comparison *Comparison) difference(left, right Value) {
+	comparison.Differences = append(comparison.Differences, Difference{LeftPath: left.Path(), RightPath: right.Path()})
 }
 
-func (comparison *evidenceComparison) compare(shape Shape, at string, left, right Value) {
+func (comparison *Comparison) compare(shape Shape, left, right Value) {
 	l, r := left.read(shape), right.read(shape)
 	if !l.readable || !r.readable {
 		switch {
 		case !shape.requireBoth && l.readable && knownComparisonDifference(shape, r):
-			comparison.compare(shape, at, left, left)
-			comparison.different = true
+			comparison.compare(shape, left, left)
+			comparison.difference(left, right)
 		case !shape.requireBoth && r.readable && knownComparisonDifference(shape, l):
-			comparison.compare(shape, at, right, right)
-			comparison.different = true
+			comparison.compare(shape, right, right)
+			comparison.difference(left, right)
 		default:
 			if !l.readable {
-				comparison.unread = append(comparison.unread, left.path)
+				comparison.Unread = append(comparison.Unread, left.path)
 			}
 			if !r.readable && (l.readable || left.path != right.path) {
-				comparison.unread = append(comparison.unread, right.path)
+				comparison.Unread = append(comparison.Unread, right.path)
 			}
 		}
 		return
@@ -420,38 +412,51 @@ func (comparison *evidenceComparison) compare(shape Shape, at string, left, righ
 	case map[string]any:
 		rightMap, ok := r.value.(map[string]any)
 		if !ok {
-			comparison.different = true
+			comparison.difference(left, right)
 			return
 		}
 		for _, key := range shape.comparisonKeys(value, rightMap) {
-			comparison.compare(shape.child(key), strictPath(at, key), left.Field(key), right.Field(key))
+			comparison.compare(shape.child(key), left.Field(key), right.Field(key))
 		}
 	case []any:
 		rightList, ok := r.value.([]any)
 		if !ok {
-			comparison.different = true
+			comparison.difference(left, right)
 			return
 		}
 		var item Shape
 		if shape.Items != nil {
 			item = *shape.Items
 		}
-		comparison.different = comparison.different || len(value) != len(rightList)
+		if len(value) != len(rightList) {
+			comparison.difference(left, right)
+		}
 		leftItems, rightItems := left.Items(true, ""), right.Items(true, "")
+		if shape.unordered {
+			sortItems(leftItems)
+			sortItems(rightItems)
+		}
 		for i := range max(len(leftItems), len(rightItems)) {
-			path := fmt.Sprintf("%s[%d]", at, i)
 			switch {
 			case i >= len(leftItems):
-				comparison.compare(item, path, rightItems[i], rightItems[i])
+				comparison.compare(item, rightItems[i], rightItems[i])
 			case i >= len(rightItems):
-				comparison.compare(item, path, leftItems[i], leftItems[i])
+				comparison.compare(item, leftItems[i], leftItems[i])
 			default:
-				comparison.compare(item, path, leftItems[i], rightItems[i])
+				comparison.compare(item, leftItems[i], rightItems[i])
 			}
 		}
 	default:
-		comparison.different = comparison.different || !reflect.DeepEqual(l.value, r.value)
+		if !reflect.DeepEqual(l.value, r.value) {
+			comparison.difference(left, right)
+		}
 	}
+}
+
+func sortItems(items []Value) {
+	slices.SortStableFunc(items, func(a, b Value) int {
+		return strings.Compare(jsonValue(a.read(Shape{presenceOnly: true}).value), jsonValue(b.read(Shape{presenceOnly: true}).value))
+	})
 }
 
 func knownComparisonDifference(shape Shape, unread evidenceRead) bool {
@@ -481,19 +486,19 @@ func (shape Shape) ComparisonKeys(left, right Value) []string {
 	return shape.comparisonKeys(left.object(), right.object())
 }
 
-// Comparison includes formatted values only when the comparison found a difference.
+// Difference identifies the compared locations whose recorded evidence disagreed.
+type Difference struct {
+	LeftPath, RightPath string
+}
+
+// Comparison reports paths for readable differences and unread evidence.
 type Comparison struct {
-	Different   bool
+	Differences []Difference
 	Unread      []string
-	Left, Right string
 }
 
 func Compare(shape Shape, left, right Value) Comparison {
-	var c evidenceComparison
-	c.compare(shape, left.path, left, right)
-	result := Comparison{Different: c.different, Unread: c.unread}
-	if c.different {
-		result.Left, result.Right = jsonValue(left.rendered()), jsonValue(right.rendered())
-	}
-	return result
+	var comparison Comparison
+	comparison.compare(shape, left, right)
+	return comparison
 }

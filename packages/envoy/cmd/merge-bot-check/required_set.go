@@ -275,7 +275,7 @@ func requiredSetEvidence(raw []byte) (evidence.Value, error) {
 	value, err := readStrictJSONValue(decoder, nil, "main_protection")
 	return evidence.FromDecodedJSON("", value), err
 }
-func compareAuditParameters(out *result, kind string, left, right evidence.Value, applied bool, different func(key string, left, right string)) {
+func compareAuditParameters(out *result, kind string, left, right evidence.Value, applied bool, different func(evidence.Difference)) {
 	if kind == "merge_queue" || kind == "workflows" {
 		return
 	}
@@ -306,15 +306,14 @@ func compareAuditParameters(out *result, kind string, left, right evidence.Value
 				}
 				check := evidence.Object(map[string]evidence.Shape{"context": evidence.Both(evidence.Text)})
 				check.Optional = map[string]evidence.Shape{"integration_id": {Kind: reflect.Int64, Nullable: true}}
-				field = evidence.Both(evidence.List(check, false))
-				lhs, rhs = lhs.SortedList(), rhs.SortedList()
+				field = evidence.Both(evidence.UnorderedList(check))
 			}
 			comparison := evidence.Compare(field, lhs, rhs)
 			for _, path := range comparison.Unread {
 				out.unread("no evidence was read from %s", path)
 			}
-			if comparison.Different {
-				different(key, comparison.Left, comparison.Right)
+			for _, difference := range comparison.Differences {
+				different(difference)
 			}
 		}
 	})

@@ -115,17 +115,25 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 func checkCIExecution(job evidence.Value) {
 	uses, steps := job.Field("uses"), job.Field("steps")
 	if !uses.Missing() {
-		uses.Text()
-		if !steps.Missing() {
-			steps.Unread("a reusable workflow job cannot also declare steps")
-		}
+		uses.Unread("the recording does not establish the check emitted by the reusable workflow")
 		return
 	}
-	for _, step := range steps.Items(false, "a job must declare non-empty steps or use a reusable workflow") {
-		if run := step.Field("run"); !run.Missing() {
+	rows := steps.Items(false, "a job must declare non-empty steps or use a reusable workflow")
+	runner := job.Field("runs-on")
+	if runner.IsList() {
+		runner.TextList(false, "the job has no recorded runner labels")
+	} else {
+		runner.RequireText("the audit requires a recorded runner label or list of labels")
+	}
+	for _, step := range rows {
+		run, action := step.Field("run"), step.Field("uses")
+		switch {
+		case run.Missing():
+			action.Text()
+		case action.Missing():
 			run.Text()
-		} else {
-			step.Field("uses").Text()
+		default:
+			step.Unread("declares both run and uses, so its execution is unclear")
 		}
 	}
 }

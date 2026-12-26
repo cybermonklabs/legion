@@ -359,8 +359,8 @@ func (a requiredSetAudit) checkBranchRules(out *result) map[string][]evidence.Va
 			continue
 		}
 		for i := range applied[kind] {
-			compareAuditParameters(out, kind, applied[kind][i].Field("parameters"), a.now[kind][i].Field("parameters"), true, func(key string, onBranch, inRuleset string) {
-				out.fail("%s's %s rule from ruleset %d has %s %s, and the ruleset has %s", branch, kind, selected, key, onBranch, inRuleset)
+			compareAuditParameters(out, kind, applied[kind][i].Field("parameters"), a.now[kind][i].Field("parameters"), true, func(diff evidence.Difference) {
+				out.fail("%s's %s rule from ruleset %d differs between %s and %s", branch, kind, selected, diff.LeftPath, diff.RightPath)
 			})
 		}
 	}
@@ -387,8 +387,8 @@ func (a requiredSetAudit) checkSnapshots(out *result) {
 		for _, path := range comparison.Unread {
 			out.unread("ruleset %d's conditions are unread: %s was not read", target.RulesetID, path)
 		}
-		if comparison.Different {
-			out.fail("ruleset %d has conditions %s, and the --before record has %s; the profile %s changes %s", target.RulesetID, comparison.Left, comparison.Right, profile, change)
+		for _, diff := range comparison.Differences {
+			out.fail("ruleset %d has conditions that differ between %s and %s; the profile %s changes %s", target.RulesetID, diff.LeftPath, diff.RightPath, profile, change)
 		}
 	})
 	var currentActors, oldActors []bypassActor
@@ -406,8 +406,8 @@ func (a requiredSetAudit) checkSnapshots(out *result) {
 			continue
 		}
 		for i := range a.now[kind] {
-			compareAuditParameters(out, kind, a.now[kind][i].Field("parameters"), a.before[kind][i].Field("parameters"), false, func(key string, got, old string) {
-				out.fail("ruleset %d's %s rule has %s %s, and the --before record has %s; the profile %s changes %s", target.RulesetID, kind, key, got, old, profile, change)
+			compareAuditParameters(out, kind, a.now[kind][i].Field("parameters"), a.before[kind][i].Field("parameters"), false, func(diff evidence.Difference) {
+				out.fail("ruleset %d's %s rule differs between %s and %s; the profile %s changes %s", target.RulesetID, kind, diff.LeftPath, diff.RightPath, profile, change)
 			})
 		}
 	}

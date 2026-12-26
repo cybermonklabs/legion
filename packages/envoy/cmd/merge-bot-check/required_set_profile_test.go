@@ -176,12 +176,12 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"no-required-linear-history-rule", cutover, withoutRule("required_linear_history"), nil, 1, "ruleset 12331919 has no required_linear_history rule"},
 		{"approval-of-the-last-push", cutover, nil, setParameter("ruleset", "pull_request", "require_last_push_approval", true), 1, "requires an approval of the last push"},
 
-		{"a-pull-request-parameter-changed-since-the-record", cutover, nil, setParameter("before", "pull_request", "dismiss_stale_reviews_on_push", true), 1, "ruleset 12331919's pull_request rule has dismiss_stale_reviews_on_push false, and the --before record has true; the profile cutover changes only its required check ci to merge-bot"},
-		{"a-pull-request-parameter-the-check-names-no-field-for", cutover, nil, setParameter("ruleset", "pull_request", "require_extra_approval_for_unattributed_changes", false), 1, "pull_request rule has require_extra_approval_for_unattributed_changes false, and the --before record has true"},
-		{"a-nested-pull-request-parameter", rollback, nil, setParameter("ruleset", "pull_request", "dismissal_restriction", map[string]any{"enabled": true, "allowed_actors": []any{}}), 1, `pull_request rule has dismissal_restriction {"allowed_actors":[],"enabled":true}, and the --before record has {"allowed_actors":[],"enabled":false}`},
+		{"a-pull-request-parameter-changed-since-the-record", cutover, nil, setParameter("before", "pull_request", "dismiss_stale_reviews_on_push", true), 1, "ruleset 12331919's pull_request rule differs between ruleset.rules[3].parameters.dismiss_stale_reviews_on_push and before.rules[3].parameters.dismiss_stale_reviews_on_push"},
+		{"a-pull-request-parameter-the-check-names-no-field-for", cutover, nil, setParameter("ruleset", "pull_request", "require_extra_approval_for_unattributed_changes", false), 1, "pull_request rule differs between ruleset.rules[3].parameters.require_extra_approval_for_unattributed_changes and before.rules[3].parameters.require_extra_approval_for_unattributed_changes"},
+		{"a-nested-pull-request-parameter", rollback, nil, setParameter("ruleset", "pull_request", "dismissal_restriction", map[string]any{"enabled": true, "allowed_actors": []any{}}), 1, "pull_request rule differs between ruleset.rules[3].parameters.dismissal_restriction.enabled and before.rules[3].parameters.dismissal_restriction.enabled"},
 		{"a-required-pull-request-parameter-only-in-the-record", cutover, nil, setParameter("ruleset", "pull_request", "required_review_thread_resolution", nil), 3, "parameters.required_review_thread_resolution"},
-		{"the-approving-review-count-changed", cutover, nil, setParameter("ruleset", "pull_request", "required_approving_review_count", 0), 1, "pull_request rule has required_approving_review_count 0, and the --before record has 1"},
-		{"a-required-checks-parameter-changed", removed, nil, setParameter("ruleset", "required_status_checks", "do_not_enforce_on_create", true), 1, "required_status_checks rule has do_not_enforce_on_create true, and the --before record has false"},
+		{"the-approving-review-count-changed", cutover, nil, setParameter("ruleset", "pull_request", "required_approving_review_count", 0), 1, "pull_request rule differs between ruleset.rules[3].parameters.required_approving_review_count and before.rules[3].parameters.required_approving_review_count"},
+		{"a-required-checks-parameter-changed", removed, nil, setParameter("ruleset", "required_status_checks", "do_not_enforce_on_create", true), 1, "required_status_checks rule differs between ruleset.rules[4].parameters.do_not_enforce_on_create and before.rules[4].parameters.do_not_enforce_on_create"},
 		{"a-rule-added-since-the-record", cutover, func(r *requiredSetRecord) {
 			r.Ruleset.Rules = append(r.Ruleset.Rules, rulesetEntry{Type: "creation"})
 		}, nil, 1, "ruleset 12331919 has 1 creation rules, and the --before record has 0"},
@@ -193,7 +193,7 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"conditions-changed-after-the-record", cutover, nil, func(m map[string]any) {
 			include := m["ruleset"].(map[string]any)["conditions"].(map[string]any)["ref_name"].(map[string]any)
 			include["include"] = append(include["include"].([]any), "refs/heads/staging")
-		}, 1, `ruleset 12331919 has conditions {"ref_name":{"exclude":[],"include":["~DEFAULT_BRANCH","refs/heads/staging"]}}, and the --before record has {"ref_name":{"exclude":[],"include":["~DEFAULT_BRANCH"]}}`},
+		}, 1, "ruleset 12331919 has conditions that differ between ruleset.conditions.ref_name.include and before.conditions.ref_name.include"},
 		{"name-changed-after-the-record", cutover, func(r *requiredSetRecord) { r.Ruleset.Name = "main-renamed" }, nil, 1, `ruleset 12331919 has name "main-renamed", and the --before record has "main"`},
 		{"target-changed-after-the-record", cutover, func(r *requiredSetRecord) { r.Ruleset.Target = "tag" }, nil, 3, `ruleset.target is "tag"`},
 		{"a-record-with-an-empty-bypass-list", cutover, editBefore(func(before *ruleset) { before.BypassActors = []bypassActor{} }), nil, 3, "no bypass actor was read from before.bypass_actors"},
@@ -209,7 +209,7 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"main-holds-only-the-required-checks-rule", cutover, func(r *requiredSetRecord) {
 			*r.MainRules = slices.DeleteFunc(*r.MainRules, func(rule branchRule) bool { return rule.Type != "required_status_checks" })
 		}, nil, 1, "main holds 0 deletion rules from ruleset 12331919, and the ruleset has 1, so GitHub does not apply the ruleset to main as recorded"},
-		{"main-pull-request-parameter-differs", cutover, nil, setMainParameter("pull_request", "dismiss_stale_reviews_on_push", true), 1, "main's pull_request rule from ruleset 12331919 has dismiss_stale_reviews_on_push true, and the ruleset has false"},
+		{"main-pull-request-parameter-differs", cutover, nil, setMainParameter("pull_request", "dismiss_stale_reviews_on_push", true), 1, "main's pull_request rule from ruleset 12331919 differs between main_rules[3].parameters.dismiss_stale_reviews_on_push and ruleset.rules[3].parameters.dismiss_stale_reviews_on_push"},
 		{"dispatch-app-5341240-pinned-on-both-reads", cutover, both(withDispatchApp(new(legionAppID)), withCheck("Dispatch verification", legionAppID), withBeforeCheck("Dispatch verification", legionAppID)), nil, 0, ""},
 		{"dispatch-verification-from-5341305-while-the-dispatch-app-is-5341240", cutover, both(withDispatchApp(new(legionAppID)), withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 1, "ruleset accepts Dispatch verification from App 5341305, not App 5341240"},
 		{"dispatch-verification-with-no-dispatch-app", cutover, both(withDispatchApp(nil), withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 3, "recording is missing dispatch_app_id"},

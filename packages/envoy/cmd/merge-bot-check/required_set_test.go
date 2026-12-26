@@ -1526,6 +1526,64 @@ func TestRequiredSetSeventhReview(t *testing.T) {
 	}
 }
 
+func TestRequiredSetComparisonDoesNotExposeValues(t *testing.T) {
+	t.Parallel()
+	const canary = "canary-read-without-text"
+	left := evidence.FromDecodedJSON("ruleset", map[string]any{
+		"mode": "active", "future_check": map[string]any{"verdict": canary},
+	})
+	right := evidence.FromDecodedJSON("before", map[string]any{"mode": "evaluate"})
+	comparison := evidence.Compare(evidence.Shape{}, left, right)
+	report, err := json.Marshal(comparison)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("comparison report: %s", report)
+	if strings.Contains(string(report), canary) {
+		t.Error("a comparison disclosed the recorded value")
+	}
+	if !strings.Contains(string(report), "ruleset.mode") || !strings.Contains(string(report), "before.mode") {
+		t.Error("the comparison omitted the paths of the differing field")
+	}
+
+	fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+	exit, output := runRequiredSet(t, fixture, setParameter("before", "pull_request", "dismissal_restriction", map[string]any{
+		"enabled": canary, "allowed_actors": []any{map[string]any{"id": 1, "type": "Team"}},
+	}))
+	t.Logf("mixed comparison exit=%d\n%s", exit, output)
+	checkResult(t, fixtureCase{"mixed comparison", 3, "before.rules[3].parameters.dismissal_restriction.enabled"}, exit, output)
+	if strings.Contains(output, canary) || !strings.Contains(output, "FAIL:") || !strings.Contains(output, "dismissal_restriction.allowed_actors") {
+		t.Error("the diagnostic must name the readable difference without disclosing the unread value")
+	}
+}
+
+func TestRequiredSetNeedsEvidenceThatTheJobCanRun(t *testing.T) {
+	t.Parallel()
+	const job = stagingOn + "jobs:\n  ci:\n"
+	for _, tc := range []struct {
+		name, body, want string
+		exit             int
+	}{
+		{"missing runner", "    steps: [{run: 'true'}]\n", "jobs.ci.runs-on", 3},
+		{"metadata only", "    name: ci\n    runs-on: ubuntu-24.04\n", "jobs.ci.steps", 3},
+		{"unread reusable job", "    uses: nonsense\n", "jobs.ci.uses", 3},
+		{"referenced workflow without its check evidence", "    uses: ./.github/workflows/shared.yml\n", "jobs.ci.uses", 3},
+		{"conflicting step", "    runs-on: ubuntu-24.04\n    steps: [{run: 'true', uses: actions/checkout@v4}]\n", "jobs.ci.steps[0]", 3},
+		{"readable runner and step", "    runs-on: [self-hosted, linux]\n    steps: [{run: 'true'}]\n", "PASS: required-set", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+			withCI(job + tc.body)(&fixture)
+			exit, output := runRequiredSet(t, fixture, nil)
+			t.Logf("exit=%d\n%s", exit, output)
+			checkResult(t, fixtureCase{tc.name, tc.exit, tc.want}, exit, output)
+			if tc.exit == 3 && (strings.Contains(output, "FAIL:") || strings.Contains(output, "PASS:")) {
+				t.Fatal("unreadable execution evidence produced a conclusive verdict")
+			}
+		})
+	}
+}
+
 func TestRequiredSetRefusesUnreadSelectorsAndEvents(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
