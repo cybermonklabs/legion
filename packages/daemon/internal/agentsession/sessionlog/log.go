@@ -62,7 +62,7 @@ type AppendOpts struct {
 	RequireRunnable    bool
 	ObservedQuarantine *string
 	ValidateInput      func() error
-	admitWake          func(context.Context, pg.Tx, uuid.UUID) error
+	admitWake          func(ctx context.Context, tx pg.Tx, root, sid uuid.UUID, actor event.Actor, source event.Source, delivery string) (quiet bool, err error)
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session

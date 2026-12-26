@@ -587,24 +587,25 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 				break
 			}
 		}
-		if wake != b.Wake {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(ev.Body, &fields); err != nil {
-				return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
-			}
-			fields["wake"], _ = json.Marshal(wake)
-			body, err := json.Marshal(fields)
-			if err != nil {
-				return 0, false, err
-			}
-			ev.Body = body
-		}
 	}
-	if ev.Kind == event.KindInput && wake && opts.admitWake != nil && len(h.ancestors) > 0 && !h.working() &&
-		b.Source != event.SourceChildEnd {
-		if err := opts.admitWake(ctx, tx, h.root); err != nil {
+	if ev.Kind == event.KindInput && wake && opts.admitWake != nil && len(h.ancestors) > 0 && !h.working() {
+		quiet, err := opts.admitWake(ctx, tx, h.root, h.sid, actor, b.Source, b.DeliveryID)
+		if err != nil {
 			return 0, false, err
 		}
+		wake = !quiet
+	}
+	if ev.Kind == event.KindInput && wake != b.Wake {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(ev.Body, &fields); err != nil {
+			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+		}
+		fields["wake"], _ = json.Marshal(wake)
+		body, err := json.Marshal(fields)
+		if err != nil {
+			return 0, false, err
+		}
+		ev.Body = body
 	}
 	ev.Actor = actor
 	seq, err := h.insert(ctx, tx, ev)

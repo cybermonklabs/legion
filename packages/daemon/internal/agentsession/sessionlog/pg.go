@@ -603,19 +603,35 @@ func missingOr(ctx context.Context, tx pg.Tx, sid uuid.UUID, refused error) erro
 	return refused
 }
 
-func (l *PG) admitWake(ctx context.Context, tx pg.Tx, root uuid.UUID) error {
+func (l *PG) admitWake(ctx context.Context, tx pg.Tx, root, sid uuid.UUID, actor event.Actor, source event.Source, delivery string) (bool, error) {
+	ending := uuid.Nil
+	if child, err := uuid.Parse(actor.ID); err == nil && source == event.SourceChildEnd && actor.Kind == event.ActorSession &&
+		delivery == event.ChildEndDeliveryID(child) {
+		var holds bool
+		if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from sessions where id = $1 and parent_id = $2
+			and state = 'ended' and not child_end_published)`, child, sid)).Scan(&holds); err != nil {
+			return false, err
+		}
+		if holds {
+			ending = child
+		}
+	}
 	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionDescendants, root.String())); err != nil {
-		return err
+		return false, err
 	}
 	var working int
-	if err := tx.QueryRow(ctx, pg.Read(`select count(*) from sessions where root_id = $1 and parent_id is not null and unfinished`,
-		root)).Scan(&working); err != nil {
-		return err
+	if err := tx.QueryRow(ctx, pg.Read(`select count(*) from sessions where root_id = $1 and parent_id is not null and unfinished
+		and id <> $2`, root, ending)).Scan(&working); err != nil {
+		return false, err
 	}
-	if working >= l.maxActiveDescendants {
-		return l.descendantLimit(working)
+	switch {
+	case working < l.maxActiveDescendants:
+		return false, nil
+	case ending != uuid.Nil:
+		return true, nil
+	default:
+		return false, l.descendantLimit(working)
 	}
-	return nil
 }
 
 func (l *PG) descendantLimit(working int) error {
