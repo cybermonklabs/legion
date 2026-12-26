@@ -132,6 +132,7 @@ export function renderInbox(
     main = false,
     pane = true,
     pageReads = false,
+    routed = false,
     runtime,
   }: {
     beside?: ReactNode;
@@ -140,6 +141,7 @@ export function renderInbox(
     main?: boolean;
     pane?: boolean;
     pageReads?: boolean;
+    routed?: boolean;
     runtime?: DocumentRuntimeValue;
   } = {}
 ) {

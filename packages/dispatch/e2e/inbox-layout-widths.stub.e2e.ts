@@ -772,7 +772,7 @@ async function sideBySideInEachWindow(
 // `main`'s middle view draws a header a third of the page tall, none of the phone's arrows and no
 // swipe (dispatch://INFRA-1196/ask/d6cd01ca-590f-431a-8d63-6c0fec00af08). On row 1's twelve items,
 // with the third opened: at 1024x768 and 1180x820 the list and the item stand side by side, with
-// a mouse and with touch; at 1022x768 and 820x1000 with touch the item opens in the phone reading
+// a mouse and with touch; at 1023x768 and 820x1000 with touch the item opens in the phone reading
 // view, its card within 128 px of the window's top, its strip's Previous and Next drawn. Rows 5
 // and 6 keep the swipe and `j` and `k`.
 // A step of the merged row below.
@@ -1156,7 +1156,7 @@ test.describe("with touch", () => {
     scene,
   }, testInfo) => {
     test.setTimeout(300_000);
-    await test.step("row 8: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1022x768 and 820x1000", () =>
+    await test.step("row 8: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1023x768 and 820x1000", () =>
       row8WithTouch(page, testInfo));
     await test.step("row 9: a group's heading is one 36 px line in the Inbox and a grouped table, its toggle a 44 px press", () =>
       row9HeadingWithTouch(page, testInfo));

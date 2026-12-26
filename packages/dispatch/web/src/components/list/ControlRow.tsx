@@ -261,10 +261,12 @@ export interface ControlRowProps<TData = unknown> {
   readonly columns?: ColumnsMenuProps<TData>;
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelProps;
+  readonly lead?: ReactNode;
   readonly main?: BarActionProps;
   readonly narrowDisplayInMore?: boolean;
   readonly phone?: ControlRowPhone;
   readonly search?: SearchBoxProps;
+  readonly searchGivesWay?: boolean;
   readonly size?: ControlSize;
   readonly switch?: SegmentedControlProps;
   readonly trigger?: FilterTriggerProps;
@@ -279,10 +281,12 @@ export function ControlRow<TData = unknown>({
   columns,
   display,
   hint,
+  lead,
   main,
   narrowDisplayInMore = false,
   phone,
   search,
+  searchGivesWay = false,
   size = "comfortable",
   switch: segments,
   trigger,
@@ -418,7 +422,11 @@ export function ControlRow<TData = unknown>({
   const chipsBox = (
     <div
       className={`flex min-w-0 flex-nowrap items-center gap-2 ${
-        narrowBar && inPanel.length > 0 ? "shrink-0" : "flex-1"
+        narrowBar && inPanel.length > 0
+          ? "shrink-0"
+          : searchGivesWay
+            ? "flex-auto [flex-shrink:0.001]"
+            : "flex-1"
       }`}
       ref={boxRef}
     >
@@ -645,6 +653,7 @@ export function ControlRow<TData = unknown>({
       {phone === undefined ? (
         <>
           {searchSlot}
+          <Slot>{lead}</Slot>
           {switchSlot}
           {segments === undefined ? null : (
             <span
@@ -670,7 +679,7 @@ export function ControlRow<TData = unknown>({
           onDismiss={() => setOptionsOpen(false)}
           role="dialog"
         >
-          {children?.("lead")}
+          {lead ?? children?.("lead")}
           {}
           <div className="flex flex-col items-start gap-2" ref={lineRef}>
             {switchSlot}

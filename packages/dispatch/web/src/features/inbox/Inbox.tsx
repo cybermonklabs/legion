@@ -4601,28 +4601,7 @@ function InboxBody({
       lead={header.kind === "page" ? doneControl : undefined}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
       narrowDisplayInMore
-      phone={
-        phonePage
-          ? {
-              bar: ({ main, options, search }) => (
-                <PhoneInboxBar
-                  done={done}
-                  main={main}
-                  narrowingCount={chips.length}
-                  onCloseSearch={() => {
-                    typeQuery("");
-                    setPhoneSearching(false);
-                  }}
-                  onOpenSearch={openPhoneSearch}
-                  options={options}
-                  searchBox={search}
-                  searching={phoneSearching}
-                />
-              ),
-              label: "Inbox options",
-            }
-          : undefined
-      }
+      phone={phonePage ? { label: "Inbox options" } : undefined}
       search={header.kind === "page" ? pageSearch : undefined}
       searchGivesWay={header.kind === "page"}
       switch={inboxSwitch}
@@ -4636,9 +4615,7 @@ function InboxBody({
       }}
     >
       {(place) =>
-        place === "lead" ? (
-          <DoneControl done={done} onPress={toggleDone} />
-        ) : (
+        place === "bar" ? (
           <PhoneInboxBar
             done={done}
             narrowingCount={chips.length}
@@ -4649,7 +4626,7 @@ function InboxBody({
             onOpenSearch={openPhoneSearch}
             searching={phoneSearching}
           />
-        )
+        ) : null
       }
     </ControlRow>
   );
