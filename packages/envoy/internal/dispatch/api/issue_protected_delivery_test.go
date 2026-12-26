@@ -197,9 +197,14 @@ func TestACancelledChildSuppliesNoDelivery(t *testing.T) {
 }
 
 // A delegated result waits for the actual child close: where the blocker is the dependent's own
-// child, its protected merges do not meet the wait, and only its done does. Dispatch refuses a
-// blocked_by link that makes a parent wait on its descendant, so the link is written first and the
-// issue is reparented under its dependent in the store.
+// child, its protected merges do not meet the wait, and only its done does.
+//
+// No sequence of writes reaches that shape through the API. Dispatch refuses a blocked_by link
+// that makes a parent wait on its descendant (TestIssueBlockedByRefusesDependencyCycles), and it
+// refuses the reparent in the other order too, which this test measures: the walk of
+// assertParentLeavesNoDependencyCycle reaches the child's start from the parent's start through
+// the parent's own blocked_by link. So the state is written into the store here, and the rule's
+// delegated branch is proven against a row the API will not produce.
 func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -212,6 +217,11 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	seedExec(t, database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
 	requireListedEligibility(t, handler, "with "+blocker+" delivered and not yet a child", dependent, true, []string{})
 
+	refusedParent := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+blocker, map[string]any{"parent": dependent}, "alice")
+	if code, text := refusalOf(t, refusedParent); refusedParent.Code != http.StatusConflict || code != "ISSUE_CYCLE" {
+		t.Fatalf("the reparent of %s under %s, which waits on it: status=%d code=%s error=%q, want 409 ISSUE_CYCLE",
+			blocker, dependent, refusedParent.Code, code, text)
+	}
 	seedExec(t, database, "delegate "+blocker+" to "+dependent, `update issues set parent_key = $2 where key = $1`, blocker, dependent)
 	requireDeliveryCounts(t, database, "with both merges on the protected base", blocker, 2, 2, 0)
 	requireListedEligibility(t, handler, "with "+blocker+" delegated to "+dependent, dependent, false, []string{blocker})
