@@ -122,7 +122,7 @@ func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 		issue record.Issue
 		code  string
 	}{
-		{"a root in planning", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Planning, Status: "in_progress"}, "CLOSE_AFTER_PHASE_STARTED"},
+		{"a root in planning, whose branches the close did not read", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Planning, Status: "in_progress"}, intake.CloseBranchesUnread},
 		{"a root already lingering", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Admitted, Status: "done", LingerUntil: new(time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC))}, "CLOSE_AFTER_PHASE_STARTED"},
 		{"a root moved to backlog", record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Phase: phase.Admitted, Status: "backlog"}, "CLOSE_AFTER_PHASE_STARTED"},
 		{"a child", record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Parent: new("LEGION-1"), Phase: phase.Admitted, Status: "in_progress"}, "ROOT_REQUIRED"},
@@ -134,6 +134,7 @@ func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 			}
 			tc.issue.Project, tc.issue.Title, tc.issue.Generation, tc.issue.Rank = "LEGION", tc.issue.Key, 1, "V"
 			seedAt(t, pool, tc.issue, tc.issue.Phase)
+			mirrorIssue(t, pool, tc.issue.Key, tc.issue.Status, "legion")
 			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "close", intake.CloseRoot{Issue: tc.issue.Key, Reason: "moot"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Code != tc.code {
 				t.Fatalf("close = %+v, %v; want refused %s", result.Refusal, err, tc.code)
@@ -153,7 +154,7 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 		refused string
 	}{
 		{name: "at admitted, the close is taken", stands: phase.Admitted, daemon: true},
-		{name: "a first phase started since the judgement, the close is refused", stands: phase.Planning, daemon: true, refused: "CLOSE_AFTER_PHASE_STARTED"},
+		{name: "a first phase started since the route judged it, so its branches went unread", stands: phase.Planning, daemon: true, refused: intake.CloseBranchesUnread},
 		{name: "control: a person's done leaves the running tree", stands: phase.Planning},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,6 +162,7 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
 				Title: "Root", Phase: tc.stands, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, tc.stands)
 			seedTreeLifecycle(t, pool, "LEGION-1")
+			mirrorIssue(t, pool, "LEGION-1", "in_progress", "legion")
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := func(id string, fact intake.Fact) intake.Result {
 				t.Helper()

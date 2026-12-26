@@ -1216,14 +1216,26 @@ checks decide its close.
 Where that cannot be done (a next change of it has merged no pull request of its own, another task
 of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
 to take the running issues' links), the child stays held and the set-back says why.
-`close_root` is refused for a root whose own pull request merged, which closes by its checks.
-Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
-person, whose `done` closes the root.
-A root held before any of its work ran — its task stopped before any worker of it began a turn —
-closes by its architect's `close_root`, as a root that started no phase does:
-no claim of the root but its architect's ever began a turn, no branch of its plan holds a commit
-its default branch lacks, and no pull request of it is open. Every other held root ends through
-its workflow or a person.
+A root's architect ends its root with `close_root` after its work started, where that work folded
+into another open issue of the project (the carrier), merged, or needed no change.
+Before such a close writes anything, Legion reads each branch of the root's plan on GitHub; a
+branch whose head the head of the root's recorded merge holds counts as merged, as a squash merge
+leaves the merged branch and each task branch made from it.
+With a carrier or without, the close is refused while a branch holds work the default branch
+lacks, a pull request of the tree is open, a worker of the tree is in a turn, a defect of the root
+is open, or the root holds the label `person-request`: a root a person asked for closes by that
+person's `done`.
+A close that names no carrier is refused too unless the root's work merged or its tree never
+opened a pull request, and one that names a carrier is refused while an open issue of the root's
+own project is `blocked_by` the root, until each such issue is moved onto the carrier, or, for the
+carrier itself, that blocker is removed.
+A dependent in another project is not checked, since the daemon keeps no current copy of another project's issues;
+that project's daemon sees the close at its next re-read.
+A close that names a carrier also posts its reason on the carrier, with the root's link.
+Where its architect judges the root's open defects moot, it withdraws each with its reason first.
+A root held before any of its work ran — its task stopped before any worker of it began a turn,
+no branch of its plan holds a commit its default branch lacks, and no pull request of it is open —
+closes by its architect's `close_root` as a root that started no phase does.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one

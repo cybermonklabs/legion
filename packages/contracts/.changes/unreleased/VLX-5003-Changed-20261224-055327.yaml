@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+    LegionRootCloseRequest takes an optional carrier: the key of the open issue a root folds into.
+time: 2026-12-24T05:53:27Z
+custom:
+    Issue: VLX-5003

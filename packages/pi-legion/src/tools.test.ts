@@ -500,6 +500,23 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "rootClose",
     { grantId: "grant-208", issue: "LEGION-208", reason: "no change" },
   ]);
+  await expect(
+    run(architect, {
+      op: "close_root",
+      issue: "LEGION-208",
+      reason: "LEGION-300 carries it",
+      carrier: "LEGION-300",
+    })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "rootClose",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      reason: "LEGION-300 carries it",
+      carrier: "LEGION-300",
+    },
+  ]);
   await expect(run(architect, { op: "close_root", issue: "LEGION-208" })).resolves.toMatchObject({
     isError: true,
   });

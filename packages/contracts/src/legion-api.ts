@@ -2043,6 +2043,7 @@ export const LegionRootCloseRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   reason: nonEmptyString,
+  carrier: nonEmptyString.optional(),
 });
 
 export const LegionChildRequest = z.strictObject({

@@ -96,6 +96,7 @@ type Store interface {
 	DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error)
 
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
+	OpenDependents(ctx context.Context, tx pgx.Tx, project, blocker string) ([]string, error)
 	BlockerMergesEnabled() bool
 	PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []BlockerMerge) error
 
@@ -298,6 +299,7 @@ type Store interface {
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
 
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
+	TreeWorkersInTurn(ctx context.Context, tx pgx.Tx, project, tree string) ([]claim.Token, error)
 
 	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
 

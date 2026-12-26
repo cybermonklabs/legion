@@ -1,0 +1,24 @@
+kind: Changed
+body: >-
+    A root architect's close_root now ends its own root after its work started, where that work
+    folded into another open issue, merged, or needed no change; before, only a person could end such
+    a root. It closes only where, with a carrier or without, no branch of the root's plan holds work
+    the default branch lacks and no pull request of its tree is open, no worker of the tree is in a
+    turn, no issue beneath the root is in the workflow and no Dispatch child of it is open, the root
+    does not hold the label person-request and no defect of it is open; and where it names a carrier
+    (the new carrier field), its work merged, or it never opened a pull request. A carrier is an open
+    issue of the root's project: one done, in retro or in icebox in Dispatch, or that the daemon
+    records as closed or still lingering, is refused 409 CLOSE_CARRIER_INVALID. A close that names a
+    carrier is refused 409 CLOSE_DEPENDENTS_OPEN while an open issue of the root's own project is
+    blocked_by the root, with the blocker moves that put that issue onto the carrier, or the removal
+    of the carrier's own blocker on the root. A dependent in another project is not checked, since
+    the daemon keeps no current copy of another project's issues; that project's daemon sees the close at its next
+    re-read. close_root reads the root's branches on GitHub before it writes anything; a branch whose
+    head the head of the root's recorded merge holds counts as merged, as a squash merge leaves the
+    merged branch and each task branch made from it. The close posts the reason with the carrier's
+    link, posts it on the carrier with the root's link, and writes done; each other close of a
+    started root is refused with words that name what is in the way (daemon API contract entry
+    `20261224054716`).
+time: 2026-12-24T05:53:27Z
+custom:
+    Issue: VLX-5003

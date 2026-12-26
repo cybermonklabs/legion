@@ -135,7 +135,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   escalate: ["reason"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
-  close_root: ["issue", "reason"],
+  close_root: ["issue", "reason", "carrier"],
   rerun_child: ["issue"],
   assign_review: ["issue", "repo", "pull_request", "head"],
   read_build: [],
@@ -509,6 +509,12 @@ function toolSchema(pi: PiApi): unknown {
       .string()
       .describe(
         "close_root's and request_backward_move's why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+      )
+      .optional(),
+    carrier: z
+      .string()
+      .describe(
+        "close_root's carrier: the key of the open issue of the same project that a folded root's requirement moves to. The close posts its link with your reason, and posts your reason on the carrier with the root's link"
       )
       .optional(),
     summary: phaseOp.summary,
@@ -945,6 +951,11 @@ export function createLegionTool(deps: {
         "close_root is refused the same way, with the same two codes in the same order, while an issue beneath the root " +
         "is still in the workflow or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
+        "close_root also ends a root whose work started, only when, with a carrier or without, no branch of it holds unmerged work, no pull request of its tree is open, no worker of its tree is in a turn, no defect of it is open and it holds no label person-request; " +
+        "with no carrier it closes only when its work merged or it never opened a pull request. " +
+        "A carrier is an open issue of the root's project (else CLOSE_CARRIER_INVALID), and a close that names one is refused while an open issue of the root's own project is blocked_by the root " +
+        "(CLOSE_DEPENDENTS_OPEN, naming each one): move each one's blocker onto the carrier, or remove it where the carrier itself is blocked by the root, then close again. " +
+        "A dependent in another project is not checked, since the daemon keeps no current copy of another project's issues, and that project's daemon sees the close at its next re-read: move such a dependent's blocker onto the carrier yourself before you close. " +
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
@@ -1459,6 +1470,9 @@ export function createLegionTool(deps: {
               grantId,
               issue: requiredString(parameters, operation, "issue"),
               reason: requiredString(parameters, operation, "reason"),
+              ...(parameters.carrier === undefined
+                ? {}
+                : { carrier: requiredString(parameters, operation, "carrier") }),
             });
             return jsonSuccess({});
           }

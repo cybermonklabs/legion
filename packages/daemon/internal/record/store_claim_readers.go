@@ -297,6 +297,21 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	return claims, nil
 }
 
+var restingClaimStates = []string{string(supervise.StateReady), string(supervise.StateIdle), string(supervise.StateSuspended), string(supervise.StateFailed)}
+
+func (s *Postgres) TreeWorkersInTurn(ctx context.Context, tx pgx.Tx, project, tree string) ([]claim.Token, error) {
+	rows, err := tx.Query(ctx, `select token from claims where project = $1 and tree = $2 and not retired and role <> $3 and state <> all($4)
+		order by token collate "C"`, project, tree, string(claim.RoleArchitect), restingClaimStates)
+	if err != nil {
+		return nil, fmt.Errorf("read the workers of %s in a turn: %w", tree, err)
+	}
+	tokens, err := pgx.CollectRows(rows, pgx.RowTo[claim.Token])
+	if err != nil {
+		return nil, fmt.Errorf("read the workers of %s in a turn: %w", tree, err)
+	}
+	return tokens, nil
+}
+
 func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {

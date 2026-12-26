@@ -1309,30 +1309,70 @@ func (f GateRegistered) StaleGeneration(now uint64) *Refusal {
 type CloseRoot struct {
 	Issue      string
 	Reason     string
+	Carrier    string
 	By         claim.Token
 	Generation uint64
-	Held       *HeldRead
+	Branches   *BranchesRead
 }
 
-type HeldRead struct {
+type BranchesRead struct {
 	Branches []BranchRead
 }
 
 type BranchRead struct {
 	Branch           string
 	Ahead            int
+	InBase           bool
+	Head             string
 	OpenPullRequests []int
+}
+
+// Unmerged says whether the branch holds work its base lacks: a commit the base lacks whose
+// changes the base does not hold either.
+func (b BranchRead) Unmerged() bool { return b.Ahead > 0 && !b.InBase }
+
+// Words name the branch, how many commits it holds that its base lacks, and its head.
+func (b BranchRead) Words() string {
+	commits := "commits"
+	if b.Ahead == 1 {
+		commits = "commit"
+	}
+	return fmt.Sprintf("its branch %s holds %d %s its base lacks, at %s", b.Branch, b.Ahead, commits, b.Head)
 }
 
 const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
-func (f CloseRoot) Message() string {
-	if f.Held != nil {
-		return "Closed by its architect before its work ran: " + f.Reason
+const (
+	ClosedBeforeFirstPhase  = "before its first phase"
+	ClosedBeforeWorkRan     = "before its work ran"
+	ClosedAfterWorkStarted  = "after its work started"
+	ClosedAfterMerge        = "after its work merged"
+	ClosedWithNoPullRequest = "after its work started, with no pull request ever opened"
+)
+
+// Message is the comment a close posts on the root: when is one of the Closed constants, and a
+// named carrier adds its link.
+func (f CloseRoot) Message(when string) string {
+	if f.Carrier != "" {
+		when += ", folded into dispatch://" + f.Carrier
 	}
-	return "Closed by its architect before its first phase: " + f.Reason
+	return "Closed by its architect " + when + ": " + f.Reason
+}
+
+// CarrierMessage is the comment a close that names a carrier posts on the carrier.
+func (f CloseRoot) CarrierMessage() string {
+	return "dispatch://" + f.Issue + " was closed by its architect, folded into this issue, which carries its requirement now: " + f.Reason
+}
+
+// LongestMessage is at least as long as every comment the close can post.
+func (f CloseRoot) LongestMessage() string {
+	longest := f.Message(ClosedWithNoPullRequest)
+	if carried := f.CarrierMessage(); f.Carrier != "" && len(carried) > len(longest) {
+		return carried
+	}
+	return longest
 }
 
 type ClaimFailed struct {

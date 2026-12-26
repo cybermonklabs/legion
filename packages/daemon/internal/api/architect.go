@@ -96,6 +96,7 @@ type RootCloseRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Reason  string `json:"reason"`
+	Carrier string `json:"carrier,omitempty"`
 }
 
 type ChildRequest struct {
@@ -1362,15 +1363,12 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
-	fact := intake.CloseRoot{Issue: req.Issue, Reason: req.Reason}
-	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
-		if dispatchbody.IsDecisionBlock(over) {
-			s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_DECISION_BLOCK",
-				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a comment, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
-			return
-		}
-		s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_TOO_LONG",
-			fmt.Sprintf("the reason makes a comment Dispatch refuses: %s; shorten it", over))
+	if req.Carrier != "" && !claim.IsIssueKey(req.Carrier) {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_CARRIER", "carrier is not an issue key: name the issue that carries the work, or leave carrier out")
+		return
+	}
+	fact := intake.CloseRoot{Issue: req.Issue, Reason: req.Reason, Carrier: req.Carrier}
+	if s.closeReasonRefused(w, r, fact.Message(intake.ClosedBeforeFirstPhase)) || fact.Carrier != "" && s.closeReasonRefused(w, r, fact.CarrierMessage()) {
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
@@ -1378,13 +1376,17 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
-	if recorded.Phase == phase.Held {
-		if s.refusedBeforeRead(w, r, fact) {
+	read, answered := s.judgedBeforeRead(w, r, fact, recorded)
+	if answered {
+		return
+	}
+	if read {
+		if fact.Branches, ok = s.branchesRead(w, r, recorded); !ok {
 			return
 		}
-		if fact.Held, ok = s.heldRootRead(w, r, recorded); !ok {
-			return
-		}
+	}
+	if (read || recorded.Phase != phase.Admitted && recorded.Phase != phase.AwaitingPerson) && s.closeReasonRefused(w, r, fact.LongestMessage()) {
+		return
 	}
 	var judge acceptJudge
 	if s.acceptance != nil {
@@ -1395,6 +1397,21 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	s.acceptStatus(w, r, acceptAct{act: "close_root", issue: req.Issue, status: record.DoneStatus, judge: judge, route: "roots-close",
 		fact: fact, response: EmptyResponse{}})
+}
+
+func (s *server) closeReasonRefused(w http.ResponseWriter, r *http.Request, message string) bool {
+	over := dispatchbody.Check(record.LongestPost(message))
+	switch {
+	case over == nil:
+		return false
+	case dispatchbody.IsDecisionBlock(over):
+		s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_DECISION_BLOCK",
+			fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a comment, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
+	default:
+		s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_TOO_LONG",
+			fmt.Sprintf("the reason makes a comment Dispatch refuses: %s; shorten it", over))
+	}
+	return true
 }
 
 type acceptJudge func(ctx context.Context, tx pgx.Tx) (refusal *intake.Refusal, writes bool, err error)

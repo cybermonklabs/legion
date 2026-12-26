@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+    The legion tool's close_root takes carrier, the open issue of the same project that a folded root
+    moves to, and its description says when close_root ends a root whose work started and names the
+    refusals CLOSE_CARRIER_INVALID and CLOSE_DEPENDENTS_OPEN.
+time: 2026-12-24T05:53:27Z
+custom:
+    Issue: VLX-5003

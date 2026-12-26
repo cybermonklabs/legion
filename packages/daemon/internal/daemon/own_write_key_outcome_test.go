@@ -624,6 +624,10 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 			}
 			client := daemonDispatchClient(cfg, transport, "", quietLogger())
 			r := newAdmittedCloseRootRig(t, &mnwDispatch{t: t, server: board, root: createdIssue{Key: child.Key, LastSeq: opened.LastSeq}}, client, opened.LastSeq)
+			r.transact(func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child.Key, Project: mnwProject, Seq: opened.LastSeq,
+					Status: record.Carry("in_progress"), Parent: record.Carry(parent.Key), Labels: record.Carry([]string{})})
+			})
 			running := r.issue(child.Key)
 			direct, closesParent := c.direct, c.personClosesParent
 			remote := &lateCloseRefusal{Client: client, deferUndo: !direct}
@@ -645,8 +649,9 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 			answer := startFenceOrderHTTP(t, keyCommittedAPI(r, remote), "/legion/v1/roots/close", map[string]any{
 				"grantId": grant.ID, "issue": child.Key, "reason": closeRootReason,
 			}).finish(t)
-			if answer.Code != http.StatusConflict || failureOf(t, answer).Code != "CLOSE_AFTER_PHASE_STARTED" || !remote.closed {
-				t.Fatalf("close_root returned %d %s, Dispatch close committed=%t; want a late refusal after the close", answer.Code, answer.Body, remote.closed)
+			if answer.Code != http.StatusConflict || failureOf(t, answer).Code != intake.CloseBranchesUnread || !remote.closed {
+				t.Fatalf("close_root returned %d %s, Dispatch close committed=%t; want a late refusal after the close: the root started after the route judged it, so its branches went unread",
+					answer.Code, answer.Body, remote.closed)
 			}
 			if closesParent && direct && parentClosed.Load() != http.StatusOK {
 				t.Fatalf("the person's close of the parent before the direct undo answered %d, want 200", parentClosed.Load())

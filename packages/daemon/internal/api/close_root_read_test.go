@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -30,15 +33,16 @@ import (
 type heldRootGitHub struct {
 	url                                  string
 	mu                                   sync.Mutex
-	compare, compareRefusal              string
+	compare, compareBack, compareRefusal string
 	compareStatus, refStatus, listStatus int
 	open                                 []int
+	more                                 map[string]string
 	served                               []string
 }
 
 func newHeldRootGitHub(t *testing.T) *heldRootGitHub {
 	t.Helper()
-	g := &heldRootGitHub{compare: `{"status":"identical","ahead_by":0}`, compareRefusal: `{"message":"Not Found"}`}
+	g := &heldRootGitHub{compare: `{"status":"identical","ahead_by":0}`, compareBack: `{"status":"identical","ahead_by":0}`, compareRefusal: `{"message":"Not Found"}`}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -52,6 +56,8 @@ func newHeldRootGitHub(t *testing.T) *heldRootGitHub {
 				return
 			}
 			_, _ = io.WriteString(w, g.compare)
+		case "compare/legion/LEGION-208...main":
+			_, _ = io.WriteString(w, g.compareBack)
 		case "git/ref/heads/legion/LEGION-208":
 			if g.refStatus != 0 {
 				w.WriteHeader(g.refStatus)
@@ -73,6 +79,10 @@ func newHeldRootGitHub(t *testing.T) *heldRootGitHub {
 			}
 			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
 		default:
+			if body, ok := g.more[path]; ok {
+				_, _ = io.WriteString(w, body)
+				return
+			}
 			http.NotFound(w, r)
 		}
 	}})
@@ -108,10 +118,16 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 		want  intake.BranchRead
 		paths []string
 	}{
-		{name: "a branch ahead of main with a pull request open on it", serve: func(g *heldRootGitHub) {
-			g.compare, g.open = `{"status":"ahead","ahead_by":2}`, []int{7}
-		}, want: intake.BranchRead{Branch: "legion/LEGION-208", Ahead: 2, OpenPullRequests: []int{7}},
-			paths: []string{"compare/main...legion/LEGION-208", "pulls"}},
+		{name: "a branch ahead of main whose changes main holds, with a pull request open on it", serve: func(g *heldRootGitHub) {
+			g.compare = `{"status":"ahead","ahead_by":2,"files":[{"filename":"Proof.lean","status":"modified","sha":"b1"}]}`
+			g.compareBack, g.open = `{"status":"ahead","ahead_by":1,"files":[{"filename":"Proof.lean","status":"modified","sha":"b1"}]}`, []int{7}
+		}, want: intake.BranchRead{Branch: "legion/LEGION-208", Ahead: 2, InBase: true, OpenPullRequests: []int{7}},
+			paths: []string{"compare/main...legion/LEGION-208", "compare/legion/LEGION-208...main", "pulls"}},
+		{name: "a branch ahead of main with a change main lacks", serve: func(g *heldRootGitHub) {
+			g.compare = `{"status":"ahead","ahead_by":2,"files":[{"filename":"Proof.lean","status":"modified","sha":"b1"}]}`
+			g.compareBack = `{"status":"ahead","ahead_by":1,"files":[{"filename":"Proof.lean","status":"modified","sha":"b0"}]}`
+		}, want: intake.BranchRead{Branch: "legion/LEGION-208", Ahead: 2, Head: headSHA},
+			paths: []string{"compare/main...legion/LEGION-208", "compare/legion/LEGION-208...main", "git/ref/heads/legion/LEGION-208", "pulls"}},
 		{name: "a branch GitHub does not hold", serve: func(g *heldRootGitHub) {
 			g.compareStatus, g.refStatus = http.StatusNotFound, http.StatusNotFound
 		}, want: intake.BranchRead{Branch: "legion/LEGION-208"},
@@ -135,7 +151,7 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 				t.Fatalf("close = %d: %s", closed.Code, closed.Body)
 			}
 			want := intake.CloseRoot{Issue: "LEGION-208", Reason: "The person answered: close it.", By: architect.token, Generation: treeGeneration,
-				Held: &intake.HeldRead{Branches: []intake.BranchRead{tc.want}}}
+				Branches: &intake.BranchesRead{Branches: []intake.BranchRead{tc.want}}}
 			if got := facts.recorded(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("close facts = %#v, want %#v", got, want)
 			}
@@ -203,21 +219,73 @@ func TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer(t *testing.T) {
 
 func heldRootWorkflowHarness(t *testing.T, github *heldRootGitHub) (*harness, *statusRecorder, liveClaim) {
 	t.Helper()
-	h := newHarness(t)
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
-	statuses := &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "in_progress", LastSeq: 7}}}
-	recordtest.Seed(t, h.store.Pool(), record.Issue{
+	return rootWorkflowHarness(t, github, record.Issue{
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
 		Generation: treeGeneration, Status: "in_progress", Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
 	}, phase.Held)
-	recordSaw(t, h, "LEGION-208", "in_progress", "in_progress", 7)
+}
+
+func rootWorkflowHarness(t *testing.T, github *heldRootGitHub, root record.Issue, at phase.Phase) (*harness, *statusRecorder, liveClaim) {
+	t.Helper()
+	h := newHarness(t)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+	statuses := &statusRecorder{issues: map[string]dispatch.Issue{root.Key: {Key: root.Key, Status: root.Status, LastSeq: 7}}}
+	recordtest.Seed(t, h.store.Pool(), root, at)
+	recordSaw(t, h, root.Key, root.Status, root.Status, 7)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Grants: credential.New(nil), Pool: h.store.Pool(), Record: records, Handlers: []intake.Handler{engine}, Dispatch: statuses,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond, Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}).Handler
-	return h, statuses, newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	return h, statuses, newLiveClaim(t, h, root.Key, claim.RoleArchitect)
+}
+
+func TestTheCloseOfAMergedRootTakesItsSquashMergedBranchByItsHead(t *testing.T) {
+	t.Parallel()
+	const needBranch, needHead = "legion/LEGION-208.need", "ad0e0000000000000000000000000000000000aa"
+	github := newHeldRootGitHub(t)
+	github.compare = `{"status":"ahead","ahead_by":2,"files":[{"filename":"Proof.lean","status":"modified","sha":"b1"}]}`
+	github.compareBack = `{"status":"ahead","ahead_by":3,"files":[{"filename":"Proof.lean","status":"modified","sha":"b2"}]}`
+	github.more = map[string]string{
+		"compare/main..." + needBranch:          `{"status":"ahead","ahead_by":1,"files":[{"filename":"Proof.lean","status":"modified","sha":"b0"}]}`,
+		"git/ref/heads/" + needBranch:           fmt.Sprintf(`{"ref":"refs/heads/%s","object":{"sha":%q}}`, needBranch, needHead),
+		"compare/" + needHead + "..." + headSHA: `{"status":"ahead","ahead_by":1}`,
+	}
+	h, statuses, architect := rootWorkflowHarness(t, github, record.Issue{
+		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+		Generation: treeGeneration, Status: "testing",
+	}, phase.Verifying)
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if _, err := records.PutMergeSnapshot(ctx, tx, "LEGION-208", record.Merge{Repo: "acme/widgets", Number: 7,
+			SHA: "5afe000000000000000000000000000000000007", Head: headSHA, Base: "main", MergedAt: time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks t set branch = $2 from issues i
+			where i.key = t.issue and t.generation = i.generation and t.issue = $1`, "LEGION-208", needBranch); err != nil {
+			return err
+		}
+		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-208", Project: testDispatchProject, Seq: 7,
+			Status: record.Carry("testing"), Labels: record.Carry([]string{"legion"})})
+	}); err != nil {
+		t.Fatalf("record the squash merge of LEGION-208, its task's branch and its Dispatch copy: %v", err)
+	}
+
+	closed := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+		"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "its proof is on main",
+	}, nil)
+	if closed.Code != http.StatusOK {
+		t.Fatalf("the close of a root whose squash-merged branches main later changed = %d: %s", closed.Code, closed.Body)
+	}
+	want := []string{"compare/main...legion/LEGION-208", "git/ref/heads/legion/LEGION-208", "pulls",
+		"compare/main..." + needBranch, "git/ref/heads/" + needBranch, "compare/" + needHead + "..." + headSHA, "pulls"}
+	if paths := github.paths(); !slices.Equal(paths, want) {
+		t.Fatalf("GitHub was asked for %q, want %q: the merged head settles each branch whose head it holds before any compare of its files", paths, want)
+	}
+	if want := []string{"LEGION-208=done"}; !slices.Equal(statuses.acceptances, want) {
+		t.Fatalf("acceptance writes = %q, want %q", statuses.acceptances, want)
+	}
 }
 
 func TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches(t *testing.T) {
@@ -247,6 +315,64 @@ func TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches(t *testing.
 			}
 			if asked := len(github.paths()) > 0; asked == tc.turned {
 				t.Fatalf("GitHub was asked for %q, want it asked %t", github.paths(), !tc.turned)
+			}
+			if len(statuses.acceptances) != 0 {
+				t.Fatalf("acceptance writes = %q, want none", statuses.acceptances)
+			}
+		})
+	}
+}
+
+func TestTheCloseOfAStartedRootIsRefusedForItsCarrierBeforeTheReadOfItsBranches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		carrier, dependent string
+		status             int
+		code, says         string
+		readsGitHub        bool
+	}{
+		{name: "an open issue is blocked by the root", carrier: "in_progress", dependent: "todo", status: http.StatusConflict, code: "CLOSE_DEPENDENTS_OPEN",
+			says: "LEGION-400 is blocked_by LEGION-208, and the done of LEGION-208 would start them before LEGION-300, the issue it folds into, is done"},
+		{name: "the carrier is in icebox", carrier: "icebox", status: http.StatusConflict, code: "CLOSE_CARRIER_INVALID",
+			says: "the carrier LEGION-300 is icebox in Dispatch, so it is not open"},
+		{name: "control: the issue blocked by the root is done", carrier: "in_progress", dependent: "done", status: http.StatusBadGateway, code: intake.CloseBranchesUnread,
+			says: "nothing was written or recorded", readsGitHub: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := newHeldRootGitHub(t)
+			github.compareStatus = http.StatusInternalServerError
+			h, statuses, architect := rootWorkflowHarness(t, github, record.Issue{
+				Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testDispatchProject, Title: "LEGION-208",
+				Generation: treeGeneration, Status: "in_progress",
+			}, phase.Implementing)
+			readings := []record.DispatchReading{
+				{Key: "LEGION-208", Project: testDispatchProject, Seq: 7, Status: record.Carry("in_progress"), Labels: record.Carry([]string{"legion"})},
+				{Key: "LEGION-300", Project: testDispatchProject, Seq: 1, Status: record.Carry(tc.carrier)},
+			}
+			if tc.dependent != "" {
+				readings = append(readings, record.DispatchReading{Key: "LEGION-400", Project: testDispatchProject, Seq: 1,
+					Status: record.Carry(tc.dependent), Blockers: record.Carry([]string{"LEGION-208"})})
+			}
+			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				for _, reading := range readings {
+					if err := record.NewStore().PutDispatchIssue(ctx, tx, reading); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("record the Dispatch copies of LEGION-208, its carrier and the issue blocked by it: %v", err)
+			}
+
+			refusal := refused(t, h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+				"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "LEGION-300 carries it", "carrier": "LEGION-300",
+			}, nil), tc.status, tc.code)
+			if !strings.Contains(refusal, tc.says) {
+				t.Fatalf("refusal = %q, want it saying %q", refusal, tc.says)
+			}
+			if asked := len(github.paths()) > 0; asked != tc.readsGitHub {
+				t.Fatalf("GitHub was asked for %q, want it asked %t", github.paths(), tc.readsGitHub)
 			}
 			if len(statuses.acceptances) != 0 {
 				t.Fatalf("acceptance writes = %q, want none", statuses.acceptances)
