@@ -2171,20 +2171,21 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     const ours = await context.newPage();
     await ours.goto(document.path);
     await expect(documentEditor(ours)).toContainText(savedEditText);
+    const originals = rows.map((row) => ({ ...row, artifactId: document.id }));
     let parked: StoredEditRow[] = [];
     await expect
       .poll(
         async () => {
           parked = (await storedRows(ours, document.id)).filter((row) =>
-            rows.some((original) => hasSavedEdit([row], original))
+            originals.some((original) => hasSavedEdit([row], original))
           );
-          return rows.map((original) =>
+          return originals.map((original) =>
             parked.filter((row) => hasSavedEdit([row], original)).map((row) => row.parked === true)
           );
         },
         { message: `the rows ${builds.a}'s page typed on the lost edit, kept and marked parked` }
       )
-      .toEqual(rows.map(() => [true]));
+      .toEqual(originals.map(() => [true]));
     await ours.close();
 
     const storedTab = await typedOffline(context, document, stored);
