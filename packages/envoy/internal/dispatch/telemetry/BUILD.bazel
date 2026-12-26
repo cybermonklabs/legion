@@ -297,11 +297,19 @@ CONTAINER_PARTS = {
         "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
     ],
     "telemetry_containers_versions_blockers_test": [
-        "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
-        "TestTheHoursIssuesWaitedOnABlocker",
-        "TestThePromptsCountDeliveriesNotSends",
         "TestTheReleaseAResumedSessionLoaded",
+    ],
+    "telemetry_containers_versions_blocker_hours_test": [
+        "TestTheHoursIssuesWaitedOnABlocker",
+    ],
+    "telemetry_containers_versions_prompts_test": [
+        "TestThePromptsCountDeliveriesNotSends",
+    ],
+    "telemetry_containers_versions_spec_plan_test": [
         "TestTheSpecAndPlanVersionsOfAnIssue",
+    ],
+    "telemetry_containers_versions_visibility_test": [
+        "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
     ],
     "telemetry_containers_document_versions_test": [
         "TestTheDocumentVersionsOfAnIssueReadInLinearMemory",
@@ -352,6 +360,10 @@ _PART_BUDGETS = {
     "telemetry_containers_unknown_interval_test": ("small", 60),
     "telemetry_containers_unknown_migration_test": ("small", 60),
     "telemetry_containers_unknown_stage_visit_test": ("small", 60),
+    "telemetry_containers_versions_blocker_hours_test": ("small", 60),
+    "telemetry_containers_versions_prompts_test": ("small", 60),
+    "telemetry_containers_versions_spec_plan_test": ("small", 60),
+    "telemetry_containers_versions_visibility_test": ("small", 60),
     "telemetry_containers_window_views_test": ("small", 60),
 }
 
@@ -429,7 +441,11 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_unknown_interval_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_unknown_migration_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_unknown_stage_visit_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_versions_blocker_hours_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_versions_blockers_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_versions_prompts_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_versions_spec_plan_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_versions_visibility_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_visibility_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_window_views_test": _MIGRATED_CLICKHOUSE,
