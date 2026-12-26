@@ -120,6 +120,9 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       await expect(frame.locator("#library")).toHaveText("Library loaded");
       await expect(frame.locator("tbody tr")).toHaveCount(3);
       expect(recorder.paths()).toContain("/lib.js");
+      await expect
+        .poll(() => recorder.requests().filter((request) => request.path === "/frame-ready").length)
+        .toBe(1);
       await frame.getByRole("button", { name: "Tab two" }).click();
       await expect(frame.locator("#ready")).toHaveText("Tab two shown");
       await expect
