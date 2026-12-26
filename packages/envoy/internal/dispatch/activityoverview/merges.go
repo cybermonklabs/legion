@@ -25,13 +25,19 @@ type Merges struct {
 
 // creditMovedGap is the one gap this figure states. delivery.MergedPullRequest carries the
 // attribution the row holds now, and pull_request_heads.issue_key is the issue the pull request
-// is attributed to today, not the one it was credited to when it merged. The Activity rule is
-// the credit at merge, so a merge whose credit moved after it merged is counted under its credit
-// now. delivery records the moves (pull_request_attribution_moves) but exports no read of them,
-// and this module does not query another module's tables.
+// is attributed to today, not the one it was credited to when it merged.
+//
+// The credit at merge is carried by the attribution events, issue.pull_request_attribution_changed
+// (delivery.AttributionEventType), which delivery appends on each issue of a move. Those are rows
+// of Dispatch's event log, not of delivery, and no read of them is exported. The one table that
+// names moves, pull_request_attribution_moves, is not a history and cannot stand in: its key is
+// one row per pull request, a second move before its events replaces the row's to_key rather than
+// adding to it, and no writer fills it yet - a reader built on it would answer "no move recorded"
+// for every pull request, which reads as a credit that never moved.
 const creditMovedGap = "A merge is counted under the issue it is attributed to now, not the issue it was " +
-	"credited to when it merged: the moves are recorded, and no read of them is exported yet, so a merge whose " +
-	"credit moved since it merged is under its new issue here."
+	"credited to when it merged: the credit at merge is carried by the attribution events " +
+	"(issue.pull_request_attribution_changed) and no read of them is exported, so a merge whose credit moved " +
+	"since it merged is under its new issue here."
 
 // mergedRows are the merges of the selection's issues in (checkpoint, cut], newest merge first,
 // with the issue each is attributed to. The merge time is the row's own merged_at, which is when

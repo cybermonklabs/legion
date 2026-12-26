@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // stubPulls answers the pull request figures a test gives it, or the error it holds.
@@ -332,5 +335,66 @@ func TestShouldMoveShowsNoCountWhenTheCheckpointReachesPastTheRows(t *testing.T)
 	// The refusal names the moment, so a reader can tell how far back the rows reach.
 	if !strings.Contains(retentionRefusal(oldest), moment(oldest)) {
 		t.Error("the refusal does not name the oldest change's time")
+	}
+}
+
+// A gap must say why in words our own rows support. "The moves are recorded" was such a claim
+// and it was wrong: pull_request_attribution_moves is one row per pull request, a second move
+// replaces it, and no writer fills it. The gap names the attribution events instead, which are
+// what carries the credit at merge.
+func TestTheMergedGapNamesTheEventsAndClaimsNoRecordedMoves(t *testing.T) {
+	if !strings.Contains(creditMovedGap, "issue.pull_request_attribution_changed") {
+		t.Errorf("the gap is %q; it must name the events that carry the credit at merge", creditMovedGap)
+	}
+	if strings.Contains(creditMovedGap, "the moves are recorded") {
+		t.Errorf("the gap is %q; our rows do not support that claim: no writer fills the moves table", creditMovedGap)
+	}
+	if !strings.Contains(creditMovedGap, "no read of them is exported") {
+		t.Errorf("the gap is %q; it must say why the credit at merge is not read here", creditMovedGap)
+	}
+}
+
+// With delivery's set-read the five groups that read "reason not known" take their own reason,
+// and the open prerequisite still decides first, because that is the one hold these rows know
+// and delivery's do not.
+func TestTheHeldReadGivesEachOpenPullRequestItsOwnReason(t *testing.T) {
+	reader := &Open{}
+	blocked := map[string]bool{"DEMO-9": true}
+	waiting := delivery.PullRequestRef{Repo: "acme/x", Number: 9}
+	failing := delivery.PullRequestRef{Repo: "acme/x", Number: 1}
+	absent := delivery.PullRequestRef{Repo: "acme/x", Number: 2}
+	// With no set-read every reason is not known, which is how the card read before it landed.
+	if reason, why := reader.reasonOf(failing, "DEMO-1", blocked, nil); reason != reasonNotKnown ||
+		!strings.Contains(why, "not read here yet") {
+		t.Errorf("with no held read: reason = %q (%q), want reason_not_known naming the absent read", reason, why)
+	}
+	reader.Held = func(context.Context, store.Queryer, []delivery.PullRequestRef) (map[delivery.PullRequestRef]delivery.Held, error) {
+		return map[delivery.PullRequestRef]delivery.Held{
+			failing: {Reason: delivery.HeldByFailingCheck, Detail: "build"},
+			waiting: {Reason: delivery.HeldAsDraft},
+		}, nil
+	}
+	if reason, why := reader.reasonOf(failing, "DEMO-1", blocked, map[delivery.PullRequestRef]delivery.Held{
+		failing: {Reason: delivery.HeldByFailingCheck, Detail: "build"},
+	}); reason != NotMergedReason(delivery.HeldByFailingCheck) || why != "build" {
+		t.Errorf("reason = %q (%q), want the failing check and its name", reason, why)
+	}
+	// The issue's open prerequisite decides before delivery's own hold.
+	if reason, _ := reader.reasonOf(waiting, "DEMO-9", blocked, map[delivery.PullRequestRef]delivery.Held{
+		waiting: {Reason: delivery.HeldAsDraft},
+	}); reason != reasonWaitsForIssue {
+		t.Errorf("reason = %q, want the open prerequisite, which delivery's rows do not know", reason)
+	}
+	// A pull request delivery holds no open row of is not known, with why, never a guessed group.
+	reason, why := reader.reasonOf(absent, "DEMO-2", blocked, map[delivery.PullRequestRef]delivery.Held{})
+	if reason != reasonNotKnown || !strings.Contains(why, "no open row") {
+		t.Errorf("reason = %q (%q), want reason_not_known naming that delivery holds no row", reason, why)
+	}
+	// Every reason the set-read can answer has words for the card.
+	for _, held := range []delivery.HeldReason{delivery.HeldByFailingCheck, delivery.HeldByChangesRequested,
+		delivery.HeldOutOfQueue, delivery.HeldAsDraft, delivery.HeldApprovedNotMerged, delivery.HeldNoApproval} {
+		if labels[NotMergedReason(held)] == "" {
+			t.Errorf("the group %q has no words for the card", held)
+		}
 	}
 }
