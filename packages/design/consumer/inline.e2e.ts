@@ -89,10 +89,9 @@ test.describe("inline actions with touch", () => {
       scheme: "light",
       width: 390,
     });
-    expect(
-      (await pointers(page)).anyCoarse,
-      "UNKNOWN: (any-pointer: coarse) does not match"
-    ).toBe(true);
+    expect((await pointers(page)).anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(
+      true
+    );
     for (const name of ["show-more", "retry-app", "retry-page", "pending", "refused"]) {
       const button = example(page, name);
       const box = await button.boundingBox();
