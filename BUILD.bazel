@@ -129,6 +129,19 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "check_ci_workflow_steps_test",
+    size = "small",
+    src = ".github/scripts/check-ci-workflow-steps.test.sh",
+    data = [
+        ".github/scripts/check-ci-workflow-steps.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
 harness_test(
     name = "ci_failed_targets_test",
     size = "small",
