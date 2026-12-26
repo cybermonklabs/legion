@@ -27,6 +27,8 @@ Sanitized logs and health, connection, refusal and resource summaries are retain
 The test log records phase times and bounded sanitized container logs on failure.
 The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.
 Teardown removes only the run's Compose service, helper containers, volumes and staged path.
+Containers and volumes carry a private per-run ownership label; cleanup reconciles acquisitions before deleting containers by ID or volumes by their verified names.
+The staging helper creates its parent exclusively and checks an ownership marker in that closed parent before removing the staged path.
 
 The label runs in the normal affected pull-request CI placement, which provides the isolated Docker daemon described in [Tests that start containers](../../../docs/testing/bazel-test-containers.md).
 A Legion issue pod has no Docker and cannot run this live case.
@@ -55,8 +57,10 @@ Before clients, builds or directory creation, the proof clears `PGHOSTADDR`, `PG
 A `service` key is refused even when empty, and these psql-backed paths also refuse any `sslpassword` key.
 Refusals identify the input and reason without printing connection-string values.
 
-`psql_env` passes the ordinary password through `PGPASSWORD`, not psql's arguments.
-Python receives the DSN in its environment for the existing database URL rewrite.
+`psql_env` moves password forms recognized by the unchanged `pg-url.sh` splitter into `PGPASSWORD`.
+A libpq-accepted spelling such as the raw query key `password ` is not recognized by that splitter and remains in psql's URL argument.
+Python receives the DSN in its environment for the database URL rewrite.
+The manual proof serializes libpq's validated settings back into a PostgreSQL URI, replacing only the database and application-name marker, and checks the result with libpq.
 The proof writes Dispatch's URL into a private Compose env file, protecting literal dollars from Compose interpolation.
 Supply database credentials through the environment: caller-supplied CLI arguments are not private.
 Both proof routes use the same environment and limits writers in `lib/dispatch-compose-credential.sh`.
@@ -83,12 +87,16 @@ The evidence directory retains the stack and image-build logs, renders, Compose 
 bazel test --config=ci //scripts/e2e/lib:loopback_dsn_test
 bazel test --config=ci //scripts:dispatch_credential_preflight_test
 bazel test --config=ci //scripts:dispatch_compose_credential_render_test
+bazel test --config=ci //scripts:dispatch_compose_credential_ownership_test
 bazel test --config=ci //packages/envoy/deploy/scripts:compose_nats_token_test
 ```
 
 The guard label exercises real libpq parsing and the opt-in passphrase policy.
 The preflight label executes the three entries and checks that unsafe effective inputs reach no client or build.
 The no-daemon render label uses the shared writer and both pinned Compose versions to check dollar preservation and proof limits.
-Its mutation controls remove dollar escaping or either limit and must fail.
+It also executes the manual entry through URI construction to check that unrelated libpq settings survive: every case on Compose 2.40.3, and the encoded-space and encoded-byte cases again on 2.12.2, since URI construction does not depend on the Compose version.
+Independent verification removes dollar escaping or either limit in temporary copies and requires the render check to fail; the label does not run those mutations itself.
 `compose_nats_token_test` checks the unchanged production directory bind, `/dev/null` fallback and executed entrypoint on both Compose versions.
+The ownership label exercises the live driver's acquisition and cleanup methods through a controlled Docker transport, with actual staging-directory operations on private scratch storage.
+It checks collisions, partial starts and uncertain results; it does not prove live credential admission or real Docker collision behavior.
 None of these smaller labels substitutes for the live admitted/unset pair.

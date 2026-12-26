@@ -201,6 +201,7 @@ class ContainerLogs:
             self.process.kill()
             self.process.wait(timeout=0.2)
         self.thread.join(timeout=0.2)
+        self.process.stdout.close()
 
 
 class CredentialProof:
@@ -215,11 +216,12 @@ class CredentialProof:
         self.cleaning = False
         self.cleanup_errors = []
         self.containers = []
+        self.container_ids = {}
         self.volumes = []
         self.logs = {}
         self.roles = {}
         self.summaries = {}
-        self.stage_registered = False
+        self.stage_attempted = False
         self.stage = None
         self.broker = None
         self.nats = None
@@ -227,6 +229,9 @@ class CredentialProof:
         self.secrets = [secrets.token_hex(24), secrets.token_hex(24)]
         self.password, self.agent_token = self.secrets
         self.run_id = secrets.token_hex(8)
+        self.owner_label = "dev.legion.dispatch-credential-proof"
+        self.owner_marker = secrets.token_hex(24)
+        self.secrets.append(self.owner_marker)
         self.project = "dcc-" + self.run_id
         self.stage_parent = "/tmp/" + self.project
         self.stage_path = "/stage/" + self.project
@@ -356,12 +361,63 @@ class CredentialProof:
         return name
 
     def create(self, role, image, *arguments, command=()):
+        return self.create_container(role, image, arguments, command, memory="512m")
+
+    def create_container(self, role, image, arguments, command, *, memory):
         name = self.register_container(role)
-        self.docker(
+        result = self.docker(
             "creating " + role, "create", "--name", name, "--pull", "never",
-            "--cpus", "2", "--memory", "512m", *arguments, image, *command,
+            "--label", self.owner_label + "=" + self.owner_marker,
+            "--cpus", "2", "--memory", memory, *arguments, image, *command,
         )
+        identity = result.stdout.strip()
+        require(re.fullmatch(r"[0-9a-f]{64}", identity), "Docker returned no immutable container identity")
+        self.container_ids[name] = identity
         return name
+
+    def inspect_resources(self, kind, names):
+        arguments = ["volume", "inspect"] if kind == "volume" else ["inspect", "--type", "container"]
+        result = self.docker(
+            "checking " + kind + " ownership", *arguments, *names,
+            check=False, private=True, cap=2 if self.cleaning else None,
+        )
+        resources = json.loads(result.stdout)
+        require(isinstance(resources, list), "Docker returned no resource ownership records")
+        if result.returncode != 0:
+            errors = [line.lower() for line in result.stderr.splitlines() if line.strip()]
+            require(
+                errors and all("no such " + kind in line for line in errors),
+                "Docker resource ownership could not be read",
+            )
+        return resources
+
+    def owned_resources(self, kind, resources):
+        owned = []
+        for resource in resources:
+            configuration = resource if kind == "volume" else resource.get("Config", {})
+            if (configuration.get("Labels") or {}).get(self.owner_label) != self.owner_marker:
+                continue
+            name = resource.get("Name", "").lstrip("/")
+            if kind == "container":
+                identity = resource.get("Id", "")
+                require(re.fullmatch(r"[0-9a-f]{64}", identity), "Docker returned no immutable container identity")
+                if name not in self.containers or self.container_ids.get(name, identity) != identity:
+                    continue
+                self.container_ids[name] = identity
+            elif name not in self.volumes:
+                continue
+            owned.append(resource)
+        return owned
+
+    def create_volume(self, name):
+        if name not in self.volumes:
+            self.volumes.append(name)
+        self.docker(
+            "creating a run-owned volume", "volume", "create",
+            "--label", self.owner_label + "=" + self.owner_marker, name,
+        )
+        owned = self.owned_resources("volume", self.inspect_resources("volume", [name]))
+        require(len(owned) == 1, "the requested volume belongs to another run")
 
     def start(self, container):
         result = self.docker("starting " + self.roles[container], "start", container, check=False)
@@ -433,10 +489,14 @@ class CredentialProof:
         require(0 < self.port_low <= self.port_high < 65536, "the host local-port range is unusable")
         self.listen_host, self.port = self.choose_dispatch_address()
         self.dispatch_url = "http://" + self.listen_host + ":" + str(self.port)
-        self.image_file.write_text(json.dumps({"services": {"dispatch": {"image": self.dispatch_image}}}), encoding="utf-8")
-        self.volumes.append(self.nats_volume)
-        self.volumes.append(self.dispatch_volume)
-        self.docker("creating the run-owned NATS store", "volume", "create", self.nats_volume)
+        self.image_file.write_text(json.dumps({
+            "services": {"dispatch": {
+                "image": self.dispatch_image, "labels": {self.owner_label: self.owner_marker},
+            }},
+            "volumes": {"dispatch-data": {"external": True, "name": self.dispatch_volume}},
+        }), encoding="utf-8")
+        self.create_volume(self.nats_volume)
+        self.create_volume(self.dispatch_volume)
         self.start_postgres()
         self.start_issuer()
         self.start_nats()
@@ -451,15 +511,13 @@ class CredentialProof:
 
     def start_postgres(self):
         env_file = self.write_private("postgres.env", "POSTGRES_PASSWORD=" + self.password + "\n")
-        self.postgres = self.register_container("postgres")
-        self.docker(
-            "creating PostgreSQL", "create", "--name", self.postgres, "--pull", "never",
-            "--cpus", "2", "--memory", "2g", "--shm-size", "1g",
-            "--tmpfs", "/var/lib/postgresql:rw", "--publish", "127.0.0.1::5432",
-            "--env-file", env_file, self.pg_image, "postgres",
-            "-c", "shared_preload_libraries=pg_stat_statements,pg_textsearch",
+        self.postgres = self.create_container("postgres", self.pg_image, [
+            "--shm-size", "1g", "--tmpfs", "/var/lib/postgresql:rw",
+            "--publish", "127.0.0.1::5432", "--env-file", env_file,
+        ], [
+            "postgres", "-c", "shared_preload_libraries=pg_stat_statements,pg_textsearch",
             "-c", "pg_textsearch.compress_segments=off", "-c", "max_prepared_transactions=10",
-        )
+        ], memory="2g")
         self.start(self.postgres)
 
     def wait_postgres(self):
@@ -592,11 +650,15 @@ class CredentialProof:
             "--mount", "type=bind,source=/tmp,target=/stage", command=["-c", "exec sleep 60"],
         )
         self.start(self.stage)
-        self.stage_registered = True
+        self.stage_attempted = True
         self.docker(
-            "creating run-owned daemon staging directories", "exec", self.stage, "/bin/sh", "-c",
-            'umask 077; mkdir -m 0700 "$1" && mkdir -m 0755 "$1/nats-token" "$1/listener-identity"',
-            "stage", self.stage_path,
+            "acquiring the daemon staging parent", "exec", self.stage, "/bin/sh", "-c",
+            'umask 077; mkdir -m 0700 "$1" && printf "%s\\n" "$2" >"$1/.credential-proof-owner"',
+            "stage", self.stage_path, self.owner_marker,
+        )
+        self.docker(
+            "creating run-owned daemon staging children", "exec", self.stage, "/bin/sh", "-c",
+            'mkdir -m 0755 "$1/nats-token" "$1/listener-identity"', "stage", self.stage_path,
         )
         for issuer_path, directory in (("nats", "nats-token"), ("listener", "listener-identity")):
             local = self.work / (issuer_path + "-token")
@@ -645,10 +707,13 @@ class CredentialProof:
         expected_source = directory or "/dev/null"
         self.check_resolved_bind(rendered, expected_source)
         container = self.register_container(name, self.project + "-dispatch-1")
+        require(not self.inspect_resources("container", [container]), "the Compose container name already exists")
         result = self.compose(
             "starting production Compose Dispatch", "up", "-d", "--no-build", "--pull", "never",
             "--no-deps", "--scale", "dispatch=1", "dispatch", check=False,
         )
+        owned = self.owned_resources("container", self.inspect_resources("container", [container]))
+        require(len(owned) == 1, "Compose did not acquire a run-owned Dispatch container")
         self.logs[container] = ContainerLogs(self, container)
         require(result.returncode == 0, "Compose Dispatch failed to start (" + name + ")")
         return container, rendered
@@ -763,7 +828,11 @@ class CredentialProof:
         container = self.project + "-dispatch-1"
         (self.evidence / ("dispatch-" + name + ".log")).write_text(self.logs[container].snapshot(), encoding="utf-8")
         self.logs[container].close()
-        self.compose("stopping Compose Dispatch", "down", "--remove-orphans", "--timeout", "1")
+        identity = self.container_ids[container]
+        self.docker("stopping owned Compose Dispatch", "stop", "--time", "1", identity)
+        self.docker("removing owned Compose Dispatch", "rm", "--force", "--volumes", identity)
+        del self.container_ids[container]
+        del self.logs[container]
 
     def cleanup_command(self, what, arguments, *, cap=2, missing_ok=False):
         try:
@@ -795,11 +864,7 @@ class CredentialProof:
             existing = []
             if self.containers:
                 try:
-                    result = self.docker(
-                        "inspecting registered resources", "inspect", *self.containers,
-                        check=False, private=True, cap=2,
-                    )
-                    existing = json.loads(result.stdout)
+                    existing = self.owned_resources("container", self.inspect_resources("container", self.containers))
                     self.record("resources", [{
                         "role": self.roles.get(container["Name"].lstrip("/"), "Dispatch"),
                         "running": container["State"]["Running"],
@@ -810,25 +875,39 @@ class CredentialProof:
                     } for container in existing])
                 except Exception:
                     self.cleanup_errors.append("reading registered resource summaries failed")
-            remaining = [container for container in self.containers if container != self.stage]
+            remaining = [container["Id"] for container in existing if container["Name"].lstrip("/") != self.stage]
             if remaining:
                 self.cleanup_command(
                     "removing Compose Dispatch and fixture containers",
                     ["docker", "rm", "--force", "--volumes", *remaining], missing_ok=True,
                 )
             if self.volumes:
+                try:
+                    volumes = self.owned_resources("volume", self.inspect_resources("volume", self.volumes))
+                    if volumes:
+                        self.cleanup_command(
+                            "removing run-owned volumes",
+                            ["docker", "volume", "rm", "--force", *[volume["Name"] for volume in volumes]],
+                            missing_ok=True,
+                        )
+                except Exception:
+                    self.cleanup_errors.append("reading volume ownership failed")
+            stage = next((container for container in existing if container["Name"].lstrip("/") == self.stage), None)
+            if stage is not None:
+                identity = stage["Id"]
+                if self.stage_attempted:
+                    if not stage["State"]["Running"]:
+                        self.cleanup_command("restarting the staging helper for removal", ["docker", "start", identity])
+                    self.cleanup_command(
+                        "removing daemon-side token staging",
+                        ["docker", "exec", identity, "/bin/sh", "-c",
+                         'if [ -e "$1" ] || [ -L "$1" ]; then '
+                         '[ ! -L "$1" ] && [ "$(cat "$1/.credential-proof-owner")" = "$2" ] '
+                         '&& rm -rf -- "$1"; fi',
+                         "stage", self.stage_path, self.owner_marker],
+                    )
                 self.cleanup_command(
-                    "removing run-owned volumes", ["docker", "volume", "rm", "--force", *self.volumes],
-                    missing_ok=True,
-                )
-            if self.stage_registered:
-                stage = next((container for container in existing if container["Name"].lstrip("/") == self.stage), None)
-                if stage is not None and not stage["State"]["Running"]:
-                    self.cleanup_command("restarting the staging helper for removal", ["docker", "start", self.stage])
-                self.cleanup_command("removing daemon-side token staging", ["docker", "exec", self.stage, "rm", "-rf", "--", self.stage_path])
-            if self.stage:
-                self.cleanup_command(
-                    "removing the staging helper", ["docker", "rm", "--force", "--volumes", self.stage],
+                    "removing the staging helper", ["docker", "rm", "--force", "--volumes", identity],
                     missing_ok=True,
                 )
         finally:

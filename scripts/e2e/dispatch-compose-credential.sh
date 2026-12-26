@@ -135,12 +135,24 @@ stamp "copied dev-stack's token for Dispatch as token, mode 0644, into a new 075
 psql_env pg_dsn -Xq -v ON_ERROR_STOP=1 -c "create database $database" >/dev/null || refuse "could not create the database $database"
 database_made=true
 application_name='dcc-'$run'-$NAME-${NAME}-$$'
-database_url=$(PG_DSN=$pg_dsn DATABASE=$database APPLICATION_NAME=$application_name python3 -c '
-import os, urllib.parse
-u = urllib.parse.urlsplit(os.environ["PG_DSN"])
-query = urllib.parse.urlencode([(key, value) for key, value in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if key != "application_name"])
-query += ("&" if query else "") + "application_name=" + os.environ["APPLICATION_NAME"]
-print(urllib.parse.urlunsplit(u._replace(path="/" + os.environ["DATABASE"], query=query)))
+database_url=$(PG_DSN=$pg_dsn DATABASE=$database APPLICATION_NAME=$application_name LOOPBACK_DSN_HELPER=$root/scripts/e2e/lib/loopback-dsn.py python3 -B -c '
+import os, runpy, sys
+from urllib.parse import quote_from_bytes
+guard = runpy.run_path(os.environ["LOOPBACK_DSN_HELPER"])
+try:
+    _, settings = guard["host_and_keywords"](os.environ["PG_DSN"], "this run creates and drops its database", reject_sslpassword=True)
+    settings.update(dbname=os.environ["DATABASE"], application_name=os.environ["APPLICATION_NAME"])
+    query = "&".join(
+        key + "=" + quote_from_bytes(value.encode("utf-8", "surrogateescape"), safe="${}" if key == "application_name" else "")
+        for key, value in sorted(settings.items())
+    )
+    uri = "postgres:///?" + query
+    _, actual = guard["host_and_keywords"](uri, "this run creates and drops its database", reject_sslpassword=True)
+    if actual != settings:
+        raise guard["Refusal"]("cannot be rewritten without changing its connection settings")
+except guard["Refusal"] as error:
+    sys.exit("dispatch-compose-credential: database URI " + str(error))
+print(uri)
 ')
 listen_host=127.0.0.1
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -231,15 +243,17 @@ runtime_holds() {
     status=1
   fi
   if ! docker exec "$container" cat /proc/1/environ |
-    EXPECTED_DSN=$database_url EXPECTED_APPLICATION_NAME=$application_name python3 -c '
-import os, sys, urllib.parse
+    EXPECTED_DSN=$database_url EXPECTED_APPLICATION_NAME=$application_name LOOPBACK_DSN_HELPER=$root/scripts/e2e/lib/loopback-dsn.py python3 -B -c '
+import os, runpy, sys
 values = dict(item.split(b"=", 1) for item in sys.stdin.buffer.read().split(b"\0") if b"=" in item)
 actual = values.get(b"DATABASE_URL", b"")
-matches = actual == os.environ["EXPECTED_DSN"].encode()
+matches = actual == os.environ["EXPECTED_DSN"].encode("utf-8", "surrogateescape")
+guard = runpy.run_path(os.environ["LOOPBACK_DSN_HELPER"])
 try:
-    marker = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(actual.decode()).query)).get("application_name")
-    marker_matches = marker == os.environ["EXPECTED_APPLICATION_NAME"] and "$" in marker
-except (ValueError, UnicodeError):
+    _, settings = guard["host_and_keywords"](actual.decode("utf-8", "surrogateescape"), "this run checks its database URI")
+    marker = settings.get("application_name", "")
+    marker_matches = marker == os.environ["EXPECTED_APPLICATION_NAME"] and b"$" in actual
+except guard["Refusal"]:
     marker_matches = False
 print("DATABASE_URL bytes: " + ("match" if matches else "mismatch"))
 print("dollar marker: " + ("match" if marker_matches else "mismatch"))

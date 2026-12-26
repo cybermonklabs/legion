@@ -160,13 +160,36 @@ tool_harness_test(
     timeout = "short",
     src = "e2e/dispatch-compose-credential-render.test.sh",
     data = [
+        "e2e/dispatch-compose-credential.sh",
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:credential_guard",
         "//scripts/e2e/lib:dispatch_credential_settings",
     ],
     tags = ["x86_64"],
     tools = [
         "docker_compose_2_12_2",
         "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+harness_test(
+    name = "dispatch_compose_credential_ownership_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e",
+        "dispatch_compose_credential_ownership_test",
+    ],
+    data = [
+        "e2e/dispatch-compose-credential-live.py",
+        "e2e/dispatch_compose_credential_ownership_test.py",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//scripts/e2e/lib:dispatch_credential_settings",
     ],
 )
 

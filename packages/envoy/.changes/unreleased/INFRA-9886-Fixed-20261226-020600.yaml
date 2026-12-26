@@ -5,6 +5,7 @@ body: |-
   preserve literal dollars through Compose, and cap the proof's Dispatch container.
   A sealed Compose proof verifies real issuer/broker/NATS admission and credential-less refusal.
   Its two Dispatch starts retain their generated signing key until final cleanup.
+  Manual proof database URLs preserve PostgreSQL URI values, and cleanup removes only proof-owned resources.
   Deployment guidance requires an encrypted remote NATS link and explains URL credential precedence.
 time: 2026-12-26T02:06:00Z
 custom:

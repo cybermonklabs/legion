@@ -3,10 +3,12 @@ set +x
 set -Eeuo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 python3 - "$root" <<'PY'
+import ctypes.util
 import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 
@@ -25,8 +27,8 @@ def check(holds, name):
     failures += not holds
 
 
-def invoke(arguments, *, cwd, env):
-    return subprocess.run(arguments, cwd=cwd, env=env, capture_output=True, check=False)
+def invoke(arguments, *, cwd, env, input=None):
+    return subprocess.run(arguments, cwd=cwd, env=env, input=input, capture_output=True, check=False, timeout=10)
 
 
 def limits_of(service):
@@ -56,6 +58,248 @@ def as_bytes(value):
         return int(float(digits) * MEMORY_UNITS[unit])
     except (KeyError, ValueError):
         return None
+
+
+MANUAL_CLIENT = r'''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+name = Path(sys.argv[0]).name
+arguments = sys.argv[1:]
+trace = os.environ.get("DCC_TRACE")
+if trace:
+    phase = next((command for command in ("version", "build", "config", "up", "down", "logs") if command in arguments), name)
+    with Path(trace).open("a") as output:
+        output.write(phase + "\n")
+if name == "docker":
+    if arguments[:1] == ["compose"]:
+        arguments = arguments[1:]
+        if "version" in arguments or "config" in arguments:
+            binary = (Path(__file__).resolve().parent / "compose-path").read_text()
+            result = subprocess.run([binary, *arguments], capture_output=True, check=False)
+            if result.returncode == 0 and "config" in arguments and "DCC_CONFIG" in os.environ:
+                Path(os.environ["DCC_CONFIG"]).write_bytes(result.stdout)
+            sys.stdout.buffer.write(result.stdout)
+            sys.stderr.buffer.write(result.stderr)
+            sys.exit(result.returncode)
+        if "up" in arguments:
+            service = json.loads(Path(os.environ["DCC_CONFIG"]).read_bytes())["services"]["dispatch"]
+            Path(os.environ["DCC_CAPTURE"]).write_text(
+                service["environment"]["DATABASE_URL"].replace("$$", "$")
+            )
+            sys.exit(73)
+        if "build" in arguments:
+            with open(os.environ["DCC_STACK_READY"], "rb") as ready:
+                sys.exit(0 if ready.read(1) == b"1" else 90)
+        if any(command in arguments for command in ("logs", "down")):
+            sys.exit(0)
+    elif arguments[:2] == ["image", "rm"]:
+        sys.exit(0)
+elif name == "git" and arguments[2:] == ["rev-parse", "HEAD"]:
+    print("0" * 40)
+    sys.exit(0)
+elif name == "psql" and "-c" in arguments:
+    statement = arguments[arguments.index("-c") + 1]
+    if statement.startswith("create database "):
+        Path(os.environ["DCC_DATABASE"]).write_text(statement.removeprefix("create database "))
+        sys.exit(0)
+    if statement.startswith("drop database if exists "):
+        sys.exit(0)
+elif name == "curl" and arguments == ["-sf", "--max-time", "10", "http://127.0.0.1:18222/connz?auth=true&limit=1024"]:
+    print('{"connections":[]}')
+    sys.exit(0)
+sys.exit(90)
+'''
+
+MANUAL_STACK = r'''#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$DCC_STACK/logs"
+printf '%s\n' synthetic-nats-token >"$DCC_STACK/dispatch-nats-token"
+printf '%s\n' synthetic-listener-token >"$DCC_STACK/dispatch-listener-token"
+printf '%s\n' 'dev-stack: ready.' \
+  '  export NATS_URLS=nats://127.0.0.1:14222' \
+  '  export ENVOY_URL=http://127.0.0.1:19020' \
+  '  export ENVOY_TOKEN=synthetic-envoy-token' \
+  "  export DEV_STACK_DIR=$DCC_STACK" \
+  '  export DEV_STACK_CALLOUT=true' \
+  '  export DEV_STACK_NATS_MONITOR_URL=http://127.0.0.1:18222' \
+  '  Press Ctrl-C to stop every process and drop both databases.'
+printf 1 >"$DCC_STACK_READY"
+exec sleep 30
+'''
+
+READ_DSNS = '''
+import importlib.util
+import json
+import sys
+spec = importlib.util.spec_from_file_location("loopback_dsn", sys.argv[1])
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+answers = []
+for dsn in json.load(sys.stdin):
+    try:
+        answers.append(guard.host_and_keywords(dsn, "this test captures a proof URI")[1])
+    except guard.Refusal:
+        answers.append(None)
+json.dump(answers, sys.stdout)
+'''
+
+
+def manual_uri_cases(work, environment, binaries):
+    tree = work / "manual-tree"
+    for relative in (
+        "scripts/e2e/dispatch-compose-credential.sh",
+        "scripts/e2e/lib/dispatch-compose-credential.sh",
+        "scripts/e2e/lib/loopback-dsn.sh",
+        "scripts/e2e/lib/loopback-dsn.py",
+        "packages/envoy/scripts/lib/pg-url.sh",
+        "packages/envoy/scripts/lib/rig-banner.sh",
+        "packages/envoy/deploy/scripts/compose-refusal.sh",
+        "packages/envoy/deploy/compose/dispatch.compose.yml",
+    ):
+        target = tree / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / relative, target)
+    (tree / "packages/envoy/scripts/dev-stack.sh").write_text(MANUAL_STACK)
+    clients = work / "manual-clients"
+    clients.mkdir()
+    client = clients / "client"
+    client.write_text(MANUAL_CLIENT)
+    client.chmod(0o755)
+    for name in ("docker", "git", "psql", "go", "curl"):
+        (clients / name).symlink_to(client)
+    environment = environment | {
+        "PATH": str(clients) + os.pathsep + environment["PATH"],
+        "TMPDIR": str(work),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    pgbin = os.environ.get("PGBIN")
+    if pgbin:
+        libraries = list((Path(pgbin).resolve().parent / "root/usr/lib").glob("*/libpq.so.5"))
+        if len(libraries) != 1 or not libraries[0].is_file():
+            check(False, "manual entry: PGBIN supplies exactly one declared libpq")
+            return
+        library = libraries[0].resolve()
+        adapter = work / "libpq-adapter"
+        adapter.mkdir()
+        (adapter / "sitecustomize.py").write_text(
+            "import ctypes.util, os\n"
+            "_find_library = ctypes.util.find_library\n"
+            "def _declared_library(name):\n"
+            "    return os.environ['DCC_LIBPQ'] if name == 'pq' else _find_library(name)\n"
+            "ctypes.util.find_library = _declared_library\n"
+        )
+        environment |= {
+            "DCC_LIBPQ": str(library),
+            "PYTHONPATH": os.pathsep.join(
+                path for path in (str(adapter), os.environ.get("PYTHONPATH", "")) if path
+            ),
+            "LD_LIBRARY_PATH": str(library.parent),
+        }
+    elif os.environ.get("TEST_SRCDIR") or ctypes.util.find_library("pq") is None:
+        check(False, "manual entry: the real libpq parser is required")
+        return
+    cases = (
+        ("plain", "postgres://synthetic:plain@127.0.0.1:15432/base?connect_timeout=3"),
+        ("literal-plus", "postgres://synthetic@127.0.0.1:15432/base?password=p+word&options=-c+work_mem%3D4MB"),
+        ("encoded-spaces", "postgres://synthetic@127.0.0.1:15432/base?password=p%20word&options=-c%20work_mem%3D4MB&fallback_application_name=old%20name"),
+        ("userinfo-spaces", "postgres://u%20ser:p%20word@127.0.0.1:15432/base?connect_timeout=3"),
+        ("encoded-bytes", "postgres://synthetic@127.0.0.1:15432/base?password=p%FFword&options=-c%20custom.fixture%3D%FF"),
+        ("raw-hash-user", "postgres://u#ser:plain@127.0.0.1:15432/base?connect_timeout=3"),
+        ("raw-hash-password", "postgres://synthetic:p#word@127.0.0.1:15432/base?connect_timeout=3"),
+        ("raw-question-userinfo", "postgres://u?ser:p?word@127.0.0.1:15432/base?connect_timeout=3"),
+        ("query-overrides", "postgres://synthetic:plain@127.0.0.1:15432/base?user=other&password=other&dbname=other&application_name=old"),
+        ("encoded-override-keys", "postgres://synthetic:plain@127.0.0.1:15432/base?%64bname=first&dbname=last&%61pplication_name=first&application_name=last"),
+    )
+    captured = []
+    selected = set(filter(None, os.environ.get("DCC_URI_CASES", "").split(",")))
+    names = {name for name, _ in cases}
+    planned = {"2.12.2": selected or {"encoded-spaces", "encoded-bytes"}, "2.40.3": selected or names}
+    rows_path = os.environ.get("DCC_URI_ROWS")
+    if rows_path:
+        Path(rows_path).write_text("")
+    for version, binary in binaries:
+        (clients / "compose-path").write_text(binary)
+        for name, original in cases:
+            if name not in planned[version]:
+                continue
+            label = f"Compose {version} manual {name}"
+            case = work / f"manual-{version}-{name}"
+            case.mkdir()
+            capture = case / "database-url"
+            created = case / "database"
+            trace = case / "client-trace"
+            ready = case / "stack-ready"
+            os.mkfifo(ready)
+            result = invoke(
+                ["bash", str(tree / "scripts/e2e/dispatch-compose-credential.sh")],
+                cwd=work,
+                env=environment | {
+                    "LEGION_TEST_PG_DSN": original,
+                    "DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR": str(case / "evidence"),
+                    "DCC_CONFIG": str(case / "config.json"),
+                    "DCC_CAPTURE": str(capture),
+                    "DCC_DATABASE": str(created),
+                    "DCC_STACK": str(case / "stack"),
+                    "DCC_STACK_READY": str(ready),
+                    "DCC_TRACE": str(trace),
+                },
+            )
+            reached = result.returncode == 2 and capture.is_file() and created.is_file()
+            phase = ",".join(trace.read_text().splitlines()[:16]) if trace.is_file() else "before-first-client"
+            reasons = [
+                reason for reason in (
+                    "libpq", "unbound variable", "No such file or directory",
+                    "not on PATH", "cannot run", "Traceback", "refused a Postgres URL",
+                ) if reason.encode() in result.stdout + result.stderr
+            ]
+            detail = "" if reached else f" (exit {result.returncode}, clients {phase}, diagnostics {','.join(reasons) or 'withheld'})"
+            check(reached, f"{label}: whole entry reaches Compose up without a daemon{detail}")
+            if not reached:
+                continue
+            emitted = capture.read_text()
+            database = created.read_text()
+            captured.append((label, original, emitted, database))
+            if rows_path:
+                with Path(rows_path).open("a") as output:
+                    output.write(json.dumps({"Label": label, "Original": original, "Emitted": emitted}) + "\n")
+    check(bool(captured), "manual entry: at least one URI was captured from actual Compose")
+    if not captured:
+        return
+    result = invoke(
+        [sys.executable, "-B", "-c", READ_DSNS, str(tree / "scripts/e2e/lib/loopback-dsn.py")],
+        cwd=work,
+        env=environment,
+        input=json.dumps([dsn for _, original, emitted, _ in captured for dsn in (original, emitted)]).encode(),
+    )
+    check(result.returncode == 0, "manual entry: libpq reads original and emitted URI fixtures")
+    if result.returncode:
+        return
+    answers = json.loads(result.stdout)
+    for index, (label, original, emitted, database) in enumerate(captured):
+        before, after = answers[index * 2:index * 2 + 2]
+        check(emitted.startswith(("postgres://", "postgresql://")), f"{label}: DATABASE_URL stays a URI")
+        check("$NAME-${NAME}-$$" in emitted, f"{label}: URI carries literal dollar marker bytes")
+        check(before is not None and after is not None, f"{label}: both URIs pass libpq validation")
+        if before is None or after is None:
+            continue
+        for keyword in ("host", "port", "user", "password"):
+            check(before.get(keyword) == after.get(keyword), f"{label}: libpq {keyword} is unchanged")
+        unrelated = lambda read: {key: value for key, value in read.items() if key not in ("dbname", "application_name")}
+        check(unrelated(before) == unrelated(after), f"{label}: every unrelated libpq option is unchanged")
+        check(after.get("dbname") == database, f"{label}: libpq selects the created database")
+        marker = "dcc-" + database.removeprefix("dcc_") + "-$NAME-${NAME}-$$"
+        check(after.get("application_name") == marker, f"{label}: libpq reads the exact dollar marker")
+    result = invoke(
+        ["bash", str(tree / "scripts/e2e/dispatch-compose-credential.sh")],
+        cwd=work,
+        env=environment | {"LEGION_TEST_PG_DSN": "postgres://synthetic:private-canary@remote.invalid/base"},
+    )
+    check(result.returncode == 2, "manual entry: a remote host is refused before stack or build")
+    check(b"private-canary" not in result.stdout + result.stderr, "manual entry: the refusal prints no password")
 
 
 with tempfile.TemporaryDirectory(
@@ -103,6 +347,9 @@ with tempfile.TemporaryDirectory(
         check(valid, f"Compose {version}: pinned version")
         if valid:
             binaries.append((version, binary))
+    if os.environ.get("DCC_URI_CASES"):
+        manual_uri_cases(work, environment, binaries)
+        sys.exit(1 if failures else 0)
 
     for row, database_url in rows:
         result = invoke(
@@ -176,6 +423,8 @@ with tempfile.TemporaryDirectory(
     )
     check(result.returncode != 0, "the writer refuses a setting it has not been given")
     check(b"database_url" in result.stderr, "that refusal names the setting")
+
+    manual_uri_cases(work, environment, binaries)
 
 sys.exit(1 if failures else 0)
 PY

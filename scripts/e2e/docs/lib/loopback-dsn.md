@@ -94,7 +94,8 @@ Every refusal is one line and prints no host, address, service, password or pass
 
 `--reject-sslpassword` additionally refuses the presence of `sslpassword`, including empty values and percent-encoded URL keys.
 The compose credential proof, `dev-stack.sh` and `nats-callout-sessions.sh` opt in because they pass URLs through `pg-url.sh` to `psql`.
-That splitter removes the ordinary password into `PGPASSWORD`, but does not remove an SSL client key's passphrase from the arguments.
+That splitter moves only recognized password forms into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
+It does not remove an SSL client key's passphrase from the arguments.
 Default calls to `host_and_keywords(dsn, what)` and `rewritten(dsn, what, database)`, and `--dbname` without the option, still preserve valid `sslpassword` values for direct-libpq consumers.
 
 Where `ctypes.util.find_library("pq")` finds no libpq, every DSN is refused and the refusal names libpq.
