@@ -152,6 +152,7 @@ NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_dat
 
 DISPATCH_CLI = [
     "TestAReadingIsAChildNodeOfTheDecisionItReads",
+    "TestNodeReadDescendantPlanIntegration",
     "TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch",
 ]
 
