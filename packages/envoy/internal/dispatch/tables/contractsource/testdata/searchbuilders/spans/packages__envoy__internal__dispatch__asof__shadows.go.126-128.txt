@@ -1,0 +1,3 @@
+func jsonArray(expr string) string {
+	return "(case jsonb_typeof(" + expr + ") when 'array' then " + expr + " else '[]'::jsonb end)"
+}

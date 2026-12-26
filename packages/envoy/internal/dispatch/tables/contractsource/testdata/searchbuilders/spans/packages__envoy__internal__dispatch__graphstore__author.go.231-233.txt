@@ -1,0 +1,3 @@
+func AuthorCredentialIsSQL(column, param string) string {
+	return `coalesce((` + namesCredentialSQL(column) + `) and ` + authorNameSQL(column) + ` = ` + actingCredentialSQL(param) + `, false)`
+}

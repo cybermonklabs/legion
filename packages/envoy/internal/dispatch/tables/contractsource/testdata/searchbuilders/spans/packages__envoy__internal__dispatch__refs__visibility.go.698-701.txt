@@ -1,0 +1,4 @@
+var storeAdmitsAuthor = sync.OnceValues(func() ([]string, string) {
+	kinds := graphstore.AuthorOnlyKinds()
+	return kinds, store.QuoteLiterals(kinds)
+})

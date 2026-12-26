@@ -1,0 +1,4 @@
+func ProjectClause(projectExpr, viewerParam string) string {
+	return clause("ProjectClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ? (%s))`,
+		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
+}

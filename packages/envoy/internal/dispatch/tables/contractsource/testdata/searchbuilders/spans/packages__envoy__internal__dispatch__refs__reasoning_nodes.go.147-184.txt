@@ -1,0 +1,38 @@
+var standingText = map[string]func(alias, param string) string{
+	graphstore.KindLens: func(alias, param string) string {
+		return `coalesce(nullif(` + alias + `.attributes->>'` + graphstore.AttributeVerdict + `', ''), (
+			` + LensKindSQL(alias, `kind_node.attributes->>'`+graphstore.AttributeWords+`'`, param) + `), '')`
+	},
+	graphstore.KindLensBlock: func(alias, _ string) string { return FindingTextSQL(alias) },
+	graphstore.KindRisk: func(alias, _ string) string {
+		return `coalesce(` + alias + `.attributes->>'` + graphstore.AttributeHeading + `', '')`
+	},
+	graphstore.KindConstraint: func(alias, _ string) string {
+		return `coalesce(` + alias + `.attributes->>'` + graphstore.AttributeStandard + `', ` +
+			alias + `.attributes->>'` + graphstore.AttributeMeasurement + `', '')`
+	},
+}
+
+func FindingTextSQL(alias string) string {
+	return `coalesce((
+			select case when said.asserted then said.to_id end
+			from graph_tuples said
+			where said.from_kind = ` + alias + `.kind and said.from_id = ` + alias + `.id
+				and said.kind = '` + graphstore.AttributeText + `' and said.to_kind = '` + graphstore.KindValue + `'
+			order by said.seq desc
+			limit 1), '')`
+}
+
+func LensKindSQL(alias, columns, param string) string {
+	return `select ` + columns + `
+			from (
+				` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
+		`t.from_kind = `+alias+`.kind and t.from_id = `+alias+`.id and t.kind = '`+graphstore.TupleHasKind+`'
+					and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+			) chosen
+			join graph_nodes kind_node on kind_node.kind = chosen.to_kind and kind_node.id = chosen.to_id
+			where chosen.asserted and chosen.to_kind = '` + graphstore.KindLensKind + `' and kind_node.state <> '` + graphstore.StateGone + `'
+				and ` + VisibleKindRow(graphstore.KindLensKind, "kind_node", param) + `
+			order by chosen.to_id
+			limit 1`
+}

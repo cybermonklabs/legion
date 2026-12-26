@@ -1,16 +1,47 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:exclude builders_fixture_test.go
+# gazelle:exclude export_test.go
+# gazelle:exclude fresh_partition_fixture_test.go
+# gazelle:exclude search_builder_fixture_test.go
+
+# keep
+CONTRACTSOURCE_FIXTURE_CASES = {
+    "fresh_partition": "TestActualFreshPartition",
+    "fresh_partition_escapes_and_rewriters": "TestActualFreshPartitionEscapesAndRewriters",
+    "actual_builders_source_spans": "TestActualBuildersSourceSpans",
+    "actual_builders_answered_heads": "TestActualBuildersAnsweredHeads",
+    "actual_builders_arbitrary_executor": "TestActualBuildersArbitraryExecutorRemainsUnknown",
+    "actual_builders_unresolved_identifier": "TestActualBuildersUnresolvedIdentifierRefuses",
+    "actual_builders_counterexamples": "TestActualBuildersDraftCounterexamples",
+    "actual_search_source_spans": "TestActualSearchBuilderSourceSpans",
+    "actual_search_coverage": "TestActualSearchBuilderCoverageAndContractions",
+    "actual_search_helper_mutation": "TestActualSearchBuilderHelperMutationReversesAdmission",
+    "actual_search_unresolved_map_store": "TestActualSearchBuilderUnresolvedMapStoreRefuses",
+    "actual_search_unresolved_identifier": "TestActualSearchBuilderUnresolvedIdentifierRefuses",
+    "actual_search_arbitrary_executor": "TestActualSearchBuilderArbitraryExecutorRemainsUnknown",
+}
 
 go_library(
     name = "contractsource",
     srcs = [
         "analyze.go",
+        "api_state.go",
+        "builder_sql.go",
+        "builder_sql_units.go",
+        "builder_state.go",
+        "builder_transfers.go",
+        "builder_values.go",
         "coverage.go",
         "effects.go",
         "flow.go",
+        "fragments.go",
+        "freshness.go",
         "identity.go",
         "inventory.go",
         "load.go",
         "source.go",
+        "store_index.go",
         "summary.go",
         "types.go",
     ],
@@ -19,6 +50,11 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/internal/dispatch/tables/sqlsites",
+        "//packages/envoy/internal/dispatch/tables/sqltree",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/ssa",
         "@org_golang_x_tools//go/ssa/ssautil",
@@ -31,20 +67,84 @@ go_test(
     size = "small",  # keep
     srcs = [
         "address_test.go",
+        "aggregate_inventory_test.go",
         "analyze_test.go",
         "assignment_test.go",
+        "batch_state_test.go",
+        "builder_safety_test.go",
+        "builder_search_test.go",
+        "builder_sql_test.go",
+        "empty_package_test.go",
         "execution_test.go",
         "inventory_test.go",
         "load_test.go",
         "semantic_test.go",
+        "source_links_test.go",
+        "store_index_test.go",
         "summary_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(CONTRACTSOURCE_FIXTURE_CASES.values()),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":contractsource"],
     tools = ["go_stdlib"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables/sqlsites",
+        "//packages/envoy/internal/dispatch/tables/sqltree",
+        "//packages/envoy/testwait",
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/ssa",
     ],
 )
+
+# keep
+go_test(
+    name = "contractsource_fresh_partition_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "builders_fixture_test.go",
+        "export_test.go",
+        "fresh_partition_fixture_test.go",
+        "search_builder_fixture_test.go",
+    ],
+    args = [
+        "-test.run",
+        anchored([CONTRACTSOURCE_FIXTURE_CASES["fresh_partition"]]),
+    ],
+    data = glob(["testdata/**"]),
+    deadline = 60,
+    embed = [":contractsource"],
+    shared_inner = True,
+    tools = [
+        "go",
+        "go_stdlib",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables/contractstore",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = "contractsource_" + part + "_test",
+        size = "small",
+        timeout = "short",
+        of = "contractsource_fresh_partition_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+        tools = [
+            "go",
+            "go_stdlib",
+        ],
+    )
+    for part, case in CONTRACTSOURCE_FIXTURE_CASES.items()
+    if part != "fresh_partition"
+]

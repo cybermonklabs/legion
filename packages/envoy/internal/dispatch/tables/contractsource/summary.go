@@ -191,10 +191,22 @@ func ReadArtifact(summaryPath, coveragePath, revision string, sources fs.FS) (Ar
 	if !maps.Equal(actual, result.Summary.RepositoryFiles) {
 		return result, fmt.Errorf("coverage source identities differ from the original historical archive")
 	}
-	for identity, digest := range result.Summary.Files {
+	for _, identity := range slices.Sorted(maps.Keys(result.Summary.Files)) {
+		digest := result.Summary.Files[identity]
 		if rel, ok := strings.CutPrefix(identity, "root/"); ok {
-			if actualDigest, exists := actual[rel]; !exists || actualDigest != digest {
-				return result, fmt.Errorf("coverage compiler source identity differs for %s", rel)
+			target := rel
+			if links, ok := sources.(fs.ReadLinkFS); ok {
+				var info fs.FileInfo
+				target, info, err = resolveSourceLink(links, rel)
+				if err != nil {
+					return result, fmt.Errorf("coverage compiler source identity for %s: %w", rel, err)
+				}
+				if !info.Mode().IsRegular() {
+					return result, fmt.Errorf("coverage compiler source %s resolves to non-file %s", rel, target)
+				}
+			}
+			if actualDigest, exists := actual[target]; !exists || actualDigest != digest {
+				return result, fmt.Errorf("coverage compiler source identity differs for %s -> %s", rel, target)
 			}
 		}
 	}

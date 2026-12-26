@@ -1,0 +1,4 @@
+var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes))
+var _ = declareNodeKind(graphstore.KindPage, resolvedKind(loadStoreNodes))

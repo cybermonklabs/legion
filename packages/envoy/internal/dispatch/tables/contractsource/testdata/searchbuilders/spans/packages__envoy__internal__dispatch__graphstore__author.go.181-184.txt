@@ -1,0 +1,4 @@
+func BoundAuthorKeySQL(param string) string {
+	bound := `(` + param + `::jsonb -> 'author')`
+	return authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`)
+}

@@ -1,0 +1,7 @@
+type ItemKind string
+
+const (
+	ItemComment ItemKind = "comment"
+	ItemMessage ItemKind = "message"
+	ItemAsk     ItemKind = "ask"
+)

@@ -1,0 +1,3 @@
+func unresolvedKind() nodeKind {
+	return nodeKind{stated: true}
+}

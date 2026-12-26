@@ -1,0 +1,3 @@
+func VisibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string) string {
+	return visibleEnd(kinds, kindExpr, idExpr, byRefKey, param, false)
+}

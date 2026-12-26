@@ -1,0 +1,9 @@
+package refs
+
+const (
+	BlockNodeKind = "block"
+	BlockSupertag = "block"
+)
+
+const DocumentWindowKind = "document_block"
+

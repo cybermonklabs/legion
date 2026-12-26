@@ -1,0 +1,4 @@
+func authorKeySQL(kind, id string) string {
+	return `jsonb_build_object('kind', ` + kind + `, 'id', case when ` + kind + ` = '` + authorPerson +
+		`' then user_threads_login(` + id + `) else ` + id + ` end)`
+}

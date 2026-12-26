@@ -1,0 +1,25 @@
+package refs
+
+type ItemKind string
+
+const (
+	ItemComment ItemKind = "comment"
+	ItemMessage ItemKind = "message"
+	ItemAsk     ItemKind = "ask"
+)
+
+func (kind ItemKind) BlockKind() string {
+	return string(kind) + "_block"
+}
+
+func (kind ItemKind) WindowKind() string {
+	if kind == ItemAsk {
+		return "ask_part"
+	}
+	return kind.BlockKind()
+}
+
+func (kind ItemKind) WindowOwnerKey(itemID string) string {
+	return string(kind) + "/" + itemID
+}
+

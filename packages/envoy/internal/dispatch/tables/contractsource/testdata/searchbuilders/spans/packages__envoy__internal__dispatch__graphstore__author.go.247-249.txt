@@ -1,0 +1,3 @@
+func actingCredentialSQL(param string) string {
+	return `(` + param + `::jsonb - 'author'::text - 'person_scope'::text)`
+}

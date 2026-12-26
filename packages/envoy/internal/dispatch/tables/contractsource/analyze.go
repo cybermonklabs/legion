@@ -18,14 +18,16 @@ type executionCall struct {
 	receiver ssa.Value
 	args     []ssa.Value
 	argument sqlsites.ExecutionArgument
+	source   ssa.CallInstruction
 }
 
 type analyzer struct {
-	program     *Program
-	flow        *valueFlow
-	manifest    Manifest
-	operational map[string]bool
-	boundary    string
+	program             *Program
+	flow                *valueFlow
+	executionCandidates []ssa.CallInstruction
+	manifest            Manifest
+	operational         map[string]bool
+	boundary            string
 }
 
 // Analyze records each SQL-capable execution of the selected operational code, unvisited code
@@ -51,8 +53,34 @@ func Analyze(program *Program) (Manifest, error) {
 		return Manifest{}, err
 	}
 	a := &analyzer{program: program, flow: flow, operational: operational, boundary: driverBoundary(program)}
+	for _, instruction := range flow.calls {
+		common := instruction.Common()
+		if common.IsInvoke() {
+			if _, watched := sqlsites.Execution(common.Method, common.Value.Type()); watched {
+				a.executionCandidates = append(a.executionCandidates, instruction)
+			}
+			continue
+		}
+		var target *ssa.Function
+		switch value := common.Value.(type) {
+		case *ssa.Function:
+			target = value
+		case *ssa.MakeClosure:
+			target, _ = value.Fn.(*ssa.Function)
+		default:
+			a.executionCandidates = append(a.executionCandidates, instruction)
+			continue
+		}
+		if target != nil {
+			obj, _ := target.Object().(*types.Func)
+			if _, watched := sqlsites.Execution(obj, nil); watched {
+				a.executionCandidates = append(a.executionCandidates, instruction)
+			}
+		}
+	}
 	a.manifest = Manifest{Inputs: program.Inputs, API: APIIdentity(), Files: maps.Clone(program.SourceFiles), RepositoryFiles: files}
 	a.callbacks()
+	a.transactionSQLState()
 	for _, entry := range inventory.Entries {
 		a.manifest.Accounting = append(a.manifest.Accounting, entry.Key)
 		if a.selected(entry) {
@@ -75,7 +103,10 @@ func (a *analyzer) entry(entry InventoryEntry) {
 	var calls []executionCall
 	for _, instruction := range entry.Instructions {
 		if call, ok := instruction.(ssa.CallInstruction); ok {
-			calls = append(calls, a.executions(call.Common())...)
+			for _, execution := range a.executions(call.Common()) {
+				execution.source = call
+				calls = append(calls, execution)
+			}
 		}
 	}
 	boundary := a.rawBoundary(entry)
@@ -264,17 +295,15 @@ func (a *analyzer) summarize(site *Site, call executionCall) {
 			return
 		}
 		texts, known := a.flow.texts(value, map[ssa.Value]bool{})
-		if !known {
-			reason := "SQL argument is unresolved"
-			if param, ok := value.(*ssa.Parameter); ok {
-				reason += ": parameter " + param.Name()
-			}
-			site.Unknown = append(site.Unknown, reason)
-			return
-		}
 		rewritten, handled := a.options(site, call, value)
 		if handled {
-			texts = rewritten
+			texts, known = rewritten, true
+		}
+		if !known {
+			dependencies, unknown := a.fragmentDependencies(value, call.source, call)
+			site.Dependencies = append(site.Dependencies, dependencies...)
+			site.Unknown = append(site.Unknown, unknown...)
+			return
 		}
 		for _, text := range texts {
 			if sqlText(text) {
@@ -314,7 +343,7 @@ func (a *analyzer) batchSent(batchValue ssa.Value) bool {
 	if !known {
 		return false
 	}
-	for _, instruction := range a.flow.calls {
+	for _, instruction := range a.executionCandidates {
 		for _, call := range a.executions(instruction.Common()) {
 			if call.argument.Kind != sqlsites.BatchArgument || call.argument.Index >= len(call.args) {
 				continue
@@ -328,29 +357,35 @@ func (a *analyzer) batchSent(batchValue ssa.Value) bool {
 	return false
 }
 
-// batch resolves the names a batch queues on the sending session. Its queued SQL is recorded at
-// each queue call, so only the batch's origin and names are judged here.
 func (a *analyzer) batch(site *Site, session, value ssa.Value) {
 	batch, known := a.flow.identity(value, map[ssa.Value]bool{})
 	if _, allocated := batch.(*ssa.Alloc); !known || !allocated {
 		site.Unknown = append(site.Unknown, "batch queue has no proved local origin")
 		return
 	}
-	for _, instruction := range a.flow.calls {
+	a.queuedState(site, session, batch)
+	for _, instruction := range a.executionCandidates {
 		for _, queued := range a.executions(instruction.Common()) {
 			receiver, known := a.flow.identity(queued.receiver, map[ssa.Value]bool{})
 			if !known || receiver != batch || queued.argument.Index >= len(queued.args) {
 				continue
 			}
-			texts, known := a.flow.texts(queued.args[queued.argument.Index], map[ssa.Value]bool{})
-			if !known {
-				site.Unknown = append(site.Unknown, "queued SQL or prepared name is unresolved")
-				continue
-			}
+			arg := queued.args[queued.argument.Index]
+			texts, known := a.flow.texts(arg, map[ssa.Value]bool{})
 			if queued.argument.Kind == sqlsites.StatementArgument {
-				if rewritten, handled := a.options(site, queued, queued.args[queued.argument.Index]); handled {
-					texts = rewritten
+				if rewritten, handled := a.options(site, queued, arg); handled {
+					texts, known = rewritten, true
 				}
+			}
+			if !known {
+				if queued.argument.Kind == sqlsites.StatementArgument {
+					dependencies, unknown := a.fragmentDependencies(arg, instruction, queued)
+					site.Dependencies = append(site.Dependencies, dependencies...)
+					site.Unknown = append(site.Unknown, unknown...)
+				} else {
+					site.Unknown = append(site.Unknown, "queued SQL or prepared name is unresolved")
+				}
+				continue
 			}
 			for _, text := range texts {
 				if queued.argument.Kind == sqlsites.PreparedNameArgument || !sqlText(text) {
@@ -411,7 +446,7 @@ func sqlText(text string) bool {
 func (a *analyzer) addPrepared(site *Site, receiver ssa.Value, name string) {
 	identity, known := a.flow.identity(receiver, map[ssa.Value]bool{})
 	found := false
-	for _, instruction := range a.flow.calls {
+	for _, instruction := range a.executionCandidates {
 		for _, call := range a.executions(instruction.Common()) {
 			if call.object.Name() != "Prepare" && call.object.Name() != "SendPrepare" || call.argument.Index < 1 || call.argument.Index >= len(call.args) {
 				continue
@@ -545,8 +580,8 @@ func (a *analyzer) callbacks() {
 		if !ok {
 			continue
 		}
-		base, owner, name, ok := a.field(field)
-		if !ok || !apiPackage(owner) {
+		base, name, ok := a.field(field)
+		if !ok {
 			continue
 		}
 		if name == "BuildFrontend" {
@@ -604,17 +639,20 @@ func (a *analyzer) sessions(config ssa.Value) []ssa.Value {
 	return result
 }
 
-// field names the configuration value and driver field that a field store writes.
-func (a *analyzer) field(field *ssa.FieldAddr) (ssa.Value, string, string, bool) {
+// field names the configuration value and driver field that a field store writes. It refuses a
+// field of any other type before it traces the value, which can read every call and store.
+func (a *analyzer) field(field *ssa.FieldAddr) (ssa.Value, string, bool) {
 	pointer, ok := field.X.Type().Underlying().(*types.Pointer)
 	if !ok {
-		return nil, "", "", false
+		return nil, "", false
 	}
 	structure, ok := pointer.Elem().Underlying().(*types.Struct)
 	if !ok || field.Field >= structure.NumFields() {
-		return nil, "", "", false
+		return nil, "", false
 	}
-	owner, _ := typeIdentity(pointer.Elem())
+	if owner, _ := typeIdentity(pointer.Elem()); !apiPackage(owner) {
+		return nil, "", false
+	}
 	var value ssa.Value = field.X
 	for {
 		outer, ok := value.(*ssa.FieldAddr)
@@ -624,7 +662,7 @@ func (a *analyzer) field(field *ssa.FieldAddr) (ssa.Value, string, string, bool)
 		value = outer.X
 	}
 	identity, known := a.flow.identity(value, map[ssa.Value]bool{})
-	return identity, owner, structure.Field(field.Field).Name(), known
+	return identity, structure.Field(field.Field).Name(), known
 }
 
 func sortedUnique(values []string) []string {

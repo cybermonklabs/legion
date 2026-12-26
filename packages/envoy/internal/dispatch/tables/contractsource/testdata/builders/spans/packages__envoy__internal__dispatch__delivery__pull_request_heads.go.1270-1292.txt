@@ -1,0 +1,23 @@
+func headStateCode(state string) int32 {
+	return int32(slices.Index(headStates[:], state) + 1)
+}
+
+func storedStateCode(column string) string {
+	code := "case " + column
+	for index, state := range headStates {
+		code += fmt.Sprintf(" when '%s' then %d", state, index+1)
+	}
+	return code + " else 0 end"
+}
+
+func (a answerArray) sql() string {
+	return "(select answers." + a.name + " from answers)"
+}
+
+func (a answerArray) at(place string) string {
+	element := a.sql() + "[" + place + "]"
+	if a.present == "" {
+		return element
+	}
+	return "case when " + answerArray{name: a.present}.sql() + "[" + place + "] then " + element + " end"
+}

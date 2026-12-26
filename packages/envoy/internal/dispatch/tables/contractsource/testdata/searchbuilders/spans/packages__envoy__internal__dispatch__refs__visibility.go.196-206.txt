@@ -1,0 +1,11 @@
+func (c comparison) authorIs(alias, param string) string {
+	column := alias + `.made_by`
+	proved := graphstore.AuthorIsSQL(column, param)
+	if c != comparesCredential {
+		return proved
+	}
+	return `(case when ` + alias + `.kind = '` + graphstore.KindInteraction + `' and ` +
+		alias + `.attributes->>'` + graphstore.AttributeSource + `' = '` + graphstore.InteractionSourceAgentRun + `' then ` +
+		proved + ` and coalesce(` + param + `::jsonb @> '{"person_scope":true}'::jsonb, false) else ` +
+		graphstore.AuthorCredentialIsSQL(column, param) + ` end)`
+}

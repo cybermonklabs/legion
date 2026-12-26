@@ -1,0 +1,6 @@
+const (
+	KindIssue    = "issue"
+	KindArtifact = "artifact"
+	KindAsk      = "ask"
+	KindMessage  = "message"
+)

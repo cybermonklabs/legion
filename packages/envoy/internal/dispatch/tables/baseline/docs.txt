@@ -130,6 +130,7 @@ place decl retiredDecisionsOwed sites=1 writes=
 place decl roomQueryMembersStatement sites=1 writes=
 place decl roomSyncMembersStatement sites=1 writes=
 place decl rowMarkersSQL sites=1 writes=
+place decl settlementEditSourceQuery sites=1 writes=
 place decl stampTaskProgress sites=1 writes=issue_task_progress_rules
 place decl takePruneCheckpointStatement sites=1 writes=doc_checkpoints
 place decl taskProgressOweAbove sites=1 writes=task_progress_owed
@@ -258,6 +259,7 @@ place func documentRetired sites=1 writes=
 place func documentRetirement.putBack sites=1 writes=artifact_retirements
 place func eachUpdateThrough sites=1 writes=
 place func execStep sites=1 writes=
+place func extendTaskRunsFromBlockIndex sites=2 writes=
 place func extendTaskRunsFromPage sites=1 writes=
 place func firstVersionAuthors sites=1 writes=
 place func foldStoredOrder sites=1 writes=

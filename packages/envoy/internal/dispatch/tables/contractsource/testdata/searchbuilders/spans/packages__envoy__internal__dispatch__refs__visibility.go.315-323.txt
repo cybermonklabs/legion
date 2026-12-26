@@ -1,0 +1,9 @@
+func VisibleKind(kind, address, param string) string {
+	entry, held := registered(kind)
+	if !held {
+		return "false"
+	}
+	return VisibilityMarker + kind + ` */(` +
+		visibleWhere(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(`visible_node`, param)) +
+		` and ` + notStaleOfLiteralKind(kind, address) + `)`
+}

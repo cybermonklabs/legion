@@ -1,0 +1,3 @@
+func authorOnlyKinds() []string {
+	return registryKinds(func(entry nodeKind) bool { return entry.authorOnly })
+}

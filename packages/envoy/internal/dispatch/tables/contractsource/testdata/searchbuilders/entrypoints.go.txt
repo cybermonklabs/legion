@@ -1,0 +1,162 @@
+package api
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const fixtureMissingMask store.SearchIndexSet = 1<<11 - 1
+
+func fixtureKeyword(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.keyword)
+}
+
+func fixtureKeywordSeveral(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.keywordSeveral)
+}
+
+func fixtureKeywordUntil(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.keywordUntil)
+}
+
+func fixtureKeywordSeveralUntil(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.keywordSeveralUntil)
+}
+
+func fixtureMeaningEvery(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.meaningEvery)
+}
+
+func fixtureMeaningScoped(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.meaningScoped)
+}
+
+func fixtureMeaningJoined(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.meaningJoined)
+}
+
+func fixtureMeaningSeveral(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.meaningSeveral)
+}
+
+func fixtureMeaningSeveralJoined(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.meaningSeveralJoined)
+}
+
+func fixtureMeaningJoinedUntil(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.meaningJoinedUntil)
+}
+
+func fixtureMeaningSeveralJoinedUntil(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	return conn.QueryRow(ctx, pair.meaningSeveralJoinedUntil)
+}
+
+func fixtureBM25ReadWide(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25Read[searchBM25Wide] == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25Read[searchBM25Wide])
+}
+
+func fixtureBM25ReadNarrow(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25Read[searchBM25Narrow] == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25Read[searchBM25Narrow])
+}
+
+func fixtureBM25ReadSeveralWide(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25ReadSeveral[searchBM25Wide] == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25ReadSeveral[searchBM25Wide])
+}
+
+func fixtureBM25ReadSeveralNarrow(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25ReadSeveral[searchBM25Narrow] == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25ReadSeveral[searchBM25Narrow])
+}
+
+func fixtureBM25ReadUntilWide(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25ReadUntil[searchBM25Wide] == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25ReadUntil[searchBM25Wide])
+}
+
+func fixtureBM25ReadUntilNarrow(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25ReadUntil[searchBM25Narrow] == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25ReadUntil[searchBM25Narrow])
+}
+
+func fixtureBM25ReadSeveralUntilWide(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25ReadSeveralUntil[searchBM25Wide] == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25ReadSeveralUntil[searchBM25Wide])
+}
+
+func fixtureBM25ReadSeveralUntilNarrow(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25ReadSeveralUntil[searchBM25Narrow] == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25ReadSeveralUntil[searchBM25Narrow])
+}
+
+func fixtureBM25Count(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25Count == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25Count)
+}
+
+func fixtureBM25CountSeveral(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25CountSeveral == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25CountSeveral)
+}
+
+func fixtureBM25CountUntil(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25CountUntil == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25CountUntil)
+}
+
+func fixtureBM25CountSeveralUntil(ctx context.Context, conn *pgx.Conn, kinds searchKinds, missing store.SearchIndexSet) pgx.Row {
+	pair := (kinds & searchNoKind).statementsAround(missing & fixtureMissingMask)
+	if pair.bm25CountSeveralUntil == "" {
+		return nil
+	}
+	return conn.QueryRow(ctx, pair.bm25CountSeveralUntil)
+}

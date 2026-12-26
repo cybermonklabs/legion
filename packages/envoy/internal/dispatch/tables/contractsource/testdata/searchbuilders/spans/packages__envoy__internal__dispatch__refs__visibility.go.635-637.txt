@@ -1,0 +1,3 @@
+func visibleHeldRow(alias, authorIs string) string {
+	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `)`
+}

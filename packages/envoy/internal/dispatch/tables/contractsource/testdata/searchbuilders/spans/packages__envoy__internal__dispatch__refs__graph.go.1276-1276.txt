@@ -1,0 +1,1 @@
+var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes))

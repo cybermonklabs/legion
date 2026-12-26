@@ -1,0 +1,114 @@
+func searchSnippetLaterals(texts string, seen int) string {
+	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
+		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
+		true, searchParam(seen))
+	return fmt.Sprintf(`%[1]s  -- The window of the text the headline is cut from: the %[5]d characters from 1500 before the
+  -- query's first term, or the text's head. It is selected beside the headline as well, so the
+  -- scan has the very text ts_headline read and can set the headline back into it
+  -- (pmdoc.SearchSnippet).
+  left join lateral (
+    select case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500)
+             else 1 end as window_start
+  ) source_start on true
+  left join lateral (
+    select search_text(substr(txt.text, source_start.window_start, %[5]d)) as text,
+           source_start.window_start
+  ) src on true
+%[3]s
+%[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+  -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
+  -- block texts are kept per version or revision, the latest being the current text. A message
+  -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
+  -- block is ranked on the excerpt its row holds, the block's head as refs.BlockExcerpt cuts it,
+  -- which an edit of the message rewrites with the block it changed.
+  left join lateral (
+    select covered.block_id
+      from unnest(r.covers) with ordinality as covered(block_id, ord)
+      cross join lateral (
+        select case r.kind
+          when 'document' then (select x.text from document_block_texts x
+                                 where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
+                                 order by x.version desc limit 1)
+          when 'comment' then (select x.text from comment_block_texts x
+                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
+                                 order by x.revision desc limit 1)
+          when 'ask' then (select x.text from ask_block_texts x
+                                 where x.ask_id = r.id::uuid and x.block_id = covered.block_id
+                                 order by x.revision desc limit 1)
+          when 'message' then (select x.excerpt from message_blocks x
+                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
+        end as text
+      ) block
+     where %[2]s
+     order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
+     limit 1
+  ) hit on true
+`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
+}
+
+func searchPresentPageAndTail(seen int) string {
+	return fmt.Sprintf(`page as (
+  select * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
+                   from legs_unique l join fused f using (kind, id)) h
+   order by %[1]s
+   limit $3 offset $6
+),
+snippets as (
+  select r.kind, r.id, r.issue_key, r.issue_title, r.issue_status,
+         r.owner_project, r.owner_slug, r.owner_artifact_id, r.owner_name,
+         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
+         ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
+         hit.block_id as match_block_id,
+         %[3]s
+    from page r cross join q
+    left join artifacts ar on ar.id = r.artifact_id
+%[4]s)
+select p.total, p.reachable, p.kind, p.owner_kind,
+       p.issue_key, p.issue_title, p.issue_status,
+       p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
+       p.ar_slug, p.ar_name, p.ar_is_primary, p.id, p.block_id, p.hit_block_id, p.score,
+       p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
+       p.window_start, p.origin_text, p.origin_pieces,
+       %[5]s, p.capped
+  from (
+select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
+       x.issue_key, x.issue_title, x.issue_status,
+       x.owner_project, x.owner_slug, x.owner_artifact_id::text as owner_artifact_id, x.owner_name,
+       x.ar_slug, x.ar_name, coalesce(x.ar_is_primary, false) as ar_is_primary, x.id, x.block_id,
+       x.match_block_id as hit_block_id,
+       x.score::float8 as score,
+       case when p.id is not null then p.headline else x.headline end as headline,
+       case when p.id is not null then p.text else x.text end as text,
+       -- A page with no hit answers one row of totals and no snippet row (x is null), which the
+       -- scanner skips on its null kind; its sentinel pair and window start are still read into
+       -- non-null columns, so they fall back to the first pair and the text's head as the inline
+       -- sel lateral gives them for a null text (searchSentinelLateralSQL). Each snippet column
+       -- carries the name the scanner and searchTaskOriginColumns read it by, as main's does.
+       case when p.id is not null then p.start_sel else coalesce(x.start_sel, U&'\E000') end as start_sel,
+       case when p.id is not null then p.stop_sel else coalesce(x.stop_sel, U&'\E001') end as stop_sel,
+       case when p.id is not null then p.is_free else coalesce(x.is_free, false) end as is_free,
+       case when p.id is not null then p.window_start else coalesce(x.window_start, 1) end as window_start,
+       case when p.id is not null then p.origin_text else x.origin_text end as origin_text,
+       case when p.id is not null then p.origin_pieces else x.origin_pieces end as origin_pieces,
+       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at
+  from totals t cross join q
+  left join snippets x on true
+  left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'
+  ) p
+ order by %[2]s
+`, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen), searchPartsSelectSQL)
+}
+
+func searchPresentOrder(a string) string {
+	return "coalesce(" + a + ".passage_score, " + a + ".score) desc, case when " + a + ".own_lead then " + a + ".id end, " +
+		a + ".updated_at desc, case when " + a + ".passage_score is not null then " + a + ".passage_id else " + a + ".id end, " +
+		a + ".passage_score is null"
+}
+
+const (
+	searchSeenParam             = 13
+	searchSeenParamUntil        = searchSeenParam + 1
+	searchMeaningSeenParam      = 16
+	searchMeaningSeenParamUntil = searchMeaningSeenParam + 1
+)

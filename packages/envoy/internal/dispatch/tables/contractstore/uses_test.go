@@ -126,8 +126,6 @@ func TestProducerScriptsKeepUnrelatedSources(t *testing.T) {
 		{"driver names in prose", "scripts/status.py", "print('psycopg asyncpg pg8000 load-card-corpus entries label')\n"},
 		{"unrelated Python", "scripts/status.py", "import json\nprint(json.dumps({'entries': {'label': 'ready'}}))\n"},
 		{"unrelated shell", "scripts/status.sh", "#!/bin/sh\nprintf '%s\\n' \"$1\"\n"},
-		{"Python test", "scripts/plan_test.py", "print('select label from entries')\n"},
-		{"shell test", "scripts/plan.test.sh", "psql \"$DATABASE_URL\" -f \"$1\"\n"},
 		{"historical script", "migrations/plan.py", "print('select label from entries')\n"},
 		{"test data", "scripts/testdata/plan.py", "print('select label from entries')\n"},
 	} {
@@ -135,6 +133,26 @@ func TestProducerScriptsKeepUnrelatedSources(t *testing.T) {
 			uses, err := ProducerUses(fstest.MapFS{row.source: {Data: []byte(row.text)}}, []Change{change})
 			if err != nil || len(uses) != 0 {
 				t.Fatalf("unrelated script refused: uses=%+v, err=%v", uses, err)
+			}
+		})
+	}
+	for _, row := range []struct {
+		source, text string
+	}{
+		{"scripts/plan_test.py", "print('select label from entries')\n"},
+		{"scripts/plan.test.sh", "psql \"$DATABASE_URL\" -f \"$1\"\n"},
+	} {
+		t.Run(row.source, func(t *testing.T) {
+			files := fstest.MapFS{
+				row.source:            {Data: []byte(row.text)},
+				"scripts/BUILD.bazel": {Data: []byte(fmt.Sprintf("sh_test(name = \"check\", srcs = [%q])\n", strings.TrimPrefix(row.source, "scripts/")))},
+			}
+			if strings.HasSuffix(row.source, ".py") {
+				files["scripts/BUILD.bazel"] = &fstest.MapFile{Data: []byte("py_test(name = \"check\", srcs = [\"plan_test.py\"])\n")}
+			}
+			uses, err := ProducerUses(files, []Change{change})
+			if err != nil || len(uses) != 0 {
+				t.Fatalf("positively isolated test producer refused: uses=%+v, err=%v", uses, err)
 			}
 		})
 	}
@@ -418,7 +436,7 @@ func TestSourcesExcludeHistoricalSQLAndSeedCompletionMarks(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, source, sql, table string
-		want                    bool
+		want                     bool
 	}{
 		{"fill mark", "packages/envoy/cmd/dispatch-seed/mark.go", "insert into entries_fill(done) values(true)", "entries_fill", false},
 		{"filled mark", "packages/envoy/cmd/dispatch-seed/mark.go", "insert into entries_filled(done) values(true)", "entries_filled", false},

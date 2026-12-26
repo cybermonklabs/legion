@@ -1,0 +1,17 @@
+func notStaleOfLiteralKind(kind, address string) string {
+	if !slices.Contains(standingKinds, kind) {
+		return "true"
+	}
+	return `not ` + StaleSQL(`'`+StoredKindOf(kind)+`'`, address)
+}
+
+func CurrentFarEndSQL(fromKind, fromID, kind string) string {
+	return `select newest.to_kind, newest.to_id from (
+					` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
+		`t.from_kind = `+fromKind+` and t.from_id = `+fromID+` and t.kind = '`+kind+`'
+						and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+				) newest
+				where newest.asserted
+				order by newest.to_kind, newest.to_id
+				limit 1`
+}

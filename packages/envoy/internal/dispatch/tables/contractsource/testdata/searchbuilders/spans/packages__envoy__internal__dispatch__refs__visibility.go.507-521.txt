@@ -1,0 +1,15 @@
+func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string, gated bool) string {
+	address := idExpr
+	if !byRefKey {
+		address = `case ` + kindExpr + ` when 'artifact' then ` + artifactStoreAddress(idExpr) + ` else ` + idExpr + ` end`
+	}
+	stale := ""
+	if kinds.mayBeStanding() {
+		stale = ` and not ` + staleOfKindSQL(kindExpr, idExpr)
+	}
+	visible := visibleWhere(storedKindSQL(kindExpr), address, authorIsOfRow(`visible_node`, param))
+	if gated {
+		visible = authorOnlyGate(kindExpr, idExpr, visible)
+	}
+	return VisibilityMarker + `every kind */(` + visible + stale + `)`
+}

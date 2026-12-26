@@ -7,7 +7,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-const AnalyzerVersion = "contractsource-execution-v4"
+const AnalyzerVersion = "contractsource-execution-v5"
 
 type BuildSelection struct {
 	GOOS     string   `json:"goos"`
@@ -36,15 +36,15 @@ type Location struct {
 	Function string `json:"function"`
 }
 
-// Dependency names a relation an execution uses through a typed identifier rather than SQL text.
+// Dependency records relation and column uses proved from a symbolic SQL fragment.
 type Dependency struct {
 	Table      string   `json:"table"`
 	Columns    []string `json:"columns,omitempty"`
 	AllColumns bool     `json:"all_columns,omitempty"`
 }
 
-// Site is one SQL-capable execution. Statements are every SQL text it can send; Unknown says why
-// that set is incomplete. A site with neither still belongs to the account.
+// Site records one SQL-capable execution. Statements and Dependencies jointly describe its
+// possible uses; Unknown means that account is incomplete. A site with neither is still counted.
 type Site struct {
 	Key          InventoryKey `json:"key"`
 	Location     Location     `json:"location"`

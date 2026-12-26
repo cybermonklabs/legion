@@ -36,14 +36,19 @@ func Excluded(name string) bool {
 	return strings.HasSuffix(name, "_test.go")
 }
 
-// RepositoryFiles binds every source kind, producer scripts outside the Go module included. A
-// symbolic link binds its target's name; the target's content is bound where it is itself a file.
+// RepositoryFiles binds canonical source bytes and link text only after verifying target closure.
 func RepositoryFiles(repo fs.FS) (map[string]string, error) {
 	files := map[string]string{}
+	seen := map[string]bool{}
+	targets := map[string]string{}
 	err := fs.WalkDir(repo, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
+		if seen[name] {
+			return fmt.Errorf("duplicate historical source path %q", name)
+		}
+		seen[name] = true
 		if name != "." && Excluded(name) {
 			if entry.IsDir() {
 				return fs.SkipDir
@@ -56,12 +61,15 @@ func RepositoryFiles(repo fs.FS) (map[string]string, error) {
 		var data []byte
 		switch {
 		case entry.Type()&fs.ModeSymlink != 0:
+			if err := WalkSourceLink(repo, name, func(alias, target string) error {
+				targets[target] = alias
+				return nil
+			}); err != nil {
+				return err
+			}
 			target, err := fs.ReadLink(repo, name)
 			if err != nil {
 				return err
-			}
-			if path.IsAbs(target) || !fs.ValidPath(path.Join(path.Dir(name), target)) {
-				return fmt.Errorf("%s links outside the source tree, so its content is not bound to the revision", name)
 			}
 			data = []byte("symlink\x00" + target)
 		case entry.Type().IsRegular():
@@ -75,7 +83,144 @@ func RepositoryFiles(repo fs.FS) (map[string]string, error) {
 		files[name] = hex.EncodeToString(sum[:])
 		return nil
 	})
-	return files, err
+	if err != nil {
+		return files, err
+	}
+	for _, target := range slices.Sorted(maps.Keys(targets)) {
+		if files[target] == "" {
+			return files, fmt.Errorf("source link %q resolves to %q, which has no canonical source identity", targets[target], target)
+		}
+	}
+	return files, nil
+}
+
+// WalkSourceLink verifies a link's protected closure and visits each alias with its canonical file.
+// The supplied filesystem must remain unchanged throughout the walk and subsequent reads.
+func WalkSourceLink(repo fs.FS, name string, visit func(alias, target string) error) error {
+	if !fs.ValidPath(name) || name == "." || strings.Contains(name, "\\") {
+		return fmt.Errorf("invalid source link path %q", name)
+	}
+	if Excluded(name) {
+		return nil
+	}
+	links, ok := repo.(fs.ReadLinkFS)
+	if !ok {
+		return fmt.Errorf("source link %q: filesystem does not expose non-following link metadata", name)
+	}
+	active := map[string]bool{}
+	remaining := 100000
+	var walk func(string, string, int) error
+	walk = func(alias, source string, depth int) error {
+		remaining--
+		if remaining < 0 || depth > 256 {
+			return fmt.Errorf("source link %q: closure depth or entry limit at %q -> %q", name, alias, source)
+		}
+		target, info, err := resolveSourceLink(links, source)
+		if err != nil {
+			return fmt.Errorf("source link %q, alias %q: %w", name, alias, err)
+		}
+		if !info.IsDir() {
+			if visit != nil {
+				return visit(alias, target)
+			}
+			return nil
+		}
+		if active[target] {
+			return fmt.Errorf("source link %q: directory cycle at %q -> %q", name, alias, target)
+		}
+		active[target] = true
+		defer delete(active, target)
+		entries, err := fs.ReadDir(repo, target)
+		if err != nil {
+			return fmt.Errorf("source link %q, alias %q -> %q: %w", name, alias, target, err)
+		}
+		if len(entries) > remaining {
+			return fmt.Errorf("source link %q: closure entry limit at %q -> %q", name, alias, target)
+		}
+		seen := map[string]bool{}
+		for _, entry := range entries {
+			base := entry.Name()
+			if !fs.ValidPath(base) || base == "." || strings.ContainsAny(base, "/\\") || seen[base] {
+				return fmt.Errorf("source link %q: invalid or duplicate target entry %q in %q", name, base, target)
+			}
+			seen[base] = true
+			child := path.Join(target, base)
+			if Excluded(child) {
+				continue
+			}
+			if err := walk(path.Join(alias, base), child, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(name, name, 0)
+}
+
+func resolveSourceLink(repo fs.ReadLinkFS, name string) (string, fs.FileInfo, error) {
+	var resolved, trace []string
+	pending := strings.Split(name, "/")
+	followed := 0
+	fail := func(reason string) (string, fs.FileInfo, error) {
+		return "", nil, fmt.Errorf("resolve %q (%s): %s", name, strings.Join(trace, "; "), reason)
+	}
+	for len(pending) != 0 {
+		part := pending[0]
+		pending = pending[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if len(resolved) == 0 {
+				return fail("target escapes the source tree")
+			}
+			resolved = resolved[:len(resolved)-1]
+			continue
+		}
+		candidate := strings.Join(append(resolved, part), "/")
+		if Excluded(candidate) {
+			return fail(fmt.Sprintf("target %q is excluded and not bound to the revision", candidate))
+		}
+		info, err := repo.Lstat(candidate)
+		if err != nil {
+			return fail(fmt.Sprintf("target %q: %v", candidate, err))
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			target, err := repo.ReadLink(candidate)
+			if err != nil {
+				return fail(fmt.Sprintf("link %q: %v", candidate, err))
+			}
+			trace = append(trace, fmt.Sprintf("%q -> %q", candidate, target))
+			followed++
+			if followed > 40 {
+				return fail("link cycle or depth limit exceeds 40 links")
+			}
+			if target == "" || path.IsAbs(target) || strings.ContainsAny(target, "\\\x00") {
+				return fail("invalid or absolute link target leaves the source tree")
+			}
+			pending = append(strings.Split(target, "/"), pending...)
+			continue
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return fail(fmt.Sprintf("target %q has unsupported source mode %s", candidate, info.Mode()))
+		}
+		if !info.IsDir() && len(pending) != 0 {
+			return fail(fmt.Sprintf("target component %q is not a directory", candidate))
+		}
+		resolved = append(resolved, part)
+		if len(pending) == 0 {
+			return candidate, info, nil
+		}
+	}
+	target := strings.Join(resolved, "/")
+	if target == "" {
+		target = "."
+	}
+	info, err := repo.Lstat(target)
+	if err != nil {
+		return fail(fmt.Sprintf("target %q: %v", target, err))
+	}
+	return target, info, nil
 }
 
 func sourceDigests(files map[string]string) (string, string) {

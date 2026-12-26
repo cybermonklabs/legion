@@ -290,6 +290,7 @@ owner func insertCheckResult sites=1 writes=check_results
 owner func insertCheckResultRetraction sites=1 writes=check_result_retractions
 owner func insertDeliveryIntentTx sites=2 writes=delivery_intents
 owner func judgeSuggestionPage sites=2 writes=suggestion_outcome_cursor,write_suggestions
+owner func markCISupersession sites=1 writes=check_results,check_states_owed
 owner func markRequestKeyCommitted sites=1 writes=request_keys
 owner func markStatusChangeFinished sites=1 writes=request_keys
 owner func messageRelay.settleRow sites=1 writes=message_deliveries
@@ -623,6 +624,7 @@ place func NewParentStatusRule sites=1 writes=
 place func SearchTermStatsProjects sites=1 writes=
 place func SpecForm.approvedSpecTexts sites=1 writes=
 place func WaitingPairs sites=1 writes=
+place func annotateCIAttesters sites=1 writes=
 place func answerReplyRows sites=1 writes=
 place func appendGoingEvent sites=3 writes=going_events
 place func approvedCheckBlocks sites=1 writes=
@@ -646,6 +648,7 @@ place func bindRequestKeyRecovery sites=1 writes=request_keys
 place func boundIssueReadAtCut sites=1 writes=
 place func buildSearchKeywordLegs sites=2 writes=
 place func checkInboxDismissAgentRoots sites=1 writes=
+place func checkStateSubjects sites=1 writes=
 place func checkStatesSerial sites=1 writes=
 place func checkStatesSettler.dropRefused sites=1 writes=check_states_owed
 place func checkStatesSettler.dueMarkLeft sites=1 writes=
@@ -655,7 +658,6 @@ place func checkStatesSettler.publish sites=7 writes=check_state_serials,check_s
 place func checkStatesSettler.readBacklog sites=2 writes=
 place func checkStatesSettler.recordLegacyCIExpiry sites=1 writes=pull_request_heads
 place func checkStatesSettler.settleRound sites=2 writes=check_states_owed
-place func checkStatesSettler.subjectsOf sites=1 writes=
 place func ciPassesWithin sites=1 writes=
 place func claimedCommentDelivery.take sites=1 writes=comment_deliveries
 place func claimingSession sites=1 writes=
@@ -677,6 +679,7 @@ place func dueMarksOf sites=1 writes=
 place func duplicateKeyLexemes sites=1 writes=
 place func eachGoingRun sites=1 writes=
 place func endEmbeddingProjectKeysFilledRead sites=3 writes=
+place func equivalentFallbackVersions sites=1 writes=
 place func eventLogGapsAbove sites=1 writes=
 place func eventSubscriptionCheck sites=1 writes=
 place func farEndUnseen sites=2 writes=
@@ -761,6 +764,7 @@ place func lockSpecTerms sites=1 writes=
 place func lockWithdrawnMessages sites=1 writes=
 place func lockedCheckBasis sites=1 writes=
 place func lookupArtifactByNameOrSlug sites=2 writes=
+place func markCISupersession sites=1 writes=check_results,check_states_owed
 place func markRequestKeyCommitted sites=1 writes=request_keys
 place func markStatusChangeFinished sites=1 writes=request_keys
 place func messageIntentNamesSession sites=1 writes=
@@ -831,6 +835,7 @@ place func readAskSeen sites=1 writes=
 place func readBM25 sites=1 writes=
 place func readBM25As sites=1 writes=
 place func readBM25Broadened sites=3 writes=
+place func readCISupersession sites=1 writes=
 place func readChildStatusScope sites=1 writes=
 place func readCommentThreadFollowers sites=3 writes=
 place func readCreateParent sites=1 writes=

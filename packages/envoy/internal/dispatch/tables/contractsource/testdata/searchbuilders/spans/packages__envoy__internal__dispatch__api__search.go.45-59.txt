@@ -1,0 +1,15 @@
+const (
+	searchMinLimit         = 1
+	searchDefaultLimit     = 20
+	searchMaxLimit         = 50
+	searchFusionK          = 60
+	searchKeywordWeight    = 1.0
+	searchMeaningWeight    = 0.4
+	searchOwnKeyLead       = 1.0
+	searchAuthorMax        = 320
+	searchEmbedTimeout     = 3 * time.Second
+	searchEmbedWaitReserve = 1700 * time.Millisecond
+	searchMeaningFloor     = 0.25
+	headlineOptions        = "MaxWords=24, MinWords=12, MaxFragments=1"
+	searchWindowCandidates = 10 * contracts.SearchKindDepth
+)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables/contractsource"
@@ -121,91 +122,40 @@ func CheckReport(report Report, pinned Snapshot, base, previous *Source) ([]stri
 	return refused, nil
 }
 
-// ExtractTarSources retains every source kind in a historical archive, except inputs excluded by
-// both generation and comparison. It refuses links and paths that leave the source tree.
+// ExtractTarSources preserves protected sources and links, verifying closure before returning success.
+// The destination must be an existing empty directory; partial output after an error is unusable.
 func ExtractTarSources(archivePath, dir string) error {
-	file, err := os.Open(archivePath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	reader := tar.NewReader(file)
-	seen := map[string]bool{}
-	for {
-		header, err := reader.Next()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if header.Typeflag == tar.TypeXGlobalHeader || header.Typeflag == tar.TypeXHeader {
-			continue
-		}
-		name := path.Clean(header.Name)
-		if name == "." && header.Typeflag == tar.TypeDir {
-			continue
-		}
-		if !fs.ValidPath(name) || strings.Contains(name, "\\") {
-			return fmt.Errorf("invalid historical source archive path %q", header.Name)
-		}
-		if contractsource.Excluded(name) {
-			continue
-		}
-		out := filepath.Join(dir, filepath.FromSlash(name))
-		if header.Typeflag == tar.TypeDir {
-			if err := os.MkdirAll(out, 0o755); err != nil {
-				return err
-			}
-			continue
-		}
-		if seen[name] {
-			return fmt.Errorf("duplicate historical source archive path %q", name)
-		}
-		seen[name] = true
-		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
-			info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(parent)))
-			if err == nil && info.Mode()&fs.ModeSymlink != 0 {
-				return fmt.Errorf("historical source archive writes through a link: %s", name)
-			}
-			if err != nil && !os.IsNotExist(err) {
-				return err
-			}
-		}
-		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-			return err
-		}
-		switch header.Typeflag {
-		case tar.TypeReg, tar.TypeRegA:
-			data, err := io.ReadAll(reader)
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(out, data, 0o644); err != nil {
-				return err
-			}
-		case tar.TypeSymlink:
-			if path.IsAbs(header.Linkname) || !fs.ValidPath(path.Join(path.Dir(name), header.Linkname)) {
-				return fmt.Errorf("historical source archive link escapes the source tree: %s", name)
-			}
-			if err := os.Symlink(header.Linkname, out); err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("unsupported historical source archive member %q", name)
-		}
-	}
+	return extractTarInputs(archivePath, dir, false)
 }
 
-// ExtractTarMigrations writes Dispatch's migration files from a release source archive into dir.
+// ExtractTarMigrations writes migration inputs and refuses migration aliases rather than dropping them.
+// The destination must be an existing empty directory; partial output after an error is unusable.
 func ExtractTarMigrations(archivePath, dir string) error {
+	return extractTarInputs(archivePath, dir, true)
+}
+
+func extractTarInputs(archivePath, dir string, migrations bool) error {
 	file, err := os.Open(archivePath)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("historical source archive destination must be empty: %s", dir)
+	}
+	const migrationDir = "packages/envoy/internal/dispatch/store/migrations"
+	members := map[string]byte{}
+	var links []string
 	reader := tar.NewReader(file)
-	const wantPrefix = "packages/envoy/internal/dispatch/store/migrations/"
 	for {
 		header, err := reader.Next()
 		if err == io.EOF {
@@ -214,23 +164,87 @@ func ExtractTarMigrations(archivePath, dir string) error {
 		if err != nil {
 			return err
 		}
-		if header.Typeflag != tar.TypeReg {
+		if header.Typeflag == tar.TypeXGlobalHeader || header.Typeflag == tar.TypeXHeader {
 			continue
 		}
-		name := strings.TrimPrefix(path.Clean(header.Name), "./")
-		if !strings.HasPrefix(name, wantPrefix) {
+		name := strings.TrimPrefix(header.Name, "./")
+		if header.Typeflag == tar.TypeDir {
+			if name == "." || name == "" && header.Name == "./" {
+				continue
+			}
+			name = strings.TrimSuffix(name, "/")
+		}
+		if !fs.ValidPath(name) || name == "." || strings.Contains(name, "\\") {
+			return fmt.Errorf("invalid historical source archive path %q", header.Name)
+		}
+		if migrations {
+			ancestor := name == migrationDir || strings.HasPrefix(migrationDir, name+"/")
+			if ancestor && header.Typeflag != tar.TypeDir {
+				return fmt.Errorf("unsupported historical migration archive member %q: migration parents must be directories", name)
+			}
+			if !ancestor && !strings.HasPrefix(name, migrationDir+"/") {
+				continue
+			}
+			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA && header.Typeflag != tar.TypeDir {
+				return fmt.Errorf("unsupported historical migration archive member %q: migration aliases and special entries are not supported", name)
+			}
+		} else if contractsource.Excluded(name) {
 			continue
 		}
-		out := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		kind := header.Typeflag
+		if kind == tar.TypeRegA {
+			kind = tar.TypeReg
+		}
+		if kind != tar.TypeReg && kind != tar.TypeDir && kind != tar.TypeSymlink {
+			return fmt.Errorf("unsupported historical source archive member %q", name)
+		}
+		if previous, exists := members[name]; exists && (previous != tar.TypeDir || kind != tar.TypeDir) {
+			return fmt.Errorf("duplicate historical source archive path or type collision %q", name)
+		}
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			if previous, exists := members[parent]; exists && previous != tar.TypeDir {
+				return fmt.Errorf("historical source archive writes through a non-directory or link: %s through %s", name, parent)
+			}
+		}
+		if err := root.MkdirAll(filepath.FromSlash(path.Dir(name)), 0o755); err != nil {
 			return err
 		}
-		data, err := io.ReadAll(reader)
-		if err != nil {
-			return err
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			members[parent] = tar.TypeDir
 		}
-		if err := os.WriteFile(out, data, 0o644); err != nil {
-			return err
+		switch kind {
+		case tar.TypeDir:
+			if err := root.MkdirAll(filepath.FromSlash(name), 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			out, err := root.OpenFile(filepath.FromSlash(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(out, reader)
+			closeErr := out.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		case tar.TypeSymlink:
+			if header.Linkname == "" || path.IsAbs(header.Linkname) || strings.ContainsAny(header.Linkname, "\\\x00") {
+				return fmt.Errorf("invalid historical source archive link %q -> %q", name, header.Linkname)
+			}
+			if err := root.Symlink(header.Linkname, filepath.FromSlash(name)); err != nil {
+				return err
+			}
+			links = append(links, name)
+		}
+		members[name] = kind
+	}
+	slices.Sort(links)
+	for _, name := range links {
+		if err := contractsource.WalkSourceLink(root.FS(), name, nil); err != nil {
+			return fmt.Errorf("historical source archive: %w", err)
 		}
 	}
 	return nil

@@ -1,0 +1,6 @@
+package refs
+
+const ResultNodeKind = "result"
+
+var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes))
+

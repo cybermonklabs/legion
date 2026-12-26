@@ -1,0 +1,14 @@
+func parseSearchKinds(values []string) (searchKinds, bool) {
+	if len(values) == 0 {
+		return 0, true
+	}
+	var asked searchKinds
+	for _, value := range values {
+		index := slices.Index(searchIndexedKinds[:], value)
+		if index < 0 {
+			return 0, false
+		}
+		asked |= 1 << index
+	}
+	return searchNoKind &^ asked, true
+}

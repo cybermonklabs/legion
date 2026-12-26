@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 type callable struct {
@@ -28,24 +29,32 @@ type slotResult struct {
 // valueFlow answers SQL argument questions from declarations and callers, never from the absence
 // of other literals. Anything it cannot enumerate is unknown.
 type valueFlow struct {
-	program     *Program
-	calls       []ssa.CallInstruction
-	stores      []*ssa.Store
-	closures    map[*ssa.Function][]*ssa.MakeClosure
-	escaped     map[*ssa.Function]bool
-	escapedAddr map[ssa.Value]bool
-	embedded    map[ssa.Value]string
-	application map[string]bool
-	bindings    map[*ssa.Parameter][]ssa.Value
-	slots       map[ssa.Value]*slotResult
+	program           *Program
+	calls             []ssa.CallInstruction
+	staticCalls       map[*ssa.Function][]*ssa.CallCommon
+	invokes           map[string][]*ssa.CallCommon
+	stores            []*ssa.Store
+	closures          map[*ssa.Function][]*ssa.MakeClosure
+	escaped           map[*ssa.Function]bool
+	escapedAddr       map[ssa.Value]bool
+	globalRefs        map[*ssa.Global][]ssa.Instruction
+	embedded          map[ssa.Value]string
+	application       map[string]bool
+	bindings          map[*ssa.Parameter][]ssa.Value
+	slots             map[ssa.Value]*slotResult
+	storeShapes       map[storeShape][]*ssa.Store
+	storeTypes        typeutil.Map
+	indexStoresByBase map[ssa.Value][]*ssa.Store
 }
 
 func newValueFlow(program *Program, inventory ExecutionInventory) (*valueFlow, error) {
 	flow := &valueFlow{
 		program: program, closures: map[*ssa.Function][]*ssa.MakeClosure{},
 		escaped: map[*ssa.Function]bool{}, escapedAddr: map[ssa.Value]bool{},
-		embedded: map[ssa.Value]string{}, application: map[string]bool{},
+		globalRefs: map[*ssa.Global][]ssa.Instruction{},
+		embedded:   map[ssa.Value]string{}, application: map[string]bool{},
 		bindings: map[*ssa.Parameter][]ssa.Value{}, slots: map[ssa.Value]*slotResult{},
+		staticCalls: map[*ssa.Function][]*ssa.CallCommon{}, invokes: map[string][]*ssa.CallCommon{},
 	}
 	pkgs, err := inventoryPackages(program)
 	if err != nil {
@@ -110,7 +119,14 @@ func newValueFlow(program *Program, inventory ExecutionInventory) (*valueFlow, e
 				var callee ssa.Value
 				if call, ok := instruction.(ssa.CallInstruction); ok {
 					flow.calls = append(flow.calls, call)
-					callee = call.Common().Value
+					common := call.Common()
+					callee = common.Value
+					if common.IsInvoke() {
+						name := common.Method.Name()
+						flow.invokes[name] = append(flow.invokes[name], common)
+					} else if target := common.StaticCallee(); target != nil {
+						flow.staticCalls[target] = append(flow.staticCalls[target], common)
+					}
 				}
 				store, _ := instruction.(*ssa.Store)
 				if store != nil {
@@ -132,6 +148,10 @@ func newValueFlow(program *Program, inventory ExecutionInventory) (*valueFlow, e
 						flow.escaped[target] = true
 					}
 					if global, ok := val.(*ssa.Global); ok {
+						refs := flow.globalRefs[global]
+						if len(refs) == 0 || refs[len(refs)-1] != instruction {
+							flow.globalRefs[global] = append(refs, instruction)
+						}
 						if !safeAddressUse(instruction, global) {
 							flow.escapedAddr[global] = true
 						}
@@ -140,6 +160,7 @@ func newValueFlow(program *Program, inventory ExecutionInventory) (*valueFlow, e
 			}
 		}
 	}
+	flow.indexStores()
 	return flow, nil
 }
 
@@ -407,11 +428,7 @@ func (flow *valueFlow) parameters(value *ssa.Parameter) ([]ssa.Value, bool) {
 		return nil, false
 	}
 	var values []ssa.Value
-	for _, call := range flow.calls {
-		common := call.Common()
-		if common.IsInvoke() || common.StaticCallee() != fn {
-			continue
-		}
+	for _, common := range flow.staticCalls[fn] {
 		if index >= len(common.Args) {
 			return nil, false
 		}
@@ -425,11 +442,7 @@ func (flow *valueFlow) invoked(fn *ssa.Function) bool {
 	if fn.Signature.Recv() == nil || len(fn.Params) == 0 {
 		return false
 	}
-	for _, call := range flow.calls {
-		common := call.Common()
-		if !common.IsInvoke() || common.Method.Name() != fn.Name() {
-			continue
-		}
+	for _, common := range flow.invokes[fn.Name()] {
 		if iface, ok := common.Value.Type().Underlying().(*types.Interface); ok && types.Implements(fn.Params[0].Type(), iface) {
 			return true
 		}
@@ -493,7 +506,7 @@ func (flow *valueFlow) stored(address ssa.Value) ([]ssa.Value, bool) {
 		return nil, false
 	}
 	var values []ssa.Value
-	for _, store := range flow.stores {
+	for _, store := range flow.candidateStores(address) {
 		other, known := flow.slot(store.Addr)
 		if !known {
 			if types.Identical(store.Addr.Type(), address.Type()) {
@@ -723,7 +736,7 @@ func (flow *valueFlow) elements(value ssa.Value) ([]ssa.Value, bool) {
 		return nil, false
 	}
 	values := make([]ssa.Value, int(array.Len()))
-	for _, store := range flow.stores {
+	for _, store := range flow.indexStoresByBase[slice.X] {
 		address, ok := store.Addr.(*ssa.IndexAddr)
 		if !ok || address.X != slice.X {
 			continue

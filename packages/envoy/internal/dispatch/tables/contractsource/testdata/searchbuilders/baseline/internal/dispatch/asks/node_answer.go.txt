@@ -1,0 +1,27 @@
+package asks
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+func NodeValueOf(ask, kind string) string {
+	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+			`' and t.to_kind = '`+graphstore.KindValue+`'`) + `) f where f.asserted offset 0)`
+}
+
+func NodeRelationOf(ask, kind string) string {
+	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
+}
+
+func NodeAnswerJSONOf(ask string) string {
+	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer when ` +
+		NodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then jsonb_build_object(
+			'user', ` + NodeRelationOf(ask, graphstore.TupleAnsweredBy) + `,
+			'selected', coalesce((` + NodeValueOf(ask, graphstore.TupleSelected) + `)::jsonb, '[]'::jsonb),
+			'text', ` + NodeValueOf(ask, graphstore.TupleAnswer) + `,
+			'at', ` + NodeValueOf(ask, graphstore.TupleAnsweredAt) + `) end`
+}
+

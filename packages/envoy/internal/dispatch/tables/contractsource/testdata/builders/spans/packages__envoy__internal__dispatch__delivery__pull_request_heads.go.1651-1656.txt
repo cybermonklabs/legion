@@ -1,0 +1,6 @@
+var headStoredAtAnsweredRead = "with recursive " + answeredHeadsRelation(4, headStoredAtAnswers) + "\n" + headStoredAtQuery
+
+const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha = $2
+	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommit + `)`
+
+const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`

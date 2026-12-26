@@ -41,13 +41,19 @@ exports_files(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
-harness_test(
+tool_harness_test(
     name = "change_base_test",
     size = "small",
     src = "change-base.test.sh",
     data = [
         "change-base.sh",
+        "change-base-archive.sh",
+        "stage-change-base.py",
         "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "git",
+        "tar",
     ],
 )
 
@@ -104,8 +110,12 @@ tool_harness_test(
         "change-base-archive.sh",
         "stage-change-base.py",
         "stage_change_base_test.py",
+        "//:MODULE.bazel",
     ],
-    tools = ["tar"],
+    tools = [
+        "git",
+        "tar",
+    ],
 )
 
 all_files()

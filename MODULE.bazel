@@ -463,18 +463,8 @@ change_base(
     archive = True,
     exclude_paths = ["packages/envoy/internal/dispatch/architecture/notes/testdata/"],
     include_revision = True,
-    paths = [
-        ".bazelrc",
-        ".bazelversion",
-        ".dispatch/architecture/",
-        ".github/",
-        "MODULE.bazel",
-        "bazel/",
-        "go.work",
-        "go.work.sum",
-        "packages/envoy/",
-        "scripts/",
-    ],
+    paths = ["."],
+    preserve_symlinks = True,
 )
 
 change_base(

@@ -8,14 +8,14 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus s
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //bazel/go:go_name_lists_test                            # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
-bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
+bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
 
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
 For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launcher's API test command](gos-package-deadline.md).
 
-The GitHub `ci` job runs only on pull requests.
+The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
@@ -46,6 +46,9 @@ After removing a listed sleep, run `sleeplist prune -root <checkout>` (`packages
 `//packages/envoy/internal/lint/testsleep:testsleep_test` checks the lists (`//:go_sleeps_tree`) and `seed.txt` against the change base and reports the counts for each category at the base and the head.
 To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI passes the merge base.
 To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
+For a historical source archive, `change_base(archive = True, preserve_symlinks = True, paths = ["."])` retains the root tree, symbolic-link text and executable file modes.
+Every selected link must resolve inside that selection; omitted targets, escapes and unsupported file types fail staging.
+Declarations without `preserve_symlinks` keep regular-file-only selection and normalized archive modes.
 Without a base, the test checks against the seed alone unless the configuration requires a base.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
@@ -109,7 +112,10 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
 After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
-Work the test starts in other goroutines or processes can continue during those waits without being counted.
+For a Dispatch test process slot, the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), and names that wait with the seconds left.
+A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subtest that the converter can identify as its child starts.
+The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
+Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.
 The clock can overcount overlapping work in nested tests when it cannot determine when cleanup ran.
 A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
 The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.

@@ -1,0 +1,28 @@
+type meaningProjectScope int
+
+const (
+	meaningEveryProject meaningProjectScope = iota
+	meaningOneProject
+	meaningOneProjectJoined
+	meaningSeveralProjects
+	meaningSeveralProjectsJoined
+)
+
+func (scope meaningProjectScope) candidateProject(column string) string {
+	switch scope {
+	case meaningOneProject:
+		return " and e.project_key = $2"
+	case meaningOneProjectJoined:
+		return " and " + searchOneProject.of(column)
+	case meaningSeveralProjects:
+		return " and " + searchSeveralProjects.of("e.project_key")
+	case meaningSeveralProjectsJoined:
+		return " and " + searchSeveralProjects.of(column)
+	default:
+		return ""
+	}
+}
+
+func (scope meaningProjectScope) joined() bool {
+	return scope == meaningOneProjectJoined || scope == meaningSeveralProjectsJoined
+}

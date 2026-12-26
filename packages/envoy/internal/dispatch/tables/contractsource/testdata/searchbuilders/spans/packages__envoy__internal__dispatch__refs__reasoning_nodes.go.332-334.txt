@@ -1,0 +1,3 @@
+var _ = declareNodeKind(graphstore.KindLens, authoredKind(loadReasoningNodes))
+var _ = declareNodeKind(graphstore.KindLensBlock, authoredKind(loadReasoningNodes).storedAsBlock())
+var _ = declareNodeKind(graphstore.KindRisk, authoredKind(loadReasoningNodes))

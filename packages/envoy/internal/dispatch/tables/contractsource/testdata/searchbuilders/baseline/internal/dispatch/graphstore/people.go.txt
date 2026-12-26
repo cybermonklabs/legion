@@ -1,0 +1,18 @@
+package graphstore
+
+const (
+	KindPerson  = "person"
+	KindSession = "session"
+	KindRole    = "role"
+	KindPage    = "page"
+)
+
+const (
+	TupleAuthoredBy  = "authored_by"
+	TupleDeliveredTo = "delivered_to"
+	TupleHeldBy      = "held_by"
+	TuplePartOf      = "part_of"
+	TupleAliasOf     = "alias_of"
+	TupleRecordedAs  = "recorded_as"
+)
+

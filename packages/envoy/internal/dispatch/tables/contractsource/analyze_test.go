@@ -98,8 +98,8 @@ func TestAnalyzeUnvisitedExecutionAndUnknownSQL(t *testing.T) {
 					t.Errorf("statements = %v, want %q", site.Statements, want)
 				}
 			case "dynamic":
-				if !strings.Contains(strings.Join(site.Unknown, "\n"), "parameter query") {
-					t.Errorf("dynamic SQL lost its parameter witness: %v", site.Unknown)
+				if len(site.Statements) != 0 || len(site.Dependencies) != 0 {
+					t.Errorf("unbound caller SQL acquired resolved facts: statements=%v dependencies=%v", site.Statements, site.Dependencies)
 				}
 			case "explain":
 				want := "EXPLAIN SELECT id FROM records"

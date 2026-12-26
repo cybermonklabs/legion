@@ -747,14 +747,14 @@ const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs say
 
 const CI_CHECK_RULE =
   "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
-  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
-  "negative_control, and holds no recorded result. Its ci_check names the job that runs the check, " +
+  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, and names its " +
+  "negative_control. Its ci_check names the job that runs the check, " +
   "never ci-ok (or ci-ok (<why>)), which judges every job of a run and passes on a run that tested " +
   "nothing; a check the document already holds with ci-ok keeps it. A write that adds a " +
   "check block, or changes a check's ci_check, ci_repo, run, when or negative_control, so that it " +
   "breaks one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the " +
-  "rule. A check that already holds a result never becomes CI's: write a new check block under a " +
-  "new id. " +
+  "rule. To add or change ci_check on a check with a recorded result, write a new check block under a new id, " +
+  "or reuse the block if Dispatch recorded the result for a job it treated as absent. " +
   'A check may carry ci_repo="<owner>/<repo>". It names the GitHub repository at whose pull ' +
   "request heads Dispatch reads that check. For a CI-derived check, name the repository whose " +
   "CI runs ci_check. Give ci_repo when the issue has pull requests in more than one repository " +
@@ -783,8 +783,10 @@ const PLAN_TASK_WRITE_RULES =
   PLAN_ROLE_WRITE_RULE;
 
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
-  "no recorded result, is proved by CI";
+  "Dispatch records your result for a check with `ci_check` only if it verifies that the named job had " +
+  "no runs or only skipped runs at the repository and commit you tested. Dispatch treats the whole-suite " +
+  "job named `ci` as absent for an individual check. For any other job, " +
+  "a counted run takes precedence there, even if Dispatch finds it after you record your result";
 
 function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string): E {
   return z
@@ -2506,8 +2508,7 @@ export const dispatchToolSpecs = byOrderThenName([
       "version does not hold the check's current words. If the words match but the index still " +
       "cannot stamp them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "Dispatch reads its result from that run, so a record for it is 409 " +
-      "CHECK_PROVED_BY_CI from every role, which names the check and the run. " +
+      "For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
       "A pass that counts a failed, a skipped or an excluded case contradicts itself, and is " +
       "400 RESULT_CONTRADICTS. " +
       "Dispatch asks GitHub whether the repository of the check's issue holds the commit. If " +
@@ -2824,16 +2825,17 @@ export const dispatchToolSpecs = byOrderThenName([
       "result names a role and a session, the time is followed by the recording session. " +
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
       "the reason and the caller that retracted it. A check with no result says so. " +
-      `${CHECK_PROVED_BY_CI}: ` +
-      "no role records its result. Dispatch reads its own CI record at the heads where the " +
-      "check's pass must stand, each in that pull request's own repository, and derives one " +
-      "result from the run that its ci_check names at each head it reads. Only the CI lane writes " +
-      "that record, from GitHub's check_run, check_suite, workflow_run and workflow_job events, " +
-      "Dispatch's repairs of them and the backfill, and the read asks GitHub nothing for CI. It " +
-      "reads none at the head of a pull request the check does not apply to. Where the issue has no open or merged pull " +
-      "request in a check's ci_repo, that check reads no_head. One selection decides each check at " +
-      "each head, as the check-state settler and the merge bot's gate decide it from the same " +
-      "record. A run " +
+      `${CHECK_PROVED_BY_CI}. ` +
+      "An agent result for an absent job counts only at the repository and commit Dispatch verified. " +
+      "In event mode, Dispatch reads its own CI record at the heads where the check's pass must " +
+      "stand, each in that pull request's own repository. Only the CI lane writes that record, " +
+      "from GitHub's check_run, check_suite, workflow_run and workflow_job events, Dispatch's " +
+      "repairs of them and the backfill. In that mode the read asks GitHub nothing for CI. " +
+      "Legacy mode can still list check runs from GitHub. Dispatch reads none at the head of a " +
+      "pull request the check does not apply to. Where the issue has no open or merged pull " +
+      "request in a check's ci_repo, that check reads no_head. In event mode one selection " +
+      "decides each check at each head, as the check-state settler and the merge bot's gate " +
+      "decide it from the same record. A run " +
       "Dispatch writes itself proves no check: the merge window's own runs (merge-window, Legion " +
       "merge order and merge-bot), legion-verdict by the verdict App where the server names one, " +
       "and the merge window's approval check, such as Legion verification, by its App where the " +
@@ -2849,9 +2851,9 @@ export const dispatchToolSpecs = byOrderThenName([
       "Every name at a head that the record holds no row of, or only commit statuses of, reads " +
       "read_failed too, and so does a name the record holds a commit status of and no check run of, " +
       "since a commit status proves no check: a status never decides a check, and no gap a status " +
-      "alone holds keeps a check run from deciding one. No read " +
-      "answers the case github_unreadable, which only events stored by older releases hold. " +
-      "A run of a name counts only by the CI App of that name: " +
+      "alone holds keeps a check run from deciding one. A failed GitHub CI read in legacy mode " +
+      "answers github_unreadable. " +
+      "In event mode a run of a name counts only by the CI App of that name: " +
       "the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else " +
       "the file's app_id, else GitHub Actions (App 15368); a run of that name by any other App " +
       "proves nothing. The run of the check's own name decides where the head holds one; else each " +
@@ -2951,7 +2953,7 @@ export const dispatchToolSpecs = byOrderThenName([
       at: z
         .string()
         .describe(
-          `One commit of ${COMMIT_ID_RULE_WORDS}. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except, for a check CI proves where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads. That check's runs come from Dispatch's CI record, read at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either.`
+          `One commit of ${COMMIT_ID_RULE_WORDS}. It becomes the only thing every check is compared with. Where no pull request in scope is open, Dispatch may ask GitHub for missing merge times to order merged heads. In event mode the CI runs come from Dispatch's CI record; legacy mode can list runs from GitHub. Dispatch reads each eligible open pull request head or, with none open, the final head of the newest merged one. It also reads this commit wherever it heads an open or merged pull request of the issue, in ci_repo alone if the check names one. An agent result for an absent job can count only at its verified repository and commit. At a commit that heads none, the check reads not_derived_at and Dispatch reads no check run there. Where the issue holds no eligible head at all, the check reads no_head instead.`
         )
         .optional(),
       brief: z

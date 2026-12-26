@@ -1,0 +1,114 @@
+func answeredHeadsRelation(first int, keeps string) string {
+	parameters := make([]string, len(answerArrays))
+	arrayOf := make(map[string]answerArray, len(answerArrays))
+	for index, array := range answerArrays {
+		parameters[index] = fmt.Sprintf("$%d::%s[] as %s", first+index, array.kind, array.name)
+		arrayOf[array.name] = array
+	}
+	columns := strings.Split(headLaidColumns, ", ")
+	rules, guard, _ := headLaidRules("excluded.attribution_complete", "excluded.has_merge_commit", "excluded.has_read_via", "", "", headComparisons{
+		headColumn: "head_code", stateColumn: "state_code", merged: strconv.Itoa(int(headStateCode("merged"))),
+	})
+	applies := "(" + guard + ")"
+	lay := func(column, rule string) string {
+		return fmt.Sprintf("case when not stored.found then excluded.%s when %s then %s else stored.%s end",
+			column, applies, rule, column)
+	}
+	started := make([]string, len(columns))
+	excluded := make([]string, len(columns), len(columns)+4)
+	laying := make([]string, len(columns))
+	laid := make([]string, len(columns))
+	var storedNames, stored, carried []string
+	for index, column := range columns {
+		laying[index] = lay(column, rules[index])
+		if arrayOf[column].kind == "text" {
+			started[index] = "0::bigint"
+			excluded[index] = "stored.next_place as " + column
+			laid[index] = fmt.Sprintf("case laid.%s when 0 then laid.stored_%s else %s end",
+				column, column, arrayOf[column].at("laid."+column))
+			storedNames = append(storedNames, "stored_"+column)
+			stored = append(stored, "stored."+column)
+			carried = append(carried, "stored.stored_"+column)
+			continue
+		}
+		started[index] = "stored." + column
+		excluded[index] = arrayOf[column].at("stored.next_place") + " as " + column
+		laid[index] = "laid." + column
+	}
+	excluded = append(excluded,
+		arrayOf["has_merge_commit"].at("stored.next_place")+" as has_merge_commit",
+		arrayOf["head_code"].at("stored.next_place")+" as head_code",
+		arrayOf["state_code"].at("stored.next_place")+" as state_code",
+		arrayOf["has_read_via"].at("stored.next_place")+" as has_read_via")
+	startedCodes := "coalesce((select code.head_code from unnest(" + arrayOf["head_sha"].sql() + ", " +
+		arrayOf["head_code"].sql() + ") as code (head_sha, head_code) where code.head_sha = stored.head_sha limit 1), 0), " +
+		storedStateCode("stored.state")
+	if rules[slices.Index(columns, "head_sha")] != "excluded.head_sha" || rules[slices.Index(columns, "state")] != "excluded.state" {
+		panic("answeredHeadsRelation: a read's head or state rule is no longer the write's own value, so head_code and state_code no longer follow it")
+	}
+	layingCodes := lay("head_code", "excluded.head_code") + ", " + lay("state_code", "excluded.state_code")
+	unnest := func(names ...string) string {
+		arrays := make([]string, len(names))
+		for index, column := range names {
+			arrays[index] = arrayOf[column].sql()
+		}
+		return `unnest(` + strings.Join(arrays, ", ") + `) with ordinality as answer (` +
+			strings.Join(names, ", ") + `, place)`
+	}
+	kept, keptPulls := "true", ""
+	if keeps != "" {
+		kept = "(lower(answer.repo), answer.number) in (select pull.repo, pull.number from kept_pulls pull)"
+		keptPulls = `kept_pulls as materialized (
+		select distinct lower(answer.repo) as repo, answer.number from ` + unnest("repo", "number", "head_sha") + `
+		where ` + keeps + `
+	),
+	`
+	}
+	return `answers as materialized (
+		select ` + strings.Join(parameters, ", ") + `
+	),
+	answered_heads as (
+		select answer.*,
+			row_number() over pull as step,
+			lead(answer.place, 1, 0::bigint) over pull as next_place
+		from ` + unnest("repo", "number") + `
+		window pull as (partition by lower(answer.repo), answer.number order by answer.place)
+	),
+	` + keptPulls + `answer_places as materialized (
+		select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
+	),
+	laid_heads (repo, number, next_place, found, head_code, state_code, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
+		select coalesce(stored.repo, answer.repo),
+			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `,
+			` + strings.Join(started, ", ") + `,
+			` + strings.Join(stored, ", ") + `
+		from answered_heads answer
+		left join lateral (
+			select spelled.* from public.pull_request_heads spelled
+			where lower(spelled.repo) = lower(answer.repo) and spelled.number = answer.number
+			order by spelled.repo
+			limit 1
+		) stored on true
+		where answer.step = 1 and ` + kept + `
+		union all
+		select stored.repo, stored.number, (select places.next_places from answer_places places)[stored.next_place],
+			true, ` + layingCodes + `,
+			` + strings.Join(laying, ",\n\t\t\t") + `,
+			` + strings.Join(carried, ", ") + `
+		from laid_heads stored
+		cross join lateral (select ` + strings.Join(excluded, ", ") + `) excluded
+		where stored.next_place <> 0
+	),
+	pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
+		select repo, number, ` + headLaidColumns + ` from (
+			select repo, number, ` + headLaidColumns + `, false as laid from public.pull_request_heads
+			union all
+			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, true from laid_heads laid
+			where laid.next_place = 0
+		) heads
+		where heads.laid or (heads.repo, heads.number) not in (
+			select laid.repo, laid.number from laid_heads laid where laid.next_place = 0
+			union all
+			select answer.repo, answer.number from answered_heads answer where ` + kept + `)
+	)`
+}

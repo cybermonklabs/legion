@@ -1,0 +1,41 @@
+type walkColumn struct{ name, start, step string }
+
+func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn) string {
+	columns, start, step := `kind, id`, ``, ``
+	if carried != nil {
+		columns, start, step = columns+`, `+carried.name, `, `+carried.start, `, `+carried.step
+	}
+	return `with recursive ` + name + ` (` + columns + `) as (
+			select (` + kindExpr + `)::text, (` + idExpr + `)::text` + start + `
+			union
+			select placed.to_kind, placed.to_id` + step + `
+			from ` + name + `
+			cross join lateral (
+				` + CurrentFarEndSQL(storedKindSQL(name+`.kind`), name+`.id`, graphstore.TuplePartOf) + `
+			) placed
+			where ` + graphstore.AddressKindSQL(name+`.kind`, name+`.id`) + ` in (` + store.QuoteLiterals(standingKinds) + `)
+		)`
+}
+
+func StaleSQL(kindExpr, idExpr string) string {
+	foot := graphstore.AddressKindSQL(`stale_foot.kind`, `stale_foot.id`)
+	below := walkColumn{name: `below`, start: `null::text`,
+		step: `case when stale_walk.kind = '` + graphstore.KindLens + `' then stale_walk.id end`}
+	return `exists (` + standingWalkSQL(`stale_walk`, kindExpr, idExpr, &below) + `
+		select 1 from stale_walk stale_foot
+		cross join lateral (
+			select stale_lens.attributes->>'` + graphstore.AttributeArtifactID + `' as recorded
+			from graph_nodes stale_lens
+			where stale_lens.kind = '` + graphstore.KindLens + `' and stale_lens.id = stale_foot.below
+			offset 0
+		) stale_lens
+		where ` + foot + ` not in (` + store.QuoteLiterals(standingKinds) + `)
+		  and stale_lens.recorded is not null
+		  and (select stale_row.id::text from artifacts stale_row
+		       where stale_row.ref_key = split_part(stale_foot.id, '#', 1)) is distinct from stale_lens.recorded)`
+}
+
+func staleOfKindSQL(kindExpr, idExpr string) string {
+	return `(case when ` + graphstore.AddressKindSQL(kindExpr, idExpr) + ` in (` + store.QuoteLiterals(standingKinds) + `)
+		then ` + StaleSQL(kindExpr, idExpr) + ` else false end)`
+}

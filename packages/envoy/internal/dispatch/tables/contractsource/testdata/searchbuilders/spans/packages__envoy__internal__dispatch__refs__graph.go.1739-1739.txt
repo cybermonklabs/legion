@@ -1,0 +1,1 @@
+var _ = declareNodeKind("message", resolvedKind(loadMessageNodes))
