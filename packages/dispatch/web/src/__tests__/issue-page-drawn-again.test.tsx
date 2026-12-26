@@ -177,6 +177,8 @@ test("the issue page drawn again after the shell's fallback opens on a row again
     );
 
     const column = await screen.findByTestId("issue-column");
+    const tree = column.querySelector('[role="tree"]');
+    expect(tree, "the page drew no outline").not.toBeNull();
     await act(nextFrame);
     await waitFor(() => expect(focusedRow(), "the page opened on no row").toBe(comment.id), {
       timeout: 5_000,
@@ -199,8 +201,12 @@ test("the issue page drawn again after the shell's fallback opens on a row again
     await act(async () => steer.navigate?.(-1));
     expect(
       await screen.findByTestId("issue-column"),
-      "the shell drew another tree rather than the one it had kept"
+      "the shell drew another column rather than the one it had kept"
     ).toBe(column);
+    expect(
+      document.querySelector('[data-testid="issue-column"] [role="tree"]'),
+      "the outline was drawn again rather than kept through the fallback"
+    ).toBe(tree);
     await act(nextFrame);
     await act(nextFrame);
     await waitFor(
@@ -230,6 +236,8 @@ test("the page drawn again at an address lands that row again, not the first", a
     );
 
     const column = await screen.findByTestId("issue-column");
+    const tree = column.querySelector('[role="tree"]');
+    expect(tree, "the page drew no outline").not.toBeNull();
     await act(nextFrame);
     // The address names the SECOND row, so a placing that opens on the first one fails here.
     await waitFor(() => expect(focusedRow(), "the address took no row").toBe(second.id), {
@@ -247,8 +255,12 @@ test("the page drawn again at an address lands that row again, not the first", a
     await act(async () => steer.navigate?.(-1));
     expect(
       await screen.findByTestId("issue-column"),
-      "the shell drew another tree rather than the one it had kept"
+      "the shell drew another column rather than the one it had kept"
     ).toBe(column);
+    expect(
+      document.querySelector('[data-testid="issue-column"] [role="tree"]'),
+      "the outline was drawn again rather than kept through the fallback"
+    ).toBe(tree);
     await act(nextFrame);
     await act(nextFrame);
     await waitFor(

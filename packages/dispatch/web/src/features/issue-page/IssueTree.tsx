@@ -973,7 +973,10 @@ export function landOnRow(
     const now = document.activeElement;
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
     focusForFollowing(acts, row, { preventScroll: true });
-    if (row.contains(document.activeElement)) landed?.();
+    // Placing the focus can run a handler that takes it elsewhere and gives it up again, which
+    // ends the following. Nothing of this landing's may scroll the reader after that.
+    if (acts?.aborted === true || !row.contains(document.activeElement)) return;
+    landed?.();
     bringOnScreen(row);
     holdInPlaceOf(row, held);
   });
