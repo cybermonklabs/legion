@@ -318,8 +318,29 @@ if [ -n "${XML_OUTPUT_FILE:-}" ]; then
   reporters+=,junit
   junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
 fi
+diagnostic_args=()
+if [ -n "${INFRA7396_DIAGNOSTIC_GREP:-}" ]; then
+  : "${INFRA7396_DIAGNOSTIC_SPEC:?Name one spec from this target}"
+  found=0
+  for spec in "${input_specs[@]}"; do
+    [ "$spec" != "$INFRA7396_DIAGNOSTIC_SPEC" ] || found=1
+  done
+  [ "$found" = 1 ] || { echo "diagnostic spec is not in this target" >&2; exit 2; }
+  input_specs=("$INFRA7396_DIAGNOSTIC_SPEC")
+  escaped=$(printf '%s' "$INFRA7396_DIAGNOSTIC_SPEC" | sed 's/[][(){}.^$*+?|\\]/\\&/g')
+  specs=("(^|/)$escaped\$")
+  diagnostic_args=(--grep "$INFRA7396_DIAGNOSTIC_GREP")
+  if [ "${INFRA7396_DIAGNOSTIC_PROJECTS:-}" = chromium ]; then
+    project_args=(--project=chromium)
+  elif [ "${INFRA7396_DIAGNOSTIC_PROJECTS:-}" = chromium-iphone ]; then
+    project_args=(--project=chromium --project=iphone)
+  else
+    echo "diagnostic projects must be chromium or chromium-iphone" >&2
+    exit 2
+  fi
+fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
+  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" "${diagnostic_args[@]}" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
   --reporter="$reporters" > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
