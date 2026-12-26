@@ -145,10 +145,12 @@ export const issueArtifactsQuery = (key: string | undefined) =>
     },
   });
 
+// One key for an issue's coverage, whatever shape the page asks for: the two shapes send the same
+// address and differ by the `Dispatch-Trees` header, so a second key is a second read of one URL.
 export const issueCoverageQuery = (key: string, trees = true) =>
   queryOptions({
-    queryKey: trees ? ["issue", key, "coverage"] : ["issue", key, "coverage", "plain"],
-    queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
+    queryKey: ["issue", key, "coverage"],
+    queryFn: () => api.getIssueCoverage(key, trees),
   });
 
 export const issueResultsQuery = (key: string) =>

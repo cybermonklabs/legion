@@ -3,7 +3,6 @@ import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import {
-  issueCoverageQuery,
   issueOpenAsksQuery,
   issueQuery,
   myRepliesKey,
@@ -33,6 +32,7 @@ import {
 } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { useIssueCoverageRead } from "../issue/coverage-owner";
 
 export type WaitingIssue = Pick<
   IssueDetails,
@@ -230,6 +230,7 @@ export interface WaitingView {
 }
 
 export function useWaitingItems(issueKey: string, fullIssue = false): WaitingView {
+  const coverageRead = useIssueCoverageRead(issueKey);
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
   const issue = useQuery({ ...issueQuery(issueKey, fullIssue), ...EVENT_FRESH }).data;
@@ -246,7 +247,7 @@ export function useWaitingItems(issueKey: string, fullIssue = false): WaitingVie
       ...EVENT_FRESH,
     })),
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...coverageRead, ...EVENT_FRESH }).data;
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =
     whoAmI !== undefined &&

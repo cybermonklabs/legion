@@ -36,6 +36,7 @@ import {
   SOURCE_LINES,
 } from "./tree-read-state";
 import { useLineRefusals } from "./useLineRefusals";
+import { useCoverageTrees, useIssueCoverageRead } from "../issue/coverage-owner";
 
 export interface IssueTreeView {
   readonly failed: readonly FailedRead[];
@@ -122,6 +123,8 @@ export const issueMessagesQuery = (key: string) =>
 
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
+  useCoverageTrees();
+  const coverageRead = useIssueCoverageRead(key);
   const own = useQueries({
     combine: (
       answers
@@ -154,7 +157,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       };
     },
     queries: [
-      { ...issueCoverageQuery(key), ...EVENT_FRESH },
+      { ...coverageRead, ...EVENT_FRESH },
       { ...issueDecisionsQuery(key, true), ...EVENT_FRESH },
       { ...issueResultsQuery(key), ...EVENT_FRESH },
       { ...issueAsksQuery(key), ...EVENT_FRESH },
