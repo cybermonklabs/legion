@@ -54,6 +54,7 @@ type backlinkCountRelay struct {
 	mu             sync.Mutex
 	closed         bool
 	generation     *backlinkRelayGeneration
+	listenerDone   <-chan struct{}
 	hold           *backlinkScanHold
 	subscribeHolds map[string]*backlinkSubscribeHold
 }
@@ -67,10 +68,11 @@ type backlinkRelayGeneration struct {
 }
 
 type backlinkCountSub struct {
-	sub    string
-	issue  string
-	caller model.Actor
-	send   chan struct{}
+	sub     string
+	issue   string
+	caller  model.Actor
+	send    chan queuedBacklinkCount
+	written chan bool
 
 	generation *backlinkRelayGeneration
 	placed     bool
@@ -109,7 +111,10 @@ func (s *server) startBacklinkCountView(ctx context.Context, stream liveStreamer
 		refusal := liveRefusal(sub, "INVALID_FRAME", "a backlink_count view names its issue, a non-empty string")
 		return nil, &refusal
 	}
-	subscription := &backlinkCountSub{sub: sub, issue: issue, caller: stream.Caller(), send: make(chan struct{}, 1)}
+	subscription := &backlinkCountSub{
+		sub: sub, issue: issue, caller: stream.Caller(),
+		send: make(chan queuedBacklinkCount, 1), written: make(chan bool, 1),
+	}
 	return runSubscription(ctx, func(ctx context.Context) { s.backlinkRelay.follow(ctx, stream, subscription) }), nil
 }
 
@@ -139,20 +144,19 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 	generation := position[definition]
 	r.place(subscription, position)
 	first := liveBacklinkCount(subscription.sub, subscription.issue, &count)
-	if !r.sendFirstFrame(ctx, stream, subscription, first) {
+	if !r.sendFrame(ctx, stream, subscription, queuedBacklinkCount{wire: first}) {
 		return
 	}
 	slog.Info("dispatch: backlink count subscribed", "process", r.process(), "issue", subscription.issue,
 		"count", first.Count, "generation", generation)
-	notice := liveBacklinkCount(subscription.sub, subscription.issue, nil)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-subscription.send:
-		}
-		if stream.SendWait(ctx, notice) != nil {
-			return
+		case notice := <-subscription.send:
+			if !r.sendFrame(ctx, stream, subscription, notice) {
+				return
+			}
 		}
 	}
 }
@@ -167,21 +171,24 @@ func (r *backlinkCountRelay) admit(ctx context.Context, stream liveStreamer, sub
 	return ok && may
 }
 
-func (r *backlinkCountRelay) sendFirstFrame(ctx context.Context, stream liveStreamer, subscription *backlinkCountSub, frame LiveBacklinkCount) bool {
-	written := make(chan bool, 1)
+func (r *backlinkCountRelay) sendFrame(ctx context.Context, stream liveStreamer, subscription *backlinkCountSub, frame queuedBacklinkCount) bool {
+	frame.written = subscription.written
 	for {
-		epoch := r.server.socketAccess.Epoch()
-		if !r.admit(ctx, stream, subscription) {
-			return false
+		if frame.epoch == nil {
+			frame.epoch = r.server.socketAccess.Epoch()
+			if !r.admit(ctx, stream, subscription) {
+				return false
+			}
 		}
-		if stream.SendWait(ctx, queuedBacklinkCount{wire: frame, epoch: epoch, written: written}) != nil {
+		if stream.SendWait(ctx, frame) != nil {
 			return false
 		}
 		select {
-		case sent := <-written:
+		case sent := <-subscription.written:
 			if sent {
 				return true
 			}
+			frame.epoch = nil
 		case <-ctx.Done():
 			return false
 		}
@@ -344,8 +351,20 @@ func (r *backlinkCountRelay) startLocked() *backlinkRelayGeneration {
 		OnConnected: func() { signal(g.connected) },
 		OnNotify:    func(_, payload string) { r.notice(g, payload) },
 	}
+	previous := r.listenerDone
+	done := make(chan struct{})
+	r.listenerDone = done
 	r.running.Add(2)
-	go func() { defer r.running.Done(); listener.Run(ctx) }()
+	go func() {
+		defer r.running.Done()
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		if ctx.Err() == nil {
+			listener.Run(ctx)
+		}
+	}()
 	go func() { defer r.running.Done(); r.work(poolguard.WithTransactionTracking(ctx), g) }()
 	r.generation = g
 	return g
@@ -504,6 +523,7 @@ func (r *backlinkCountRelay) takeOwed(g *backlinkRelayGeneration) (string, []bac
 func (r *backlinkCountRelay) send(ctx context.Context, issue string, frames []backlinkOwedFrame) (int, error) {
 	sent := 0
 	for i, frame := range frames {
+		epoch := r.server.socketAccess.Epoch()
 		may, err := r.server.mayReadBacklinkCount(ctx, frame.subscription.caller, issue)
 		if err != nil {
 			r.oweAgain(issue, frames[i:])
@@ -517,7 +537,12 @@ func (r *backlinkCountRelay) send(ctx context.Context, issue string, frames []ba
 			frame.subscription.position[definition] = max(frame.subscription.position[definition], generation)
 		}
 		r.mu.Unlock()
-		signal(frame.subscription.send)
+		select {
+		case frame.subscription.send <- queuedBacklinkCount{
+			wire: liveBacklinkCount(frame.subscription.sub, issue, nil), epoch: epoch,
+		}:
+		default:
+		}
 		sent++
 	}
 	return sent, nil

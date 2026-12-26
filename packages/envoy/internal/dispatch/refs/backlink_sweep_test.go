@@ -436,14 +436,31 @@ var backlinkSweepStart = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 type backlinkSweepPool struct {
 	BacklinkPool
-	begin func() error
+	begin       func() error
+	beforeQuery func(context.Context, string, []any) error
 }
 
 func (p *backlinkSweepPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if err := p.begin(); err != nil {
 		return nil, err
 	}
-	return p.BacklinkPool.BeginTx(ctx, options)
+	tx, err := p.BacklinkPool.BeginTx(ctx, options)
+	if err != nil || p.beforeQuery == nil {
+		return tx, err
+	}
+	return &backlinkSweepQueryTx{Tx: tx, before: p.beforeQuery}, nil
+}
+
+type backlinkSweepQueryTx struct {
+	pgx.Tx
+	before func(context.Context, string, []any) error
+}
+
+func (tx *backlinkSweepQueryTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := tx.before(ctx, sql, args); err != nil {
+		return nil, err
+	}
+	return tx.Tx.Query(ctx, sql, args...)
 }
 
 func sweepingBacklinkProcess(t *testing.T, begin func() error) (*store.Store, markSeed, *backlinkProcess, *BacklinkWorker) {
@@ -850,4 +867,116 @@ func TestTheSweepRetriesOnlyUnfinishedHeldKeysAndStartsANewPeriod(t *testing.T) 
 	})
 	settleBacklinks(t, database, worker)
 	requireBacklinkCountsAreQ(t, database, definition, backlinkReaders)
+}
+
+func TestAnActiveSweepCrossesMidnightByItsCompletion(t *testing.T) {
+	t.Parallel()
+	for _, incomplete := range []bool{false, true} {
+		name := "completed"
+		if incomplete {
+			name = "incomplete"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			database := storetest.Open(t)
+			seed := newBacklinkSeed(t, database)
+			process, pool := newBacklinkCutProcess(t, database)
+			worker := process.fill(t, database)
+			loseACME4sMark(t, database, seed, worker)
+			releaseClaim := holdBacklinkClaim(t, database, "ACME-4")
+			var compared filledInOrder
+			pool.counting = compared.record
+			var ranks atomic.Int32
+			var crossing atomic.Bool
+			inside := make(chan context.Context, 1)
+			gate := newBacklinkHold()
+			process.identity.pool = &backlinkSweepPool{
+				BacklinkPool: pool,
+				begin:        func() error { return nil },
+				beforeQuery: func(ctx context.Context, sql string, args []any) error {
+					if sql == backlinkSweepRankSQL {
+						ranks.Add(1)
+					}
+					if sql != pool.statement || len(args) == 0 || args[0] != "ACME-4" || !crossing.CompareAndSwap(true, false) {
+						return nil
+					}
+					inside <- ctx
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-gate.freed:
+					}
+					if incomplete {
+						return errBacklinkStopped
+					}
+					return nil
+				},
+			}
+			boundary := duty.PeriodEnd(backlinkSweepStart, BacklinkSweepPeriod)
+			start := boundary.Add(-2 * time.Minute)
+			retryAt := start.Add(backlinkSweepRetry)
+			fake := startBacklinkSweep(t, database, process.identity, start)
+			t.Cleanup(gate.release)
+			fake.AwaitArmedAt(t, "the last held key's retry", retryAt)
+			first := compared.read()
+			if got := slices.Compact(slices.Sorted(slices.Values(first))); !slices.Equal(got, []string{"ACME-1", "ACME-2", "ACME-3", "ACME-5"}) {
+				t.Fatalf("initial comparisons = %v, want every issue except held ACME-4", got)
+			}
+			releaseClaim()
+			crossing.Store(true)
+			fake.Set(retryAt)
+			active := testwait.Receive(t, "ACME-4's active comparison before midnight", inside)
+			after := boundary.Add(time.Second)
+			fake.Set(after)
+			if err := active.Err(); err != nil {
+				t.Fatalf("midnight canceled the active comparison: %v", err)
+			}
+			if held, err := duty.LeaseHeld(ctx, database.Pool, BacklinkSweepLease); err != nil || !held {
+				t.Fatalf("active comparison holds the shared lease = %t, %v; want true", held, err)
+			}
+			if record := readBacklinkSweepRecord(t, database.Pool, worker.Definition); !record.lastEnded.IsZero() {
+				t.Fatalf("the unfinished active comparison recorded an end: %+v", record)
+			}
+			if days := backlinkSweepServedDays(t, database.Pool, worker.Definition); len(days) != 0 {
+				t.Fatalf("the unfinished active comparison served %v, want none", days)
+			}
+			gate.release()
+			next, served := retryAt.Add(BacklinkSweepPeriod), boundary.Add(-BacklinkSweepPeriod)
+			wantRanks := int32(1)
+			wantIssues := []string{"ACME-4"}
+			if incomplete {
+				next, served = after.Add(BacklinkSweepPeriod), boundary
+				wantRanks = 2
+				wantIssues = []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5"}
+			}
+			fake.AwaitArmedAt(t, "the completed period's next scheduled sweep", next)
+			got := compared.read()
+			if len(got) < len(first) || !slices.Equal(got[:len(first)], first) {
+				t.Fatalf("the completed prefix changed from %v to %v", first, got)
+			}
+			if suffix := slices.Compact(slices.Sorted(slices.Values(got[len(first):]))); !slices.Equal(suffix, wantIssues) {
+				t.Errorf("comparisons after midnight = %v, want %v", suffix, wantIssues)
+			}
+			if got := ranks.Load(); got != wantRanks {
+				t.Errorf("full sweep ranks = %d, want %d", got, wantRanks)
+			}
+			if days := backlinkSweepServedDays(t, database.Pool, worker.Definition); len(days) != 1 || !days[0].Equal(served) {
+				t.Errorf("served periods = %v, want %s alone", days, served)
+			}
+			if record := readBacklinkSweepRecord(t, database.Pool, worker.Definition); record.lastEnded.IsZero() {
+				t.Errorf("completed comparisons recorded no end: %+v", record)
+			}
+			warnings := backlinkSweepLines(t, process.logs, "dispatch: backlink count sweep incomplete")
+			if incomplete {
+				if len(warnings) != 1 || warnings[0]["definition"] != worker.Definition || fmt.Sprint(warnings[0]["unfinished"]) != "[ACME-4]" ||
+					warnings[0]["period_end"] != boundary.Format(time.RFC3339Nano) {
+					t.Errorf("expired incomplete period warnings = %v, want ACME-4 at %s", warnings, boundary)
+				}
+			} else if len(warnings) != 0 {
+				t.Errorf("successful crossing reported an incomplete period: %v", warnings)
+			}
+			settleBacklinks(t, database, worker)
+			requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+		})
+	}
 }

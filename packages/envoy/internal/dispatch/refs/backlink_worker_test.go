@@ -224,7 +224,6 @@ func theWorkerKeepsQOf(t *testing.T, relation string) {
 		if c.name == "update of an uncounted column" {
 			continue
 		}
-		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 		t.Run(c.name, func(t *testing.T) {
 			requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, seed markSeed) {
 				before := baseBacklinkCount(t, tx, "ACME-4", nil)
@@ -320,7 +319,6 @@ func TestTheWorkerKeepsQOfRefs(t *testing.T) {
 
 func TestTheWorkerKeepsQOfOtherWrites(t *testing.T) {
 	t.Parallel()
-	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("partitioned-copy", func(t *testing.T) {
 		requireTheWorkerKeepsQ(t, func(t *testing.T, database *store.Store, _ markSeed) {
 			partitionedRefs(t, database, "refs_partitioned_issues", "refs_partitioned_others")
@@ -449,6 +447,57 @@ func citeFromTheComment(t *testing.T, database *store.Store, seed markSeed, issu
 	`, seed.comment, issue); err != nil {
 		t.Fatalf("cite %s from the seed's comment: %v", issue, err)
 	}
+}
+
+//nolint:paralleltest // HoldBacklinkIssues changes the hold every worker in this process reads.
+func TestHeldMarksDoNotConsumeTheWorkersBatch(t *testing.T) {
+	ctx := context.Background()
+	database, worker := filledFillSeed(t)
+	worker.countBatch = 2
+	HoldBacklinkIssues([]string{"ACME-3", "ACME-1"})
+	t.Cleanup(func() { ReleaseBacklinkIssues() })
+	for _, issue := range []string{"ACME-3", "ACME-1", "ACME-5"} {
+		markBacklinkIssue(t, database, issue)
+	}
+	takeBacklinks(t, worker)
+	if tag, err := database.Pool.Exec(ctx, `
+		update issue_backlink_issue_marks set at = '2026-12-01 00:00:00+00'::timestamptz
+			+ case issue_key when 'ACME-3' then interval '0 seconds' when 'ACME-1' then interval '1 second' else interval '2 seconds' end
+		where definition_id = $1
+	`, worker.Definition); err != nil || tag.RowsAffected() != 3 {
+		t.Fatalf("order the three issue marks: %v (%d rows)", err, tag.RowsAffected())
+	}
+	var committed []string
+	worker.at = func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+		if point == backlinkCountAfterCommit {
+			committed = append(committed, issue)
+		}
+		return nil
+	}
+	check := func(want []string, skipped int, owed []string) {
+		t.Helper()
+		committed = nil
+		pass, err := worker.Pass(ctx)
+		if err != nil {
+			t.Fatalf("count the unheld debt: %v", err)
+		}
+		if !slices.Equal(committed, want) || pass.Counted != len(want) || pass.Skipped != skipped {
+			t.Errorf("pass committed %v, counted %d and skipped %d; want %v and %d skipped", committed, pass.Counted, pass.Skipped, want, skipped)
+		}
+		if got := issuesMarked(t, database, worker.Definition); !slices.Equal(got, owed) {
+			t.Errorf("remaining issue marks = %v, want %v", got, owed)
+		}
+	}
+	check([]string{"ACME-5"}, 2, []string{"ACME-1", "ACME-3"})
+	if !ReleaseBacklinkIssues("ACME-3") {
+		t.Fatal("ACME-3 was not held")
+	}
+	check([]string{"ACME-3"}, 1, []string{"ACME-1"})
+	if !ReleaseBacklinkIssues() {
+		t.Fatal("ACME-1 was not held")
+	}
+	check([]string{"ACME-1"}, 0, nil)
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 }
 
 // A change of a node's visibility and a new link from that node commit one after the other,

@@ -142,9 +142,6 @@ func (w *BacklinkWorker) now() time.Time {
 	return w.clock.Now()
 }
 
-// cutAt records that the count's statement bound ended issue's count at now, and answers when its
-// retry is due: backlinkCutRetryFirst after its first cut, and twice as long after each cut since
-// the worker last counted or forgot it, up to backlinkCutRetryMax.
 func (w *BacklinkWorker) cutAt(issue string, now time.Time) time.Time {
 	if w.cut == nil {
 		w.cut = map[string]*backlinkCut{}
@@ -198,8 +195,8 @@ func (w *BacklinkWorker) logger() *slog.Logger {
 // worker's claim or refused by a commit after its snapshot.
 type BacklinkPass struct {
 	Taken, Counted, Skipped int
-	// More says the pass's other issues, those it listed besides the cut issues it holds, filled a
-	// batch and it counted some, so more may be owed than it listed.
+	// More says the unheld issues listed besides remembered cut issues filled a batch, and the
+	// pass counted some, so more may be owed than it listed.
 	More bool
 	// Young is how many of the issues it listed it left because their oldest pending mark was
 	// younger than the worker's mark delay, and Ripe how long until the first of those issues may
@@ -368,11 +365,10 @@ func (w *BacklinkWorker) overdue(ctx context.Context) (bool, error) {
 // statement bound ended (SQLSTATE 57014) keeps its marks, and the pass goes on to the next issue.
 // The worker counts that issue again no sooner than its retry is due (cutAt), and only in a pass
 // whose other issues do not fill the batch, after them, counting or cutting at most one such issue
-// a pass, so that it reads the owed issues again between two of them; it goes on past one whose
-// claim another worker holds, or whose mark is young, to the next. Its list of owed issues reads
-// one more for each such issue, so none takes the place of another issue. Those waits are the
-// worker's own. A count of the issue starts its retries anew, and so does a list that holds every
-// issue owed and not that one, which forgets it.
+// a pass, so that it reads the owed issues again between two of them. The issue hold and remembered
+// cuts do not consume the batch. Other workers' claims and young marks are skipped. Those waits
+// are the worker's own. A count of the issue starts its retries anew, and so does a list that holds
+// every issue owed and not that one, which forgets it.
 func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	var pass BacklinkPass
 	for {
@@ -396,6 +392,10 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	}
 	batch := w.countBatchSize()
 	listed := batch + len(w.cut)
+	held := backlinkHeldIssues.Load()
+	if held != nil {
+		listed += len(*held)
+	}
 	rows, err := w.Pool.Query(ctx, `
 		select o.issue_key,
 			(select pg_catalog.min(m.marked_at) from public.issue_backlink_issue_marks_of($1, o.issue_key) m),
@@ -424,6 +424,8 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 		case w.cut[issue.key] != nil:
 			listedCut[issue.key] = true
 			cut = append(cut, issue)
+		case held != nil && (*held)[issue.key]:
+			pass.Skipped++
 		case len(others) < batch:
 			others = append(others, issue)
 		}
@@ -652,9 +654,6 @@ func (w *BacklinkWorker) boundCut(err error, issue string, began time.Time) bool
 	return true
 }
 
-// statementTimedOut says whether err ended a statement at its statement_timeout: SQLSTATE 57014,
-// which a cancel by request (pg_cancel_backend, or the cancel pgx sends for an ended context) also
-// raises, so the message tells the two apart.
 func statementTimedOut(err error) bool {
 	state := store.ReadSQLState(err)
 	return state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")

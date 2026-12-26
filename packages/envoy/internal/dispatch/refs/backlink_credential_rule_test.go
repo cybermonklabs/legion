@@ -1178,7 +1178,6 @@ func TestAnEditToAReachedFunctionChangesTheCredentialRule(t *testing.T) {
 		"\treturn author{}, false\n", "\treturn author{Kind: authorService}, false\n")); edited == base {
 		t.Errorf("a statement changed in provedAuthor left the credential rule %s", base)
 	}
-	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("control", func(t *testing.T) {
 		if commented := credentialRuleOf(t, credentialRuleOverlay(t, nil, author,
 			"\treturn author{}, false\n", "\t// A comment the rule does not run.\n\treturn author{}, false\n")); commented != base {

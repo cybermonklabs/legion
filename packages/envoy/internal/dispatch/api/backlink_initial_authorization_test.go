@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -154,6 +155,140 @@ func TestAnAccessChangeStopsAQueuedFirstBacklinkFrame(t *testing.T) {
 				return
 			}
 			requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame"), "b", target, want)
+		})
+	}
+}
+
+func TestAnAccessChangeStopsAQueuedBacklinkNotice(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		reader string
+	}{
+		{name: "revoked", reader: "alice"},
+		{name: "retained", reader: "bob"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			notices := newNoticeHub(database)
+			gate := storetest.NewStatementGate()
+			rig := newBacklinkRelayRig(t, testServerOptions{
+				store: tracePublicSocketStore(t, database, gate), notices: notices.hub,
+				liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+			})
+			createReferenceAPIProject(t, rig.handler, "ACME")
+			target := rig.issue(t, "ACME", "Counted target", nil)
+			rig.settle(t)
+			invalidated := make(chan struct{}, 1)
+			notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(invalidated) })
+			notices.run(t)
+
+			writer := newIdleWriterHold(t)
+			rig.served.liveWriterBeforePick = writer.beforePick
+			writer.holdNext()
+			client := rig.dialBuild(t, "dev", asUser(row.reader))
+			writer.waitHeld(t)
+			socket := rig.sockets(t, 1)[0]
+			client.send(t, backlinkSubscribe(t, "b", target))
+			testwait.Eventually(t, "the first frame to queue behind the held writer", func() bool {
+				return len(socket.stream) > 0
+			})
+			writer.holdNext()
+			writer.release()
+			requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame"), "b", target,
+				storedCount(t, rig.handler, target, row.reader))
+			writer.waitHeld(t)
+			rig.listening(t)
+			rig.scans(t, 1)
+
+			rig.recount(t, target)
+			testwait.Eventually(t, "the second frame to queue behind the held writer", func() bool {
+				return len(socket.stream) > 0
+			})
+			rig.makePrivate(t, "ACME", "bob")
+			testwait.Receive(t, "the access notice to invalidate the queued second frame", invalidated)
+			rechecking, proceed := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(proceed) })
+			testcleanup.Add(t, release)
+			gate.Arm(func(query pgx.TraceQueryStartData) bool {
+				return query.SQL == "select "+access.IssueProjectClause("$1::text", "$2")
+			}, func(context.Context, *pgx.Conn) {
+				close(rechecking)
+				<-proceed
+			})
+			writer.release()
+			testwait.UntilBeforeAnswer(t, "the queued notice's fresh access check", "the socket", client.frames, func() (bool, bool) {
+				select {
+				case <-rechecking:
+					return true, true
+				default:
+					return false, false
+				}
+			})
+			release()
+
+			if row.reader == "alice" {
+				client.refusal(t, "b", apicode.NotFound.V1Name())
+				rig.subscriptions(t, 0)
+				return
+			}
+			requireBacklinkFrame(t, client.backlinkMembers(t, "the owed notice after access is checked again"), "b", target, "")
+			rig.recount(t, target)
+			requireBacklinkFrame(t, client.backlinkMembers(t, "the next count's notice"), "b", target, "")
+		})
+	}
+}
+
+func TestABacklinkNoticeRejectsAccessResolvedBeforeInvalidation(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		reader string
+	}{
+		{name: "revoked", reader: "alice"},
+		{name: "retained", reader: "bob"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			notices := newNoticeHub(database)
+			gate := storetest.NewStatementGate()
+			rig := newBacklinkRelayRig(t, testServerOptions{
+				store: tracePublicSocketStore(t, database, gate), notices: notices.hub,
+				liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+			})
+			createReferenceAPIProject(t, rig.handler, "ACME")
+			target := rig.issue(t, "ACME", "Counted target", nil)
+			rig.settle(t)
+			invalidated := make(chan struct{}, 1)
+			notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(invalidated) })
+			notices.run(t)
+			client := rig.dialBuild(t, "dev", asUser(row.reader))
+			client.subscribeBacklink(t, "b", target)
+			rig.listening(t)
+			rig.scans(t, 1)
+
+			resolved, proceed := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(proceed) })
+			testcleanup.Add(t, release)
+			gate.Arm(func(query pgx.TraceQueryStartData) bool {
+				return query.SQL == "select "+access.IssueProjectClause("$1::text", "$2")
+			}, func(context.Context, *pgx.Conn) {
+				close(resolved)
+				<-proceed
+			})
+			rig.recount(t, target)
+			testwait.Receive(t, "the notice's access check after its viewer was resolved", resolved)
+			rig.makePrivate(t, "ACME", "bob")
+			testwait.Receive(t, "the access notice to invalidate the resolved viewer", invalidated)
+			release()
+
+			if row.reader == "alice" {
+				client.refusal(t, "b", apicode.NotFound.V1Name())
+				return
+			}
+			requireBacklinkFrame(t, client.backlinkMembers(t, "the notice after access is resolved again"), "b", target, "")
 		})
 	}
 }

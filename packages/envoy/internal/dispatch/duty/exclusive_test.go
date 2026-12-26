@@ -323,6 +323,79 @@ func TestExclusiveAttemptLeavesThePeriodUnservedWhenThePassIsIncomplete(t *testi
 	}
 }
 
+func TestExclusiveAttemptForPeriodRetainsCompletionAfterThePeriodWriteFails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	const name, key, period = "record-retry", "record-retry/definition", time.Hour
+	if _, err := database.Pool.Exec(ctx, `alter table duty_passes add constraint refuse_completion check (false) not valid`); err != nil {
+		t.Fatalf("refuse completion records: %v", err)
+	}
+	remaining := []string{"prefix", "suffix"}
+	var finished []string
+	passes := 0
+	pass := func(ctx context.Context) bool {
+		passes++
+		if held, err := duty.LeaseHeld(ctx, database.Pool, name); err != nil || !held {
+			t.Errorf("completion attempt holds the lease = %t, %v; want true", held, err)
+		}
+		finished = append(finished, remaining...)
+		remaining = nil
+		return true
+	}
+	attempt := func() duty.Outcome {
+		return duty.ExclusiveAttemptForPeriod(ctx, nil, leases, name, key, tickDue, period, pass)
+	}
+	requireServed := func(want bool) {
+		t.Helper()
+		if served, err := duty.PeriodServed(ctx, database.Pool, key, tickDue, period); err != nil || served != want {
+			t.Fatalf("completion record reads served = %t, %v; want %t", served, err, want)
+		}
+	}
+	if got := attempt(); got != duty.RecordFailed {
+		t.Fatalf("completed work whose period write failed = %v, want RecordFailed", got)
+	}
+	requireServed(false)
+	if !tryLeaseAfterBound(t, ctx, database, name) {
+		t.Fatal("the failed completion record retained the lease after the attempt returned")
+	}
+	if passes != 1 || strings.Join(finished, ",") != "prefix,suffix" {
+		t.Fatalf("failed record followed %d callbacks and finished %q, want one callback and both work items", passes, finished)
+	}
+	if _, err := database.Pool.Exec(ctx, `alter table duty_passes drop constraint refuse_completion`); err != nil {
+		t.Fatalf("allow completion records: %v", err)
+	}
+	if got := attempt(); got != duty.Ran {
+		t.Fatalf("completion retry = %v, want Ran", got)
+	}
+	requireServed(true)
+	if passes != 2 || strings.Join(finished, ",") != "prefix,suffix" {
+		t.Errorf("completion retry used %d callbacks and finished %q, want two callbacks without repeating work", passes, finished)
+	}
+	if got := attempt(); got != duty.AlreadyServed || passes != 2 {
+		t.Errorf("recorded completion = %v after %d callbacks, want AlreadyServed after two", got, passes)
+	}
+}
+
+func TestExclusiveReportsACompletedPassWhenThePeriodWriteFails(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	const name, period = "boolean-record-failure", time.Hour
+	if _, err := database.Pool.Exec(ctx, `alter table duty_passes add constraint refuse_completion check (false) not valid`); err != nil {
+		t.Fatalf("refuse completion records: %v", err)
+	}
+	ran := false
+	if !duty.Exclusive(ctx, nil, leases, name, tickDue, period, func(context.Context) { ran = true }) || !ran {
+		t.Error("the boolean API reported a completed callback as not run after its period write failed")
+	}
+	if served, err := duty.PeriodServed(ctx, database.Pool, name, tickDue, period); err != nil || served {
+		t.Errorf("failed completion record reads served = %t, %v; want false", served, err)
+	}
+}
+
 func TestExclusiveAttemptReportsALeaseAnotherCallerHoldsAsNotRun(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

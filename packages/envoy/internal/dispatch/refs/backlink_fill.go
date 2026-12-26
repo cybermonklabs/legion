@@ -310,10 +310,6 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 	return round, nil
 }
 
-// fillOrder is the round's list of issues: the ranked issues in their order, then the first of
-// those whose count the count's statement bound ended in an earlier round and whose retry is due,
-// which it answers too. It leaves out each other such issue, whose retry is not yet due or which a
-// later round tries (cutDue), and forgets each the rank no longer holds.
 func (w *BacklinkWorker) fillOrder(issues []backlinkFillIssue, round *backlinkFillRound) ([]backlinkFillIssue, string) {
 	if len(w.cut) == 0 {
 		return issues, ""
