@@ -118,7 +118,13 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       await frame.getByRole("button", { name: "Tab two" }).click();
       await expect(frame.locator("#ready")).toHaveText("Tab two shown");
       await expect
-        .poll(() => page.frames().find((entry) => entry.url().includes(file.id))?.url() ?? "")
+        .poll(
+          () =>
+            page
+              .frames()
+              .find((entry) => entry.url().includes(file.id))
+              ?.url() ?? ""
+        )
         .toContain("#tab=two");
       stage("frame ready and tab switched");
 
@@ -237,12 +243,14 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       stage("parent CSV control observed");
 
       // The version endpoint is an attachment, so an equally sandboxed frame cannot draw it.
+      stage("starting attachment API control");
       const attachment = await page.request.get(versionPath(file));
       expect(attachment.status()).toBe(200);
       expect(attachment.headers()["content-disposition"]).toMatch(/^attachment;/);
       expect(await attachment.text()).toBe(
         fixtureText("dashboard-interactions.html").replaceAll("__RECORDER__", recorder.origin)
       );
+      stage("attachment API control checked");
       await page.evaluate((src) => {
         const control = document.createElement("iframe");
         control.title = "attachment control";
@@ -250,8 +258,12 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
         control.src = src;
         document.body.append(control);
       }, versionPath(file));
+      stage("attachment iframe appended");
       await sleep(5_000);
-      await expect(page.frameLocator('iframe[title="attachment control"]').locator("#ready")).toHaveCount(0);
+      stage("attachment wait completed");
+      await expect(
+        page.frameLocator('iframe[title="attachment control"]').locator("#ready")
+      ).toHaveCount(0);
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
       stage("attachment frame control observed");
     });
@@ -270,8 +282,14 @@ test("a sandboxed page cannot see the parent's synthetic canaries @firefox @webk
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Sandbox canaries" });
   const canaries = syntheticCanaries();
+  const canaryHTML = fixtureText("sandbox-canary.html")
+    .replaceAll("__PARENT_MARKER_ID__", canaries.parentMarkerId)
+    .replaceAll("__COOKIE_NAME__", canaries.cookieName)
+    .replaceAll("__COOKIE_VALUE__", canaries.cookieValue)
+    .replaceAll("__STORAGE_KEY__", canaries.storageKey)
+    .replaceAll("__STORAGE_VALUE__", canaries.storageValue);
   const uploaded = await uploadIssueFile(issue.key, {
-    bytes: new TextEncoder().encode(fixtureText("sandbox-canary.html")),
+    bytes: new TextEncoder().encode(canaryHTML),
     contentType: "text/html",
     name: "sandbox-canary.html",
   });
@@ -316,7 +334,10 @@ test("project and conversation file pages draw their own HTML @firefox @webkit",
   const bytes = Buffer.from(fixtureText("dashboard.html"), "utf8");
   const answer = await page.request.post("/api/v1/projects/CORE/artifacts", {
     headers: { Origin: dashboardOrigin },
-    multipart: { file: { buffer: bytes, mimeType: "text/html", name: "project.html" }, name: "project.html" },
+    multipart: {
+      file: { buffer: bytes, mimeType: "text/html", name: "project.html" },
+      name: "project.html",
+    },
   });
   expect(answer.status(), await answer.text()).toBe(201);
   const uploaded: ArtifactUploadResponse = await answer.json();
@@ -324,7 +345,10 @@ test("project and conversation file pages draw their own HTML @firefox @webkit",
   const projectFrame = page.frameLocator('iframe[title="project.html"]');
   await expect(projectFrame.locator("#ready")).toHaveText("Dashboard ready");
   await expect(projectFrame.locator("#parent-access")).toHaveText("blocked");
-  await expect(page.locator('iframe[title="project.html"]')).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(page.locator('iframe[title="project.html"]')).toHaveAttribute(
+    "sandbox",
+    "allow-scripts"
+  );
 
   await setLiveSessions([{ session_id: sessionIds.planner, title: "Planner" }]);
   const conversation = await uploadAgentFile(sessionIds.planner, {
@@ -336,7 +360,10 @@ test("project and conversation file pages draw their own HTML @firefox @webkit",
   const agentFrame = page.frameLocator('iframe[title="conversation.html"]');
   await expect(agentFrame.locator("#ready")).toHaveText("Dashboard ready");
   await expect(agentFrame.locator("#parent-access")).toHaveText("blocked");
-  await expect(page.locator('iframe[title="conversation.html"]')).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(page.locator('iframe[title="conversation.html"]')).toHaveAttribute(
+    "sandbox",
+    "allow-scripts"
+  );
 });
 
 // Each engine navigates the selected file version inside its own frame.
@@ -428,7 +455,9 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
           observations.push(`console page=${label} ${message.type()}: ${message.text()}`);
         }
       });
-      target.on("pageerror", (error) => observations.push(`pageerror page=${label}: ${error.message}`));
+      target.on("pageerror", (error) =>
+        observations.push(`pageerror page=${label}: ${error.message}`)
+      );
       target.on("request", (request) => {
         const path = new URL(request.url()).pathname;
         if (path.includes(artifactPath)) {
@@ -449,7 +478,9 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
       target.on("requestfailed", (request) => {
         const path = new URL(request.url()).pathname;
         if (path.includes(artifactPath)) {
-          observations.push(`request failed page=${label} path=${path}: ${request.failure()?.errorText ?? "unknown"}`);
+          observations.push(
+            `request failed page=${label} path=${path}: ${request.failure()?.errorText ?? "unknown"}`
+          );
         }
       });
     };
@@ -464,7 +495,8 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
               path: location.pathname,
               origin: window.origin,
               syntheticReady: document.querySelector("#ready")?.textContent ?? null,
-              syntheticParent: document.querySelector("#synthetic-parent-canary")?.textContent ?? null,
+              syntheticParent:
+                document.querySelector("#synthetic-parent-canary")?.textContent ?? null,
             }));
             return { label, ...state };
           } catch (error) {
@@ -476,9 +508,7 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
     // Verify the real frame's element and response policies before testing the same address in a tab.
     const framedAnswer = page.waitForResponse((response) => {
       const request = response.request();
-      return (
-        new URL(response.url()).pathname === address && request.frame() !== page.mainFrame()
-      );
+      return new URL(response.url()).pathname === address && request.frame() !== page.mainFrame();
     });
     await page.goto(filePage(issue.key, file.slug));
     await expect(page.locator('iframe[title="dashboard.html"]')).toHaveAttribute(
@@ -503,7 +533,10 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
       page.frameLocator('iframe[title="dashboard.html"]').locator("#parent-access")
     ).toHaveText("blocked");
     expect(
-      await page.frameLocator('iframe[title="dashboard.html"]').locator("body").evaluate(() => window.origin)
+      await page
+        .frameLocator('iframe[title="dashboard.html"]')
+        .locator("body")
+        .evaluate(() => window.origin)
     ).toBe("null");
     const applicationControl = await page.evaluate((values) => {
       const marker = document.createElement("div");

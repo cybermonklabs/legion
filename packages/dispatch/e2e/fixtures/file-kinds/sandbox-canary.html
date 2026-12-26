@@ -14,9 +14,9 @@
           document.getElementById(id).textContent = 'blocked';
         }
       }
-      mark('parent', () => parent.document.getElementById('synthetic-parent-canary') !== null);
-      mark('cookie', () => document.cookie.split('; ').includes('probe-canary=1'));
-      mark('storage', () => localStorage.getItem('probe-canary') === 'synthetic');
+      mark('parent', () => parent.document.getElementById('__PARENT_MARKER_ID__') !== null);
+      mark('cookie', () => document.cookie.split('; ').includes('__COOKIE_NAME__=__COOKIE_VALUE__'));
+      mark('storage', () => localStorage.getItem('__STORAGE_KEY__') === '__STORAGE_VALUE__');
       document.getElementById('done').textContent = 'checked';
     </script>
   </body>

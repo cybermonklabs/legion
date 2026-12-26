@@ -15,7 +15,9 @@ export async function startRecordingServer(): Promise<{
   stop(): Promise<void>;
 }> {
   const seen: RecordedRequest[] = [];
-  const linkBody = readFileSync(new URL("./fixtures/file-kinds/link-control.html", import.meta.url));
+  const linkBody = readFileSync(
+    new URL("./fixtures/file-kinds/link-control.html", import.meta.url)
+  );
   const server = createServer((request, response) => {
     const path = request.url ?? "/";
     seen.push({ method: request.method ?? "", path, time: Date.now() });
