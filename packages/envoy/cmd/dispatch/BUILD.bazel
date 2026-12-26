@@ -26,7 +26,9 @@ workspace_sources(name = "tree")
 
 # keep
 EVENT_STORE = [
-    "TestDispatchEventStore",
+    "TestDispatchAppliesTheEventStoreAtBoot",
+    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
+    "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot",
 ]
 
 # keep
@@ -629,6 +631,7 @@ go_test(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
+        "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -900,7 +903,7 @@ go_test_part(
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
     services = [
-        "clickhouse",
+        "clickhouse_before_starting_state",
         "nats_event_store",
         "postgres",
     ],
@@ -1165,16 +1168,6 @@ dispatch_build_test(
         "x86_64",
     ],
     tools = ["bun"],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/merge-bot-runtime/jobs.json",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
 )
 
 # keep

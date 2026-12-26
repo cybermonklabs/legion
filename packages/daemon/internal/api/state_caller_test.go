@@ -910,6 +910,12 @@ func servedShape(want map[string]any, contract int) {
 			delete(admission, "rank")
 		}
 	}
+	if contract < entryNumber(goalCheckContract) {
+		delete(settings, "goal_check_interval_minutes")
+		for _, issue := range want["issues"].(map[string]any) {
+			delete(issue.(map[string]any), "goal")
+		}
+	}
 	if contract < fixAttemptsContract {
 		settings["max_fix_attempts"] = float64(3)
 	}

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "fake",
@@ -9,6 +9,18 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/fake",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/runtime",
+    ],
+)
+
+go_test(
+    name = "fake_test",
+    size = "small",
+    srcs = ["probe_stopped_test.go"],
+    embed = [":fake"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",

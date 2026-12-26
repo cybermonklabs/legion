@@ -1,7 +1,9 @@
 # gazelle:exclude move_fixture.go
 # gazelle:exclude prepush_fixture.go
+# gazelle:exclude legion_dependencies_test.go
 
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load(":harness_boundary.bzl", "harness_boundary_tests")
 
 go_library(
     name = "legion_lib",
@@ -13,10 +15,7 @@ go_library(
         ],
     ),  # keep
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/api:__pkg__",
-    ],  # keep
+    visibility = ["//packages/daemon/internal/api:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/backoff",
@@ -138,7 +137,10 @@ go_binary(
 go_test(
     name = "legion_test",
     size = "medium",
-    srcs = glob(["*_test.go"]),  # keep
+    srcs = glob(
+        ["*_test.go"],
+        exclude = ["legion_dependencies_test.go"],
+    ),  # keep
     args = [
         "-test.parallel=4",
     ],  # keep
@@ -272,6 +274,8 @@ go_test(
     ],
 )
 
+harness_boundary_tests()  # keep
+
 # keep
 exports_files(
     [
@@ -306,7 +310,7 @@ exports_files(
 # keep
 exports_files(
     ["testdata/gh-help/VERSION"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep

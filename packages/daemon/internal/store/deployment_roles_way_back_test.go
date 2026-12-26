@@ -276,11 +276,10 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Reason: "The start of checker on " + issue + " waits for its pod, which was built before the deployment defined checker."}),
 		keeps("a held notice to the controller", issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning,
 			Reason: "escalated"}),
+		keeps("a held notice to the controller of a role of the deployment", issue, record.ControllerNotice{Kind: "held", Role: checker,
+			Phase: phase.Step, Reason: "escalated"}),
 		keeps("a phase-finished notice of a role of the deployment's step", issue, record.Notice{Kind: "phase-finished", Role: checker,
 			Phase: phase.Step, Summary: "The check found nothing the change breaks.", Verdict: "pass"}),
-		keeps("a provider-errors notice to the controller of a role of the deployment", issue, record.ControllerNotice{
-			Kind: record.ProviderErrorsNotice, Role: checker,
-			Reason: "the turns of checker on " + issue + " ended six times in a row in an error the model's provider returned"}),
 		{name: "a catch-up whose tree has two issues at a role's step", keyed: issue, payload: catchUp(atStep), left: catchUp(stripped)},
 		keeps("a catch-up whose tree has no issue at step", issue, catchUp(atNoStep)),
 		{name: "a merge-forward review at step, waiting to retry", keyed: issue, payload: review, left: review, waiting: true},

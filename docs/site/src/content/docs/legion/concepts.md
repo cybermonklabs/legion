@@ -1265,6 +1265,22 @@ architect.
 An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
 runs its tree again as a new generation, from its architect.
 
+## The goal
+
+A root architect's goal is to deliver the approved spec as fast as possible without compromising its goals.
+The goal opens when the root's [design gate](#the-design-gate) first opens on a person's approval of the spec, the moment its architect is told it now owns the work.
+With `gates.design: off` no person approves the spec, so the root has no goal and no goal check.
+Approving a new version changes the goal's spec; writing a draft does not close the goal.
+
+The daemon sends the root architect a `goal-check` notice every `goal_check_interval_minutes` (60 by default), even while the root is verifying without an admission slot.
+The notice links to the spec, the plan Legion runs and `goal-check.md`, where the architect records the outcome.
+`legion state --json` shows the open goal's start and next check under `goal`.
+
+Closing the root ends the timer.
+Parking the root in triage, icebox or backlog, removing its `legion` label, or pausing the project suspends it and discards any waiting goal check.
+When the root is eligible again, the next check is one full interval away; a root that returns to `todo` from backlog waits until its design gate opens again.
+A next change that starts before the root closes leaves its existing check time in place.
+
 ## The production check
 
 Where your project asks for it, the close also waits for a production check:
@@ -1437,8 +1453,15 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 ## Supervision
 
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
-outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
-that. When a phase worker runs out of a budget, its claim fails without holding its task.
+outstanding, prompts it acknowledged without taking a turn or answering, and the times it was
+relaunched for that. A prompt the agent refused, answered busy, or ran no turn for is an answer:
+it charges nothing and ends the run of silent prompts. A turn that starts, a pending task that is
+delivered (a turn took it), and a production check look's report each set both counts back to
+zero. Once `prompt_failure_limit` sends of one task have failed with an answer other than
+a busy answer, the issue's architect is told once for that task with a `worker-stalled` notice,
+and the agent is kept. The count and the notice's mark stay with the task, so a restart neither
+drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a
+phase worker runs out of a budget, its claim fails without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
 the controller for a retry. A root's architect that runs out goes to the controller. The controller

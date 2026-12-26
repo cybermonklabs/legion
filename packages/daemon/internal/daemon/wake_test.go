@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Store, *bytes.Buffer) {
@@ -70,10 +70,9 @@ func TestTheDaemonsDurableStateCallbackCarriesTheFacts(t *testing.T) {
 	hook(held, supervise.StateWorking)
 	hook(held, supervise.StateFailed)
 
-	deadline := time.Now().Add(10 * time.Second)
-	for len(facts.applied()) < 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Eventually(t, "the workflow facts of the claim's ready and its failure", func() bool {
+		return len(facts.applied()) >= 2
+	})
 	if got := facts.applied(); len(got) != 2 || got[0] != "ready" || got[1] != "failed" {
 		t.Fatalf("workflow facts = %v, want the claim's ready and its failure", got)
 	}

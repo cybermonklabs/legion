@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -136,6 +137,11 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, _, err := st.Pause(ctx, store.PauseRequest{Project: "TEST", By: store.PauseActor{Kind: store.PauseByOperator},
 				Reason: "the read fence's test", At: time.Now(),
 				StopRow: func(store.Pause, store.PauseStopClaim) (store.PauseRow, error) { return store.PauseRow{}, nil }})
+			return err
+		},
+		"store Store.ScanConversations": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := st.ScanConversations(ctx, []store.AgentConversation{{Session: "session-1", Project: "TEST", Issue: "TEST-1",
+				Role: "implementer", Token: "legion-test-test-1-implementer", Harness: runtime.BackendOmp, StartedAt: time.Now(), RecordedAt: time.Now()}})
 			return err
 		},
 		"record ReadLineFacts": func(ctx context.Context, tx pgx.Tx) error {
@@ -269,13 +275,11 @@ var silentRefusals = []string{
 	"record Postgres.StopTask",
 	"record Postgres.TakeSignOff",
 	"record Postgres.WithdrawDefect",
-	"store PodRecords.ArmPodBackstop",
 	"store PodRecords.RecordVolumeNotice",
 	"store PodRecords.VolumeNoticeCounts",
 	"store Store.AdvanceControllerPublication",
 	"store Store.ConfirmPodRelease",
 	"store Store.DeclinePodReplacement",
-	"store Store.EndLivePausePodHold",
 	"store Store.EndPauseStop",
 	"store Store.HoldPodReplacement",
 	"store Store.FinishProjectRelease",
@@ -283,9 +287,7 @@ var silentRefusals = []string{
 	"store Store.MintControllerThen",
 	"store Store.RecordPodReplacement",
 	"store Store.RecordProjectRelease",
-	"store Store.ReleaseSuspendedClaim",
 	"store Store.Resume",
-	"store Store.SettleUnrecordedRelease",
 	"store Store.StartKeptPod",
 	"store Store.StartProjectRelease",
 	"store Store.TakeProject",
@@ -314,6 +316,7 @@ var silentEmpty = []string{
 	"record Postgres.OpenRuns",
 	"record Postgres.PhaseEntries",
 	"record Postgres.PhasesOf",
+	"record Postgres.PlanVersionsInUse",
 	"record Postgres.PlansOf",
 	"record Postgres.ProjectionPullRequests",
 	"record Postgres.ProjectClaims",
@@ -337,11 +340,11 @@ var silentEmpty = []string{
 	"record Postgres.TellArchitectsStalled",
 	"record Postgres.TreeLifecycles",
 	"store PodRecords.ClaimByToken",
-	"store PodRecords.ClaimInReleaseByToken",
 	"store Store.GrantClaim",
 	"store Store.IssuesClaims",
 	"store Store.IssuesClaimsTx",
 	"store Store.IssuesReleasedForWait",
+	"store Store.ScanConversations",
 }
 
 func methodCalls(pkg string, receiver any) map[string]readCall {

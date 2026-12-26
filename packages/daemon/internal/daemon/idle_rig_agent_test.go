@@ -39,19 +39,26 @@ const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
 const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
 
 type idleRigRole struct {
-	Claim        string
-	Secret       string
-	Session      string
-	SessionFile  string
-	Registered   int
-	RegisteredAt time.Time
-	Stopping     int
-	Resumes      []string
-	Turns        []idleRigMessage
-	Prompts      []idleRigMessage
-	WirePrompts  []idleRigMessage
-	Messages     []idleRigMessage
-	stopGate     chan struct{}
+	Claim         string
+	Secret        string
+	Session       string
+	SessionFile   string
+	Registered    int
+	RegisteredAt  time.Time
+	Stopping      int
+	Resumes       []string
+	Turns         []idleRigMessage
+	Prompts       []idleRigMessage
+	WirePrompts   []idleRigMessage
+	Messages      []idleRigMessage
+	Registrations []idleRigRegistration
+	stopGate      chan struct{}
+}
+
+type idleRigRegistration struct {
+	Generation uint64
+	Contract   int
+	Agent      []string
 }
 
 type idleRigMessage struct {
@@ -72,6 +79,7 @@ type idleRigPlan struct {
 	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
 	HoldsBeforeEnvoy            bool     `json:"holdsBeforeEnvoy"`
 	HoldTurn                    bool     `json:"holdTurn"`
+	ImageContract               int      `json:"imageContract,omitempty"`
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
 	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
 	WithholdRole                bool     `json:"withholdRole,omitempty"`
@@ -143,6 +151,7 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 	copied.Messages = append([]idleRigMessage(nil), seen.Messages...)
 	copied.Resumes = slices.Clone(seen.Resumes)
 	copied.Turns = slices.Clone(seen.Turns)
+	copied.Registrations = slices.Clone(seen.Registrations)
 	return copied
 }
 
@@ -166,6 +175,8 @@ func (a *idleRigAgents) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/agent/boot-token":
 		a.bootToken(w, r)
+	case "/agent/registering":
+		a.registering(w, r)
 	case "/agent/registered":
 		a.registered(w, r)
 	case "/agent/record":
@@ -204,6 +215,29 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeIdleRigJSON(w, map[string]string{"token": strings.TrimSpace(string(token))})
+}
+
+func (a *idleRigAgents) registering(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Pod, Role  string
+		Generation uint64
+		Contract   int
+		Agent      []string
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	a.mu.Lock()
+	key := idleRigKey(request.Pod, request.Role)
+	seen, ok := a.roles[key]
+	if !ok {
+		seen = &idleRigRole{}
+		a.roles[key] = seen
+	}
+	seen.Registrations = append(seen.Registrations, idleRigRegistration{Generation: request.Generation, Contract: request.Contract, Agent: request.Agent})
+	a.mu.Unlock()
+	writeIdleRigJSON(w, map[string]string{})
 }
 
 func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
@@ -407,6 +441,7 @@ type idleRigRoleProcess struct {
 	tokenFile      string
 	resume         string
 	daemonDeadline time.Time
+	agent          []string
 
 	boot        string
 	connMu      sync.Mutex
@@ -487,6 +522,9 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 		case "--resume":
 			p.resume = argv[i+1]
 		}
+	}
+	if at := slices.Index(argv, "--"); at >= 0 {
+		p.agent = argv[at+1:]
 	}
 	switch {
 	case p.pod == "" || p.role == "":
@@ -841,11 +879,20 @@ func (p *idleRigRoleProcess) reply(msg *nats.Msg, word string) {
 }
 
 func (p *idleRigRoleProcess) register(bootToken string) error {
+	contract, err := p.pluginContract()
+	if err != nil {
+		return err
+	}
+	if err := p.post(p.rig+"/agent/registering", map[string]any{
+		"pod": p.pod, "role": p.role, "generation": p.generation, "contract": contract, "agent": p.agent,
+	}, nil); err != nil {
+		return err
+	}
 	sessionFile := p.sessionFile
 	var answer claim.RegisterResponse
 	if err := p.postDaemon(p.daemon+"/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: p.session, OmpSessionFile: sessionFile,
-		AgentID: "idle-rig-agent", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "idle-rig-agent", PluginContract: contract,
 	}, &answer); err != nil {
 		return fmt.Errorf("register: %w", err)
 	}
@@ -854,6 +901,28 @@ func (p *idleRigRoleProcess) register(bootToken string) error {
 		"pod": p.pod, "role": p.role, "claim": string(p.claimToken), "secret": p.secret,
 		"session": p.session, "sessionFile": sessionFile, "resume": p.resume,
 	}, nil)
+}
+
+const idleRigImagePiLegion = "/opt/legion/pi-legion"
+
+func (p *idleRigRoleProcess) pluginContract() (int, error) {
+	loaded := ""
+	for i := 0; i+1 < len(p.agent); i++ {
+		if p.agent[i] == "--extension" && strings.HasSuffix(p.agent[i+1], "/pi-legion") {
+			loaded = p.agent[i+1]
+		}
+	}
+	if loaded != idleRigImagePiLegion {
+		return api.DaemonAPIVersion(), nil
+	}
+	plan, err := p.plan()
+	if err != nil {
+		return 0, err
+	}
+	if plan.ImageContract != 0 {
+		return plan.ImageContract, nil
+	}
+	return api.DaemonAPIVersion(), nil
 }
 
 func (p *idleRigRoleProcess) plan() (idleRigPlan, error) {

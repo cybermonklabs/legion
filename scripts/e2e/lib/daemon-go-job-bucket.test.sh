@@ -5,7 +5,7 @@ lib=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 e2e=$(cd -- "$lib/.." && pwd -P)
 scratch=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/daemon-go-job-bucket.XXXXXXXX")
 scratch=$(cd -- "$scratch" && pwd -P)
-trap 'rm -rf -- "$scratch"' EXIT
+trap 'chmod -R u+w -- "$scratch" 2>/dev/null; rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/bin" "$scratch/tmp" "$scratch/gcs"
 failed=0
 
@@ -124,8 +124,12 @@ BASH
 cat >"$scratch/bin/bazel" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "$*" >>"$FAKE_GCS/bazel"
 for arg in "$@"; do
   if [[ $arg == --query_file=* ]]; then query=${arg#*=}; fi
+  if [[ $arg == --output_base=* ]]; then
+    mkdir -p "${arg#*=}/external/repo" && : >"${arg#*=}/external/repo/BUILD.bazel" && chmod a-w "${arg#*=}/external/repo"
+  fi
 done
 [[ $(<"$query") == *'//mod:*'*'labels(service,'*'//bazel/postgres:server_pg_stat'* ]]
 jq -cn --arg service "${FIXTURE_SERVICE_LABEL:-//mod:stats_service}" '{
@@ -149,22 +153,21 @@ jj_bytes=$scratch/jj
 printf 'jj build\n' >"$jj_bytes"
 jj_digest=$(sha256sum <"$jj_bytes" | cut -d ' ' -f1)
 repo=$scratch/repo
-mkdir -p "$repo/scripts/e2e/lib" "$repo/.github/scripts/ci-targets" "$repo/.github/actions/install-strace" \
-  "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
+mkdir -p "$repo/scripts/e2e/lib" "$repo/.github/scripts" "$repo/bazel/tools/prepush-strace" \
+  "$repo/bazel/go" "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
 cp "$e2e/daemon-go-job.sh" "$e2e/daemon-go-job.yaml" "$repo/scripts/e2e/"
 cp "$lib/daemon-go-job-bazel.py" "$repo/scripts/e2e/lib/"
 for tool in daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
   daemon-go-job-fixtures.py daemon_go_job_test_selection.py daemon-go-job-envoy.py; do
   : >"$repo/scripts/e2e/lib/$tool"
 done
-: >"$repo/.github/scripts/go_name_lists.py"
-: >"$repo/.github/scripts/go_build_tags.py"
-: >"$repo/.github/scripts/ci-targets/targets.py"
+: >"$repo/bazel/go/go_name_lists.py"
+: >"$repo/bazel/go/go_build_tags.py"
 : >"$repo/bazel/bazel_patterns.py"
 : >"$repo/packages/envoy/scripts/database-skips.sh"
 printf '#!/usr/bin/env bash\necho "postgres -c fsync=off"\n' >"$repo/.github/scripts/postgres-service-settings.sh"
 chmod +x "$repo/.github/scripts/postgres-service-settings.sh"
-cat >"$repo/.github/actions/install-strace/install.sh" <<STUB
+cat >"$repo/bazel/tools/prepush-strace/install.sh" <<STUB
 #!/usr/bin/env bash
 [ "\$1" = --identity ] && echo "inputs=$inputs"
 STUB
@@ -219,6 +222,17 @@ print(json.dumps({"input": env["INPUT"], "output": env["OUTPUT"],
                   "cluster": annotations.get("example.test/cluster"), "elsewhere": elsewhere}))' "$1"
 }
 
+query_trace() {
+  local calls first second
+  calls=$(wc -l <"$FAKE_GCS/bazel")
+  [ "$calls" = 1 ] || { printf '%s Bazel calls' "$calls"; return; }
+  read -r first second _ <"$FAKE_GCS/bazel"
+  [[ $first == --batch && $second == "--output_base=$scratch/tmp/daemon-go-job."*/bazel ]] || { printf 'startup options: %s %s' "$first" "$second"; return; }
+  [ ! -e "${second#--output_base=}" ] || { printf 'kept %s' "${second#--output_base=}"; return; }
+  printf 'batch, output base removed'
+}
+
+: >"$FAKE_GCS/bazel"
 render worker '{"cluster": "worker-a", "bucket": "example-central", "account": "stager@example.test"}'
 expect 'a worker: the client renders the Job' "$status" 0
 facts=$(job_facts "$scratch/worker/job.yaml")
@@ -229,13 +243,18 @@ expect 'a worker: no other part of the Job names a cluster' "$(jq -c .elsewhere 
 expect 'a worker: ordinary and timed pg_stat tests render in separate steps' \
   "$(jq -c '[.steps[] | [.packages, .tests, (.database // "postgres")]]' "$scratch/worker/config.json")" \
   '[[["."],["TestA"],"postgres"],[["."],["TestStats"],"pg_stat"]]'
+expect 'a clean checkout at --ref: the Bazel query runs in batch mode, in an output base that the client removes' \
+  "$(query_trace)" 'batch, output base removed'
 
+: >"$FAKE_GCS/bazel"
 FIXTURE_SERVICE_LABEL=//mod:missing_service render missing-service null
 expect 'a timed test whose service rule is missing: the client refuses' "$status" 2
 expect 'a timed test whose service rule is missing: the refusal names the missing label' \
   "$(grep -c '//mod:stats: missing its evaluated service rule: .*//mod:missing_service' "$scratch/missing-service.log")" 1
 expect 'a timed test whose service rule is missing: no manifest renders' \
   "$(test ! -f "$scratch/missing-service/job.yaml" && echo absent || echo present)" absent
+expect 'a timed test whose service rule is missing: the client removes the Bazel query'"'"'s output base' \
+  "$(query_trace)" 'batch, output base removed'
 
 render settings null
 expect 'no worker: the client renders the Job' "$status" 0

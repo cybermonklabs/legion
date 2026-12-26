@@ -466,6 +466,7 @@ type Issue struct {
 	QuietHours            *float64                       `json:"quietHours,omitempty"`
 	Assignments           []AssignmentView               `json:"assignments,omitempty"`
 	CloseWait             *CloseWaitView                 `json:"closeWait,omitempty"`
+	Goal                  *GoalView                      `json:"goal,omitempty"`
 	BranchRefused         *BranchRefusedView             `json:"branchRefused,omitempty"`
 	ClaimLeft             *ClaimLeftView                 `json:"claimLeft,omitempty"`
 	CompletionPhase       phase.Phase                    `json:"completionPhase,omitempty"`
@@ -530,6 +531,11 @@ type BranchRefusedView struct {
 	Kind   string    `json:"kind"`
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at"`
+}
+
+type GoalView struct {
+	OpenedAt    time.Time `json:"openedAt"`
+	NextCheckAt time.Time `json:"nextCheckAt"`
 }
 
 type CloseWaitView struct {

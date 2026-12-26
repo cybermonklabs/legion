@@ -186,14 +186,8 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
-// .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
-// parent of the commit the run tests. In the merge queue it is the merge base of the group's head
-// with main, not the head of the entry ahead, so the comparison covers every entry included
-// between that base and the group's head. On the bypass check's run at main's tip
-// (main-bypass-check.yaml, whose push can carry several commits) it is the commit main pointed at
-// before that push, passed as ci.yaml's migration-base input. A dispatch on main that names no base
-// fails the check; on a dispatch of another branch that names none, the base is the branch's merge
-// base with main.
+// Bazel reads the comparison commit from LEGION_BASE_SHA. The Actions job uses the pull
+// request's merge base or the previous main tip on a push.
 //
 // CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
@@ -330,9 +324,33 @@
 // on a committed relation ([cancelWaitQuery]). A relation created by the attempt is
 // not visible to the watch and does not count. Other waits retain their own bounds,
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
-// The watch never cancels another session. A lock granted between its read and cancel
-// can let the cancel interrupt the statement's work instead; a transactional attempt
-// rolls back. A failed watch read leaves the wait under its own bound.
+// The watch never cancels another session. It cancels only a wait that began before the
+// later of the start of the last reading the watch answered with a row and its connection's
+// backend start: the watch sends one reading at a time, each after both, and the runner
+// sends its next statement only after the watch has stopped, so a reading the stop ended
+// never chooses a later statement's wait, however late Postgres runs it. A wait that began
+// after both is cut one or two readings later. These comparisons rest on the server's clock not
+// stepping back: statement_timestamp(), backend_start and waitstart are wall-clock times, and a
+// step back can give a later wait an earlier waitstart. The reading checks the wait again just
+// before it cancels; a lock granted between that check and the cancel can let the cancel interrupt
+// the statement's work instead or, where the runner has already gone on, its next statement,
+// and a transactional attempt rolls back. Each dial the watch makes from the cut on lasts
+// until it connects, fails or the watch stops, so a machine that dials slowly still gets
+// the cancel; each reading that fails before the one that cancels adds its own bound, the
+// close of its connection, the next interval and the dial after it. A cutting reading's own bound
+// is deadlineCancelTimeout, 1 s, where the Locking's Deadline is zero, as in production. A nonzero
+// Deadline bounds it at that Deadline instead, on the wall clock whatever the Locking's Clock,
+// since the reading is a real query, and an unbounded Deadline leaves it none. The Deadline
+// replaces the bounds of the holders' diagnosis ([DiagnoseLockTimeout]) and of a
+// non-transactional migration's settings restore the same way, on the Locking's Clock. Where no
+// reading past the cut sends its query, the wait keeps its own bound.
+// When the runner's statement returns, the watch stops. A cutting reading's query runs
+// detached from the watch's own cancel, so a stop after a fast cancel does not abort the
+// Scan whose row makes the statement's error the cut. The stop lets the reading in flight
+// finish only where its row can still change the error: after a 55P03, whose error reports
+// and diagnoses the wait the watch read last, which may be a later lock of the same
+// statement; or after a 57014 that may be the cut's, before any row has said the backend
+// was signalled. After any other end it ends that reading at once.
 // A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
 // time and ends the retries. A statement timeout without a watch cancellation is not
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,

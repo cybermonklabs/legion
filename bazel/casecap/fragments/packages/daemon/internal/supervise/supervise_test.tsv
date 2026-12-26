@@ -220,7 +220,6 @@
 ["TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume"]	300
 ["TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToTheFirst"]	300
 ["TestAPermanentEnrollmentRefusalWaitsForTheNextHello"]	300
-["TestAPersistentLateRefusalIsChargedAndNotResentOnTheSpot"]	300
 ["TestAPlanReviewRoleRelaunchesAtTheNewReviewHead"]	300
 ["TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask"]	300
 ["TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun"]	300
@@ -241,7 +240,6 @@
 ["TestAPromptResultIsOrderedByItsTurnReport"]	300
 ["TestAPromptResultOfAnEarlierLaunchSettlesNothingOnceTheRelaunchSendsTheTask"]	300
 ["TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFailure"]	300
-["TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo"]	300
 ["TestAPromptedTurnsReportCountsOnceWhicheverSideOfItsResultItArrives"]	300
 ["TestAPromptsNoTurnAnswerTakesBackTheTaskATurnConfirmedWhileItsResendWasInFlight"]	300
 ["TestAPromptsResultEndsTheDoubtItsSendInFlightLeft"]	300
@@ -281,7 +279,6 @@
 ["TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind"]	300
 ["TestARefusedClaimWriteFreesNoNameOfARelease"]	300
 ["TestARefusedMarkOfADeliveredAskPublishesItNoMore"]	300
-["TestARefusedPromptIsChargedAndRetriedAtTheNextSweep"]	300
 ["TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold"]	300
 ["TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing"]	300
 ["TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing"]	300
@@ -381,7 +378,6 @@
 ["TestAReplayedRefusalLeavesATaskItsConnectionSentBeforeItsHello"]	300
 ["TestAReplayedRefusalLeavesATaskThisConnectionReSent"]	300
 ["TestAReplayedRefusalLeavesTheReSendUnderItsIdUnanswered"]	300
-["TestAReplayedRefusalOfAnUnconfirmedTaskKeepsItsWait"]	300
 ["TestAReplayedRefusalOfAnotherDeliveryLeavesAConfirmedTask"]	300
 ["TestAReplayedRefusalOfTheLostResendLeavesTheEarlierMark"]	300
 ["TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet"]	300
@@ -643,8 +639,6 @@
 ["TestAnAcknowledgementThatLandsUnderTheCompactionIsTheTaskSent"]	300
 ["TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog"]	300
 ["TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit"]	300
-["TestAnAgentThatRefusesEveryPromptRunsOutOfItsBudget"]	300
-["TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired"]	300
 ["TestAnAliveSweepSendsAWaitingDelivery"]	300
 ["TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt"]	300
 ["TestAnAnswerToAGivenUpPromptNeitherMovesNorChargesTheTask"]	300
@@ -713,7 +707,6 @@
 ["TestAnOperatorsTaskIsPromptedWhileTheRootHasNoArchitectToHearOne"]	300
 ["TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume"]	300
 ["TestAnOrdinaryUpdateCannotEraseACommittedRetirement"]	300
-["TestAnOutcomeThePolicyDoesNotKnowIsCharged"]	300
 ["TestAnOwedDeathDecisionLeavesNoUndoOfATurnCloseItNeverWrote"]	300
 ["TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase"]	300
 ["TestAnOwedRetirementKeepsTheNewRegisteredSession"]	300

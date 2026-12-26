@@ -705,7 +705,7 @@ func fillTable(t *builder) {
 	t.ignore(onAcked, noSend, unready...)
 	t.ignore(onAcked, noSend, gone...)
 
-	t.row(onRefused, "the prompt was refused (charged, unless the agent is in a turn of its own, which records the claim working) or lost (not charged): re-queue it", refused,
+	t.row(onRefused, "the prompt was refused (an answer, charged nothing; a turn of the agent's own records the claim working) or lost: re-queue it", refused,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onRefused, noSend, unready...)
 	t.ignore(onRefused, noSend, gone...)
@@ -977,6 +977,7 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
 			return err
 		}
+		m.tellAnsweredFailures(ctx)
 		if m.claim.State == StateWorking {
 			return m.askTurnOver(ctx, ev)
 		}
@@ -1185,9 +1186,7 @@ func refused(m *Machine, ctx context.Context, ev Event) (err error) {
 	default:
 		args = append(args, "outcome", string(outcome))
 	}
-	p.SendFailures++
-	p.LastSendFailureAt = m.deps.Clock.Now()
-	p.LastSendError = m.logFarSideError(ctx, level, msg, r.Err, args...)
+	p.failedSend(m.deps.Clock.Now(), m.logFarSideError(ctx, level, msg, r.Err, args...))
 	var written error
 	if untold || handshakeMoved {
 		written = m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
@@ -1196,19 +1195,25 @@ func refused(m *Machine, ctx context.Context, ev Event) (err error) {
 	}
 	if written != nil {
 		m.carryTakeBack(cleared)
-		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again and the charge goes on",
+		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again",
 			"delivery", r.DeliveryID, "error", written)
 	}
-	if err := m.chargePrompt(ctx, outcome); err != nil {
-		return err
+	if !agentAnswered(outcome) {
+		if resend {
+			return m.sendPending(ctx)
+		}
+		return nil
 	}
-	if outcome == runtime.OutcomeAgentBusy {
-		return m.recordBusyTurn(ctx)
+	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
+	a.failed = outcome != runtime.OutcomeAgentBusy
+	var turn error
+	if !a.failed {
+		turn = m.recordBusyTurn(ctx)
 	}
-	if resend && (outcome == runtime.OutcomeTransportLost || outcome == runtime.OutcomeWorkerEventUnavailable) {
-		return m.sendPending(ctx)
+	if repeat {
+		return turn
 	}
-	return nil
+	return errors.Join(turn, m.settleAnswer(ctx, a))
 }
 
 var laneUnavailable = storeFailureLines{
@@ -1216,44 +1221,57 @@ var laneUnavailable = storeFailureLines{
 	stopped: "supervise: the daemon's stop cut short the record of the prompt on the worker lane; the prompt was never sent and the delivery waits",
 }
 
-func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (bool, error) {
-	p := m.claim.Pending
+func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal, a taskAnswer, outcome runtime.Outcome) (bool, error) {
 	held := m.refusesHeldSend(r)
+	late := a
+	late.why = "refused: " + r.Error
 	switch {
 	case !held && r.Unanswered:
-		return true, m.unansweredRefused(ctx, r)
+		return true, m.unansweredRefused(ctx, r, a)
 	case !held && m.answersAnotherSend(r):
 		m.log.Info("supervise: a late refusal names another send of the task than the one acknowledged last; that send's mark and wait stand",
 			"delivery", r.DeliveryID, "send", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
 		if m.waitedOut.request == r.SendID {
 			m.waitedOut = waitedOut{}
 		}
-		return true, nil
+		return true, m.settleAnswer(ctx, late)
 	case m.takesBackConfirmed(r):
 		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
 			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
 		m.answered(r.DeliveryID)
 		err := m.takeBackPending(ctx, taskUnread)
 		m.disownTurn()
-		return true, err
+		return true, errors.Join(err, m.settleAnswer(ctx, late))
 	case !held && m.waitedOutOf(r.DeliveryID):
-		return true, m.waitedOutAnswer(ctx, r.DeliveryID, taskUnread, m.agentRefusalOutcome(ctx, r.Outcome), "refused: "+r.Error)
+		return true, m.waitedOutAnswer(ctx, a, taskUnread, outcome, "refused: "+r.Error)
 	case !held && m.answersAnEarlierSend(r):
-		m.log.Warn("supervise: a refused prompt had marked the task as read; the mark is cleared",
-			"delivery", r.DeliveryID, "unawaited", r.unawaited(), "outcome", string(r.Outcome), "error", r.Error)
-		if _, awaiting := m.timers[TimerTurn]; awaiting && r.DeliveryID == p.ID && m.agentRefusalOutcome(ctx, r.Outcome) == runtime.OutcomeAgentBusy {
-			m.answeredBusy = p.ID
-		}
-		return true, m.markUnread(ctx)
+		return true, m.earlierSendRefused(ctx, r, late)
 	}
 	return false, nil
 }
 
-func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal) error {
+func (m *Machine) earlierSendRefused(ctx context.Context, r StreamLateRefusal, a taskAnswer) error {
+	p := m.claim.Pending
+	if a.failed && m.answersOutstanding(a) {
+		m.log.Warn("supervise: a replayed refusal answers the acknowledged prompt whose turn the daemon waits for; it is an answer, and the task waits for the next send",
+			"delivery", r.DeliveryID, "send", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
+		m.answered(r.DeliveryID)
+		a.why = ""
+		return m.promptAnswered(ctx, taskUnread, r.Error, a)
+	}
+	if _, awaiting := m.timers[TimerTurn]; awaiting && r.DeliveryID == p.ID && !a.failed {
+		m.answeredBusy = p.ID
+	}
+	m.log.Warn("supervise: a refused prompt had marked the task as read; the mark is cleared",
+		"delivery", r.DeliveryID, "unawaited", r.unawaited(), "outcome", string(r.Outcome), "error", r.Error)
+	return errors.Join(m.markUnread(ctx), m.settleAnswer(ctx, a))
+}
+
+func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal, a taskAnswer) error {
 	mark := m.unansweredPrompt
 	if mark.delivery == r.DeliveryID {
 		if r.SendID != "" && mark.request != "" && r.SendID != mark.request {
-			return nil
+			return m.settleAnswer(ctx, a)
 		}
 		m.unansweredPrompt = unansweredSend{}
 	}
@@ -1263,14 +1281,14 @@ func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal) er
 	if !doubted {
 		m.log.Info("supervise: the agent refused a prompt after its send's wait ran out; no turn is taken for it",
 			"delivery", r.DeliveryID, "send", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
-		return nil
+		return m.settleAnswer(ctx, a)
 	}
 	m.log.Warn("supervise: the agent refused a prompt after its send's wait ran out; the turn taken for it was not its own, and the task goes back unread",
 		"delivery", r.DeliveryID, "send", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
 	m.answered(r.DeliveryID)
 	err := m.takeBackPending(ctx, taskUnread)
 	m.disownTurn()
-	return err
+	return errors.Join(err, m.settleAnswer(ctx, a))
 }
 
 func (m *Machine) takesBackConfirmed(r StreamLateRefusal) bool {
@@ -1323,34 +1341,43 @@ func restoredPrompts(p *Delivery) sentPrompts {
 
 func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(StreamLateRefusal)
-	if done, err := refusedElsewhere(m, ctx, r); done {
+	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
+	if repeat {
+		return nil
+	}
+	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
+	a.failed = outcome != runtime.OutcomeAgentBusy
+	if done, err := refusedElsewhere(m, ctx, r, a, outcome); done {
 		return err
 	}
 	m.log.Warn("supervise: a prompt was refused while no process can be prompted; the task goes back unread",
 		"delivery", r.DeliveryID, "state", string(m.claim.State), "outcome", string(r.Outcome), "error", r.Error)
 	m.answered(r.DeliveryID)
-	return m.takeBackPending(ctx, taskUnread)
+	a.why = "refused: " + r.Error
+	return errors.Join(m.takeBackPending(ctx, taskUnread), m.settleAnswer(ctx, a))
 }
 
 func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(StreamLateRefusal)
-	earlier := m.answersAnEarlierSend(r) || m.readSend(r)
-	if send := m.send; send != nil && send.id == r.DeliveryID && !earlier {
-		send.resulted = true
+	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
+	if repeat {
+		return nil
 	}
-	if done, err := refusedElsewhere(m, ctx, r); done {
+	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
+	a.failed = outcome != runtime.OutcomeAgentBusy
+	m.noteSendAnswered(a, m.answersAnEarlierSend(r) || m.readSend(r))
+	if done, err := refusedElsewhere(m, ctx, r, a, outcome); done {
 		return err
 	}
 	m.answered(r.DeliveryID)
-	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
-	if outcome != runtime.OutcomeAgentBusy {
-		m.log.Warn("supervise: the agent refused an acknowledged prompt and is in no turn",
+	if a.failed {
+		m.log.Warn("supervise: the agent refused an acknowledged prompt and is in no turn; the task waits for the next send",
 			"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
-		return m.promptFailed(ctx, outcome, taskUnread)
+		return m.promptAnswered(ctx, taskUnread, r.Error, a)
 	}
 	m.log.Warn("supervise: the agent refused an acknowledged prompt; it is in a turn of its own",
 		"delivery", r.DeliveryID, "error", r.Error)
-	return errors.Join(m.promptFailed(ctx, outcome, taskUnread), m.recordBusyTurn(ctx))
+	return m.promptAnsweredBusy(ctx, a)
 }
 
 func (m *Machine) recordBusyTurn(ctx context.Context) error {
@@ -1378,6 +1405,7 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
+	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
 	p := m.claim.Pending
 	m.askRetired = nil
 	news, basis := m.turnAnswers(ctx)
@@ -1547,33 +1575,44 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 
 func projectReleaseCleared(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
 
-func promptResulted(m *Machine, ctx context.Context, ev Event) error {
-	r := ev.(StreamPromptResult)
-	if send := m.send; send != nil && send.id == r.DeliveryID {
-		send.resulted = true
+func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) error {
+	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
+	if repeat {
+		return nil
 	}
+	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
+	a.failed = outcome != runtime.OutcomeAgentBusy
+	m.noteSendAnswered(a, false)
 	if m.unansweredPrompt.delivery == r.DeliveryID {
 		m.unansweredPrompt = unansweredSend{}
 	}
+	m.completedTask = ""
+	if m.waitedOutOf(r.DeliveryID) {
+		why := "acknowledged, and Oh My Pi ran no turn for it"
+		if r.Error != "" {
+			why += ": " + r.Error
+		}
+		return m.waitedOutAnswer(ctx, a, a.failed, outcome, why)
+	}
+	m.answered(r.DeliveryID)
+	if a.failed {
+		m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
+			"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
+		return m.promptAnswered(ctx, taskRead, r.Error, a)
+	}
+	m.log.Warn("supervise: Oh My Pi ran no turn for the prompt; it is in a turn of its own, whose end sends the task again",
+		"delivery", r.DeliveryID, "error", r.Error)
+	return m.promptAnsweredBusy(ctx, a)
+}
+
+func promptResulted(m *Machine, ctx context.Context, ev Event) error {
+	r := ev.(StreamPromptResult)
 	if !r.AgentInvoked {
-		m.completedTask = ""
-		outcome := m.agentRefusalOutcome(ctx, r.Outcome)
-		if m.waitedOutOf(r.DeliveryID) {
-			why := "acknowledged, and Oh My Pi ran no turn for it"
-			if r.Error != "" {
-				why += ": " + r.Error
-			}
-			return m.waitedOutAnswer(ctx, r.DeliveryID, outcome != runtime.OutcomeAgentBusy, outcome, why)
-		}
-		m.answered(r.DeliveryID)
-		if outcome != runtime.OutcomeAgentBusy {
-			m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
-				"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
-			return m.promptFailed(ctx, outcome, taskRead)
-		}
-		m.log.Warn("supervise: Oh My Pi ran no turn for the prompt; it is in a turn of its own, whose end sends the task again",
-			"delivery", r.DeliveryID, "error", r.Error)
-		return errors.Join(m.promptFailed(ctx, outcome, taskUnread), m.recordBusyTurn(ctx))
+		return m.noTurnResulted(ctx, r)
+	}
+	m.noteSendAnswered(taskAnswer{delivery: r.DeliveryID, request: r.SendID}, false)
+	if m.unansweredPrompt.delivery == r.DeliveryID {
+		m.unansweredPrompt = unansweredSend{}
 	}
 	ran, acknowledged := m.promptNews(r.DeliveryID)
 	m.forgetOutstanding()
@@ -1643,10 +1682,16 @@ func (m *Machine) waitedOutOf(id string) bool {
 	return w.id != "" && w.id == id && w.generation == m.claim.Generation && pendingID(m.claim.Pending) == id
 }
 
-func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o runtime.Outcome, why string) error {
-	m.answered(id)
+func (m *Machine) waitedOutAnswer(ctx context.Context, a taskAnswer, read bool, o runtime.Outcome, why string) error {
+	m.answered(a.delivery)
 	m.waitedOut = waitedOut{}
 	m.disarm(TimerTurn)
+	a.why = why
+	settled := m.settleAnswer(ctx, a)
+	return errors.Join(settled, m.waitedOutTask(ctx, a.delivery, read, o, why))
+}
+
+func (m *Machine) waitedOutTask(ctx context.Context, id string, read bool, o runtime.Outcome, why string) error {
 	p := m.claim.Pending
 	busy := o == runtime.OutcomeAgentBusy
 	record := busy && p.ConfirmedAt.IsZero()
@@ -2004,8 +2049,14 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	if err := askedBy(m, "stop", ev.(RequestStop).By); err != nil {
+	by := ev.(RequestStop).By
+	if err := askedBy(m, "stop", by); err != nil {
 		return err
+	}
+	if m.claim.ProjectReleased() {
+		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",
+			"by", string(by))
+		return m.ended(ctx, stopEnd, stopMade)
 	}
 	return m.end(ctx, stopEnd)
 }

@@ -24,9 +24,9 @@ var sliceRoundTripVersions = []int{
 const deliveryShimRecordVersion = 20261215202014
 
 const (
-	suspensionRemovedVersion    = 20261224080632
-	backstopWakesRemovedVersion = 20261224080633
-	stopRuleMarksRemovedVersion = 20261224080637
+	suspensionRemovedVersion    = 20261225235259
+	backstopWakesRemovedVersion = 20261225235300
+	stopRuleMarksRemovedVersion = 20261225235303
 )
 
 func databaseState(t *testing.T, store *Store) []string {

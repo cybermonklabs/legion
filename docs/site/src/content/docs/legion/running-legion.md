@@ -1503,6 +1503,7 @@ What each part is for:
   under `admission.blocked` and in the tick notice's `blocked` list.
   No value turns the notice off,
   so a deployment that wants fewer notices raises the number, to 596 at most),
+  `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
   `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
   (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
@@ -2625,7 +2626,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   ```
 
   A claim view of an agent that is coming up carries three keys while the daemon watches its
-  process for registration (contract entry `20261223233347_claim-registration-view`):
+  process for registration (contract entry `20261225163406_claim-registration-view`):
 
   - `registrationDeadline`: when the daemon retires and relaunches the agent if it has not
     registered and said it is ready by then. The first shim hello moves the deadline from the

@@ -151,7 +151,6 @@
 ["TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun"]	300
 ["TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro"]	300
 ["TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed"]	300
-["TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried"]	300
 ["TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability"]	300
 ["TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned"]	300
 ["TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored"]	300
@@ -392,7 +391,6 @@
 ["TestAnUnratedRetroIsTakenAtThisDaemonsContract"]	300
 ["TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit"]	300
 ["TestAnUnsettledWriteIsSentAgainUnderItsOwnKey"]	300
-["TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored"]	300
 ["TestAnotherPlacesCompletionIsRefusedUnspent"]	300
 ["TestAnswersGolden"]	300
 ["TestArchitectAndPhaseRoutesApplyTheRequiredFacts"]	300

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// taskPodReleasePods lists the Sandboxes of the test and sends the release's deletion to the
-// Sandbox runtime over the test's cluster, so the test reads the pod the release left behind.
 type taskPodReleasePods struct {
 	*releasePods
 	rt *sandbox.Runtime
@@ -35,7 +33,6 @@ func (p *taskPodReleasePods) SuspendIssueSandbox(ctx context.Context, name, issu
 	return nil
 }
 
-// taskPodSandbox is a Sandbox of issue and tree whose pod the test's cluster stand-in runs.
 func taskPodSandbox(name, uid, tree, issue string) map[string]any {
 	object := issueSandbox(name, uid, tree, issue)
 	spec := object["spec"].(map[string]any)
@@ -58,9 +55,6 @@ func TestProjectReleaseDeletesTheTaskPodItReportsDeleted(t *testing.T) {
 	const issue = "LEGION-208"
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
 	taskPod := sandbox.SandboxName(token) + "-pod-" + strings.Repeat("a1b2c3", 4)
-	// The issue runs a task pod, whose Sandbox carries the issue's own Sandbox name and a key, and
-	// the issue's own Sandbox is gone: the release holds one row, the task pod's, and the Sandbox
-	// its issue resolves to no longer exists.
 	kube := newIssueSandboxAPI(taskPodSandbox(taskPod, "sandbox-uid-task", issue, issue))
 	rt := issueSandboxRuntime(t, kube, st)
 	kube.run(t)

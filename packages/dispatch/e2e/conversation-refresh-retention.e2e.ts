@@ -17,7 +17,8 @@ import { asUser } from "./users";
 function commentPageRead(url: URL, issueKey: string): boolean {
   return (
     url.pathname === `/api/v1/issues/${issueKey}/comments` &&
-    url.searchParams.get("order") === "activity"
+    url.searchParams.get("order") === "activity" &&
+    !url.searchParams.has("artifact")
   );
 }
 
