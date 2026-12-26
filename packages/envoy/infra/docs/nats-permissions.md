@@ -717,12 +717,17 @@ removal of a session's follow and read of a topic's native followers for its own
 `envoy.catchup.v1.unfollow.dispatch.<identity>` and `envoy.catchup.v1.follows.dispatch.<identity>`.
 Here `<identity>` is the machine id in the listener's spelling, a dot written `%2E`, as
 `listenerwire.CatchupDispatchUnfollowSubject` and `listenerwire.CatchupDispatchFollowsSubject`
-build it. A machine id those builders refuse gets neither entry. Last it publishes the direct get
+build it. A machine id those builders refuse gets neither entry. It also publishes the direct get
 of catch-up's `served` key,
 `$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served`, as
 `listenerwire.CatchupServedDirectGetSubject` builds it: its one entry that reaches
-`envoy_context_records`. A `gcp:NatsHub` user with `dispatchMachineId`
-holds it, and the hub's duplicate-durable check reserves for that user the durables
+`envoy_context_records`.
+Its legacy-relay retirement read publishes only
+`$JS.API.DIRECT.GET.KV_envoy_retirements.$KV.envoy_retirements.legacy-relay`,
+as `listenerwire.LegacyRelayRetirementDirectGetSubject` builds it.
+It grants no read of another retirement key, stream-info call or write.
+A `gcp:NatsHub` user with `dispatchMachineId`
+holds these reads, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
 and `merge-bot-runner-events`.
 No session shares the user, so it holds none of `SessionPermissions`: it is a direct

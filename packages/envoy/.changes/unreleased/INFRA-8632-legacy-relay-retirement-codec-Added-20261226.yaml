@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `listenerwire` exposes the canonical legacy-relay retirement record and build,
+  strict encode/decode functions and the fixed-key direct-get subject. The codec
+  preserves complete text, writes UTC instants and refuses malformed or duplicate
+  fields, unsupported versions, reversed times and encodings above 256 bytes.
+  `native.CheckJSONMembers` checks complete UTF-8 JSON and duplicate members at every
+  depth without changing `CheckJSONText`'s text-only validation.
+time: 2026-12-26T00:00:00Z
+custom:
+    Issue: INFRA-8632
