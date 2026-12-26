@@ -75,8 +75,6 @@ func TestAStoredNameGitHubDoesNotAllowMakesNoGitHubRequest(t *testing.T) {
 		refused("PullRequestOpenOrMerged", name, err)
 		_, err = readRepository(ctx, client, name)
 		refused("readRepository", name, err)
-		_, err = askGitHubCommitOnBranch(ctx, client, name, "main", sha)
-		refused("askGitHubCommitOnBranch", name, err)
 	}
 
 	if sent := requests.Load(); sent != 0 {

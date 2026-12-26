@@ -73,7 +73,7 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
-func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
+func TestXidWindowDeliveredAttributionMove(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	tracer := xidwindowtest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -84,11 +84,6 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
 	moved := attributedHeadRow(178, &reached, sourceBranch)
-	claimed := time.Now()
-	if err := RecordCommitPullAnswered(ctx, traced, moved.Repo, moved.HeadSHA, CommitPullHeldUntil(moved.HeadSHA, claimed), claimed, false); err != nil {
-		t.Fatalf("hold the head's commit: %v", err)
-	}
-
 	const delivery = "xid-window-delivery"
 	report := tracer.Measure(t, traced, func() {
 		if err := UpsertPullRequestHead(withDeliveryID(xidwindowtest.MarkXid(ctx), delivery), traced, broker, moved); err != nil {
@@ -101,11 +96,8 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	if applied, err := effectClaimed(withDeliveryID(ctx, delivery), traced, effectPullRequestHead); err != nil || !applied {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the delivery's head effect claimed = %v, %v; want true", applied, err)
 	}
-	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
-		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
-	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(12,
-		"the delivery's claim, the row's advisory lock, the read of the commit's holds, their delete, "+
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(10,
+		"the delivery's claim, the row's advisory lock, "+
 			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
 			"the attribution's claim, the lock of both issues' owners, one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+

@@ -100,7 +100,7 @@ func TestARefusedPermitSendsNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	const commit = "7070707070707070707070707070707070707070"
+	const commit, merge = "7070707070707070707070707070707070707070", "7171717171717171717171717171717171717171"
 	allowance := &SendAllowance{Pool: database.Pool, Name: ResultsRepairAllowance, PerHour: 1}
 	if err := allowance.Permit(ctx); err != nil {
 		t.Fatalf("take the hour's one permit: %v", err)
@@ -116,14 +116,14 @@ func TestARefusedPermitSendsNothing(t *testing.T) {
 	}})
 
 	before := sent.Load()
-	_, err := askGitHubCommitOnBranch(githubapp.WithRESTRequestPermit(ctx, allowance.Permit), client, "acme/widgets", "main", commit)
+	_, err := askHolds(githubapp.WithRESTRequestPermit(ctx, allowance.Permit), client, "acme/widgets", commit, merge)
 	if !errors.Is(err, ErrSendAllowanceSpent) {
 		t.Fatalf("a compare under a spent allowance = %v, want %v", err, ErrSendAllowanceSpent)
 	}
 	if got := sent.Load() - before; got != 0 {
 		t.Fatalf("GitHub received %d requests under a spent allowance, want none", got)
 	}
-	if _, err := askGitHubCommitOnBranch(ctx, client, "acme/widgets", "main", commit); err != nil {
+	if _, err := askHolds(ctx, client, "acme/widgets", commit, merge); err != nil {
 		t.Fatalf("the control compare with no permit: %v", err)
 	}
 	if got := sent.Load() - before; got == 0 {

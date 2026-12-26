@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,19 +24,6 @@ const (
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
-
-func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
-	var arrive bool
-	if err := q.QueryRow(ctx, `
-		select exists (
-			select 1 from applied_deliveries
-			where effect = $1 and applied_at > now() - $2::interval
-		)
-	`, effectPullRequestHead, CommitPullHeldMost).Scan(&arrive); err != nil {
-		return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
-	}
-	return arrive, nil
-}
 
 type deliveryIDKey struct{}
 

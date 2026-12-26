@@ -31,7 +31,6 @@ readonly stamp
 readonly session="results-commit-pulls-$stamp"
 readonly repo=acme/widgets fork_repo=acme/forked
 readonly fixture="$e2e_dir/../../envoy/scripts/fixtures/github/recorded/pull_request-opened.json"
-readonly held_least=$((11 * 3600 + 50 * 60)) held_most=$((24 * 3600))
 
 declare -A sha
 for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2; do
@@ -112,7 +111,7 @@ pull_request_event() {
     .action = $action | .number = $number | .installation.id = 1 | .repository |= (here | .id = $id)
     | .pull_request |= (.number = $number | .state = $state | .merged = false | .merged_at = null
         | .merge_commit_sha = null | .closed_at = (if $state == "closed" then $at else null end)
-        | .title = "the held commits driver, pull request \($number)" | .body = $body
+        | .title = "the stored commit pulls driver, pull request \($number)" | .body = $body
         | .updated_at = $at | .html_url = "https://github.com/\($repo)/pull/\($number)"
         | .head.sha = $sha | .head.ref = "topic-\($number)" | .head.repo |= here
         | .base.ref = "main" | .base.repo |= (here | .id = $id))' "$fixture"
@@ -150,7 +149,9 @@ miss() {
 }
 
 finish() {
-  local name
+  local name legacy_rows
+  legacy_rows="$(sql_value 'select count(*) from commit_pull_reads')"
+  [[ "$legacy_rows" == 0 ]] || miss legacy-holds "commit_pull_reads has $legacy_rows rows, want 0"
   if [[ -n "$row_failure" ]]; then
     printf 'FAIL %s at %s\n' "$row" "$row_failure"
     failed_rows+=("$row")
@@ -160,9 +161,7 @@ finish() {
   read_requests
   [[ -n "$evidence" ]] || return 0
   cp "$work/requests.json" "$evidence/requests-$row.json"
-  sql_value "select coalesce(string_agg(repo || ' ' || sha || ' answered=' || answered || ' not_before=' || not_before
-      || ' span_seconds=' || extract(epoch from not_before - now())::bigint, E'\n' order by repo, sha), '(no rows)')
-    from commit_pull_reads" >"$evidence/holds-$row.txt"
+  printf '%s\n' "$legacy_rows" >"$evidence/legacy-hold-count-$row.txt"
   for name in "${live[@]}"; do
     { curl -sS --max-time 10 "${base_of[$name]}/metrics" 2>&1 || printf 'GET /metrics failed\n'; } |
       grep -E '^(envoy_dispatch_github_requests_total|GET /metrics failed|curl: )' \
@@ -207,28 +206,21 @@ want_asks() {
   done
 }
 
-span() {
-  local of="$repo"
-  [[ "$1" != F* ]] || of="$fork_repo"
-  sql_value "select coalesce(max(extract(epoch from not_before - now()))::bigint::text, 'none')
-    from commit_pull_reads where lower(repo) = '$of' and sha = '${sha[$1]}'"
-}
-
-want_span() {
-  local assertion="$1" least="$2" most="$3" name got
-  shift 3
+want_covered() {
+  local name of got
   for name in "$@"; do
-    got="$(span "$name")"
-    if ! [[ "$got" =~ ^-?[0-9]+$ ]] || ((got < least || got > most)); then
-      miss "$assertion" "$name's span is $got s, want $least to $most s"
-    fi
+    of="$repo"
+    [[ "$name" != F* ]] || of="$fork_repo"
+    got="$(sql_value "select count(*) from commit_pull_coverage where repo = '$of' and sha = '${sha[$name]}' and read_at is not null")"
+    [[ "$got" == 1 ]] || miss coverage "$name has $got stored coverage rows, want 1"
   done
 }
 
-want_ended() {
-  local got
-  got="$(span "$2")"
-  [[ "$got" == none ]] || miss "$1" "$2 still has a row, its span $got s"
+want_no_pulls() {
+  local requests
+  read_requests
+  requests="$(jq -c 'if (.routes | type) == "object" then (.routes.commit_pulls // {}) else "unread" end' "$work/requests.json")"
+  [[ "$requests" == '{}' ]] || miss get-commit-pulls "the fake reports $requests, want no commit-pulls request"
 }
 
 results() {
@@ -255,12 +247,12 @@ start_ci_listener
 widgets_pulls() {
   jq -cn --arg key "$1" --arg y "${sha[Y]}" --arg y6 "${sha[Y6]}" --arg x1 "${sha[X1]}" --arg x2 "${sha[X2]}" '
     def names: if $key == "" then "" else "Dispatch: \($key)" end;
-    {"97": {head_sha: $y, state: "open", title: "the held commits driver, pull request 97", head_ref: "topic-97", body: names},
-     "96": {head_sha: $y6, state: "open", title: "the held commits driver, pull request 96", head_ref: "topic-96",
+    {"97": {head_sha: $y, state: "open", title: "the stored commit pulls driver, pull request 97", head_ref: "topic-97", body: names},
+     "96": {head_sha: $y6, state: "open", title: "the stored commit pulls driver, pull request 96", head_ref: "topic-96",
             base_repo: "upstream/widgets"},
-     "98": {head_sha: $x1, state: "closed", title: "the held commits driver, pull request 98", head_ref: "topic-98",
+     "98": {head_sha: $x1, state: "closed", title: "the stored commit pulls driver, pull request 98", head_ref: "topic-98",
             body: "Dispatch: NOPE-1"},
-     "99": {head_sha: $x2, state: "open", title: "the held commits driver, pull request 99", head_ref: "topic-99", body: names}}'
+     "99": {head_sha: $x2, state: "open", title: "the stored commit pulls driver, pull request 99", head_ref: "topic-99", body: names}}'
 }
 jq -n --arg repo "$repo" --arg fork "$fork_repo" --argjson pulls "$(widgets_pulls "")" \
   --arg x1 "${sha[X1]}" --arg x2 "${sha[X2]}" --arg x3 "${sha[X3]}" --arg x4 "${sha[X4]}" --arg x5 "${sha[X5]}" \
@@ -271,7 +263,7 @@ jq -n --arg repo "$repo" --arg fork "$fork_repo" --argjson pulls "$(widgets_pull
      commit_pulls: {($x1): [97], ($x2): [97], ($x3): [97], ($x4): [97], ($x5): [97], ($n1): [], ($p1): [96]},
      commits: [$g1, $d1, $d2]},
    ($fork): {installation_id: 1, contents: "read", pull_requests: "read", fork: true,
-     pulls: {"95": {head_sha: $f9, state: "open", title: "the held commits driver, pull request 95", head_ref: "topic-95"}},
+     pulls: {"95": {head_sha: $f9, state: "open", title: "the stored commit pulls driver, pull request 95", head_ref: "topic-95"}},
      commit_pulls: {($f1): [], ($f2): [95]}}}' >"$work/seed.json"
 fake_github "seed the fake GitHub with $repo and $fork_repo" PUT repos "@$work/seed.json"
 read_requests
@@ -290,7 +282,7 @@ sign_in setup "$login" ", the projects' default assignee"
 for pair in "RCP $repo" "RCF $fork_repo"; do
   read -r project project_repo <<<"$pair"
   on a POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
-    '{key: $k, name: "The held commits driver, \($k)", default_assignee: $l, actor: $a}')"
+    '{key: $k, name: "The stored commit pulls driver, \($k)", default_assignee: $l, actor: $a}')"
   want_status 201 setup "create the project $project"
   person_send PUT "/api/v1/projects/$project/default-repository" "$(jq -cn --arg r "$project_repo" '{repo: $r}')"
   want_status 200 setup "set $project_repo as $project's default repository"
@@ -298,7 +290,7 @@ for pair in "RCP $repo" "RCF $fork_repo"; do
 done
 checked() {
   on a POST /api/v1/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
-    '{project: $p, title: "The held commits driver", spec: "Results whose commits GitHub is asked about.", force: true, actor: $a}')"
+    '{project: $p, title: "The stored commit pulls driver", spec: "Results whose pull request evidence is stored when recorded.", force: true, actor: $a}')"
   want_status 201 setup "create an issue in $1"
   checked="$(jq -er '.key' "$work/body")" || fail setup "create an issue in $1" "no key: $(body)"
   on a POST "/api/v1/issues/$checked/artifacts" "$(jq -cn --arg k "$checked" --argjson a "$(actor)" \
@@ -323,6 +315,12 @@ for name in "${key_commits[@]}"; do record "$key" "$name"; done
 for name in "${fork_commits[@]}"; do record "$fork_key" "$name"; done
 pass setup "recorded a pass of k1 on $key at ${key_commits[*]} and on $fork_key at ${fork_commits[*]}"
 
+begin result-writes-store-coverage
+read_requests
+want_asks writer-asks-once 1 "${key_commits[@]}" "${fork_commits[@]}"
+want_covered "${key_commits[@]}" "${fork_commits[@]}"
+finish
+
 await_line setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
   'msg="dispatch delivery: NATS consumer bound".* name=delivery-events( |$)'
 deliver opened 97 "${sha[Y]}" open "Dispatch: $key"
@@ -340,20 +338,11 @@ pass setup "G1 is gone from $repo, and the fake's counts are cleared"
 boot b
 
 
-begin first-read-holds
+begin first-read-uses-stored-coverage
 results a "$key"
-cp "$work/results.json" "$work/results-key.json"
-results a "$fork_key"
-t0="$(date +%s)"
-read_requests
-want_asks asked-once 1 "${key_commits[@]}" "${fork_commits[@]}"
-want_span held "$held_least" "$held_most" X1 X2 X3 X4 X5 N1 G1
-want_span unheard-spans $((55 * 60)) $((65 * 60)) F2
-want_span unheard-spans $((4 * 60)) $((6 * 60)) F1
-want_span unrelated-base $((4 * 60)) $((6 * 60)) P1
+want_no_pulls
 got="$(sql_value "select count(*) from pull_request_heads where head_sha = '${sha[Y6]}'")"
 [[ "$got" == 0 ]] || miss unrelated-base "the unrelated pull request produced $got head rows, want 0"
-cp "$work/results-key.json" "$work/results.json"
 for name in "${key_commits[@]}"; do
   got="$(standing "$name")"
   [[ "$got" == other_commit ]] || miss answers "$name's result stands $got, want other_commit"
@@ -361,78 +350,54 @@ done
 finish
 
 begin other-process-asks-nothing
-cp "$work/requests.json" "$work/requests-before.json"
 results b "$key"
-read_requests
-before="$(jq -cS '.routes.commit_pulls // "unread"' "$work/requests-before.json")"
-after="$(jq -cS '.routes.commit_pulls // "unread"' "$work/requests.json")"
-[[ "$before" != '"unread"' && "$before" == "$after" ]] ||
-  miss no-asks "the asks moved from $before to $after"
+want_no_pulls
 finish
 
-begin no-pull-request-past-the-claim
-until_s=$((t0 + 310))
-now_s="$(date +%s)"
-if ((now_s < until_s)); then
-  printf '%s: waiting %s s, to t0 + 310 s, past the claim'"'"'s five minutes\n' "$driver" $((until_s - now_s))
-  sleep $((until_s - now_s))
-fi
+begin repeated-reads-use-stored-coverage
 results a "$key"
 results b "$key"
-read_requests
-want_asks held-past-claim 1 N1 G1
+want_no_pulls
 got="$(standing G1)"
 [[ "$got" == other_commit ]] || miss gone-answer "G1's result stands $got, want other_commit"
 finish
 
-begin fork-keeps-the-span
+begin fork-uses-stored-coverage
 results a "$fork_key"
-read_requests
-want_asks re-asked 2 F1
-want_asks re-asked 1 F2
+want_no_pulls
 finish
 
-begin head-write-ends-the-hold
+begin head-write-without-legacy-holds
 row_deliver opened 98 "${sha[X1]}" open "Dispatch: NOPE-1"
 sleep 1
 row_deliver closed 98 "${sha[X1]}" closed "Dispatch: NOPE-1"
 wait_value 30 "$(head_of 98)" "closed|${sha[X1]}|" ||
   miss delivered "after 30 s #98's row reads $answer, want closed at X1 crediting nobody"
-want_ended ended X1
 results b "$key"
-read_requests
-want_asks asked-once-more 2 X1
+got="$(standing X1)"
+[[ "$got" == other_commit ]] || miss closed-head "X1's result stands $got, want other_commit"
 results a "$key"
-read_requests
-want_asks asked-once-more 2 X1
-want_span held-again "$held_least" "$held_most" X1
+want_no_pulls
 finish
 
 begin head-at-commit-is-a-basis
 row_deliver opened 99 "${sha[X2]}" open "Dispatch: $key"
 wait_value 30 "$(head_of 99)" "open|${sha[X2]}|$key" ||
   miss delivered "after 30 s #99's row reads $answer, want open at X2 for $key"
-want_ended ended X2
 results a "$key"
-read_requests
 got="$(standing X2)"
 [[ "$got" == at_basis ]] || miss basis "X2's result stands $got, want at_basis"
-want_asks no-ask 1 X2
+want_no_pulls
 finish
 
 begin restart-asks-nothing
-cp "$work/requests.json" "$work/requests-before.json"
 stop a
 stop b
 boot c
 results c "$key"
-read_requests
-for name in X3 X4 X5 N1 G1; do
-  earlier="$(count_in "$work/requests-before.json" commit_pulls "$repo@${sha[$name]}")"
-  got="$(asks "$name")"
-  [[ "$earlier" =~ ^[0-9]+$ && "$got" == "$earlier" ]] ||
-    miss no-asks-after-restart "$name has $got asks after the restart, $earlier before"
-done
+want_no_pulls
+got="$(standing X2)"
+[[ "$got" == at_basis ]] || miss basis-after-restart "X2's result stands $got, want at_basis"
 finish
 
 begin deploy-repeat

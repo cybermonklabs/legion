@@ -63,11 +63,6 @@ func WithCallSlots(ctx context.Context, pool chan struct{}, limit int) context.C
 	return context.WithValue(ctx, callSlotsKey{}, callSlots{pool: pool, limit: make(chan struct{}, limit)})
 }
 
-func hasCallSlots(ctx context.Context) bool {
-	_, carries := ctx.Value(callSlotsKey{}).(callSlots)
-	return carries
-}
-
 type historyWidthKey struct{}
 
 func withHistoryWidth(ctx context.Context, width int) context.Context {

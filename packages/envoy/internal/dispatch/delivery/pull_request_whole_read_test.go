@@ -134,13 +134,6 @@ const (
 		order by state <> 'open', checked_at, repo, number
 		limit $2
 	`
-	releaseBeforeRecordAnswered = `
-		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
-		on conflict (repo, sha) do update
-			set not_before = case
-				when $4 and commit_pull_reads.not_before > $5 then excluded.not_before
-				else greatest(commit_pull_reads.not_before, excluded.not_before)
-			end, answered = true`
 )
 
 type wholeReadRow struct {
@@ -214,9 +207,7 @@ func writeHeadAsTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.
 // an at-risk source reads incomplete at the release before's own rule, 18, which this build's
 // reconcile offers; one of a safe source stays complete; an upsert that changes no attribution fact
 // keeps a proven row's marker; the walk's move takes it away; the delivery row's copies of the
-// inputs go unread; a stamp at rule 18 is offered once more; and its record of an answered read is
-// no answer (AnsweredCommitPulls), nor a moment this build's record of the pair keeps
-// (RecordCommitPullAnswered).
+// inputs go unread; and a stamp at rule 18 is offered once more.
 func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -350,39 +341,6 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 		if !slices.Equal(after.Attribution.CommitKeys, []string{other}) || unread(t, ctx, pool, 924) {
 			t.Errorf("#924 after this build's gone answer holds commit keys %v and is listed %v, want the row's own keys kept and the row backed off",
 				after.Attribution.CommitKeys, unread(t, ctx, pool, 924))
-		}
-	})
-	t.Run("RecordCommitPullAnswered", func(t *testing.T) {
-		now := time.Now()
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c931", now.Add(CommitPullSettledFor), now, false); err != nil {
-			t.Fatal(err)
-		}
-		exec("the release before records c932", releaseBeforeRecordAnswered, "acme/widgets", "c932", now.Add(CommitPullSettledFor), false, now.Add(CommitPullSettledFor))
-		exec("the release before records c931 again", releaseBeforeRecordAnswered, "acme/widgets", "c931", now.Add(CommitPullSettledFor), false, now.Add(CommitPullSettledFor))
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c933", now.Add(CommitPullSettledFor), now, false); err != nil {
-			t.Fatal(err)
-		}
-		answered, err := AnsweredCommitPulls(ctx, pool, []string{"c931", "c932", "c933"}, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := map[[2]string]bool{{"acme/widgets", "c933"}: false}
-		if fmt.Sprint(answered) != fmt.Sprint(want) {
-			t.Errorf("the answered commit reads = %v, want only this build's own, %v: a settle the release before wrote holds no read off GitHub", answered, want)
-		}
-
-		span := now.Add(CommitPullReadStaleAfter).Truncate(time.Microsecond)
-		exec("the release before holds c934", releaseBeforeRecordAnswered, "acme/widgets", "c934", CommitPullHeldUntil("c934", now), false, now.Add(CommitPullSettledFor))
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c934", span, now, false); err != nil {
-			t.Fatal(err)
-		}
-		var until time.Time
-		if err := pool.QueryRow(ctx, `select not_before from commit_pull_reads where repo = 'acme/widgets' and sha = 'c934'`).Scan(&until); err != nil {
-			t.Fatal(err)
-		}
-		if !until.Equal(span) {
-			t.Errorf("c934, held by the release before and then recorded with a claim's span, holds the pair until %s, want the span's end %s: "+
-				"an unmarked hold holds no read off GitHub, so this build's shorter record replaces it", until, span)
 		}
 	})
 }
@@ -727,59 +685,6 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 			t.Error("#990, whose recheck a link overtook, owes the merge window no read")
 		}
 	})
-}
-
-// TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes: a read-only caller's refresh of a pull
-// request whose history read fails at the comparison (ReadPullRequestHead) judges it from the
-// commit keys of its stored whole read, as the writer's refresh does (RefreshPullRequestHead): the
-// read-only answer credits what the writer's write stores, complete and read, the writer owes the
-// merge window no read, and the issue's heads read lays the answer as it reads the writer's row.
-func TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 945)
-	h := historyWhoseComparisonFails(988, "The work", answerServerError)
-	fake := newFakeGitHub(t)
-	serveHistory(t, fake, h)
-	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	keys := &commitKeys{trailers: []string{issue}, mentions: []string{issue}}
-	if err := UpsertPullRequestHead(ctx, pool, nil, historyWrite(988, &issue, sourceCommitMessage, h.headSHA(), "main", start, keys, true)); err != nil {
-		t.Fatalf("the whole history read of #988: %v", err)
-	}
-	client := fake.newTestClient()
-	attributor := NewAttributor().WithMergeWindow([]string{deliveryRepo})
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	read, err := attributor.ReadPullRequestHead(ctx, pool, client, &CommitMessageReads{}, deliveryRepo, 988, now, HeadAnswers{})
-	if err != nil || len(read.Heads) != 1 {
-		t.Fatalf("the read-only refresh of #988 = %+v, %v; want its one head", read, err)
-	}
-	if answer := read.Heads[0]; !answer.AttributionComplete || answer.CheckedAt == nil || creditedTo(answer.IssueKey) != issue ||
-		answer.AttributionSource != string(sourceCommitMessage) {
-		t.Errorf("the read-only refresh answers #988 as %+v, want it complete and read, credited to %s from its stored keys' trailer", answer, issue)
-	}
-	var answers HeadAnswers
-	answers.Add(read)
-	laid, err := attributor.HeadsAttributedTo(ctx, pool, issue, answers)
-	if err != nil {
-		t.Fatalf("the read-only read of %s's heads: %v", issue, err)
-	}
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 988, now); err != nil {
-		t.Fatalf("the writer's refresh of #988: %v", err)
-	}
-	if got := readWholeReadRow(t, ctx, pool, 988); !got.complete || !got.marked || !got.checked || got.issue != issue ||
-		got.source != string(sourceCommitMessage) {
-		t.Errorf("the writer's refresh stores #988 as %+v, want it complete, with a fresh marker, read and credited to %s from its stored keys' trailer", got, issue)
-	}
-	if linkReadOwed(t, ctx, pool, deliveryRepo, 988) {
-		t.Error("the writer's refresh of #988, which its stored keys judged, owes the merge window a read")
-	}
-	stored, err := attributor.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
-	if err != nil {
-		t.Fatalf("the writer's read of %s's heads: %v", issue, err)
-	}
-	if got, want := describeAttributedHeads(laid), describeAttributedHeads(stored); got != want || len(stored) != 1 || !stored[0].Proven {
-		t.Errorf("the read-only read lays %s's heads as %s, want the writer's, %s, #988 proven", issue, got, want)
-	}
 }
 
 // TestACutBodyOverAHistoryDecidedRowLeavesItIncomplete: an `edited` envelope of a head in the pull

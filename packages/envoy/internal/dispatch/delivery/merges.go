@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,13 +14,11 @@ import (
 
 // MergedPullRequest is one merged pull request as pull_request_heads stores it: what a reader
 // needs to name the merge it made and to order it among others. HeadSHA is its final head, the
-// commit the merge commit merged. MergeCommitSHA is "" where no write has carried it yet, and
-// MergedAt nil where no write has carried the time, which a reader that orders two or more such
-// rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
-// row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads). Proven is whether
-// its credit is proven (headProven); MergeIn answers every row it finds by a link proven
-// (mergeInQuery). Incomplete is the stamp of the read that left the row's attribution incomplete,
+// commit the merge commit merged. An empty MergeCommitSHA or nil MergedAt means the store has
+// no record of that fact. AttributionRule is the rule that last judged the row. The reconcile
+// offers a row judged by an older rule or a row a writer left unread (ListStalePullRequestHeads).
+// Proven is whether its credit is proven (headProven); MergeIn answers every row it finds by a link
+// proven (mergeInQuery). Incomplete is the stamp of the read that left the row's attribution incomplete,
 // or that stamped such a row read (MarkPullRequestHeadChecked), zero where the row holds none.
 type MergedPullRequest struct {
 	Repo            string
@@ -35,8 +32,7 @@ type MergedPullRequest struct {
 	Proven          bool
 }
 
-// MergeTime is pull's row as a read orders merged pull requests by when each merged
-// (api's fillMergeTimes), as AttributedHead.MergeTime is a head's.
+// MergeTime carries the fields used to order merged pull requests.
 func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
@@ -137,33 +133,6 @@ var mergedPullRequestOfQuery = `
 
 var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "")
 
-func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
-	query, args := headForRefreshRead.query(answers, repo, number)
-	var head PullRequestHead
-	var proof stampedProof
-	var by, cause *string
-	var at *time.Time
-	err := q.QueryRow(ctx, query, args...).Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef,
-		&head.BaseRef, &head.State, &head.IssueKey, &head.AttributionSource, &head.EventAt, &head.MergeCommitSHA,
-		&head.MergedAt, &head.AttributionComplete, &by, &cause, &at, &proof.wholeRead, &proof.historyDecided, &proof.judged)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return PullRequestHead{}, false, nil
-	}
-	if err != nil {
-		return PullRequestHead{}, false, fmt.Errorf("read the current pull request head a refresh would stamp: %w", err)
-	}
-	head.stamp, head.incomplete = &proof, earlierReadOf(by, cause, at)
-	return head, true, nil
-}
-
-var headForRefreshQuery = `
-	select repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, event_at,
-		merge_commit_sha, merged_at, attribution_complete, attribution_incomplete_by, attribution_incomplete_cause,
-		attribution_incomplete_at, ` + headProofColumns + `, attribution_complete and not ` + headProven("pull_request_heads") + `
-	from pull_request_heads where repo = $1 and number = $2`
-
-var headForRefreshRead = newHeadsStatement("", headForRefreshQuery, 2, "")
-
 // HoldAnswer is what Dispatch can say about one commit's history holding one merge commit.
 // HoldUnknown is that it cannot say now: the read failed, or the App cannot read the repository.
 // It is kept apart from DoesNotHold, as BranchAnswer keeps BranchUnknown apart, because a read
@@ -189,34 +158,6 @@ func (a HoldAnswer) String() string {
 	default:
 		return "unknown"
 	}
-}
-
-// CommitHolds is ReadCommitHolds for the results read: a failure to read the stored answer or to
-// store GitHub's is logged and the answer stands, and a read-only caller (readOnly) stores
-// nothing.
-func (c *Branches) CommitHolds(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) (HoldAnswer, error) {
-	answer, found, err := StoredCommitHolds(ctx, pool, repoFull, commit, merge)
-	switch {
-	case err != nil:
-		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
-	case found:
-		return answer, nil
-	}
-	holds, err := askHolds(ctx, client, repoFull, commit, merge)
-	if err != nil {
-		if !cannotSeeRepository(err) {
-			slog.Warn("dispatch: ask whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
-		}
-		return HoldUnknown, err
-	}
-	if !readOnly {
-		if err := storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now); err != nil {
-			slog.Warn("dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "holds", holds, "error", err)
-		}
-	}
-	return holdAnswerOf(holds), nil
 }
 
 // StoredCommitHolds is the stored answer whether commit's history holds merge in repo

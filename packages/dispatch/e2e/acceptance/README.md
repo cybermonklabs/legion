@@ -265,11 +265,11 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bash packages/dispatch/e2e/acceptance/ci-check.sh
 ```
 
-`e2e/acceptance/results-commit-pulls.sh` drives the GitHub reads of the results read as an operator reads them: the commit-pulls requests (`GET /repos/{o}/{r}/commits/{sha}/pulls`) that real `envoy-dispatch` processes send for each result commit, across two processes over one database and a restart, while a real signed `pull_request` delivery moves a head, and the commit reads of a repeated deploy record.
+`e2e/acceptance/results-commit-pulls.sh` checks that result writes store evidence of the commit's pull requests and that results reads use it without asking GitHub for those pull requests. It runs real `envoy-dispatch` processes against one database, checks head changes from signed `pull_request` deliveries, then checks the same results after a restart. It also checks the GitHub commit reads of repeated deploy records.
 It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s `natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it (`start_ci_listener`), seeds the fake GitHub with `acme/widgets` and `acme/forked`, a fork, and boots process A over the run's empty database.
 Through A it writes two projects, an issue in each whose `verification.md` holds one `before_merge` check, and passes of that check at ten commits.
-It then posts a signed `pull_request` delivery through the listener (`post_github_webhook`) and waits until the intake has written the head and recorded its effect in `applied_deliveries`, the fact by which a server knows it hears GitHub's `pull_request` events.
-It makes one result commit a commit GitHub no longer holds, clears the fake's counts and boots process B.
+It then posts a signed `pull_request` delivery through the listener (`post_github_webhook`) and waits until intake writes the head and records the delivery effect in `applied_deliveries`.
+It makes one result commit a commit GitHub no longer holds, clears the fake's request counts and boots process B.
 Its header names each pull request, commit and row.
 Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` every process serves, default `$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
 From the repository root:
@@ -284,41 +284,25 @@ DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=dis
 
 Its rows are:
 
-- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours where it hears head changes (the row reads a span of 11 h 50 min to 24 h). The fork's retained pull request keeps the one-hour settlement; an unrelated repository's pull request writes no head and leaves only the five-minute claim. Every result stands `other_commit`.
+- `result-writes-store-coverage`: each of the ten result writes sends one commit-pulls request and stores a coverage row in `commit_pull_coverage`. The recorded requests also prove that the fake's counter detects this route.
 
-- `other-process-asks-nothing`: process B's read asks nothing.
+- `first-read-uses-stored-coverage`: process A reads the issue without a commit-pulls request. The unrelated repository's pull request writes no head, and all eight results of the issue stand `other_commit`.
 
-- `no-pull-request-past-the-claim`: past the claim's five minutes, neither process asks again about the commit GitHub named no pull request for, nor about the one it no longer holds, whose result still stands `other_commit`.
+- `other-process-asks-nothing` and `repeated-reads-use-stored-coverage`: process B and repeated reads on both processes send no commit-pulls request. The result at the commit GitHub no longer holds still stands `other_commit`.
 
-- `fork-keeps-the-span`: the fork's commit that GitHub named no pull request for is asked again once its five minutes end, the control that the counts see a read asked again.
+- `fork-uses-stored-coverage`: a read of the fork's issue sends no commit-pulls request whether GitHub had named a pull request or returned an empty list.
 
-- `head-write-ends-the-hold`: a signed delivery that writes a closed head at a held commit deletes its hold, the next read asks once, and its answer is held again.
+- `head-write-without-legacy-holds`: signed deliveries write a closed head crediting no issue. The result at that commit still stands `other_commit`, with no commit-pulls request.
 
-- `head-at-commit-is-a-basis`: a signed delivery that writes the issue's open head at a held commit deletes its hold, and the result stands `at_basis` with no ask.
+- `head-at-commit-is-a-basis`: a signed delivery writes the issue's open head at a result commit. That result stands `at_basis`, with no commit-pulls request.
 
-- `restart-asks-nothing`: once both processes stop, process C asks nothing about the held commits.
+- `restart-asks-nothing`: after both processes stop, process C still answers `at_basis` at the open head and sends no commit-pulls request.
 
 - `deploy-repeat`: a repeated deploy record, with no generation and with one, answers `200` and reads its commit from GitHub once in all.
 
 Each row prints `== <row>`, then `ok <row>` or `FAIL <row> at <assertion>`, with a line for each assertion that failed.
 Every row runs, whatever an earlier row did, and the driver exits 1 after the last row where any failed.
-The evidence directory gets `commits.txt` (each commit's name and sha), `requests-<row>.json` (the fake's `GET /__fixture/requests` after each row), `holds-<row>.txt` (the `commit_pull_reads` rows with each span, after each row), `metrics-<process>-<row>.txt` (each live process's `envoy_dispatch_github_requests_total` lines, the counter an operator reads, which no row asserts), and `process-a.log`, `process-b.log`, `process-c.log`, `listener.log` and `nats.log`.
-
-Four negative controls show what the rows can and cannot see:
-
-1. ME1: `DISPATCH_E2E_SERVER_BIN` set to an `envoy-dispatch` built from a commit before the held answers, the driver and the rig this tree's.
-   It fails at `first-read-holds` (`held`: that build keeps an hour and five minutes), `no-pull-request-past-the-claim`, `head-write-ends-the-hold` (`ended` and `asked-once-more`: that build deletes no hold, and its hour still holds), `head-at-commit-is-a-basis` (`ended`) and `deploy-repeat`.
-   It is `ok` at `other-process-asks-nothing`, `fork-keeps-the-span` and `restart-asks-nothing`; the last passes within that build's hour, so it guards and does not discriminate.
-
-2. ME2: this tree's server with no `endCommitPullReads` call in `upsertPullRequestHeadInTx`.
-   It fails at `head-write-ends-the-hold` and `head-at-commit-is-a-basis` (`ended`).
-
-3. ME3: this tree's server with `holdsUntilHeadMoves` taking `PullRequestEventsArrive` as false.
-   It fails at `first-read-holds`, `no-pull-request-past-the-claim` and `head-write-ends-the-hold` (`held-again`: the new answer keeps the hour).
-
-4. ME4: this tree's server with `CommitPullHeldUntil` taking the hash as nanoseconds (`time.Duration(h) % (CommitPullHeldMost/2)`), which ends every hold within about 4 s of 12 hours.
-   It is `ok` at every row: a held span of 11 h 50 min to 24 h cannot tell one end from another, so the driver does not check how the ends spread.
-   `TestAHeldAnswerEndsAtItsBackstop` in the delivery package does.
+Every row checks that `commit_pull_reads` stays empty. The evidence directory gets `commits.txt` (the fixture's commits), `requests-<row>.json` (the fake's request counts), `legacy-hold-count-<row>.txt` (the old table's row count), `metrics-<process>-<row>.txt` (each live process's GitHub request counters), and the process, listener and NATS logs.
 
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,
 every project), and only reads. For every document it can list (each project's documents and each

@@ -99,39 +99,6 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	expect("the incomplete insert", 181, row{complete: false, source: string(sourceNone)})
 }
 
-func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 82)
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/182", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(w, `{"message":"Not Found"}`)
-	})
-	eventAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
-	head := attributedHeadRow(182, &issue, sourceTitleBody)
-	head.EventAt = &eventAt
-	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
-		t.Fatalf("store #182 complete: %v", err)
-	}
-
-	now := eventAt.Add(time.Hour)
-	pulls, err := NewAttributor().ReadPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/widgets", 182, now, HeadAnswers{})
-	if !errors.Is(err, ErrPullRequestNotFound) {
-		t.Fatalf("read #182, which GitHub answers 404 for: %v, want GitHub's refusal", err)
-	}
-	if len(pulls.Heads) != 1 {
-		t.Fatalf("the read of #182 answered %d heads, want the stored row's stamp", len(pulls.Heads))
-	}
-	stamp := pulls.Heads[0]
-	if stamp.Number != 182 || stamp.CheckedAt == nil || !stamp.CheckedAt.Equal(now) {
-		t.Fatalf("the stamp of #182 = %+v, want #182 read at %v", stamp, now)
-	}
-	if !stamp.AttributionComplete {
-		t.Fatalf("the stamp of #182 = %+v, want it complete: a complete write stored the row, and a stamp keeps its completeness", stamp)
-	}
-}
-
 func TestAGitHubReadOfADeletedForksPullRequestIsComplete(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -324,9 +291,7 @@ func TestTheIncompleteReadStampFollowsTheStoredCompleteness(t *testing.T) {
 // TestARefusedReadNamesItselfOnTheIncompleteRowItStamps: where GitHub answers 404 for a pull
 // request, the writer's refresh (RefreshPullRequestHead) stamps its row read, and an incomplete row
 // also with the read: the id ctx carries, its moment and GitHub's refusal, in place of the stamp of
-// the read that left the row incomplete; a complete row it stamps with none. A read-only caller's
-// read (ReadPullRequestHead) answers each row as the writer's stamp leaves it, its own read named
-// on the incomplete one, and its request's reads of the stored rows lay it so (HeadStoredAt).
+// the read that left the row incomplete; a complete row it stamps with none.
 func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -350,19 +315,6 @@ func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 	}
 	now := eventAt.Add(time.Hour)
 
-	var answers HeadAnswers
-	for _, number := range []int{190, 191} {
-		pulls, err := NewAttributor().ReadPullRequestHead(WithReadID(ctx, "the read-only read"), pool, client, nil, "acme/widgets", number, now, HeadAnswers{})
-		if !errors.Is(err, ErrPullRequestNotFound) || len(pulls.Heads) != 1 {
-			t.Fatalf("the read-only read of #%d answered %+v and %v, want the stored row's stamp and GitHub's refusal", number, pulls.Heads, err)
-		}
-		answers.Add(pulls)
-	}
-	laid, err := HeadStoredAt(ctx, pool, "acme/widgets", complete.HeadSHA, "", answers)
-	if err != nil || len(laid) != 2 {
-		t.Fatalf("the read-only read's stored heads at %s = %+v and %v, want #190 and #191", complete.HeadSHA, laid, err)
-	}
-
 	for _, number := range []int{190, 191} {
 		if err := NewAttributor().RefreshPullRequestHead(WithReadID(ctx, "the writer's read"), pool, client, nil, nil, "acme/widgets", number, now); !errors.Is(err, ErrPullRequestNotFound) {
 			t.Fatalf("the writer's refresh of #%d: %v, want GitHub's refusal", number, err)
@@ -375,22 +327,15 @@ func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 	if got := readIncompleteStamp(t, ctx, pool, 190); got != (EarlierRead{}) {
 		t.Errorf("the writer's stamp of the complete #190 names %+v, want none", got)
 	}
-	if laid[0].Number != 190 || laid[0].Incomplete != (EarlierRead{}) {
-		t.Errorf("the read-only read lays #190 as %+v, want #190 naming no read", laid[0])
-	}
-	if want := (EarlierRead{By: "the read-only read", At: now, Cause: written.Cause}); laid[1].Number != 191 || !sameRead(laid[1].Incomplete, want) {
-		t.Errorf("the read-only read lays #191 as %+v, want #191 naming %+v, as the writer's stamp names its own read", laid[1], want)
-	}
 }
 
 // TestEachStampThatNamesAReadWritesItsLine: each write that stamps a pull request head with a read
 // GitHub refused, or with the read that left its attribution incomplete, writes one line at Info
-// through its caller's logger naming that read (read_id) and why (cause). A results read's refresh
-// of a pull request GitHub answers 404 for writes it under the request's log_id, through the
-// writer's stamp (MarkPullRequestHeadChecked), a merge window repository's stamp
-// (stampRefusedWindowHead) and a read-only caller's stamp; a reconcile pass's refresh writes it
-// through the reconcile's logger, and a merge window refresh's owed read through the window's, each
-// under the id its pass or refresh mints; an intake writes it for an envelope whose body the
+// through its caller's logger naming that read (read_id) and why (cause). A writer's refresh of a
+// pull request GitHub answers 404 for writes it under the request's log_id through
+// MarkPullRequestHeadChecked or, in a merge window repository, stampRefusedWindowHead.
+// A reconcile pass and a merge window owed read write it through their own logger and id.
+// An intake writes it for an envelope whose body the
 // listener cut and for one that names no head repository. A stamp that names no read writes none:
 // of a complete row, by a read whose context names none, and an envelope's write the event-time
 // guard refuses.
@@ -424,15 +369,13 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name              string
-		window, readOnly  bool
+		window            bool
 		complete, unnamed bool
 	}{
 		{name: "a results read's refresh"},
 		{name: "a results read's refresh in a merge window's repository", window: true},
-		{name: "a read-only caller's read", readOnly: true},
 		{name: "a results read's refresh of a complete row", complete: true},
 		{name: "a results read's refresh of a complete row in a merge window's repository", window: true, complete: true},
-		{name: "a read-only caller's read of a complete row", readOnly: true, complete: true},
 		{name: "a refresh whose context names no read", unnamed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -465,12 +408,7 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 			if row.unnamed {
 				read = ctx
 			}
-			var err error
-			if row.readOnly {
-				_, err = attributor.ReadPullRequestHead(read, pool, fake.newTestClient(), messages, "acme/widgets", 192, now, HeadAnswers{})
-			} else {
-				err = attributor.RefreshPullRequestHead(read, pool, fake.newTestClient(), nil, messages, "acme/widgets", 192, now)
-			}
+			err := attributor.RefreshPullRequestHead(read, pool, fake.newTestClient(), nil, messages, "acme/widgets", 192, now)
 			named := !row.complete && !row.unnamed
 			wantLine(t, logtest.JSONLines(t, logged.String()), named, 192, "the request", "Not Found", "the request")
 			if !errors.Is(err, ErrPullRequestNotFound) {
@@ -582,14 +520,14 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 	})
 }
 
+const attributionReadLogMessage = "dispatch delivery: a pull request head is attributed without its commit messages"
+
 // TestAFailedHistoryReadNamesItselfOnTheRowItLeavesIncomplete: a history read GitHub fails, past
 // the 250 commits it lists, leaves the pull request's attribution incomplete, and the write names
 // the read in its stamp: the id the read's context carries (ReadIDOf), the moment it read at and
 // the history read's error, which the read's own line names under that id as read_id. A writer's
-// results read-through stores it so; a read-only caller's read answers it so, and its request's
-// reads of the stored rows lay it so (HeadStoredAt); a reconcile pass names the id it mints for
-// itself. An intake names the GitHub delivery it handles, and for an envelope whose body the
-// listener cut, the cut.
+// result read-through stores it so; a reconcile pass names the id it mints for itself. An intake
+// names the GitHub delivery it handles, and for an envelope whose body the listener cut, the cut.
 func TestAFailedHistoryReadNamesItselfOnTheRowItLeavesIncomplete(t *testing.T) {
 	t.Parallel()
 	failing := func(w http.ResponseWriter, _ *http.Request, _ *servedHistory) bool {
@@ -626,30 +564,6 @@ func TestAFailedHistoryReadNamesItselfOnTheRowItLeavesIncomplete(t *testing.T) {
 			t.Fatalf("the read-through: %v", err)
 		}
 		wantStamp(t, "#851's row", readIncompleteStamp(t, ctx, pool, 851), "the writer's read", now, now, "500")
-	})
-	t.Run("a read-only caller's read", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		fake := newFakeGitHub(t)
-		h := longHistory(deliveryRepo, 852, "")
-		commitPullsHistories(t, fake, deliveryRepo, failing, h)
-		logged := &logtest.Buffer{}
-		messages := &CommitMessageReads{Logger: slog.New(slog.NewJSONHandler(logged, nil))}
-		now := time.Now().UTC().Truncate(time.Microsecond)
-		pulls, err := NewAttributor().ReadCommitPulls(WithReadID(ctx, "the read-only read"), pool, fake.newTestClient(), messages, HeadAnswers{}, deliveryRepo, sha("e"), now)
-		if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].AttributionComplete {
-			t.Fatalf("the read answered %+v and %v, want #852 alone, its attribution incomplete", pulls.Heads, err)
-		}
-		var answers HeadAnswers
-		answers.Add(pulls)
-		laid, err := HeadStoredAt(ctx, pool, deliveryRepo, h.headSHA(), "", answers)
-		if err != nil || len(laid) != 1 {
-			t.Fatalf("the read's stored heads at #852's head = %+v and %v, want #852", laid, err)
-		}
-		wantStamp(t, "#852's laid row", laid[0].Incomplete, "the read-only read", now, now, "500")
-		if line := failedLine(t, logged); line["read_id"] != "the read-only read" {
-			t.Errorf("the failed read's line is %v, want it to name read_id %q", line, "the read-only read")
-		}
 	})
 	t.Run("a reconcile pass", func(t *testing.T) {
 		t.Parallel()

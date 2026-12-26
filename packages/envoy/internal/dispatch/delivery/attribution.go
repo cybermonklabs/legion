@@ -509,12 +509,8 @@ func (a *Attributor) readsMergeBotClaims(repo string) bool {
 	return slices.ContainsFunc(a.mergeBotClaims, func(configured string) bool { return strings.EqualFold(configured, repo) })
 }
 
-// WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
-// clock (ReadCommitPulls, ReadPullRequestHead, RefreshPullRequestHead and FreshPullRequestHead),
-// wait on waits rather than on the real clock NewAttributor gives a. Only a test gives it one, a
-// fake (clocktest.Fake) it moves past each wait, so a results read whose GitHub answers 502 spends
-// its tries rather than their seconds; the waits themselves are held by delivery's own tests
-// (askGitHubPage). waits is a clock, never nil. It answers a.
+// WithPageWaits sets the clock used for page retries by direct reads such as ReadThroughCommitPulls
+// and RefreshPullRequestHead. NewAttributor sets a real clock.
 func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	a.waits = waits
 	return a

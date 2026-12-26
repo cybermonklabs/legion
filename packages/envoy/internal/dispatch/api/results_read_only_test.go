@@ -75,7 +75,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 				t.Errorf("%s: k3 compares with %+v, want #61 learned at %s", label, bases, at)
 			}
 			read.callsNone(t)
-			pair.clock.advance(delivery.CommitPullReadStaleAfter)
+			pair.clock.advance(5 * time.Minute)
 		}
 	})
 	t.Run("covered commits that no head names", func(t *testing.T) {
@@ -105,7 +105,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			pair, issue := newIssue(t, row.project, parityAfterMergeCheck)
 			at := pair.clock.now()
 			if row.old {
-				at = at.Add(-delivery.BranchCommitStaleAfter)
+				at = at.Add(-time.Hour)
 			}
 			pair.each(func(stack *parityStack) {
 				writeKnownMergeOnBase(t, stack.rig.database, parityRepo, 51, headCommit, issue, row.branch, baseMergeCommit)
@@ -201,7 +201,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		t.Helper()
 		pair, issue := newIssue(t, "ROI", parityDefaultBranchCheck)
 		pair.each(func(stack *parityStack) {
-			storeParityBranch(t, stack.rig.database, parityRepo, mergeCommit, true, pair.clock.now().Add(-delivery.BranchCommitStaleAfter))
+			storeParityBranch(t, stack.rig.database, parityRepo, mergeCommit, true, pair.clock.now().Add(-time.Hour))
 		})
 		pair.record(t, issue, "d1", mergeCommit)
 		return pair, issue

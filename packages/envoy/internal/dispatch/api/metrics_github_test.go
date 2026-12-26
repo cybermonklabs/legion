@@ -120,7 +120,7 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 }
 
 // TestAHistoryCallIsCountedUnderItsOwnCaller: a read of a commit's pull requests made under the
-// api caller kind (delivery's ReadCommitPulls) attributes a pull request from its commit history,
+// api caller kind (delivery's ReadThroughCommitPulls) attributes a pull request from its commit history,
 // and the counter (githubapp.WithRateCounter), whose recorder sees each call it counts with its
 // caller kind (githubrate.Counter.SetRecorder), counts that history's call, its commit list's page,
 // under the commit_history caller kind and no other, and every other call of the read under api.
@@ -172,9 +172,14 @@ func TestAHistoryCallIsCountedUnderItsOwnCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pulls, err := delivery.NewAttributor().ReadCommitPulls(githubrate.WithCaller(t.Context(), "api"), storetest.Open(t).Pool, client, nil, delivery.HeadAnswers{}, "acme/widgets", head, time.Now())
-	if err != nil || len(pulls.Heads) != 1 || !pulls.Heads[0].AttributionComplete {
-		t.Fatalf("the read answered %+v: %v; want pull request 7 attributed from its commit history", pulls, err)
+	pool := storetest.Open(t).Pool
+	ctx := githubrate.WithCaller(t.Context(), "api")
+	if written, atHead, err := delivery.NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/widgets", head, time.Now()); err != nil || written != 1 || !atHead {
+		t.Fatalf("the read wrote %d heads, at head %t: %v; want pull request 7 at the commit", written, atHead, err)
+	}
+	var complete bool
+	if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = 'acme/widgets' and number = 7`).Scan(&complete); err != nil || !complete {
+		t.Fatalf("pull request 7's stored attribution is complete = %t, error = %v; want complete", complete, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()

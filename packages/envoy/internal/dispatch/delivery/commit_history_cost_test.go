@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -675,164 +674,27 @@ func commitPullsHistories(t *testing.T, fake *fakeGitHub, repo string, hold func
 	return &peak
 }
 
-// TestReadCommitPullsReadsHistoriesSideBySideInGitHubsOrder: a commit-pulls read on a context that
-// carries call slots, with a request's memo, starts the history of each pull request whose commits
-// can decide in a goroutine of its own, so the three histories are under way at once, and answers
-// the rows in GitHub's order. Where an attribution fails part-way, a rate limit of the second
-// history, the read answers the rows before it with its error, and only once the third history,
-// which it started and never cancels, has ended.
-func TestReadCommitPullsReadsHistoriesSideBySideInGitHubsOrder(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issues := []string{seedHeadIssue(t, ctx, pool, 821), seedHeadIssue(t, ctx, pool, 822), seedHeadIssue(t, ctx, pool, 823)}
-	histories := func() []*servedHistory {
-		return []*servedHistory{
-			longHistory(deliveryRepo, 821, issues[0]), longHistory(deliveryRepo, 822, issues[1]), longHistory(deliveryRepo, 823, issues[2]),
-		}
-	}
-	t.Run("three histories under way at once", func(t *testing.T) {
-		t.Parallel()
-		fake := newFakeGitHub(t)
-		var arrived atomic.Int32
-		all := make(chan struct{})
-		commitPullsHistories(t, fake, deliveryRepo, func(_ http.ResponseWriter, r *http.Request, _ *servedHistory) bool {
-			if requestedPage(r) != 1 {
-				return false
-			}
-			if arrived.Add(1) == 3 {
-				close(all)
-			}
-			select {
-			case <-all:
-			case <-r.Context().Done():
-				return true
-			}
-			return false
-		}, histories()...)
-		pulls, err := NewAttributor().ReadCommitPulls(withCallSlots(ctx, 8), pool, fake.newHoldingClient(), &CommitMessageReads{}, HeadAnswers{}, deliveryRepo, sha("c"), time.Now())
-		if err != nil {
-			t.Fatalf("read the commit's pull requests: %v", err)
-		}
-		var credited []string
-		for _, head := range pulls.Heads {
-			credited = append(credited, fmt.Sprintf("#%d %s", head.Number, creditedTo(head.IssueKey)))
-		}
-		if want := []string{"#821 " + issues[0], "#822 " + issues[1], "#823 " + issues[2]}; !slices.Equal(credited, want) {
-			t.Fatalf("the read answered %q, want %q: each whole history's credit, in GitHub's order", credited, want)
-		}
-	})
-	t.Run("an attribution that fails part-way", func(t *testing.T) {
-		t.Parallel()
-		fake := newFakeGitHub(t)
-		thirdAsked, releaseThird := make(chan struct{}), make(chan struct{})
-		letThirdGo := sync.OnceFunc(func() { close(releaseThird) })
-		defer letThirdGo()
-		limited := make(chan struct{})
-		commitPullsHistories(t, fake, deliveryRepo, func(w http.ResponseWriter, r *http.Request, h *servedHistory) bool {
-			switch h.number {
-			case 822:
-				select {
-				case <-thirdAsked:
-				case <-r.Context().Done():
-					return true
-				}
-				w.Header().Set("Retry-After", "60")
-				w.WriteHeader(http.StatusTooManyRequests)
-				fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit."}`)
-				close(limited)
-				return true
-			case 823:
-				if requestedPage(r) == 1 {
-					close(thirdAsked)
-					select {
-					case <-releaseThird:
-					case <-r.Context().Done():
-						return true
-					}
-				}
-			}
-			return false
-		}, histories()...)
-		type answer struct {
-			pulls      CommitPulls
-			err        error
-			thirdEnded bool
-		}
-		reads := &CommitMessageReads{}
-		answered := make(chan answer, 1)
-		go func() {
-			pulls, err := NewAttributor().ReadCommitPulls(withCallSlots(ctx, 8), pool, fake.newHoldingClient(), reads, HeadAnswers{}, deliveryRepo, sha("c"), time.Now())
-			answered <- answer{pulls, err, historyReadEnded(reads, deliveryRepo, 823)}
-		}()
-		testwait.Receive(t, "the second history's rate limit", limited)
-		testwait.Receive(t, "the third history to ask its comparison", thirdAsked)
-		testwait.Quiet(t, "the read's answer while the third history is held", answered, 500*time.Millisecond,
-			"no state the test reads shows the read choosing between answering at the second history's failure and "+
-				"waiting for the third, real HTTP and Postgres keep it out of a synctest bubble, and the one later action "+
-				"whose effect would show it, letting the third history go, is what a read that waits waits for")
-		letThirdGo()
-		got := testwait.Receive(t, "the read to answer", answered)
-		if _, ok := githubapp.AsRateLimit(got.err); !ok || len(got.pulls.Heads) != 1 || got.pulls.Heads[0].Number != 821 {
-			t.Fatalf("the read answered %d rows and %v, want #821's alone and the rate limit", len(got.pulls.Heads), got.err)
-		}
-		if !got.thirdEnded {
-			t.Fatal("the read answered before the third history it started had ended")
-		}
-	})
-}
-
-func historyReadEnded(reads *CommitMessageReads, repo string, number int) bool {
-	reads.mu.Lock()
-	defer reads.mu.Unlock()
-	for key, held := range reads.reads {
-		if key.repo != strings.ToLower(repo) || key.number != number {
-			continue
-		}
-		select {
-		case <-held.done:
-			return true
-		default:
-		}
-	}
-	return false
-}
-
-// TestAReadWithNoRequestMemoReadsItsHistoriesInTurn: a commit-pulls read with no request memo, or
-// on a context that carries no call slots, starts no goroutine: it reads each history in turn, in
-// GitHub's order, one request at a time.
-func TestAReadWithNoRequestMemoReadsItsHistoriesInTurn(t *testing.T) {
+func TestTheCommitPullWriterReadsItsHistoriesInTurn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := []string{seedHeadIssue(t, ctx, pool, 831), seedHeadIssue(t, ctx, pool, 832)}
-	for _, row := range []struct {
-		name     string
-		ctx      context.Context
-		messages *CommitMessageReads
-	}{
-		{"call slots and no request memo", withCallSlots(ctx, 8), nil},
-		{"a request memo and no call slots", ctx, &CommitMessageReads{}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			fake := newFakeGitHub(t)
-			var mu sync.Mutex
-			var order []int
-			peak := commitPullsHistories(t, fake, deliveryRepo, func(_ http.ResponseWriter, _ *http.Request, h *servedHistory) bool {
-				mu.Lock()
-				defer mu.Unlock()
-				order = append(order, h.number)
-				return false
-			}, longHistory(deliveryRepo, 831, issues[0]), longHistory(deliveryRepo, 832, issues[1]))
-			pulls, err := NewAttributor().ReadCommitPulls(row.ctx, pool, fake.newTestClient(), row.messages, HeadAnswers{}, deliveryRepo, sha("d"), time.Now())
-			if err != nil || len(pulls.Heads) != 2 {
-				t.Fatalf("the read answered %d rows and %v, want both", len(pulls.Heads), err)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if !slices.Equal(order, []int{831, 831, 832, 832}) || peak.Load() != 1 {
-				t.Fatalf("the read compared %v with %d requests under way at most, want each history's two pages in turn, one request at a time", order, peak.Load())
-			}
-		})
+	fake := newFakeGitHub(t)
+	var mu sync.Mutex
+	var order []int
+	peak := commitPullsHistories(t, fake, deliveryRepo, func(_ http.ResponseWriter, _ *http.Request, h *servedHistory) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, h.number)
+		return false
+	}, longHistory(deliveryRepo, 831, issues[0]), longHistory(deliveryRepo, 832, issues[1]))
+	written, _, err := NewAttributor().ReadThroughCommitPulls(withCallSlots(ctx, 8), pool, fake.newTestClient(), nil, deliveryRepo, sha("d"), time.Now())
+	if err != nil || written != 2 {
+		t.Fatalf("the read wrote %d rows and answered %v, want both rows", written, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(order, []int{831, 831, 832, 832}) || peak.Load() != 1 {
+		t.Fatalf("the read compared %v with %d requests under way at most, want each history's two pages in turn, one request at a time", order, peak.Load())
 	}
 }
 

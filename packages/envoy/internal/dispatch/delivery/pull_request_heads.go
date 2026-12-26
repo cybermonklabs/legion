@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -189,7 +187,7 @@ func markHeadNotStored(err error) error {
 // keys the row keeps. An incomplete write stores no marker.
 //
 // read_via is the repository a parent's pull request was learned through (PullRequestHead.ReadVia,
-// ReadCommitPulls): a write that names one stores it, a write that names none keeps the row's, and
+// ReadThroughCommitPulls): a write that names one stores it, a write that names none keeps the row's, and
 // an event's copy of the pull request clears it, since an event of the row's own repository reaches
 // Dispatch only once the App is installed on it, by headLaidRules' rule, which a read-only caller's
 // laying shares. Every refresh of such a row reads it first (pullRequestReadVia), mints its token
@@ -236,13 +234,6 @@ func markHeadNotStored(err error) error {
 // rule that never judged it. An insert writes it outright: a row this build has just made was
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
-//
-// Every write, applied or refused by the event-time guard, ends the holds of its head commit:
-// right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
-// rows of head.HeadSHA in head.Repo, the repository compared without case (endCommitPullReads).
-// The delete takes the rows of one pair before any owner lock this write takes, so two head writes
-// cannot each hold an owner lock while waiting on the other's rows. A refused write costs at most
-// one more ask of GitHub, and a transaction that fails rolls the delete back with the write.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written (RecordCommitOnBranch, in branch_commit_reads): GitHub completing the merge
@@ -365,9 +356,6 @@ type headWritten struct {
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
 	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
-		return headWritten{}, markHeadNotStored(err)
-	}
-	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	repo, err := storedHeadSpelling(ctx, tx, head.Repo, head.Number)
@@ -1195,17 +1183,11 @@ func answeredHeadsRelation(first int, keeps string) string {
 	)`
 }
 
-// HeadAnswers is the pull request heads GitHub answered one results read's read-throughs and
-// refreshes that the request lays on the stored rows (ReadCommitPulls, ReadPullRequestHead, Add),
-// as that request's reads of the results path take them: column by column, the parameters of
-// answeredHeadsRelation, in the order the request read them, and the merges among them, each of
-// whose merge commits is on its base branch by the yes a writer's store of it would have written
-// (mergeLearnedOnBranch). The request's reader makes one and drops it with the request, so no
-// answer reaches another request. Its zero value holds no answer, and every read over it answers
-// as a read of the stored rows does.
+// HeadAnswers holds pull request heads to lay over the stored rows. The columns are the
+// parameters of answeredHeadsRelation in the order Add received them. The zero value
+// holds no answers, so readers use the stored rows unchanged.
 type HeadAnswers struct {
 	columns              answerColumns
-	merges               []PullRequestHead
 	runs                 map[pullRequestKey]heldRun
 	headCodes, baseCodes map[string]int32
 }
@@ -1277,11 +1259,7 @@ func (a answerArray) at(place string) string {
 	return "case when " + answerArray{name: a.present}.sql() + "[" + place + "] then " + element + " end"
 }
 
-// Add lays pulls, the answer of one read-through or refresh of the request, after the answers the
-// request read before it: each head GitHub named, in the order it named them, as the row
-// StoreCommitPulls would write, or the row a refresh GitHub refused stamps, as the writer's stamp
-// leaves it (ReadPullRequestHead). A read that failed part-way is passed the part it attributed,
-// which a writer's read stores all the same (ReadThroughCommitPulls).
+// Add appends the given head rows in order for readers to lay over the stored rows.
 //
 // A head equal in every column but checked_at and its stamp's moment to the last answer held for
 // its pull request (answerColumns.equalsButCheckedAt) repeats it. A writer that upserted each
@@ -1309,9 +1287,6 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 	for _, head := range pulls.Heads {
 		if head.State != "merged" {
 			head.MergeCommitSHA, head.MergedAt = "", nil
-		}
-		if head.seedsBranch() && !pulls.stamped {
-			a.merges = append(a.merges, head)
 		}
 		pull := pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}
 		run, known := a.runs[pull]
@@ -1490,7 +1465,6 @@ func (a HeadAnswers) Clone() HeadAnswers {
 	columns.checkedAt, columns.incompleteAt = a.columns.checkedAt.clone(), a.columns.incompleteAt.clone()
 	return HeadAnswers{
 		columns:   columns,
-		merges:    slices.Clip(a.merges),
 		runs:      maps.Clone(a.runs),
 		headCodes: maps.Clone(a.headCodes),
 		baseCodes: maps.Clone(a.baseCodes),
@@ -1958,8 +1932,8 @@ const PullRequestHeadBatch = 200
 // token whoever reads it (readPullRequestHead mints read_via's). The parent pull requests step
 // (Reconcile.ReadParentPullRequests) reads such a row under its own caller kind: an open one once
 // its last read is ParentPullRequestReadEvery old, whatever its rule, and a merged one no read has
-// stamped, as a read-through leaves one where its attribution was incomplete (ReadCommitPulls
-// stores no read time then), a read where its history went unanswered (readPullRequestHead), and
+// stamped, as a read-through leaves one where its attribution was incomplete (readCommitPulls
+// sets no read time then), a read where its history went unanswered (readPullRequestHead), and
 // the step where its read failed. So the unread term takes no row with a read_via, and the rule
 // term only a merged one that is incomplete, as the whole-read migration and trigger leave an
 // unproven one with its read time, and as a refresh whose read failed leaves it; a raised
@@ -2048,10 +2022,9 @@ const stampNamesRead = `coalesce(attribution_incomplete_by = nullif($5::text, ''
 // pass for ever. It reads no attribution and writes neither the row's issue nor its
 // attribution_complete, but the whole-read trigger judges the row it stamps as it judges any
 // update: a complete row whose credit is unproven ends incomplete at a rule of at most
-// wholeReadJudgedRule, stamped with that trigger's judgement (pull_request_heads_whole_read),
-// which a read-only caller's stamp lays as well (ReadPullRequestHead). An incomplete row takes,
-// where cause names one, the read's stamp: the id ctx names (ReadIDOf), now, and cause. A stamp
-// that names the read (stampNamesRead) writes the read's line through logger (logHeadStamp).
+// wholeReadJudgedRule, stamped with that trigger's judgement (pull_request_heads_whole_read).
+// If cause names a failed read of an incomplete row, the row takes that read's id
+// (ReadIDOf), now, and cause. The writer logs that stamp (logHeadStamp).
 func MarkPullRequestHeadChecked(ctx context.Context, logger *slog.Logger, pool *store.Pool, repoFull string, number int, now time.Time, cause error) error {
 	var named bool
 	err := pool.QueryRow(ctx, stampPullRequestHeadChecked+"\n\treturning "+stampNamesRead,
@@ -2724,7 +2697,7 @@ func (a *Attributor) freshPullRequestHead(
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, mode headReadMode,
 ) (headRefresh, error) {
 	defer readScopeOf(ctx).forgetStoredHistory(repoFull, number)
-	read, stamp, err := a.readPullRequestHead(ctx, waits, logger, pool, client, messages, HeadAnswers{}, repoFull, number, now, mode.forClose)
+	read, stamp, err := a.readPullRequestHead(ctx, waits, logger, pool, client, messages, repoFull, number, now, mode.forClose)
 	if stamp {
 		refused := errors.Join(read.refusal, err)
 		if !mode.owedRead && a.servesWindow(repoFull) {
@@ -2773,7 +2746,7 @@ type headRead struct {
 
 func (a *Attributor) readPullRequestHead(
 	ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client,
-	messages *CommitMessageReads, answers HeadAnswers, repoFull string, number int, now time.Time, forClose bool,
+	messages *CommitMessageReads, repoFull string, number int, now time.Time, forClose bool,
 ) (headRead, bool, error) {
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
@@ -2820,7 +2793,7 @@ func (a *Attributor) readPullRequestHead(
 			attributed.messages = read
 		}
 		if closeCommitReadErr != nil {
-			stored, err := storedHistoryKeys(ctx, pool, repoFull, []int32{int32(number)}, answers)
+			stored, err := storedHistoryKeys(ctx, pool, repoFull, []int32{int32(number)}, HeadAnswers{})
 			if err != nil {
 				return headRead{}, false, err
 			}
@@ -2834,7 +2807,7 @@ func (a *Attributor) readPullRequestHead(
 	facts, headRepo := heldFacts(heldTo, repoFull, payload), heldHeadRepository(payload, heldTo, repoFull)
 	if attributed.commitReadRefused {
 		stand := &headStandIn{attributor: a, facts: facts, headRepo: headRepo, repo: repoFull}
-		if err := stand.judge(ctx, pool, answers, payload.Number, payload.Base.Ref, payload.Head.SHA); err != nil {
+		if err := stand.judge(ctx, pool, HeadAnswers{}, payload.Number, payload.Base.Ref, payload.Head.SHA); err != nil {
 			return headRead{}, false, err
 		}
 		if stand.keys != nil {
@@ -2863,46 +2836,8 @@ func (a *Attributor) readPullRequestHead(
 	}, false, nil
 }
 
-// ReadPullRequestHead makes the GitHub reads RefreshPullRequestHead makes, but writes no head row.
-// Its caller adds the answer to its request's HeadAnswers, and a failed history read's stand-in
-// reads the stored rows as those answers lay them (headStandIn.judge). Where readPullRequestHead
-// answers a stamp, it answers the row as the request reads it, stamped as the writer's stamp
-// (MarkPullRequestHeadChecked) leaves it, writes the read's line through the memo's logger where
-// the stamp names the read (logHeadStamp), and answers the refusal as its error. Its reads wait
-// between their tries on the Attributor's page clock, and its history read goes through messages.
-func (a *Attributor) ReadPullRequestHead(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
-	repoFull string, number int, now time.Time, answers HeadAnswers,
-) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, a.waits, messages.logger(), pool, client, messages, answers, repoFull, number, now, false)
-	if !stamp {
-		if err != nil {
-			return CommitPulls{}, err
-		}
-		return CommitPulls{Heads: []PullRequestHead{read.head}}, nil
-	}
-	refused := errors.Join(read.refusal, err)
-	head, found, readErr := headForRefresh(ctx, pool, repoFull, number, answers)
-	if readErr != nil || !found {
-		return CommitPulls{}, errors.Join(refused, readErr)
-	}
-	head.CheckedAt = &now
-	named := false
-	switch cause := causeText(refused); {
-	case head.stamp.judged:
-		head.AttributionComplete, head.incomplete = false, EarlierRead{Cause: wholeReadJudgement}
-	case cause != "" && !head.AttributionComplete:
-		head.incomplete = EarlierRead{By: ReadIDOf(ctx), At: now, Cause: cause}
-		named = head.incomplete.By != ""
-	}
-	if named {
-		logHeadStamp(ctx, messages.logger(), repoFull, number, refused)
-	}
-	return CommitPulls{Heads: []PullRequestHead{head}, stamped: true}, refused
-}
-
 // PullRequestRefused reports whether err is GitHub's refusal of a refresh's read of a pull request
-// (RefreshPullRequestHead, ReadPullRequestHead): a 404 for the pull request
+// (RefreshPullRequestHead): a 404 for the pull request
 // (ErrPullRequestNotFound), or a repository the App cannot read (RepositoryUnreadable).
 func PullRequestRefused(err error) bool {
 	return errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err)
@@ -2925,23 +2860,11 @@ func RepositoryUnreadable(err error) bool {
 // ReadThroughCommitPulls teaches Dispatch the pull requests GitHub names for one commit
 // (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and writes each one's head row, so a result
 // recorded at the head of a pull request no event has reached Dispatch for stands at it at once.
-// It is its two halves in turn: ReadCommitPulls asks GitHub and answers the rows, and
-// StoreCommitPulls writes them. It answers how many rows it wrote and whether any pull request
+// readCommitPulls asks GitHub for the rows, and StoreCommitPulls writes them.
+// It answers how many rows it wrote and whether any pull request
 // it saw has sha as its head (atHead). A repository the App cannot read writes nothing and comes
 // back as the App's own error, which each caller logs at Info and carries on from (api/results.go's
 // readThroughPullRequests): the answer about that result stands as its stored rows leave it.
-//
-// Record-time repair calls this. A results read calls ReadCommitPulls and StoreCommitPulls in turn
-// for a writer (api/results_comparison.go's readThroughHead), or ReadCommitPulls alone for a
-// read-only caller, passing the answer to the rest of its own request (HeadAnswers.Add).
-//
-// atHead reports whether a retained pull request heads the commit. If no retained
-// row heads the commit, the results reader may hold the read until a head is stored
-// where it hears the events that write that head, bounded by CommitPullHeldMost.
-// Otherwise it settles for CommitPullSettledFor only if it stored a row; an empty
-// answer holds only for the claim's span.
-// The rows written say nothing of it on their own: the row of a pull request whose head has
-// moved on is written at the head it has now, not at the commit that was asked about.
 //
 // An attribution that fails part-way leaves the rows attributed before it written, as it always
 // has, and answers its error. A write that fails stops the store and answers its error; by then
@@ -2949,9 +2872,8 @@ func RepositoryUnreadable(err error) bool {
 // failure can cost the history reads of the pull requests after the failed row, which change
 // nothing stored.
 //
-// It reads its histories in turn, with no request's memo (ReadCommitPulls), under the history
-// deadline and the GitHub deadline ctx carries where it carries them (WithHistoryDeadline,
-// WithGitHubDeadline).
+// It reads histories in turn, under the history and GitHub deadlines on ctx
+// (WithHistoryDeadline, WithGitHubDeadline).
 //
 // broker is the caller's own event broker, which a row this read re-attributes records its move
 // through (UpsertPullRequestHead); a caller that holds none hands over nil and the move is
@@ -2960,7 +2882,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
-	pulls, readErr := a.readCommitPulls(ctx, pool, client, nil, true, HeadAnswers{}, repoFull, sha, now)
+	pulls, readErr := a.readCommitPulls(ctx, pool, client, repoFull, sha, now)
 	written, err = StoreCommitPulls(ctx, pool, broker, pulls, nil)
 	if err == nil {
 		err = readErr
@@ -2968,26 +2890,14 @@ func (a *Attributor) ReadThroughCommitPulls(
 	return written, pulls.AtHead, err
 }
 
-// CommitPulls is what one read of GitHub found for one commit (Attributor.ReadCommitPulls), or the
-// stamp of one refresh GitHub refused (Attributor.ReadPullRequestHead): the head row each pull
-// request GitHub named and the read keeps would be written as, in the order GitHub named them,
-// whether any pull request it keeps has the commit as its head (AtHead, readThroughRowKey), and
-// whether GitHub named any pull request whose base repository is missing or differs from the
-// repository read (OtherBase), even one it keeps no row for. StoreCommitPulls stores it, and
-// HeadAnswers.Add lays it for the rest of its own request, whose reads of the results path lay it
-// on the stored rows (Branches.ApplyCommitOnBranch among them).
+// CommitPulls holds the head rows a read kept, in the order GitHub named them.
+// AtHead reports whether any retained pull request has the requested commit as its head.
 type CommitPulls struct {
-	Heads     []PullRequestHead
-	AtHead    bool
-	OtherBase bool
-	stamped   bool
+	Heads  []PullRequestHead
+	AtHead bool
 }
 
-// ReadCommitPulls is the read half of ReadThroughCommitPulls, and writes no head row: it asks
-// GitHub for the pull requests of one commit (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and answers
-// the head row each one would be written as. An attribution that fails answers the rows attributed
-// before it with its error, so a writer's read still stores those.
-//
+// readCommitPulls reads and attributes the pull requests of one commit.
 // Each row is attributed through all five sources, the pull request's whole history included
 // (attributeHead), where the commit keys of a stored row a whole history read proved at the pull
 // request's head and base branch stand in for that history (below): attributing from fewer and
@@ -3016,32 +2926,13 @@ type CommitPulls struct {
 // pull request before it attributes any. Its reads wait between their tries on the Attributor's page
 // clock (readGitHubPage, Attributor.WithPageWaits).
 //
-// messages is the results read's memo of the history reads its attributions make
-// (CommitMessageReads.read), or nil. answers is the caller's request's (HeadAnswers), which the
-// read of the stored rows takes.
-//
 // Before it attributes the pull requests, the read reads their stored rows, in one statement for
 // each repository they are keyed under, those the read ctx carries (ReadScope) does not hold
 // (storedHistoryKeys): a row's keys stand in for its pull request's history read where
 // storedHistory.keysFor says they do. A failure of that read, or of an attribution's read of the
 // issues its candidates name, comes back as a StoreReadError.
-//
-// On a context that carries call slots (WithCallSlots), with a request's memo, the read reads the
-// histories its pull requests need side by side: it attributes each from what GitHub answered for
-// it, up to the first attribution that fails, starts the history of each whose commits can decide
-// and whose stored keys do not stand in, in a goroutine of its own on a hold mark of its own
-// (poolguard.ForConcurrentRead), through the request's memo, and then attributes them in GitHub's
-// order, waiting for each history it needs. It never cancels a history it started, and returns
-// only once every one of them has ended, on every path. Without both, it reads its histories in
-// turn.
-func (a *Attributor) ReadCommitPulls(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, answers HeadAnswers, repoFull, sha string, now time.Time,
-) (CommitPulls, error) {
-	return a.readCommitPulls(ctx, pool, client, messages, false, answers, repoFull, sha, now)
-}
-
 func (a *Attributor) readCommitPulls(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, answers HeadAnswers, repoFull, sha string, now time.Time,
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
@@ -3070,9 +2961,6 @@ func (a *Attributor) readCommitPulls(
 	var keys []readThroughKey
 	var lookupErr, stopErr error
 	for _, payload := range payloads {
-		if base := payload.Base.Repo.FullName; base == "" || !strings.EqualFold(base, repoFull) {
-			pulls.OtherBase = true
-		}
 		key, readVia, skip, err := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
 		if err != nil && !skip {
 			stopErr = err
@@ -3088,42 +2976,31 @@ func (a *Attributor) readCommitPulls(
 	repos, numbers := storedHistoryNumbers(kept, keys)
 	stored := make(map[string]map[int]storedHistory, len(repos))
 	for _, keyed := range repos {
-		rows, err := storedHistoryKeys(ctx, pool, keyed, numbers[keyed], answers)
+		rows, err := storedHistoryKeys(ctx, pool, keyed, numbers[keyed], HeadAnswers{})
 		if err != nil {
 			return CommitPulls{}, err
 		}
 		stored[keyed] = rows
 	}
-	reads := make([]payloadAttribution, len(kept))
-	for index, payload := range kept {
-		reads[index] = payloadRead(repoFull, keys[index].repo, payload, stored[keys[index].repo][payload.Number].keysFor(payload),
-			messages == nil, writer, messages.logger())
-	}
-	attribute := func(index int) (headAttributionResult, error) {
-		read := reads[index]
-		attributed, err := a.attributeHead(ctx, a.waits, messages.logger(), pool, client, tokenFor(ctx, client, repoFull), messages,
-			read.facts, read.headRepo, read.pullRepo, kept[index].Number, read.history)
-		return read.finished(attributed, err)
-	}
-	if messages != nil && hasCallSlots(ctx) {
-		histories := a.startHistories(ctx, pool, client, messages, kept, reads)
-		defer histories.started.Wait()
-		attribute = histories.attribute
-	}
+	logger := slog.Default()
 	for index, payload := range kept {
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
 		}
-		attributed, err := attribute(index)
+		read := payloadRead(repoFull, keys[index].repo, payload, stored[keys[index].repo][payload.Number].keysFor(payload),
+			true, true, logger)
+		attributed, err := a.attributeHead(ctx, a.waits, logger, pool, client, tokenFor(ctx, client, repoFull), nil,
+			read.facts, read.headRepo, read.pullRepo, payload.Number, read.history)
+		attributed, err = read.finished(attributed, err)
 		if err != nil {
 			return pulls, err
 		}
 		head := headRow(keys[index].repo, keys[index].readVia, payload, attributed, nil, ReadIDOf(ctx), now)
 		if attributed.complete {
-			facts := reads[index].facts
+			facts := read.facts
 			facts.CommitMessages = attributed.messages
 			head.CheckedAt = &now
-			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: reads[index].headRepo}
+			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: read.headRepo}
 		}
 		pulls.Heads = append(pulls.Heads, head)
 	}
@@ -3149,79 +3026,9 @@ func storedHistoryNumbers(payloads []pullRequestPayload, keys []readThroughKey) 
 	return repos, numbers
 }
 
-type sideBySideHistories struct {
-	ctx        context.Context
-	logger     *slog.Logger
-	attributor *Attributor
-	pool       *store.Pool
-	payloads   []pullRequestPayload
-	reads      []payloadAttribution
-	first      []headAttributionResult
-	errs       []error
-	histories  []*startedHistory
-	started    sync.WaitGroup
-}
-
-type startedHistory struct {
-	done     chan struct{}
-	messages []string
-	err      error
-}
-
-func (a *Attributor) startHistories(ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
-	payloads []pullRequestPayload, reads []payloadAttribution,
-) *sideBySideHistories {
-	s := &sideBySideHistories{
-		ctx: ctx, logger: messages.logger(), attributor: a, pool: pool, payloads: payloads, reads: reads,
-		first: make([]headAttributionResult, len(payloads)), errs: make([]error, len(payloads)), histories: make([]*startedHistory, len(payloads)),
-	}
-	for index, read := range reads {
-		s.first[index], s.errs[index] = a.headAttribution(ctx, s.logger, pool, readScopeOf(ctx), read.facts, read.headRepo)
-		if s.errs[index] != nil {
-			break
-		}
-		if !s.first[index].commitMessagesCanDecide() || read.facts.historyKeys != nil {
-			continue
-		}
-		owner, repo, err := refs.SplitGitHubRepo(read.pullRepo)
-		if err != nil {
-			s.first[index], s.errs[index] = headAttributionResult{source: string(sourceNone)}, err
-			break
-		}
-		history := &startedHistory{done: make(chan struct{})}
-		s.histories[index] = history
-		s.started.Add(1)
-		go func() {
-			defer s.started.Done()
-			defer close(history.done)
-			readCtx, err := poolguard.ForConcurrentRead(ctx)
-			if err != nil {
-				history.err = err
-				return
-			}
-			history.messages, history.err = a.readHistory(readCtx, a.waits, client, tokenFor(readCtx, client, read.facts.Repo), messages,
-				owner, repo, payloads[index].Number, read.history)
-		}()
-	}
-	return s
-}
-
-func (s *sideBySideHistories) attribute(index int) (headAttributionResult, error) {
-	read := s.reads[index]
-	attributed, err := s.first[index], s.errs[index]
-	if err == nil {
-		if history := s.histories[index]; history != nil {
-			<-history.done
-			attributed, err = s.attributor.attributeWithHistory(s.ctx, s.logger, s.pool, read.facts, read.headRepo, read.pullRepo,
-				s.payloads[index].Number, attributed, history.messages, history.err)
-		}
-	}
-	return read.finished(attributed, err)
-}
-
 // StoreCommitPulls is the store half of ReadThroughCommitPulls: it writes each head row pulls
-// holds, in order, under the key its read gave it (ReadCommitPulls: the repository the read was
-// asked under, as it is given, or a parent's pull request's own), on the row
+// holds, in order, under the key readCommitPulls assigned (the repository it read, or the
+// parent pull request's repository), on the row
 // stored under another spelling of it where one is, which drops the row under that repository
 // (rekeyAndDropHead). Each write records its attribution move through broker and a merge's
 // branch answer with it (UpsertPullRequestHead). It stops at the first write that fails, and
@@ -3244,15 +3051,6 @@ func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Brok
 		count++
 	}
 	return count, nil
-}
-
-func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) bool {
-	for _, head := range answers.merges {
-		if strings.EqualFold(head.Repo, repoFull) && head.BaseRef == branch && head.MergeCommitSHA == sha {
-			return true
-		}
-	}
-	return false
 }
 
 func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
