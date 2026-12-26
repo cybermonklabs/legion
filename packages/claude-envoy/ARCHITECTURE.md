@@ -29,6 +29,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The worker's Unix account defines the file access boundary.
   The role process publishes its receipt after the daemon accepts readiness, and Codex Envoy waits for the receipt and claims its role under one deadline while its ordinary tools remain available.
   The role server prepares a working copy through the runtime's Legion executable using the branch of the authenticated claim's active task and the runtime's issue workspace.
+  The role's declaration and the PostToolUse inbox receipt share a journal in the retained native thread's private home. The lifecycle matches a hook receipt to its actual take and to the declaration that preceded the receipt. An interrupted take leaves the message available for its next consumer.
+  A native relay receipt binds the returned client message ID to the delivery key and the wait that stood when the lifecycle consumed it. The lifecycle saves pending reports before acknowledging their receipt, so the same thread can finish a report after relaunch even if another wait has since been declared.
 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
 

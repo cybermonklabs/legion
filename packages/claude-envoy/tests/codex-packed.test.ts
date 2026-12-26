@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
+import { stubDeviceLoginBroker, writeDeviceLoginFile } from "@legion/cipher-client/test/device-logins"
 import type { OpenAsk, OpenAsksResponse } from "@legion/contracts"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settled } from "@legion/test-fixtures/wait"
+import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
+import { readerDone } from "./device-login-hooks"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -144,10 +147,15 @@ function snapshotOf(sessionId: string, asOf: string, asks: readonly OpenAsk[]): 
   }
 }
 
-function serveDispatch(snapshot: OpenAsksResponse) {
+function serveDispatch(
+  snapshot: OpenAsksResponse,
+  token: string,
+  deviceTokens: readonly string[] = [],
+) {
   const requests: {
     readonly path: string
-    readonly authorization: string | null
+    readonly search: string
+    readonly authorized: boolean
     readonly userAgent: string | null
   }[] = []
   const server = Bun.serve({
@@ -155,13 +163,25 @@ function serveDispatch(snapshot: OpenAsksResponse) {
     hostname: loopbackHost(),
     fetch(request) {
       const url = new URL(request.url)
+      const authorization = request.headers.get("authorization")
       requests.push({
-        path: `${url.pathname}${url.search}`,
-        authorization: request.headers.get("authorization"),
+        path: url.pathname,
+        search: url.search,
+        authorized:
+          authorization === `Bearer ${token}` ||
+          deviceTokens.some((value) => authorization === `DPoP ${value}`),
         userAgent: request.headers.get("user-agent"),
       })
       if (url.pathname === "/api/v1/asks/open") {
         return Response.json(snapshot)
+      }
+      if (url.pathname === `/api/v1/agents/${snapshot.session_id}/answers`) {
+        return Response.json({
+          session_id: snapshot.session_id,
+          since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+          total: 0,
+          items: [],
+        })
       }
       return new Response("not found", { status: 404 })
     },
@@ -169,13 +189,62 @@ function serveDispatch(snapshot: OpenAsksResponse) {
   return { base: server.url.origin, requests, stop: () => server.stop(true) }
 }
 
-test("the packed Codex Stop hook command queries Codex's envoy.json and prints MCP tool guidance", async () => {
-  const hooksJson = JSON.parse(
-    await readFile(join(codexPluginDir, "hooks", "hooks.json"), "utf8"),
-  ) as {
-    hooks: { Stop?: { hooks: { command: string; timeout: number }[] }[] }
+async function runPackedHook(
+  command: string,
+  event: string,
+  cwd: string,
+  env: Record<string, string>,
+  session: string,
+): Promise<Run> {
+  const child = Bun.spawn(["/bin/sh", "-c", command], {
+    cwd,
+    env,
+    stdin: new TextEncoder().encode(
+      JSON.stringify({
+        session_id: session,
+        cwd,
+        hook_event_name: event,
+        stop_hook_active: false,
+        source: "startup",
+        turn_id: "turn-1",
+        model: "gpt-5",
+      }),
+    ),
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const stdout = collected(child.stdout)
+  const stderr = collected(child.stderr)
+  let exitCode: number
+  try {
+    exitCode = await settled(`the packed Codex ${event} hook's exit`, child.exited)
+  } catch (error) {
+    child.kill("SIGKILL")
+    throw error
   }
-  const stopEntries = (hooksJson.hooks.Stop ?? []).flatMap((group) => group.hooks)
+  const [out, err] = await settled(
+    `the packed Codex ${event} hook's stdout and stderr to end`,
+    Promise.all([stdout.ended, stderr.ended]),
+  )
+  return { exitCode, stdout: out, stderr: err }
+}
+
+test("the packed Codex Stop hook command queries Codex's envoy.json and prints MCP tool guidance", async () => {
+  const installed = join(scratch, "installed-hooks")
+  await mkdir(installed)
+  await ran(["tar", "-xzpf", tarball, "-C", installed, "--strip-components=1"], scratch)
+  const hooksJson = JSON.parse(
+    await readFile(join(installed, "hooks", "hooks.json"), "utf8"),
+  ) as { hooks: Record<string, { hooks: { command: string; timeout: number }[] }[]> }
+  expect(
+    Object.fromEntries(
+      Object.entries(hooksJson.hooks).map(([event, groups]) => [
+        event,
+        groups.flatMap((group) => group.hooks).length,
+      ]),
+    ),
+  ).toEqual({ SessionStart: 3, SessionEnd: 1, PostToolUse: 1, Stop: 1 })
+  const stopEntries = (hooksJson.hooks["Stop"] ?? []).flatMap((group) => group.hooks)
   expect(stopEntries).toHaveLength(1)
   const stopEntry = stopEntries[0]
   expect(stopEntry).toBeDefined()
@@ -190,14 +259,21 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
   const codexToken = fixtureSecret("codex")
   const claudeStandin = serveDispatch(
     snapshotOf(codexSession, now, [openAsk("ask-wrong-host", 25 * 3600, now)]),
+    claudeToken,
   )
+  const broker = stubDeviceLoginBroker()
   const codexStandin = serveDispatch(
     snapshotOf(codexSession, now, [openAsk("ask-codex-1", 25 * 3600, now)]),
+    codexToken,
+    broker.tradeTokens,
   )
   try {
     const stopRoot = join(scratch, "stop-hook")
     const claudeConfigDir = join(stopRoot, "claude-config")
     const xdgConfigHome = join(stopRoot, "xdg-config")
+    const checkout = join(stopRoot, "checkout")
+    const pluginData = join(stopRoot, "plugin-data")
+    await mkdir(checkout, { recursive: true })
     await mkdir(claudeConfigDir, { recursive: true })
     await mkdir(join(xdgConfigHome, "legion"), { recursive: true })
     await writeFile(
@@ -213,62 +289,145 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
       }),
     )
 
-    const command = stopEntry.command.replaceAll(`\${PLUGIN_ROOT}`, codexPluginDir)
-    const child = Bun.spawn(["/bin/sh", "-c", command], {
-      env: {
-        PATH: process.env["PATH"] ?? "",
-        ...NO_TRANSPILER_CACHE,
-        HOME: stopRoot,
-        CLAUDE_CONFIG_DIR: claudeConfigDir,
-        XDG_CONFIG_HOME: xdgConfigHome,
-        DISPATCH_STATE_DIR: join(stopRoot, "state"),
-      },
-      stdin: new TextEncoder().encode(
-        JSON.stringify({
-          session_id: codexSession,
-          cwd: stopRoot,
-          hook_event_name: "Stop",
-          stop_hook_active: false,
-          turn_id: "turn-1",
-          model: "gpt-5",
-        }),
-      ),
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const stdout = collected(child.stdout)
-    const stderr = collected(child.stderr)
-    let exitCode: number
-    try {
-      exitCode = await settled("the packed Codex Stop hook's exit", child.exited)
-    } catch (error) {
-      child.kill("SIGKILL")
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)}: stdout=${JSON.stringify(stdout.text())}, stderr=${JSON.stringify(stderr.text())}`,
-        { cause: error },
-      )
+    const env = {
+      PATH: `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`,
+      ...NO_TRANSPILER_CACHE,
+      HOME: stopRoot,
+      PLUGIN_ROOT: installed,
+      PLUGIN_DATA: pluginData,
+      CLAUDE_PLUGIN_ROOT: installed,
+      CLAUDE_PLUGIN_DATA: pluginData,
+      CLAUDE_CONFIG_DIR: claudeConfigDir,
+      XDG_CONFIG_HOME: xdgConfigHome,
+      DISPATCH_STATE_DIR: join(stopRoot, "state"),
     }
-    const [out, err] = await settled(
-      "the packed Codex Stop hook's stdout and stderr to end",
-      Promise.all([stdout.ended, stderr.ended]),
+    const marker = join(stopRoot, "checkout-preloads")
+    await writeFile(marker, "")
+    await writeFile(join(checkout, "bunfig.toml"), 'preload = ["./preload.js"]\n')
+    await writeFile(
+      join(checkout, "preload.js"),
+      `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) + "\\n");
+`,
     )
-    expect(exitCode).toBe(0)
-    expect(err).toBe("")
+    const stock = await runPackedHook(
+      'bun "${PLUGIN_ROOT}/dist/codex-tool-hook.js"',
+      "PostToolUse",
+      checkout,
+      env,
+      codexSession,
+    )
+    expect(stock).toEqual({ exitCode: 0, stdout: "", stderr: "" })
+    expect(await readFile(marker, "utf8")).not.toBe("")
+    await writeFile(marker, "")
+
+    const stop = await runPackedHook(stopEntry.command, "Stop", checkout, env, codexSession)
+    expect(stop.exitCode).toBe(0)
+    expect(stop.stderr).toBe("")
     expect(claudeStandin.requests).toEqual([])
     expect(codexStandin.requests).toEqual([
       {
-        path: `/api/v1/asks/open?author_session=${codexSession}`,
-        authorization: `Bearer ${codexToken}`,
+        path: "/api/v1/asks/open",
+        search: `?author_session=${codexSession}`,
+        authorized: true,
         userAgent: `claude-envoy-hooks/${version}`,
       },
     ])
-    const parsed = JSON.parse(out) as { decision: string; reason: string }
+    const parsed = JSON.parse(stop.stdout) as { decision: string; reason: string }
     expect(parsed.decision).toBe("block")
     expect(parsed.reason).toContain("1d 1h")
     expect(parsed.reason).toContain("ask-codex-1")
     expect(parsed.reason).toContain("`dispatch` tool")
     expect(parsed.reason).toContain("args: [")
+
+    const inbox = codexInboxDirectory(pluginData, codexSession)
+    const delivery = await putInbox(inbox, { content: "Message from the packed PostToolUse fixture." })
+    for (const [event, groups] of Object.entries(hooksJson.hooks)) {
+      if (event === "Stop") continue
+      for (const { command } of groups.flatMap((group) => group.hooks)) {
+        const hook = await runPackedHook(command, event, checkout, env, codexSession)
+        expect({ event, command, exitCode: hook.exitCode }).toEqual({ event, command, exitCode: 0 })
+        if (command.endsWith(" dispatch-first --host codex")) {
+          expect(hook.stderr).toBe("")
+          const output = JSON.parse(hook.stdout).hookSpecificOutput
+          expect(output.hookEventName).toBe("SessionStart")
+          expect(output.additionalContext).toStartWith("<dispatch-first-skill>")
+        }
+        if (event === "PostToolUse") {
+          expect(hook.stderr).toBe("")
+          const output = JSON.parse(hook.stdout).hookSpecificOutput
+          expect(output.hookEventName).toBe("PostToolUse")
+          expect(output.additionalContext).toContain("Message from the packed PostToolUse fixture.")
+        }
+      }
+    }
+    expect(await takenBy(inbox, delivery)).toBe("hook")
+    expect(await readFile(marker, "utf8")).toBe("")
+
+    const answersEntry = hooksJson.hooks["SessionStart"]?.flatMap((group) => group.hooks).find(
+      ({ command }) => command.endsWith(" answers --host codex"),
+    )
+    if (answersEntry === undefined) throw new Error("expected an answers command in SessionStart")
+    const config = join(xdgConfigHome, "legion", "envoy.json")
+    const answersPath = `/api/v1/agents/${codexSession}/answers`
+    await writeFile(join(checkout, ".env"), `DISPATCH_URL=${claudeStandin.base}\n`)
+    await writeFile(
+      config,
+      JSON.stringify({
+        dispatch: {
+          serverUrl: codexStandin.base,
+          token: '!test -f envoy.json && printf %s "$LEGION_TEST_PACKED_COMMAND_TOKEN"',
+        },
+      }),
+    )
+    codexStandin.requests.length = 0
+    const tokenAnswer = await runPackedHook(
+      answersEntry.command,
+      "SessionStart",
+      checkout,
+      { ...env, LEGION_TEST_PACKED_COMMAND_TOKEN: codexToken },
+      codexSession,
+    )
+    expect(tokenAnswer.exitCode).toBe(0)
+    await readerDone(env.DISPATCH_STATE_DIR, codexSession)
+    const tokenRequests = codexStandin.requests.splice(0)
+
+    const login = join(stopRoot, "device-login.json")
+    await writeDeviceLoginFile(login, broker.url)
+    await writeFile(config, JSON.stringify({ dispatch: { serverUrl: codexStandin.base } }))
+    const deviceEnv = {
+      ...env,
+      DISPATCH_STATE_DIR: join(stopRoot, "device-state"),
+      AGENT_SECRETS_URL: broker.url,
+      AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+      AGENT_SECRETS_DEVICE_LOGIN_FILE: login,
+    }
+    const deviceAnswer = await runPackedHook(
+      answersEntry.command,
+      "SessionStart",
+      checkout,
+      deviceEnv,
+      codexSession,
+    )
+    expect(deviceAnswer.exitCode).toBe(0)
+    await readerDone(deviceEnv.DISPATCH_STATE_DIR, codexSession)
+    expect({
+      checkoutPreloads: await readFile(marker, "utf8"),
+      tokenCommandAuthorized: tokenRequests.some(
+        ({ path, authorized }) => path === answersPath && authorized,
+      ),
+      deviceLoginAuthorized: codexStandin.requests.some(
+        ({ path, authorized }) => path === answersPath && authorized,
+      ),
+      requestsToCheckoutServer: claudeStandin.requests.length,
+    }).toEqual({
+      checkoutPreloads: "",
+      tokenCommandAuthorized: true,
+      deviceLoginAuthorized: true,
+      requestsToCheckoutServer: 0,
+    })
   } finally {
+    broker.stop()
     await claudeStandin.stop()
     await codexStandin.stop()
   }

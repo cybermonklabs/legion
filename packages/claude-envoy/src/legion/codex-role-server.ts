@@ -26,6 +26,7 @@ import pkg from "../../package.json" with { type: "json" }
 import { writeAtomicStateFile } from "../session-state"
 import { markUpdateAnswered } from "../update-answered-marker"
 import { runCodexPhaseLifecycle } from "./codex-phase-lifecycle"
+import { recordCodexWait } from "./codex-phase-news"
 import {
   CodexRoleBinding,
   CodexThreadMarker,
@@ -241,6 +242,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
     { capabilities: { tools: {} } },
   )
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [tool] }))
+  let waitDeclaration = Promise.resolve()
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     if (request.params.name !== tool.name) throw new Error("Unknown Legion tool")
     const operation = ToolOp.safeParse(request.params.arguments)
@@ -250,19 +252,25 @@ async function serveRole(config: RoleConfig): Promise<void> {
     const claim = await authorizedClaim(config, request.params._meta?.["threadId"])
     const runtime = { daemon: config.daemon, claim, env: process.env, signal }
     const args = request.params.arguments
-    const answer = await (operation.data.op === "prepare_working_copy"
-      ? prepareWorkingCopy(runtime, args)
-      : executePhaseOp(
-          {
-            ...runtime,
-            build: BUILD,
-            handoffReport: paneHandoffReport(process.env),
-            branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
-            restart: { signal },
-          },
-          args,
-        )
-    ).catch((error: unknown) => {
+    const execute = () =>
+      operation.data.op === "prepare_working_copy"
+        ? prepareWorkingCopy(runtime, args)
+        : executePhaseOp(
+            {
+              ...runtime,
+              build: BUILD,
+              handoffReport: paneHandoffReport(process.env),
+              branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
+              onWaitDeclared: (id, wakeAt) => recordCodexWait({ home: config.home, ...claim }, id, wakeAt),
+              restart: { signal },
+            },
+            args,
+          )
+    const running = operation.data.op === "declare_wait" ? waitDeclaration.then(execute) : execute()
+    if (operation.data.op === "declare_wait") {
+      waitDeclaration = running.then(() => undefined, () => undefined)
+    }
+    const answer = await running.catch((error: unknown) => {
       throw scrubError(error)
     })
     if (operation.data.op === "ready_for_update") {

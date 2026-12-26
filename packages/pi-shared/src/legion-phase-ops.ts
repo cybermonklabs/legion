@@ -539,7 +539,7 @@ export interface PhaseOpRuntime {
   readonly env?: NodeJS.ProcessEnv;
   readonly handoffReport: HandoffReporter;
   readonly branchHead: (step: StepCopy) => Promise<string>;
-  readonly onWaitDeclared?: (id: string) => void | Promise<void>;
+  readonly onWaitDeclared?: (id: string, wakeAt: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
 }
 
@@ -640,7 +640,7 @@ export async function executePhaseOp(
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
       });
-      await runtime.onWaitDeclared?.(answer.wait.id);
+      await runtime.onWaitDeclared?.(answer.wait.id, answer.wait.wakeAt ?? args.wake_at);
       return answer;
     }
     case "handoff_complete": {
