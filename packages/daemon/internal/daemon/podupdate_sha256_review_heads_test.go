@@ -187,3 +187,97 @@ func TestR44TesterWaitingForReviewObjectsOpensItsPodRound(t *testing.T) {
 		})
 	}
 }
+
+func TestR44TesterWaitingForReviewObjectsOpensOnlyItsDedicatedPodRound(t *testing.T) {
+	t.Parallel()
+	const task = "check"
+	head := strings.Repeat("c", 64)
+	for _, tc := range []struct {
+		name      string
+		livePod   string
+		wantRound string
+	}{
+		{name: "awaited pod still live", livePod: podUpdateKeyedPod, wantRound: "pod:" + podUpdateKeyedPod},
+		{name: "same sandbox with a replacement pod", livePod: podUpdateReplacementPod},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPISHA256ReviewHeads() - 1)}},
+				readyWorker(claim.RoleImplementer))
+			ctx := rig.ctx
+			name := keyedSandboxOf(t)
+			rt := dedicatedSHA256ReviewHeadsRuntime{podRolesRuntime: rig.s.runtime.(podRolesRuntime), name: name, livePod: tc.livePod}
+			rig.s.runtime, rig.sup.deps.Runtime = rt, rt
+			composer, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: podUpdateProject, prompts: composer, appOwners: noAppOwners, runtimeName: "kubernetes"}
+			token := mustClaimToken(t, podUpdateIssue, claim.Role(task))
+			rig.tokens[claim.RoleTester] = token
+			if err := rig.st.AdmitTaskClaim(ctx, supervise.Claim{Token: token, Role: claim.RoleTester, State: supervise.StateQueued,
+				Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue}); err != nil {
+				t.Fatal(err)
+			}
+			m, unpin, found, err := rig.sup.MachineOf(ctx, token)
+			if err != nil || !found {
+				t.Fatalf("load the tester's machine: found %t, %v", found, err)
+			}
+			defer unpin()
+			awaited := awaitedLocator(token, podUpdateKeyedPod, 1)
+			awaited.Sandbox.Name = name
+			wantReason := sha256ReviewHeadsFakeReason(podUpdateKeyedPod)
+			rig.rt.ScriptPodRepository(token, podUpdateRepo)
+			rig.rt.ScriptSpawn(fake.SpawnResult{Err: &runtime.AwaitingPodRound{Pod: awaited, Reason: wantReason}})
+			placement := report.Placement{Workspace: "pod", PlaceKey: podUpdateIssue + "/" + task,
+				Repository: podUpdateRepo, PullRequest: 41, Revision: head}
+			bound := withTaskLaunch(ctx, taskLaunchSpec{Task: task, Placement: placement, CheckoutRequestID: "confirmed-checkout",
+				Definition: dispatch.WorkflowTask{ID: task, Role: string(claim.RoleTester)}})
+			if err := m.StartTaskProcess(bound, nil); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+				t.Fatalf("the tester launch returned %v, want a wait for its dedicated pod", err)
+			}
+			if c := m.Claim(); c.Locator != nil || podOf(c.AwaitsPod) != podUpdateKeyedPod ||
+				c.AwaitsPod.Sandbox.Name != name || c.ReviewLaunchHead != head {
+				t.Fatalf("the tester records process %+v, awaited pod %+v, review head %q, want a wait on %s/%s at head %s",
+					c.Locator, c.AwaitsPod, c.ReviewLaunchHead, name, podUpdateKeyedPod, head)
+			}
+
+			rig.tick()
+			rig.settleAll()
+			reads := rig.rt.CallsOf("PodDrift")
+			for _, pod := range []string{podUpdatePod, podUpdateKeyedPod} {
+				if !slices.ContainsFunc(reads, func(call fake.Call) bool { return podOf(call.Pod.Locator) == pod }) {
+					t.Fatalf("the sweep did not read drift for pod %s", pod)
+				}
+			}
+			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" || c.State != supervise.StateReady || podOf(c.Locator) != podUpdatePod {
+				t.Errorf("the shared implementer records round %q, state %s, pod %q, want no round and ready in %s",
+					c.UpdateRound, c.State, podOf(c.Locator), podUpdatePod)
+			}
+			c, found, err := rig.st.ReadClaim(ctx, token)
+			if err != nil || !found {
+				t.Fatalf("read the tester's stored claim after the sweep: found %t, %v", found, err)
+			}
+			if c.UpdateRound != tc.wantRound {
+				t.Fatalf("the waiting tester records update round %q, want %q", c.UpdateRound, tc.wantRound)
+			}
+			if tc.wantRound != "" && !strings.Contains(c.UpdateReasons, wantReason) {
+				t.Fatalf("the dedicated pod's round records reasons %q, want %q", c.UpdateReasons, wantReason)
+			}
+		})
+	}
+}
+
+type dedicatedSHA256ReviewHeadsRuntime struct {
+	podRolesRuntime
+	name    string
+	livePod string
+}
+
+func (r dedicatedSHA256ReviewHeadsRuntime) PodLacksSHA256ReviewHeadsFor(pod runtime.Known) (runtime.DriftReason, bool) {
+	loc := pod.Locator
+	if pod.Validate() != nil || loc == nil || loc.Sandbox == nil || loc.Sandbox.Name != r.name || loc.Sandbox.PodUID != r.livePod {
+		return runtime.DriftReason{}, false
+	}
+	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: sha256ReviewHeadsFakeReason(r.livePod)}, true
+}
