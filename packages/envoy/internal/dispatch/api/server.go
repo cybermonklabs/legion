@@ -406,8 +406,8 @@ type Deps struct {
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for the check states settler before the cutover and
-	// after rollback. It is nil where the process has no NATS, and is never written by the settler.
+	// CIRecords reads the listener's CI bucket for verified fallback decisions and for check
+	// settlement before cutover or after rollback. It is nil where the process has no NATS.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
@@ -739,7 +739,7 @@ type DepsInput struct {
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
 	CIEvidence cievents.Reader
 	StagedCI   bool
-	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
+	// CIRecords is the reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
@@ -1960,17 +1960,18 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // whileCallerResolves serves a connection that outlives its request, a websocket, only while the
-// credential it was admitted with resolves: every CredentialCheck it asks stillResolves of the
-// request again, and once that refuses (a logout, a membership the sign-in issuer no longer
-// confirms, a revoked token) it cancels the connection's context, on which the document server and
-// the live socket close the socket. stillResolves is the mount's own admission asked again, never
-// a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is documentSocketStillResolves, which checks only the
-// selected credential: a broker-issued token, a personal bearer, a cookie, or an Identity-Aware
-// Proxy assertion. A different credential cannot keep the socket open once the selected one
-// ends. The check runs beside the handler, which
-// holds pooled connections of its own while it admits and serves the socket, so it takes a mark of
-// its own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
+// credential it was admitted with resolves: a CredentialCheck after the connection opens, and
+// after each check that found the caller still resolving, a CredentialCheck after that check
+// started, it asks stillResolves of the request again, and once that refuses (a logout, a
+// membership the sign-in issuer no longer confirms, a revoked token) it cancels the connection's
+// context, on which the document server and the live socket close the socket. stillResolves is the
+// mount's own admission asked again, never a wider one: the live socket's is callerStillResolves,
+// which resolves whichever credential admitted it, and the document socket's is
+// documentSocketStillResolves, which checks only the selected credential: a broker-issued token, a
+// personal bearer, a cookie, or an Identity-Aware Proxy assertion. A different credential cannot
+// keep the socket open once the selected one ends. The check runs beside the handler, which holds
+// pooled connections of its own while it admits and serves the socket, so it takes a mark of its
+// own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
 // hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It
 // resolves on a context detached from the access-log line, which names the caller the socket was
 // admitted as (accesslog.Detached).
@@ -2105,10 +2106,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						return
 					}
 				case <-checks.C():
-					if kept != nil {
-						next = s.clock().Now().Add(s.deps.CredentialCheck)
-					}
-					checks.Reset(s.deps.CredentialCheck)
+					next = s.clock().Now().Add(s.deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
 					// the request, which for a broker-issued token asks the broker's answer
 					// alone rather than the proof the upgrade already spent
@@ -2126,6 +2124,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						closeFor(err)
 						return
 					}
+					checks.ResetAt(next)
 					wakeAtKeptEnd()
 				}
 			}
