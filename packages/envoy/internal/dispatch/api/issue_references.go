@@ -56,6 +56,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if includeGraph {
 		result, err = s.scopedIssueReferences(r.Context(), who, r.PathValue("key"), latestOnly, trees)
+		err = s.issueClosureError(err)
 	} else {
 		var members []model.ReferenceMember
 		var read refs.References
@@ -67,7 +68,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, s.issueClosureError(err))
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var answer bytes.Buffer
