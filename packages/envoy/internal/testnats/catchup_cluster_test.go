@@ -143,7 +143,7 @@ func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_own")
 	other, otherCtx := catchupSession(t, "ses_catchup_other")
-	sibling, err := native.ContextID(sid, "project", false, []string{"OTHER"})
+	sibling, err := native.ContextID(sid, native.NewContextAuthority("project", false, []string{"OTHER"}, "", 0))
 	if err != nil {
 		t.Fatalf("the context id of another context of %s: %v", sid, err)
 	}
@@ -653,7 +653,7 @@ func TestACatchupClusterFailsItsTestForAMemberWhoseJetStreamIsShutDown(t *testin
 // catchupSession is session id sid with one of its context ids.
 func catchupSession(t *testing.T, sid string) (string, string) {
 	t.Helper()
-	ctx, err := native.ContextID(sid, "project", false, []string{"INFRA"})
+	ctx, err := native.ContextID(sid, native.NewContextAuthority("project", false, []string{"INFRA"}, "", 0))
 	if err != nil {
 		t.Fatalf("the context id of %s: %v", sid, err)
 	}

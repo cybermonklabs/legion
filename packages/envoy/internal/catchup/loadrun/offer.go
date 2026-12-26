@@ -225,11 +225,10 @@ func (c *client) register(ctx context.Context, topics []string) error {
 	if topics == nil {
 		topics = []string{}
 	}
-	projects := c.projects
-	if projects == nil {
-		projects = []string{"INFRA"}
+	request := listenerwire.CatchupRegisterRequest{RequestID: randomID(), Change: randomID(), Topics: topics}
+	if err := request.SetAuthority(c.authority); err != nil {
+		return err
 	}
-	request := listenerwire.CatchupRegisterRequest{RequestID: randomID(), Change: randomID(), Scope: "person", Projects: projects, Topics: topics}
 	for {
 		body, err := listenerwire.EncodeCatchup(request)
 		if err != nil {

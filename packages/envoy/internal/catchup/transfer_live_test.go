@@ -534,19 +534,15 @@ var gateRows = []gateRow{
 		// The record of the registration that activated the transfer while its key was open,
 		// test-written as the service writes one, and a registration after it.
 		activated := g.r.contextOf(1, g.sid, 0)
-		activation := listenerwire.CatchupContextRecord{
-			SessionID:       g.sid,
-			ContextID:       activated.ctx,
+		activation := activated.withAuthority(listenerwire.CatchupContextRecord{
 			Kind:            listenerwire.CatchupContextRegistration,
 			Change:          newChangeID(),
-			Scope:           activated.scope,
-			Projects:        activated.projects,
 			Topics:          []string{alphaTopic, gammaTopic},
 			MailboxStreamID: g.r.writer.MailboxIdentity(),
 			TailSeq:         g.r.writer.MailboxTail(),
 			TailAt:          time.Now(),
 			Transfer:        &listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start},
-		}
+		})
 		g.r.writer.ContextRecordAt(activation, key.Commit.Transition.Place)
 		before, answer := g.register(1, nil)
 		g.ordinary(before, answer)

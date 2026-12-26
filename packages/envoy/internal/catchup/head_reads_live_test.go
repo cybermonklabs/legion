@@ -38,7 +38,7 @@ func dropCreationRecord(t *testing.T, r *rig, c *contextClient) {
 func unconfirmedWithNoBackPointer(t *testing.T, r *rig, c *contextClient) {
 	t.Helper()
 	request := c.registerRequest()
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestAFirstRetainedHeadWithNoBackPointerFailsClosed(t *testing.T) {
 		r := r.on(t)
 		c := r.contextOf(1, rigSession, 0)
 		r.writer.Register(catchuptest.Registration{
-			SessionID: c.sid, ContextID: c.ctx, Scope: c.scope, Projects: c.projects, Topics: []string{alphaTopic},
+			SessionID: c.sid, ContextID: c.ctx, Authority: c.authority, Topics: []string{alphaTopic},
 			Watermark:       listenerwire.CatchupHeadWatermark{MailboxStreamID: r.writer.MailboxIdentity(), ContextWatermark: native.ContextWatermark{Seq: r.writer.MailboxTail(), At: time.Now()}},
 			OmitBackPointer: true,
 		})

@@ -1272,7 +1272,7 @@ func (p *collectionPass) authorityParts(ctx context.Context, conn *bus.Client, a
 		}
 		parts[i] = part.msg.Data
 	}
-	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(a.sid, a.cid, parts); err != nil {
+	if _, err := listenerwire.DecodeCatchupAuthorityParts(a.sid, a.cid, parts); err != nil {
 		return nil, fmt.Errorf("the authority parts of %s.%s: %w", a.sid, a.cid, err)
 	}
 	return parts, nil

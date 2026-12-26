@@ -122,7 +122,7 @@ func TestTheCatchupStorageKindReadsOnlyTheReadinessKeyOfEnvoyFanout(t *testing.T
 func TestTheCatchupStorageKindPutsOnlyPredecessorProgressOnThePositionsBucket(t *testing.T) {
 	t.Parallel()
 	const sid, predecessor = "ses_grant_progress", "ses_grant_predecessor"
-	ctx, err := native.ContextID(sid, "project", false, []string{"INFRA"})
+	ctx, err := native.ContextID(sid, native.NewContextAuthority("project", false, []string{"INFRA"}, "", 0))
 	require.NoError(t, err)
 	grant := natsgrant.CatchupStore()
 	progress, err := native.PredecessorProgressKeySubject(sid, ctx, predecessor)

@@ -590,7 +590,7 @@ func TestStoredTextsWithoutTheirIndexKeysAreChargedInOneWrite(t *testing.T) {
 		}
 	}
 	registerInParts := func(t *testing.T, c *contextClient) (int64, func()) {
-		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 		if err != nil {
 			t.Fatal(err)
 		}

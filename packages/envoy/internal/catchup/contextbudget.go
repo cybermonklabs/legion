@@ -776,8 +776,8 @@ func contextTopicUnits(sid, cid string, topics []string) ([]contextStoreUnit, er
 	return units, nil
 }
 
-func contextAuthorityUnits(sid, cid, scope string, readOnly bool, projects []string) ([]contextStoreUnit, error) {
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, scope, readOnly, projects)
+func contextAuthorityUnits(sid, cid string, authority native.ContextAuthority) ([]contextStoreUnit, error) {
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, authority)
 	if err != nil {
 		return nil, err
 	}

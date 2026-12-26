@@ -196,7 +196,7 @@ func commitExpected(t *testing.T, c *contextClient, change string) uint64 {
 // partSubjects is the subject of each authority part of c's scope.
 func partSubjects(t *testing.T, c *contextClient) []string {
 	t.Helper()
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,11 +693,11 @@ var fenceRefusalRows = []refusalRow{
 	{kind: "staged-part", family: familyStore, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
 		start()
 		c := r.contextOf(1, rigSession, 0)
-		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 		if err != nil {
 			t.Fatal(err)
 		}
-		others, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, contextProjects(3))
+		others, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, native.NewContextAuthority(c.authority.Scope(), c.authority.ReadOnly(), contextProjects(3), c.authority.Owner(), c.authority.BindingGeneration()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1047,7 +1047,7 @@ func acknowledgedFirstSlot(t *testing.T, r *rig, seam *refusalSeam, latch bool) 
 		a = r.start("a", 0, config)
 		return a
 	}, false, latch)
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(s.c.sid, s.c.scope, false, s.c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(s.c.sid, s.c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}

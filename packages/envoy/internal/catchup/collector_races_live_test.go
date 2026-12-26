@@ -91,7 +91,7 @@ func TestAHeadDeleteLandsOverWritesOfOtherKeysMadeAfterItsReads(t *testing.T) {
 		run.startFifth(t, a, s.holds(a, bus.TimedStore, head), head, "KV-Operation: DEL\r\n")
 		other := collectionTopic(t, contextIDOf(t, rigSession, 1), betaTopic)
 		r.writer.WriteKey(other, []byte(betaTopic), 0)
-		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 		if err != nil {
 			t.Fatal(err)
 		}

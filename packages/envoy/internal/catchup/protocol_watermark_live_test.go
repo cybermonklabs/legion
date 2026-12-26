@@ -156,7 +156,7 @@ func TestAFirstWatermarkExcludesANewSiblingBeforeSourceAndAfterALaterChange(t *t
 	eRequest := e.registerRequest()
 	challenge := challenged(t, "the genuinely new sibling", e.registerWith(eRequest))
 	eRequest = acknowledging(eRequest, challenge.Challenge)
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(e.sid, e.scope, false, e.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(e.sid, e.authority)
 	if err != nil {
 		t.Fatal(err)
 	}

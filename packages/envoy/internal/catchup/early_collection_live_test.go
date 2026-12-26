@@ -52,7 +52,7 @@ func (h *gapHost) report(challenge native.ContextChallenge) {
 // tail check after it names the new registration, never the collected head's.
 func (s *retirementRig) toldOfTheGap(c *contextClient, collected catchuptest.StoredHead) {
 	s.t.Helper()
-	h := &gapHost{contextClient: s.r.contextClient(2, c.sid, c.scope, c.projects...)}
+	h := &gapHost{contextClient: s.r.contextClientOf(2, c.sid, c.authority)}
 	request := h.registerRequest(alphaTopic)
 	answer := h.registerWith(request)
 	if answer.Challenge == nil || answer.Challenge.Challenge.Reason != native.ContextChallengeUnknown {

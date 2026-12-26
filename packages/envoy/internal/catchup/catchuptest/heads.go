@@ -29,7 +29,7 @@ const ContextRecordsStream = "KV_" + native.ContextRecordsBucket
 
 func ContextID(t testing.TB, sid string, projects ...string) string {
 	t.Helper()
-	cid, err := native.ContextID(sid, native.ProjectScopePerson, false, projects)
+	cid, err := native.ContextID(sid, native.NewContextAuthority(native.ProjectScopePerson, false, projects, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,12 +304,10 @@ func (w *Writer) writeHead(sid, ctx string, value any, revision uint64) uint64 {
 }
 
 // Registration is a registration a Writer commits as the catch-up service does: of a context of
-// scope, read-only and projects, accepting topics, with the watermark triple it keeps.
+// authority Authority, accepting topics, with the watermark triple it keeps.
 type Registration struct {
 	SessionID, ContextID string
-	Scope                string
-	ReadOnly             bool
-	Projects             []string
+	Authority            native.ContextAuthority
 	Topics               []string
 	Watermark            listenerwire.CatchupHeadWatermark
 	// Transfer is the transfer the registration activated, and Place that transfer's place: both or
@@ -347,7 +345,7 @@ func (w *Writer) Register(r Registration) uint64 {
 	}
 	slices.Sort(digests)
 	digests = slices.Compact(digests)
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(r.SessionID, r.Scope, r.ReadOnly, r.Projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(r.SessionID, r.Authority)
 	if err != nil {
 		w.t.Fatalf("the authority parts of %s.%s: %v", r.SessionID, r.ContextID, err)
 	}

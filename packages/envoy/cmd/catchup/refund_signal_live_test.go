@@ -50,13 +50,13 @@ type changeAnswer struct {
 func (row *drainRow) chargedChange() heldChange {
 	t := row.t
 	t.Helper()
-	projects := []string{catchuptest.CopyProject, "REFUND"}
-	cid, err := native.ContextID(drainSession, "person", false, projects)
+	authority := native.NewContextAuthority("person", false, []string{catchuptest.CopyProject, "REFUND"}, "", 0)
+	cid, err := native.ContextID(drainSession, authority)
 	if err != nil {
 		t.Fatal(err)
 	}
 	row.writer.Register(catchuptest.Registration{
-		SessionID: drainSession, ContextID: cid, Scope: "person", Projects: projects,
+		SessionID: drainSession, ContextID: cid, Authority: authority,
 		Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: row.writer.MailboxIdentity(), ContextWatermark: native.ContextWatermark{Seq: row.writer.MailboxTail(), At: time.Now()}},
 	})
 	client := row.rig.cluster.Connect(t, 1, row.rig.cluster.Session(t, drainSession, cid))

@@ -47,7 +47,7 @@ func (l *logLines) String() string {
 
 func (r *rig) publicContext(sid string, projects ...string) string {
 	r.t.Helper()
-	cid := must(native.ContextID(sid, native.ProjectScopePublic, false, projects))
+	cid := must(native.ContextID(sid, native.NewContextAuthority(native.ProjectScopePublic, false, projects, "", 0)))
 	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
 		SessionID: sid, ContextID: cid, Kind: listenerwire.CatchupContextRegistration,
 		Change: newChangeID(), Scope: native.ProjectScopePublic, Projects: projects, Topics: []string{},

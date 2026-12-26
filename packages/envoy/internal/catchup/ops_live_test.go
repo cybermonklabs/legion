@@ -802,7 +802,7 @@ func TestOldestOwedSkipsAnOwnMailboxCopyThatR9Withholds(t *testing.T) {
 			clock := &fixedClock{}
 			r := newRig(t, rigConfig{})
 			a := r.start("a", 0, replicaConfig{now: clock.now})
-			n := must(native.ContextID(rigSession, native.ProjectScopePublic, false, []string{closingListed}))
+			n := must(native.ContextID(rigSession, native.NewContextAuthority(native.ProjectScopePublic, false, []string{closingListed}, "", 0)))
 			cut := r.writer.ContextRecord(listenerwire.CatchupContextRecord{
 				SessionID: rigSession, ContextID: n, Kind: listenerwire.CatchupContextRegistration,
 				Change: newChangeID(), Scope: native.ProjectScopePublic, Projects: []string{closingListed}, Topics: []string{},

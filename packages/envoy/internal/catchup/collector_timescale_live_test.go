@@ -71,7 +71,7 @@ func init() {
 
 func heldStagedPart(t *testing.T, s *scaledCollection, a *replica, c *contextClient) (string, *testnats.Withheld) {
 	t.Helper()
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func youngCreationSchedule(t *testing.T, scale time.Duration, commits bool, part
 	})
 	old := collectionPresent(t, r, key)
 	s.at(started, s.deleteHours())
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +549,7 @@ func ownerOutage(t *testing.T, scale time.Duration) {
 	a := s.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetSpeedUp: int64(6 * time.Hour / s.c.of(2*time.Hour))}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -594,7 +594,7 @@ func ownerOutage(t *testing.T, scale time.Duration) {
 		case 2:
 			abandoned := &outageContext{c: r.contextOf(1, rigSession, 20+h/contextEvery)}
 			n := abandoned.c
-			abandonedParts, err := listenerwire.EncodeCatchupAuthorityParts(n.sid, n.scope, false, n.projects)
+			abandonedParts, err := listenerwire.EncodeCatchupAuthorityParts(n.sid, n.authority)
 			if err != nil {
 				t.Fatal(err)
 			}

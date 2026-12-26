@@ -495,13 +495,14 @@ export const CATCHUP_IMPORT_REPLY_PREFIX = "_R_." as const;
 /**
  * The encoding of a registration whose topics are at their bounds, CATCHUP_LIMITS.topics topics of
  * CATCHUP_LIMITS.topic_bytes each, every byte one JSON writes as two, with its request id and
- * change id, its token answer's fields (scope, read_only, projects) at the size its committed
- * vector uses, since no bound of their own is stated, `expects_change` at 32 bytes, and
- * `acknowledges` at the largest native binding, 509 bytes.
+ * change id, its token answer's scope, read_only and projects at the size its committed vector
+ * uses, since no bound of their own is stated, its owner at ENVOY_CONTEXT_OWNER_MAX_BYTES and its
+ * binding generation at JSON_SEQUENCE_MAX, `expects_change` at 32 bytes, and `acknowledges` at the
+ * largest native binding, 509 bytes.
  * `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` measures it and fails when it grows.
  * It is past NATS's 1 MiB max payload.
  */
-export const CATCHUP_REQUEST_MAX_BYTES = 2062341;
+export const CATCHUP_REQUEST_MAX_BYTES = 2062454;
 
 /**
  * The largest encoded queued request, measured with the real encoders: an inherited read with no

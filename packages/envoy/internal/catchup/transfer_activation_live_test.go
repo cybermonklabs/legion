@@ -220,19 +220,15 @@ func TestAnActivationReadsNoOtherHeadBeforeItsBatch(t *testing.T) {
 	histories.Set(sid, moved(t, transferID))
 	key := g.put(g.key(native.TransferOpen, transferID, ""))
 	idle := r.contextOf(1, sid, 0)
-	r.writer.ContextRecordAt(listenerwire.CatchupContextRecord{
-		SessionID:       sid,
-		ContextID:       idle.ctx,
+	r.writer.ContextRecordAt(idle.withAuthority(listenerwire.CatchupContextRecord{
 		Kind:            listenerwire.CatchupContextRegistration,
 		Change:          newChangeID(),
-		Scope:           idle.scope,
-		Projects:        idle.projects,
 		Topics:          []string{alphaTopic, gammaTopic},
 		MailboxStreamID: r.writer.MailboxIdentity(),
 		TailSeq:         r.writer.MailboxTail(),
 		TailAt:          time.Now(),
 		Transfer:        &listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start},
-	}, key.Commit.Transition.Place)
+	}), key.Commit.Transition.Place)
 	before := r.writer.Head(idle.sid, idle.ctx)
 	resolutionState{expireThrough: r.writer.Landed(idle.sid, idle.ctx, before.Revision)}.expireRecords(t, r)
 	if records := r.writer.Records(idle.sid, idle.ctx); len(records) != 0 {

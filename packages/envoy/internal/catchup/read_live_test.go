@@ -1061,7 +1061,7 @@ func (ic *indexCase) caseN() (n *client, older, current, index uint64) {
 // readerN is case (n)'s N: a public-scope context whose token lists public project A.
 func (ic *indexCase) readerN() *client {
 	ic.t.Helper()
-	ctx, err := native.ContextID(rigSession, native.ProjectScopePublic, false, []string{closingListed})
+	ctx, err := native.ContextID(rigSession, native.NewContextAuthority(native.ProjectScopePublic, false, []string{closingListed}, "", 0))
 	if err != nil {
 		ic.t.Fatalf("the context id of N: %v", err)
 	}
@@ -2359,7 +2359,7 @@ func TestAStoredReadOfItsMergeStateFormKeepsEventsByTheirRepo(t *testing.T) {
 	for _, row := range []string{"private", "w_no_line", "w_lower_revision"} {
 		t.Run(row, func(t *testing.T) {
 			rc := newReadCase(t, catchup.Hooks{})
-			cid := must(native.ContextID(rigSession, native.ProjectScopePublic, false, []string{closingListed}))
+			cid := must(native.ContextID(rigSession, native.NewContextAuthority(native.ProjectScopePublic, false, []string{closingListed}, "", 0)))
 			record := rc.registration(cid, closingListed)
 			record.Scope = native.ProjectScopePublic
 			rc.r.writer.ContextRecord(record)

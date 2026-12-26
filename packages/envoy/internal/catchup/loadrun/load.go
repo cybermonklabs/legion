@@ -48,7 +48,7 @@ type client struct {
 	registerMu        sync.Mutex
 	used              bool
 	changeSubject     string
-	projects          []string
+	authority         native.ContextAuthority
 }
 
 type Load struct {
@@ -144,11 +144,12 @@ func newLoad(t *testing.T, run Run, opts options) *Load {
 				c.subject = must(native.SessionMailboxSubject(c.sid, c.cid))
 			} else {
 				c.sid = fmt.Sprintf("ses_load_%s_%06d", offer.Kind, i/per)
-				c.projects = []string{catchuptest.CopyProject}
+				projects := []string{catchuptest.CopyProject}
 				if per > 1 {
-					c.projects = append(c.projects, fmt.Sprintf("P%02d", i%per+1))
+					projects = append(projects, fmt.Sprintf("P%02d", i%per+1))
 				}
-				c.cid = catchuptest.ContextID(t, c.sid, c.projects...)
+				c.authority = native.NewContextAuthority("person", false, projects, "", 0)
+				c.cid = must(native.ContextID(c.sid, c.authority))
 				if connections[c.sid] == nil {
 					connections[c.sid] = l.cluster.Connect(t, (i/per)%3, l.cluster.Session(t, c.sid, c.cid), natsgo.Name(t.Name()+"-"+c.sid))
 				}
@@ -165,7 +166,7 @@ func newLoad(t *testing.T, run Run, opts options) *Load {
 				} else {
 					watermarkAt := time.Now()
 					l.writer.Register(catchuptest.Registration{
-						SessionID: c.sid, ContextID: c.cid, Scope: "person", Projects: c.projects,
+						SessionID: c.sid, ContextID: c.cid, Authority: c.authority,
 						Watermark: listenerwire.CatchupHeadWatermark{
 							MailboxStreamID:  l.writer.MailboxIdentity(),
 							ContextWatermark: native.ContextWatermark{Seq: l.writer.MailboxTail(), At: watermarkAt},

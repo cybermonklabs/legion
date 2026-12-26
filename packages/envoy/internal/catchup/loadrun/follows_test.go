@@ -123,8 +123,9 @@ func TestFollowersSetupSurvivesExpiredEndpoint(t *testing.T) {
 	if member < 0 {
 		t.Fatal("the endpoint connection is not on a fixture member")
 	}
-	cid := must(native.ContextID(sessions[1], "person", false, []string{"INFRA"}))
-	probe := &client{sid: sessions[1], cid: cid, conn: l.cluster.Connect(t, member, l.cluster.Session(t, sessions[1], cid))}
+	authority := native.NewContextAuthority("person", false, []string{"INFRA"}, "", 0)
+	cid := must(native.ContextID(sessions[1], authority))
+	probe := &client{sid: sessions[1], cid: cid, authority: authority, conn: l.cluster.Connect(t, member, l.cluster.Session(t, sessions[1], cid))}
 	defer probe.conn.Close()
 	callout.SetAnswerMode(testnats.AnswerRefused)
 	testwait.Until(t, "the admitted endpoint user to expire and disconnect", func() (bool, bool) {
@@ -132,8 +133,11 @@ func TestFollowersSetupSurvivesExpiredEndpoint(t *testing.T) {
 		return expired, expired
 	})
 	registration := followersRegistration{request: listenerwire.CatchupRegisterRequest{
-		RequestID: randomID(), Change: randomID(), Scope: "person", Projects: []string{"INFRA"}, Topics: []string{topic},
+		RequestID: randomID(), Change: randomID(), Topics: []string{topic},
 	}}
+	if err := registration.request.SetAuthority(probe.authority); err != nil {
+		t.Fatal(err)
+	}
 	original := string(must(listenerwire.EncodeCatchup(registration.request)))
 	ctx, cancel := context.WithTimeout(testnats.Context(t), 2*time.Second)
 	err := registerFollower(ctx, probe, &registration, endpoint.requestTime)
@@ -158,7 +162,7 @@ func TestFollowersSetupSurvivesExpiredEndpoint(t *testing.T) {
 			t.Fatalf("registration %d did not commit its acknowledged challenge", i)
 		}
 		sid := sessions[i]
-		cid := must(native.ContextID(sid, "person", false, []string{"INFRA"}))
+		cid := must(native.ContextID(sid, registration.request.Authority()))
 		head := l.writer.Head(sid, cid)
 		if head.Value == nil || head.Value.Status != listenerwire.CatchupStatusRegistered || head.Value.Registration.ID != registration.request.Change {
 			t.Fatalf("registration %d has no matching registered head", i)
@@ -181,9 +185,9 @@ func TestFollowersSetupSurvivesExpiredEndpoint(t *testing.T) {
 		for part := range head.Value.Parts {
 			parts[part] = readKey(must(native.ContextAuthorityKey(sid, cid, part)))
 		}
-		scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts)
-		if err != nil || scope != "person" || readOnly || !slices.Equal(projects, []string{"INFRA"}) {
-			t.Fatalf("registration %d authority = %q, %t, %v, %v", i, scope, readOnly, projects, err)
+		authority, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts)
+		if err != nil || authority.Scope() != "person" || authority.ReadOnly() || !slices.Equal(authority.Projects(), []string{"INFRA"}) || authority.Owner() != "" || authority.BindingGeneration() != 0 {
+			t.Fatalf("registration %d authority = %#v, %v", i, authority, err)
 		}
 	}
 	dispatch := l.cluster.Connect(t, 0, l.cluster.Dispatch(t, "load"))
@@ -318,9 +322,13 @@ func registerFollowersBatch(t *testing.T, l *Load, endpoint *followersEndpoint, 
 	ctx, cancel := context.WithDeadline(testnats.Context(t), admission.expires.Add(-time.Second))
 	defer cancel()
 	registrations := make([]followersRegistration, len(sessions))
+	authority := native.NewContextAuthority("person", false, []string{"INFRA"}, "", 0)
 	for i, topic := range topics {
 		registrations[i].request = listenerwire.CatchupRegisterRequest{
-			RequestID: randomID(), Change: randomID(), Scope: "person", Projects: []string{"INFRA"}, Topics: []string{topic},
+			RequestID: randomID(), Change: randomID(), Topics: []string{topic},
+		}
+		if err := registrations[i].request.SetAuthority(authority); err != nil {
+			t.Fatal(err)
 		}
 	}
 	pending := make([]int, len(sessions))
@@ -335,7 +343,8 @@ func registerFollowersBatch(t *testing.T, l *Load, endpoint *followersEndpoint, 
 		var workers sync.WaitGroup
 		for _, i := range pending {
 			sid := sessions[i]
-			cid := must(native.ContextID(sid, "person", false, []string{"INFRA"}))
+			authority := registrations[i].request.Authority()
+			cid := must(native.ContextID(sid, authority))
 			options := l.cluster.Session(t, sid, cid).Options(t)
 			workers.Go(func() {
 				connection, err := natsgo.Connect(l.cluster.URLs()[0], append(options, natsgo.NoReconnect(), natsgo.Timeout(natsgo.DefaultTimeout), natsgo.Name(t.Name()+"-registration"))...)
@@ -345,7 +354,7 @@ func registerFollowersBatch(t *testing.T, l *Load, endpoint *followersEndpoint, 
 					return
 				}
 				defer connection.Close()
-				failures[i] = registerFollower(ctx, &client{sid: sid, cid: cid, conn: connection}, &registrations[i], endpoint.requestTime)
+				failures[i] = registerFollower(ctx, &client{sid: sid, cid: cid, authority: authority, conn: connection}, &registrations[i], endpoint.requestTime)
 				if failures[i] != nil && !errors.Is(failures[i], natsgo.ErrNoResponders) {
 					cancel()
 				}
@@ -370,7 +379,7 @@ func registerFollowersBatch(t *testing.T, l *Load, endpoint *followersEndpoint, 
 			}
 			l.awaitReady(t, l.replicas[0])
 			for _, i := range pending {
-				cid := must(native.ContextID(sessions[i], "person", false, []string{"INFRA"}))
+				cid := must(native.ContextID(sessions[i], registrations[i].request.Authority()))
 				subject := must(native.SessionServiceSubject("register", sessions[i], cid))
 				l.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, subject)
 			}

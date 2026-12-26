@@ -1210,7 +1210,7 @@ type storedReadAnswer struct {
 // back until then; after it the read finds nothing and waits, holding no subscription.
 func (row *drainRow) storedReadInFlight() inFlightRead {
 	row.t.Helper()
-	ctx, err := native.ContextID(drainSession, native.ProjectScopePerson, false, []string{catchuptest.CopyProject})
+	ctx, err := native.ContextID(drainSession, native.NewContextAuthority(native.ProjectScopePerson, false, []string{catchuptest.CopyProject}, "", 0))
 	if err != nil {
 		row.t.Fatalf("the context id of %s: %v", drainSession, err)
 	}
