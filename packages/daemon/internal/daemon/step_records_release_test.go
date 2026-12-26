@@ -390,6 +390,11 @@ func (r *stepRecordsRig) ompRecordingThePromptsEachWorkerIsSent(home string, wra
 	if err != nil {
 		t.Fatalf("the recording OMP of %s needs tee on PATH: %v", previousReleaseVersion, err)
 	}
+	unbuffered, err := exec.LookPath("stdbuf")
+	if err != nil {
+		t.Fatalf("the recording OMP of %s needs stdbuf on PATH, so that a prompt reaches its worker as it is written: %v",
+			previousReleaseVersion, err)
+	}
 	wire := &promptsOnTheWire{t: t, dir: home, worker: worker, owners: map[string]claim.Token{}}
 	recorder := filepath.Join(t.TempDir(), "omp")
 	if err := testexec.WriteFile(recorder, []byte(`#!/bin/sh
@@ -403,7 +408,7 @@ pwd >"$own-cwd.$$"
 rm -f "$own-stdin.$$"
 mkfifo "$own-stdin.$$" || exit 1
 exec 3<&0
-`+shellQuote(tee)+` -a "$own-prompts.$$.jsonl" >"$own-stdin.$$" 0<&3 &
+`+shellQuote(unbuffered)+` -i0 -o0 `+shellQuote(tee)+` -a "$own-prompts.$$.jsonl" >"$own-stdin.$$" 0<&3 &
 exec 3<&-
 exec `+shellQuote(wrapper)+` "$@" <"$own-stdin.$$"
 `), 0o700); err != nil {
