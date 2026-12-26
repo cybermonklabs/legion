@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
@@ -97,6 +98,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
 	if w.engine != nil {
+		w.outbox.ownerStepWorkingCopy = func(ctx context.Context, issue record.Issue, owner supervise.Claim, task string, startPending func() (bool, error)) (string, bool, error) {
+			return w.ownerStepWorkingCopy(ctx, supervision.runtime, supervision.plan.codexIssues, issue, owner, task, startPending)
+		}
 		supervision.finalKept = w.engine.CountLateFinal
 		supervision.olderPluginTasks = w.olderPluginTasks
 	}

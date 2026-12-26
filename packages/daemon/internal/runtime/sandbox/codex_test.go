@@ -1,7 +1,9 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,8 +11,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -341,4 +345,413 @@ func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testin
 	if obj, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, SandboxName(different)); !apierrors.IsNotFound(err) {
 		t.Fatalf("want no Sandbox for the refused virtual issue, got object=%t and err=%v", obj != nil, err)
 	}
+}
+
+func scopedCodexOptions(opts *Options) {
+	codexSandboxOptions(opts)
+	opts.Sandbox.MicroVM.KeepVolume = false
+}
+
+func TestScopedCodexIssueKeepsItsDiskFromArchitectThroughPodReplacement(t *testing.T) {
+	g := newRig(t, nil, withOptions(scopedCodexOptions))
+	sibling := scopedIssueSpec(t, "LEGION-209", claim.RoleArchitect)
+	siblingLoc := g.spawn(sibling)
+
+	architect := rootSpec(t)
+	architect.KeepIssueVolume = true
+	architectLoc := g.spawn(architect)
+	name := architectLoc.Sandbox.Name
+	original := g.sandbox(name)
+	if original == nil || !ownsKeptVolume(original) {
+		t.Fatal("the selected issue's first architect did not launch with a kept issue volume")
+	}
+	assertDisk := func(loc runtime.Locator, kept bool) {
+		t.Helper()
+		s := g.sandbox(loc.Sandbox.Name)
+		if s == nil || ownsKeptVolume(s) != kept {
+			t.Fatalf("Sandbox of %s: want kept volume ownership %t", loc.Claim, kept)
+		}
+		disk := scopedIssueDisk(t, g.pod(s.Name))
+		if kept {
+			if disk.PersistentVolumeClaim == nil || disk.PersistentVolumeClaim.ClaimName != "issue-"+name ||
+				s.UID != original.UID || !slices.EqualFunc(s.Spec.VolumeClaimTemplates, original.Spec.VolumeClaimTemplates, sameClaimTemplate) {
+				t.Fatalf("Sandbox %s no longer owns and mounts the first architect's disk", s.Name)
+			}
+		} else if disk.Ephemeral == nil || len(s.Spec.VolumeClaimTemplates) != 0 {
+			t.Fatalf("the unselected issue in %s no longer uses a pod-owned ephemeral volume", s.Name)
+		}
+		if actual := g.r.IssueKeepsVolume(launcherIssue(loc.Claim), s.CreationTimestamp.AddDate(0, 0, 1)); actual != kept {
+			t.Fatalf("issue volume reader for %s reports kept=%t, want %t", loc.Claim, actual, kept)
+		}
+		object, err := encodeSandbox(*s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refused, replacement := treeVolumeLayout(*object, issuePod{}, testProject, g.opts.IssueDisks()); refused != "" || replacement != "" {
+			t.Fatalf("startup disk census for %s: refusal %q, replacement %q", loc.Claim, refused, replacement)
+		}
+		known := runtime.Known{Claim: loc.Claim, Locator: &loc}
+		if drift, err := g.r.PodDrift(g.ctx, known); err != nil || len(drift) != 0 {
+			t.Fatalf("PodDrift for %s's kept=%t disk: %v, err=%v", loc.Claim, kept, drift, err)
+		}
+	}
+	assertDisk(architectLoc, true)
+	if start := lastStart(t, g, architect.Claim); start.AgentExecutable == "" || slices.Contains(start.Argv, "codex-bridge") {
+		t.Fatal("the selected issue's architect did not start with Oh My Pi")
+	}
+
+	implementer := scopedIssueSpec(t, testTree, claim.RoleImplementer)
+	implementer.Backend = runtime.BackendCodex
+	implementer.KeepIssueVolume = true
+	loc := g.spawn(implementer)
+	if loc.Sandbox.PodUID != architectLoc.Sandbox.PodUID || !slices.Contains(lastStart(t, g, implementer.Claim).Argv, "codex-bridge") {
+		t.Fatal("the Codex implementer did not start in the architect's pod")
+	}
+	assertDisk(loc, true)
+	if err := g.r.Release(g.ctx, runtime.Known{Claim: implementer.Claim, Locator: &loc}); err != nil {
+		t.Fatal(err)
+	}
+	implementer = nextGeneration(implementer, 2)
+	implementer.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
+	home := "/legion/scratch/state/implementer/codex/" + string(implementer.Claim) + "/1"
+	implementer.ResumeSessionFile = home + "/sessions/rollout-2026-01-01T12-00-00-" + implementer.ResumeSessionID + ".jsonl"
+	resumed, err := g.r.Resume(g.ctx, &loc, implementer)
+	if err != nil || resumed.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("in-place Codex resume: %+v, err=%v", resumed, err)
+	}
+	assertDisk(resumed, true)
+
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, resumed.Sandbox.PodUID, stillDue); err != nil {
+		t.Fatal(err)
+	}
+	secondRuntime(t, g, scopedCodexOptions)()
+	architect = nextGeneration(architect, 2)
+	architect.KeepIssueVolume = false
+	replacement := g.spawn(architect)
+	if replacement.Sandbox.PodUID == architectLoc.Sandbox.PodUID {
+		t.Fatal("the architect did not start in a replacement pod")
+	}
+	assertDisk(replacement, true)
+	g.launcher(implementer.Claim)
+	resumedAgain, err := g.r.Resume(g.ctx, &resumed, nextGeneration(implementer, 3))
+	if err != nil || resumedAgain.Sandbox.PodUID != replacement.Sandbox.PodUID {
+		t.Fatalf("Codex resume in the replacement pod: %+v, err=%v", resumedAgain, err)
+	}
+	if env := startEnv(lastStart(t, g, implementer.Claim)); env["CODEX_HOME"] != home || env["LEGION_CODEX_RESUME_TRANSCRIPT"] != implementer.ResumeSessionFile {
+		t.Fatal("the replacement pod's Codex launcher lost the first transcript's location")
+	}
+	assertDisk(resumedAgain, true)
+
+	assertDisk(siblingLoc, false)
+	if pod := g.pod(siblingLoc.Sandbox.Name); string(pod.UID) != siblingLoc.Sandbox.PodUID {
+		t.Fatal("the sibling's existing pod was replaced")
+	}
+	later := scopedIssueSpec(t, "LEGION-210", claim.RoleImplementer)
+	assertDisk(g.spawn(later), false)
+	for _, spec := range []runtime.SpawnSpec{sibling, later} {
+		if start := lastStart(t, g, spec.Claim); start.AgentExecutable == "" || slices.Contains(start.Argv, "codex-bridge") {
+			t.Fatalf("unselected issue %s did not start with Oh My Pi", spec.Issue)
+		}
+	}
+	if g.r.sandboxConfig.MicroVM.KeepVolume {
+		t.Fatal("selected launches changed the runtime's global keep_volume")
+	}
+}
+
+func TestScopedCodexIssueUsesARetainedDiskWhenItsRepositoryDefaultsToVirtual(t *testing.T) {
+	architect := rootSpec(t)
+	ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
+	g := newRig(t, []k8sruntime.Object{ca}, withOptions(func(opts *Options) {
+		scopedCodexOptions(opts)
+		opts.Sandbox.Virtual = testVirtual()
+		opts.Sandbox.Virtual.Issues = nil
+		opts.Sandbox.Virtual.Repositories = []string{architect.Repository.String()}
+	}))
+	sibling := scopedIssueSpec(t, "LEGION-209", claim.RoleArchitect)
+	virtualLoc := g.spawn(sibling)
+	if virtual, err := g.r.VirtualWorkspaceOf(virtualLoc); err != nil || !virtual {
+		t.Fatalf("the unlisted sibling should use its repository's virtual workspace, virtual=%t err=%v", virtual, err)
+	}
+	sibling = nextGeneration(sibling, 2)
+	sibling.KeepIssueVolume = true
+	g.clearActions()
+	if _, err := g.r.Spawn(g.ctx, sibling); err == nil || !strings.Contains(err.Error(), "existing Sandbox") {
+		t.Fatalf("scoped launch over an existing virtual Sandbox: %v", err)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("the refused launch wrote Kubernetes resources: %v", writes)
+	}
+
+	architect.KeepIssueVolume = true
+	loc := g.spawn(architect)
+	if virtual, err := g.r.VirtualWorkspaceOf(loc); err != nil || virtual {
+		t.Fatalf("the selected architect should use a native workspace, virtual=%t err=%v", virtual, err)
+	}
+	disk := scopedIssueDisk(t, g.pod(loc.Sandbox.Name))
+	if s := g.sandbox(loc.Sandbox.Name); s == nil || !ownsScopedVolume(s) ||
+		disk.PersistentVolumeClaim == nil || disk.PersistentVolumeClaim.ClaimName != IssueClaimName(architect.Claim) {
+		t.Fatal("the selected architect must mount its issue's kept claim")
+	}
+	if pod := g.pod(virtualLoc.Sandbox.Name); pod == nil || string(pod.UID) != virtualLoc.Sandbox.PodUID {
+		t.Fatal("the unselected sibling lost its existing virtual pod")
+	}
+}
+
+func TestScopedCodexIssueLeavesOhMyPiOverlaysWithOhMyPiRoles(t *testing.T) {
+	const architectOverlay = "/etc/legion-operator/architect.yml"
+	g := newRig(t, nil, withOptions(func(opts *Options) {
+		scopedCodexOptions(opts)
+		operatorTells(opts, sharedOverlay)
+		mountOverlay(opts, "operator-overlay", sharedOverlay, "operator.yml")
+		mountOverlay(opts, "architect-overlay", architectOverlay, "architect.yml")
+		mountOverlay(opts, "implementer-overlay", implementerOverlay, "implementer.yml")
+		opts.RoleConfigFiles = map[claim.Role][]string{
+			claim.RoleArchitect:   {architectOverlay},
+			claim.RoleImplementer: {implementerOverlay},
+		}
+	}))
+	architect := rootSpec(t)
+	architect.KeepIssueVolume = true
+	architectLoc := g.spawn(architect)
+	if got, want := startEnv(lastStart(t, g, architect.Claim))["PI_CONFIG_FILES"], sharedOverlay+":"+architectOverlay; got != want {
+		t.Fatalf("the selected architect's PI_CONFIG_FILES = %q, want %q", got, want)
+	}
+	sibling := scopedIssueSpec(t, "LEGION-209", claim.RoleImplementer)
+	g.spawn(sibling)
+	if got, want := startEnv(lastStart(t, g, sibling.Claim))["PI_CONFIG_FILES"], sharedOverlay+":"+implementerOverlay; got != want {
+		t.Fatalf("the unselected implementer's PI_CONFIG_FILES = %q, want %q", got, want)
+	}
+
+	implementer := scopedIssueSpec(t, testTree, claim.RoleImplementer)
+	implementer.Backend = runtime.BackendCodex
+	implementer.KeepIssueVolume = true
+	if files, present := startEnv(launcherCommand(launchOf(t, g.r, implementer), g.r))["PI_CONFIG_FILES"]; present {
+		t.Errorf("a fresh Codex launcher names Oh My Pi overlays %q", files)
+	}
+	loc := g.spawn(implementer)
+	if loc.Sandbox.PodUID != architectLoc.Sandbox.PodUID {
+		t.Fatal("the Codex implementer did not use the existing architect pod")
+	}
+	if files, present := startEnv(lastStart(t, g, implementer.Claim))["PI_CONFIG_FILES"]; present {
+		t.Errorf("the Codex implementer's launcher inherited PI_CONFIG_FILES=%q from the kept pod", files)
+	}
+}
+
+func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
+	const instructions = "Include the observed result in your handoff."
+	instructionPath := filepath.Join(t.TempDir(), "guidance.md")
+	writeFile(t, instructionPath, instructions+"\n")
+	variants := []runtime.Variant{alphaArms()[0], {Experiment: "guidance", Name: "on"}}
+	cfg := config.Config{
+		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendOmp},
+		CodexIssues:    []string{testTree},
+	}
+	logs := &lockedLog{}
+	g := newRig(t, nil, withOptions(func(opts *Options) {
+		scopedCodexOptions(opts)
+		operatorTells(opts, sharedOverlay)
+		mountOverlay(opts, "operator-overlay", sharedOverlay, "overlay.yml")
+		mountOverlay(opts, "experiment-overlay", armOverlay, "alpha.yml")
+		opts.ExperimentVariants = variants
+		opts.Log = slogTo(logs)
+	}))
+	specFor := func(role claim.Role) runtime.SpawnSpec {
+		spec := scopedIssueSpec(t, testTree, role)
+		spec.Backend = cfg.BackendForIssue(spec.Issue, role)
+		spec.KeepIssueVolume = cfg.CodexIssue(spec.Issue)
+		spec.Variants = variants
+		spec.Prompt.VariantInstructions = []runtime.VariantInstruction{
+			{Experiment: "guidance", Arm: "on", Path: instructionPath},
+		}
+		return spec
+	}
+	implementer, architect := specFor(claim.RoleImplementer), specFor(claim.RoleArchitect)
+	checkCodex := func(t *testing.T, loc runtime.Locator) {
+		t.Helper()
+		start := lastStart(t, g, loc.Claim)
+		if start.Generation != loc.Sandbox.Generation || !slices.Contains(start.Argv, "codex-bridge") {
+			t.Fatalf("missing native Codex start for generation %d", loc.Sandbox.Generation)
+		}
+		env := startEnv(start)
+		attrs := env[runtime.SpendAttributesVariable]
+		t.Run("instruction-only", func(t *testing.T) {
+			_, arms, _ := strings.Cut(attrs, ",legion.arms=")
+			if !slices.Contains(strings.Split(arms, "%2C"), "guidance%3Aon") {
+				t.Errorf("Codex spend attributes = %q, want guidance:on", attrs)
+			}
+			if prompt := start.Files[runtime.SystemPromptFile]; !strings.HasSuffix(prompt, "\n\n"+instructions) {
+				t.Errorf("Codex prompt = %q, want the instruction-only arm's text at the end", prompt)
+			}
+		})
+		t.Run("overlay-arm", func(t *testing.T) {
+			if files, present := env["PI_CONFIG_FILES"]; present {
+				t.Errorf("Codex start has PI_CONFIG_FILES=%q, want it absent", files)
+			}
+			const want = "legion.issue=" + testTree + ",legion.role=implementer,legion.arms=guidance%3Aon"
+			if attrs != want {
+				t.Errorf("Codex spend attributes = %q, want %q without the alpha overlay arm", attrs, want)
+			}
+			generation := fmt.Sprintf("generation=%d ", start.Generation)
+			exclusions := slices.DeleteFunc(linesHolding(logs.String(), "notCarried="), func(line string) bool {
+				return !strings.Contains(line, "role=implementer ") || !strings.Contains(line, generation)
+			})
+			if len(exclusions) != 1 || !strings.Contains(exclusions[0], "notCarried=[alpha/on]") ||
+				!strings.Contains(exclusions[0], "pod="+loc.Sandbox.PodUID) || !strings.Contains(exclusions[0], armOverlay) {
+				t.Errorf("Codex generation %d exclusions = %q, want one record for pod %s naming notCarried=[alpha/on] and %s",
+					start.Generation, exclusions, loc.Sandbox.PodUID, armOverlay)
+			}
+		})
+	}
+	checkArchitect := func(t *testing.T, loc, codex runtime.Locator) {
+		t.Helper()
+		start := lastStart(t, g, loc.Claim)
+		if loc.Sandbox.PodUID != codex.Sandbox.PodUID || start.Generation != loc.Sandbox.Generation || start.AgentExecutable == "" {
+			t.Fatal("the Oh My Pi architect did not start in the selected issue's pod")
+		}
+		env := startEnv(start)
+		if got, want := env["PI_CONFIG_FILES"], sharedOverlay+":"+armOverlay; got != want {
+			t.Errorf("Oh My Pi PI_CONFIG_FILES = %q, want %q", got, want)
+		}
+		const want = "legion.issue=" + testTree + ",legion.role=architect,legion.arms=alpha%3Aon%2Cguidance%3Aon"
+		if got := env[runtime.SpendAttributesVariable]; got != want {
+			t.Errorf("Oh My Pi spend attributes = %q, want %q", got, want)
+		}
+	}
+
+	first := g.spawn(implementer)
+	t.Run("first-pod", func(t *testing.T) { checkCodex(t, first) })
+	owner := g.spawn(architect)
+	t.Run("oh-my-pi", func(t *testing.T) { checkArchitect(t, owner, first) })
+
+	implementer = nextGeneration(implementer, 2)
+	implementer.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
+	implementer.ResumeSessionFile = "/legion/scratch/state/implementer/codex/" + string(implementer.Claim) +
+		"/1/sessions/rollout-2026-01-01T12-00-00-" + implementer.ResumeSessionID + ".jsonl"
+	kept, err := g.r.Resume(g.ctx, &first, implementer)
+	if err != nil || kept.Sandbox.PodUID != first.Sandbox.PodUID {
+		t.Fatalf("resume in the kept pod: %+v, err=%v", kept, err)
+	}
+	t.Run("kept-pod", func(t *testing.T) { checkCodex(t, kept) })
+
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, kept.Sandbox.PodUID, stillDue); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := g.r.Resume(g.ctx, &kept, nextGeneration(implementer, 3))
+	if err != nil || replacement.Sandbox.PodUID == kept.Sandbox.PodUID {
+		t.Fatalf("resume in the replacement pod: %+v, err=%v", replacement, err)
+	}
+	t.Run("replacement-pod", func(t *testing.T) { checkCodex(t, replacement) })
+	owner = g.spawn(nextGeneration(architect, 2))
+	t.Run("oh-my-pi-on-replacement", func(t *testing.T) { checkArchitect(t, owner, replacement) })
+}
+
+func TestScopedCodexIssueRefusesAnExistingEphemeralSandboxBeforeWriting(t *testing.T) {
+	g := newRig(t, nil, withOptions(scopedCodexOptions))
+	g.spawn(rootSpec(t))
+	spec := scopedIssueSpec(t, testTree, claim.RoleImplementer)
+	spec.Tree = "LEGION-210"
+	spec.KeepIssueVolume = true
+	g.clearActions()
+
+	if _, err := g.r.Spawn(g.ctx, spec); err == nil || !strings.Contains(err.Error(), "existing") || !strings.Contains(err.Error(), "volume") {
+		t.Fatalf("launch over an existing ephemeral workspace: %v", err)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("refused launch wrote Kubernetes resources: %v", writes)
+	}
+}
+
+func TestScopedCodexIssueRefusesADiskChangeThatWouldDeleteItsVolume(t *testing.T) {
+	g := newRig(t, nil, withOptions(scopedCodexOptions))
+	spec := rootSpec(t)
+	spec.KeepIssueVolume = true
+	old := g.spawn(spec)
+	before := g.sandbox(old.Sandbox.Name)
+	compatibleDue := false
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, old.Sandbox.PodUID, func(context.Context) error {
+		compatibleDue = true
+		return nil
+	}); err != nil || !compatibleDue {
+		t.Fatalf("replacement with the original disk was refused before authorization: due=%t, err=%v", compatibleDue, err)
+	}
+	spec = nextGeneration(spec, 2)
+	current := g.spawn(spec)
+	if current.Sandbox.PodUID == old.Sandbox.PodUID || g.sandbox(current.Sandbox.Name).UID != before.UID {
+		t.Fatal("compatible replacement must take only the pod")
+	}
+
+	secondRuntime(t, g, func(opts *Options) {
+		scopedCodexOptions(opts)
+		opts.Sandbox.MicroVM.StorageClass = "different-disk-class"
+	})()
+	g.clearActions()
+	if _, err := g.r.Spawn(g.ctx, nextGeneration(spec, 3)); err == nil || !strings.Contains(err.Error(), "preserve the issue's kept volume") {
+		t.Fatalf("launch with an incompatible disk class: %v", err)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("refused launch wrote Kubernetes resources: %v", writes)
+	}
+
+	incompatibleDue := false
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, current.Sandbox.PodUID, func(context.Context) error {
+		incompatibleDue = true
+		return nil
+	}); err == nil || !strings.Contains(err.Error(), "preserve the issue's kept volume") || incompatibleDue {
+		t.Fatalf("replacement with an incompatible disk: due=%t, err=%v", incompatibleDue, err)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("refused replacement wrote Kubernetes resources: %v", writes)
+	}
+	if pod := g.pod(current.Sandbox.Name); pod == nil || string(pod.UID) != current.Sandbox.PodUID {
+		t.Fatal("the refused replacement took the live pod")
+	}
+}
+
+func TestScopedCodexIssueRefusesStorageThatCannotBeKept(t *testing.T) {
+	for name, options := range map[string]func(*Options){
+		"gvisor": func(opts *Options) {
+			scopedCodexOptions(opts)
+			opts.Sandbox.Type = SandboxGVisor
+		},
+		"virtual": func(opts *Options) {
+			scopedCodexOptions(opts)
+			opts.Sandbox.Virtual = testVirtual()
+			opts.Sandbox.Virtual.Issues = []string{testTree}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(options))
+			architect := rootSpec(t)
+			architect.KeepIssueVolume = true
+			g.clearActions()
+			if _, err := g.r.Spawn(g.ctx, architect); err == nil || !strings.Contains(err.Error(), "kept issue volume") {
+				t.Fatalf("launch with %s placement: %v", name, err)
+			}
+			if writes := g.writes(); len(writes) != 0 {
+				t.Fatalf("refused launch wrote Kubernetes resources: %v", writes)
+			}
+		})
+	}
+}
+
+func scopedIssueSpec(t *testing.T, issue string, role claim.Role) runtime.SpawnSpec {
+	t.Helper()
+	token, err := claim.NewToken(testProject, issue, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testSpec(t, token, role, issue)
+}
+
+func scopedIssueDisk(t *testing.T, pod *corev1.Pod) corev1.VolumeSource {
+	t.Helper()
+	if pod != nil {
+		for _, disk := range pod.Spec.Volumes {
+			if disk.Name == issueVolume {
+				return disk.VolumeSource
+			}
+		}
+	}
+	t.Fatal("pod does not mount an issue volume")
+	return corev1.VolumeSource{}
 }

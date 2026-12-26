@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -216,6 +217,57 @@ func TestPodUpdateMaxOpenRoundsRestart(t *testing.T) {
 	next.awaitRoundEnded("LEGION-2")
 	next.drifts("LEGION-2")
 	next.sweepUntilRounds("the second was replaced, which leaves fewer than two", "LEGION-3", "LEGION-4")
+}
+
+func TestPodUpdateCancelsARestoredRoundWhenScopedSelectionIsRemoved(t *testing.T) {
+	t.Parallel()
+	const selected, waiting = "LEGION-501", "LEGION-502"
+	const role = claim.RoleArchitect
+	rig := newLimitRig(t, selected, waiting)
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	keepPodUpdateCodexAdmission(t, rig.s, selected)
+	setPodUpdateCodexIssues(t, rig.s, selected)
+
+	rig.tick()
+	rig.awaitRounds("the sweep while the scoped issue was still selected", selected)
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	route.refused(waiting, http.StatusConflict, "POD_UPDATE_LIMITED")
+	rig.answer(selected)
+
+	next := rig.restart()
+	setPodUpdateCodexIssues(t, next.s)
+	next.rt.ScriptIssuePod(selected, next.pods[selected])
+	next.drifts(selected, limitDrift)
+	next.drifts(waiting, limitDrift)
+	if c := next.claimOf(selected, role); c.UpdateRound != next.round(selected) || c.UpdateSignalledAt == nil || podOf(c.Locator) != next.pods[selected] {
+		t.Fatalf("after restart %s records round %q, answered %t, pod %q; want the answered round %q over %s",
+			selected, c.UpdateRound, c.UpdateSignalledAt != nil, podOf(c.Locator), next.round(selected), next.pods[selected])
+	}
+
+	next.tick()
+	drain := func(issue string) {
+		done := make(chan struct{})
+		next.sup.drained(next.token(issue, role), done)
+		testwait.ReceiveWithin(t, 10*time.Second, "the sweep's decisions for "+issue, "the supervisor's inbox must drain", done)
+	}
+	drain(selected)
+	if got := next.storedRound(selected); len(got) != 1 || got[role] != "" {
+		t.Errorf("after removing %s from codex_issues, its stored rounds = %v, want the existing %s claim with no round",
+			selected, got, role)
+	}
+	if c := next.claimOf(selected, role); podOf(c.Locator) != next.pods[selected] {
+		t.Errorf("after cancellation %s records pod %q, want original pod %s", selected, podOf(c.Locator), next.pods[selected])
+	}
+
+	next.tick()
+	drain(waiting)
+	if got := next.storedRound(waiting); got[role] != next.round(waiting) {
+		t.Errorf("after the cancellation %s's stored rounds = %v, want %s under max_open_rounds=1; sweep = %+v",
+			waiting, got, next.round(waiting), next.s.podUpdateRoundsView())
+	}
+	if process, issue := next.rt.CallsOf("ReplacePod"), next.rt.CallsOf("ReplaceIssuePod"); len(process)+len(issue) != 0 {
+		t.Errorf("the sweeps replaced pods by process %v or issue %v, want no replacement", process, issue)
+	}
 }
 
 func TestPodUpdateMaxOpenRoundsPodless(t *testing.T) {

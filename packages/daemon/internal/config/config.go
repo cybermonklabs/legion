@@ -131,6 +131,7 @@ type Config struct {
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	CodexIssues                 []string
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -260,6 +261,7 @@ type fileConfig struct {
 	Counts                      map[string]int
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	CodexIssues                 []string
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -353,17 +355,20 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 		return file, nil
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		key, value := root.Content[i].Value, root.Content[i+1]
+		keyNode, value := root.Content[i], root.Content[i+1]
+		key := keyNode.Value
 		var err error
 		descriptor, modelled := topLevelByName[key]
 		switch {
+		case key == codexIssuesKey && (keyNode.Kind != yaml.ScalarNode || keyNode.Tag != "!!str"):
+			return fileConfig{}, fmt.Errorf("%s must be a literal key", key)
 		case modelled:
 			err = descriptor.Read(value, key, &file)
 		case warnedKeys[key] != "":
 			file.Warnings = append(file.Warnings,
 				fmt.Sprintf("setting %s changes nothing: %s", key, warnedKeys[key]))
 		default:
-			err = classify(root.Content[i])
+			err = classify(keyNode)
 		}
 		if err != nil {
 			return fileConfig{}, err
@@ -1099,6 +1104,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
+	cfg.CodexIssues = file.CodexIssues
 	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err

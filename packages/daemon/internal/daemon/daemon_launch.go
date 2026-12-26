@@ -97,6 +97,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backendFor: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
+		codexIssues: p.codexIssues,
 		prepareReview: p.prepareReview, reviewGit: reviewGit, reviewCommits: p.reviewCommits,
 		roleFile: p.roleFile, controllerRoleFile: p.controllerRoleFile, repositoryRoles: p.repositoryRoles,
 		variants: variants, mergedHeads: mergedHeads,
@@ -107,6 +108,16 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
 		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) != runtime.BackendOmp
+	}
+}
+
+func noPluginInstallWithAdmission(cfg config.Config, policy *codexIssuePolicy) func(supervise.Claim) bool {
+	configured := noPluginInstall(cfg)
+	if cfg.Runtime.Name != "kubernetes" || policy == nil {
+		return configured
+	}
+	return func(c supervise.Claim) bool {
+		return configured(c) || c.Role == claim.RoleImplementer && policy.knowsAdmission(c.Issue)
 	}
 }
 

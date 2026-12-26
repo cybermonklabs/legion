@@ -441,7 +441,7 @@ func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner},
-				recordedRead{work: tc.work, err: tc.failed}, false, repositoryMove{})
+				recordedRead{work: tc.work, err: tc.failed}, &runtime.IssueVolumeRecovery{}, repositoryMove{})
 			if want := toldTakenRoles + "planner " + string(planner.Token) + " (queued)."; !strings.Contains(notice, want) {
 				t.Errorf("the notice reads:\n%s\nwant it to say %q", notice, want)
 			}
