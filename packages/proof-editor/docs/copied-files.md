@@ -357,7 +357,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `DispatchMarkNode`, the span parse's `MdastNode`, `isDispatchHtml`, `parseAttributes`, `parseDispatchHtml`, `DispatchSpanToken` and `parseDispatchSpanToken` moved there whole from the copy, and all are exported.
     That code keeps the fork's MIT license, whose notice heads `./dispatch-spans`.
 
-95. The headless engine without Milkdown's editor.
+97. The headless engine without Milkdown's editor.
     `src/block-schema.ts`'s `blockSchemaPlugins` gives way to `typedBlockSpecs`, which validates the schema and answers each type's name and `typedBlockSpec`; legion's own `./milkdown-plugins` wraps each of those specs in a `$nodeSchema` for the live editor.
     `src/dispatch-marks.ts`'s `dispatchAskAttr`, `dispatchAskSchema` and `dispatchMarkPlugins` give way to the plain spec `dispatchAskSpec`, whose `toDOM` spreads no attribute context, which nothing set; `./milkdown-plugins` wraps it in a `$markSchema`.
     `src/editor/schema/block-ids.ts` drops `blockIdSchemas`, its imports of the presets and of the fork's code-block and frontmatter schemas, and the `Ctx` and `$NodeSchema` types they needed; `./block-ids-plugin.ts` builds the live editor's block-id plugins (4).
