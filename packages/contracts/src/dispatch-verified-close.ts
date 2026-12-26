@@ -77,6 +77,7 @@ export const VerifiedCloseStateSchema = z.object({
 /**
  * The `close` member of an `issue.closed` event: `verified` for a close Dispatch's verified close
  * committed, `cancelled` for a reasoned child fold, and `ordinary` for other done writes.
+ * For a fold, `expected_sequence` is the revision the original request used.
  */
 export const IssueClosedDispositionSchema = z.object({
   disposition: z.enum(["verified", "ordinary", "cancelled"]),
@@ -84,6 +85,7 @@ export const IssueClosedDispositionSchema = z.object({
   actor,
   folded_into: key.optional(),
   reason: z.string().optional(),
+  expected_sequence: z.number().int().positive().optional(),
 });
 
 /**

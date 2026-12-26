@@ -22,8 +22,9 @@ const issueFoldDescription = "To cancel a child whose work moves to another issu
 
 // issueFold is carried from the PATCH input to the existing status decision and issue.closed.
 type issueFold struct {
-	target string
-	reason string
+	target      string
+	reason      string
+	expectedSeq int64
 }
 
 func parseIssueFold(input updateIssueInput, issue, status string) (*issueFold, error) {
@@ -47,7 +48,7 @@ func parseIssueFold(input updateIssueInput, issue, status string) (*issueFold, e
 		input.DueDate != nil || input.RefuseOpenForeignChildren {
 		return nil, errorf(apicode.InvalidIssue, "send a fold without other issue edits")
 	}
-	return &issueFold{target: target, reason: reason}, nil
+	return &issueFold{target: target, reason: reason, expectedSeq: *input.ExpectedSeq}, nil
 }
 
 func (fold issueFold) verifyTarget(ctx context.Context, q queryer, writer issueWriter) error {
@@ -64,7 +65,8 @@ func (fold issueFold) verifyTarget(ctx context.Context, q queryer, writer issueW
 }
 
 func (fold issueFold) mark(actor model.Actor) *model.IssueCloseMark {
-	return &model.IssueCloseMark{Disposition: model.IssueCloseCancelled, Actor: actor, FoldedInto: fold.target, Reason: fold.reason}
+	return &model.IssueCloseMark{Disposition: model.IssueCloseCancelled, Actor: actor, FoldedInto: fold.target,
+		Reason: fold.reason, ExpectedSeq: fold.expectedSeq}
 }
 
 func authorizeChildFold(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep) (statusAuthorization, error) {
@@ -116,6 +118,9 @@ func (fold issueFold) verifyRetry(ctx context.Context, q queryer, issue string, 
 	if !provenFoldActor(writer) || mark.Disposition != model.IssueCloseCancelled ||
 		mark.Actor.Kind != writer.actor.Kind || mark.Actor.ID != writer.actor.ID || mark.FoldedInto != fold.target || mark.Reason != fold.reason {
 		return errorf(apicode.IssueClosed, "issue is closed")
+	}
+	if mark.ExpectedSeq != fold.expectedSeq {
+		return errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
 	}
 	return nil
 }

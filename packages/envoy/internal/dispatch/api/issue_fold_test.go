@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
@@ -33,7 +35,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			requireTaken(t, "a person moves the child from its former parent",
 				rig.asPerson(t, http.MethodPatch, path, map[string]any{"parent": parent}), http.StatusOK)
 			rig.publishRoles(t, child, architectOf(childArchitect))
-			proof := closeRig{routeTour: &routeTour{handler: rig.handler, database: rig.database}, issue: child}
+			proof := closeRig{routeTour: &routeTour{handler: rig.handler, database: rig.database, served: rig.served}, issue: child}
 			checks := []string{"remaining-check", "independent-check"}
 			proof.approveVerification(t, checkStatesBlock(checks[0], ciCheckOrdinary, "The first command exits successfully.")+
 				"\n"+checkStatesBlock(checks[1], ciCheckOrdinary, "The independent command exits successfully."))
@@ -83,6 +85,9 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			if !ok || mark["disposition"] != "cancelled" || mark["folded_into"] != carrier || mark["reason"] != reason {
 				t.Fatalf("close event at %d has mark %v, want cancelled into %s with %q", closeSeq, mark, carrier, reason)
 			}
+			if mark["expected_sequence"] != float64(originalSeq) {
+				t.Fatalf("close event stores request sequence %v, want %d", mark["expected_sequence"], originalSeq)
+			}
 			requestID, present := mark["request_id"]
 			actor, ok := mark["actor"].(map[string]any)
 			if !present || requestID != nil || !ok || actor["kind"] != "session" || actor["id"] != childStatusArchitect || actor["proven"] != true {
@@ -123,11 +128,41 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			requireChildStatusUnchanged(t, rig, reopened, keys...)
 
 			rig.publishRoles(t, parent, architectOf(childStatusArchitect))
-			requireTaken(t, "the same architect folds the reopened child with its new sequence",
-				owner.send(t, http.MethodPatch, path, fold), http.StatusOK)
-			refoldSeq := issueLastSeq(t, rig.database, child)
-			if refoldSeq <= closeSeq {
-				t.Fatalf("the second fold did not advance the close sequence: %d <= %d", refoldSeq, closeSeq)
+			holder := rig.provenSession(t, childArchitect)
+			claimMethod := http.MethodPost
+			if version == "v2" {
+				claimMethod = http.MethodPut
+			}
+			claimed := holder.send(t, claimMethod, path+"/claim", map[string]any{})
+			requireTaken(t, "the child has a working session's claim while verifying", claimed, http.StatusOK)
+			if issue := decodeBody[model.Issue](t, claimed); issue.Status != "testing" ||
+				issue.Claim == nil || issue.Claim.Actor.ID != childArchitect {
+				t.Fatalf("before plain done the child is %+v, want testing with the child session's claim", issue)
+			}
+			fold["expected_sequence"] = issueLastSeq(t, rig.database, child)
+			withClaim := childStatusSnapshotOf(t, rig, keys...)
+			requireChildStatusRefusal(t, owner.send(t, http.MethodPatch, path, map[string]any{"status": "done"}),
+				"STATUS_WRITE_NOT_PERMITTED", "")
+			requireChildStatusUnchanged(t, rig, withClaim, keys...)
+			folded := owner.send(t, http.MethodPatch, path, fold)
+			requireTaken(t, "the same architect folds the reopened child with its new sequence", folded, http.StatusOK)
+			if issue := decodeBody[model.Issue](t, folded); issue.Status != "done" || issue.Claim != nil {
+				t.Fatalf("after the fold the child is %+v, want done with the claim released", issue)
+			}
+			claims := claimEvents(t, rig.handler, child)
+			if len(claims) != 2 || claims[0].Type != "issue.claimed" || claims[1].Type != "issue.released" ||
+				claims[1].Payload["reason"] != "closed" {
+				t.Fatalf("fold claim events = %+v, want a claim and exactly one release for the close", claims)
+			}
+			if got := releasedHolder(t, rig.handler, child); got != childArchitect {
+				t.Fatalf("fold released %q, want the child's claim held by %q", got, childArchitect)
+			}
+			refoldClose := rig.asPerson(t, http.MethodGet, "/api/v2/issues/"+child+"/close", nil)
+			requireTaken(t, "read the second committed close", refoldClose, http.StatusOK)
+			refold := decodeBody[issueCloseState](t, refoldClose)
+			if refold.CloseSequence <= int64(closeSeq) || refold.CloseSequence >= refold.Revision ||
+				proof.events(t, "issue.closed") != 2 || proof.closeRecords(t) != 0 {
+				t.Fatalf("second fold receipt %+v, want one newer cancellation before the claim release and no verified close request", refold)
 			}
 			rig.publishRoles(t, parent)
 			refolded := childStatusSnapshotOf(t, rig, keys...)
@@ -143,6 +178,68 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	parent := rig.issue(t, []string{"legion"}, "", "testing")
+	child := rig.issue(t, nil, parent, "testing")
+	rig.publishRoles(t, parent, architectOf(childStatusArchitect))
+	owner := rig.provenSession(t, childStatusArchitect)
+	daemon := rig.credential(t, legionDaemonToken)
+	path := "/api/v2/issues/" + child
+	requireTaken(t, "register a plan for the verifying child",
+		daemon.send(t, http.MethodPut, path+"/plans/"+uuid.NewString(),
+			map[string]any{"source": "default", "generation": 1, "tasks": []any{closeTask("work", nil)}}), http.StatusOK)
+
+	read := func() (*workflowstore.TaskWorkflow, *workflowstore.TaskSlot) {
+		t.Helper()
+		workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot, _ := workflow.MatchTask("work")
+		if slot == nil {
+			t.Fatal("the child has no selected work slot")
+		}
+		return workflow, slot
+	}
+	_, slot := read()
+	team := uuid.NewString()
+	take := daemon.send(t, http.MethodPost, path+"/tasks/work/take", takeTaskBody(team, uuid.NewString(), slot.ReadinessRevision))
+	requireTaken(t, "take a native grant while the child is verifying", take, http.StatusOK)
+	grant := decodeBody[workflowstore.TaskGrant](t, take)
+	assertGrant := func(open, released bool) {
+		t.Helper()
+		workflow, slot := read()
+		attempt := workflow.Attempt(grant.Attempt)
+		if workflow.Open != open || slot.Attempt != grant.Attempt || slot.TeamRun != team ||
+			(slot.ClosedAt != nil) != released || attempt == nil || attempt.Report != nil || attempt.PassStands {
+			t.Fatalf("open %t, grant %+v, attempt %+v, want open=%t and the same grant with released=%t and no pass",
+				workflow.Open, slot, attempt, open, released)
+		}
+	}
+	assertGrant(true, false)
+	sequence := issueLastSeq(t, rig.database, child)
+	requireChildStatusRefusal(t, owner.send(t, http.MethodPatch, path, map[string]any{"status": "done"}),
+		"STATUS_WRITE_NOT_PERMITTED", "")
+	assertGrant(true, false)
+	if current := issueLastSeq(t, rig.database, child); current != sequence {
+		t.Fatalf("the refused plain done advanced the child from %d to %d", sequence, current)
+	}
+
+	requireTaken(t, "fold the verifying child with its grant still held", owner.send(t, http.MethodPatch, path, map[string]any{
+		"status": "done", "folded_into": parent, "fold_reason": "The parent will finish verification.", "expected_sequence": sequence,
+	}), http.StatusOK)
+	assertGrant(false, false)
+	release := daemon.send(t, http.MethodPost, path+"/tasks/work/release/close", map[string]any{"team_run": team, "attempt": grant.Attempt})
+	requireTaken(t, "the daemon closes the folded child's exact grant", release, http.StatusOK)
+	if receipt := decodeBody[workflowstore.TaskRelease](t, release); receipt.Task != grant.Task || receipt.ClosedAt == nil ||
+		receipt.ReleaseID == "" || receipt.Launches == nil || len(receipt.Launches) != 0 {
+		t.Fatalf("release = %+v, want a closed grant with no confirmed launches", receipt)
+	}
+	assertGrant(false, true)
 }
 
 func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) {
@@ -164,9 +261,10 @@ func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) 
 	}
 	readPath := "/api/v2/issues/" + child + "/close"
 	const reason = "Keep the remaining verification in the receiving project."
+	expected := issueLastSeq(t, rig.database, child)
 	requireTaken(t, "the parent architect folds into a readable issue in another project",
 		owner.send(t, http.MethodPatch, "/api/v2/issues/"+child,
-			map[string]any{"status": "done", "folded_into": carrier, "fold_reason": reason, "expected_sequence": issueLastSeq(t, rig.database, child)}), http.StatusOK)
+			map[string]any{"status": "done", "folded_into": carrier, "fold_reason": reason, "expected_sequence": expected}), http.StatusOK)
 	seq := issueLastSeq(t, rig.database, child)
 	assertRead := func(body map[string]any, sees bool) {
 		t.Helper()
@@ -205,6 +303,7 @@ func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) 
 		eventRead := owner.send(t, http.MethodGet, path, nil)
 		requireTaken(t, "the source-project credential reads the close event", eventRead, http.StatusOK)
 		if !strings.Contains(eventRead.Body.String(), `"cancelled"`) ||
+			!strings.Contains(eventRead.Body.String(), fmt.Sprintf(`"expected_sequence":%d`, expected)) ||
 			strings.Contains(eventRead.Body.String(), carrier) || strings.Contains(eventRead.Body.String(), reason) {
 			t.Fatalf("%s event did not retain public cancellation while hiding the target and reason: %s", version, eventRead.Body)
 		}
