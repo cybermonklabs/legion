@@ -469,21 +469,24 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
-	corpus := cutReadsCorpusFilled(t, counts, true)
-	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
+	return storetest.Filled{Key: fmt.Sprintf("the search-at-a-cut scenario of %+v, one_message_crosses_cap %t", counts, crossing),
 		Fill: func(_ context.Context, database *store.Store) error {
+			prepareCutReadsCorpus(t, database, counts, true)
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 			defer stop()
 			written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
 			if crossing {
-				written.cut = cutReadsCrossingFixture(t, database, handler, embedder, project)
+				cutReadsCrossingFixture(t, database, handler, embedder, project)
 			} else {
 				written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
-				written.cut = cutReadsCutNow(t, database)
 			}
+			awaitQuietDatabase(t, database, false)
+			safeHorizon(t, served)
 			stop()
+			written.cut = databaseCut(t, database)
+			finishCutReadsCorpus(t, database, written.cut)
 			recordCutScenario(t, database, written)
 			return nil
 		}}
@@ -1407,7 +1410,7 @@ unpaged_ranked as (
 	return statement
 }
 
-func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) asof.Cut {
+func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) {
 	t.Helper()
 	ctx := t.Context()
 	var issue string
@@ -1438,10 +1441,8 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	if rows != searchWindowCandidates+3 || exact != rows {
 		t.Fatalf("message %s has %d windows, %d with the original alternating block covers; want %d", message.ID, rows, exact, searchWindowCandidates+3)
 	}
-	cut := cutReadsCutNow(t, database)
-	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q; the cut is %s",
-		message.ID, searchWindowCandidates+3, searchWindowCandidates, blocks, cut)
-	return cut
+	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q",
+		message.ID, searchWindowCandidates+3, searchWindowCandidates, blocks)
 }
 
 func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
@@ -1740,8 +1741,6 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 	}
 }
 
-// Each reader keeps its own transaction but shares the same statistics fence.
-// SHARE UPDATE EXCLUSIVE keeps maintenance out without blocking routed writes.
 func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	t.Helper()
 	ctx := t.Context()

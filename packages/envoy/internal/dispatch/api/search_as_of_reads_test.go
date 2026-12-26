@@ -503,6 +503,11 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
+	finishCutReadsCorpus(t, database, prepareCutReadsCorpus(t, database, counts, ties))
+}
+
+func prepareCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) asof.Cut {
+	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
@@ -529,8 +534,6 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
-	// Nothing serves the template while it fills, so the production rest would protect no readers.
-	fillOfflineTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
@@ -554,7 +557,13 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
+	return cut
+}
+
+func finishCutReadsCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	fillOfflineTextVersionsPast(t, database, cut)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }

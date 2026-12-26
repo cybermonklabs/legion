@@ -17,6 +17,10 @@ body: |-
   link at the first flush without changing the wrapper or its response assertions.
   The readiness concurrency proof observes its event backend queued behind the sweep backend
   instead of waiting for a later SQL statement that cannot run while that lock is held.
+  The search-at-a-cut scenario builds its corpus directly and fills historical text once,
+  after its fixture server stops. It retains the same corpus, windows and comparison controls.
+  Text-read coverage includes paged incoming references and their two existing measured budgets.
+  Its cost observer counts completed trips without copying the growing statement history twice.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657
