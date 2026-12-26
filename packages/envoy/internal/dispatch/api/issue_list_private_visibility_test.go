@@ -36,7 +36,7 @@ func visibilityProbeKeys(page visibilityProbePage) []string {
 func TestGlobalIssueListAnswersEachMemberOnlyTheProjectsTheySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
-	seedPeople(t, database, "alice", "bob", "carol", "dave")
+	seedPeople(t, database, "alice", "bob", "carol", "dave@example.com")
 	createTestProject(t, handler, "OPEN", "VAULT")
 	seedExec(t, database, "VAULT made private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
 	seedExec(t, database, "the issues", `insert into issues (key, project_key, number, title, status, created_by, rank) values
@@ -46,7 +46,7 @@ func TestGlobalIssueListAnswersEachMemberOnlyTheProjectsTheySee(t *testing.T) {
 		('VAULT-2', 'VAULT', 2, 'hidden two', 'todo', '{"kind":"user","id":"alice"}', 'U4')`)
 	seedMember(t, database, deps, "bob", "full", "")
 	seedMember(t, database, deps, "carol", "restricted", "")
-	seedMember(t, database, deps, "dave", "restricted", "OPEN")
+	seedMember(t, database, deps, "dave@example.com", "restricted", "OPEN")
 
 	list := func(t *testing.T, login, query string) (int, visibilityProbePage, string) {
 		t.Helper()
@@ -141,7 +141,7 @@ func TestGlobalIssueListAnswersEachMemberOnlyTheProjectsTheySee(t *testing.T) {
 	})
 
 	t.Run("the_restricted_member_listed_on_the_public_project", func(t *testing.T) {
-		holdsToItsOwnRows(t, "dave", []string{"OPEN-1", "OPEN-2"})
+		holdsToItsOwnRows(t, "dave@example.com", []string{"OPEN-1", "OPEN-2"})
 	})
 
 	t.Run("the_restricted_member_listed_on_no_project", func(t *testing.T) {
