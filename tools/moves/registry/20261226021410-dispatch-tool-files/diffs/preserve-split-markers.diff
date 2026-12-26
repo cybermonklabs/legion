@@ -1,0 +1,38 @@
+diff --git a/tools/uncomment/scan.test.ts b/tools/uncomment/scan.test.ts
+index 48fb1d92b2a137d08174f44f68f9d368db089119..a3800b6e76e6d972e45ba0ac993ba377c5e877c7 100644
+--- a/tools/uncomment/scan.test.ts
++++ b/tools/uncomment/scan.test.ts
+@@ -105,6 +105,21 @@ let x = 4;
+     source: `${license}\n\n// Delete this.\n${releaseMarker}\nconst x = 1;\n`,
+     want: `${license}\n\n${releaseMarker}\nconst x = 1;\n`,
+   },
++  {
++    path: "split-skeleton.ts",
++    source: `export const value = 1;
++//carry:part src/first.ts
++  //carry:part src/second.ts
++// carry:part src/spaced.ts
++/*carry:part src/block.ts */
++//carry:parts src/typo.ts
++// Remove this prose.
++`,
++    want: `export const value = 1;
++//carry:part src/first.ts
++  //carry:part src/second.ts
++`,
++  },
+   {
+     path: "packages/dispatch/web/src/drag.test.tsx",
+     source: `// Unused header.
+diff --git a/tools/uncomment/scan.ts b/tools/uncomment/scan.ts
+index 3b307835212a2964d6241e7acf4d590ff8cb6140..48dc93a60cd444a768f106a44302aa7d4efc730e 100644
+--- a/tools/uncomment/scan.ts
++++ b/tools/uncomment/scan.ts
+@@ -25,6 +25,7 @@ function license(text: string): boolean {
+ function directive(raw: string, text: string): boolean {
+   return (
+     raw.startsWith("/*!") ||
++    raw.startsWith("//carry:part ") ||
+     text.includes("kept for one release: ") ||
+     text.trimEnd() === "If this test fails because it is brittle, delete it." ||
+     (raw.startsWith("///") &&

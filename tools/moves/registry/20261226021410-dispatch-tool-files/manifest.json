@@ -1,0 +1,21 @@
+{
+  "id": "20261226021410-dispatch-tool-files",
+  "kind": "file_split",
+  "sources": ["packages/contracts/src/dispatch-tools.ts"],
+  "destinations": ["packages/contracts/src/dispatch-tools"],
+  "splitter": ["go", "run", "split.go", "common.go", "table"],
+  "joiner": ["go", "run", "join.go", "common.go", "table"],
+  "reads": ["packages/contracts/src/dispatch-tools.ts"],
+  "writes": [
+    "docs/site/generators/dispatch-tools.ts",
+    "packages/contracts/scripts/gen-go-tools.ts",
+    "packages/contracts/src/dispatch-tools.ts",
+    "packages/contracts/src/dispatch-tools",
+    "packages/contracts/src/dispatch-tools.test.ts",
+    "packages/contracts/src/index.ts",
+    "tools/uncomment/scan.ts",
+    "tools/uncomment/scan.test.ts"
+  ],
+  "patches": ["diffs/preserve-split-markers.diff", "diffs/wire-catalogue.diff"],
+  "patches_base": "d6936e9f8f1c69b0ce8f7b7408dfd3f4fdac016b"
+}
