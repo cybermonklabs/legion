@@ -1,3 +1,5 @@
+import { holdOpeningShell, noteOpening, openingIdentity } from "../../lib/opening-diagnostic";
+
 export function closestMatching(node: Element | null, selector: string): HTMLElement | null {
   return node?.closest<HTMLElement>(selector) ?? null;
 }
@@ -33,24 +35,36 @@ export function ownPageMainFocus(
 
 export function focusPageMain(main: HTMLElement | null, arrival?: object): void {
   if (main === null) return;
-  const owner = pageMainOwners.get(main);
-  if (arrival !== undefined && owner?.arrival === arrival && owner.take()) return;
-  const previous = focusingPageMain;
-  const previousArrival = focusingPageArrival;
-  focusingPageMain = main;
-  focusingPageArrival = arrival;
-  try {
-    main.focus();
-  } finally {
-    focusingPageMain = previous;
-    focusingPageArrival = previousArrival;
-  }
+  const detail = {
+    address: `${window.location.pathname}${window.location.search}${window.location.hash}`,
+    arrival: openingIdentity(arrival),
+    main,
+  };
+  noteOpening("shell-main-request", detail);
+  const handoff = () => {
+    noteOpening("shell-main-grant", detail);
+    const owner = pageMainOwners.get(main);
+    const matching = arrival !== undefined && owner?.arrival === arrival;
+    const taken = matching && owner.take();
+    noteOpening("shell-main-owner-answer", { ...detail, matching, taken });
+    if (taken) return;
+    const previous = focusingPageMain;
+    const previousArrival = focusingPageArrival;
+    focusingPageMain = main;
+    focusingPageArrival = arrival;
+    try {
+      main.focus();
+      noteOpening("shell-main-focused", detail);
+    } finally {
+      focusingPageMain = previous;
+      focusingPageArrival = previousArrival;
+    }
+  };
+  if (!holdOpeningShell(handoff, detail)) handoff();
 }
 
 export function isPageMainFocus(element: Node, arrival?: object): boolean {
-  return (
-    element === focusingPageMain && (arrival === undefined || arrival === focusingPageArrival)
-  );
+  return element === focusingPageMain && (arrival === undefined || arrival === focusingPageArrival);
 }
 
 export function watchFocusLeaving(

@@ -1,5 +1,7 @@
 import { type Location, useLocation } from "react-router-dom";
 
+import { noteOpening, openingIdentity } from "../../../lib/opening-diagnostic";
+
 export function useFollowing(): string {
   const location = useLocation();
   const continued = continuedAt(location)?.following;
@@ -12,6 +14,16 @@ const actsFollowings = new WeakMap<AbortController, string>();
 
 export function noteActsFollowing(acts: AbortController, following: string): void {
   actsFollowings.set(acts, following);
+  noteOpening("following-start", {
+    aborted: acts.signal.aborted,
+    following,
+    signal: openingIdentity(acts.signal),
+  });
+  acts.signal.addEventListener(
+    "abort",
+    () => noteOpening("following-abort", { following, signal: openingIdentity(acts.signal) }),
+    { once: true }
+  );
 }
 
 export function actsFollowing(acts: AbortController | undefined): string | undefined {

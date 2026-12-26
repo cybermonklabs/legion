@@ -12,6 +12,15 @@ import {
   createProject,
   createProjectDocument,
 } from "./api";
+import {
+  armOpeningDiagnostic,
+  assertOpeningDiagnostic,
+  attachOpeningDiagnostic,
+  installOpeningDiagnostic,
+  pendingReadBeforeOpening,
+  readerMoveBeforeOpening,
+  releaseOpeningDiagnostic,
+} from "./opening-diagnostic";
 import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
 import {
   closeDetails,
@@ -99,243 +108,275 @@ async function boxOf(
   return box;
 }
 
+test.afterEach(async ({ browser: _browser }, info) => {
+  await attachOpeningDiagnostic(info);
+});
+
 // SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
 // If this test fails because it is brittle, delete it.
 test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
   browser,
-}) => {
+}, info) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
-    await gotoIssue(page, `/issues/${key}/conversation`);
-
-    await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
-    await expect
-      .poll(
-        async () =>
-          (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
-        { message: "the rail's second link is not the Inbox with its count" }
-      )
-      .toMatch(/^Inbox [1-9]\d*$/);
-    const links = await iconRail(page)
-      .getByRole("link")
-      .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
-    expect(
-      [links[0], ...links.slice(2)],
-      "the rail's links are not Dispatch, Inbox, Agents, Priorities, Delivery, the project and Settings"
-    ).toEqual(["Dispatch", "Agents", "Priorities", "Delivery", "FRM", "Settings"]);
-    await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(0);
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "the new page draws the sidebar beside its rail"
-    ).toHaveCount(0);
-    await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
-    const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
-    await expect(navigation, "the rail's foot opens no navigation").toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(navigation).toBeHidden();
-    await focusThePage(page);
-    await page.keyboard.press("Shift+S");
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "Shift+S drew the sidebar in the frame"
-    ).toHaveCount(0);
-    await expect(iconRail(page), "Shift+S took the rail away").toHaveCount(1);
-    await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "Shift+S in the frame folded the sidebar of today's pages"
-    ).toBeVisible();
-    await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
-    await page.goBack();
-    await expect(page).toHaveURL(addressOf(key, "conversation"));
-    await issueRead(page);
-    await expectOpeningLanded(page);
-
-    const columnWidth = (await boxOf(issuePage(page), "the page")).width;
-
-    await expect(marginShell(page), "Details is open on a fresh load").toBeHidden();
-    await presetToggle(page, "conversation").focus();
-    await page.keyboard.press("Shift+M");
-    await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
-    const drawerWidth = (await boxOf(marginShell(page), "Details")).width;
-    await expect(detailsClose(page), "opening Details left the focus off its Close").toBeFocused();
-    await expect(marginShell(page).getByRole("tab"), "Details draws a tab").toHaveCount(0);
-    await expect(
-      page.getByTestId("details-shade"),
-      "Details shades the page at 1440 px"
-    ).toBeHidden();
-    expect((await boxOf(issuePage(page), "the page")).width, "Details took a column").toBe(
-      columnWidth
-    );
-    await page.keyboard.press("Escape");
-    await expect(marginShell(page), "Escape did not close Details").toBeHidden();
-    await expect(presetToggle(page, "conversation")).toBeFocused();
-    await openDetails(page);
-    await page.keyboard.press("?");
-    const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-    await expect(keys).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(keys).toBeHidden();
-    await expect(marginShell(page), "Escape closed Details under the list of keys").toBeVisible();
-
-    const handle = await boxOf(marginResizeHandle(page), "Details' handle");
-    await page.mouse.move(handle.x + 2, handle.y + 2);
-    await page.mouse.down();
-    await page.mouse.move(handle.x - 120, handle.y + 2);
-    await page.mouse.up();
-    const resized = (await boxOf(marginShell(page), "Details")).width;
-    expect(resized, "dragging the handle did not widen Details").toBeGreaterThan(drawerWidth + 50);
-    await page.reload();
-    await issueRead(page);
-    await expectOpeningLanded(page);
-    await expect(marginShell(page), "a load opened Details").toBeHidden();
-    await openDetails(page);
-    expect((await boxOf(marginShell(page), "Details")).width, "the width was not kept").toBeCloseTo(
-      resized,
-      0
-    );
-    await marginResizeHandle(page).focus();
-    await page.keyboard.press("ArrowLeft");
-    await expect
-      .poll(async () => (await boxOf(marginShell(page), "Details")).width, {
-        message: "ArrowLeft on the handle did not widen Details",
-      })
-      .toBeGreaterThan(resized + 1);
-    await page.keyboard.press("ArrowRight");
-    await expect
-      .poll(async () => (await boxOf(marginShell(page), "Details")).width, {
-        message: "ArrowRight on the handle did not narrow Details",
-      })
-      .toBeCloseTo(resized, 0);
-
-    await iconRail(page)
-      .getByRole("link", { name: /^Inbox/ })
-      .click();
-    await expect(page).toHaveURL(/^https?:\/\/[^/]+\/(\?[^/]*)?$/);
-    await page.goBack();
-    await expect(page).toHaveURL(addressOf(key, "conversation"));
-    await issueRead(page);
-    await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
-
-    await expect(contentsPane(page), "Conversation draws no Contents pane").toBeVisible();
-    await gotoIssue(page, presetPath(key, "spec"));
-    await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
-
-    await page.setViewportSize(viewportAt(768));
-    await expect(iconRail(page), "no rail at 768 px").toHaveCount(1);
-    await expect(page.getByRole("button", { exact: true, name: "Open navigation" })).toHaveCount(1);
-    await page.setViewportSize(viewportAt(767));
-    await expect(iconRail(page), "a rail at 767 px").toHaveCount(0);
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 20 } });
+    const openingDiagnostic = await installOpeningDiagnostic(page, info);
     try {
-      await page.setViewportSize(viewportAt(900));
-      await gotoIssue(page, presetPath(key, "spec"));
-      await expect(iconRail(page), "a rail at 900 px under a 20 px default font").toHaveCount(0);
-      await assertPageFits(page);
-      await page.setViewportSize(viewportAt(1000));
-      await expect(iconRail(page), "no rail at 1000 px under a 20 px default font").toHaveCount(1);
-    } finally {
-      await cdp.send("Page.setFontSizes", { fontSizes: { standard: 16 } });
-      await cdp.detach();
-    }
-    await page.setViewportSize(viewportAt(390));
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await expect(iconRail(page), "the phone draws the rail").toHaveCount(0);
-    const openNavigation = { exact: true, name: "Open navigation" };
-    await expect(
-      page.locator("[data-issue-header]").getByRole("button", openNavigation),
-      "the header draws no navigation control at 390 px"
-    ).toHaveCount(1);
-    await expect
-      .poll(
-        () =>
-          page
-            .getByRole("button", openNavigation)
-            .evaluateAll(
-              (all) => all.filter((one) => one.closest("[data-issue-header]") === null).length
-            ),
-        { message: "the frame draws today's compact bar at 390 px" }
-      )
-      .toBe(0);
-    await expectOpeningLanded(page);
-    await focusThePage(page);
-    await page.keyboard.press("Shift+M");
-    const phoneDetails = page.getByRole("dialog", { exact: true, name: "Details" });
-    await expect(phoneDetails, "Details is no dialog on the phone").toBeVisible();
-    expect(Math.round((await boxOf(phoneDetails, "Details")).width)).toBe(390);
-    await expect(detailsClose(page)).toBeFocused();
-    const shade = page.getByTestId("details-shade");
-    await expect(shade, "Details draws no shade on the phone").toBeVisible();
-    for (let press = 0; press < 12; press += 1) {
-      await page.keyboard.press("Tab");
-      expect(
-        await phoneDetails.evaluate((element) => element.contains(document.activeElement)),
-        "a Tab took the focus out of the phone's Details"
-      ).toBe(true);
-    }
-    await page.keyboard.press("Escape");
-    await expect(phoneDetails).toBeHidden();
-    await focusThePage(page);
-    await page.keyboard.press("Shift+M");
-    await expect(phoneDetails).toBeVisible();
-    await expect(detailsClose(page)).toBeFocused();
-    await page.keyboard.press("Shift+M");
-    await expect(phoneDetails, "Shift+M did not close the phone's Details").toBeHidden();
-    await outlineControl(page).click();
-    const sheet = page.getByRole("dialog", { exact: true, name: "Contents" });
-    await expect(sheet).toBeVisible();
-    await expect(outlineSheet(page)).toHaveCount(1);
-    await sheet.getByRole("button", { exact: true, name: "Close" }).click();
-    await expect(sheet).toBeHidden();
-    await outlineControl(page).click();
-    await expect(sheet).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(sheet).toBeHidden();
+      if (openingDiagnostic === "reader-move-pending-read") {
+        await pendingReadBeforeOpening(page, openingDiagnostic, key);
+      } else {
+        await gotoIssue(page, `/issues/${key}/conversation`);
+      }
 
-    for (const [index, width] of PHONE_FIRST.entries()) {
-      const previous = PHONE_FIRST[index - 1];
-      if (previous !== undefined) {
-        const load = acrossABreakpoint(previous, width);
-        await openAt(page, viewportAt(width), `/issues/${key}/conversation`, load);
-        if (load) await expectOpeningLanded(page);
-      }
+      await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
+      await expect
+        .poll(
+          async () =>
+            (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
+          { message: "the rail's second link is not the Inbox with its count" }
+        )
+        .toMatch(/^Inbox [1-9]\d*$/);
+      const links = await iconRail(page)
+        .getByRole("link")
+        .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
+      expect(
+        [links[0], ...links.slice(2)],
+        "the rail's links are not Dispatch, Inbox, Agents, Priorities, Delivery, the project and Settings"
+      ).toEqual(["Dispatch", "Agents", "Priorities", "Delivery", "FRM", "Settings"]);
+      await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
+        "aria-current",
+        "true"
+      );
+      expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(
+        0
+      );
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "the new page draws the sidebar beside its rail"
+      ).toHaveCount(0);
+      await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
+      const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+      await expect(navigation, "the rail's foot opens no navigation").toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(navigation).toBeHidden();
       await focusThePage(page);
-      for (const open of [false, true]) {
-        if (open) await openDetails(page);
+      await page.keyboard.press("Shift+S");
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "Shift+S drew the sidebar in the frame"
+      ).toHaveCount(0);
+      await expect(iconRail(page), "Shift+S took the rail away").toHaveCount(1);
+      await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "Shift+S in the frame folded the sidebar of today's pages"
+      ).toBeVisible();
+      await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
+      await armOpeningDiagnostic(
+        page,
+        openingDiagnostic,
+        "cached-back",
+        `/issues/${key}/conversation`
+      );
+      await page.goBack();
+      await expect(page).toHaveURL(addressOf(key, "conversation"));
+      await issueRead(page);
+      await readerMoveBeforeOpening(page, openingDiagnostic, key);
+      await expectOpeningLanded(page);
+      await assertOpeningDiagnostic(page, openingDiagnostic);
+
+      const columnWidth = (await boxOf(issuePage(page), "the page")).width;
+
+      await expect(marginShell(page), "Details is open on a fresh load").toBeHidden();
+      await presetToggle(page, "conversation").focus();
+      await page.keyboard.press("Shift+M");
+      await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
+      const drawerWidth = (await boxOf(marginShell(page), "Details")).width;
+      await expect(
+        detailsClose(page),
+        "opening Details left the focus off its Close"
+      ).toBeFocused();
+      await expect(marginShell(page).getByRole("tab"), "Details draws a tab").toHaveCount(0);
+      await expect(
+        page.getByTestId("details-shade"),
+        "Details shades the page at 1440 px"
+      ).toBeHidden();
+      expect((await boxOf(issuePage(page), "the page")).width, "Details took a column").toBe(
+        columnWidth
+      );
+      await page.keyboard.press("Escape");
+      await expect(marginShell(page), "Escape did not close Details").toBeHidden();
+      await expect(presetToggle(page, "conversation")).toBeFocused();
+      await openDetails(page);
+      await page.keyboard.press("?");
+      const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+      await expect(keys).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(keys).toBeHidden();
+      await expect(marginShell(page), "Escape closed Details under the list of keys").toBeVisible();
+
+      const handle = await boxOf(marginResizeHandle(page), "Details' handle");
+      await page.mouse.move(handle.x + 2, handle.y + 2);
+      await page.mouse.down();
+      await page.mouse.move(handle.x - 120, handle.y + 2);
+      await page.mouse.up();
+      const resized = (await boxOf(marginShell(page), "Details")).width;
+      expect(resized, "dragging the handle did not widen Details").toBeGreaterThan(
+        drawerWidth + 50
+      );
+      await page.reload();
+      await issueRead(page);
+      await expectOpeningLanded(page);
+      await expect(marginShell(page), "a load opened Details").toBeHidden();
+      await openDetails(page);
+      expect(
+        (await boxOf(marginShell(page), "Details")).width,
+        "the width was not kept"
+      ).toBeCloseTo(resized, 0);
+      await marginResizeHandle(page).focus();
+      await page.keyboard.press("ArrowLeft");
+      await expect
+        .poll(async () => (await boxOf(marginShell(page), "Details")).width, {
+          message: "ArrowLeft on the handle did not widen Details",
+        })
+        .toBeGreaterThan(resized + 1);
+      await page.keyboard.press("ArrowRight");
+      await expect
+        .poll(async () => (await boxOf(marginShell(page), "Details")).width, {
+          message: "ArrowRight on the handle did not narrow Details",
+        })
+        .toBeCloseTo(resized, 0);
+
+      await iconRail(page)
+        .getByRole("link", { name: /^Inbox/ })
+        .click();
+      await expect(page).toHaveURL(/^https?:\/\/[^/]+\/(\?[^/]*)?$/);
+      await page.goBack();
+      await expect(page).toHaveURL(addressOf(key, "conversation"));
+      await issueRead(page);
+      await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
+
+      await expect(contentsPane(page), "Conversation draws no Contents pane").toBeVisible();
+      await gotoIssue(page, presetPath(key, "spec"));
+      await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
+
+      await page.setViewportSize(viewportAt(768));
+      await expect(iconRail(page), "no rail at 768 px").toHaveCount(1);
+      await expect(page.getByRole("button", { exact: true, name: "Open navigation" })).toHaveCount(
+        1
+      );
+      await page.setViewportSize(viewportAt(767));
+      await expect(iconRail(page), "a rail at 767 px").toHaveCount(0);
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Page.setFontSizes", { fontSizes: { standard: 20 } });
+      try {
+        await page.setViewportSize(viewportAt(900));
+        await gotoIssue(page, presetPath(key, "spec"));
+        await expect(iconRail(page), "a rail at 900 px under a 20 px default font").toHaveCount(0);
         await assertPageFits(page);
-        await assertWhole(filterRow(page));
-        await assertNoSidewaysScroll(filterRow(page), `the view row at ${width} px`);
-        if ((await iconRail(page).count()) > 0) {
-          await assertWhole(iconRail(page));
-          await assertNoSidewaysScroll(iconRail(page), `the rail at ${width} px`);
-        }
-        if ((await contentsPane(page).count()) > 0) {
-          await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
-        }
-        if (open) {
-          await assertNoSidewaysScroll(marginShell(page), `Details at ${width} px`);
-          await assertNoSidewaysScroll(
-            marginShell(page).getByTestId("margin-sheet"),
-            `Details' scrolling box at ${width} px`
-          );
-          await closeDetails(page);
-        }
-      }
-      if ((await outlineControl(page).count()) > 0) {
-        await outlineControl(page).click();
-        await assertNoSidewaysScroll(outlineSheet(page), `the Outline sheet at ${width} px`);
-        await assertNoSidewaysScroll(
-          outlineSheet(page).locator(":scope > div").last(),
-          `the Outline sheet's scrolling box at ${width} px`
+        await page.setViewportSize(viewportAt(1000));
+        await expect(iconRail(page), "no rail at 1000 px under a 20 px default font").toHaveCount(
+          1
         );
-        await page.keyboard.press("Escape");
-        await expect(outlineSheet(page)).toHaveCount(0);
+      } finally {
+        await cdp.send("Page.setFontSizes", { fontSizes: { standard: 16 } });
+        await cdp.detach();
       }
+      await page.setViewportSize(viewportAt(390));
+      await gotoIssue(page, `/issues/${key}/conversation`);
+      await expect(iconRail(page), "the phone draws the rail").toHaveCount(0);
+      const openNavigation = { exact: true, name: "Open navigation" };
+      await expect(
+        page.locator("[data-issue-header]").getByRole("button", openNavigation),
+        "the header draws no navigation control at 390 px"
+      ).toHaveCount(1);
+      await expect
+        .poll(
+          () =>
+            page
+              .getByRole("button", openNavigation)
+              .evaluateAll(
+                (all) => all.filter((one) => one.closest("[data-issue-header]") === null).length
+              ),
+          { message: "the frame draws today's compact bar at 390 px" }
+        )
+        .toBe(0);
+      await expectOpeningLanded(page);
+      await focusThePage(page);
+      await page.keyboard.press("Shift+M");
+      const phoneDetails = page.getByRole("dialog", { exact: true, name: "Details" });
+      await expect(phoneDetails, "Details is no dialog on the phone").toBeVisible();
+      expect(Math.round((await boxOf(phoneDetails, "Details")).width)).toBe(390);
+      await expect(detailsClose(page)).toBeFocused();
+      const shade = page.getByTestId("details-shade");
+      await expect(shade, "Details draws no shade on the phone").toBeVisible();
+      for (let press = 0; press < 12; press += 1) {
+        await page.keyboard.press("Tab");
+        expect(
+          await phoneDetails.evaluate((element) => element.contains(document.activeElement)),
+          "a Tab took the focus out of the phone's Details"
+        ).toBe(true);
+      }
+      await page.keyboard.press("Escape");
+      await expect(phoneDetails).toBeHidden();
+      await focusThePage(page);
+      await page.keyboard.press("Shift+M");
+      await expect(phoneDetails).toBeVisible();
+      await expect(detailsClose(page)).toBeFocused();
+      await page.keyboard.press("Shift+M");
+      await expect(phoneDetails, "Shift+M did not close the phone's Details").toBeHidden();
+      await outlineControl(page).click();
+      const sheet = page.getByRole("dialog", { exact: true, name: "Contents" });
+      await expect(sheet).toBeVisible();
+      await expect(outlineSheet(page)).toHaveCount(1);
+      await sheet.getByRole("button", { exact: true, name: "Close" }).click();
+      await expect(sheet).toBeHidden();
+      await outlineControl(page).click();
+      await expect(sheet).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(sheet).toBeHidden();
+
+      for (const [index, width] of PHONE_FIRST.entries()) {
+        const previous = PHONE_FIRST[index - 1];
+        if (previous !== undefined) {
+          const load = acrossABreakpoint(previous, width);
+          await openAt(page, viewportAt(width), `/issues/${key}/conversation`, load);
+          if (load) await expectOpeningLanded(page);
+        }
+        await focusThePage(page);
+        for (const open of [false, true]) {
+          if (open) await openDetails(page);
+          await assertPageFits(page);
+          await assertWhole(filterRow(page));
+          await assertNoSidewaysScroll(filterRow(page), `the view row at ${width} px`);
+          if ((await iconRail(page).count()) > 0) {
+            await assertWhole(iconRail(page));
+            await assertNoSidewaysScroll(iconRail(page), `the rail at ${width} px`);
+          }
+          if ((await contentsPane(page).count()) > 0) {
+            await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
+          }
+          if (open) {
+            await assertNoSidewaysScroll(marginShell(page), `Details at ${width} px`);
+            await assertNoSidewaysScroll(
+              marginShell(page).getByTestId("margin-sheet"),
+              `Details' scrolling box at ${width} px`
+            );
+            await closeDetails(page);
+          }
+        }
+        if ((await outlineControl(page).count()) > 0) {
+          await outlineControl(page).click();
+          await assertNoSidewaysScroll(outlineSheet(page), `the Outline sheet at ${width} px`);
+          await assertNoSidewaysScroll(
+            outlineSheet(page).locator(":scope > div").last(),
+            `the Outline sheet's scrolling box at ${width} px`
+          );
+          await page.keyboard.press("Escape");
+          await expect(outlineSheet(page)).toHaveCount(0);
+        }
+      }
+    } finally {
+      await releaseOpeningDiagnostic(page);
     }
   });
 });

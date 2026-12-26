@@ -3,6 +3,7 @@ import { useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
+import { noteOpening } from "../../lib/opening-diagnostic";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -132,6 +133,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       pending: boolean;
     } => {
       const [coverage, decisions, results, asks, comments, messages] = answers;
+      noteOpening("tree-own-reads", {
+        issue: key,
+        sources: answers.map((answer, index) => ({
+          dataHeld: answer.data !== undefined,
+          error: answer.error instanceof Error ? answer.error.message : answer.error,
+          fetchStatus: answer.fetchStatus,
+          isPending: answer.isPending,
+          source: ["coverage", "decisions", "results", "asks", "comments", "messages"][index],
+          status: answer.status,
+        })),
+      });
       return {
         data: {
           asks: asks.data,
@@ -174,27 +186,40 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       held: boolean;
       pending: boolean;
       read: boolean;
-    } => ({
-      blocks: answers.map((answer, index) => ({
-        artifactId: documentIds[index] ?? "",
-        blocks: answer.data ?? [],
-      })),
-      failed: failedLines(
-        answers.flatMap((answer, index) => {
-          if (!standsFailed(answer)) return [];
-          const id = documentIds[index] ?? "";
-          const line = {
-            bringsQuestions: false,
-            key: blocksKey(id),
-            message: blocksUnreadable(issue, id),
-          };
-          return [[answer, line] as const];
-        })
-      ),
-      held: answers.every((answer) => answer.data !== undefined),
-      pending: answers.some((answer) => answer.isPending),
-      read: answers.every((answer) => answer.isSuccess),
-    }),
+    } => {
+      noteOpening("tree-document-reads", {
+        issue: key,
+        sources: answers.map((answer, index) => ({
+          artifactId: documentIds[index],
+          dataHeld: answer.data !== undefined,
+          error: answer.error instanceof Error ? answer.error.message : answer.error,
+          fetchStatus: answer.fetchStatus,
+          isPending: answer.isPending,
+          status: answer.status,
+        })),
+      });
+      return {
+        blocks: answers.map((answer, index) => ({
+          artifactId: documentIds[index] ?? "",
+          blocks: answer.data ?? [],
+        })),
+        failed: failedLines(
+          answers.flatMap((answer, index) => {
+            if (!standsFailed(answer)) return [];
+            const id = documentIds[index] ?? "";
+            const line = {
+              bringsQuestions: false,
+              key: blocksKey(id),
+              message: blocksUnreadable(issue, id),
+            };
+            return [[answer, line] as const];
+          })
+        ),
+        held: answers.every((answer) => answer.data !== undefined),
+        pending: answers.some((answer) => answer.isPending),
+        read: answers.every((answer) => answer.isSuccess),
+      };
+    },
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
   });
   const reads = useMemo<IssueTreeReads>(
@@ -209,6 +234,14 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
   const refs = useMemo(() => treeReferences(unnamed, own.data.asks), [unnamed, own.data.asks]);
   const readsSettled = !own.pending && !documents.pending;
+  noteOpening("tree-read-settlement", {
+    documentsHeld: documents.held,
+    documentsPending: documents.pending,
+    issue: key,
+    ownHeld: own.held,
+    ownPending: own.pending,
+    readsSettled,
+  });
   const treeRead = readsSettled && !who.isPending;
   const askedFor = useLastAnswer(treeRead ? refs : undefined) ?? NO_REFS;
   const targetsQuery = useMemo(() => referenceTargetsQuery(askedFor), [askedFor]);

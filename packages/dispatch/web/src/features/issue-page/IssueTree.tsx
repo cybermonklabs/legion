@@ -14,6 +14,13 @@ import { type Location, useLocation, useNavigate } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
+import {
+  cancelOpeningCheckpoint,
+  holdOpeningCheckpoint,
+  noteOpening,
+  openingIdentity,
+  runOpeningFrame,
+} from "../../lib/opening-diagnostic";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
@@ -535,6 +542,12 @@ export function IssueTree({
   const [mainHandoff, setMainHandoff] = useState<Location>();
   useLayoutEffect(() => {
     const previous = opening.current;
+    noteOpening("opening-arrival", {
+      addressKey,
+      arrival: openingIdentity(location),
+      continued: continuesFollowing(location, previous.addressKey),
+      previous: openingState(previous),
+    });
     if (previous.location !== location) {
       if (continuesFollowing(location, previous.addressKey)) previous.location = location;
       else {
@@ -550,20 +563,33 @@ export function IssueTree({
         if (key !== undefined) setUnplaced((unplaced) => (unplaced === key ? undefined : unplaced));
         cancelOpening(previous);
         opening.current = { addressKey, done: droppedRow, location };
+        noteOpening("opening-renewed", {
+          previous: openingState(previous),
+          current: openingState(opening.current),
+        });
       }
     }
     const held = opening.current;
+    noteOpening("opening-terminalizer-arm", {
+      ...openingState(held),
+      arrival: openingIdentity(location),
+    });
     held.addressKey = addressKey;
     if (held.from === undefined) held.from = document.activeElement;
     const end = () => {
       if (opening.current !== held) return;
+      noteOpening("opening-terminalize", openingState(held));
       held.done = true;
       const key = held.row?.dataset.rowKey;
       cancelOpening(held);
       if (holdOnFocus.current === held.question) holdOnFocus.current = undefined;
       if (key !== undefined) setUnplaced((unplaced) => (unplaced === key ? undefined : unplaced));
+      noteOpening("opening-terminalized", openingState(held));
     };
-    const settle = abortOnReaderAct(end);
+    const settle = abortOnReaderAct(() => {
+      noteOpening("opening-reader-act", openingState(held));
+      end();
+    });
     const followingActs = addressActs?.current;
     if (followingActs?.signal.aborted === true) end();
     else {
@@ -571,37 +597,34 @@ export function IssueTree({
     }
     const main = body.current?.closest("main") ?? null;
     let observing = true;
-    const stop = watchFocusLeaving(
-      (into) => {
-        if (opening.current !== held || held.done) return true;
-        if (isPageMainFocus(into, location)) {
-          setMainHandoff(location);
+    const stop = watchFocusLeaving((into) => {
+      if (opening.current !== held || held.done) return true;
+      if (isPageMainFocus(into, location)) {
+        setMainHandoff(location);
+        return true;
+      }
+      if (held.row?.contains(into) === true || held.next?.row.contains(into) === true) return true;
+      if (
+        held.row === undefined &&
+        held.question !== undefined &&
+        holdOnFocus.current === held.question
+      ) {
+        const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(held.question));
+        if (row?.contains(into) === true) {
+          held.row = row;
           return true;
         }
-        if (held.row?.contains(into) === true || held.next?.row.contains(into) === true) return true;
-        if (
-          held.row === undefined &&
-          held.question !== undefined &&
-          holdOnFocus.current === held.question
-        ) {
-          const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(held.question));
-          if (row?.contains(into) === true) {
-            held.row = row;
-            return true;
-          }
-        }
-        if (held.row?.isConnected === false && into === document.body) return true;
-        return (
-          held.row === undefined &&
-          (into === held.from ||
-            (into instanceof Element &&
-              into !== main &&
-              body.current !== null &&
-              into.contains(body.current)))
-        );
-      },
-      end
-    );
+      }
+      if (held.row?.isConnected === false && into === document.body) return true;
+      return (
+        held.row === undefined &&
+        (into === held.from ||
+          (into instanceof Element &&
+            into !== main &&
+            body.current !== null &&
+            into.contains(body.current)))
+      );
+    }, end);
     const blur = (event: FocusEvent) => {
       const from = event.target;
       if (
@@ -641,6 +664,7 @@ export function IssueTree({
           })
         : undefined;
     return () => {
+      noteOpening("opening-terminalizer-cleanup", openingState(held));
       observing = false;
       release?.();
       stop();
@@ -651,140 +675,194 @@ export function IssueTree({
   }, [addressActs, addressKey, location, rootId, rootRow, targetId]);
   useEffect(() => {
     const held = opening.current;
-    if (held.done) return;
+    const detail = () => ({
+      ...openingState(held),
+      addressKey,
+      arrival: openingIdentity(location),
+      current: opening.current === held,
+      failedReads: failedReads.map((read) => read.key),
+      readsHeld,
+      readsSettled,
+      rootId,
+      rootRow,
+      rows: rows.flatMap((row) => (row.kind === "node" ? [row.node.id] : [])),
+      signal: openingIdentity(addressActs?.current?.signal),
+      signalAborted: addressActs?.current?.signal.aborted,
+      targetId,
+      tree: body.current,
+    });
+    const blocked = (reason: string) =>
+      noteOpening("opening-blocked-before-checkpoint", { ...detail(), reason });
+    noteOpening("opening-effect", detail());
+    if (held.done) {
+      blocked("terminal");
+      return;
+    }
     if (
       !rootRow ||
       targetId !== undefined ||
       (addressKey !== undefined && parseIssuePath(location.pathname)?.key !== rootId)
     ) {
+      blocked("ineligible-address");
       held.done = true;
       return;
     }
-    if (!readsSettled) return;
-    if (held.failed === undefined && addressActs?.current?.signal.aborted === true) {
-      held.done = true;
+    if (!readsSettled) {
+      blocked("reads-pending");
       return;
     }
-    let waiting: { readonly id: string | undefined } | undefined;
-    const waitingQuestion = (): string | undefined => {
-      waiting ??= {
-        id:
-          held.question ??
-          (branchAtMount.current === undefined && held.placed === undefined
-            ? nodesInOrder(root).find((node) => node.type === "ask" && node.waiting)?.id
-            : undefined),
-      };
-      return waiting.id;
-    };
-    if (held.failed === undefined || (held.failed && held.row?.isConnected === false)) {
-      held.failed = retryLine !== -1 && waitingQuestion() === undefined;
-    }
-    const retry =
-      held.failed && retryLine !== -1
-        ? lines.current?.querySelectorAll<HTMLElement>(FAILED_READ_RETRY)[retryLine]
-        : undefined;
-    if (retry !== undefined) {
-      if (held.landing?.acts.signal.aborted === false && held.row === retry) return;
-      if (!openingMayFocus(body.current, held.row)) {
-        if (held.row === undefined && document.activeElement === held.from) return;
-        held.done = true;
+    const continueOpening = () => {
+      noteOpening("opening-checkpoint-release", detail());
+      if (opening.current !== held || held.done) {
+        noteOpening("opening-release-stale-or-terminal", detail());
         return;
       }
-      held.row = retry;
-      held.landing = {
-        from: document.activeElement,
-        acts: landOnRow(
-          retry,
-          onScreenHold,
-          () => {
-            if (opening.current === held) held.done = true;
-          },
-          addressActs?.current?.signal
-        ),
+      if (held.failed === undefined && addressActs?.current?.signal.aborted === true) {
+        held.done = true;
+        noteOpening("opening-cancel-following", detail());
+        return;
+      }
+      let waiting: { readonly id: string | undefined } | undefined;
+      const waitingQuestion = (): string | undefined => {
+        waiting ??= {
+          id:
+            held.question ??
+            (branchAtMount.current === undefined && held.placed === undefined
+              ? nodesInOrder(root).find((node) => node.type === "ask" && node.waiting)?.id
+              : undefined),
+        };
+        return waiting.id;
       };
-      return;
-    }
-    const question = waitingQuestion();
-    const questionRow =
-      question === undefined
-        ? undefined
-        : body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(question));
-    const active = document.activeElement;
-    if (questionRow?.contains(active) === true) held.row = questionRow;
-    const landingWaits = held.landing?.acts.signal.aborted === false;
-    const mayFocus = landingWaits
-      ? focusIsLoose(body.current) ||
-        active === held.landing?.from ||
-        held.row?.contains(active) === true
-      : openingMayFocus(body.current, held.row);
-    if (!mayFocus) {
-      if (held.row === undefined && active === held.from) return;
-      held.done = true;
-      return;
-    }
-    if (question !== undefined) {
-      if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
-      held.next = undefined;
-      const openedOn = held.question !== undefined;
-      held.question = question;
-      if (questionRow === null || questionRow === undefined) {
-        if (!openedOn) {
-          holdOnFocus.current = question;
-          goToNode(question, () => opening.current === held && !held.done);
+      if (held.failed === undefined || (held.failed && held.row?.isConnected === false)) {
+        held.failed = retryLine !== -1 && waitingQuestion() === undefined;
+      }
+      const retry =
+        held.failed && retryLine !== -1
+          ? lines.current?.querySelectorAll<HTMLElement>(FAILED_READ_RETRY)[retryLine]
+          : undefined;
+      if (retry !== undefined) {
+        if (held.landing?.acts.signal.aborted === false && held.row === retry) return;
+        if (!openingMayFocus(body.current, held.row)) {
+          if (held.row === undefined && document.activeElement === held.from) return;
+          noteOpening("opening-cancel-retry-focus", detail());
+          held.done = true;
           return;
         }
-        if (held.row?.isConnected !== false) return;
-        held.row = undefined;
-        holdOnFocus.current = question;
-        unfoldTo(question, () => opening.current === held && !held.done);
+        held.row = retry;
+        held.landing = {
+          from: document.activeElement,
+          acts: landOnRow(
+            retry,
+            onScreenHold,
+            () => {
+              if (opening.current === held) held.done = true;
+            },
+            addressActs?.current?.signal
+          ),
+        };
         return;
       }
-      if (questionRow.contains(active)) return;
-      if (landingWaits && questionRow === held.row) return;
-      held.row = questionRow;
-      held.landing = {
-        acts: landOnRow(questionRow, onScreenHold, undefined, addressActs?.current?.signal),
-        from: active,
-      };
-      return;
-    }
-    const first = rows.find(
-      (row) => row.kind === "node" && (held.placed === undefined || row.node.id === held.placed)
-    );
-    if (first?.kind !== "node") {
-      if (held.placed !== undefined) {
+      const question = waitingQuestion();
+      const questionRow =
+        question === undefined
+          ? undefined
+          : body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(question));
+      const active = document.activeElement;
+      if (questionRow?.contains(active) === true) held.row = questionRow;
+      const landingWaits = held.landing?.acts.signal.aborted === false;
+      const mayFocus = landingWaits
+        ? focusIsLoose(body.current) ||
+          active === held.landing?.from ||
+          held.row?.contains(active) === true
+        : openingMayFocus(body.current, held.row);
+      if (!mayFocus) {
+        if (held.row === undefined && active === held.from) return;
+        noteOpening("opening-cancel-effect-focus", detail());
         held.done = true;
-        held.lost = true;
+        return;
       }
-      return;
-    }
-    const key = rowKeyOf(first);
-    const placed = first.node.id;
-    const row = body.current?.querySelector<HTMLElement>(rowSelectorOf(key));
-    if (row === null || row === undefined || row === held.next?.row) return;
-    if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
-    held.next = undefined;
-    if (row === held.row) return;
-    const frame = requestAnimationFrame(() => {
-      if (opening.current !== held) return;
+      if (question !== undefined) {
+        if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+        held.next = undefined;
+        const openedOn = held.question !== undefined;
+        held.question = question;
+        if (questionRow === null || questionRow === undefined) {
+          if (!openedOn) {
+            holdOnFocus.current = question;
+            goToNode(question, () => opening.current === held && !held.done);
+            return;
+          }
+          if (held.row?.isConnected !== false) return;
+          held.row = undefined;
+          holdOnFocus.current = question;
+          unfoldTo(question, () => opening.current === held && !held.done);
+          return;
+        }
+        if (questionRow.contains(active)) return;
+        if (landingWaits && questionRow === held.row) return;
+        held.row = questionRow;
+        held.landing = {
+          acts: landOnRow(questionRow, onScreenHold, undefined, addressActs?.current?.signal),
+          from: active,
+        };
+        return;
+      }
+      const first = rows.find(
+        (row) => row.kind === "node" && (held.placed === undefined || row.node.id === held.placed)
+      );
+      if (first?.kind !== "node") {
+        if (held.placed !== undefined) {
+          held.done = true;
+          held.lost = true;
+        }
+        return;
+      }
+      const key = rowKeyOf(first);
+      const placed = first.node.id;
+      const row = body.current?.querySelector<HTMLElement>(rowSelectorOf(key));
+      if (row === null || row === undefined || row === held.next?.row) return;
+      if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
       held.next = undefined;
-      if (held.done || addressActs?.current?.signal.aborted === true || !row.isConnected) {
-        return;
-      }
-      if (!openingMayFocus(body.current, held.row)) {
-        held.done = true;
-        return;
-      }
-      held.row = row;
-      held.placed = placed;
-      openingRow.current = key;
-      try {
-        focusForFollowing(addressActs?.current?.signal, row, { preventScroll: true });
-      } finally {
-        openingRow.current = undefined;
-      }
-    });
-    held.next = { frame, row };
+      if (row === held.row) return;
+      const frameDetail = { ...detail(), row };
+      noteOpening("tree-frame-schedule", frameDetail);
+      const frame = requestAnimationFrame(() =>
+        runOpeningFrame(() => {
+          if (opening.current !== held) {
+            noteOpening("tree-frame-stale", detail());
+            return;
+          }
+          held.next = undefined;
+          if (held.done || addressActs?.current?.signal.aborted === true || !row.isConnected) {
+            noteOpening("tree-frame-refused", { ...detail(), row });
+            return;
+          }
+          if (!openingMayFocus(body.current, held.row)) {
+            noteOpening("tree-frame-focus-refused", { ...detail(), row });
+            held.done = true;
+            return;
+          }
+          held.row = row;
+          held.placed = placed;
+          openingRow.current = key;
+          try {
+            focusForFollowing(addressActs?.current?.signal, row, { preventScroll: true });
+            noteOpening("tree-frame-focused", {
+              ...detail(),
+              focused: row.contains(document.activeElement),
+              row,
+            });
+          } finally {
+            openingRow.current = undefined;
+          }
+        }, frameDetail)
+      );
+      held.next = { frame, row };
+    };
+    if (holdOpeningCheckpoint(continueOpening, detail())) {
+      return () => cancelOpeningCheckpoint(continueOpening);
+    }
+    continueOpening();
   }, [
     addressActs,
     addressKey,
@@ -1029,7 +1107,30 @@ interface Opening {
   row?: HTMLElement;
 }
 
+function openingState(opening: Opening): Record<string, unknown> {
+  return {
+    addressKey: opening.addressKey,
+    done: opening.done,
+    failed: opening.failed,
+    from: opening.from,
+    grant: openingIdentity(opening),
+    landing: openingIdentity(opening.landing?.acts),
+    landingAborted: opening.landing?.acts.signal.aborted,
+    landingFrom: opening.landing?.from,
+    location: openingIdentity(opening.location),
+    locationKey: opening.location.key,
+    locationPath: `${opening.location.pathname}${opening.location.search}${opening.location.hash}`,
+    lost: opening.lost,
+    nextFrame: opening.next?.frame,
+    nextRow: opening.next?.row,
+    placed: opening.placed,
+    question: opening.question,
+    row: opening.row,
+  };
+}
+
 function cancelOpening(opening: Opening): void {
+  noteOpening("opening-cancel-work", openingState(opening));
   if (opening.next !== undefined) cancelAnimationFrame(opening.next.frame);
   opening.next = undefined;
   const landing = opening.landing?.acts;
