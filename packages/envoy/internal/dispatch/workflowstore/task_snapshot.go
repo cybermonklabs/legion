@@ -191,6 +191,7 @@ type TaskWorkflow struct {
 	CIFailures             []TaskCIFailure               `json:"ci_failures" nullable:"false"`
 	Plan                   *Plan                         `json:"-"`
 	OpeningGitHubReference *model.OpeningGitHubReference `json:"opening_github_reference,omitempty"`
+	cancelledClose         bool
 	byAttempt              map[string]int
 	byTaskKey              map[string]int
 	bySlug                 map[string]int
@@ -240,8 +241,14 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		byAttempt: map[string]int{}, byTaskKey: map[string]int{}, bySlug: map[string]int{}}
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
+		       case when i.closed_at is null then false else coalesce((
+		           select (e.payload->>'closed_at')::timestamptz = i.closed_at
+		                  and e.payload->'close'->>'disposition' = $2
+		           from events e where e.issue_key = i.key and e.type = 'issue.closed'
+		           order by e.seq desc limit 1), false) end,
 		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
-		from issues i where i.key = $1`, issue).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.blockedBy); err != nil {
+		from issues i where i.key = $1`, issue, model.IssueCloseCancelled).
+		Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.cancelledClose, &w.blockedBy); err != nil {
 		return nil, err
 	}
 	var err error

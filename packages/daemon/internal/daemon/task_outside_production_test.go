@@ -33,7 +33,7 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 	}
 }
 
-func TestFoldedSourceEndsItsOutsideTaskWithoutOpeningTheGrant(t *testing.T) {
+func TestFoldedSourceKeepsItsOutsideWorkerUntilTheTeamStops(t *testing.T) {
 	t.Parallel()
 	checkProductionOutsideTaskRelease(t, "folded source")
 }
@@ -227,6 +227,27 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 			!slot.ReleaseRequired || slot.ClosedAt != nil || slot.Cancelled || slot.LaunchReady || launch.EndedAt != nil {
 			t.Fatalf("the fold must name the original open grant and its running launch: slot %+v, launch %+v", slot, launch)
 		}
+		scope.prove = func(ctx context.Context, loc runtime.Locator, _ uint64) error {
+			return rig.rt.Stop(ctx, loc)
+		}
+		// A release flag from the source cannot end work controlled by another team.
+		for _, reconciler := range []*workflowRuntime{work, boot} {
+			if err := reconciler.applyOutsideTasks(ctx, folded, client); err != nil || closed.Load() != 0 || opened.Load() != 0 ||
+				len(rig.rt.CallsOf("Stop")) != 0 || len(rig.rt.CallsOf("Spawn")) != 1 {
+				t.Fatalf("the folded source changed outside execution: %v, %d closes, %d opens, %d stops, and %d starts",
+					err, closed.Load(), opened.Load(), len(rig.rt.CallsOf("Stop")), len(rig.rt.CallsOf("Spawn")))
+			}
+		}
+		retained, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if err != nil || !reflect.DeepEqual(retained, launch) {
+			t.Fatalf("source fold changed the executing team's binding: before %+v, after %+v, error %v", launch, retained, err)
+		}
+		observed, err := rig.rt.Probe(ctx, *launch.ProcessLocator)
+		if err != nil || observed.Kind != runtime.Alive {
+			t.Fatalf("the outside process is %s after the source fold: %v", observed.Kind, err)
+		}
+
+		teamStopped.Store(true)
 		scopeCalls := 0
 		scope.prove = func(ctx context.Context, loc runtime.Locator, generation uint64) error {
 			scopeCalls++
@@ -237,7 +258,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 			return rig.rt.Stop(ctx, loc)
 		}
 		if err := work.applyTaskSnapshot(ctx, folded, client, nil); err != nil || closed.Load() != 1 || scopeCalls != 1 || opened.Load() != 0 {
-			t.Fatalf("folded source release = %v with %d closes, %d scope ends and %d opens, want one close, one scope end and no opens",
+			t.Fatalf("executing team's stop = %v with %d closes, %d scope ends and %d opens, want one close, one scope end and no opens",
 				err, closed.Load(), scopeCalls, opened.Load())
 		}
 		ended, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
@@ -247,11 +268,11 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 		original := ended
 		original.EndedAt = nil
 		if !reflect.DeepEqual(launch, original) {
-			t.Fatalf("fold changed the original binding: before %+v, after %+v", launch, ended)
+			t.Fatalf("team stop changed the original binding: before %+v, after %+v", launch, ended)
 		}
-		observed, err := rig.rt.Probe(ctx, *launch.ProcessLocator)
+		observed, err = rig.rt.Probe(ctx, *launch.ProcessLocator)
 		if err != nil || observed.Kind != runtime.Gone {
-			t.Fatalf("old process scope is %s after the fold: %v", observed.Kind, err)
+			t.Fatalf("old process scope is %s after the team stopped: %v", observed.Kind, err)
 		}
 		closedSource, err := client.WorkflowSnapshot(ctx, sourceIssue)
 		if err != nil || len(closedSource.Tasks) != 1 || closedSource.Tasks[0].ClosedAt == nil ||
@@ -259,7 +280,8 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 			t.Fatalf("the original grant did not remain closed: %+v, %v", closedSource, err)
 		}
 		if err := work.applyTaskSnapshot(ctx, closedSource, client, nil); err != nil || closed.Load() != 1 || scopeCalls != 1 || opened.Load() != 0 {
-			t.Fatalf("replay of the folded source = %v with %d closes, %d scope ends and %d opens", err, closed.Load(), scopeCalls, opened.Load())
+			t.Fatalf("replay of the team's stop = %v with %d closes, %d scope ends and %d opens, want one close, one scope end and no opens",
+				err, closed.Load(), scopeCalls, opened.Load())
 		}
 		replayed, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
 		if err != nil || !reflect.DeepEqual(replayed, ended) {
@@ -267,9 +289,9 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 		}
 		executing, err := client.WorkflowSnapshot(ctx, teamIssue)
 		local, localErr := store.ReadTaskTeam(ctx, st.Pool(), "LEGION", teamIssue, team.TeamRun)
-		if err != nil || !executing.Open || executing.Status != "in_progress" || !holdsOwnPlan(executing, "LEGION", team.TeamRun) ||
+		if err != nil || !executing.Open || executing.Status != "backlog" || !holdsOwnPlan(executing, "LEGION", team.TeamRun) ||
 			localErr != nil || !local.Admitted || local.StoppedBy != "" || local.Status != "in_progress" {
-			t.Fatalf("the executing team ceased to be active: Dispatch %+v, %v; local %+v, %v", executing, err, local, localErr)
+			t.Fatalf("the team stop no longer identifies the original execution: Dispatch %+v, %v; local %+v, %v", executing, err, local, localErr)
 		}
 		return
 	}

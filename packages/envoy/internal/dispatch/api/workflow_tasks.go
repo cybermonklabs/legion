@@ -480,11 +480,13 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 			return errReportMissing
 		}
 		latest := attempt.LatestLaunch()
+		retainedOutside := workflow.RetainsOutsideLaunch(attempt, number) && latest.EndedAt == nil
 		if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || attempt.RevokedByFold() || attempt.Report != nil ||
-			latest == nil || latest.Number != number || latest.Retired || !workflow.Open && !workflow.HeldRetro(attempt) {
+			latest == nil || latest.Number != number || latest.Retired || !workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
 			return errReportStale
 		}
-		if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, slot.LaunchReady, headers); err != nil {
+		ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
+		if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
 			return err
 		}
 		if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
@@ -729,6 +731,12 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	}
 	if err := requireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
 		return nil, err
+	}
+	if workflow.RetainsOutsideLaunch(a, number) {
+		target := runReportTarget{issue: write.issue, run: write.run}
+		if err := requireUnstoppedTaskLaunch(ctx, write.tx, target, number, a.TeamIssue); err != nil {
+			return nil, err
+		}
 	}
 	plan := workflow.Plan
 	changedPlan := plan != nil && (plan.ID != a.PlanID || plan.Document != nil && plan.Document.Version != a.PlanVersion)
@@ -976,7 +984,8 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	slot := workflow.Slot(a.TaskKey)
 	latest := a.LatestLaunch()
 	current := a.Current && latest != nil && latest.Number == launch.Number
-	historical := a.RevokedByFold() || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) ||
+	retainedOutside := workflow.RetainsOutsideLaunch(a, launch.Number)
+	historical := a.RevokedByFold() || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
 		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
 	if !historical && !current {
 		return nil, errReportStale
@@ -984,6 +993,12 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if !historical {
 		if err := requireTaskReportTeam(ctx, write.tx, workflow, a, slot); err != nil {
 			return nil, err
+		}
+		if retainedOutside {
+			target := runReportTarget{issue: write.issue, run: write.run}
+			if err := requireUnstoppedTaskLaunch(ctx, write.tx, target, launch.Number, a.TeamIssue); err != nil {
+				return nil, err
+			}
 		}
 		if err := requireTaskArchitect(ctx, write.tx, write.issue, launch.Session, a); err != nil {
 			return nil, err

@@ -172,7 +172,7 @@ func (a *TaskAttempt) RevokedByFold() bool {
 
 // HeldRetro allows a current generated retro to finish through a non-cancelling close.
 func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
-	return attempt != nil && attempt.Current && !attempt.revokedByFold && attempt.IsGeneratedRetro()
+	return !w.cancelledClose && attempt != nil && attempt.Current && !attempt.revokedByFold && attempt.IsGeneratedRetro()
 }
 
 // ProductionMerge gives the recorded delivery that the production attempt was taken to check.

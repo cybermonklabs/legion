@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestReopeningFoldedIssueDoesNotRestoreItsRecordedPlanGrant(t *testing.T) {
+func TestReopeningFoldedIssuePreservesPlanGrantOwnership(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"native", "outside"} {
 		t.Run(mode, func(t *testing.T) {
@@ -85,11 +85,25 @@ func TestReopeningFoldedIssueDoesNotRestoreItsRecordedPlanGrant(t *testing.T) {
 			wantStatus(t, "reopen before releasing the old plan", source.call(t, http.MethodPatch, "", person,
 				map[string]any{"status": "testing"}), http.StatusOK)
 			before := read()
+			outside := mode == "outside"
 			held, err := readTaskPlanHolder(t.Context(), source.database.Pool, source.issue.Key)
 			if err != nil || !held.Recorded || held.Attempt != custody.Attempt || held.TeamIssue != holder.issue.Key || held.TeamRun != team ||
 				!before.Open || before.Plan == nil || before.Plan.ID != original.ID || before.PlanCustody == nil ||
-				!before.PlanCustody.ReleaseRequired || before.PlanCustody.ClosedAt != nil {
-				t.Fatalf("reopen must keep the same recorded plan grant awaiting release: holder=%+v workflow=%+v err=%v", held, before, err)
+				held.Current != outside || before.PlanCustody.ReleaseRequired == outside || before.PlanCustody.ClosedAt != nil {
+				t.Fatalf("reopen must preserve the recorded grant and its owning team's authority: holder=%+v workflow=%+v err=%v", held, before, err)
+			}
+			if outside {
+				wantStatus(t, "the source daemon cannot fall back to legacy selection",
+					selectPlan(source.daemon, 2, "", "fallback-write"), http.StatusForbidden)
+				replacement := decodeBody[model.PlanRecord](t, wantStatus(t, "the same outside holder selects a plan after reopen",
+					selectPlan(holder.daemon, 2, custody.Attempt, "work"), http.StatusOK))
+				wantStatus(t, "the same outside architect edits the official plan after reopen",
+					edit("The outside holder could still edit after reopen."), http.StatusOK)
+				if after := read(); after.Plan == nil || after.Plan.ID != replacement.ID || after.PlanCustody == nil ||
+					after.PlanCustody.Attempt != custody.Attempt || after.PlanCustody.TeamRun != team {
+					t.Fatalf("the outside holder's write changed its grant: %+v", after)
+				}
+				return
 			}
 
 			refuse := func(what string, response *httptest.ResponseRecorder, code string) {
