@@ -1380,7 +1380,7 @@ func (r *keptRun) adoptQueued() {
 	seq := r.queued.issue.LastDispatchSeq + 1
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("adopt:%s:%d", keptQueued, seq),
 		intake.DispatchIssue{Key: keptQueued, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: r.queued.issue.Title, Parent: target.key, Rank: r.queued.issue.Rank, Eligible: new(false),
+			Title: r.queued.issue.Title, Parent: target.key, Rank: r.queued.issue.Rank, Eligible: new(true),
 			HandedOver: true},
 		r.engine, r.admission); err != nil {
 		r.fatalf("apply the person's re-parenting of %s under %s: %v", keptQueued, target.key, err)
