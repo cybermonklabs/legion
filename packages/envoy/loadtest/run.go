@@ -58,10 +58,13 @@ type runConfig struct {
 	events                           float64
 	requests                         float64
 	warmup                           time.Duration
+	groupWarmup                      time.Duration
 	duration                         time.Duration
 	grace                            time.Duration
 	mix                              eventMix
 	routes                           routeMix
+	tokens                           personTokens
+	eventHead                        string
 	human                            float64
 	live                             int
 	liveResume                       bool
@@ -112,6 +115,7 @@ func runLoad(args []string) error {
 	sessions := fs.Int("sessions", -1, "sessions (required)")
 	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required; 0 starts no request generator)")
 	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window")
+	groupWarmup := fs.Duration("group-warmup", 0, "each group's warm-up, for a -route-mix whose rows run in groups (a row's group=<n>): the groups run one after another, each for its warm-up and then its judged minutes, group 1's warm-up the last of -warmup and the window running from group 1's judged start to the last group's judged end, so each group's judged minutes are -duration less the later groups' warm-ups, over the groups; a row of a group runs in its group's span alone, a row with no group throughout, and a request in a warm-up is sent and not recorded")
 	duration := fs.Duration("duration", 180*time.Second, "measured window")
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
 	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too)")
@@ -132,6 +136,8 @@ func runLoad(args []string) error {
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
+	tokensPath := fs.String("tokens", "", "the people's own agent tokens, which a route of the token identity sends (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-tokens writes, and loadgen seed-lists runs it too); read only when a route mix holds such a route")
+	issueListCorpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders of a route take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes); read only when a route mix holds such a placeholder")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
@@ -284,6 +290,14 @@ func runLoad(args []string) error {
 		return fmt.Errorf("-editor-rate must be more than 0")
 	case *editorDocs < 1:
 		return fmt.Errorf("-editor-docs must be at least 1")
+	case *groupWarmup < 0:
+		return fmt.Errorf("-group-warmup must be 0 or more")
+	case given["group-warmup"] && routes.groupCount() == 0:
+		return fmt.Errorf("-group-warmup applies only to a -route-mix whose rows run in groups (%s<n>), and %s has none", groupMarker, routes.Source)
+	case routes.groupCount() > 0 && *groupWarmup > *warmup:
+		return fmt.Errorf("-group-warmup %s is longer than -warmup %s: group 1's warm-up is the last of the step's", *groupWarmup, *warmup)
+	case routes.groupCount() > 0 && groupJudged(routes.groupCount(), *duration, *groupWarmup) <= 0:
+		return fmt.Errorf("-duration %s leaves no judged minutes to the %d groups of %s once the later groups' warm-ups of %s are out of it", *duration, routes.groupCount(), routes.Source, *groupWarmup)
 	}
 	loopFlags := loopSessionFlags{unitStarts: *unitStarts, unitLife: *unitLife, listeners: *loopListeners,
 		driverTopics: *driverTopics, deadline: *receiptDeadline}
@@ -370,6 +384,27 @@ func runLoad(args []string) error {
 			sf = loop.seedFile()
 		}
 	}
+	var tokens personTokens
+	if routesUse(identityToken, routes, baselineRoutes) {
+		if *tokensPath == "" {
+			*tokensPath = filepath.Join(loadtestRoot(), tokensFileName)
+		}
+		if tokens, err = readTokens(*tokensPath); err != nil {
+			return err
+		}
+	}
+	if routesUseIssueList(routes, baselineRoutes) {
+		if *issueListCorpusPath == "" {
+			*issueListCorpusPath = filepath.Join(loadtestRoot(), issueListCorpusFileName)
+		}
+		corpus, err := readIssueListCorpus(*issueListCorpusPath)
+		if err != nil {
+			return err
+		}
+		if err := bindIssueList(corpus, *issueListCorpusPath, routes, baselineRoutes); err != nil {
+			return err
+		}
+	}
 	if *editors > 0 && *editorDocs > len(sf.Issues) {
 		return fmt.Errorf("-editor-docs %d is more than the seed's %d specs", *editorDocs, len(sf.Issues))
 	}
@@ -397,7 +432,7 @@ func runLoad(args []string) error {
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
-		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes,
+		warmup: *warmup, groupWarmup: *groupWarmup, duration: *duration, grace: *grace, mix: mix, routes: routes, tokens: tokens,
 		loopFactor: *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
@@ -471,27 +506,33 @@ type session struct {
 
 type reqRec struct {
 	route       string
+	value       string
 	status      int
 	code        string
 	tolerated   bool
 	transport   bool
 	connFailure string
+	cut         bool
+	cursor      string
 	at          int64
 	latency     time.Duration
 	connWait    time.Duration
 }
 
 type routeSummary struct {
-	Count              int            `json:"count"`
-	Scheduled          int            `json:"scheduled"`
-	DroppedInflightCap int            `json:"dropped_inflight_cap"`
-	Failures           int            `json:"failures"`
-	Tolerated          int            `json:"tolerated,omitempty"`
-	LatencyMs          stat           `json:"latency_ms"`
-	Status             map[string]int `json:"status"`
-	Codes              map[string]int `json:"codes,omitempty"`
-	TransportErrors    int            `json:"transport_errors"`
-	Refusals           map[string]int `json:"refusals,omitempty"`
+	Count              int                     `json:"count"`
+	Scheduled          int                     `json:"scheduled"`
+	DroppedInflightCap int                     `json:"dropped_inflight_cap"`
+	Failures           int                     `json:"failures"`
+	Tolerated          int                     `json:"tolerated,omitempty"`
+	LatencyMs          stat                    `json:"latency_ms"`
+	Status             map[string]int          `json:"status"`
+	Codes              map[string]int          `json:"codes,omitempty"`
+	TransportErrors    int                     `json:"transport_errors"`
+	EarlyEnds          int                     `json:"early_ends,omitempty"`
+	Refusals           map[string]int          `json:"refusals,omitempty"`
+	Cursor             *cursorSummary          `json:"cursor,omitempty"`
+	Values             map[string]routeSummary `json:"values,omitempty"`
 }
 
 type requestsSummary struct {
@@ -683,6 +724,12 @@ func execute(cfg runConfig, sf seedFile) error {
 		lg.Print(err)
 		return err
 	}
+	if routesUseHole(eventHeadHole, cfg.routes, cfg.baselineRoutes) {
+		if cfg.eventHead, err = readEventHead(ctx, cfg.ep.pg); err != nil {
+			return err
+		}
+		lg.Printf("event head: {%s} is event id %s, the newest when the run began", eventHeadHole, cfg.eventHead)
+	}
 	logSamplerStart(lg, cfg.ep)
 	st := newStep(cfg, sf, lg, nonce)
 	for _, p := range st.pops {
@@ -815,6 +862,7 @@ type step struct {
 	marker                  atomic.Int64
 	inflight                atomic.Int64
 	start, winStart, winEnd time.Time
+	groups                  []groupSpan
 	consumers               streamConsumers
 	restart                 *restarter
 	replay                  *replayRun
@@ -929,6 +977,7 @@ func (st *step) openWindow(start time.Time) {
 	st.start = start
 	st.winStart = start.Add(st.cfg.warmup)
 	st.winEnd = st.winStart.Add(st.cfg.duration)
+	st.groups = groupSpans(st.cfg.routes.groupCount(), st.winStart, st.winEnd, st.cfg.groupWarmup)
 	if st.cfg.restartAt > 0 {
 		st.restart = &restarter{stackSh: st.cfg.stackSh, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
 			sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
@@ -937,6 +986,52 @@ func (st *step) openWindow(start time.Time) {
 
 func (st *step) ratePlan(base float64) []rateSegment {
 	return ratePlan(base, st.start, st.winStart, st.cfg.schedule)
+}
+
+func (st *step) requestPlan(p *population) []rateSegment {
+	plan := st.ratePlan(p.requests)
+	if len(st.groups) == 0 || p.routes.groupCount() == 0 {
+		return plan
+	}
+	running := []rateSegment{{from: st.start, rate: p.routes.running(0) / p.routes.total}}
+	for _, s := range st.groups {
+		running = append(running, rateSegment{from: s.Start, rate: p.routes.running(s.Group) / p.routes.total})
+	}
+	return scalePlan(plan, running)
+}
+
+func (st *step) requestGroup(at time.Time) (group int, judged bool) {
+	if len(st.groups) == 0 {
+		return 0, st.inWindow(at)
+	}
+	for _, s := range st.groups {
+		if !at.Before(s.Start) && at.Before(s.To) {
+			return s.Group, !at.Before(s.From)
+		}
+	}
+	return 0, false
+}
+
+func (st *step) judgedShare(p *population) float64 {
+	if len(st.groups) == 0 || p.routes.groupCount() == 0 {
+		return 1
+	}
+	judged := 0.0
+	for _, s := range st.groups {
+		judged += p.routes.running(s.Group) * s.To.Sub(s.From).Seconds()
+	}
+	return judged / (p.routes.total * st.winEnd.Sub(st.winStart).Seconds())
+}
+
+func (st *step) requestTarget() float64 {
+	if len(st.groups) == 0 {
+		return st.cfg.requests * st.cfg.schedule.meanFactor()
+	}
+	target := 0.0
+	for _, p := range st.pops {
+		target += p.requests * st.judgedShare(p) * st.cfg.schedule.meanFactor()
+	}
+	return target
 }
 
 func (st *step) inWindow(t time.Time) bool { return inWindow(t, st.winStart, st.winEnd) }
@@ -975,7 +1070,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 		st.lg.Printf("live: sockets resume; a reconnect whose subscription does not replay in full refetches %d dashboard routes: %s", len(d.refetch), strings.Join(names, ", "))
 		if len(d.refetch) > 0 {
 			p := st.pops[0]
-			d.sockets.refetch = refetcher{a: a, routes: d.refetch, issues: p.sf.Issues[:p.active]}.do
+			d.sockets.refetch = refetcher{a: a, routes: d.refetch, issues: p.sf.Issues[:p.active], eventHead: st.cfg.eventHead}.do
 		}
 	}
 	client := &http.Client{}
@@ -1074,9 +1169,11 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		defer close(closed)
 		var wg sync.WaitGroup
 		defer wg.Wait()
-		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		picker := st.newRequestPicker(p)
+		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.requestPlan(p), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, _ bool) {
 			load.pace.record(at, time.Now())
-			rt, path, id := st.requestRead(p, r)
+			rt, path, in := picker.pick(r, at)
+			id := st.cfg.requestIdentity(rt, r)
 			if in {
 				rs := load.routes[rt.Name]
 				rs.scheduled++
@@ -1094,42 +1191,57 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 			st.inflight.Add(1)
 			wg.Go(func() {
 				defer st.inflight.Add(-1)
-				res, _ := a.sendRoute(ctx, rt, path, id)
+				res, cursor := rt.send(ctx, a, path, id)
 				if !in {
 					return
 				}
-				load.recs.add(routeRecord(rt, res))
+				load.recs.add(requestRecord(rt, res, cursor))
 			})
 		})
 	}()
 	return load, closed
 }
 
-func routeRecord(rt *route, res callResult) reqRec {
-	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
-		tolerated: rt.Conditional && res.err == nil && res.status == http.StatusNotModified,
-		at:        res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
+func requestRecord(rt *route, res callResult, cursor string) reqRec {
+	return reqRec{route: rt.Name, value: rt.value, status: res.status, transport: res.err != nil && !res.cut, cut: res.cut, cursor: cursor,
+		tolerated: rt.Conditional && res.err == nil && !res.cut && res.status == http.StatusNotModified,
+		code:      res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
 }
 
-func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
-	rt := p.routes.pick(r.Float64())
+type requestPicker struct {
+	st    *step
+	p     *population
+	reset map[int]bool
+}
+
+func (st *step) newRequestPicker(p *population) *requestPicker {
+	return &requestPicker{st: st, p: p, reset: map[int]bool{}}
+}
+
+func (rp *requestPicker) pick(r *rand.Rand, at time.Time) (*route, string, bool) {
+	group, judged := rp.st.requestGroup(at)
+	if judged {
+		for _, g := range []int{0, group} {
+			if !rp.reset[g] {
+				resetIssueListCycles(rp.p.routes, g)
+				rp.reset[g] = true
+			}
+		}
+	}
+	rt, path := rp.st.requestPath(rp.p, r, group)
+	return rt, path, judged
+}
+
+func (st *step) requestPath(p *population, r *rand.Rand, group int) (*route, string) {
+	rt := p.routes.pickIn(r.Float64(), group).nextRequest()
 	if p.loop != nil {
-		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r)
+		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r, st.cfg.eventHead)
 	}
 	is, project := p.sf.Issues[r.IntN(p.active)], p.sf.Projects[r.IntN(len(p.sf.Projects))]
 	if rt.usesPolls() {
-		return rt, rt.renderPolls(is, project, p.polls, r)
+		return rt, rt.renderPolls(is, project, p.polls, r, st.cfg.eventHead)
 	}
-	return rt, rt.render(is, project)
-}
-
-func (st *step) requestRead(p *population, r *rand.Rand) (*route, string, who) {
-	rt, path := st.requestPath(p, r)
-	reader := who{}
-	if rt.Person {
-		reader.person = fmt.Sprintf("person-%d", r.IntN(7))
-	}
-	return rt, path, reader
+	return rt, rt.render(is, project, st.cfg.eventHead)
 }
 
 type probes struct {
@@ -1273,7 +1385,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), cfg.requests*cfg.schedule.meanFactor(), durS),
+		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1423,7 +1535,7 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.cfg.schedule.meanFactor(), durS),
+			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.judgedShare(p)*st.cfg.schedule.meanFactor(), durS),
 		})
 	}
 	return out
@@ -1479,7 +1591,11 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 	refusals := newRefusalTally()
 	byRoute := map[string][]float64{}
 	var all, wait []float64
+	byValue := map[string][]reqRec{}
 	for _, r := range reqs {
+		if r.value != "" {
+			byValue[r.route] = append(byValue[r.route], r)
+		}
 		ms := float64(r.latency) / 1e6
 		byRoute[r.route] = append(byRoute[r.route], ms)
 		all = append(all, ms)
@@ -1498,6 +1614,9 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 			rs.TransportErrors++
 		}
 		switch {
+		case r.cut:
+			rs.EarlyEnds++
+			rs.Failures++
 		case !r.transport && r.status/100 == 2:
 			out.OK2xx++
 		case !r.transport && r.tolerated:
@@ -1517,6 +1636,12 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 			}
 			rs.Refusals[r.code]++
 		}
+		if r.cursor != "" {
+			if rs.Cursor == nil {
+				rs.Cursor = &cursorSummary{}
+			}
+			rs.Cursor.add(r.cursor)
+		}
 		out.Routes[r.route] = rs
 	}
 	for name, sc := range routes {
@@ -1530,6 +1655,20 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 	}
 	for name, rs := range out.Routes {
 		rs.LatencyMs = mkStat(byRoute[name])
+		out.Routes[name] = rs
+	}
+	for name, records := range byValue {
+		values := map[string][]reqRec{}
+		for _, record := range records {
+			value := record.value
+			record.value = ""
+			values[value] = append(values[value], record)
+		}
+		rs := out.Routes[name]
+		rs.Values = make(map[string]routeSummary, len(values))
+		for value, records := range values {
+			rs.Values[value] = summarizeRequests(records, 0, nil, 0, 0).Routes[name]
+		}
 		out.Routes[name] = rs
 	}
 	out.LatencyMs = mkStat(all)

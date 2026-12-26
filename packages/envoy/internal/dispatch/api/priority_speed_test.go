@@ -503,6 +503,7 @@ type speedTrace struct {
 }
 
 type speedStatement struct {
+	sent      string
 	sql       string
 	arguments []any
 }
@@ -522,7 +523,14 @@ func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sent = append(s.sent, speedStatement{sql: sql, arguments: arguments})
+	s.sent = append(s.sent, speedStatement{sent: sql, sql: cursorQuery(sql), arguments: arguments})
+}
+
+func cursorQuery(sent string) string {
+	if query, ok := splitCursorDeclare(sent); ok {
+		return query
+	}
+	return sent
 }
 
 func (s *speedTrace) TraceQueryStart(ctx context.Context, connection *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -595,10 +603,11 @@ func speedLiterals(t *testing.T, arguments []any) string {
 			}
 			literals = append(literals, "array["+strings.Join(elements, ", ")+"]")
 		case []int16:
-			if len(value) > 0 {
-				t.Fatalf("write %v as a literal: only the empty list is written", value)
+			elements := make([]string, 0, len(value))
+			for _, element := range value {
+				elements = append(elements, strconv.Itoa(int(element)))
 			}
-			literals = append(literals, "'{}'")
+			literals = append(literals, "'{"+strings.Join(elements, ",")+"}'")
 		case *string:
 			if value == nil {
 				literals = append(literals, "null")
@@ -606,6 +615,10 @@ func speedLiterals(t *testing.T, arguments []any) string {
 			}
 			literals = append(literals, quote(*value))
 		case []byte:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
 			if !json.Valid(value) {
 				t.Fatalf("write %q as a literal: only a JSON document is written", value)
 			}

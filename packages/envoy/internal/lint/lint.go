@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
 	"github.com/sjawhar/envoy/internal/lint/fixtureimports"
+	"github.com/sjawhar/envoy/internal/lint/flusherror"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
@@ -86,6 +87,7 @@ func Analyzers() []*analysis.Analyzer {
 		eventtypes.Analyzer,
 		expectsreply.Analyzer,
 		fixtureimports.Analyzer,
+		flusherror.Analyzer,
 		formgate.Analyzer,
 		goingauthorrule.Analyzer,
 		headcuts.Analyzer,

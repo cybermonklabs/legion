@@ -273,6 +273,11 @@ type Deps struct {
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
+	// IssueStreamBound bounds the lifetime of one streamed unpaged GET /api/v1/issues listing
+	// (cmd/dispatch: DISPATCH_ISSUE_STREAM_BOUND): its context deadline, its connection write
+	// deadline, and its transaction's idle_in_transaction_session_timeout. Zero keeps
+	// DefaultIssueStreamBound (130 s).
+	IssueStreamBound time.Duration
 	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), so a write reaches
 	// search_items within about a second of its commit. Where it is false, as for every server a
@@ -692,6 +697,8 @@ type DepsInput struct {
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
+	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See Deps.IssueStreamBound.
+	IssueStreamBound time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -906,6 +913,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SessionMoveConsumers:         input.SessionMoveConsumers,
 		ExclusionRosterReaders:       input.ExclusionRosterReaders,
 		SearchHedgeAfter:             input.SearchHedgeAfter,
+		IssueStreamBound:             input.IssueStreamBound,
 		SearchAddedIssues:            input.SearchAddedIssues,
 		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
 		Files:                        input.Files,
@@ -1038,6 +1046,7 @@ type server struct {
 	serverQuestionsState
 	serverAuthState
 	serverIssueMapsState
+	serverIssueListState
 	serverSessionsState
 }
 

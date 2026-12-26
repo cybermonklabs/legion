@@ -9,6 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// TestIssueTitlesAreCappedOnCreateAndRetitle creates and retitles at the cap with the longest
+// titles in bytes the cap admits: IssueTitleMax ideographs of 3 bytes each, distinct, so that no
+// compression of an index tuple shrinks them below the 2,704 bytes a btree row holds.
 func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -44,12 +47,12 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 		return len(decodeBody[[]issue](t, response))
 	}
 
-	atLimit := strings.Repeat("é", contracts.IssueTitleMax)
+	atLimit := distinctIdeographs(1)
 	created := create("  " + atLimit + "  ")
 	if created.Title != atLimit {
 		t.Fatalf("created title is %d units, want the %d it was sent without its spaces", text.Units16(created.Title), contracts.IssueTitleMax)
 	}
-	retitledTo := strings.Repeat("a", contracts.IssueTitleMax)
+	retitledTo := distinctIdeographs(2)
 	retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"title": " " + retitledTo + " "}, "alice")
 	if retitled.Code != http.StatusOK {
 		t.Fatalf("retitle at the limit: status=%d body=%.300s", retitled.Code, retitled.Body.String())
@@ -73,4 +76,18 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func distinctIdeographs(seed uint32) string {
+	const first, span = 0x4e00, 0x9fff - 0x4e00 + 1
+	seen := make(map[rune]bool, contracts.IssueTitleMax)
+	var title strings.Builder
+	for x := seed; len(seen) < contracts.IssueTitleMax; {
+		x = x*1664525 + 1013904223
+		if r := rune(first + x%span); !seen[r] {
+			seen[r] = true
+			title.WriteRune(r)
+		}
+	}
+	return title.String()
 }
