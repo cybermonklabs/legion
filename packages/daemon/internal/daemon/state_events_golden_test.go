@@ -133,20 +133,6 @@ func (r *stateGoldenRig) fixedKey(t *testing.T, key string) string {
 	return record.OutboxPublishKey(id, r.stamped(t, createdAt))
 }
 
-func (r *stateGoldenRig) onFixedClock(t *testing.T, at *time.Time) *time.Time {
-	t.Helper()
-	if at == nil {
-		return nil
-	}
-	for _, window := range r.windows {
-		if at.Equal(window.fixed) {
-			return at
-		}
-	}
-	fixed := r.stamped(t, *at)
-	return &fixed
-}
-
 func (r *stateGoldenRig) pass(t *testing.T, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
