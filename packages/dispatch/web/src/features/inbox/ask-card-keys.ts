@@ -73,6 +73,7 @@ export function useAskCardKeys(
   scope: KeymapScope = "ask"
 ): void {
   const actions = () => askCardActions(card());
+  const realOptions = () => card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
   useKeymap(scope, [
     ...lead,
     ...OPTION_PLACES.map(
@@ -81,8 +82,8 @@ export function useAskCardKeys(
         id: `option-${place}`,
         keys: [],
         label: `Pick option ${place}`,
-        run: () => askOptionForKey(card(), String(place))?.click(),
-        when: () => askOptionForKey(card(), String(place)) !== null,
+        run: () => realOptions()?.[place - 1]?.click(),
+        when: () => (realOptions()?.length ?? 0) >= place,
       })
     ),
     {

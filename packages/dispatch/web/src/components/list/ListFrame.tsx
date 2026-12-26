@@ -8,7 +8,6 @@ import {
   type RefObject,
 } from "react";
 
-import { textMutedOnCanvas } from "../../theme/classes";
 import {
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
@@ -172,13 +171,13 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
     return (
       <li className={`flex h-9 items-center rounded-md px-2 ${surfaceMutedBg}`}>
         {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
-        <h2 className={`min-w-0 text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
+        <h2 className={`min-w-0 text-xs font-semibold tracking-wide uppercase ${textMutedOnSurfaceMuted}`}>
           <DisclosureToggle
             compact
             expanded={expanded}
             label={label}
             onToggle={onToggle}
-            textClassName={textMutedOnCanvas}
+            textClassName={textMutedOnSurfaceMuted}
           />
         </h2>
       </li>

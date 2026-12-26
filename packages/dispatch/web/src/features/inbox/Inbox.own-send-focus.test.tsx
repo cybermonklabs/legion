@@ -1544,10 +1544,10 @@ test("below the split width the reader's own question back from the reading view
   let served = take.asks;
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
   const getIssue = mockIssueReads();
+  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const { queryClient, unmount } = renderInbox(take.route, { main: true });
   const readsSettled = () => expect(queryClient.isFetching({ queryKey: ["inbox"] })).toBe(0);
   try {
-    expect(window.innerWidth).toBeLessThan(1280);
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
@@ -1574,6 +1574,7 @@ test("below the split width the reader's own question back from the reading view
     }).toEqual({ focused: "inbox-pane-scroller", left: false, shows: true });
   } finally {
     unmount();
+    restoreWidth();
     take.restore();
     getIssue.mockRestore();
     getInbox.mockRestore();
