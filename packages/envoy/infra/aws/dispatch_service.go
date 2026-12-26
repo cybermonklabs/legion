@@ -46,8 +46,11 @@ func (b *dispatchBuild) newService() error {
 	if args.Tailnet != nil {
 		readArns = append(readArns, args.Tailnet.ClientSecretArn)
 	}
-	if args.EventStore != nil {
-		readArns = append(readArns, args.EventStore.SchemaPasswordSecretArn)
+	if es := args.EventStore; es != nil {
+		readArns = append(readArns, es.SchemaPasswordSecretArn)
+		if es.ReadUser != nil {
+			readArns = append(readArns, es.ReadPasswordSecretArn)
+		}
 	}
 	read, err := b.inlinePolicy("execution-secrets-read", b.roles.execution, pulumi.All(readArns...).ApplyT(func(v []any) string {
 		arns := make([]string, len(v))
@@ -242,6 +245,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 	}
 	if es := args.EventStore; es != nil {
 		inputs["eventStoreUrl"], inputs["eventStoreUser"], inputs["eventStorePassword"] = es.Url, es.SchemaUser, es.SchemaPasswordSecretArn
+		if es.ReadUser != nil {
+			inputs["eventStoreReadUser"], inputs["eventStoreReadPassword"] = es.ReadUser, es.ReadPasswordSecretArn
+		}
 	}
 	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
 		var missing []string
@@ -265,12 +271,16 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		if args.GithubAppPemSecretArn != nil {
 			c.GithubApp = &rendering.DispatchGithubApp{ClientID: args.GithubAppClientId, PemArn: str("appPem")}
 		}
-		if args.EventStore != nil {
-			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")
-			if err := refuseEventStoreValues(storeURL, storeUser); err != nil {
+		if es := args.EventStore; es != nil {
+			c.EventStore = &rendering.DispatchEventStore{URL: str("eventStoreUrl"), User: str("eventStoreUser"), PasswordArn: str("eventStorePassword")}
+			var readUser *string
+			if es.ReadUser != nil {
+				c.EventStore.Read = &rendering.DispatchEventStoreRead{User: str("eventStoreReadUser"), PasswordArn: str("eventStoreReadPassword")}
+				readUser = &c.EventStore.Read.User
+			}
+			if err := refuseEventStoreValues(c.EventStore.URL, c.EventStore.User, readUser); err != nil {
 				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
 			}
-			c.EventStore = &rendering.DispatchEventStore{URL: storeURL, User: storeUser, PasswordArn: str("eventStorePassword")}
 		}
 		if br := args.Broker; br != nil {
 			c.Broker = &rendering.DispatchBroker{

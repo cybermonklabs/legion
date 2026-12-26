@@ -74,6 +74,23 @@ func TestDispatchContainersRefusals(t *testing.T) {
 	requireRefused(t, []refusal{
 		{name: "an audience STS cannot take", args: dispatchFlags("--nats-audience", "envoy nats"), want: "refused: --nats-audience: natsAudience"},
 		{name: "half the broker", usage: true, args: dispatchFlags("--broker-url", "https://broker.internal.example"), want: "--broker-url given without"},
+		{
+			name: "the event store read user alone", usage: true,
+			args: dispatchFlags("--event-store-url", "http://clickhouse.internal.example:8123", "--event-store-schema-user", "legion_schema",
+				"--event-store-schema-password-secret-arn", placeholderArn+"clickhouse/schema", "--event-store-read-user", "legion_dispatch"),
+			want: "--event-store-read-user given without --event-store-read-password-secret-arn",
+		},
+		{
+			name: "the event store read password alone", usage: true,
+			args: dispatchFlags("--event-store-url", "http://clickhouse.internal.example:8123", "--event-store-schema-user", "legion_schema",
+				"--event-store-schema-password-secret-arn", placeholderArn+"clickhouse/schema", "--event-store-read-password-secret-arn", placeholderArn+"clickhouse/read"),
+			want: "--event-store-read-password-secret-arn given without --event-store-read-user",
+		},
+		{
+			name: "the read login without an event store", usage: true,
+			args: dispatchFlags("--event-store-read-user", "legion_dispatch", "--event-store-read-password-secret-arn", placeholderArn+"clickhouse/read"),
+			want: "--event-store-read-user and --event-store-read-password-secret-arn given without the event store's flags",
+		},
 		{name: "no image", usage: true, args: []string{"dispatch-containers", "--name", "dispatch"}, want: "dispatch-containers: --image is required"},
 	})
 }

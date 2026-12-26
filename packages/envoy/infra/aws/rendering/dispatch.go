@@ -85,7 +85,12 @@ type DispatchSignIn struct{ Issuer, ClientID, Group, ClientSecretArn string }
 
 type DispatchGithubApp struct{ ClientID, PemArn string }
 
-type DispatchEventStore struct{ URL, User, PasswordArn string }
+type DispatchEventStore struct {
+	URL, User, PasswordArn string
+	Read                   *DispatchEventStoreRead
+}
+
+type DispatchEventStoreRead struct{ User, PasswordArn string }
 
 type DispatchBroker struct {
 	URL, Namespace, ServiceAccount, Audience string
@@ -134,6 +139,9 @@ func DispatchContainerDefinitions(c DispatchContainers) string {
 		env = append(env,
 			environment("DISPATCH_CLICKHOUSE_URL", e.URL),
 			environment("DISPATCH_CLICKHOUSE_SCHEMA_USER", e.User))
+		if r := e.Read; r != nil {
+			env = append(env, environment("DISPATCH_CLICKHOUSE_READ_USER", r.User))
+		}
 	}
 	mounts := []core.Object{}
 	if br := c.Broker; br != nil {
@@ -160,6 +168,9 @@ func DispatchContainerDefinitions(c DispatchContainers) string {
 	}
 	if e := c.EventStore; e != nil {
 		secrets = append(secrets, secret("DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", e.PasswordArn))
+		if r := e.Read; r != nil {
+			secrets = append(secrets, secret("DISPATCH_CLICKHOUSE_READ_PASSWORD", r.PasswordArn))
+		}
 	}
 	dispatch := core.Object{
 		{Key: "name", Value: c.Name},

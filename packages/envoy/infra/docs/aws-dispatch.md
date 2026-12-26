@@ -96,7 +96,7 @@ See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 | `signIn` | none | `{userPoolId, identityProviderName, issuer, group, clientName?, managedLoginBranding?}`: people's sign-in through a Cognito app client the component makes; without it Dispatch signs nobody in |
 | `signInClientSecretArn` | a secret holding the client's secret | with `signIn` only |
 | `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
-| `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`: the event store Dispatch applies the event schema to, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser` and `schemaPasswordSecretArn` ([The event store](#the-event-store)) |
+| `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`, required, and the optional pair `{readUser, readPasswordSecretArn}`: the event store Dispatch applies the event schema to and reads its views from, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser`, `schemaPasswordSecretArn`, `dispatchReaderUser` and `dispatchReaderPasswordSecretArn` ([The event store](#the-event-store)) |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
 | `runningTaskAlarm` | `true` | On a tailnet with `startService`, `<N>-no-running-task` pages after three whole one-minute periods lack a task's CPU sample; a three- to four-minute outage can pass unpaged. `false` keeps the earlier alarms. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
@@ -127,11 +127,18 @@ With `eventStore`, Dispatch's container gets `DISPATCH_CLICKHOUSE_URL` (`url`) a
 `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from `schemaPasswordSecretArn`, which the execution role
 reads. Dispatch applies the event schema in the background once its own migrations have run, and
 tries again every 5 minutes until the store answers, so it starts and serves whether the store
-does or not. It reaches the store's port 8123 through a `peers` entry naming the store's group
-(the store's `securityGroupId` output, port 8123), so the store needs Dispatch on a named network.
-Once they resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or
-holding a user name, a password, a query or a fragment) is refused, and so is a `schemaUser` that
-is blank or holds whitespace or a control character, which no login of the store holds.
+does or not. The read login is an optional pair: with `readUser` and `readPasswordSecretArn`, the
+container also gets `DISPATCH_CLICKHOUSE_READ_USER`, ECS injects
+`DISPATCH_CLICKHOUSE_READ_PASSWORD` from the secret, which the execution role also reads, and
+Dispatch reads the store's views as that user for the Legion board and each project's Delivery and
+Pipeline pages. Without the pair, as with the three-field `eventStore` of envoy-infra v17.3.0, or
+without `eventStore`, those pages say `telemetry not configured` where their numbers would be. It
+reaches the store's port 8123 through a `peers` entry naming the store's group (the store's
+`securityGroupId` output, port 8123), so the store needs Dispatch on a named network. Once they
+resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or holding a
+user name, a password, a query or a fragment) is refused, and so is a `schemaUser` or a given
+`readUser` that is blank or holds whitespace or a control character, which no login of the store
+holds: Dispatch refuses a blank schema user, and with a blank read user it would read nothing.
 
 ### Outputs
 
@@ -173,8 +180,9 @@ password the bootstrap would replace; `secretAdministrators` without `secretDepl
 Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
 bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
 input the Envoy components refuse for roles and tags, and any value holding an nkey seed; an
-`eventStore` missing any of its three fields; and a `natsAudience` that is empty or holds a space
-or a control character.
+`eventStore` missing any of its three required fields; one half of its read login without the
+other, such as `eventStore.readPasswordSecretArn is required with eventStore.readUser`; and a
+`natsAudience` that is empty or holds a space or a control character.
 
 ### The login
 

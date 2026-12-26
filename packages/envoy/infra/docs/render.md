@@ -140,7 +140,7 @@ whose `natsAudience` is set; this adds its token writer's filter,
 ### dispatch-containers, secrets-broker-containers, role-service-provision-containers
 
 ```text
-envoy-infra render dispatch-containers --name <n> --image <ref> --public-url <url> --nats-url <url> --envoy-url <url> --files-bucket <b> --region <r> --log-group <g> --credentials-secret-arn <arn> --signing-key-secret-arn <arn> --agent-token-secret-arn <arn> --envoy-api-token-secret-arn <arn> [--nats-audience <aud>] [flags]
+envoy-infra render dispatch-containers --name <n> --image <ref> --public-url <url> --nats-url <url> --envoy-url <url> --files-bucket <b> --region <r> --log-group <g> --credentials-secret-arn <arn> --signing-key-secret-arn <arn> --agent-token-secret-arn <arn> --envoy-api-token-secret-arn <arn> [--nats-audience <aud>] [--event-store-url <url> --event-store-schema-user <user> --event-store-schema-password-secret-arn <arn> [--event-store-read-user <user> --event-store-read-password-secret-arn <arn>]] [flags]
 envoy-infra render secrets-broker-containers --name <n> --image <ref> --public-url <url> --secrets-prefix <p> --kms-key-arn <arn> --database-url <url> --region <r> --log-group <g> [--nats-url <url>... --nats-seed-secret-arn <arn> --nats-issuer-seed-secret-arn <arn> --nats-xkey-seed-secret-arn <arn> --sts-issuer <url> --nats-audience <aud> [--nats-service <kind>/<machine id or ->=<role ARN>]...] [flags]
 envoy-infra render role-service-provision-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --region <r> --log-group <g>
 ```
@@ -150,6 +150,12 @@ A flag sets the component input its `--help` names; the values the component tak
 A flag group the component takes whole, such as `dispatch-containers`' sign-in, GitHub App, event store, broker and tailnet flags, or `secrets-broker-containers`' NATS flags, is a usage error when given in part.
 
 With `--nats-audience`, `dispatch-containers` prints Dispatch's container with `NATS_SERVICE_TOKEN_FILE=/run/envoy-nats-token/token`, the `nats-token` volume mounted read-only and a start that waits for the writer, and the `nats-token-writer` container that runs `/usr/local/bin/envoy-identity sts --audience <aud> --token-file /run/envoy-nats-token/token` ([The token writer](aws-roles.md#the-token-writer)).
+
+`dispatch-containers`' `--event-store-read-user` and `--event-store-read-password-secret-arn` set `eventStore.readUser` and `eventStore.readPasswordSecretArn`.
+Give both or neither, and only with `--event-store-url`, `--event-store-schema-user` and `--event-store-schema-password-secret-arn`; an incomplete pair or a pair without the event store is a usage error.
+The read user is `DISPATCH_CLICKHOUSE_READ_USER` in the environment; the read password ARN is `DISPATCH_CLICKHOUSE_READ_PASSWORD` in ECS `secrets` as `valueFrom`, never in the environment.
+Without the read pair, the event store still supplies the schema login, but no read login.
+
 `secrets-broker-containers` with the NATS flags prints the auth service's `BROKER_NATS_*`, `BROKER_AWS_STS_ISSUER` and `BROKER_NATS_SERVICES` settings, and refuses a `--nats-service` that names a role another one names.
 `role-service-provision-containers` prints the provisioning job, which runs the steps in [The provisioning job](aws-roles.md#the-provisioning-job) against `--authority-address`, with the buckets user's seed from `--buckets-seed-secret-arn` as its one secret, `PROVISION_BUCKETS_NKEY_SEED`, and its writer, which is not essential.
 

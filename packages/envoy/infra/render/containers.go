@@ -109,6 +109,8 @@ func dispatchContainers(args []string, stdout, stderr io.Writer) int {
 		{"event-store-url", "eventStore.url", "eventStore.url"},
 		{"event-store-schema-user", "eventStore.schemaUser", "eventStore.schemaUser"},
 		{"event-store-schema-password-secret-arn", "eventStore.schemaPasswordSecretArn", "eventStore.schemaPasswordSecretArn"},
+		{"event-store-read-user", "eventStore.readUser", "eventStore.readUser"},
+		{"event-store-read-password-secret-arn", "eventStore.readPasswordSecretArn", "eventStore.readPasswordSecretArn"},
 		{"broker-url", "broker.url", "broker.url"},
 		{"broker-namespace", "broker.namespace", "broker.namespace"},
 		{"broker-service-account", "broker.serviceAccount", "broker.serviceAccount"},
@@ -165,6 +167,17 @@ func dispatchContainers(args []string, stdout, stderr io.Writer) int {
 		if on {
 			g.set()
 		}
+	}
+	read, err := c.group("event-store-read-user", "event-store-read-password-secret-arn")
+	if err != nil {
+		return c.s.usage(err.Error())
+	}
+	if read {
+		if d.EventStore == nil {
+			return c.s.usage("--event-store-read-user and --event-store-read-password-secret-arn given without the event store's flags (--event-store-url and the rest)")
+		}
+		d.EventStore.Read = &rendering.DispatchEventStoreRead{User: c.get("event-store-read-user"),
+			PasswordArn: c.get("event-store-read-password-secret-arn")}
 	}
 	tailnet, err := c.tailnet()
 	if err != nil {
