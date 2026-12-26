@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -176,7 +177,7 @@ func TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePo
 	stops := stopsSent(g, workerToken)
 
 	began := time.Now()
-	err := r2.Suspend(g.ctx, testerLoc)
+	err := r2.Stop(g.ctx, testerLoc)
 	took := time.Since(began)
 	if moved := (movedAddress{connectFlag, testOptions().StreamURL, movedStreamURL}).String(); err == nil || !strings.Contains(err.Error(), moved) {
 		t.Fatalf("the relaunch's stop of the tester = %v after %s, want a refusal naming %q", err, took, moved)
@@ -322,6 +323,16 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 
 func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath {
 	t.Helper()
+	if source := slotSecretProjection(pod, role); source != nil {
+		var items []corev1.KeyToPath
+		for _, item := range source.Items {
+			if name, ok := strings.CutPrefix(item.Path, string(role)+"/gh/"); ok {
+				item.Path = name
+				items = append(items, item)
+			}
+		}
+		return items
+	}
 	name := roleVolume(claim.SlotVolumeGH, role)
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name != name {
@@ -355,7 +366,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	g := newRig(t, nil)
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
-	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
+	const ghVolumeName = "role-secrets/tester/gh"
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(staticDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q and nothing else", held, staticDirs)
 	}
@@ -458,8 +469,19 @@ func projectARepositoryDirectory(t *testing.T, g *rig, r *Runtime, name string) 
 
 func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev1.KeyToPath) {
 	t.Helper()
-	roles := podKindFor(claim.RoleTester).roles(r.issueRoles)
 	project := func(spec *corev1.PodSpec) {
+		roles := builtRoles(*spec)
+		if slices.ContainsFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == roleSecretsVolume }) {
+			spec.Volumes = slices.DeleteFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == roleSecretsVolume })
+			for _, role := range roles {
+				spec.Volumes = append(spec.Volumes, corev1.Volume{
+					Name: roleVolume(claim.SlotVolumeGH, role),
+					VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+						SecretName: roleSecretName(name, role), Items: slices.Clone(items), DefaultMode: new(int32(0o440)),
+					}},
+				})
+			}
+		}
 		for i, volume := range spec.Volumes {
 			for _, role := range roles {
 				if volume.Name == roleVolume(claim.SlotVolumeGH, role) && volume.Secret != nil {
@@ -602,7 +624,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
 	pod := g.pod(loc.Sandbox.Name)
-	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
+	const ghVolumeName = "role-secrets/tester/gh"
 	if held := ghItems(t, pod, claim.RoleTester); !slices.Equal(held, ghItemsFor(renamedDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q: the directories a daemon of either state serves, and the owner predicate's own answer", held, renamedDirs)
 	}
@@ -679,7 +701,8 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	if len(control) != 1 || control[0].Kind != runtime.DriftGhOwner || control[0].Text != wantControl {
 		t.Fatalf("the control reads %v, want one draining reason %q", control, wantControl)
 	}
-	launched := ghItems(t, &corev1.Pod{Spec: r3.podTemplate(launchOf(t, r3, spec)).Spec}, claim.RoleTester)
+	build := launchOf(t, r3, spec)
+	launched := ghItems(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: build.name}, Spec: r3.podTemplate(build).Spec}, claim.RoleTester)
 	for _, item := range ghItemsFor(addedOwner) {
 		if item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey {
 			continue
@@ -813,7 +836,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 					corev1.VolumeProjection{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{
 						Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
 					}}}})
-			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, claim.SlotVolumeAgentSecretsKey):
+			case volume.EmptyDir != nil && volume.Name == roleBrokerKeysVolume:
 				volume.EmptyDir.SizeLimit = nil
 			}
 		}

@@ -40,7 +40,7 @@ func newToldRig(t *testing.T) *toldRig {
 	}
 	r.reviewer = supervise.Claim{Token: token, Project: "legion", Tree: toldRoot, Issue: toldChild, Role: claim.RoleReviewer,
 		Generation: 1, State: supervise.StateReady}
-	if err := r.store.PutClaim(r.ctx, r.reviewer); err != nil {
+	if _, err := r.store.PutClaim(r.ctx, r.reviewer); err != nil {
 		t.Fatalf("put the reviewer's claim: %v", err)
 	}
 	return r
@@ -112,7 +112,7 @@ func TestAConfirmationRaisesWhatItsNewsToldInItsOwnTransaction(t *testing.T) {
 	r := newToldRig(t)
 	r.seedTold()
 	task := r.newsTask("outbox:7")
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
 		t.Fatalf("queue the task: %v", err)
 	}
 	r.wantTold("after the queue", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
@@ -151,7 +151,7 @@ func TestAConfirmationRaisesWhatItsNewsToldInItsOwnTransaction(t *testing.T) {
 	r.wantTold("after a confirmation its transaction rolled back", toldChild, record.AudienceHolder,
 		map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
 
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
 		t.Fatalf("confirm the task: %v", err)
 	}
 	r.wantTold("after the confirmation", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
@@ -178,7 +178,7 @@ func TestAConfirmationNeverLowersAToldVersion(t *testing.T) {
 	r.tell(toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 6}, true)
 	confirmed := r.newsTask("outbox:7")
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
 		t.Fatalf("confirm the task: %v", err)
 	}
 	r.wantTold("after a confirmation of version 5 over a row at 6", toldChild, record.AudienceHolder,
@@ -193,7 +193,7 @@ func TestATakenBackConfirmationPutsBackWhatItRaised(t *testing.T) {
 	confirmed := task
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
 	for _, write := range []supervise.Delivery{task, confirmed} {
-		if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, write); err != nil {
+		if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, write); err != nil {
 			t.Fatalf("write the task: %v", err)
 		}
 	}
@@ -224,7 +224,7 @@ func TestATakenBackConfirmationKeepsAVersionRaisedPastWhatItTold(t *testing.T) {
 	confirmed := task
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
 	for _, write := range []supervise.Delivery{task, confirmed} {
-		if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, write); err != nil {
+		if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, write); err != nil {
 			t.Fatalf("write the task: %v", err)
 		}
 	}
@@ -245,7 +245,7 @@ func TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits(t *testing.T) {
 	confirmed := task
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
 	for _, write := range []supervise.Delivery{task, confirmed} {
-		if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, write); err != nil {
+		if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, write); err != nil {
 			t.Fatalf("write the task: %v", err)
 		}
 	}
@@ -293,7 +293,7 @@ func TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits(t *testing.T) {
 	if err := testwait.Receive(t, "the fold to commit once the fill committed", folded); err != nil {
 		t.Fatalf("make the credit final: %v", err)
 	}
-	if err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {
 		t.Fatalf("retire the task: %v", err)
 	}
 	r.wantTold("after a fold that waited on a fill of the same row", toldChild, record.AudienceHolder,
@@ -305,10 +305,10 @@ func TestARetirementRaisesNothing(t *testing.T) {
 	r := newToldRig(t)
 	r.seedTold()
 	task := r.newsTask("outbox:7")
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
 		t.Fatalf("queue the task: %v", err)
 	}
-	if err := r.store.RetireDelivery(r.ctx, r.reviewer, task.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.reviewer, task.ID); err != nil {
 		t.Fatalf("retire the task: %v", err)
 	}
 	r.wantTold("after the retirement", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
@@ -321,13 +321,13 @@ func TestASecondConfirmedWriteRaisesNothingAgain(t *testing.T) {
 	r.seedTold()
 	confirmed := r.newsTask("outbox:7")
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
 		t.Fatalf("confirm the task: %v", err)
 	}
 	r.wantTold("after the confirmation", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 	r.exec(`select design_news_opening_settled($1, 'holder', '', true)`, toldChild)
 
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
 		t.Fatalf("write the confirmed task again: %v", err)
 	}
 	r.wantTold("after the confirmed task was written again", toldChild, record.AudienceHolder,
@@ -351,12 +351,12 @@ func TestAConfirmationRaisesWhatItsPromptCarriedAndNotWhatTheTaskSaysNow(t *test
 		t.Fatal(err)
 	}
 	task.Carried = carried
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
 		t.Fatalf("queue the task: %v", err)
 	}
 	confirmed := task
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
 		t.Fatalf("confirm the task: %v", err)
 	}
 	r.wantTold("after a confirmation whose prompt carried no opening", toldChild, record.AudienceHolder,
@@ -365,12 +365,12 @@ func TestAConfirmationRaisesWhatItsPromptCarriedAndNotWhatTheTaskSaysNow(t *test
 	r.seedTold()
 	unacknowledged := r.newsTask("outbox:8")
 	unacknowledged.Carried = nil
-	if err := r.store.RetireDelivery(r.ctx, r.reviewer, confirmed.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.reviewer, confirmed.ID); err != nil {
 		t.Fatalf("retire the first task: %v", err)
 	}
 	r.seedTold()
 	unacknowledged.ConfirmedAt = r.at.Add(2 * time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, unacknowledged); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, unacknowledged); err != nil {
 		t.Fatalf("confirm a task no acknowledged prompt carried: %v", err)
 	}
 	r.wantTold("after a confirmation of a task no acknowledged prompt carried", toldChild, record.AudienceHolder,
@@ -382,14 +382,14 @@ func TestAConfirmationClearsOnlyTheOpeningItsPromptCarried(t *testing.T) {
 	r := newToldRig(t)
 	r.seedTold()
 	task := r.newsTask("outbox:7")
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
 		t.Fatalf("queue the task: %v", err)
 	}
 	r.exec(`select design_news_opening_settled($1, 'holder', '', false)`, toldChild)
 	r.exec(`select design_news_opening_settled($1, 'holder', '', true)`, toldChild)
 	confirmed := task
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
 		t.Fatalf("confirm the task: %v", err)
 	}
 	r.wantTold("after the confirmation of a prompt that carried the earlier opening", toldChild, record.AudienceHolder,
@@ -443,11 +443,11 @@ func TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal(t *testi
 	r.seedTold()
 	confirmed := r.newsTask("outbox:7")
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
 		t.Fatalf("confirm the task: %v", err)
 	}
 	r.wantTold("after the confirmation", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
-	if err := r.store.RetireDelivery(r.ctx, r.reviewer, confirmed.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.reviewer, confirmed.ID); err != nil {
 		t.Fatalf("retire the task: %v", err)
 	}
 	r.wantTold("after the retirement of a confirmed task still holding its copy", toldChild, record.AudienceHolder,
@@ -457,14 +457,14 @@ func TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal(t *testi
 
 	final := r.newsTask("outbox:8")
 	final.ConfirmedAt = r.at.Add(2 * time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, final); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, final); err != nil {
 		t.Fatalf("confirm the second task: %v", err)
 	}
 	final.Ran = true
 	if err := r.store.PutDelivery(r.ctx, r.reviewer.Token, final); err != nil {
 		t.Fatalf("make the second task's credit final: %v", err)
 	}
-	if err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.reviewer, final.ID); err != nil {
 		t.Fatalf("retire the second task: %v", err)
 	}
 	r.wantTold("after the retirement of a confirmed task whose turn's result came", toldChild, record.AudienceHolder,
@@ -494,7 +494,7 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 		}
 		claims[agent] = supervise.Claim{Token: token, Project: "legion", Tree: toldRoot, Issue: toldChild, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, Session: "ses-" + string(agent)}
-		if err := r.store.PutClaim(r.ctx, claims[agent]); err != nil {
+		if _, err := r.store.PutClaim(r.ctx, claims[agent]); err != nil {
 			t.Fatalf("put the claim of %s: %v", agent, err)
 		}
 		r.exec(`insert into design_news_told (issue, audience, agent, session, versions, told_at) values ($1, 'holder', $2, $3, '{"spec": 3}', $4)`,
@@ -518,7 +518,7 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 	}
 	toP, toQ := task("p", 5), task("q", 4)
 	for agent, d := range map[claim.Agent]supervise.Delivery{"p": toP, "q": toQ} {
-		if err := r.store.PutClaimAndDelivery(r.ctx, claims[agent], d); err != nil {
+		if _, err := r.store.PutClaimAndDelivery(r.ctx, claims[agent], d); err != nil {
 			t.Fatalf("confirm the task of %s: %v", agent, err)
 		}
 	}
@@ -581,7 +581,7 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 	}
 	deliver := func(what string, d supervise.Delivery) {
 		t.Helper()
-		if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, d); err != nil {
+		if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, d); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
@@ -755,7 +755,7 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 	r.seedTold()
 	standing := r.newsTask("outbox:7")
 	standing.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, standing); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, standing); err != nil {
 		t.Fatalf("confirm the reviewer's news task: %v", err)
 	}
 	token, err := claim.NewToken("legion", toldChild, claim.RoleImplementer)
@@ -764,7 +764,7 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 	}
 	implementer := supervise.Claim{Token: token, Project: "legion", Tree: toldRoot, Issue: toldChild, Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateWorking}
-	if err := r.store.PutClaim(r.ctx, implementer); err != nil {
+	if _, err := r.store.PutClaim(r.ctx, implementer); err != nil {
 		t.Fatalf("put the implementer's claim: %v", err)
 	}
 	credits := func() (told, standing string) {
@@ -818,7 +818,7 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 	} {
 		d := supervise.Delivery{ID: "outbox:20-" + strings.ReplaceAll(task.name, " ", "-"), Task: "Implement the plan.", Phase: phase.Implementing,
 			Generation: 1, QueuedAt: r.at, News: task.news, ConfirmedAt: r.at.Add(2 * time.Minute)}
-		if err := r.store.PutClaimAndDelivery(r.ctx, implementer, d); err != nil {
+		if _, err := r.store.PutClaimAndDelivery(r.ctx, implementer, d); err != nil {
 			t.Fatalf("%s: confirm it: %v", task.name, err)
 		}
 		wantReadBack(task.name+"'s confirmation", d)
@@ -835,13 +835,13 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 		}
 		wantReadBack(task.name+"'s mark, written alone", d)
 		wantNoCreditChanged(task.name + "'s mark, written alone")
-		if err := r.store.PutClaimAndDelivery(r.ctx, implementer, d); err != nil {
+		if _, err := r.store.PutClaimAndDelivery(r.ctx, implementer, d); err != nil {
 			t.Fatalf("%s: write it with its claim: %v", task.name, err)
 		}
 		wantReadBack(task.name+"'s mark, written with its claim", d)
 		wantNoCreditChanged(task.name + "'s mark, written with its claim")
 
-		if err := r.store.RetireDelivery(r.ctx, implementer, d.ID); err != nil {
+		if _, err := r.store.RetireDelivery(r.ctx, implementer, d.ID); err != nil {
 			t.Fatalf("%s: retire it: %v", task.name, err)
 		}
 		if read, found, err := r.store.ReadClaim(r.ctx, token); err != nil || !found || read.Pending != nil {
@@ -860,7 +860,7 @@ func TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal(t *testing.T) {
 	r.seedTold()
 	confirmed := r.newsTask("outbox:7")
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
 		t.Fatalf("confirm the task: %v", err)
 	}
 	r.wantTold("after the confirmation", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
@@ -903,7 +903,7 @@ func TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal(t *testing.T) {
 		}
 	}
 
-	if err := r.store.RetireDelivery(r.ctx, r.reviewer, confirmed.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.reviewer, confirmed.ID); err != nil {
 		t.Fatalf("retire the task: %v", err)
 	}
 	r.wantTold("after the retirement of a task its result marked", toldChild, record.AudienceHolder,
@@ -937,7 +937,7 @@ func TestMarkDeliveryRanIsFencedOnTheDeliveryID(t *testing.T) {
 
 	other := r.newsTask("outbox:8")
 	other.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, other); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, other); err != nil {
 		t.Fatalf("confirm the other delivery: %v", err)
 	}
 	err = r.store.MarkDeliveryRan(r.ctx, r.reviewer.Token, "outbox:7")
@@ -953,7 +953,7 @@ func TestMarkDeliveryRanIsFencedOnTheDeliveryID(t *testing.T) {
 		!p.ConfirmedAt.Equal(other.ConfirmedAt) || len(p.Carried) == 0 {
 		t.Fatalf("the mark over a row holding another delivery left it holding %+v, want %s as it was confirmed and unmarked", p, other.ID)
 	}
-	if err := r.store.RetireDelivery(r.ctx, r.reviewer, other.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.reviewer, other.ID); err != nil {
 		t.Fatalf("retire the other delivery: %v", err)
 	}
 	r.wantTold("after the retirement of the delivery the refused mark left unmarked", toldChild, record.AudienceHolder,

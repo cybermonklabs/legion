@@ -8,8 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -80,6 +78,15 @@ type RoleRun struct {
 	Claim  *RoleClaim
 }
 
+func (r RoleRun) StartQueued() bool {
+	for _, queued := range r.Queued {
+		if queued.Request.StartsWork() {
+			return true
+		}
+	}
+	return false
+}
+
 type QueuedSupervise struct {
 	ID       int64
 	Request  SuperviseRequest
@@ -96,7 +103,6 @@ type RoleClaim struct {
 	Session                 string
 	CompletedPhase          supervise.PhaseCompletion
 	WorkRevision            supervise.WorkRevision
-	SuspendedBy             supervise.SuspendSource
 	LastStartRow            int64
 	UpdateRound             string
 	Step                    supervise.StepRecord
@@ -104,7 +110,6 @@ type RoleClaim struct {
 	ActivityBackground      bool
 	ActivityBackgroundSince time.Time
 	ActivityNextReminderAt  time.Time
-	RetiredAtWriteMark      int64
 	Role                    claim.Role
 	GivenEntry              int64
 	RoleEntries             supervise.RoleEntries
@@ -113,15 +118,18 @@ type RoleClaim struct {
 	ServingRetroRun         supervise.RetroRun
 	ServingCheckLook        supervise.CheckLook
 	Pending                 *supervise.Delivery
+	ProjectReleaseStopped   bool
 	PendingHasText          bool
 }
+
+func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }
 
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
 }
 
 func (c *RoleClaim) ProjectReleased() bool {
-	return c != nil && c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByProjectRelease
+	return c != nil && c.State == supervise.StateQueued && c.ProjectReleaseStopped
 }
 
 func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
@@ -196,81 +204,4 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 		}
 		current = parent
 	}
-}
-
-func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, key string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-	return FillIdleClaimsAt(ctx, store, tx, key, generation, standing.Phase, claims)
-}
-
-func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, key string, generation uint64, at phase.Phase, claims []pods.IdleClaim) error {
-	rows, err := store.Phases(ctx, tx, key)
-	if err != nil {
-		return err
-	}
-	entries, err := store.EntryRuns(ctx, tx, []string{key})
-	if err != nil {
-		return err
-	}
-	open, err := store.OpenRuns(ctx, tx, []string{key})
-	if err != nil {
-		return err
-	}
-	var merged bool
-	if at == phase.Merging {
-		merge, err := store.MergeRunPullRequestRow(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		merged = MergedInMerging(merge, at)
-	}
-	var waitIssue *Issue
-	waitIssueRead := false
-	for i := range claims {
-		var run Run
-		found := false
-		claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = "", "", ""
-		claims[i].WaitStanding = false
-		for _, candidate := range open {
-			if candidate.Claim == claims[i].Token && candidate.Ref.Generation() == generation {
-				run, found = candidate, true
-				if current, ok := run.Phase(); ok {
-					claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = run.Ref.Task().String(), run.Role, current
-				}
-				break
-			}
-		}
-		if !found {
-			for _, candidate := range entries {
-				if candidate.Claim == claims[i].Token && (!found || candidate.StartedAt.After(run.StartedAt) ||
-					candidate.StartedAt.Equal(run.StartedAt) && candidate.Entry.Entry > run.Entry.Entry) {
-					run, found = candidate, true
-				}
-			}
-		}
-		if found && run.Wait != nil && run.Wait.EndedAt == nil {
-			if !waitIssueRead {
-				waitIssue, err = store.Issue(ctx, tx, key)
-				if err != nil {
-					return err
-				}
-				waitIssueRead = true
-			}
-			if waitIssue != nil {
-				cause, err := WaitEndCause(ctx, store, tx, *waitIssue, run)
-				if err != nil {
-					return err
-				}
-				claims[i].WaitStanding = cause == ""
-			}
-		}
-		if claims[i].Role == claim.RoleArchitect {
-			row := ArchitectRow(rows)
-			claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
-		} else if found {
-			row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
-			claims[i].RowEntry, claims[i].RowCompleted = run.Entry.Entry, row.Completed()
-		}
-		claims[i].MergedInMerging = merged
-	}
-	return nil
 }
