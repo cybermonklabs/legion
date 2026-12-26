@@ -1,0 +1,116 @@
+name: INFRA-8350 selected JJ child diagnostic
+on:
+  push:
+    branches: [scratch/INFRA-8350-selected-jj-p137-*]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  selected-jj:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind sole-H-parent diagnostic carrier and payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          h=525e5275149394f122de06027e904ebe464da8f2
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(git show -s --format=%P HEAD) == "$h" ]]
+          [[ $(git diff --name-status --no-renames "$h" HEAD) == $'A\t.github/workflows/infra-8350-selected-jj.yaml' ]]
+          [[ -z $(git status --porcelain=v1 --untracked-files=all) ]]
+          mkdir -p "$RUNNER_TEMP/selected-jj/provenance" "$RUNNER_TEMP/selected-jj-inputs"
+          git show -s --format='%H %T %P' HEAD "$h" > "$RUNNER_TEMP/selected-jj/provenance/carrier.txt"
+          cp .github/workflows/infra-8350-selected-jj.yaml "$RUNNER_TEMP/selected-jj/provenance/workflow.yaml"
+          base64 --decode > "$RUNNER_TEMP/selected-jj/provenance/payload.tgz" <<'DIAGNOSTIC_PAYLOAD'
+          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
+          DIAGNOSTIC_PAYLOAD
+          printf '%s  %s\n' 'ba114f222af1ba5292e2e61730297cec3f062cc14d5a3acbfd1ea5094e28d1c9' "$RUNNER_TEMP/selected-jj/provenance/payload.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/selected-jj/provenance/payload.tgz" -C "$RUNNER_TEMP/selected-jj-inputs"
+          (cd "$RUNNER_TEMP/selected-jj-inputs" && sha256sum --check SHA256SUMS)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 525e5275149394f122de06027e904ebe464da8f2
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Verify clean H and runner capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == 525e5275149394f122de06027e904ebe464da8f2 ]]
+          [[ $(git rev-parse 'HEAD^{tree}') == c6b24d4598b759f043acd5cf631f5a5ed8c56cab ]]
+          [[ -z $(git status --porcelain=v1 --untracked-files=all) ]]
+          [[ $(nproc) -ge 4 ]]
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+      - name: Run only the selected instrumented JJ diagnostic under original bounds
+        shell: bash
+        run: |
+          set -euo pipefail
+          bazel shutdown
+          sudo mkdir /work
+          sudo chown "$(id -u):$(id -g)" /work
+          ln -s "$GITHUB_WORKSPACE" /work/src
+          mkdir -p /work/tmp /work/out/plan137
+          export TMPDIR=/work/tmp
+          export RT_INPUTS="$RUNNER_TEMP/selected-jj-inputs"
+          unit="infra8350-selected-jj-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.scope"
+          printf '%s\n' "$unit" > "$RUNNER_TEMP/selected-jj/scope-unit.txt"
+          set +e
+          sudo -E systemd-run --scope --unit="$unit" \
+            --property=MemoryMax=12G --property=MemorySwapMax=0 --property=CPUQuota=400% \
+            -- sudo -E -u "$(id -un)" -- env "PATH=$PATH" "HOME=$HOME" "TMPDIR=$TMPDIR" "RT_INPUTS=$RT_INPUTS" \
+            bash "$RT_INPUTS/bounded-route.sh" \
+            > "$RUNNER_TEMP/selected-jj/scope.stdout" 2> "$RUNNER_TEMP/selected-jj/scope.stderr"
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > "$RUNNER_TEMP/selected-jj/scope.exit"
+          cat "$RUNNER_TEMP/selected-jj/scope.stdout"
+          cat "$RUNNER_TEMP/selected-jj/scope.stderr" >&2
+          exit "$rc"
+      - name: Preserve diagnostic or limitation and source bracket
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/selected-jj"
+          mkdir -p "$out"
+          if [[ -d /work/out/plan137 ]]; then cp -a /work/out/plan137 "$out/"; fi
+          git show -s --format='%H %T %P' HEAD > "$out/final-head.txt"
+          git status --porcelain=v1 --untracked-files=all > "$out/final-source-status.txt"
+          git diff --cached --binary --full-index > "$out/final-staged.patch"
+          git diff --binary --full-index > "$out/final-unstaged.patch"
+          python3 - "$out" <<'SHA_MANIFEST'
+          import hashlib, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          rows = []
+          for path in sorted(root.rglob('*')):
+              if path.is_file() and not path.is_symlink() and path.name != 'SHA256SUMS':
+                  value = hashlib.sha256()
+                  with path.open('rb') as source:
+                      for chunk in iter(lambda: source.read(1048576), b''):
+                          value.update(chunk)
+                  rows.append(value.hexdigest() + '  ' + str(path.relative_to(root)))
+          (root / 'SHA256SUMS').write_text('\n'.join(rows) + '\n')
+          SHA_MANIFEST
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: selected-jj-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/selected-jj
+          retention-days: 14
+          include-hidden-files: true
+          if-no-files-found: error
