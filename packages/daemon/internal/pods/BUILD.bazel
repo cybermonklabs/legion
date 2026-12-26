@@ -18,7 +18,7 @@ go_test(
     size = "small",
     srcs = [
         "idle_decline_test.go",
-        "pods_test.go",
+        "live_test.go",
     ],
     embed = [":pods"],
     tags = ["x86_64"],

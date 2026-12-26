@@ -15,11 +15,15 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 var requestTimeout = 2 * time.Minute
+
+var requestClock = clock.Real()
 
 type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head, fault string
@@ -172,6 +176,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&members, "members", "", "staging pull requests as number@full-commit-SHA, separated by commas")
 	case "github-stack":
 		fs.IntVar(&o.layers, "layers", 3, "number of stack layers, 2 through 30")
+		fs.Func("profile", "the rules main must hold, from the one profile: cutover (the default), the rules main holds from the cutover: linear history, squash alone, no merge_queue rule, one approving review with a code owner's review, and merge-bot from App 5341240 alone", func(profile string) error {
+			if profile != stackProfileCutover {
+				return fmt.Errorf("github-stack has one profile, %s, not %q", stackProfileCutover, profile)
+			}
+			return nil
+		})
 		for _, fault := range stackFaults {
 			fs.BoolFunc(fault, "plant the fault "+fault+" in a live run's group, alone; the check must then fail", func(string) error {
 				if o.fault != "" && o.fault != fault {
@@ -310,7 +320,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 3
 		}
 	} else {
-		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
+		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
 		if err := command.collect(ctx, client, o, data); err != nil {
 			collection.ReadError = err.Error()
 		}
