@@ -276,8 +276,13 @@ func TestShortCardLeaseReleasesAnAcquisitionThatRacesCancellation(t *testing.T) 
 	if result := testwait.Receive(t, "the successful database acquisition", taken); result.Err != nil || result.CommandTag.RowsAffected() != 1 {
 		t.Fatalf("acquisition = %+v, want one committed lease row", result)
 	}
-	if result := testwait.Receive(t, "cleanup to stop renewal and release the acquired row", ended); result.Err != nil || result.CommandTag.RowsAffected() != 1 {
-		t.Fatalf("release = %+v, want the acquired row deleted", result)
+	select {
+	case result := <-ended:
+		if result.Err != nil || result.CommandTag.RowsAffected() != 1 {
+			t.Fatalf("release = %+v, want the acquired row deleted", result)
+		}
+	default:
+		t.Fatal("cleanup to stop renewal and release the acquired row did not run before the cancelled acquisition returned")
 	}
 	if !errors.Is(context.Cause(card), cause) {
 		t.Fatalf("card cause = %v, want %v", context.Cause(card), cause)

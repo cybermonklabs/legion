@@ -63,16 +63,22 @@ body: |-
   write and each shared-pool transaction begun on a context that is not the request's on the path
   of a write route a Legion daemon reaches the fence on (its handler, keyed callbacks, the layers
   inside the fence and the work it leaves running), including promoted and aliased pool methods
-  and exact transaction signatures behind database interfaces. Unresolvable interface-valued
-  route callbacks are reported as unreadable; `fencewriter` reports a write of `legion_fences`
-  outside `legion.RaiseFence`'s file. A test of package api holds each write route the daemon's
+  and exact transaction signatures behind database interfaces. Saved method values and method
+  expressions retain their receiver and invocation arguments for the same checks. A known
+  relevant method transferred where its invocation cannot be followed is reported, rather than
+  losing its effect.
+  Unresolvable interface-valued route callbacks are reported as unreadable; `fencewriter` reports
+  a write of `legion_fences` outside `legion.RaiseFence`'s file.
+  A test of package api holds each write route the daemon's
   client (each non-test Go file of `packages/daemon/internal/dispatch`) calls to one `fencewrite`
   walks, and fails on a send of the client it cannot read.
   `keyedwrite` no longer allows `persistSuggestions`, which writes in a transaction of its own.
   The heads-read rule recognizes an explicitly registered scalar statement composed from another
   read at its direct owner-to-statement boundary. It reports indirect and noncomposed derived
   registrations while retaining canonical private owners and wrappers, single-owner and bypass
-  checks, and request-answer lifetime checks.
+  checks, and request-answer lifetime checks. Sibling declarations keep their own initializers,
+  omitted constant initializers inherit their group's expressions, and repeated field
+  initializers contribute all referenced reads.
 
   The fence model runs its generated-trace replay and planted faults within a 60-second Bazel
   target. Bazel supplies its model tools, its replay binary and each Go fault's patched replay

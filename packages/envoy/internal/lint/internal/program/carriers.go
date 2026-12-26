@@ -23,35 +23,6 @@ type handOn struct {
 
 var statementMethods = []string{"Exec", "Query", "QueryRow"}
 
-func (b *builder) interfaceStatement(n *node, c *ast.CallExpr) (InterfaceStatement, bool) {
-	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
-	if !ok || len(c.Args) < 2 {
-		return InterfaceStatement{}, false
-	}
-	selection, ok := b.pass.TypesInfo.Selections[selector]
-	if !ok || selection.Kind() != types.MethodVal || !mayHoldPool(selection.Recv()) {
-		return InterfaceStatement{}, false
-	}
-	method, ok := selection.Obj().(*types.Func)
-	if !ok || !slices.Contains(statementMethods, method.Name()) {
-		return InterfaceStatement{}, false
-	}
-	parameters := method.Signature().Params()
-	if parameters.Len() < 2 || !types.Identical(parameters.At(1).Type(), types.Typ[types.String]) {
-		return InterfaceStatement{}, false
-	}
-	statement := InterfaceStatement{
-		At:       b.pos(c.Pos()),
-		Receiver: -1,
-		SQL:      *b.sql(n, c.Args[1]),
-	}
-	if index, ok := b.parameter(n, selector.X); ok && !n.assigned[index] {
-		statement.Receiver = index
-	}
-	n.interfaceMethods = append(n.interfaceMethods, types.TypeString(selection.Recv(), nil)+"."+method.Name())
-	return statement, true
-}
-
 func mayHoldPool(t types.Type) bool {
 	return types.IsInterface(t) && !runsInside(t)
 }
@@ -179,16 +150,6 @@ func (b *builder) markCarriers() {
 			continue
 		}
 		n.carries = map[int]bool{}
-		for _, pool := range n.function.Pools {
-			if pool.SQL != nil && pool.SQL.Param >= 0 {
-				n.carries[pool.SQL.Param] = true
-			}
-		}
-		for _, statement := range n.function.Interfaces {
-			if statement.SQL.Param >= 0 {
-				n.carries[statement.SQL.Param] = true
-			}
-		}
 	}
 	for changed := true; changed; {
 		changed = false
@@ -210,24 +171,26 @@ func (b *builder) markCarriers() {
 }
 
 func (b *builder) carriesArgument(c *call, at int) bool {
-	if c.variable != nil || b.moduleInterface(c.names) {
+	if c.dynamic || c.variable != nil || b.moduleInterface(c.names) {
 		return true
 	}
 	return slices.Contains(b.carried(c.names), at) || slices.ContainsFunc(c.passed, func(t target) bool { return slices.Contains(b.carried(t), at) })
 }
 
 func (b *builder) carried(t target) []int {
+	var carried []int
 	switch {
 	case t.node != nil:
-		var carried []int
 		for index := range t.node.carries {
 			carried = append(carried, index)
 		}
-		return carried
 	case t.fn != nil && t.fn.Pkg() != nil:
-		return b.carriers[Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}]
+		carried = b.carriers[Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}]
 	}
-	return nil
+	if t.database != nil && slices.Contains(statementMethods, t.database.method.Name) && !slices.Contains(carried, 1) {
+		carried = append(slices.Clone(carried), 1)
+	}
+	return carried
 }
 
 func (b *builder) moduleInterface(t target) bool {

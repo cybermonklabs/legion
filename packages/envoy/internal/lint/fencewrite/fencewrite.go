@@ -4,6 +4,8 @@
 // since only there does the fence's check run before the commit. A function Allowed names may
 // write outside such a transaction, each for a reason that its write is no change a raise must
 // order.
+// A relevant pool method handed where its invocation cannot be followed is refused:
+// its transaction context and writes must be known before this rule can accept the transfer.
 package fencewrite
 
 import (

@@ -356,23 +356,34 @@ func readSource(files []*ast.File) *source {
 				s.functions = append(s.functions, packageFunction{key: key, decl: declaration})
 				s.declare(declaration.Name.Name, key, declaration.Body)
 			case *ast.GenDecl:
+				var inherited *ast.ValueSpec
 				for _, spec := range declaration.Specs {
 					spec, ok := spec.(*ast.ValueSpec)
 					if !ok {
 						continue
 					}
-					for _, name := range spec.Names {
+					initializers := spec
+					if declaration.Tok == token.CONST {
+						if len(spec.Values) > 0 {
+							inherited = spec
+						} else if inherited != nil {
+							initializers = inherited
+						}
+					}
+					for index, name := range spec.Names {
+						node := ast.Node(initializers)
+						if len(spec.Names) == len(initializers.Values) {
+							node = ast.Unparen(initializers.Values[index])
+						}
 						if name.Name == "_" {
+							s.inspect(node, nil)
 							continue
 						}
 						s.values[name.Name] = true
-						if len(spec.Names) == 1 && len(spec.Values) == 1 {
-							expr := ast.Unparen(spec.Values[0])
-							if binary, ok := expr.(*ast.BinaryExpr); ok && binary.Op == token.ADD {
-								s.composed[name.Name] = hasSQLText(expr)
-							}
+						if binary, ok := node.(*ast.BinaryExpr); ok && binary.Op == token.ADD {
+							s.composed[name.Name] = hasSQLText(binary)
 						}
-						s.declare(name.Name, name.Name, spec)
+						s.declare(name.Name, name.Name, node)
 					}
 				}
 			}
@@ -457,36 +468,50 @@ func startsSQLStatement(text string) bool {
 }
 
 func (s *source) declare(name, key string, node ast.Node) {
-	s.declared[name] = append(s.declared[name], key)
-	refers := map[string]bool{}
-	if node != nil {
-		var visit func(ast.Node) bool
-		visit = func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.Ident:
-				refers[node.Name] = true
-			case *ast.CompositeLit:
-				typeName, named := node.Type.(*ast.Ident)
-				if !named {
-					return true
-				}
-				refers[typeName.Name] = true
-				for _, element := range node.Elts {
-					if field, keyed := element.(*ast.KeyValueExpr); keyed {
-						if fieldName, isIdent := field.Key.(*ast.Ident); isIdent && s.holdsHeadsStatement(typeName.Name, fieldName.Name) {
-							s.declare(fieldName.Name, typeName.Name+"."+fieldName.Name, field.Value)
-							continue
-						}
-					}
-					ast.Inspect(element, visit)
-				}
-				return false
-			}
-			return true
-		}
-		ast.Inspect(node, visit)
+	if !slices.Contains(s.declared[name], key) {
+		s.declared[name] = append(s.declared[name], key)
 	}
-	s.refers[key] = refers
+	refers := s.refers[key]
+	if refers == nil {
+		refers = map[string]bool{}
+		s.refers[key] = refers
+	}
+	s.inspect(node, refers)
+}
+
+func (s *source) inspect(node ast.Node, refers map[string]bool) {
+	if node == nil {
+		return
+	}
+	var visit func(ast.Node) bool
+	visit = func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.Ident:
+			if refers != nil {
+				refers[node.Name] = true
+			}
+		case *ast.CompositeLit:
+			typeName, named := node.Type.(*ast.Ident)
+			if !named {
+				return true
+			}
+			if refers != nil {
+				refers[typeName.Name] = true
+			}
+			for _, element := range node.Elts {
+				if field, keyed := element.(*ast.KeyValueExpr); keyed {
+					if fieldName, isIdent := field.Key.(*ast.Ident); isIdent && s.holdsHeadsStatement(typeName.Name, fieldName.Name) {
+						s.declare(fieldName.Name, typeName.Name+"."+fieldName.Name, field.Value)
+						continue
+					}
+				}
+				ast.Inspect(element, visit)
+			}
+			return false
+		}
+		return true
+	}
+	ast.Inspect(node, visit)
 }
 
 func (s *source) holdsHeadsStatement(typeName, field string) bool {

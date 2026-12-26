@@ -57,6 +57,8 @@ func (s *server) postBeginForms(w http.ResponseWriter, r *http.Request) {
 	_ = pgx.BeginTxFunc(context.Background(), alias, pgx.TxOptions{}, func(pgx.Tx) error { return nil })
 	_ = pgx.BeginFunc(context.Background(), aliased, func(transactionAlias) error { return nil })
 	_ = pgx.BeginTxFunc(context.Background(), aliased, optionsAlias{}, func(transactionAlias) error { return nil })
+	s.postSavedMethods(w, r)
+	s.postSavedValues(w, r)
 }
 
 var _ = declareRow(func(s *server) routeRow {

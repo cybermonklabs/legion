@@ -25,6 +25,8 @@
 // where its function takes it as a parameter it never assigns, and a statement that calls a SQL
 // function of WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route
 // may make, each with its reason.
+// A pool method handed where its invocation cannot be followed is reported at that transfer:
+// neither its SQL nor whether it opens a transaction can be assumed safe.
 //
 // A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
 // an interface that has no Commit, such as api's queryer) is judged the same way on each keyed

@@ -77,6 +77,11 @@ type contextFieldOf struct {
 func (b *builder) indexFlows() {
 	info := b.pass.TypesInfo
 	for _, n := range b.nodes {
+		if n.object != nil {
+			if receiver := n.object.Signature().Recv(); receiver != nil && functionReceiver(receiver.Type()) {
+				b.params[receiver.Origin()] = paramOf{node: n, index: -1}
+			}
+		}
 		if n.params == nil {
 			continue
 		}
@@ -224,6 +229,7 @@ func (b *builder) readFlows(n *node) {
 		}
 		return true
 	})
+	b.collectSources(n)
 	for _, c := range n.calls {
 		if context, ok := b.beginsOnSharedPool(c.expr); ok {
 			n.begins = append(n.begins, beginOf{at: c.expr.Pos(), origins: b.contextOrigins(n, context, map[*types.Var]bool{})})
@@ -232,7 +238,8 @@ func (b *builder) readFlows(n *node) {
 }
 
 func (n *node) flows() bool {
-	return len(n.fills) > 0 || len(n.returnParams) > 0 || len(n.contextResults) > 0 || len(n.begins) > 0 || len(n.contextFields) > 0
+	return len(n.returnSources) > 0 || len(n.transfers) > 0 || len(n.fills) > 0 || len(n.returnParams) > 0 || len(n.contextResults) > 0 || len(n.begins) > 0 || len(n.contextFields) > 0 ||
+		slices.ContainsFunc(n.returns, func(t target) bool { return t.database != nil })
 }
 
 func (b *builder) returnedParam(n *node, result ast.Expr) (int, bool) {
@@ -252,13 +259,6 @@ func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
 	args := b.arguments(c)
 	if len(args) == 0 {
 		return nil, false
-	}
-	if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok {
-		if selection, ok := b.pass.TypesInfo.Selections[selector]; ok && (selection.Kind() == types.MethodVal || selection.Kind() == types.MethodExpr) {
-			if method, ok := selection.Obj().(*types.Func); ok && poolBegin(selection.Recv(), method.Name()) {
-				return args[0], true
-			}
-		}
 	}
 	called := b.calledFunction(c)
 	if called == nil || called.Pkg() == nil || called.Pkg().Path() != pgxPackage || (called.Name() != "BeginFunc" && called.Name() != "BeginTxFunc") {
@@ -330,7 +330,7 @@ func (b *builder) readCallContexts() {
 				continue
 			}
 			for at, argument := range c.args {
-				if isContext(b.pass.TypesInfo.TypeOf(argument)) {
+				if b.contextArgument(c, at, argument) {
 					c.contexts = append(c.contexts, contextArg{index: at, origins: b.contextOrigins(n, argument, map[*types.Var]bool{})})
 				}
 			}
@@ -599,6 +599,7 @@ func (b *builder) recordFlows(n *node, fn *Function) {
 	for _, written := range n.contextFields {
 		fn.ContextFields = append(fn.ContextFields, ContextField{Var: b.str(b.varKey(written.field)), Origins: b.recordOrigins(written.origins)})
 	}
+	b.recordSources(n, fn)
 }
 
 func (b *builder) recordCallFlows(c *call, record *Call) {
