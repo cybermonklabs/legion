@@ -1,0 +1,5 @@
+kind: Fixed
+body: Merge bot runtime tests serve each pull request's own CI run, so a group forms and the staging and recovery checks run; the search takeover test fails directly when two processes call the model for one item at once.
+time: 2026-12-26T20:48:00Z
+custom:
+  Issue: INFRA-7301
