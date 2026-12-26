@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   envoy-infra: `gcp:Dispatch` and `aws:Dispatch` can give Dispatch the event store's read login, so
-  the Legion board and each project's Delivery and Pipeline pages show the store's numbers rather
-  than `telemetry not configured`. `eventStore` takes an optional pair: on GCP, `readUser` and
+  the Legion board shows the store's numbers rather than `telemetry not configured`. `eventStore`
+  takes an optional pair: on GCP, `readUser` and
   `readPassword` (a secret, the empty string for a user with no password), from `gcp:EventStore`'s
   `dispatchReaderUser` and `dispatchReaderPassword`; on AWS, `readUser` and `readPasswordSecretArn`,
   from `aws:EventStore`'s `dispatchReaderUser` and `dispatchReaderPasswordSecretArn`. With the pair,
