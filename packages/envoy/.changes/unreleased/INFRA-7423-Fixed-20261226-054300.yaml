@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
   A document room retires when its own process announces a replacement history or a closed-issue
-  comment reads a newer generation. API writes retain the generation they forked from and use
-  only rooms of that generation for publication, cursor reservations, classification shadows
-  and loss checks. Independent commit reservations keep locked writers waiting until every
+  comment reads a newer generation, including when its mark is missing and nothing is written.
+  API writes retain the generation they forked from and use only local rooms of that generation
+  for publication, cursor reservations, classification shadows and loss checks. Independent
+  commit reservations keep locked writers waiting until every
   recording resolves, including reservations transferred from a room load. Clearing a simulated
   delete mark restores the live room-head read, and prune cleanup stays bounded when its caller ends.
 time: 2026-12-26T05:43:00Z

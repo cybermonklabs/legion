@@ -2330,6 +2330,7 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 		}
 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
+	s.requestOlderRoomCatchUp(artifactID, loaded.Generation)
 	doc := loaded.Doc
 	if doc == nil {
 		doc = newDocumentCopy()

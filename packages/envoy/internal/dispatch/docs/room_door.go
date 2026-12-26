@@ -45,6 +45,16 @@ func (s *Service) roomAtGeneration(room string, live *crdt.Doc, generation int64
 	return false
 }
 
+func (s *Service) requestOlderRoomCatchUp(room string, generation int64) {
+	live := s.srv.GetDoc(room)
+	if live == nil {
+		return
+	}
+	if cursor := s.cursorOf(live); cursor != nil && generation > cursor.historyGeneration() {
+		s.catchUps.request(room, catchUpAsked)
+	}
+}
+
 func (s *Service) residentRoomForWrite(write *liveWrite) *crdt.Doc {
 	live := s.residentRoomAt(write.artifactID, write.deletes)
 	if live != nil && s.roomAtGeneration(write.artifactID, live, write.generation) {

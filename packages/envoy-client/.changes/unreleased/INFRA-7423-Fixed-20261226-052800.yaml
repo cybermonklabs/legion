@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  The artifact-delete command now explains that permanent removal deletes the artifact row
-  but keeps room state marked removed. It no longer claims that Dispatch keeps no row of
-  the document. The document's name still accepts a new upload, and removal cannot be restored.
+  The artifact-delete command explains that permanent removal deletes the artifact row,
+  without claiming how earlier servers store room state. The document's name still
+  accepts a new upload, and permanent removal cannot be restored.
 time: 2026-12-26T05:28:00Z
 custom:
     Issue: INFRA-7423

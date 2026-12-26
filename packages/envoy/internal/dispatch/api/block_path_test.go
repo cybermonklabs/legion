@@ -383,5 +383,6 @@ func (s outsideSchemaStore) LoadDocument(ctx context.Context, room string) (docs
 	if err != nil {
 		return docs.LoadedDocument{}, err
 	}
-	return docs.LoadedDocument{Doc: s.document(), Stamp: loaded.Stamp}, nil
+	loaded.Doc = s.document()
+	return loaded, nil
 }

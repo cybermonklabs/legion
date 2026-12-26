@@ -3559,7 +3559,9 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
   let typist: { stop(): Promise<Typed> } | undefined;
   try {
     await page.clock.install();
-    const transport = staleReconnect ? await documentTransport(page) : undefined;
+    const transport = staleReconnect
+      ? await documentTransport(page, { deleteCountZeroFor: document.id })
+      : undefined;
     const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
     const textReads: { at: number; status: number }[] = [];
     if (staleReconnect) {
@@ -3662,7 +3664,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
         ({ openedAt, path, upstream }) =>
           upstream === "a" &&
           openedAt >= restoredAt &&
-          (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
+          new URL(path, baseUrl).searchParams.get("delete_count") === "0"
       );
     const staleUpgradeRefusals = async () =>
       (await refusedUpgrades()).filter(
@@ -3670,7 +3672,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
           upstream === "a" &&
           at >= restoredAt &&
           path.startsWith(`/ws/doc/${document.id}?`) &&
-          (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
+          new URL(path, baseUrl).searchParams.get("delete_count") === "0"
       );
     if (staleReconnect) {
       await expect

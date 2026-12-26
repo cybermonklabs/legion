@@ -764,12 +764,13 @@ func requireResidentRoomTakesTheWritersEdit(t *testing.T, builds *twoBuilds, wri
 	if written.removed || written.generation != seeded.generation || written.storedHead <= seeded.storedHead {
 		t.Fatalf("the %s's append changed raw room state from %+v to %+v, want the same present generation and a higher stored head", writer.name, seeded, written)
 	}
-	if writer.process == builds.previous() {
+	_, currentCommit := twoBuildCurrentSource(t)
+	if writer.process == builds.previous() && builds.build.commit != currentCommit {
 		if written.head != seeded.head || written.head >= written.storedHead {
 			t.Fatalf("the previous build's append left raw room state %+v after seed %+v, want the existing row unchanged and behind the stored history", written, seeded)
 		}
 	} else if written.head != written.storedHead {
-		t.Fatalf("the current build's append left raw room state %+v, want its row to record the stored head", written)
+		t.Fatalf("the %s's append left raw room state %+v, want its row to record the stored head", writer.name, written)
 	}
 	socket.awaitText(t, withParagraph(before, paragraph))
 	if socket.closed() {

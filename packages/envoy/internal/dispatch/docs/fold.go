@@ -286,13 +286,14 @@ func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, versio
 }
 
 type LoadedDocument struct {
-	Doc   *crdt.Doc
-	Stamp DocumentStamp
+	Doc        *crdt.Doc
+	Stamp      DocumentStamp
+	Generation int64
 }
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, _, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stamp, generation, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err
@@ -306,5 +307,5 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 	if err != nil {
 		return LoadedDocument{}, err
 	}
-	return LoadedDocument{Doc: doc, Stamp: stamp}, nil
+	return LoadedDocument{Doc: doc, Stamp: stamp, Generation: generation}, nil
 }

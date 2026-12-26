@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -143,7 +144,7 @@ func TestAnOwnAppendAtTheResidentGenerationDoesNotCatchUpOrClose(t *testing.T) {
 
 func TestAClosedIssueCommentRetiresTheReplacedGeneration(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []string{"comment", "version_capture", "discarded_comment"} {
+	for _, operation := range []string{"comment", "version_capture", "discarded_comment", "missing_mark"} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
@@ -172,8 +173,11 @@ func TestAClosedIssueCommentRetiresTheReplacedGeneration(t *testing.T) {
 			if cursor := service.cursorOf(resident); cursor == nil || cursor.historyGeneration() != generation || cursor.heldThrough() != head {
 				t.Fatal("the closed browser room did not load the generation and head being replaced")
 			}
-			const replacement = "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:alice\">Replacement</span> paragraph.\n\nBravo replacement.\n"
+			replacement := "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:alice\">Replacement</span> paragraph.\n\nBravo replacement.\n"
 			const want = "Replacement paragraph.\n\nBravo replacement.\n"
+			if operation == "missing_mark" {
+				replacement = want
+			}
 			replaceHistoryAtSameHead(t, database, artifactID, generation+1, head, replacement)
 			if gotGeneration, gotHead := docRoomStateRow(t, database, artifactID); gotGeneration != generation+1 || gotHead != head {
 				t.Fatalf("the silent replacement left (%d, %d), want (%d, %d)", gotGeneration, gotHead, generation+1, head)
@@ -225,19 +229,29 @@ func TestAClosedIssueCommentRetiresTheReplacedGeneration(t *testing.T) {
 					t.Fatalf("discard the comment without publishing: %v", err)
 				}
 				ledger.Discard()
-			}
-			if anchored.Quote != "Replacement" {
-				t.Fatalf("the existing mark quoted %q, want the stored replacement's quote", anchored.Quote)
-			}
-			if snapshot.Version.Number == 0 || !snapshot.Wrote {
-				t.Fatalf("the replacement's version capture = %+v, want a newly captured version", snapshot)
-			}
-			if operation != "discarded_comment" {
-				if got := versionMarkdown(t, database, artifactID, snapshot.Version.Number); got != want {
-					t.Fatalf("the comment pinned %q, want the replacement history %q", got, want)
+			case "missing_mark":
+				_, _, err := verifyAndPin(service, artifactID, "c1", aliceActor)
+				if !errors.Is(err, ErrAnchorMissing) {
+					t.Fatalf("verify the closed issue's disappeared mark: %v, want ErrAnchorMissing", err)
 				}
-			} else if got := storedVersions(t, database, artifactID); got != versionsBefore {
-				t.Fatalf("the discarded comment left %d versions, want unchanged %d", got, versionsBefore)
+			}
+			if operation != "missing_mark" {
+				if anchored.Quote != "Replacement" {
+					t.Fatalf("the existing mark quoted %q, want the stored replacement's quote", anchored.Quote)
+				}
+				if snapshot.Version.Number == 0 || !snapshot.Wrote {
+					t.Fatalf("the replacement's version capture = %+v, want a newly captured version", snapshot)
+				}
+				if operation != "discarded_comment" {
+					if got := versionMarkdown(t, database, artifactID, snapshot.Version.Number); got != want {
+						t.Fatalf("the comment pinned %q, want the replacement history %q", got, want)
+					}
+				}
+			}
+			if operation == "discarded_comment" || operation == "missing_mark" {
+				if got := storedVersions(t, database, artifactID); got != versionsBefore {
+					t.Fatalf("the %s left %d versions, want unchanged %d", operation, got, versionsBefore)
+				}
 			}
 			if got := storedMarkdown(t, database, artifactID); got != want {
 				t.Fatalf("the comment left stored text %q, want %q", got, want)
@@ -250,5 +264,73 @@ func TestAClosedIssueCommentRetiresTheReplacedGeneration(t *testing.T) {
 			resume()
 			requireSocketEndedAndReloads(t, service, server.URL, artifactID, alice, "closed-issue "+operation, want, "Alpha paragraph.")
 		})
+	}
+}
+
+func TestAForcedStoreReadAtMatchingGenerationOrColdDoesNotCatchUpOrOpenARoom(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service, server := newTestServiceInstance(t, database)
+	seedServiceText(t, service, artifactID, lostEditDocument)
+	aliceActor := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := commentAnchor(service, artifactID, "c1", "Alpha", aliceActor); err != nil {
+		t.Fatalf("create the comment mark: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	head := storedHead(t, database, artifactID)
+	if err := service.persistence.PruneAfter(ctx, artifactID, persistence.Version(head), nil); err != nil {
+		t.Fatalf("raise the stored generation before opening the room: %v", err)
+	}
+	closeIssueAgo(t, database, "DOC-1", closeMargin+30*time.Second)
+	notes := runCatchUps(t, service)
+	alice := connectWithScope(t, server.URL, artifactID, "alice", "readonly", lostEditDocument)
+	waitNote(t, notes.reads, artifactID, "the closed room's initial catch-up to finish")
+	waitForLandedAppends(t, service, artifactID)
+	awaitCatchUpLane(t, service)
+	drain(notes.reads)
+	resident := service.srv.GetDoc(artifactID)
+	cursor := service.cursorOf(resident)
+	if cursor == nil || cursor.historyGeneration() == 0 {
+		t.Fatal("the resident room did not load the raised generation")
+	}
+	generation := cursor.historyGeneration()
+
+	if _, _, err := verifyAndPin(service, artifactID, "missing", aliceActor); !errors.Is(err, ErrAnchorMissing) {
+		t.Fatalf("verify a missing mark at the matching generation: %v, want ErrAnchorMissing", err)
+	}
+	if _, err := service.foldDocument(ctx, artifactID); err != nil {
+		t.Fatalf("fold read at the matching generation: %v", err)
+	}
+	awaitCatchUpLane(t, service)
+	if reads := countNotes(notes.reads, artifactID); reads != 0 {
+		t.Fatalf("same-generation forced store read made %d catch-up reads, want none", reads)
+	}
+	if service.srv.GetDoc(artifactID) != resident || cursor.historyGeneration() != generation {
+		t.Fatal("same-generation forced store read replaced the resident room")
+	}
+	select {
+	case <-alice.Ended:
+		t.Fatal("same-generation forced store read ended the browser's socket")
+	default:
+	}
+
+	closeDocumentRoom(t, service, artifactID)
+	awaitCatchUpLane(t, service)
+	drain(notes.reads)
+	if _, err := service.storedTree(ctx, artifactID); err != nil {
+		t.Fatalf("cold forced store read: %v", err)
+	}
+	if _, err := service.foldDocument(ctx, artifactID); err != nil {
+		t.Fatalf("cold fold read: %v", err)
+	}
+	awaitCatchUpLane(t, service)
+	if reads := countNotes(notes.reads, artifactID); reads != 0 {
+		t.Fatalf("cold store reads made %d catch-up reads, want none", reads)
+	}
+	if service.srv.GetDoc(artifactID) != nil {
+		t.Fatal("cold store reads opened a resident room")
 	}
 }
