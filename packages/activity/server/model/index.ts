@@ -92,10 +92,39 @@ const utc = new Intl.DateTimeFormat("en-GB", {
 export function stageMarksMissingStart(project: string, since: number) {
   return `Stage marks of ${project} are missing since ${utc.format(since)} UTC: `;
 }
-/** The coverage note for a project whose stage marks the writer could not read since `since`. */
-export function stageMarksMissingDetail(project: string, since: number, cause: string) {
-  return `${stageMarksMissingStart(project, since)}${cause}.`;
+/**
+ * The coverage note for a project whose stage marks the writer could not read since `since`. With
+ * `unread`, this refresh read the project and the store answered for every issue but that many, so
+ * the note gives the count; it says the other issues are current only when there are others, which
+ * `of` gives as the number of issues the read asked for. Without `unread`, the project has no marks.
+ * The log line that names the unread issues takes at most `unreadKeysPerLine` keys, so one
+ * project's keys cannot make an unbounded line, and it is written after the publish commits.
+ */
+export function stageMarksMissingDetail(
+  project: string,
+  since: number,
+  cause: string,
+  unread?: { issues: number; of: number }
+) {
+  const start = `${stageMarksMissingStart(project, since)}${cause}.`;
+  if (unread === undefined) return start;
+  const count = `${unread.issues} of ${unread.of} issue${unread.of === 1 ? "" : "s"} of ${project}`;
+  if (unread.issues >= unread.of) return `${start} ${count} had no answer in this refresh.`;
+  return `${start} ${count} had no answer in this refresh; the other issues' marks are from it.`;
 }
+
+const unreadKeysPerLine = 50;
+
+/**
+ * How long a refresh leaves an issue out of its stage reads after the store refused it for memory.
+ * Each refused read costs the store the memory it was short of, and the issues it refuses change
+ * only when the store or the issue changes, which a day's wait would hold too long and a refresh's
+ * wait would not spare at all.
+ */
+export const stageRetryMs = 3_600_000;
+
+/** The note's cause for an issue this refresh did not ask for, because the store refused it. */
+const refusedForMemory = "the store refused the read because it ran out of memory (ClickHouse 241)";
 
 function revisionRetreated(revision: string, saved: string | null): boolean {
   return (
@@ -121,6 +150,10 @@ export interface Generation {
 }
 /** Settings a test can narrow; a deployment uses the defaults. */
 export interface RefreshOptions {
+  /** The release that runs this refresh: a new one asks again for every refused issue. */
+  revision?: string;
+  /** The clock the refresh reads for a wait that is not part of its own window. */
+  now?: () => number;
   /** The time a surface's preparation and write may take together (`surfaceStepBudgetMs`). */
   surfaceBudgetMs?: number;
   /** The most sessions one refresh adds that were no members before (`newMemberRefreshLimit`). */
@@ -768,6 +801,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   );
   // A project's issues, which the stage visits read takes in parts. An issue known only
   // through a membership has no row in `stage_issues` until this refresh's issue step ends.
+  const refusedIssues = db.query<
+    { issue_key: string; project: string; refused_at: number; revision: string },
+    []
+  >("SELECT issue_key, project, refused_at, revision FROM stage_issues_refused");
   const projectIssueKeys = db.query<{ issue_key: string }, [string]>(
     `SELECT issue_key FROM stage_issues WHERE project = ?1
     UNION
@@ -903,6 +940,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         surfaceBudgetMs = surfaceStepBudgetMs,
         newMemberLimit = newMemberRefreshLimit,
         onOperation,
+        revision: releaseRevision = "",
+        now = Date.now,
       } = {}
     ) {
       // A progress report only informs the service; a report that fails must not stop the refresh.
@@ -1402,7 +1441,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // stage marks, and the coverage says so. (The reader retries an unavailable store; a
         // read the store refuses, such as one past its memory limit, fails at once.)
         // Every other read keeps the rule that a failure keeps the last whole generation.
-        const stageGaps = new Map<string, { since: number; cause: string }>();
+        const refusedAgain = new Map<string, { project: string; key: string; at: number }>();
+        const stageGaps = new Map<
+          string,
+          { since: number; cause: string; unread?: { issues: number; of: number } }
+        >();
+        const publishedWithout: string[] = [];
         if (sources.stageMarkers) {
           operation = stage("reading stage marks");
           const projects = new Set(knownProjects.all().map(({ project }) => project));
@@ -1416,6 +1460,25 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           // The view files each visit under one project, but a visit that two project reads
           // both return must not fail the publish on the markers key.
           const stored = new Set<string>();
+          // Issues the store refused for memory: a read of one costs the store that memory again
+          // and returns nothing, so this refresh leaves them out, counts them as unread all the
+          // same, and asks for them again after `stageRetryMs` or under a new release.
+          const skipped = new Map<string, { key: string; refusedAt: number }[]>();
+          for (const row of refusedIssues.all()) {
+            if (row.revision !== releaseRevision) continue;
+            // The project is the one the refusal was written under, not one read from the key.
+            const waiting = { key: row.issue_key, refusedAt: row.refused_at };
+            const keys = skipped.get(row.project);
+            if (keys) keys.push(waiting);
+            else skipped.set(row.project, [waiting]);
+            // Every row stays, so a project this refresh never reaches keeps its own; a project
+            // it reaches drops the rows whose wait had ended when its read was built.
+            refusedAgain.set(`${row.project}\u0000${row.issue_key}`, {
+              project: row.project,
+              key: row.issue_key,
+              at: row.refused_at,
+            });
+          }
           // After a read finds the store not answering (past the reader's retries, about two
           // minutes), the other projects are not read: in an outage each would wait as long.
           let unavailable: string | null = null;
@@ -1426,14 +1489,36 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               continue;
             }
             const rows: MarkerRecord[] = [];
+            const allKeys = projectIssueKeys.all(project).map(({ issue_key }) => issue_key);
+            // The wait is measured when this project's own read is built, not once for the
+            // refresh: a refresh can take longer than the wait itself.
+            const readingAt = now();
+            const waiting = (skipped.get(project) ?? []).filter(
+              ({ key, refusedAt }) => allKeys.includes(key) && readingAt - refusedAt < stageRetryMs
+            );
+            const skippedKeys = waiting.map(({ key }) => key);
+            const issueKeys = allKeys.filter((key) => !skippedKeys.includes(key));
+            for (const { key } of skipped.get(project) ?? [])
+              if (!skippedKeys.includes(key)) refusedAgain.delete(`${project}\u0000${key}`);
+            if (waiting.length > 0 && issueKeys.length === 0) {
+              // Every issue of the project waits, so the store is asked for nothing: an empty key
+              // list would read the whole project, which is the read it refused in the first place.
+              stageGaps.set(project, {
+                since,
+                cause: refusedForMemory,
+                unread: { issues: skippedKeys.length, of: allKeys.length },
+              });
+              continue;
+            }
             try {
               // The project's issues, so the read takes them in parts. Without them it would
               // read the whole project, which the store refuses past its memory limit.
-              const issueKeys = projectIssueKeys.all(project).map(({ issue_key }) => issue_key);
               for await (const row of sources.stageMarkers(
                 { ...sessionCut, issueKeys },
                 project,
-                signal
+                signal,
+                (issueKey, at) =>
+                  refusedAgain.set(`${project}\u0000${issueKey}`, { project, key: issueKey, at })
               )) {
                 signal.throwIfAborted();
                 rows.push(row);
@@ -1443,12 +1528,25 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               const cause = readFailureCause(error);
               stageGaps.set(project, { since, cause });
               if (error instanceof StoreUnavailableError) unavailable = cause;
-              console.error(`Activity could not read the stage marks of ${project}.`, error);
-              // A read in parts names the issues it has no marks for, so what it did return is
-              // whole for every other issue: those marks are stored, and the note still says
-              // the project's stage marks are missing. Any other failure stops after an
-              // unknown part of the project, so none of its rows are stored.
-              if (!(error instanceof UnreadIssuesError)) continue;
+              if (error instanceof UnreadIssuesError) {
+                const unread = {
+                  issues: error.issueKeys.length + skippedKeys.length,
+                  of: allKeys.length,
+                };
+                stageGaps.set(project, { since, cause, unread });
+                for (let start = 0; start < error.issueKeys.length; start += unreadKeysPerLine)
+                  publishedWithout.push(
+                    `Activity stored the stage marks of ${project} of every issue but ${unread.issues} of ${unread.of}. Unread issues (${start + 1} to ${Math.min(start + unreadKeysPerLine, error.issueKeys.length)}): ${error.issueKeys.slice(start, start + unreadKeysPerLine).join(", ")}.`
+                  );
+              } else {
+                console.error(`Activity could not read the stage marks of ${project}.`, error);
+                continue;
+              }
+            }
+            if (!stageGaps.has(project) && skippedKeys.length > 0) {
+              const cause = refusedForMemory;
+              const unread = { issues: skippedKeys.length, of: allKeys.length };
+              stageGaps.set(project, { since, cause, unread });
             }
             for (const row of rows) {
               const key = `${row.issueKey}\u0000${row.id}`;
@@ -1458,13 +1556,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
           }
         }
-        for (const [project, { since, cause }] of stageGaps)
+        for (const [project, { since, cause, unread }] of stageGaps)
           coverage.run(
             "stage marks",
             null,
             null,
             "partial",
-            stageMarksMissingDetail(project, since, cause),
+            stageMarksMissingDetail(project, since, cause, unread),
             null
           );
         for (const { issue_key: key } of missingIssueKeys.all()) {
@@ -1789,6 +1887,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             written.run("DELETE FROM stage_marks_missing");
             const keep = written.query("INSERT INTO stage_marks_missing VALUES (?, ?)");
             for (const [project, { since }] of stageGaps) keep.run(project, since);
+            written.run("DELETE FROM stage_issues_refused");
+            const refuse = written.query(
+              "INSERT INTO stage_issues_refused (project, issue_key, refused_at, revision) VALUES (?, ?, ?, ?)"
+            );
+            for (const { project, key, at } of refusedAgain.values())
+              refuse.run(project, key, at, releaseRevision);
             return undefined;
           });
         // A surface's step never stops the generation (see surface-steps.ts); only an abort does.
@@ -1812,6 +1916,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         // The publish committed: kept surfaces hear it before anything after it can throw.
         announcePublished(keptSteps, published.id);
+        for (const line of publishedWithout) console.warn(line);
         keptSteps = [];
         // A publish writes the whole generation into the WAL. Once it is checkpointed, truncating
         // it gives its page-cache pages back to the read model file, which reads need resident.

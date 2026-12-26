@@ -569,7 +569,7 @@ export function createSources(
           yield* read(queries.compactions, params, decode, signal);
       }
     },
-    async *stageMarkers(cut, project, signal) {
+    async *stageMarkers(cut, project, signal, onRefused) {
       const decode = decoder("marker", marker);
       const params = { ...parameters(cut), project };
       const keys = params.issueKeys;
@@ -581,6 +581,10 @@ export function createSources(
       // does not change that: all 7 such issues of 25 Dec failed every one of 3 tries, 1.5 s
       // apart on average. A part the store stopped at its time limit is tried twice more.
       // The issues of the parts that stay unread are named after the last part.
+      // Without keys the query reads the whole project, which the store refuses past its memory
+      // limit; with an empty list a caller would ask for that read while meaning the opposite.
+      if (cut.issueKeys !== undefined && keys.length === 0)
+        throw new Error("A stage visits read needs at least one issue key.");
       if (keys.length === 0) {
         yield* read(queries.stageMarkers, params, decode, signal);
         return;
@@ -608,6 +612,9 @@ export function createSources(
             const delayMs = code === 159 ? revisionRetryDelays[attempt] : undefined;
             if (delayMs === undefined) {
               unread.push(...issueKeys);
+              // The store refused this issue for its size, which the caller hears at once: a read
+              // that fails later has already reported it.
+              if (code === 241) for (const key of issueKeys) onRefused?.(key, Date.now());
               return;
             }
             await wait(delayMs, signal);

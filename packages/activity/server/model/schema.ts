@@ -205,6 +205,17 @@ const stageMarksMissing: Migration = {
     project TEXT PRIMARY KEY, since INTEGER NOT NULL
   ) WITHOUT ROWID, STRICT;`,
 };
+// Issues whose stage visits the store refused for memory, with the time of the refusal and the
+// release that asked: a refresh does not ask for them again at once, because each refused read
+// costs the shared store the memory it was short of. `stageRetryMs` and a new release bring an
+// issue back, so no one has to act for its marks to return.
+const stageIssuesRefused: Migration = {
+  id: "core.021",
+  sql: `CREATE TABLE stage_issues_refused (
+    project TEXT NOT NULL, issue_key TEXT NOT NULL, refused_at INTEGER NOT NULL,
+    revision TEXT NOT NULL, PRIMARY KEY (project, issue_key)
+  ) WITHOUT ROWID, STRICT;`,
+};
 // How long each recent refresh took, from its cut to its publication, for the receipt's age limit.
 // A writer from before this table publishes without a row, which only leaves the times older.
 const refreshTimes: Migration = {
@@ -272,6 +283,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     membershipClaims,
     membershipClaimsStamp,
     stageMarksMissing,
+    stageIssuesRefused,
     refreshTimes,
     surfacePreparations,
     workHistory,

@@ -1409,18 +1409,37 @@ const allMarks = (source: Sources, issueKeys: readonly string[]) =>
     source.stageMarkers?.({ ...cut, issueKeys }, "DEMO", new AbortController().signal) ?? []
   );
 
+test("the reader reports an issue the store refused for memory as it refuses it, before the read ends", async () => {
+  const refusals: [string, number][] = [];
+  const { source, issueKeys } = stageStore(2, (keys) => (keys.includes("DEMO-0000") ? 241 : null));
+  await expect(
+    Array.fromAsync(
+      source.stageMarkers?.(
+        { ...cut, issueKeys },
+        "DEMO",
+        new AbortController().signal,
+        (key, at) => refusals.push([key, at])
+      ) ?? []
+    )
+  ).rejects.toThrow("did not answer the read of 1 issue");
+  expect(refusals.map(([key]) => key)).toEqual(["DEMO-0000"]);
+  expect(refusals[0]?.[1]).toBeGreaterThan(0);
+});
+
+test("a stage visits read of an empty issue list is refused, because the query would read the whole project", async () => {
+  const { source, parts } = stageStore(1, () => null);
+  await expect(allMarks(source, [])).rejects.toThrow(
+    "A stage visits read needs at least one issue key."
+  );
+  expect(parts).toEqual([]);
+});
+
 test("the stage visits of a project are read in parts of its issue keys", async () => {
   const count = 2 * stagePartIssues + 5;
   const { source, parts, issueKeys } = stageStore(count, () => null);
   expect(await allMarks(source, issueKeys)).toHaveLength(count);
   expect(parts.map((part) => part.length)).toEqual([stagePartIssues, stagePartIssues, 5]);
   expect(parts.flat()).toEqual(issueKeys);
-});
-
-test("a read without issue keys covers the whole project in one part", async () => {
-  const { source, parts } = stageStore(0, () => null);
-  expect(await allMarks(source, [])).toEqual([]);
-  expect(parts).toEqual([[]]);
 });
 
 test("a part the store stops is halved down to one issue, and the other issues keep their marks", async () => {

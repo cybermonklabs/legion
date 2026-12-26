@@ -228,7 +228,12 @@ export function writerSetup(
 async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
   const settings = config.parse(env);
   const { sources, registry } = writerSetup(env, surfaces);
-  const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
+  // Without a revision the process's own start stands for the release: a restart then asks again
+  // for every issue the store refused, which costs one read each and never holds one back.
+  const model = registry.openWriter(
+    resolve(settings.ACTIVITY_DB_PATH),
+    settings.ACTIVITY_REVISION ?? `start-${Math.round(performance.timeOrigin)}`
+  );
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();
   process.once("SIGINT", stop);
