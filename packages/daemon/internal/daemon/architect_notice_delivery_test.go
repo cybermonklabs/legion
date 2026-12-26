@@ -198,6 +198,7 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const overdue, passed, recent, foreign = "LEGION-1", "LEGION-2", "LEGION-3", "CIVIC-1"
 			const noticeKind = "post-merge-check-overdue"
+			const repo, firstSHA, secondSHA = "acme/widgets", "4444444444444444444444444444444444444444", "6666666666666666666666666666666666666666"
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			var logged bytes.Buffer
 			runner, _ := routedOutbox(t, &logged, func() time.Time { return now })
@@ -222,6 +223,22 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 			}
 			answers := make(map[string]record.CheckReadAnswer, 4)
 			block := dispatch.DocumentBlock{Type: "check", ID: "c-after"}
+			seedMerge := func(issue string, merge record.Merge) {
+				t.Helper()
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					wrote, err := runner.records.PutMergeSnapshot(ctx, tx, issue, merge)
+					if err != nil || !wrote {
+						return fmt.Errorf("seed the merge of %s (written %t): %v", issue, wrote, err)
+					}
+					stored, err := runner.records.Issue(ctx, tx, issue)
+					if err != nil || stored == nil || stored.Merge != merge {
+						return fmt.Errorf("the fixture for %s did not read back merge %+v: %v", issue, merge, err)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, issue := range []struct {
 				key, project string
 				age          time.Duration
@@ -233,7 +250,6 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 				{foreign, "CIVIC", 25 * time.Hour, false},
 			} {
 				merged := now.Add(-issue.age)
-				const repo, sha = "acme/widgets", "4444444444444444444444444444444444444444"
 				wait, err := json.Marshal(record.StoredWait{Entered: merged.Add(time.Minute), EnteredGeneration: 1})
 				if err != nil {
 					t.Fatal(err)
@@ -250,20 +266,12 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 				answers[issue.key] = record.CheckReadAnswer{
 					Results: dispatch.IssueResults{Issue: issue.key, VerificationArtifactID: "verification", Checks: []dispatch.CheckBlock{{
 						BlockID: block.ID, When: dispatch.CheckAfterMerge, PassStands: verdict,
-						ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: sha}},
+						ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: firstSHA}},
 					}}},
 					Approval: &record.CheckApproval{Version: 1, Approved: []dispatch.DocumentBlock{block}, Current: []dispatch.DocumentBlock{block}},
 				}
+				seedMerge(issue.key, record.Merge{Repo: repo, Base: "main", Number: 42, Head: strings.Repeat("3", 40), SHA: firstSHA, MergedAt: merged})
 				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-					merge := record.Merge{Repo: repo, Base: "main", Number: 42, Head: strings.Repeat("3", 40), SHA: sha, MergedAt: merged}
-					wrote, err := runner.records.PutMergeSnapshot(ctx, tx, issue.key, merge)
-					if err != nil || !wrote {
-						return fmt.Errorf("seed the merge of %s (written %t): %v", issue.key, wrote, err)
-					}
-					stored, err := runner.records.Issue(ctx, tx, issue.key)
-					if err != nil || stored == nil || stored.Merge != merge {
-						return fmt.Errorf("the fixture for %s did not read back merge %+v: %v", issue.key, merge, err)
-					}
 					if tc.gate == config.DesignGateRootIssues {
 						return runner.records.PutGate(ctx, tx, record.DesignGate{
 							Issue: issue.key, ArtifactID: "spec-" + issue.key, LatestVersion: 1, ApprovedVersion: new(1),
@@ -275,7 +283,7 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 				}
 			}
 			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := runner.records.MarkProcessed(ctx, tx, noticeKind+":CIVIC", overdue)
+				_, err := runner.records.MarkProcessed(ctx, tx, noticeKind+":CIVIC", overdue+":"+firstSHA)
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -310,9 +318,13 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 					t.Errorf("CIVIC's one eligible issue has %d reads and %d overdue notices, want %d of each", reads, notices, want)
 				}
 			}
-			wantOnlyOverdue := func(sweep string) {
+			wantOnlyOverdue := func(sweep string, wantMerges ...string) {
 				t.Helper()
 				var recipients []string
+				want := make([]string, len(wantMerges))
+				for i := range want {
+					want[i] = architectTopic(t, overdue) + " " + noticeKind + " on " + overdue
+				}
 				listener.mu.Lock()
 				published := slices.Clone(listener.accepted)
 				listener.mu.Unlock()
@@ -324,37 +336,69 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 						continue
 					}
 					recipients = append(recipients, sent.Topic+" "+sent.Message)
+					if i := len(recipients) - 1; i < len(wantMerges) && !strings.Contains(sent.Payload, "after the merge of "+wantMerges[i]+".") {
+						t.Errorf("%s: notice %d does not name merge %s: %s", sweep, i+1, wantMerges[i], sent.Payload)
+					}
 					if !strings.Contains(sent.Payload, block.ID) || sent.DedupeKey == "" {
 						t.Errorf("%s: notice lacks the check or its delivery key: %+v", sweep, sent)
 					}
 				}
-				want := []string{architectTopic(t, overdue) + " " + noticeKind + " on " + overdue}
 				if !slices.Equal(recipients, want) {
-					t.Errorf("%s: three local merged issues (overdue, passed, recent) gave %v, want %v", sweep, recipients, want)
+					t.Errorf("%s: got %d overdue notices, want %d (got %v, want %v)", sweep, len(recipients), len(want), recipients, want)
 				}
-				t.Logf("%s: overdue notices sent after scanning three local merged issues: %v", sweep, recipients)
+				t.Logf("%s: %d overdue notices received for %s, expected merges %v", sweep, len(recipients), overdue, wantMerges)
 			}
 			sweep("LEGION", "first", overdue, passed, recent)
 			if got := readIssue(t, runner.pool, passed); got.Phase != phase.Done {
 				t.Fatalf("the control with a valid pass did not close: %s stands in %s", passed, got.Phase)
 			}
 			runNotices()
-			wantOnlyOverdue("first sweep")
+			wantOnlyOverdue("first sweep", "acme/widgets#42")
 			foreignCount(0)
 			now = now.Add(time.Second)
 			sweep("LEGION", "after-restart", overdue, recent)
 			runNotices()
-			wantOnlyOverdue("restarted sweep")
+			wantOnlyOverdue("restarted first merge sweep", "acme/widgets#42")
+			foreignCount(0)
+			now = now.Add(30 * time.Second)
+			second := record.Merge{Repo: repo, Base: "main", Number: 43, Head: strings.Repeat("5", 40), SHA: secondSHA, MergedAt: now.Add(-24 * time.Hour)}
+			seedMerge(overdue, second)
+			answers[overdue].Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: second.SHA}}
+			sweep("LEGION", "second", overdue, recent)
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				read, err := runner.records.NewestCheckRead(ctx, tx, overdue)
+				if err != nil || read == nil || !read.ReadAt.Equal(now) || read.Failure != "" {
+					return fmt.Errorf("the second merge's boundary read did not commit: %+v, %v", read, err)
+				}
+				answer, ok := record.DecodeCheckAnswer(read.Answer)
+				if !ok || len(answer.Results.Checks) != 1 || len(answer.Results.Checks[0].ComparedWith) != 1 ||
+					answer.Results.Checks[0].ComparedWith[0].MergeCommit != second.SHA ||
+					answer.Results.Checks[0].PassStands.Reason != dispatch.PassStandsReasonNoResult {
+					return fmt.Errorf("the second merge's boundary read did not record its missing pass: %+v", answer)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("second merge %s#%d of %s: boundary read committed with no pass", second.Repo, second.Number, overdue)
+			runNotices()
+			wantOnlyOverdue("second merge", "acme/widgets#42", "acme/widgets#43")
+			now = now.Add(time.Second)
+			sweep("LEGION", "second-after-restart", overdue, recent)
+			runNotices()
+			wantOnlyOverdue("restarted second merge sweep", "acme/widgets#42", "acme/widgets#43")
 			foreignCount(0)
 			sweep("CIVIC", "foreign", foreign)
 			foreignCount(1)
-			for project, issue := range map[string]string{"LEGION": overdue, "CIVIC": foreign} {
+			for _, receipt := range []struct{ project, issue, merge string }{
+				{"LEGION", overdue, firstSHA}, {"LEGION", overdue, secondSHA}, {"CIVIC", foreign, firstSHA},
+			} {
 				var told bool
 				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-					told, err = runner.records.Processed(ctx, tx, noticeKind+":"+project, issue)
+					told, err = runner.records.Processed(ctx, tx, noticeKind+":"+receipt.project, receipt.issue+":"+receipt.merge)
 					return err
 				}); err != nil || !told {
-					t.Errorf("the overdue notice has no durable receipt for project %s and issue %s: %v", project, issue, err)
+					t.Errorf("the overdue notice has no durable receipt for %s/%s at merge %s: %v", receipt.project, receipt.issue, receipt.merge, err)
 				}
 			}
 		})

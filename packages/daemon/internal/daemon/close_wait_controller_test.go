@@ -82,9 +82,26 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			{title: "Widgets wait for their check", verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
 			{title: "Gadgets wait for their check", verification: doneByChecksVerification, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
 		},
-		beforeBoot: func(r *doneByChecksRig, _ []madeIssue) {
+		beforeBoot: func(r *doneByChecksRig, issues []madeIssue) {
 			rig = r
 			r.clock = clock
+			for _, issue := range issues {
+				var documents []struct{ ID, Slug string }
+				r.person(http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, http.StatusOK, &documents)
+				idx := slices.IndexFunc(documents, func(doc struct{ ID, Slug string }) bool { return doc.Slug == "verification-md" })
+				if idx < 0 || documents[idx].ID == "" {
+					t.Fatalf("%s has no Verification document to approve", issue.Key)
+				}
+				var review struct {
+					State   string
+					Version int
+				}
+				r.person(http.MethodPost, "/api/v1/artifacts/"+documents[idx].ID+"/reviews",
+					map[string]string{"state": "approved"}, http.StatusCreated, &review)
+				if review.State != "approved" || review.Version != 1 {
+					t.Fatalf("%s's Verification review = %+v, want approved at version 1", issue.Key, review)
+				}
+			}
 			r.cfg.Runtime = kubernetesConfig(t, r.cfg.EnvoyURL).Runtime
 			r.cfg.ProductionCheckBound = 90 * time.Minute
 			if open {
@@ -331,6 +348,9 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}
 		return observed, rejected
 	}
+	architect := r.tokenOf(m, claim.RoleArchitect)
+	architectTopic := notify.RoleTopicPrefix + string(architect)
+	overdueMessage := noticeSummary(record.PostMergeCheckOverdueNotice, m)
 	checkWait := func(when string) int {
 		t.Helper()
 		if got := outboxWrites(t, pool, m, record.OutboxKindCorePoint); got != points {
@@ -370,8 +390,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		messages := slices.Clone(r.notices.accepted[messageMark:])
 		r.notices.mu.Unlock()
 		stateTopic, workerTopic := notify.StateTopic(r.project), notify.WorkerTopic(r.project)
-		architect := r.tokenOf(m, claim.RoleArchitect)
-		overdueMessage := noticeSummary(record.PostMergeCheckOverdueNotice, m)
 		var sentOverdue, reportedOverdue int
 		for _, message := range messages {
 			if message.Topic == stateTopic || !strings.Contains(message.Message+message.Payload, m) {
@@ -383,14 +401,14 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 					continue
 				}
 			}
-			if message.Topic == notify.RoleTopicPrefix+string(architect) && message.Message == overdueMessage {
+			if message.Topic == architectTopic && message.Message == overdueMessage {
 				sentOverdue++
 				continue
 			}
 			t.Errorf("%s: Envoy got a message about the passive wait for %s: %+v", when, m, message)
 		}
-		if sentOverdue > 1 {
-			t.Errorf("%s: Envoy accepted %d overdue messages to %s, want at most one", when, sentOverdue, architect)
+		if sentOverdue != 1 {
+			t.Errorf("%s: Envoy accepted %d overdue messages to %s, want exactly one", when, sentOverdue, architect)
 		}
 		if reportedOverdue > 1 {
 			t.Errorf("%s: the worker stream reported %d overdue notices for %s, want at most one", when, reportedOverdue, m)
@@ -436,6 +454,14 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Logf("day 1: %s held as %s before the overdue notice was made due", m, workflow.IdleHoldUnownedDelivery)
 		}
 		bringDue(m, "notice")
+		if day == 1 {
+			testwait.Eventually(t, "the listener to accept the overdue notice for "+m+"'s architect", func() bool {
+				return slices.ContainsFunc(r.notices.acceptedOn(architectTopic), func(message listenerPublish) bool {
+					return message.Message == overdueMessage
+				})
+			})
+			t.Logf("day 1: the listener accepted the overdue notice for %s's architect", m)
+		}
 		if status, err := r.dispatchStatus(m); err != nil || status != "testing" {
 			t.Errorf("day %d: Dispatch status of %s = %q, %v; want testing", day, m, status, err)
 		}

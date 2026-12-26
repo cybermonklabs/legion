@@ -441,11 +441,78 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 	})
 }
 
+func approvedOverdueChecks(ids ...string) *record.CheckApproval {
+	blocks := make([]dispatch.DocumentBlock, 0, len(ids))
+	for _, id := range ids {
+		blocks = append(blocks, dispatch.DocumentBlock{Type: "check", ID: id})
+	}
+	return &record.CheckApproval{Version: 1, Approved: blocks, Current: blocks}
+}
+
+func TestAnOverduePostMergeNoticeNamesAllAgreedChecksWithoutAPass(t *testing.T) {
+	t.Parallel()
+	rigAtBoundary := func(t *testing.T) *waitRig {
+		t.Helper()
+		rig := newWaitRig(t, "")
+		mergedRoot(t, rig)
+		rig.now = waitMergedAt.Add(24 * time.Hour)
+		return rig
+	}
+	told := func(t *testing.T, rig *waitRig) []record.Notice {
+		t.Helper()
+		return noticesOfKind(t, rig.pool, waitRoot, record.PostMergeCheckOverdueNotice)
+	}
+	t.Run("draft before approval", func(t *testing.T) {
+		rig := rigAtBoundary(t)
+		draft := answerOf(waitRoot, nil, noResult("c-draft", waitRootMerge))
+		draft.Approval = &record.CheckApproval{Current: []dispatch.DocumentBlock{{Type: "check", ID: "c-draft"}}}
+		rig.read(waitRoot, draft)
+		if got := told(t, rig); len(got) != 0 {
+			t.Errorf("draft read sent %d overdue notices, want zero: %+v", len(got), got)
+		}
+		agreed := answerOf(waitRoot, nil, noResult("c-agreed", waitRootMerge))
+		agreed.Approval = approvedOverdueChecks("c-agreed")
+		rig.read(waitRoot, agreed)
+		if got := told(t, rig); len(got) != 1 || !strings.Contains(got[0].Reason, "c-agreed") || strings.Contains(got[0].Reason, "c-draft") {
+			t.Errorf("first agreed read did not get its own overdue notice: %+v", got)
+		}
+	})
+	t.Run("counted conflict but not unread", func(t *testing.T) {
+		rig := rigAtBoundary(t)
+		unread := check("c-unread", waitRootMerge, dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed)
+		answer := answerOf(waitRoot, nil, unread)
+		answer.Approval = approvedOverdueChecks("c-unread", "c-conflict")
+		rig.read(waitRoot, answer)
+		if got := told(t, rig); len(got) != 0 {
+			t.Fatalf("unread check sent %d overdue notices, want zero", len(got))
+		}
+		conflict := check("c-conflict", waitRootMerge, dispatch.PassStandsUnknown, dispatch.PassStandsReasonPassAndFail)
+		answer.Results.Checks = append(answer.Results.Checks, conflict)
+		rig.read(waitRoot, answer)
+		if got := told(t, rig); len(got) != 1 || !strings.Contains(got[0].Reason, "c-conflict") || strings.Contains(got[0].Reason, "c-unread") {
+			t.Errorf("counted conflict did not get its own overdue notice: %+v", got)
+		}
+	})
+	t.Run("two checks on one merge", func(t *testing.T) {
+		rig := rigAtBoundary(t)
+		answer := answerOf(waitRoot, nil, noResult("c-first", waitRootMerge),
+			check("c-second", waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail),
+			passing("c-passed", waitRootMerge))
+		answer.Approval = approvedOverdueChecks("c-first", "c-second", "c-passed")
+		rig.read(waitRoot, answer)
+		if got := told(t, rig); len(got) != 1 || !strings.Contains(got[0].Reason, "c-first") ||
+			!strings.Contains(got[0].Reason, "c-second") || strings.Contains(got[0].Reason, "c-passed") {
+			t.Errorf("one overdue notice did not name both unpassed checks and only those checks: %+v", got)
+		}
+	})
+}
+
 func TestAnEndedProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
 	missing := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
+	missing.Approval = approvedOverdueChecks("c-after")
 	rig.read(waitRoot, missing)
 	rig.lastLook(waitRoot)
 	rig.report(waitRoot, 2, "pending", "the requirement is still unobserved", nil)
@@ -474,6 +541,7 @@ func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t 
 	rig := newBoundWaitRig(t, 5*24*time.Hour)
 	mergedRoot(t, rig)
 	missing := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
+	missing.Approval = approvedOverdueChecks("c-after")
 	rig.read(waitRoot, missing)
 	wake := rig.now.Add(84 * time.Hour)
 	rig.report(waitRoot, 1, "pending", "c-after has no result yet", &wake)
