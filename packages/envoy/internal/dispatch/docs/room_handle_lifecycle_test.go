@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -219,6 +218,38 @@ func TestDeletedRoomEvictionReturnsWhileDocumentWriteLockIsHeld(t *testing.T) {
 	}
 }
 
+func TestDeletedRoomEvictionRespectsARebuild(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service := newTestServiceOnTo(t, database, nil)
+	service.settle = time.Hour
+	room := documentOfIssue(t, database, service, 1)
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	if err := service.warmLiveDocument(ctx, room); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	target := service.srv.LookupRoom(room)
+	if target.Doc() == nil {
+		t.Fatal("no ready room to test")
+	}
+	markDocumentDeleted(t, database, "DOC-1", room)
+	service.rebuilding.Store(room, struct{}{})
+	defer service.rebuilding.Delete(room)
+	if err := service.CloseDeletedRoom(ctx, room); !errors.Is(err, ErrServiceUnavailable) {
+		t.Fatalf("deleted-room close while a rebuild holds the room: got %v, want a retryable refusal", err)
+	}
+	if service.srv.LookupRoom(room) != target {
+		t.Fatal("the deleted-room close removed the room while a rebuild held it")
+	}
+	service.rebuilding.Delete(room)
+	if err := service.CloseDeletedRoom(ctx, room); err != nil {
+		t.Fatalf("retry the deleted-room close after the rebuild releases it: %v", err)
+	}
+	if service.srv.LookupRoom(room) == target {
+		t.Fatal("the deleted-room close did not remove the room after the rebuild released it")
+	}
+}
+
 type heldResidentRoomLoad struct {
 	*servicePersistenceAdapter
 	started chan<- struct{}
@@ -320,7 +351,7 @@ func TestSocketJoiningAResidentOnlyLoadUnderAFenceGetsHTTP503(t *testing.T) {
 	if loadErr == nil || errors.Is(loadErr, websocket.ErrNoChanges) || server.GetDoc(room) != nil {
 		t.Fatalf("the resident-only caller loaded the fenced room: %v", loadErr)
 	}
-	if !strings.Contains(loadErr.Error(), "close") {
+	if !errors.Is(loadErr, errLoadDuringRoomClose) {
 		t.Fatalf("the background loader's error does not distinguish a room close from the room cap: %v", loadErr)
 	}
 }
