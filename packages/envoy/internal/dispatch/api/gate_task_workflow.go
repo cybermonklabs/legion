@@ -20,7 +20,8 @@ type taskGateResult struct {
 	accepted   bool
 	failing    []string
 	sourceTask string
-	planID     string
+	snapshot   *workflowstore.TaskWorkflow
+	deciding   []string
 	carried    []string
 }
 
@@ -42,6 +43,10 @@ func taskMergeProducer(w *workflowstore.TaskWorkflow, repo string, number int) *
 	return producer
 }
 
+type joinedContentScope struct {
+	base, commit string
+}
+
 func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.TaskWorkflow, head, repo, base string, number int) (taskGateResult, error) {
 	issue := w.Issue
 	producer := taskMergeProducer(w, repo, number)
@@ -55,12 +60,14 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 		joined bool
 	}
 	compared := make(map[checkHead]bool)
-	var carried []string
+	var carried, deciding []string
+	var joinedScopes []joinedContentScope
 	carries := func(a *workflowstore.TaskAttempt, component bool) (bool, error) {
 		if a == nil || !a.PassStands || a.Report == nil || !commitid.Valid(a.Report.Commit) {
 			return false, nil
 		}
 		if a.Report.Commit == head {
+			deciding = append(deciding, a.Report.ID)
 			return true, nil
 		}
 		checked := checkHead{commit: a.Report.Commit, base: base, joined: component}
@@ -70,6 +77,10 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 				return false, nil
 			}
 			checked.base = launch.ReviewBase
+			scope := joinedContentScope{base: checked.base, commit: checked.commit}
+			if !slices.Contains(joinedScopes, scope) {
+				joinedScopes = append(joinedScopes, scope)
+			}
 		}
 		pass, known := compared[checked]
 		if !known {
@@ -84,8 +95,11 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 			}
 			compared[checked] = pass
 		}
-		if pass && !slices.Contains(carried, a.Report.ID) {
-			carried = append(carried, a.Report.ID)
+		if pass {
+			deciding = append(deciding, a.Report.ID)
+			if !slices.Contains(carried, a.Report.ID) {
+				carried = append(carried, a.Report.ID)
+			}
 		}
 		return pass, nil
 	}
@@ -156,10 +170,19 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 			}
 		}
 	}
+	if accepted && len(failing) == 0 && len(joinedScopes) != 0 {
+		preserved, err := g.joinedMergePreserved(ctx, repo, number, base, head, joinedScopes)
+		if err != nil {
+			return taskGateResult{}, err
+		}
+		if !preserved {
+			failing = append(failing, "joined_merge_content")
+		}
+	}
 	if len(carried) > 0 && !slices.Contains(carried, producer.Report.ID) {
 		carried = append(carried, producer.Report.ID)
 	}
-	return taskGateResult{accepted: accepted, failing: failing, sourceTask: producer.Task, carried: carried, planID: w.Plan.ID}, nil
+	return taskGateResult{accepted: accepted, failing: failing, sourceTask: producer.Task, snapshot: w, carried: carried, deciding: deciding}, nil
 }
 
 func checksJoinedComponents(w *workflowstore.TaskWorkflow, check, producer *workflowstore.TaskAttempt, contributors map[string]*workflowstore.TaskAttempt, repo string) bool {
@@ -205,6 +228,31 @@ func (g *GateReader) joinedHeadContains(ctx context.Context, repo, base, head, i
 		return false, err
 	}
 	return g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, base, input, head)
+}
+
+func (g *GateReader) joinedMergePreserved(ctx context.Context, repo string, number int, base, head string, scopes []joinedContentScope) (bool, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return false, fmt.Errorf("read the protected merge candidate: %q is not a repository", repo)
+	}
+	token, err := g.contentsToken(ctx, owner, name, repo)
+	if err != nil {
+		return false, err
+	}
+	candidate, err := g.s.deps.GitHub.ProtectedMergeCandidate(ctx, token, owner, name, number, base, head)
+	if err != nil {
+		return false, err
+	}
+	if candidate == head {
+		return true, nil
+	}
+	for _, scope := range scopes {
+		holds, err := g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, scope.base, scope.commit, candidate)
+		if err != nil || !holds {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func hasJoinedMerge(w *workflowstore.TaskWorkflow) bool {
@@ -265,7 +313,7 @@ func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) e
 	return nil
 }
 
-func (g *GateReader) recordTaskCarry(ctx context.Context, issue, task, planID, repo string, number int, base, head string, receipts []string) error {
+func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, number int, base, head string, evidence taskGateResult) error {
 	s := g.s
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -275,12 +323,28 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, task, planID, r
 	if err := store.LockOwners(ctx, tx, store.IssueOwner(issue)); err != nil {
 		return err
 	}
-	plan, err := workflowstore.NewestPlan(ctx, tx, issue)
+	held, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if !plan.TaskForm() || plan.ID != planID {
+	prior := evidence.snapshot
+	if !held.Open || held.Revision != prior.Revision || !held.Plan.TaskForm() ||
+		held.Plan.ID != prior.Plan.ID || held.Plan.Generation != prior.Plan.Generation ||
+		planDocument(held.Plan) != planDocument(prior.Plan) {
 		return errReportStale
+	}
+	pull := held.Pull(repo, number)
+	source := taskMergeProducer(held, repo, number)
+	if pull == nil || pull.State != "open" || pull.Head != head || !strings.EqualFold(pull.HeadRepository, repo) ||
+		source == nil || source.Task != evidence.sourceTask || !source.PassStands || !held.SeparatelyMerges(source.Definition) {
+		return errReportStale
+	}
+	for _, id := range evidence.deciding {
+		if !slices.ContainsFunc(held.Attempts, func(a workflowstore.TaskAttempt) bool {
+			return a.PassStands && a.Report.ID == id
+		}) {
+			return errReportStale
+		}
 	}
 	var eligible, recorded int
 	err = tx.QueryRow(ctx, `
@@ -299,7 +363,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, task, planID, r
 			      select from workflow_task_failure_rounds round
 			      where round.issue_key = s.issue_key and round.merged_into is null and a.id = any(round.failed)
 			  ))
-			  and p.state = 'open' and b.base_sha = $5
+			  and p.state = 'open' and b.base_sha = $5 and p.base_ref = $7
 		), recorded as (
 			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
 			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, $5, e.head_sha from eligible e
@@ -308,21 +372,21 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, task, planID, r
 			returning receipt_id
 		)
 		select (select count(*) from eligible), (select count(*) from recorded)`,
-		issue, receipts, repo, number, base, head).Scan(&eligible, &recorded)
+		issue, evidence.carried, repo, number, base, head, pull.Base).Scan(&eligible, &recorded)
 	if err != nil {
 		return err
 	}
-	if eligible != len(receipts) {
+	if eligible != len(evidence.carried) {
 		return errReportStale
 	}
 	if recorded == 0 {
 		return tx.Commit(ctx)
 	}
-	if err := workflowstore.TaskReadinessChanged(ctx, tx, plan, []string{task}); err != nil {
+	if err := workflowstore.TaskReadinessChanged(ctx, tx, held.Plan, []string{evidence.sourceTask}); err != nil {
 		return err
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(issue).event(
-		report.TaskChangedEvent, model.Actor{Kind: "system", ID: "dispatch"}, report.TaskChanged{Task: task}))
+		report.TaskChangedEvent, model.Actor{Kind: "system", ID: "dispatch"}, report.TaskChanged{Task: evidence.sourceTask}))
 	if err != nil {
 		return err
 	}
@@ -331,6 +395,13 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, task, planID, r
 	}
 	s.publish(ctx, event)
 	return nil
+}
+
+func planDocument(plan *workflowstore.Plan) workflowstore.PlanDocument {
+	if plan.Document == nil {
+		return workflowstore.PlanDocument{}
+	}
+	return *plan.Document
 }
 
 func taskContributionNamed(tasks map[string]*workflowstore.TaskAttempt, id string) bool {

@@ -1147,6 +1147,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			if err != nil {
 				return nil, err
 			}
+			if len(changed) != 0 && hasJoinedMerge(workflow) {
+				if _, err := tx.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
+					return nil, err
+				}
+			}
 			if len(events) == 0 {
 				for _, task := range changed {
 					wake, err := c.events.Append(ctx, tx, owner.event(report.TaskChangedEvent, model.CheckStatesActor, report.TaskChanged{Task: task}))

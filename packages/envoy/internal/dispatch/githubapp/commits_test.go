@@ -402,6 +402,7 @@ func TestJoinedComponentPreserved(t *testing.T) {
 		{name: "ancestry response lacks a merge base", route: ancestryPath, body: `{"status":"behind"}`, compareOnly: true, wantError: true},
 		{name: "ancestry response disagrees with the status", route: ancestryPath, body: compare("behind", mergeBase), compareOnly: true, wantError: true},
 		{name: "scope response lacks a merge base", route: scopePath, body: `{"status":"diverged"}`, compareOnly: true, wantError: true},
+		{name: "scope response disagrees with the status", route: scopePath, body: compare("behind", mergeBase), compareOnly: true, wantError: true},
 		{name: "reviewed commit already on protected branch", route: scopePath, body: compare("behind", reviewed), compareOnly: true},
 		{name: "a commit has a zero root tree", route: commitPath(join), body: commit(join, 0, protected, reviewed), wantError: true},
 		{name: "a tree is truncated", route: treePath(joinDocs), body: strings.Replace(joinedDocs, `"truncated":false`, `"truncated":true`, 1), wantError: true, wantCause: ErrTreeTruncated},

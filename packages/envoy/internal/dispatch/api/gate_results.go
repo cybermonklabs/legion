@@ -112,7 +112,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	results.AcceptanceRequired, results.AcceptancePassed = true, taskResult.accepted
 	if len(taskResult.carried) > 0 && row.Open && row.HeadSHA == head &&
 		results.Read && results.AcceptancePassed && len(results.Failing) == 0 {
-		if err := g.recordTaskCarry(ctx, issueKey, taskResult.sourceTask, taskResult.planID, repo, number, base, head, taskResult.carried); err != nil {
+		if err := g.recordTaskCarry(ctx, issueKey, repo, number, base, head, taskResult); err != nil {
 			return mergebot.IssueResults{}, err
 		}
 	}

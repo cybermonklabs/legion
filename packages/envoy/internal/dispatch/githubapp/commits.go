@@ -152,15 +152,8 @@ func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch,
 	}
 	holds := comparison.Status == "behind" || comparison.Status == "identical"
 	if requireMergeBase {
-		mergeBase, err := comparisonMergeBase(body, owner, repo, branch, sha)
-		if err != nil {
+		if _, err := comparisonMergeBase(body, owner, repo, branch, sha, true); err != nil {
 			return false, err
-		}
-		if comparison.Status != "ahead" && comparison.Status != "diverged" && !holds {
-			return false, fmt.Errorf("the comparison of %s/%s %s...%s names an unknown status %q", owner, repo, branch, sha, comparison.Status)
-		}
-		if holds && mergeBase != sha {
-			return false, fmt.Errorf("the comparison of %s/%s %s...%s names %s as the merge base, want %s", owner, repo, branch, sha, mergeBase, sha)
 		}
 	}
 	if c.repositoryTokens != nil {
@@ -177,6 +170,10 @@ func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch,
 // that the answer carries as few commits and files as GitHub sends. It answers an error where the
 // compare fails, and where GitHub names no whole commit as the merge base.
 func (c *Client) MergeBase(ctx context.Context, token, owner, repo, base, head string) (string, error) {
+	return c.mergeBase(ctx, token, owner, repo, base, head, false)
+}
+
+func (c *Client) mergeBase(ctx context.Context, token, owner, repo, base, head string, exact bool) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
 	}
@@ -185,11 +182,12 @@ func (c *Client) MergeBase(ctx context.Context, token, owner, repo, base, head s
 	if err != nil {
 		return "", err
 	}
-	return comparisonMergeBase(body, owner, repo, base, head)
+	return comparisonMergeBase(body, owner, repo, base, head, exact)
 }
 
-func comparisonMergeBase(body []byte, owner, repo, base, head string) (string, error) {
+func comparisonMergeBase(body []byte, owner, repo, base, head string, exact bool) (string, error) {
 	var comparison struct {
+		Status    string `json:"status"`
 		MergeBase *struct {
 			SHA string `json:"sha"`
 		} `json:"merge_base_commit"`
@@ -200,7 +198,43 @@ func comparisonMergeBase(body []byte, owner, repo, base, head string) (string, e
 	if comparison.MergeBase == nil || !commitid.Valid(comparison.MergeBase.SHA) {
 		return "", fmt.Errorf("the comparison of %s/%s %s...%s names no whole merge base commit", owner, repo, base, head)
 	}
-	return comparison.MergeBase.SHA, nil
+	sha := comparison.MergeBase.SHA
+	if exact {
+		valid := false
+		switch comparison.Status {
+		case "identical":
+			valid = base == head && sha == head
+		case "behind":
+			valid = base != head && sha == head
+		case "ahead":
+			valid = base != head && sha == base
+		case "diverged":
+			valid = base != head && sha != base && sha != head
+		}
+		if !valid {
+			return "", fmt.Errorf("the comparison of %s/%s %s...%s has inconsistent status and merge base", owner, repo, base, head)
+		}
+	}
+	return sha, nil
+}
+
+func (c *Client) ProtectedMergeCandidate(ctx context.Context, token, owner, repo string, number int, base, head string) (string, error) {
+	containsBase, err := c.commitOnBranch(ctx, token, owner, repo, head, base, true)
+	if err != nil || containsBase {
+		return head, err
+	}
+	merge, err := c.Ref(ctx, token, owner, repo, fmt.Sprintf("refs/pull/%d/merge", number))
+	if err != nil {
+		return "", err
+	}
+	commit, err := c.GitCommit(ctx, token, owner, repo, merge)
+	if err != nil {
+		return "", err
+	}
+	if !slices.Equal(commit.Parents, []string{base, head}) {
+		return "", fmt.Errorf("the merge candidate of %s/%s#%d does not match protected base %s and pull head %s", owner, repo, number, base, head)
+	}
+	return merge, nil
 }
 
 func (c *Client) JoinedComponentPreserved(ctx context.Context, token, owner, repo, base, input, head string) (bool, error) {
@@ -216,7 +250,7 @@ func (c *Client) JoinedComponentPreserved(ctx context.Context, token, owner, rep
 	if err != nil || !contained {
 		return false, err
 	}
-	mergeBase, err := c.MergeBase(ctx, token, owner, repo, base, input)
+	mergeBase, err := c.mergeBase(ctx, token, owner, repo, base, input, true)
 	if err != nil {
 		return false, err
 	}

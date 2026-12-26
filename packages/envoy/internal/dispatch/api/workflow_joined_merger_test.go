@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,13 +13,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -33,32 +38,43 @@ func TestNativeJoinedTaskProofWithoutMergeBot(t *testing.T) {
 func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 	t.Helper()
 	cases := []struct {
-		name         string
-		joinRunner   bool
-		changeRunner bool
-		advanceBase  bool
-		wantFailing  []string
-		wantCarries  int
+		name          string
+		joinRunner    bool
+		changeRunner  bool
+		advanceBase   bool
+		pendingTester bool
+		stalePlan     bool
+		wantFailing   []string
+		wantCarries   int
 	}{
 		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
+		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
+		{name: "stale_plan_version", joinRunner: true, stalePlan: true},
 	}
 	for _, tc := range cases {
+		if tc.pendingTester && !settleWithoutBot || tc.stalePlan && settleWithoutBot {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			f := taskSettlementFixture{taskWorkflowRig: newTaskWorkflowRig(t), team: uuid.NewString()}
 			h := mergewindowtest.NewHarness(t, f.database)
 			const (
-				repo       = mergewindowtest.Repo
-				joinPull   = settlementPull
-				apiPull    = joinPull + 1
-				runnerPull = joinPull + 2
-				wrongPull  = joinPull + 3
-				sinkBranch = "joined-gate-sink"
-				apiPath    = "api-component.txt"
-				runnerPath = "runner-component.txt"
-				firstPath  = "runner-first.txt"
+				repo          = mergewindowtest.Repo
+				joinPull      = settlementPull
+				apiPull       = joinPull + 1
+				runnerPull    = joinPull + 2
+				wrongPull     = joinPull + 3
+				runnerBranch  = "joined-gate-runner"
+				sinkBranch    = "joined-gate-sink"
+				apiPath       = "api-component.txt"
+				runnerPath    = "runner-component.txt"
+				firstPath     = "runner-first.txt"
+				runnerCICheck = "runner-ci"
+				runnerCIJob   = "runner-unit"
+				runnerCIRun   = 901
 			)
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 			work := h.Origin.Clone(t)
@@ -67,10 +83,13 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			currentBase := base
 			fork := git("rev-parse", base+"^1")
 			apiHead := h.Origin.Commit(t, work, fork, "Implement API component", map[string]string{apiPath: "api\n"})
+			completeJoin := tc.name == "complete_join"
 			runnerParent := fork
 			changedPath := runnerPath
-			if tc.advanceBase {
+			if tc.advanceBase || completeJoin {
 				runnerParent = h.Origin.Commit(t, work, fork, "Implement first runner change", map[string]string{firstPath: "reviewed first change\n"})
+			}
+			if tc.advanceBase {
 				changedPath = firstPath
 			}
 			runnerHead := h.Origin.Commit(t, work, runnerParent, "Implement runner component", map[string]string{runnerPath: "runner\n"})
@@ -141,22 +160,54 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				verifyFixturePullRepository(t, f.database, repo, number)
 			}
 			openPull(apiPull, "joined-gate-api", apiHead)
-			openPull(runnerPull, "joined-gate-runner", runnerHead)
+			openPull(runnerPull, runnerBranch, runnerHead)
 			openPull(joinPull, sinkBranch, joinHead)
 			t.Logf("%s %s#%d base=%s head=%s API=%s runner=%s", f.issue.Key, repo, joinPull, base, joinHead, apiHead, runnerHead)
 
-			f.setPlan(t,
-				map[string]any{"id": "api", "role": "implementer", "merges": false},
-				map[string]any{"id": "runner", "role": "implementer", "merges": false},
-				map[string]any{"id": "api-review", "role": "reviewer", "attests": []string{"api"}},
-				map[string]any{"id": "runner-review", "role": "reviewer", "attests": []string{"runner"}},
+			runnerCheckTask, runnerCheckRole := "runner-review", "reviewer"
+			if tc.pendingTester {
+				runnerCheckTask, runnerCheckRole = "runner-test", "tester"
+			}
+			runnerCheckSession := "session-joined-" + runnerCheckTask
+			tasks := []map[string]any{
+				{"id": "api", "role": "implementer", "merges": false},
+				{"id": "runner", "role": "implementer", "merges": false},
+				{"id": "api-review", "role": "reviewer", "attests": []string{"api"}},
+				{"id": runnerCheckTask, "role": runnerCheckRole, "attests": []string{"runner"}},
 				withFields(joinedTask(), map[string]any{"needs": []string{"api", "runner"}}),
 				reviewOfJoin("final-review"),
-				map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"final-review"}},
-			)
+				{"id": "accept", "role": "acceptance", "needs": []string{"final-review"}},
+			}
+			const extraReview = "new-review"
+			var planMarkdown, planID, planArtifact string
+			selectPlan := func(version int, selectedTasks []map[string]any) model.PlanRecord {
+				t.Helper()
+				awaitSettled(t, f.database, planArtifact)
+				selected := decodeBody[model.PlanRecord](t, wantStatus(t, "select the joined task plan",
+					f.call(t, http.MethodPut, "/plans/"+planID, f.daemon, map[string]any{
+						"source": "owner", "generation": 1, "artifact_id": planArtifact, "version": version, "tasks": selectedTasks,
+					}), http.StatusOK))
+				if selected.ID != planID || selected.Generation != 1 || selected.ArtifactID == nil || *selected.ArtifactID != planArtifact ||
+					selected.Version == nil || *selected.Version != version || len(selected.Tasks) != len(selectedTasks) {
+					t.Fatalf("selected plan = %+v, want ID %s, document %s version %d, and %d tasks", selected, planID, planArtifact, version, len(selectedTasks))
+				}
+				return selected
+			}
+			var firstPlan model.PlanRecord
+			if tc.stalePlan {
+				for _, definition := range tasks {
+					id := definition["id"].(string)
+					planMarkdown += fmt.Sprintf(":::plan_task{#%s}\nComplete %s.\n:::\n\n", id, id)
+				}
+				planID = uuid.NewString()
+				planArtifact = createIssueDocument(t, f.handler, f.issue.Key, "plan.md", planMarkdown).ID
+				firstPlan = selectPlan(1, tasks)
+			} else {
+				f.setPlan(t, tasks...)
+			}
 			run := func(task string, worker tourCaller, head string, pull int, body string) report.Receipt {
 				t.Helper()
-				attempt := f.take(t, task, f.team)
+				attempt := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), task))
 				binding := uuid.NewString()
 				wantStatus(t, "confirm "+task+" at its exact head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, report.Binding{
 					TeamRun: f.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
@@ -167,7 +218,10 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			apiWork := run("api", f.worker(t, "session-joined-api"), apiHead, apiPull, "{}")
 			runnerWork := run("runner", f.worker(t, "session-joined-runner"), runnerHead, runnerPull, "{}")
 			apiReview := run("api-review", f.worker(t, "session-joined-api-review"), apiHead, apiPull, "{}")
-			runnerReview := run("runner-review", f.worker(t, "session-joined-runner-review"), runnerHead, runnerPull, "{}")
+			var runnerCheck report.Receipt
+			if !tc.pendingTester {
+				runnerCheck = run(runnerCheckTask, f.worker(t, runnerCheckSession), runnerHead, runnerPull, "{}")
+			}
 			join := run("join", f.worker(t, "session-joined-joiner"), joinHead, joinPull, "")
 			source := taskAttemptIn(t, f.workflow(t), join.Run)
 			assertMergers := func(stage string, want int) {
@@ -188,7 +242,23 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			}
 			assertMergers("before final review and owner acceptance", 0)
 
-			transport := &joinedContentGitTransport{dir: work, env: h.Origin.Environment(), compared: make(map[[2]string]int)}
+			transport := &joinedContentGitTransport{
+				dir: work, env: h.Origin.Environment(), compared: make(map[[2]string]int),
+				previewPath: fmt.Sprintf("commits/refs/pull/%d/merge", joinPull),
+			}
+			setPreview := func(head string) string {
+				t.Helper()
+				if git("merge-base", currentBase, head) == currentBase {
+					t.Fatalf("pull head %s already contains protected main %s", head, currentBase)
+				}
+				tree := git("merge-tree", "--write-tree", currentBase, head)
+				preview := git("commit-tree", tree, "-p", currentBase, "-p", head, "-m", "Test the pull request merge")
+				if parents := git("show", "-s", "--format=%P", preview); parents != currentBase+" "+head {
+					t.Fatalf("test-merge %s parents = %s, want %s then %s", preview, parents, currentBase, head)
+				}
+				transport.previewCommit = preview
+				return preview
+			}
 			deps := f.served.deps
 			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
@@ -210,6 +280,51 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			}
 
 			gate := NewGateReader(deps, h.Evaluator.Worker)
+			settler := newCheckStatesSettler(deps, nil, checkStatesTestSchedule, checkStatesHooks{})
+			settle := func(stage string) bool {
+				t.Helper()
+				more, err := settler.settleRound(t.Context(), f.issue.Key)
+				if err != nil {
+					t.Fatalf("%s: settle the joined pull without a merge bot: %v", stage, err)
+				}
+				return more
+			}
+			dueMarks := func() []int64 {
+				t.Helper()
+				marks, _, err := dueMarksOf(t.Context(), f.database.Pool, f.issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return marks
+			}
+			clearMarks := func(stage string) {
+				t.Helper()
+				h.Exec(`delete from check_states_owed where issue_key = $1`, f.issue.Key)
+				if marks := dueMarks(); len(marks) != 0 {
+					t.Fatalf("%s: fixture still owes check settlement for marks %v", stage, marks)
+				}
+			}
+			requireRunnerCI := func(state, ciCase string) {
+				t.Helper()
+				row, held := publishedRow(t, f.database, f.issue.Key, repo, runnerHead, runnerCICheck)
+				if !held || row.state != state || row.ciCase != ciCase {
+					t.Fatalf("runner check at %s: %+v (published=%t), want %s/%s", runnerHead, row, held, state, ciCase)
+				}
+			}
+			var ci *ciRecordRig
+			if tc.pendingTester {
+				doc := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issue.Key, "verification.md",
+					checkStatesBlock(runnerCICheck, ciCheckOrdinary+` ci_check="`+runnerCIJob+`" branches="`+runnerBranch+`"`,
+						"CI tests the runner component at its pull request head."))
+				awaitSettled(t, f.database, doc.Artifact.ID)
+				ci = newCIRecordRig(t)
+				ci.attach(f.database.Pool)
+				ci.webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "in_progress", "", "")
+				settle("publish the pending runner check")
+				requireRunnerCI("no", ciCaseNotCompleted)
+				runnerCheck = run(runnerCheckTask, f.worker(t, runnerCheckSession), runnerHead, runnerPull, "{}")
+				f.requireStoredDecision(t, runnerCheck.ID, "waiting")
+			}
 			if !settleWithoutBot {
 				before, err := gate.ResultsAt(t.Context(), f.issue.Key, joinHead, repo, base, joinPull)
 				if err != nil || !before.Read || !before.AcceptanceRequired || before.AcceptancePassed || !slices.Contains(before.Failing, "task_check:final-review") {
@@ -222,12 +337,11 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 			assertMergers("after final review but before owner acceptance", 0)
 			if settleWithoutBot {
-				h.Exec(`delete from check_states_owed where issue_key = $1`, f.issue.Key)
+				clearMarks("before owner acceptance")
 			}
 			accept := run("accept", owner, joinHead, joinPull, "")
 			if settleWithoutBot {
-				marks := countRows(t, f.database, `select count(*) from check_states_owed where issue_key = $1 and due_at <= now()`, f.issue.Key)
-				if marks == 0 {
+				if marks := dueMarks(); len(marks) == 0 {
 					t.Fatal("the owner receipt did not wake the existing check settler")
 				}
 			}
@@ -246,45 +360,59 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				t.Logf("main advanced from %s to %s; its runner merge-base is now %s", base, currentBase, runnerParent)
 			}
 
+			assertStanding := func(stage string, standing workflowstore.TaskWorkflow, runnerWaiting bool) {
+				t.Helper()
+				if pull := standing.Pull(repo, joinPull); pull == nil || pull.Head != joinHead || pull.State != "open" || pull.Base != "main" {
+					t.Fatalf("%s: native workflow did not observe the exact open sink targeting main: %+v", stage, pull)
+				}
+				for _, check := range []struct {
+					receipt       report.Receipt
+					input         report.Receipt
+					head, session string
+					pull          int
+					attests       bool
+				}{
+					{apiReview, apiWork, apiHead, "session-joined-api-review", apiPull, true},
+					{runnerCheck, runnerWork, runnerHead, runnerCheckSession, runnerPull, true},
+					{finalReview, join, joinHead, "session-joined-final-review", joinPull, true},
+					{accept, finalReview, joinHead, owner.Token, joinPull, false},
+				} {
+					a := taskAttemptIn(t, standing, check.receipt.Run)
+					input := taskAttemptIn(t, standing, check.input.Run)
+					launch := a.LatestLaunch()
+					pass := !runnerWaiting || check.receipt.ID != runnerCheck.ID
+					decision := "pass"
+					var independent []string
+					if !pass {
+						decision = "waiting"
+					} else if check.attests {
+						independent = []string{input.TaskKey}
+					}
+					if a.PassStands != pass || a.Decision != decision || a.Report == nil || a.Report.ID != check.receipt.ID || a.Report.Commit != check.head ||
+						launch == nil || launch.Session != check.session || launch.Placement == nil || launch.Placement.Revision != check.head ||
+						launch.Placement.Repository != repo || launch.Placement.PullRequest != check.pull ||
+						!slices.Equal(a.Inputs, []workflowstore.AttemptInput{{Attempt: input.ID, Attests: check.attests}}) ||
+						!slices.Equal(a.Independent, independent) {
+						t.Fatalf("%s: %s receipt %s must be %s on %s#%d at %s for input %s: %+v",
+							stage, a.Task, check.receipt.ID, decision, repo, check.pull, check.head, input.Task, a)
+					}
+				}
+				for _, work := range []struct {
+					receipt report.Receipt
+					head    string
+					pull    int
+				}{{apiWork, apiHead, apiPull}, {runnerWork, runnerHead, runnerPull}, {join, joinHead, joinPull}} {
+					producer := taskAttemptIn(t, standing, work.receipt.Run)
+					target := producer.ResultPullRequest()
+					if !producer.PassStands || producer.Report == nil || producer.Report.ID != work.receipt.ID ||
+						producer.Report.Commit != work.head || target == nil || target.Repository != repo || target.Number != work.pull {
+						t.Fatalf("%s: work receipt %s did not stand for %s#%d at %s: %+v",
+							stage, work.receipt.ID, repo, work.pull, work.head, producer)
+					}
+				}
+			}
 			standing := f.workflow(t)
-			if pull := standing.Pull(repo, joinPull); pull == nil || pull.Head != joinHead || pull.State != "open" || pull.Base != "main" {
-				t.Fatalf("native workflow did not observe the exact open sink targeting main: %+v", pull)
-			}
-			for _, check := range []struct {
-				receipt       report.Receipt
-				input         report.Receipt
-				head, session string
-				pull          int
-				attests       bool
-			}{
-				{apiReview, apiWork, apiHead, "session-joined-api-review", apiPull, true},
-				{runnerReview, runnerWork, runnerHead, "session-joined-runner-review", runnerPull, true},
-				{finalReview, join, joinHead, "session-joined-final-review", joinPull, true},
-				{accept, finalReview, joinHead, owner.Token, joinPull, false},
-			} {
-				a := taskAttemptIn(t, standing, check.receipt.Run)
-				input := taskAttemptIn(t, standing, check.input.Run)
-				launch := a.LatestLaunch()
-				if !a.PassStands || a.Report == nil || a.Report.ID != check.receipt.ID || a.Report.Commit != check.head ||
-					launch == nil || launch.Session != check.session || launch.Placement == nil || launch.Placement.Revision != check.head ||
-					launch.Placement.Repository != repo || launch.Placement.PullRequest != check.pull ||
-					!slices.Equal(a.Inputs, []workflowstore.AttemptInput{{Attempt: input.ID, Attests: check.attests}}) ||
-					(check.attests && !slices.Equal(a.Independent, []string{input.TaskKey})) {
-					t.Fatalf("%s: expected standing report %s on %s#%d at %s for input %s, got %+v", a.Task, check.receipt.ID, repo, check.pull, check.head, input.Task, a)
-				}
-			}
-			for _, work := range []struct {
-				receipt report.Receipt
-				head    string
-				pull    int
-			}{{apiWork, apiHead, apiPull}, {runnerWork, runnerHead, runnerPull}, {join, joinHead, joinPull}} {
-				producer := taskAttemptIn(t, standing, work.receipt.Run)
-				target := producer.ResultPullRequest()
-				if !producer.PassStands || producer.Report == nil || producer.Report.ID != work.receipt.ID ||
-					producer.Report.Commit != work.head || target == nil || target.Repository != repo || target.Number != work.pull {
-					t.Fatalf("work receipt %s did not stand for %s#%d at %s: %+v", work.receipt.ID, repo, work.pull, work.head, producer)
-				}
-			}
+			assertStanding("before joined verification", standing, tc.pendingTester)
 			sink := taskAttemptIn(t, standing, join.Run)
 			wantInputs := []string{apiWork.Run, runnerWork.Run}
 			slices.Sort(wantInputs)
@@ -316,11 +444,11 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 						stage, total, got, repo, joinPull, currentBase, head, wantTotal, want)
 				}
 			}
-			readSink := func(stage string) {
+			readSink := func(stage string, wantFailing []string) {
 				t.Helper()
 				result, err := gate.ResultsAt(t.Context(), f.issue.Key, joinHead, repo, currentBase, joinPull)
-				if err != nil || !result.Read || !result.AcceptanceRequired || !result.AcceptancePassed || !slices.Equal(result.Failing, tc.wantFailing) {
-					t.Fatalf("%s: got %+v, err=%v, want standing acceptance and failing=%v", stage, result, err, tc.wantFailing)
+				if err != nil || !result.Read || !result.AcceptanceRequired || !result.AcceptancePassed || !slices.Equal(result.Failing, wantFailing) {
+					t.Fatalf("%s: got %+v, err=%v, want standing acceptance and failing=%v", stage, result, err, wantFailing)
 				}
 				t.Logf("%s: acceptance=%t failing=%v", stage, result.AcceptancePassed, result.Failing)
 			}
@@ -334,25 +462,116 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			var wantReceipts []string
 			var wantMergers int
 			if tc.wantCarries > 0 {
-				wantReceipts = []string{apiWork.ID, runnerWork.ID, apiReview.ID, runnerReview.ID, join.ID}
+				wantReceipts = []string{apiWork.ID, runnerWork.ID, apiReview.ID, runnerCheck.ID, join.ID}
 				slices.Sort(wantReceipts)
 				wantMergers = 1
 			}
 
 			assertCarries("before joined verification", joinHead, 0, nil)
 			assertMergers("before joined verification", 0)
+			if tc.stalePlan {
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				runnerTree := git("rev-parse", runnerHead+"^{tree}")
+				paused, resume := make(chan struct{}), make(chan struct{})
+				var pauseOnce sync.Once
+				transport.afterTree = func(ctx context.Context, tree string) error {
+					if tree != runnerTree {
+						return nil
+					}
+					pauseOnce.Do(func() { close(paused) })
+					select {
+					case <-resume:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				type gateAnswer struct {
+					result mergebot.IssueResults
+					err    error
+				}
+				answer := make(chan gateAnswer, 1)
+				go func() {
+					result, err := gate.ResultsAt(ctx, f.issue.Key, joinHead, repo, base, joinPull)
+					answer <- gateAnswer{result, err}
+				}()
+				select {
+				case <-paused:
+				case got := <-answer:
+					t.Fatalf("gate answered before reading the runner tree after the API comparison: %+v, err=%v", got.result, got.err)
+				case <-ctx.Done():
+					t.Fatalf("gate never reached the runner tree after the API comparison: %v", ctx.Err())
+				}
+				draft := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issue.Key, "plan.md",
+					planMarkdown+":::plan_task{#"+extraReview+"}\nReview the joined pull request again.\n:::\n")
+				if draft.Artifact.ID != planArtifact || draft.Version.Number != 2 {
+					t.Fatalf("revision did not write version 2 of plan document %s: %+v", planArtifact, draft)
+				}
+				secondPlan := selectPlan(2, append(slices.Clone(tasks), reviewOfJoin(extraReview)))
+				for i, original := range firstPlan.Tasks {
+					if revised := secondPlan.Tasks[i]; revised.ID != original.ID || revised.BlockID != original.BlockID || revised.BlockID == "" {
+						t.Fatalf("plan version 2 changed the identity of task %s: before %+v, after %+v", original.ID, original, revised)
+					}
+				}
+				if selected := secondPlan.Tasks[len(tasks)]; selected.ID != extraReview || selected.Role != "reviewer" ||
+					!slices.Equal(selected.Attests, []string{"join"}) {
+					t.Fatalf("plan version 2 must require %s to review the join: %+v", extraReview, selected)
+				}
+				revised := f.workflow(t)
+				assertStanding("after selecting version 2", revised, false)
+				if reviewer := taskSlotIn(t, revised, extraReview); reviewer.Attempt != "" ||
+					slices.ContainsFunc(revised.Attempts, func(a workflowstore.TaskAttempt) bool { return a.TaskKey == reviewer.Key }) {
+					t.Fatalf("the reviewer added in plan version 2 must have no attempt or result: %+v", reviewer)
+				}
+				assertCarries("while the version 1 gate is paused", joinHead, 0, nil)
+				close(resume)
+				select {
+				case got := <-answer:
+					if !errors.Is(got.err, errReportStale) || got.result.Read || got.result.AcceptancePassed {
+						t.Errorf("gate from plan version 1 answered %+v, err=%v, want a stale report refusal", got.result, got.err)
+					}
+				case <-ctx.Done():
+					t.Fatalf("gate did not finish after plan version 2 was selected: %v", ctx.Err())
+				}
+				assertCarries("after resuming the version 1 gate", joinHead, 0, nil)
+				assertMergers("after resuming the version 1 gate", 0)
+				readSink("fresh gate on plan version 2", []string{"task_check:" + extraReview})
+				assertCarries("after the fresh version 2 gate", joinHead, 0, nil)
+				return
+			}
 			apiComparisons := transport.comparisons(joinHead, apiHead)
 			runnerComparisons := transport.comparisons(joinHead, runnerHead)
 			apiBaseComparisons := transport.comparisons(base, apiHead)
 			runnerBaseComparisons := transport.comparisons(base, runnerHead)
 			currentRunnerBaseComparisons := transport.comparisons(currentBase, runnerHead)
-			if settleWithoutBot {
-				settler := newCheckStatesSettler(deps, nil, checkStatesTestSchedule, checkStatesHooks{})
-				if _, err := settler.settleRound(t.Context(), f.issue.Key); err != nil {
-					t.Fatalf("settle the joined pull without a merge bot: %v", err)
+			switch {
+			case tc.pendingTester:
+				clearMarks("before the runner CI completion")
+				ci.webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "completed", "success", ciRunCompletedAt)
+				before := dueMarks()
+				if len(before) != 1 {
+					t.Fatalf("runner CI completion left marks %v, want one due mark", before)
 				}
-			} else {
-				readSink("direct gate")
+				f.requireStoredDecision(t, runnerCheck.ID, "waiting")
+				more := settle("publish the successful runner check")
+				requireRunnerCI("yes", "success")
+				f.requireStoredDecision(t, runnerCheck.ID, "pass")
+				assertStanding("after the runner tester was promoted", f.workflow(t), false)
+				assertCarries("after the first settlement promoted the runner tester", joinHead, 0, nil)
+				assertMergers("after the first settlement promoted the runner tester", 0)
+				fresh := dueMarks()
+				if !more || len(fresh) != 1 || slices.Contains(fresh, before[0]) {
+					t.Fatalf("runner tester promotion left marks %v and more=%t, want one new due mark after %v", fresh, more, before)
+				}
+				settle("verify the joined sink after the runner tester was promoted")
+				if marks := dueMarks(); len(marks) != 0 {
+					t.Fatalf("joined verification left unexpected due marks %v", marks)
+				}
+			case settleWithoutBot:
+				settle("verify joined component receipts")
+			default:
+				readSink("direct gate", tc.wantFailing)
 			}
 			apiSinkReads := transport.comparisons(joinHead, apiHead) - apiComparisons
 			runnerSinkReads := transport.comparisons(joinHead, runnerHead) - runnerComparisons
@@ -369,13 +588,18 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			assertMergers("after joined verification", wantMergers)
 			t.Logf("joined verification left %d exact carries and %d ready mergers", tc.wantCarries, wantMergers)
 			if settleWithoutBot {
-				readSink("read after native settlement")
+				readSink("read after native settlement", tc.wantFailing)
 			}
 			assertUnbound(apiPull, apiHead)
 			assertUnbound(runnerPull, runnerHead)
 			if tc.wantCarries == 0 {
 				assertCarries("after refusal and pull-scope controls", joinHead, 0, nil)
 				assertMergers("after refusal and pull-scope controls", 0)
+				return
+			}
+			if tc.pendingTester {
+				assertCarries("after the pending tester pull-scope controls", joinHead, tc.wantCarries, wantReceipts)
+				assertMergers("after the pending tester pull-scope controls", 1)
 				return
 			}
 
@@ -386,19 +610,61 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			}
 			beforeReplay := events()
 			assertUnbound(wrongPull, joinHead)
-			readSink("replay at the same sink, base, and head")
+			readSink("replay at the same sink, base, and head", nil)
 			if got := events(); got != beforeReplay {
 				t.Fatalf("wrong-target read and identical replay changed the issue event count from %d to %d", beforeReplay, got)
 			}
 			assertCarries("after replay", joinHead, tc.wantCarries, wantReceipts)
 			assertMergers("after replay", 1)
 
+			if settleWithoutBot {
+				clearMarks("before advancing main")
+			}
 			advanceMain(h.Origin.Commit(t, work, currentBase, "Advance main without changing either component", map[string]string{"main-only-content.txt": "main\n"}))
+			cleanPreview := setPreview(joinHead)
+			if clean := git("show", cleanPreview+":"+firstPath); clean != "reviewed first change" {
+				t.Fatalf("the clean test-merge changed the first runner file to %q", clean)
+			}
 			assertCarries("after main advanced without moving the sink", joinHead, tc.wantCarries, nil)
 			assertMergers("after main advanced without moving the sink", 0)
-			readSink("verify the same sink against the new protected base")
+			if settleWithoutBot {
+				if marks := dueMarks(); len(marks) == 0 {
+					t.Fatal("advancing main did not leave a fresh due mark for the joined pull")
+				}
+				settle("verify the same sink against the new protected base")
+			} else {
+				readSink("verify the same sink against the new protected base", nil)
+			}
 			assertCarries("after verifying the new protected base", joinHead, 2*tc.wantCarries, wantReceipts)
 			assertMergers("after verifying the new protected base", 1)
+
+			git("checkout", "--quiet", "--detach", currentBase)
+			git("merge", "--quiet", "--no-ff", "-m", "Merge the first runner commit into main", runnerParent)
+			dirtyBase := h.Origin.Commit(t, work, git("rev-parse", "HEAD"), "Change the reviewed runner file on main",
+				map[string]string{firstPath: "runner file changed on main\n"})
+			advanceMain(dirtyBase)
+			dirtyPreview := setPreview(joinHead)
+			if got := git("merge-base", currentBase, runnerHead); got != runnerParent {
+				t.Fatalf("dirty main has runner merge-base %s, want the first reviewed runner commit %s", got, runnerParent)
+			}
+			unchanged := git("show", joinHead+":"+firstPath)
+			merged := git("show", dirtyPreview+":"+firstPath)
+			if unchanged != "reviewed first change" || merged != "runner file changed on main" {
+				t.Fatalf("dirty base control: unchanged sink kept %q and test-merge kept %q", unchanged, merged)
+			}
+			assertStanding("after main advanced with a runner edit", f.workflow(t), false)
+			assertCarries("before verification on dirty main", joinHead, 2*tc.wantCarries, nil)
+			assertMergers("before verification on dirty main", 0)
+			result, err := gate.ResultsAt(t.Context(), f.issue.Key, joinHead, repo, currentBase, joinPull)
+			if err != nil || !result.Read || !result.AcceptanceRequired || !result.AcceptancePassed ||
+				!slices.Equal(result.Failing, []string{"joined_merge_content"}) {
+				t.Errorf("gate at the unchanged sink with a changed runner file in the test-merge: %+v, err=%v, want joined_merge_content", result, err)
+			}
+			assertCarries("after verification on dirty main", joinHead, 2*tc.wantCarries, nil)
+			assertMergers("after verification on dirty main", 0)
+			if transport.comparisons(dirtyPreview, runnerHead) == 0 {
+				t.Fatalf("gate never compared the dirty test-merge %s to the reviewed runner %s", dirtyPreview, runnerHead)
+			}
 
 			moved := h.Origin.Commit(t, work, joinHead, "Move the sink with a new runner edit", map[string]string{runnerPath: "new sink head\n"})
 			push(sinkBranch, moved)
@@ -409,7 +675,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				t.Fatalf("native workflow did not observe %s#%d move to %s: %+v", repo, joinPull, moved, pull)
 			}
 			assertMergers("after the observed sink head moved", 0)
-			result, err := gate.ResultsAt(t.Context(), f.issue.Key, moved, repo, currentBase, joinPull)
+			result, err = gate.ResultsAt(t.Context(), f.issue.Key, moved, repo, currentBase, joinPull)
 			if err != nil || !result.Read || result.AcceptancePassed || !slices.Equal(result.Failing, []string{"task_delivery_head"}) {
 				t.Fatalf("gate at the moved sink: got %+v, err=%v, want task_delivery_head", result, err)
 			}
@@ -423,6 +689,9 @@ type joinedContentGitTransport struct {
 	dir           string
 	env           []string
 	contentsToken string
+	previewPath   string
+	previewCommit string
+	afterTree     func(context.Context, string) error
 	mu            sync.Mutex
 	compared      map[[2]string]int
 }
@@ -449,6 +718,13 @@ func (g *joinedContentGitTransport) RoundTrip(request *http.Request) (*http.Resp
 	}
 	left, right, pair := strings.Cut(id, "...")
 	switch resource {
+	case "commits":
+		if endpoint != g.previewPath {
+			return http.DefaultTransport.RoundTrip(request)
+		}
+		if request.URL.RawQuery != "" || request.Header.Get("Accept") != "application/vnd.github.sha" || !commitid.Valid(g.previewCommit) {
+			return nil, fmt.Errorf("joined-content fixture requires the exact test-merge ref with the SHA media type")
+		}
 	case "compare":
 		if request.URL.RawQuery != "per_page=1&page=2" || !pair || !commitid.Valid(left) || !commitid.Valid(right) {
 			return http.DefaultTransport.RoundTrip(request)
@@ -462,6 +738,14 @@ func (g *joinedContentGitTransport) RoundTrip(request *http.Request) (*http.Resp
 	}
 	if g.contentsToken == "" || request.Header.Get("Authorization") != "Bearer "+g.contentsToken {
 		return nil, fmt.Errorf("joined-content Git read requires the fixture contents token")
+	}
+	if resource == "commits" {
+		answer := httptest.NewRecorder()
+		answer.Header().Set("Content-Type", "application/vnd.github.sha")
+		if _, err := fmt.Fprintln(answer, g.previewCommit); err != nil {
+			return nil, err
+		}
+		return answer.Result(), nil
 	}
 	git := func(args ...string) (string, error) {
 		cmd := exec.CommandContext(request.Context(), "git", args...)
@@ -530,6 +814,11 @@ func (g *joinedContentGitTransport) RoundTrip(request *http.Request) (*http.Resp
 				return nil, fmt.Errorf("joined-content Git returned a malformed tree entry")
 			}
 			entries = append(entries, map[string]string{"path": name, "mode": fields[0], "type": fields[1], "sha": fields[2]})
+		}
+		if g.afterTree != nil {
+			if err := g.afterTree(request.Context(), id); err != nil {
+				return nil, err
+			}
 		}
 		payload = map[string]any{"sha": id, "truncated": false, "tree": entries}
 	}

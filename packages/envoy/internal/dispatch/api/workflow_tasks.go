@@ -769,13 +769,14 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision}
-	if err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch); err != nil {
+	reviewBase, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch)
+	if err != nil {
 		return nil, taskWriteError(err)
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, taskWriteError(err)
 	}
-	return report.Confirmation{Placement: placement}, nil
+	return report.Confirmation{Placement: placement, ReviewBase: reviewBase}, nil
 }
 
 func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, input report.Binding, number int64,
