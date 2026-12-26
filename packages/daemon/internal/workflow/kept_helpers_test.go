@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1026,124 +1025,6 @@ func (r *waitRig) standIn(key string, at phase.Phase, status string) {
 	issue := r.issue(key)
 	issue.Phase, issue.Status = at, status
 	seedAt(r.t, r.pool, issue, at)
-}
-
-func (r *waitRig) keepWrite(key string) string {
-	r.t.Helper()
-	row := r.newestNextChangeRow(key)
-	writeID := uuid.NewString()
-	if _, err := r.pool.Exec(r.t.Context(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, $3, $4)`,
-		writeID, key, row, r.issue(key).LastDispatchSeq); err != nil {
-		r.t.Fatalf("keep the identity of %s's next change todo row %d: %v", key, row, err)
-	}
-	return writeID
-}
-
-func (r *waitRig) newestNextChangeRow(key string) int64 {
-	r.t.Helper()
-	var row *int64
-	if err := r.pool.QueryRow(r.t.Context(), `select max(id) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = $2`,
-		key, string(record.NextChangeStatusRow)).Scan(&row); err != nil {
-		r.t.Fatalf("read %s's next change todo row: %v", key, err)
-	}
-	if row == nil {
-		r.t.Fatalf("%s holds no next change todo row, want the one its change queued", key)
-	}
-	return *row
-}
-
-func (r *waitRig) matchedAt(writeID string) int64 {
-	r.t.Helper()
-	var matched *int64
-	err := r.pool.QueryRow(r.t.Context(), `select coalesce(matched_seq, 0) from status_write_ids where write_id = $1`, writeID).Scan(&matched)
-	if err == pgx.ErrNoRows {
-		return -1
-	}
-	if err != nil {
-		r.t.Fatalf("read the identity %s: %v", writeID, err)
-	}
-	return *matched
-}
-
-func (r *waitRig) markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
-	r.t.Helper()
-	issue := r.issue(key)
-	parent := ""
-	if issue.Parent != nil {
-		parent = *issue.Parent
-	}
-	return intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: issue.Title, Parent: parent, Rank: issue.Rank,
-		HandedOver: issue.HandedOver, ResolvedRepo: waitRepo, DaemonActor: true, ClaimKnown: true, WriteID: writeID, WriteSeq: seq}
-}
-
-func (r *waitRig) handOverFence(stale bool) record.Handover {
-	r.t.Helper()
-	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
-	root := r.issue(waitRoot)
-	if stale {
-		root.Generation, root.TreeGeneration, root.LingerUntil = waitGeneration+1, waitGeneration+1, nil
-		root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "todo", "todo"
-		seedAt(r.t, r.pool, root, phase.Admitted)
-	} else {
-		until := r.now
-		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
-		seedIssue(r.t, r.pool, root)
-	}
-	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.engine.store.PutHandover(ctx, tx, fence); err != nil {
-			return err
-		}
-		if stale {
-			if err := r.engine.store.CancelTreeHandovers(ctx, tx, waitRoot, waitGeneration); err != nil {
-				return err
-			}
-			fence.Cancelled = true
-		}
-		return r.engine.enqueue(ctx, tx, waitChild, record.HandOverStatusWrite("todo", "in_progress", waitRoot, waitGeneration))
-	})
-	if root := r.issue(waitRoot); root.LingersAt(waitGeneration) == stale {
-		r.t.Fatalf("%s lingers at generation %d = %t, want %t: the fence's own premise", waitRoot, waitGeneration, root.LingersAt(waitGeneration), !stale)
-	}
-	return fence
-}
-
-func (r *waitRig) fenceStands(want record.Handover) {
-	r.t.Helper()
-	var got *record.Handover
-	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
-		var err error
-		got, err = r.engine.store.Handover(r.t.Context(), tx, waitChild)
-		return err
-	})
-	if got == nil || *got != want {
-		r.t.Fatalf("the hand-over fence of %s = %+v, want it standing, %+v", waitChild, got, want)
-	}
-	if reasserts := r.reasserts(waitChild); reasserts != 0 {
-		r.t.Fatalf("%s's re-assert rows = %d, want none", waitChild, reasserts)
-	}
-	if rows := r.rows(waitChild, string(record.OutboxKindDispatchStatus)); rows == 0 {
-		r.t.Fatalf("%s holds no status row, want the hand-over's still waiting", waitChild)
-	}
-}
-
-func (r *waitRig) reasserts(key string) int {
-	r.t.Helper()
-	var count int
-	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = $2`,
-		key, string(record.ReassertStatusRow)).Scan(&count); err != nil {
-		r.t.Fatalf("count %s's re-assert rows: %v", key, err)
-	}
-	return count
-}
-
-func (r *waitRig) reassertions(issue, status string) int {
-	r.t.Helper()
-	var count int
-	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
-		and payload->>'kind' = $2 and payload->>'status' = $3`, issue, string(record.ReassertStatusRow), status).Scan(&count); err != nil {
-		r.t.Fatalf("count the re-assertions of %s: %v", issue, err)
-	}
-	return count
 }
 
 func (r *waitRig) newestRead(issue string) record.CheckRead {

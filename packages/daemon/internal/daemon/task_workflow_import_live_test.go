@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -104,6 +103,11 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	var holdImportReply atomic.Bool
 	var readRetainedHead atomic.Bool
 	var holdReportReply atomic.Bool
+	hasPullHead := func(snapshot dispatch.WorkflowSnapshot, head string) bool {
+		return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
+			return strings.EqualFold(pull.Repository, liveRepo) && pull.Number == r.number && pull.Head == head
+		})
+	}
 	proxy := httputil.NewSingleHostReverseProxy(origin)
 	isImport := func(req *http.Request) bool {
 		return req.Method == http.MethodPut && req.URL.Path == "/api/v2/issues/"+r.key+"/workflow/import"
@@ -122,9 +126,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 			}
 			attempt, found := taskAttemptOf(snapshot, run)
 			if found && attempt.Report != nil && attempt.Report.ForLaunch(r.key, run, original.Claim.Generation, original.Session) &&
-				slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
-					return strings.EqualFold(pull.Repository, liveRepo) && pull.Number == r.number && pull.Head == r.head
-				}) {
+				hasPullHead(snapshot, r.head) {
 				readRetainedHead.Store(true)
 			}
 			return nil
@@ -171,7 +173,11 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	}
 	r.dispatch.binary = candidateDispatch
 	r.dispatch.start()
-	sourceAt := time.Now().UTC().Truncate(time.Second)
+	earlierHead := strings.Repeat("a", len(r.head))
+	if earlierHead == r.head {
+		t.Fatal("the recorded earlier head must differ from the synchronized head")
+	}
+	earlierAt := time.Now().UTC().Truncate(time.Microsecond)
 	provider, err := pgx.Connect(t.Context(), r.dispatch.database)
 	if err != nil {
 		t.Fatal(err)
@@ -183,8 +189,8 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 			attribution_source, attribution_complete, title, url, event_at, checked_at,
 			verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
 		values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', true, $6, $7, $8, $8, $1, $3, $8)`,
-		liveRepo, r.number, r.head, claim.IssueBranch(r.key), r.key, r.title,
-		fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, r.number), sourceAt); err != nil {
+		liveRepo, r.number, earlierHead, claim.IssueBranch(r.key), r.key, r.title,
+		fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, r.number), earlierAt); err != nil {
 		t.Fatal(err)
 	}
 	h.cfg.DispatchURL = relay.URL
@@ -203,68 +209,44 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if got := read(); len(got.Attempts) != 0 || startedTester() || !sameRollbackPane(original, h.pane(worker)) {
 		t.Fatalf("candidate made work or replaced the original process before import: %+v", got.Attempts)
 	}
+	if got := read(); !hasPullHead(got, earlierHead) {
+		t.Fatalf("Dispatch did not read the earlier head %s before synchronization: %+v", earlierHead, got.PullRequests)
+	}
 	if got := taskImportWorkspace(t, h.pane(worker)); got != originalWorkspace {
 		t.Fatalf("before Dispatch commit the original workspace was %q, now %q", originalWorkspace, got)
 	}
-	earlierHead := strings.Repeat("a", len(r.head))
-	if earlierHead == r.head {
-		t.Fatal("the recorded earlier head must differ from the synchronized head")
-	}
+	sourceAt := time.Now().UTC().Truncate(time.Microsecond)
 	changed, err := r.st.Pool().Exec(t.Context(), `update pull_requests set head_sha = $4, head_updated_at = $5
 		where issue = $1 and repo = $2 and number = $3 and head_sha = $6`,
-		r.key, liveRepo, r.number, earlierHead, sourceAt.Add(-time.Second), r.head)
+		r.key, liveRepo, r.number, earlierHead, earlierAt, r.head)
 	if err != nil || changed.RowsAffected() != 1 {
 		t.Fatalf("seed the earlier pull head: rows %d, error %v", changed.RowsAffected(), err)
 	}
-	synchronizeID := r.publishPullRequest(livePullRequestEvent{
-		action: "synchronize", number: r.number, issue: r.key, head: r.head, base: "main", title: r.title,
-		updated: sourceAt, before: earlierHead, sender: "implementer",
-	}, "synchronize-during-task-import")
-	const notificationStream = "ENVOY_NOTIFICATIONS"
-	stream, err := r.js.Stream(t.Context(), notificationStream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject := fmt.Sprintf("%s.pr.%d", r.githubSubjectPrefix(), r.number)
-	published, err := stream.GetLastMsgForSubject(t.Context(), subject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var envelope struct {
-		EventID string `json:"event_id"`
-	}
-	if err := json.Unmarshal(published.Data, &envelope); err != nil || envelope.EventID != synchronizeID {
-		t.Fatalf("stream message %d names %q, want %q: %v", published.Sequence, envelope.EventID, synchronizeID, err)
-	}
-	consumer, err := r.js.Consumer(t.Context(), notificationStream, "legion-go-"+r.cfg.Project+"-github")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.await("the source receipt and named head while Dispatch cannot finish import", time.Minute, func() bool {
-		receipts, err := intake.Applied(t.Context(), r.st.Pool(), "github", []string{synchronizeID})
-		if err != nil {
-			t.Fatal(err)
-		}
+	assertLocalHeadStaysStale := func() {
+		t.Helper()
 		var head string
 		var at time.Time
-		err = r.st.Pool().QueryRow(t.Context(), `select head_sha, head_updated_at from pull_requests
+		err := r.st.Pool().QueryRow(t.Context(), `select head_sha, head_updated_at from pull_requests
 			where issue = $1 and repo = $2 and number = $3`, r.key, liveRepo, r.number).Scan(&head, &at)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || head != earlierHead || !at.Equal(earlierAt) {
+			t.Fatalf("local pull head is %s at %s, want the earlier head %s at %s: %v", head, at, earlierHead, earlierAt, err)
 		}
-		return receipts[synchronizeID] && head == r.head && at.Equal(sourceAt)
-	})
-	heldSource, err := consumer.Info(t.Context())
-	if err != nil {
-		t.Fatal(err)
 	}
-	if heldSource.AckFloor.Stream >= published.Sequence {
-		t.Fatalf("the GitHub consumer acknowledged source %d at %d before import committed", published.Sequence, heldSource.AckFloor.Stream)
+	observed, err := provider.Exec(t.Context(), `update pull_request_heads
+		set head_sha = $4, event_at = $5, checked_at = $5, verified_repository_head_sha = $4, verified_repository_event_at = $5
+		where repo = $1 and number = $2 and issue_key = $3 and head_sha = $6 and event_at = $7`,
+		liveRepo, r.number, r.key, r.head, sourceAt, earlierHead, earlierAt)
+	if err != nil || observed.RowsAffected() != 1 {
+		t.Fatalf("record the synchronized head in Dispatch: rows %d, error %v", observed.RowsAffected(), err)
 	}
+	if got := read(); !hasPullHead(got, r.head) || len(got.Attempts) != 0 {
+		t.Fatalf("Dispatch did not read the synchronized head %s during the blocked import: pulls %+v, attempts %+v", r.head, got.PullRequests, got.Attempts)
+	}
+	assertLocalHeadStaysStale()
 	var positionalStarts int
 	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_starts
 		where issue = $1 and kind = 'step' and role = 'tester'`, r.key).Scan(&positionalStarts); err != nil || positionalStarts != 0 {
-		t.Fatalf("the held source committed %d positional tester starts: %v", positionalStarts, err)
+		t.Fatalf("the changed Dispatch head caused %d positional tester starts during the blocked import: %v", positionalStarts, err)
 	}
 	r.implementerCall.release()
 	if result := r.implementerCall.awaitResult(t, time.Minute); result.isError {
@@ -338,13 +320,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		return len(pending) == 0
 	})
 	r.await("the daemon to read the original attempt and the synchronized head from Dispatch", time.Minute, readRetainedHead.Load)
-	r.await("the GitHub consumer to acknowledge the synchronize after that Dispatch read", time.Minute, func() bool {
-		info, err := consumer.Info(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return info.AckFloor.Stream >= published.Sequence
-	})
+	assertLocalHeadStaysStale()
 	h.stop()
 	boot()
 	pending, err = store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)
@@ -371,7 +347,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		"boots": h.bootCount, "pause": standing.ID, "workspace": originalWorkspace, "checkoutHead": checkoutHead,
 		"launchPlacement": wantPlacement, "killedDaemons": []int{firstDaemon, secondDaemon, reportDaemon},
 		"writerDispatch": oldDigest, "candidateDispatch": newDigest}
-	evidence["synchronizeReceipt"], evidence["synchronizeHead"] = synchronizeID, r.head
+	evidence["staleLocalHead"], evidence["synchronizeHead"] = earlierHead, r.head
 	writeTaskImportEvidence(t, out, "task-import-retained.json", evidence)
 	if input.Server.Ref == "legion-v35.2.2" {
 		verifyTaskImportRollback(t, r, input.Client, input.Server, worker, run, kept)

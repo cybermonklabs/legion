@@ -101,6 +101,21 @@ func TestCloseRootAsksDispatchToCloseAndTheIssueLeavesOnlyOnDispatchsClose(t *te
 	}
 }
 
+func queuedCloseEvent(t *testing.T, pool *pgxpool.Pool, key string) intake.DispatchIssue {
+	t.Helper()
+	issue := storedIssue(t, pool, key)
+	writes := queuedStatusRows(t, pool, key)
+	if len(writes) != 1 || writes[0].Kind != record.CloseStatusRow || writes[0].Status != record.DoneStatus ||
+		writes[0].ObservedStatus != issue.DispatchStatus || writes[0].CloseGeneration != issue.Generation {
+		t.Fatalf("%s's status rows = %+v, want one verified close of generation %d over %q", key, writes, issue.Generation, issue.DispatchStatus)
+	}
+	if issue.Status == record.DoneStatus || !record.InWorkflow(issue) {
+		t.Fatalf("%s stands at %s with status %q before Dispatch closes it, want it in the workflow", key, issue.Phase, issue.Status)
+	}
+	return intake.DispatchIssue{Key: key, Seq: issue.LastDispatchSeq + 1, Type: "issue.closed", Status: record.DoneStatus,
+		Title: issue.Title, Parent: derefParent(issue.Parent), Rank: issue.Rank, ResolvedRepo: issue.Repo, HandedOver: issue.HandedOver, DaemonActor: true}
+}
+
 func derefParent(parent *string) string {
 	if parent == nil {
 		return ""

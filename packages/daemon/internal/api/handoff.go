@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,22 +22,28 @@ import (
 )
 
 type HandoffCompleteRequest struct {
-	GrantID           string          `json:"grantId"`
-	Summary           string          `json:"summary"`
-	Verdict           string          `json:"verdict"`
-	Commit            string          `json:"commit,omitempty"`
-	Report            string          `json:"report,omitempty"`
-	HandoffID         *string         `json:"handoffId,omitempty"`
-	HandoffVersion    *int            `json:"handoffVersion,omitempty"`
-	WakeAt            *time.Time      `json:"wakeAt,omitempty"`
-	CheckOpenedAt     *time.Time      `json:"checkOpenedAt,omitempty"`
-	LookID            string          `json:"lookId,omitempty"`
-	PlanRating        *int            `json:"planRating,omitempty"`
-	PlanReason        *string         `json:"planReason,omitempty"`
-	ReturnTo          *int            `json:"returnTo,omitempty"`
-	FailedTasks       []string        `json:"failedTasks,omitempty"`
-	MergedPullRequest json.RawMessage `json:"mergedPullRequest,omitempty"`
-	Ready             *bool           `json:"ready,omitempty"`
+	GrantID           string                    `json:"grantId"`
+	Summary           string                    `json:"summary"`
+	Verdict           string                    `json:"verdict"`
+	Commit            string                    `json:"commit,omitempty"`
+	Report            string                    `json:"report,omitempty"`
+	HandoffID         *string                   `json:"handoffId,omitempty"`
+	HandoffVersion    *int                      `json:"handoffVersion,omitempty"`
+	WakeAt            *time.Time                `json:"wakeAt,omitempty"`
+	CheckOpenedAt     *time.Time                `json:"checkOpenedAt,omitempty"`
+	LookID            string                    `json:"lookId,omitempty"`
+	PlanRating        *int                      `json:"planRating,omitempty"`
+	PlanReason        *string                   `json:"planReason,omitempty"`
+	ReturnTo          *int                      `json:"returnTo,omitempty"`
+	FailedTasks       []string                  `json:"failedTasks,omitempty"`
+	MergedPullRequest *retiredMergedPullRequest `json:"mergedPullRequest,omitempty"`
+	Ready             *bool                     `json:"ready,omitempty"`
+}
+
+type retiredMergedPullRequest struct {
+	Repo        string `json:"repo"`
+	Number      int    `json:"number"`
+	MergeCommit string `json:"mergeCommit"`
 }
 
 const readyRetired = "this completion sends ready: true, which at contract 85 and below armed the daemon's merge of the pull request. " +

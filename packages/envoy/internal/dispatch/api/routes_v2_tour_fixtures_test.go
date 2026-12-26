@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -76,6 +78,11 @@ const tourContentWriteInstructions = "Shorten the route probe question."
 
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
+	return newRouteTourTracing(t, nil)
+}
+
+func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
+	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
@@ -96,6 +103,10 @@ func newRouteTour(t *testing.T) *routeTour {
 	)
 	agentStream := agentstream.NewMemory()
 	statements := &statementCounter{}
+	var tracer pgx.QueryTracer = statements
+	if queryTracer != nil {
+		tracer = multitracer.New(statements, queryTracer)
+	}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
@@ -117,7 +128,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
 		admins:                   []string{"alice"},
-		tracer:                   statements,
+		tracer:                   tracer,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,
 	})

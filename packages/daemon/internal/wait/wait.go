@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+const MaxAhead = 24 * time.Hour
+
 var ErrWaiting = errors.New("waiting")
 
 func New(text string) error {

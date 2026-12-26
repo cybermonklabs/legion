@@ -220,28 +220,29 @@ type WorkflowTaskSlot struct {
 }
 
 type WorkflowAttempt struct {
-	ID          string           `json:"id"`
-	Task        string           `json:"task"`
-	TaskKey     string           `json:"task_key"`
-	TeamRun     string           `json:"team_run"`
-	TeamProject string           `json:"team_project"`
-	TeamIssue   string           `json:"team_issue,omitempty"`
-	PlanID      string           `json:"plan_id"`
-	PlanVersion int              `json:"plan_version"`
-	Definition  WorkflowTask     `json:"definition"`
-	RoleType    string           `json:"role_type,omitempty"`
-	Previous    string           `json:"previous_attempt,omitempty"`
-	FixCheck    string           `json:"fix_check,omitempty"`
-	Inputs      []WorkflowInput  `json:"inputs"`
-	Launches    []WorkflowLaunch `json:"launches"`
-	Report      *report.Receipt  `json:"report,omitempty"`
-	Decision    string           `json:"decision,omitempty"`
-	CheckSerial int64            `json:"check_serial,omitempty"`
-	Current     bool             `json:"current"`
-	PassStands  bool             `json:"pass_stands"`
-	Delivered   bool             `json:"delivered"`
-	Independent []string         `json:"independent_for"`
-	Findings    []string         `json:"findings"`
+	ID                string            `json:"id"`
+	Task              string            `json:"task"`
+	TaskKey           string            `json:"task_key"`
+	TeamRun           string            `json:"team_run"`
+	TeamProject       string            `json:"team_project"`
+	TeamIssue         string            `json:"team_issue,omitempty"`
+	PlanID            string            `json:"plan_id"`
+	PlanVersion       int               `json:"plan_version"`
+	Definition        WorkflowTask      `json:"definition"`
+	RoleType          string            `json:"role_type,omitempty"`
+	Previous          string            `json:"previous_attempt,omitempty"`
+	FixCheck          string            `json:"fix_check,omitempty"`
+	Inputs            []WorkflowInput   `json:"inputs"`
+	Launches          []WorkflowLaunch  `json:"launches"`
+	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
+	Report            *report.Receipt   `json:"report,omitempty"`
+	Decision          string            `json:"decision,omitempty"`
+	CheckSerial       int64             `json:"check_serial,omitempty"`
+	Current           bool              `json:"current"`
+	PassStands        bool              `json:"pass_stands"`
+	Delivered         bool              `json:"delivered"`
+	Independent       []string          `json:"independent_for"`
+	Findings          []string          `json:"findings"`
 }
 
 type WorkflowInput struct {
@@ -291,6 +292,37 @@ type WorkflowPull struct {
 	State      string `json:"state"`
 	Base       string `json:"base"`
 	Protected  bool   `json:"protected"`
+}
+
+type PreparedPullCheck struct {
+	Repository string            `json:"repository"`
+	Branch     string            `json:"branch"`
+	Number     int               `json:"number,omitempty"`
+	Head       string            `json:"head,omitempty"`
+	Task       string            `json:"task"`
+	Generation uint64            `json:"generation"`
+	Attempt    int               `json:"attempt"`
+	Inputs     map[string]string `json:"inputs"`
+}
+
+type PreparedPull struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Branch     string `json:"branch"`
+	Head       string `json:"head"`
+	Base       string `json:"base_ref"`
+}
+
+type PreparedPullAnswer struct {
+	Reason                     string        `json:"reason,omitempty"`
+	Pull                       *PreparedPull `json:"pull,omitempty"`
+	PreparedPlacementSupported bool          `json:"prepared_placement_supported,omitempty"`
+}
+
+func (c *HTTPClient) CheckPreparedPull(ctx context.Context, issue string, check PreparedPullCheck) (PreparedPullAnswer, error) {
+	var answer PreparedPullAnswer
+	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/workflow/prepared-pull-check", check, &answer)
+	return answer, err
 }
 
 type WorkflowDefect struct {

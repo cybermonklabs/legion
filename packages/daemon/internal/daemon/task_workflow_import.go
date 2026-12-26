@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -46,11 +49,14 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		if input.Plan != nil {
 			input.Plan.ProductionCheckRole = new(w.productionCheckRole())
 		}
+		if err := w.keepPreparedTaskBranches(ctx, issue, team, &stage, &input); err != nil {
+			return err
+		}
 		body, err := json.Marshal(input)
 		if err != nil {
 			return err
 		}
-		stage.Payload, err = store.KeepTaskWorkflowImport(ctx, w.pool, issue, stage.ID, body)
+		stage.Payload, err = store.KeepTaskWorkflowImport(ctx, w.pool, issue, stage, body)
 		if err != nil {
 			return err
 		}
@@ -74,6 +80,9 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		}
 		if receipt.ID != stage.ID || receipt.Plan != planID {
 			return fmt.Errorf("Dispatch returned another import receipt for %s", issue)
+		}
+		if err := w.verifyImportedPreparedPlacements(ctx, issue, input); err != nil {
+			return err
 		}
 		receiptBody, err = json.Marshal(receipt)
 		if err != nil {
@@ -204,17 +213,20 @@ type legacyTaskWorkflow struct {
 }
 
 type legacyTaskPhaseReport struct {
-	Task        string     `json:"step_task"`
-	Place       int        `json:"step_place"`
-	Claim       string     `json:"claim"`
-	Commit      string     `json:"handoff_commit"`
-	Handoff     string     `json:"handoff_record"`
-	Version     int        `json:"handoff_version"`
-	Body        string     `json:"handoff_report"`
-	Session     string     `json:"handoff_session"`
-	Summary     string     `json:"summary"`
-	Verdict     string     `json:"verdict"`
-	CompletedAt *time.Time `json:"completed_at"`
+	Task        string                 `json:"step_task"`
+	Place       int                    `json:"step_place"`
+	Claim       string                 `json:"claim"`
+	Role        string                 `json:"role"`
+	Entry       int64                  `json:"entry"`
+	Commit      string                 `json:"handoff_commit"`
+	Handoff     string                 `json:"handoff_record"`
+	Version     int                    `json:"handoff_version"`
+	Body        string                 `json:"handoff_report"`
+	Session     string                 `json:"handoff_session"`
+	Summary     string                 `json:"summary"`
+	Verdict     string                 `json:"verdict"`
+	CompletedAt *time.Time             `json:"completed_at"`
+	Decision    *record.ReviewDecision `json:"decision"`
 }
 
 type legacyTaskDefinition struct {
@@ -355,6 +367,9 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		attempt.Report, attempt.Decision = legacyResult(issue, attempt, run)
 		if attempt.Report == nil && run.State == "open" {
 			attempt.Report, attempt.Decision = source.partialGroupReport(issue, run, attempt)
+			if attempt.Report == nil && attempt.Current && run.Generation == stage.Generation {
+				source.keepApprovedReview(issue, task, run, &attempt)
+			}
 		}
 		if run.Wait != nil && run.Wait.EndedAt == nil && serves {
 			input.Waits = append(input.Waits, dispatch.TaskImportWait{
@@ -437,7 +452,7 @@ func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun
 	return check.StartCommit != "" && check.StartCommit == cmp.Or(input.EndCommit, input.Record.EndCommit)
 }
 
-func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition, run store.LegacyTaskRun, bindings []store.LegacyTaskBinding, serving store.LegacyTaskBinding) []dispatch.TaskImportLaunch {
+func (s legacyTaskWorkflow) placement(issue string, task legacyTaskDefinition, run store.LegacyTaskRun) *report.Placement {
 	place := &report.Placement{Workspace: "issue", PlaceKey: run.Branch,
 		Repository: cmp.Or(run.PRRepo, s.Issue.GitHubRepo, s.Issue.Repo), Revision: run.StartCommit, PullRequest: run.PRNumber}
 	if run.Branch != "" && run.Branch != claim.IssueBranch(issue) {
@@ -446,6 +461,11 @@ func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition
 	if place.PlaceKey == "" {
 		place.PlaceKey = importedTaskKey(task.WorkflowTask)
 	}
+	return place
+}
+
+func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition, run store.LegacyTaskRun, bindings []store.LegacyTaskBinding, serving store.LegacyTaskBinding) []dispatch.TaskImportLaunch {
+	place := s.placement(issue, task, run)
 	var launches []dispatch.TaskImportLaunch
 	for _, b := range bindings {
 		if b.Run == id && b.Given && b.Claim == run.Claim && b.ID != serving.ID {
@@ -505,6 +525,54 @@ func (s legacyTaskWorkflow) partialGroupReport(issue string, run store.LegacyTas
 		}
 	}
 	return nil, ""
+}
+
+func (s legacyTaskWorkflow) keepApprovedReview(issue string, task legacyTaskDefinition, run store.LegacyTaskRun, attempt *dispatch.TaskImportAttempt) {
+	if run.Kind != "step" || run.Role != "reviewer" || run.StartedAt == nil || run.Entry <= 0 ||
+		run.PRRepo == "" || run.PRNumber <= 0 || !commitid.Valid(run.StartCommit) ||
+		!strings.EqualFold(run.PRRepo, cmp.Or(s.Issue.GitHubRepo, s.Issue.Repo)) {
+		return
+	}
+	for _, p := range s.Phases {
+		if p.Role != run.Role || p.Task != run.Task || p.Place != run.Place || p.Claim != run.Claim ||
+			p.CompletedAt == nil || p.CompletedAt.Before(*run.StartedAt) || p.Handoff == "" ||
+			p.Version <= 0 || p.Session == "" || p.Body == "" || p.Verdict != "" || p.Commit != run.StartCommit {
+			continue
+		}
+		if p.Entry != run.Entry && (p.Entry != 0 || slices.ContainsFunc(s.Runs, func(other store.LegacyTaskRun) bool {
+			return other.Starts > 0 && other.Generation == run.Generation && other.Task == run.Task &&
+				other.Kind == run.Kind && other.Place == run.Place && other.ID(issue) != attempt.ID
+		})) {
+			continue
+		}
+		d := p.Decision
+		if d == nil || d.State != "approved" || d.Refused != "" || d.ReviewID <= 0 || d.Head != p.Commit ||
+			d.PullRequest == nil || !strings.EqualFold(d.PullRequest.Repo, run.PRRepo) || d.PullRequest.Number != run.PRNumber {
+			return
+		}
+		if len(attempt.Launches) == 0 {
+			attempt.Launches = append(attempt.Launches, dispatch.TaskImportLaunch{
+				BindingID: importUUID(attempt.ID, "legacy report"),
+				WorkflowLaunch: dispatch.WorkflowLaunch{
+					Number: 1, Session: p.Session, Retired: true, Agent: run.Claim, Placement: s.placement(issue, task, run),
+				},
+			})
+		}
+		for i := len(attempt.Launches) - 1; i >= 0; i-- {
+			launch := attempt.Launches[i]
+			if launch.Session == p.Session {
+				attempt.LegacyReviewID = d.ReviewID
+				attempt.Report = &report.Receipt{
+					ID: importUUID(attempt.ID, "settled report"), Issue: issue, Run: attempt.ID, Launch: launch.Number,
+					Session: p.Session, HandoffID: p.Handoff, HandoffVersion: p.Version, Status: report.Historical,
+					Facts: report.Facts{Summary: p.Summary, Body: p.Body, Verdict: "pass", Commit: p.Commit,
+						PullRequest: &report.ResultPullRequest{Repository: run.PRRepo, Number: run.PRNumber}},
+				}
+				return
+			}
+		}
+		return
+	}
 }
 
 func legacyResult(issue string, attempt dispatch.TaskImportAttempt, run store.LegacyTaskRun) (*report.Receipt, string) {

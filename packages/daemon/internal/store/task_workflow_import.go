@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -13,11 +14,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var ErrRetainedTaskInput = errors.New("the retained task input cannot be identified")
 var ErrLegacyTaskReportChanged = errors.New("the original launch already has different report facts")
 var ErrLegacyTaskReportNotCurrent = errors.New("the claim no longer serves the imported launch")
+var ErrTaskWorkflowImportSourceChanged = errors.New("the retained task workflow changed before the import was sealed")
 
 type InvalidLegacyTaskReport struct {
 	Refusal *report.Refusal
@@ -28,12 +31,13 @@ func (e *InvalidLegacyTaskReport) Error() string { return e.Refusal.Message }
 var legacyStepNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
 
 type TaskWorkflowImportStage struct {
-	ID         string
-	Generation int64
-	Tasks      json.RawMessage
-	Legacy     json.RawMessage
-	Payload    json.RawMessage
-	Imported   bool
+	ID            string
+	Generation    int64
+	Tasks         json.RawMessage
+	Legacy        json.RawMessage
+	PreparedBasis json.RawMessage
+	Payload       json.RawMessage
+	Imported      bool
 }
 
 type LegacyTaskRun struct {
@@ -334,12 +338,51 @@ func ReserveImportedTaskTeam(ctx context.Context, pool TxPool, issue string) (st
 	return team, err
 }
 
-func KeepTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, payload json.RawMessage) (json.RawMessage, error) {
+func KeepTaskWorkflowImport(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, payload json.RawMessage) (json.RawMessage, error) {
 	var kept json.RawMessage
-	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `update task_workflow_imports set payload = coalesce(payload, $3::jsonb)
-			where issue = $1 and import_id = $2::uuid returning payload`, issue, id, payload).Scan(&kept)
-	})
+	seal := func(ctx context.Context, tx pgx.Tx) error {
+		kept = nil
+		if len(stage.PreparedBasis) != 0 {
+			if err := tx.QueryRow(ctx, `select payload from task_workflow_imports
+				where issue = $1 and import_id = $2::uuid for update`, issue, stage.ID).Scan(&kept); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrTaskWorkflowImportSourceChanged
+				}
+				return err
+			}
+			if kept != nil {
+				return nil
+			}
+			current, err := readTaskImportPreparedBasis(ctx, tx, issue, stage.Generation, true)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(current, stage.PreparedBasis) {
+				return fmt.Errorf("%w: stale_inputs for %s", ErrTaskWorkflowImportSourceChanged, issue)
+			}
+		}
+		err := tx.QueryRow(ctx, `update task_workflow_imports set payload = coalesce(payload, $3::jsonb)
+			where issue = $1 and import_id = $2::uuid and
+				(payload is not null or (legacy = $4::jsonb and tasks = $5::jsonb and generation = $6))
+			returning payload`, issue, stage.ID, payload, stage.Legacy, stage.Tasks, stage.Generation).Scan(&kept)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskWorkflowImportSourceChanged
+		}
+		return err
+	}
+	if len(stage.PreparedBasis) == 0 {
+		err := Transact(ctx, pool, seal)
+		return kept, err
+	}
+	var basis struct {
+		Issue struct {
+			Tree string `json:"tree"`
+		} `json:"issue"`
+	}
+	if err := json.Unmarshal(stage.PreparedBasis, &basis); err != nil || basis.Issue.Tree == "" {
+		return nil, ErrTaskWorkflowImportSourceChanged
+	}
+	err := TransactScoped(ctx, pool, "seal the prepared task import under its legacy tree", treelock.ForTrees(basis.Issue.Tree), seal)
 	return kept, err
 }
 

@@ -50,8 +50,6 @@ type Config struct {
 	NoteUnread           func(key, resolved string)
 	HearRepository       func(ctx context.Context, repo string)
 	FollowIssue          func(key string)
-	HeadContains         func(ctx context.Context, repo, head string, inputs map[string]string) (bool, error)
-	OpenPullRequestOn    func(ctx context.Context, repo, branch string) (*record.PullRequest, error)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
@@ -202,8 +200,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closeRoot(ctx, tx, fact)
 	case intake.TaskStopped:
 		return e.taskStopped(ctx, tx, fact)
-	case intake.PlanGiven:
-		return e.planGiven(ctx, tx, fact)
 	case intake.LingerExpired:
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:

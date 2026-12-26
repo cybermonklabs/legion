@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -788,7 +788,13 @@ func TestClaimOwedNamesTheSameWorkByOneWorkIDAndItsReplacementByAnother(t *testi
 		if again := reviewer.owedWorkID(t, work); again != first {
 			t.Fatalf("a second answer on entry 1 names the workId %q, want the first answer's %q", again, first)
 		}
-		turnOfItsOwn(t, reviewer)
+		machine := machineOf(t, reviewer)
+		if err := machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: reviewer.token}); err != nil {
+			t.Fatalf("end the turn of %s: %v", reviewer.token, err)
+		}
+		if err := machine.Handle(t.Context(), supervise.StreamTurnStart{Claim: reviewer.token}); err != nil {
+			t.Fatalf("start a turn of %s's own: %v", reviewer.token, err)
+		}
 		if later := reviewer.owedWorkID(t, work); later != first {
 			t.Fatalf("an answer after a turn of the reviewer's own names the workId %q, want entry 1's %q", later, first)
 		}

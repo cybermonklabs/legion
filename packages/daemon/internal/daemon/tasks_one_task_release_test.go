@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -94,7 +95,7 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r.resumedInItsSession(claim.RoleArchitect)
 			r.meet(tc.left.role())
 			r.resumedInItsSession(tc.left.role())
-			r.walkOn(nil)
+			r.nextStep("the first resumed step of " + r.key)
 			r.wentOnFromItsStep()
 		})
 	}

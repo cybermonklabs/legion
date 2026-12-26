@@ -178,13 +178,14 @@ type PlanTask struct {
 	StepWaitSince     *time.Time
 	AgentWaitEffect   int64
 	WaitedStart
-	PassedHead    string
-	JoinedHead    string
-	JoinedInputs  map[string]string
-	JoinReported  []int
-	JoinReturnTo  int
-	EndedUnmerged bool
-	VerifyingOver bool
+	PassedHead         string
+	JoinedHead         string
+	JoinedInputs       map[string]string
+	LegacyJoinEvidence string
+	JoinReported       []int
+	JoinReturnTo       int
+	EndedUnmerged      bool
+	VerifyingOver      bool
 }
 
 type WaitedStart struct {
@@ -1066,7 +1067,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.block_id,
-	plan_tasks.start_fresh, plan_tasks.ended_unmerged, plan_tasks.verifying_over`
+	plan_tasks.start_fresh, plan_tasks.ended_unmerged, plan_tasks.verifying_over, plan_tasks.legacy_join_evidence`
 
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 	defer rows.Close()
@@ -1107,7 +1108,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
 		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.BlockID, &task.StartFresh,
-		&task.EndedUnmerged, &task.VerifyingOver}
+		&task.EndedUnmerged, &task.VerifyingOver, &task.LegacyJoinEvidence}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {

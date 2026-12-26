@@ -65,7 +65,7 @@ func TaskPullAttributedTo(ctx context.Context, tx pgx.Tx, head PullRequestHead, 
 	if err != nil {
 		return false, err
 	}
-	if attributed.commitMessagesCanDecide() && check.facts.CommitMessages == nil && check.facts.commits == nil {
+	if attributed.commitMessagesCanDecide() && check.facts.CommitMessages == nil {
 		return false, nil
 	}
 	return attributed.complete && attributed.issueKey != nil && *attributed.issueKey == issue, nil

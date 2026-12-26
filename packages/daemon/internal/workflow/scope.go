@@ -254,6 +254,15 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 	return mergingScopeOn(issue, stored)
 }
 
+func pullRequestScope(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (TaskScope, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return noPlanScope(issue), err
+	}
+	s, err := pullRequestScopeIn(issue, stored, pr)
+	return scopeWithRunResult(ctx, store, tx, s, err)
+}
+
 func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, error) {
 	if stored == nil {
 		return noPlanScope(issue), nil

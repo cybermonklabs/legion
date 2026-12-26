@@ -37,6 +37,8 @@ type TaskPullHead struct {
 	Repository, Head, Branch, Issue, Author string
 	EventAt, FactsAt                        *time.Time
 	InRepository                            *bool
+	State                                   string
+	AttributionComplete, Ambiguous          bool
 }
 
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
@@ -46,11 +48,15 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+taskPullRepositoryProof+`,
 		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
 		         where lower(d.repo) = lower(h.repo) and d.number = h.number
-		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), '')
+		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
+		       h.state, h.attribution_complete,
+		       exists (select from pull_request_heads other
+		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo)
 		from pull_request_heads h`+taskPullRepositoryJoins+`
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
-		repository, number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue, &current.EventAt, &current.FactsAt, &current.InRepository, &current.Author)
+		strings.ToLower(repository), number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue,
+		&current.EventAt, &current.FactsAt, &current.InRepository, &current.Author, &current.State, &current.AttributionComplete, &current.Ambiguous)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}

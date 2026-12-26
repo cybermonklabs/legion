@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -126,6 +127,23 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"store Store.RecordPodRelease": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: "TEST", Issue: "TEST-1", Release: 1})
 			return err
+		},
+		"store Store.ReserveOutsideTaskTake": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := st.ReserveOutsideTaskTake(ctx, "TEST-1", "1838b1a0-a04d-41ac-be15-e63e83b4ddc2", "TEST-2", "work", 1, "{}")
+			return err
+		},
+		"store Store.RecordTaskTake": func(ctx context.Context, tx pgx.Tx) error {
+			return st.RecordTaskTake(ctx, store.SavedTaskTake{}, "ca8109f9-e2cb-4c0f-8afc-7f97c69f6db4")
+		},
+		"store Store.RecordObservedTaskExit": func(ctx context.Context, tx pgx.Tx) error {
+			const worker claim.Token = "legion-test-test-1-implementer"
+			locator := runtime.Locator{Claim: worker, Incarnation: "process-1"}
+			saved := store.SavedTaskLaunch{
+				TaskLaunch:      claim.TaskLaunch{Issue: "TEST-1", Task: "work", Attempt: "ca8109f9-e2cb-4c0f-8afc-7f97c69f6db4", Launch: 1},
+				TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "1838b1a0-a04d-41ac-be15-e63e83b4ddc2", BindingID: "661fa840-f80a-4aae-bafe-8a01ed242544"},
+				Claim:           worker, ProcessGeneration: 1, ProcessLocator: &locator,
+			}
+			return st.RecordObservedTaskExit(ctx, saved, runtime.Observation{Locator: locator, Kind: runtime.Gone, At: time.Now()})
 		},
 		"store Store.Pause": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.Pause(ctx, store.PauseRequest{Project: "TEST", By: store.PauseActor{Kind: store.PauseByOperator},

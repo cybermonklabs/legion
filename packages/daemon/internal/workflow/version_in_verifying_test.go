@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,7 +29,7 @@ func readyChild(t *testing.T, at phase.Phase) *waitRig {
 	}
 	approvedGate(t, rig, waitChild)
 	if at == phase.Verifying {
-		rig.mergeChild()
+		takeMergeIssue(t, rig.pool, rig.engine, waitChild, waitRepo, waitChildNumber, waitChildMerge, headTwo)
 	}
 	if child := rig.issue(waitChild); child.Phase != at {
 		t.Fatalf("setup: %s stands in %s, want %s", waitChild, child.Phase, at)
@@ -54,6 +53,36 @@ func readyChild(t *testing.T, at phase.Phase) *waitRig {
 		return record.NewStore().PutPlan(t.Context(), tx, v, tasks, steps)
 	})
 	return rig
+}
+
+func approvedGate(t *testing.T, rig *waitRig, issue string) {
+	t.Helper()
+	seedGate(t, rig.pool, record.DesignGate{Issue: issue, Step: record.DesignStepSpec, ArtifactID: "spec-" + issue,
+		LatestVersion: 2, ApprovedVersion: new(2)})
+}
+
+func rootMergingBesideTasks(t *testing.T, siblings []planTask, needs []string) (*waitRig, uint64) {
+	t.Helper()
+	pool := attestationPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Merging)
+	rig := &waitRig{t: t, pool: pool, now: stepClock, engine: engine, apply: applyFacts(t, pool, engine)}
+	place := record.TaskPlace{Kind: record.PlaceMerge}
+	merge := planTask{id: "m", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
+		needs: needs, state: record.TaskRunning, place: place}
+	seedTasks(t, pool, root.Key, root.Generation, append([]planTask{merge}, siblings...)...)
+	seedTaskBranch(t, pool, root.Key, "m", claim.IssueBranch(root.Key))
+	for _, task := range siblings {
+		seedTaskBranch(t, pool, root.Key, task.id, claim.IssueBranch(root.Key)+"."+task.id)
+		seedRunAt(t, pool, root.Key, root.Generation, stepPlace(1).StepPlace(task.id), agentClaim(t, root.Key, task.agents[0]),
+			record.RunEntry{Entry: 1}, stepClock, task.state == record.TaskRunning)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true)
+	})
+	assertAttestationRun(t, pool, root.Key, root.Generation)
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "m", record.TaskRunning, place)
+	return rig, root.Generation
 }
 
 type xStarts struct {
@@ -182,7 +211,7 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 
 func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 	t.Helper()
-	rig, _, gen := walkedMergeBesideTasks(t, []planTask{
+	rig, gen := rootMergingBesideTasks(t, []planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 	}, []string{"t"})
@@ -194,7 +223,7 @@ func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 		return store.PutAttestation(ctx, tx, record.Attestation{Issue: waitRoot, Generation: gen, Task: "a", Attester: "t",
 			Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-t", Verdict: "pass"})
 	})
-	mergeOwnPullRequest(rig)
+	takeMergeIssue(t, rig.pool, rig.engine, waitRoot, waitRepo, waitRootNumber, waitRootMerge, headOne)
 	if addsX {
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error { return putVersionAddingSink(t, tx, gen) })
 	}
@@ -207,7 +236,7 @@ func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 
 func rootBesideTesterAddingLostX(t *testing.T, merged bool) (*waitRig, uint64) {
 	t.Helper()
-	rig, _, gen := walkedMergeBesideTasks(t, []planTask{
+	rig, gen := rootMergingBesideTasks(t, []planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 	}, []string{"t"})
@@ -215,7 +244,7 @@ func rootBesideTesterAddingLostX(t *testing.T, merged bool) (*waitRig, uint64) {
 		t.Fatalf("setup: the deployment lists %s, want x's model unavailable", lostSinkModel)
 	}
 	if merged {
-		mergeOwnPullRequest(rig)
+		takeMergeIssue(t, rig.pool, rig.engine, waitRoot, waitRepo, waitRootNumber, waitRootMerge, headOne)
 	}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error { return putVersionAddingLostSink(t, tx, gen) })
 	root := rig.issue(waitRoot)
@@ -438,29 +467,12 @@ func endedChildChange(t *testing.T) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
-	rig.seedChild(waitChild, phase.Merging, "retro")
+	parent := waitRoot
+	seedAt(t, rig.pool, record.Issue{Key: waitChild, Tree: parent, Parent: &parent, Project: "LEGION", Repo: waitRepo,
+		GitHubRepo: waitRepo, DefaultBranch: "main", Title: waitChild, Rank: "V", Status: "todo", DispatchStatus: "todo", LastDispatchSeq: 1,
+		Generation: changeGeneration, NextChange: changeGeneration, NextChanges: 1}, phase.Admitted)
 	approvedGate(t, rig, waitChild)
-	rig.mergeChild()
-	defect := rig.seedDefect(waitChild, "The page is blank after a save.")
-	rig.now = waitMergedAt.Add(2 * time.Hour)
-	rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-	rig.started(waitChild, changeGeneration, 1)
-	mustTake(t, "the change's plan", rig.fact(ownersPlan(t, waitChild, changeGeneration, 1, givenTask(t, "Fix the widget.", "implementer", "reviewer"))))
-	firstStep(t, rig.pool, rig.engine, waitChild)
-	rig.ranOut(waitChild, "close_read")
-	rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-child", waitLaterMerge)))
-	rig.withdraw(waitChild, defect, "same as the merged fix")
-	if reads := issueOutboxOf(t, rig.pool, waitChild, "close_read"); len(reads) == 1 && !reads[0].nextAt.After(rig.now) {
-		rig.ranOut(waitChild, "close_read")
-		rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-	}
-	ended := rig.issue(waitChild)
-	a := tasksOf(t, rig.pool, rig.engine, waitChild)["a"]
-	if ended.Phase != phase.Verifying || ended.NextChange != 0 || ended.Generation != changeGeneration || a.State != record.TaskDone ||
-		a.PassedHead != "" {
-		t.Fatalf("setup: the child's change did not end as endChange ends it: %s in %s at generation %d with change %d open, a %s at passed head %q",
-			waitChild, ended.Phase, ended.Generation, ended.NextChange, a.State, a.PassedHead)
-	}
+	seedEndedChangePlan(t, rig, waitChild)
 	return rig
 }
 
@@ -471,29 +483,17 @@ func closeTree(t *testing.T, rig *waitRig) {
 	execSQL(t, rig.pool, "delete from tree_lifecycles where tree = $1", waitRoot)
 }
 
-// While an issue verifies after a next change that ended with no pull request, its verifying stands
-// over the change's task, and no version starts a task in it, whatever task the version makes the
-// plan's sink. The child's change ended (endedChildChange), and its tree then stops running (its
-// root done, the tree closed), so a request for new work on the child is kept for the judge of its
-// close. The owner's version 2 keeps a and adds x, which needs a: it is taken, its request kept, and
-// x waits at no act. Version 3 changes only x's text: it is taken and written, and x still waits at
-// no act, with no start and no join of it queued; the child stays in verifying at changeGeneration.
-//
-// The fault it catches is a verifying read only from the plan's sink: once version 2 made x the
-// sink, no task of the ended change reads as verifying (a has no merged pull request and stands at
-// its step, not its merge), and version 3 starts x at the generation whose change ended.
-func TestAVersionOverAKeptRequestAfterAnEndedChangeStartsNothing(t *testing.T) {
+// The finished task remains the one that verifies when a newer plan adds a waiting sink.
+func TestAVersionAfterAnEndedChangeStartsNothingWhileVerifying(t *testing.T) {
 	t.Parallel()
 	rig := endedChildChange(t)
 	closeTree(t, rig)
 	x := givenTask(t, "Do x.", "implementer")
 	x.ID, x.Needs = "x", []string{"a"}
 	kept := rig.fact(ownersPlan(t, waitChild, changeGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
-	requests := rig.requests(waitChild)
 	waiting, _ := planOf(t, rig, waitChild, changeGeneration).TaskOf("x")
-	if kept.Refusal != nil || len(requests) != 1 || requests[0].carriedBy != 0 || waiting.State != record.TaskWaiting {
-		t.Fatalf("version 2 over the ended change in a tree that is not live = %+v, requests %+v, x %s; want it taken, its request kept and x waiting",
-			kept.Refusal, requests, waiting.State)
+	if kept.Refusal != nil || waiting.State != record.TaskWaiting {
+		t.Fatalf("version 2 after the ended change = %+v, x %s; want it taken and x waiting", kept.Refusal, waiting.State)
 	}
 	x = givenTask(t, "Do x well.", "implementer")
 	x.ID, x.Needs = "x", []string{"a"}
@@ -508,22 +508,13 @@ func TestAVersionOverAKeptRequestAfterAnEndedChangeStartsNothing(t *testing.T) {
 	}
 	if after.Phase != phase.Verifying || after.Generation != changeGeneration || got.State != record.TaskWaiting || got.Place.Started() ||
 		len(joins) > 0 || starts > 0 {
-		t.Errorf("version 3 over the kept request left %s in %s at generation %d and x %s at %+v with %d joins and %d starts; want the child verifying and x waiting at no act, nothing started",
+		t.Errorf("version 3 after the ended change left %s in %s at generation %d and x %s at %+v with %d joins and %d starts; want the child verifying and x waiting at no act, nothing started",
 			waitChild, after.Phase, after.Generation, got.State, got.Place, len(joins), starts)
 	}
 }
 
-// While m, the merge task, verifies, nothing re-attests, also once a version made another task the
-// plan's sink. The run attests; m walks to its merge (walkedMergeBesideTasks) beside a, passed, and
-// t, a passed tester of a joined at head-a, and a person's merge of m's own pull request takes the
-// issue into verifying. The plan then holds version 3, as a version kept while the issue verifies
-// writes it: x, waiting at no act, needs m, so x is the plan's sink. a's passed head moves, so t's
-// join is stale, and a fact runs the settle. t stays passed, waiting for the verifying, with no join
-// asked, and the loader reads m as verifying. The control: the same settle with no version 3 holds
-// t the same way.
-//
-// The fault it catches is a loader that reads the verifying over the plan's sink alone: with x the
-// sink, m reads done, no task verifies, and the settle rejoins t while the issue verifies.
+// The merge task holds a passed tester even after a newer plan gives it a different sink.
+// Both arms stale the tester's join at a's new head and settle the recorded state.
 func TestAVersionThatMovesTheSinkKeepsTheVerifyingHold(t *testing.T) {
 	t.Parallel()
 	for _, moved := range []bool{true, false} {
@@ -533,7 +524,7 @@ func TestAVersionThatMovesTheSinkKeepsTheVerifyingHold(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig, _, gen := walkedMergeBesideTasks(t, []planTask{
+			rig, gen := rootMergingBesideTasks(t, []planTask{
 				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 			}, []string{"t"})
@@ -545,7 +536,7 @@ func TestAVersionThatMovesTheSinkKeepsTheVerifyingHold(t *testing.T) {
 				return store.PutAttestation(ctx, tx, record.Attestation{Issue: waitRoot, Generation: gen, Task: "a", Attester: "t",
 					Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-t", Verdict: "pass"})
 			})
-			mergeOwnPullRequest(rig)
+			takeMergeIssue(t, rig.pool, rig.engine, waitRoot, waitRepo, waitRootNumber, waitRootMerge, headOne)
 			if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
 				t.Fatalf("setup: after the merge of m's own pull request the issue's own state = %q, want verifying", issue.OwnState)
 			}
@@ -555,7 +546,7 @@ func TestAVersionThatMovesTheSinkKeepsTheVerifyingHold(t *testing.T) {
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				return record.NewStore().SetPassedHead(t.Context(), tx, waitRoot, gen, "a", "head-a2")
 			})
-			settleFact(t, rig)
+			settleOnce(t, rig.pool, rig.engine, waitRoot)
 
 			stored, loaded := tasksOf(t, rig.pool, rig.engine, waitRoot)["t"], loadedTasks(t, rig)
 			t.Logf("after the settle: stored t = %s waiting for %q; loaded m = %s; joins of t %v", stored.State, stored.StepWait, loaded["m"].State,

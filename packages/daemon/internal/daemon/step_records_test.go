@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testrollback"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (

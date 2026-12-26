@@ -1,108 +1,65 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-type sessionDoorCase struct {
-	name   string
-	child  func(*testing.T) *waitRig
-	back   string
-	stands func(*testing.T, *waitRig)
-}
-
-var sessionDoorCases = []sessionDoorCase{
-	{name: "in verifying", child: mergedChildWithPassingChecks, back: "testing",
-		stands: func(t *testing.T, rig *waitRig) { closedOnChecks(t, rig, waitChild) }},
-	{name: "on its next change", child: childOnItsNextChange, back: "todo",
-		stands: func(_ *testing.T, rig *waitRig) { rig.started(waitChild, changeGeneration, 1) }},
-}
-
-func TestASessionsBacklogIceboxOrTriageOfAMergedChildIsSetBackAndJudged(t *testing.T) {
+func TestASessionsDispatchMoveTakesAMergedChildOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
-	for _, at := range sessionDoorCases {
-		for _, status := range []string{"backlog", "icebox", "triage"} {
-			t.Run(at.name+", "+status, func(t *testing.T) {
-				rig := at.child(t)
-				rig.fact(sessionStatusOfChild(rig, status, "session-architect"))
-				setBackOver(t, rig, at.back, status)
-				at.stands(t, rig)
-				toldOnce(t, rig, waitRoot, "The daemon set your "+status+" on "+waitChild+" back.")
+	for _, at := range []struct {
+		name       string
+		phase      phase.Phase
+		status     string
+		generation uint64
+		nextChange uint64
+	}{
+		{name: "in verifying", phase: phase.Verifying, status: "testing", generation: waitGeneration},
+		{name: "on its next change", phase: phase.Implementing, status: "in_progress", generation: changeGeneration, nextChange: changeGeneration},
+	} {
+		for _, move := range []struct {
+			status, session, kind, op string
+			notice                    record.NoticeKind
+		}{
+			{"backlog", "session-architect", "issue.updated", "suspend", "child-status"},
+			{"icebox", "session-architect", "issue.updated", "suspend", "child-status"},
+			{"triage", "session-architect", "issue.updated", "suspend", "child-status"},
+			{"done", "session-stranger", "issue.closed", "issue_close", "child-closed"},
+		} {
+			t.Run(at.name+", "+move.status, func(t *testing.T) {
+				rig := newWaitRig(t, "")
+				rig.seedRoot(phase.Implementing, "in_progress")
+				seedArchitectClaim(t, rig.pool, waitRoot)
+				merge := record.Merge{Number: waitChildNumber, Head: headTwo, SHA: waitChildMerge,
+					Base: "main", Repo: waitRepo, MergedAt: waitMergedAt}
+				seedAt(t, rig.pool, record.Issue{Key: waitChild, Tree: waitRoot, Parent: new(waitRoot), Project: "LEGION",
+					Title: waitChild, Rank: "V", Repo: waitRepo, GitHubRepo: waitRepo, DefaultBranch: "main", LastDispatchSeq: 1,
+					Generation: at.generation, NextChange: at.nextChange, Status: at.status, DispatchStatus: at.status, Merge: merge}, at.phase)
+				seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitChild, Repo: waitRepo,
+					Number: waitChildNumber, Branch: "legion/" + waitChild, Base: "main", HeadSHA: headTwo,
+					MergeSHA: waitChildMerge, MergedAt: waitMergedAt, Failing: []string{}})
+				rig.stands(waitChild, at.phase, at.status)
+				mustTake(t, "the session's Dispatch move", rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: move.kind,
+					Status: move.status, Title: waitChild, Parent: waitRoot, Rank: "V", ResolvedRepo: waitRepo,
+					ActorSession: move.session, StatusChanged: true}))
+
+				if child := rig.issue(waitChild); child.Phase != phase.Done || move.status == "done" && child.Status != "done" {
+					t.Errorf("the child's move to %s left it in %s with status %s, want it out of the workflow", move.status, child.Phase, child.Status)
+				}
+				rig.stands(waitRoot, phase.Implementing, "in_progress")
+				if writes := queuedStatusRows(t, rig.pool, waitChild); len(writes) != 0 {
+					t.Errorf("Dispatch had already moved the child to %s, but the daemon queued status writes %+v", move.status, writes)
+				}
+				if got := superviseRowsOf(t, rig.pool, waitChild, move.op); len(got) == 0 {
+					t.Errorf("the child's move to %s queued no %s requests", move.status, move.op)
+				}
+				if got := noticesOfKind(t, rig.pool, waitChild, move.notice); len(got) != 1 || got[0].Reason != waitChild+" is "+move.status {
+					t.Errorf("the child's move to %s queued %s notices %+v, want one naming the move", move.status, move.notice, got)
+				}
 			})
 		}
-	}
-}
-
-func TestTheDoneOfASessionWithNoClaimOfTheTreeIsSetBackAndJudged(t *testing.T) {
-	t.Parallel()
-	for _, at := range sessionDoorCases {
-		t.Run(at.name, func(t *testing.T) {
-			rig := at.child(t)
-			rig.fact(sessionStatusOfChild(rig, "done", "session-stranger"))
-			setBackOver(t, rig, at.back, "done")
-			at.stands(t, rig)
-			toldOnce(t, rig, waitChild, "Session session-stranger set "+waitChild+" to done, and the daemon set it back.")
-		})
-	}
-}
-
-func mergedChildWithPassingChecks(t *testing.T) *waitRig {
-	t.Helper()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Implementing, "in_progress")
-	rig.seedChild(waitChild, phase.Merging, "retro")
-	seedArchitectClaim(t, rig.pool, waitRoot)
-	rig.mergeChild()
-	holdsItsWait(t, rig, waitChild)
-	readStampedAfter(t, rig, waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-	return rig
-}
-
-func childOnItsNextChange(t *testing.T) *waitRig {
-	t.Helper()
-	rig := newWaitRig(t, "")
-	mergedChild(t, rig)
-	seedArchitectClaim(t, rig.pool, waitRoot)
-	approvedGate(t, rig, waitChild)
-	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
-	rig.started(waitChild, changeGeneration, 1)
-	return rig
-}
-
-func sessionStatusOfChild(rig *waitRig, status, session string) intake.DispatchIssue {
-	kind := "issue.updated"
-	if status == "done" {
-		kind = "issue.closed"
-	}
-	return intake.DispatchIssue{Key: waitChild, Seq: rig.issue(waitChild).LastDispatchSeq + 1, Type: kind, Status: status, Title: waitChild, Parent: waitRoot,
-		Rank: "V", ResolvedRepo: waitRepo, ActorSession: session, StatusChanged: true}
-}
-
-func setBackOver(t *testing.T, rig *waitRig, back, status string) {
-	t.Helper()
-	var writes int
-	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
-		and payload->>'status' = $2 and payload->>'observedStatus' = $3`, waitChild, back, status).Scan(&writes); err != nil {
-		t.Fatalf("count %s's %s writes over %s: %v", waitChild, back, status, err)
-	}
-	if writes != 1 {
-		t.Fatalf("%s's %s writes over the session's %s = %d, want the one that sets it back", waitChild, back, status, writes)
-	}
-}
-
-func toldOnce(t *testing.T, rig *waitRig, issue, want string) {
-	t.Helper()
-	var told int
-	for _, notice := range noticesOfKind(t, rig.pool, issue, "close-waits") {
-		if strings.HasPrefix(notice.Reason, want) {
-			told++
-		}
-	}
-	if told != 1 {
-		t.Fatalf("%s's close-waits notices that say %q = %d, want one", issue, want, told)
 	}
 }

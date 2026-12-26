@@ -242,7 +242,7 @@ func settleSequences() []sequence {
 			control: "the carried start is never made, raises the attempt, writes over the saved start, or starts again on the next settle",
 			start:   readmitted,
 			steps: []step{
-				{NewSettle(300), joined, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c", JoinWaited: true}}},
+				{NewSettle(300), joined, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c"}}},
 				unchanged(400, joined),
 			},
 		},
@@ -251,7 +251,7 @@ func settleSequences() []sequence {
 			control: "a legacy wait without a pending operation never starts, or leaves an old joined head",
 			start:   carriedImplementation,
 			steps: []step{
-				{NewSettle(300), startedImplementation, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c", JoinWaited: true}}},
+				{NewSettle(300), startedImplementation, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c"}}},
 				unchanged(400, startedImplementation),
 			},
 		},

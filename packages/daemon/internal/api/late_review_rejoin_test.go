@@ -108,6 +108,38 @@ func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testin
 	}
 }
 
+func TestAnImportedLateReviewKeepsItsOriginalHeadAndAttempt(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-211"
+	const attempt = "d94dd707-6f3f-4bdd-98cc-91ea894d789f"
+	h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer)
+	lateReviewOfReturnedInput(t, h, issue, false)
+	launch := seedImportedHandoffClaim(t, h, reviewer, claim.RoleReviewer, attempt)
+	tag, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports
+		set legacy = jsonb_set(legacy, '{runs,0,task}', '"c"'),
+			tasks = '[{"id":"c","legacy_task":"c","legacy_place":1,"generation":1,"role":"reviewer"}]'
+		where issue = $1`, issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("bind the imported reviewer to task c: %s, %v", tag, err)
+	}
+
+	req.FailedTasks = []string{"a"}
+	changed := req
+	changed.GrantID, changed.Commit = reviewer.grant(t), strings.Repeat("e", 40)
+	refused(t, h.complete(changed), http.StatusConflict, "ATTESTATION_WAITING")
+	if staged := stagedHandoffs(t, h, issue); len(staged) != 0 {
+		t.Fatalf("the changed head staged %+v, want no report", staged)
+	}
+
+	req.GrantID = reviewer.grant(t)
+	completion(t, h.complete(req))
+	staged := stagedHandoffs(t, h, issue)
+	if len(staged) != 1 || staged[0].Attempt != attempt || staged[0].Launch != launch || staged[0].Session != reviewer.session ||
+		staged[0].Facts.Commit != attesterJoinedHead || staged[0].Facts.Body != req.Report {
+		t.Fatalf("the original review staged %+v, want %s at launch %d with the saved head and report", staged, attempt, launch)
+	}
+}
+
 func lateReviewOfReturnedInput(t *testing.T, h *harness, key string, passedAgain bool) {
 	t.Helper()
 	records := record.NewStore()

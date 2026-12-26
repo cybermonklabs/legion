@@ -61,10 +61,7 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	}
 
 	apply("api", "close-4", intake.CloseRoot{Issue: root, Reason: "the change is made"})
-	closeAskedThenClosed(t, pool, func(id string, fact intake.Fact) intake.Result {
-		apply("dispatch", id, fact)
-		return intake.Result{}
-	}, root)
+	apply("dispatch", "closed-4", queuedCloseEvent(t, pool, root))
 	if generation, treeGeneration, lingers := generations(); generation != 4 || treeGeneration != 4 || !lingers {
 		t.Fatalf("after the close, %s stands at generation %d, tree generation %d, lingering %t; want 4, 4, lingering", root, generation, treeGeneration, lingers)
 	}
@@ -74,7 +71,7 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		stored.Generation, stored.Status, stored.LingerUntil = 5, "in_progress", nil
+		stored.Generation, stored.Status, stored.DispatchStatus, stored.LingerUntil = 5, "in_progress", "in_progress", nil
 		_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *stored, phase.Admitted)
 		return err
 	})
@@ -85,6 +82,7 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	closesNothing("after the expiry of the linger of generation 4 under the next change")
 
 	apply("api", "close-5", intake.CloseRoot{Issue: root, Reason: "the next change is made"})
+	apply("dispatch", "closed-5", queuedCloseEvent(t, pool, root))
 	if generation, treeGeneration, lingers := generations(); generation != 5 || treeGeneration != 4 || !lingers {
 		t.Fatalf("after the later close, %s stands at generation %d, tree generation %d, lingering %t; want 5, 4, lingering", root, generation, treeGeneration, lingers)
 	}

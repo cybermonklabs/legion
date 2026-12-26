@@ -38,8 +38,9 @@ type preparedPullCheckInput struct {
 }
 
 type preparedPullCheckResult struct {
-	Reason string        `json:"reason"`
-	Pull   *preparedPull `json:"pull,omitempty"`
+	Reason                     string        `json:"reason"`
+	Pull                       *preparedPull `json:"pull,omitempty"`
+	PreparedPlacementSupported bool          `json:"prepared_placement_supported,omitempty"`
 }
 
 type preparedPull struct {
@@ -197,7 +198,7 @@ func (s *server) readPreparedPullCheck(ctx context.Context, writer issueWriter, 
 	if !after.ownsPull {
 		return answer("pull_not_owned")
 	}
-	return preparedPullCheckResult{Reason: "prepared", Pull: &current.preparedPull}, nil
+	return preparedPullCheckResult{Reason: "prepared", Pull: &current.preparedPull, PreparedPlacementSupported: true}, nil
 }
 
 func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issue string, input preparedPullCheckInput, evidence *delivery.PullRequestHead) (basis preparedPullBasis, reason string, err error) {
@@ -244,7 +245,7 @@ func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issu
 			return nil
 		}
 		basis.repository = refs.RepoKey(*repository)
-		basis.heads, err = s.deps.Attributor.HeadsAttributedTo(ctx, tx, issue, delivery.HeadAnswers{}, nil, nil)
+		basis.heads, err = s.deps.Attributor.HeadsAttributedTo(ctx, tx, issue, delivery.HeadAnswers{}, nil)
 		if err != nil || evidence == nil {
 			return err
 		}

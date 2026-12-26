@@ -385,6 +385,29 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	return claimAgent
 }
 
+func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
+	place, _ := w.placeIn(at)
+	reached := len(w.Steps)
+	if _, ok := record.StepAt(w.Steps, place); ok {
+		reached = place.Position
+	}
+	var fallback claim.Role
+	var found bool
+	for i, step := range slices.Backward(w.Steps) {
+		if step.Type != plan.TypeImplementation {
+			continue
+		}
+		role := claim.Role(step.Role)
+		if i < reached {
+			return role, true
+		}
+		if !found {
+			fallback, found = role, true
+		}
+	}
+	return fallback, found
+}
+
 func ownersRetro(w Walk) bool {
 	return w.Stored && record.OwnersRetro(w.Steps)
 }

@@ -43,26 +43,19 @@ func TestAJoinReadsACarriedUnmergedNeedAsNoInput(t *testing.T) {
 	}
 }
 
-func TestACarriedUnmergedNeedsPassIsNoNeededHead(t *testing.T) {
+func TestACarriedUnmergedNeedIsNotAnAttestationInput(t *testing.T) {
 	t.Parallel()
-	pass := Attestation{Task: "a", Attester: "t", Position: 1, SourceHead: "h1", ReadHead: "r1", Verdict: "pass"}
 	for _, carried := range []bool{true, false} {
 		stored := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
 			{Task: "a", State: TaskDone, PassedHead: "h1", EndedUnmerged: carried},
 			{Task: "t", Needs: []string{"a"}, State: TaskPassed},
-			{Task: "x", Needs: []string{"a"}, State: TaskRunning},
 		}, Steps: map[string][]PlanStep{
 			"a": {{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}},
 			"t": {{Task: "t", Position: 1, Role: "tester", Type: "testing"}},
-			"x": {{Task: "x", Position: 1, Role: "implementer", Type: "implementation"}},
 		}}
-		heads := stored.NeededAttestationHeads("x", []Attestation{pass})
-		want := map[string]string{"attestation:a:t:1": "r1"}
-		if carried {
-			want = map[string]string{}
-		}
-		if !maps.Equal(heads, want) {
-			t.Errorf("x over a carried %t needs the heads %v, want %v", carried, heads, want)
+		inputs := stored.AttestedInputs("t", 1)
+		if carried && len(inputs) != 0 || !carried && (len(inputs) != 1 || inputs[0] != "a") {
+			t.Errorf("t attests %v over a with EndedUnmerged=%t", inputs, carried)
 		}
 	}
 }
