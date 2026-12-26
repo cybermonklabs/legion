@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -269,7 +270,11 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 				}
 			}
 		}
-		must(t, json.Unmarshal(f.request(t, http.MethodPut, "/api/v2/going-runs/"+reversalRun+"/reversal", nil, http.StatusOK), &receipt))
+		req := request(t, http.MethodPut, "/api/v2/going-runs/"+reversalRun+"/reversal", nil)
+		req.Body = http.NoBody
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, req)
+		must(t, json.Unmarshal(answered(t, response, http.StatusOK), &receipt))
 		if len(receipt.Lines) != 1 || len(receipt.Lines[0].Fields) != 1 ||
 			receipt.Lines[0].Fields[0].Field != "title" || !receipt.Lines[0].Fields[0].OK {
 			t.Fatalf("the reversal did not restore its title field: %+v", receipt)
