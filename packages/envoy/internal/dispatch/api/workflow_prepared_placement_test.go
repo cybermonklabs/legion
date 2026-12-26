@@ -171,6 +171,68 @@ func TestPreparedPlacementArchivedImportOmitsField(t *testing.T) {
 	f.launchCount(t, 0)
 }
 
+func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		current bool
+	}{
+		{name: "current", current: true},
+		{name: "archived"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPreparedPlacementFixture(t)
+			delete(f.queued, "prepared_placement")
+			plan := f.body["plan"].(map[string]any)
+			plan["tasks"].([]map[string]any)[1]["attests"] = []string{"i"}
+			const legacyReviewID = 438
+			worker := f.worker(t, "session-imported-reviewer")
+			handoff := handoffIDOf(t, wantCreated(t, "write the legacy review handoff",
+				postHandoff(t, f.handler, f.issue.Key, "review", `{"summary":"Reviewed the change"}`)))
+			pull := report.ResultPullRequest{Repository: f.want.Repository, Number: f.want.PullRequest}
+			source := f.body["attempts"].([]map[string]any)[0]
+			source["launches"].([]map[string]any)[0]["agent_key"] = "implementer"
+			sourceReport := source["report"].(map[string]any)
+			sourceReport["commit"], sourceReport["pull_request"] = f.want.Revision, pull
+			f.queued["current"] = tc.current
+			f.queued["legacy_task"], f.queued["legacy_place"], f.queued["legacy_review_id"] = "d", 1, legacyReviewID
+			f.queued["inputs"] = []map[string]any{{"attempt": source["id"], "attests": true}}
+			f.queued["launches"] = []map[string]any{{
+				"number": 1, "session": worker.Token, "retired": true,
+				"binding_id": uuid.NewString(), "agent_key": "reviewer", "placement": f.want,
+			}}
+			f.queued["report"] = map[string]any{
+				"id": uuid.NewString(), "issue": f.issue.Key, "run": f.attempt, "launch": 1,
+				"session": worker.Token, "status": report.Historical, "summary": "Reviewed the change",
+				"verdict": "pass", "commit": f.want.Revision, "pull_request": pull,
+				"handoff_id": handoff, "handoff_version": 1,
+			}
+			f.observePull(t, f.want.Repository, f.want.Revision, "open", &f.issue.Key, true)
+			f.importWorkflow(t, 1)
+			frozen := f.savedImport(t)
+			f.importWorkflow(t, 0)
+			got := f.readAttempt(t)
+			var reviewID int
+			if err := json.Unmarshal(got["legacy_review_id"], &reviewID); err != nil || reviewID != legacyReviewID {
+				t.Fatalf("workflow legacy review = %s (%v), want %d", got["legacy_review_id"], err, legacyReviewID)
+			}
+			var launches []struct {
+				Number    int               `json:"number"`
+				Placement *report.Placement `json:"placement"`
+			}
+			if err := json.Unmarshal(got["launches"], &launches); err != nil || len(launches) != 1 ||
+				launches[0].Number != 1 || launches[0].Placement == nil || *launches[0].Placement != f.want {
+				t.Fatalf("workflow launch placement = %s (%v), want launch 1 at %+v", got["launches"], err, f.want)
+			}
+			if _, found := got["prepared_placement"]; found || f.savedImport(t) != frozen {
+				t.Fatal("readback or replay changed the archived import")
+			}
+			if tc.current && string(got["decision"]) != `"pass"` {
+				t.Fatalf("valid current legacy review has decision %s, want pass", got["decision"])
+			}
+		})
+	}
+}
+
 func TestPreparedPlacementRefusesOutOfScopeImport(t *testing.T) {
 	for _, name := range []string{"wrong_repository", "wrong_number", "abbreviated_revision", "zero_revision", "wrong_workspace",
 		"wrong_place", "historical", "stopped", "already_bound", "already_reported", "wrong_plan_version"} {

@@ -92,6 +92,7 @@ type TaskAttempt struct {
 	Inputs                []AttemptInput    `json:"inputs" nullable:"false"`
 	Launches              []AttemptLaunch   `json:"launches" nullable:"false"`
 	PreparedPlacement     *report.Placement `json:"prepared_placement,omitempty"`
+	LegacyReviewID        int64             `json:"legacy_review_id,omitempty"`
 	Report                *report.Receipt   `json:"report,omitempty"`
 	Decision              string            `json:"decision,omitempty"`
 	CheckSerial           int64             `json:"check_serial,omitempty"`
@@ -424,6 +425,9 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		if err := w.readPreparedTaskPlacements(ctx, q); err != nil {
 			return err
 		}
+		if err := w.readImportedLegacyReviewIDs(ctx, q); err != nil {
+			return err
+		}
 	}
 	if err := readTaskRows(ctx, q, issue, `
 		select attempt::text, input_attempt::text, attests from workflow_task_attempt_inputs
@@ -507,6 +511,25 @@ func (w *TaskWorkflow) readPreparedTaskPlacements(ctx context.Context, q store.Q
 		}
 	}
 	return rows.Err()
+}
+
+func (w *TaskWorkflow) readImportedLegacyReviewIDs(ctx context.Context, q store.Queryer) error {
+	return readTaskRows(ctx, q, w.Issue, `
+		select a.id::text, (imported.attempt->>'legacy_review_id')::bigint
+		from workflow_task_imports i
+		cross join lateral jsonb_path_query(i.contents, '$.attempts[*] ? (@.legacy_review_id.type() == "number")') imported(attempt)
+		join workflow_task_attempts a on a.issue_key = i.issue_key and a.id = (imported.attempt->>'id')::uuid
+		  and a.plan_id = i.plan_id::text and a.task_id = imported.attempt->>'task'
+		  and a.team_run::text = imported.attempt->>'team_run'
+		where i.issue_key = $1`, func(row pgx.Rows) error {
+		var id string
+		var review int64
+		if err := row.Scan(&id, &review); err != nil {
+			return err
+		}
+		w.Attempt(id).LegacyReviewID = review
+		return nil
+	})
 }
 
 func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error {
