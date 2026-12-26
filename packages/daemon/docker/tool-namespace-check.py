@@ -26,6 +26,24 @@ def stat(pid):
     return name.split(" (", 1)[1], fields[0], int(fields[19])
 
 
+PHASE_SECONDS = float(os.environ.get("TOOL_NAMESPACE_PHASE_SECONDS", "20"))
+
+
+def read_line(tool, buffered, phase):
+    end = time.monotonic() + PHASE_SECONDS
+    while b"\n" not in buffered:
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([tool.stdout], [], [], left)[0]:
+            raise SystemExit(f"tool shutdown check: no {phase} line within {PHASE_SECONDS:g} s")
+        chunk = os.read(tool.stdout.fileno(), 4096)
+        if not chunk:
+            raise SystemExit(f"tool shutdown check: the tool closed its output before the {phase} line")
+        buffered.extend(chunk)
+    line, _, rest = bytes(buffered).partition(b"\n")
+    buffered[:] = rest
+    return line.decode()
+
+
 def wait_until(check, message):
     end = time.monotonic() + 5
     while time.monotonic() < end:
@@ -56,9 +74,10 @@ def run(mode):
             "unshare", "--user", "--map-current-user", "--keep-caps", "--mount", "--pid",
             "--fork", "--kill-child", "--", sys.executable, __file__, "--namespace-init",
         ]
-        tool = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        tool = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        buffered = bytearray()
         try:
-            init = int(tool.stdout.readline())
+            init = int(read_line(tool, buffered, "namespace start"))
             name = f"a45-{mode}"
             spec = {
                 "session": "22222222-4444-6666-8888-aaaaaaaaaaaa", "call": mode, "epoch": 1,
@@ -80,11 +99,11 @@ def run(mode):
             }
             tool.stdin.write(json.dumps(spec) + "\n")
             tool.stdin.flush()
-            ready = json.loads(tool.stdout.readline())
+            ready = json.loads(read_line(tool, buffered, "ready"))
             assert ready.get("pid") == init, ready
             tool.stdin.write("go\n")
             tool.stdin.flush()
-            assert json.loads(tool.stdout.readline()).get("running")
+            assert json.loads(read_line(tool, buffered, "running")).get("running")
             child = wait_until(lambda: matching_child(name), "detached control never ran")
             pidfd = os.pidfd_open(child)
             try:

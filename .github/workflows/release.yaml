@@ -514,17 +514,7 @@ jobs:
             jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
       - name: Check tool shutdown in the worker image
-        run: |
-          skopeo copy "oci-archive:$RUNNER_TEMP/worker.oci.tar" "docker-daemon:legion-worker-check:$GITHUB_SHA"
-          # The fixture has no credentials or network. Docker masks parts of
-          # /proc by default, which otherwise prevents nesting a procfs.
-          docker run --rm --network none --user 1000:1000 \
-            --security-opt no-new-privileges \
-            --security-opt seccomp=unconfined \
-            --security-opt apparmor=linux-sandbox \
-            --security-opt systempaths=unconfined \
-            --volume "$PWD/packages/daemon/docker/tool-namespace-check.py:/tool-namespace-check.py:ro" \
-            --entrypoint /usr/bin/python3 "legion-worker-check:$GITHUB_SHA" /tool-namespace-check.py
+        run: .github/scripts/worker-image-check.sh "$RUNNER_TEMP/worker.oci.tar"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: worker-oci
