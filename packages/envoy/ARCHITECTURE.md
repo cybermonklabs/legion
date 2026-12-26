@@ -118,6 +118,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Invariants
 
+- Broker test IO give-up is admitted against the process's actual declared development backend and test-enabled build, never a guessed remote store.
+  A diagnostic opens no store and, with give-up unset, requires no backend declaration even inside a pod.
+  The admitted process clock replaces the judge's HTTP, sender, startup and access-read bounds without changing token, proof, grant or hold lifetimes.
+  Sender clock injection remains internal to preserve the public client's configuration contract.
+  Nil clocks preserve product IO bounds; the shared reader's armed bounds also affect judge runs and assignee reads, while earlier parents still win.
+
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 

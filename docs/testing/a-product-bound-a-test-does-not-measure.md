@@ -83,6 +83,16 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, on the `cipher_test_time_unit` build (`brokerGivingUp` in `cmd/cipherd`'s tests).
   The binary gives that give-up to the approval page's code flow, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set (`boot.Settings.WithWaitArm`), the exchange's keys deadline, and the API server's clock, whose `WithTimeout` arms the route bounds, the machine-login page's member-kind read and the edge health ping.
+  The same admitted process clock covers the judge's exchange, Dispatch and access-account HTTP clients, the internal token sender, the startup aggregate and both standalone `judge-dispatch-check` invocations.
+  Nil keeps the three 10 s `Client.Timeout` values, the sender's 30 s `tradeTimeout` and the startup aggregate's 80 s context.
+  Armed clocks receive the same requested 10 s, 30 s and 80 s expressions, but an absolute give-up replaces those spans and `none` adds no deadline.
+  The shared Dispatch client also serves judge runs and assignee lookups, so arming it lifts their per-read 10 s guard too.
+  The judge's 35 s run budget, its nearer 5 s Dispatch phase and the assignee lookup's own 3 s parent remain.
+  The sender's existing two-minute outage-wait fallback applies in place of the unarmed client's 10 s request deadline for an armed `none` caller without a deadline; it does not bound a silent attempt.
+  Keep signing, nonce, redirect, response-body cleanup and token, proof, grant and hold lifetimes unchanged.
+  Each standalone process declares its own registered development store, such as `BROKER_SECRETS_STORE=memory`, for admission only, without opening it or identifying the remote broker's store.
+  With give-up unset, the diagnostic reads no store declaration and keeps normal in-pod use, even with `KUBERNETES_SERVICE_HOST` set.
+  Cover exact requested spans with recording or fake clocks, body lifetime and earlier cancellation with held reads, and the unarmed judge-read and assignee-parent bounds separately.
   The 45 s request deadline, the 60 s write timeout and the 30 s boot discovery bound stay.
   Every ordinary build refuses the setting, and every build refuses it on a production store.
   In a cluster every build refuses it too, but for the test-only link `cipherd_test_time_unit_in_cluster` (config's `testGiveUpInCluster`), which a test that starts its broker in a cluster takes (`brokerGivingUpInCluster`).

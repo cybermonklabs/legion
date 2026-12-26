@@ -100,7 +100,7 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 		"BROKER_VM_SERVICES":          "example-fleet=" + exampleVMAccount + " example-fleet=" + otherAccount,
 		"BROKER_VM_EXCHANGE_ACCOUNTS": exampleVMAccount + "=ACME=ada@example.com",
 	})
-	off, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil)
+	off, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil, nil)
 	if err != nil || off != nil {
 		t.Fatalf("judgeDispatch = %#v, %v with no BROKER_JUDGE_DISPATCH_URL; want none", off, err)
 	}
@@ -117,10 +117,10 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 
 	cfg.JudgeDispatchURL = "https://dispatch.internal.example"
 	cfg.JudgeDispatchExchangeTokenFile = filepath.Join(t.TempDir(), "exchange-token")
-	if failed, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil); err == nil || failed != nil {
+	if failed, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil, nil); err == nil || failed != nil {
 		t.Fatalf("judgeDispatch with no local exchange = %#v, %v; want refusal", failed, err)
 	}
-	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: http.NewServeMux()})
+	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: http.NewServeMux()}, nil)
 	if err != nil || dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.HTTP == nil {
 		t.Fatalf("judgeDispatch = %#v, %v; want a read of Dispatch at %s", dispatch, err, cfg.JudgeDispatchURL)
 	}

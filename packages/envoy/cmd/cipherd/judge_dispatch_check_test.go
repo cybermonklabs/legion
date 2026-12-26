@@ -115,7 +115,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		"BROKER_JUDGE_DISPATCH_URL=" + dispatch.URL,
 		"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE=" + exchangeFile,
 	}
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv,
 		"BROKER_DATABASE_URL="+storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0", "BROKER_PUBLIC_URL=http://127.0.0.1:0",
@@ -127,6 +127,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		"BROKER_PROJECT_ACCESS_URL="+dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+accessFile,
 		"BROKER_K8S_OIDC_AUDIENCE=judge-check-api",
+		giveUp,
 	)})
 	if got := broker.AwaitRecord(t, "model judge", nil)["state"]; got != "off" {
 		t.Fatalf("model judge started with state %v", got)
@@ -144,11 +145,22 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		})
 	}
 	cmd := exec.CommandContext(t.Context(), binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
-	cmd.Env = append(exchangeEnv, "BROKER_PUBLIC_URL=http://"+broker.Addr, "BROKER_LISTEN_ADDR="+broker.Addr)
+	cmd.Env = append(exchangeEnv, "BROKER_PUBLIC_URL=http://"+broker.Addr, "BROKER_LISTEN_ADDR="+broker.Addr,
+		giveUp, "BROKER_SECRETS_STORE=memory")
 	output, err := cmd.CombinedOutput()
 	if err != nil || bytes.Count(output, []byte("status=200")) != 3 || bytes.Contains(output, []byte("Public spec")) {
 		t.Fatalf("the standalone diagnostic returned %v, %s; want three statuses and no content", err, output)
 	}
+
+	t.Run("ordinary in-pod command without give-up", func(t *testing.T) {
+		inPod := exec.CommandContext(t.Context(), buildBroker(t), judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+		inPod.Env = append(exchangeEnv, "BROKER_PUBLIC_URL=http://"+broker.Addr, "BROKER_LISTEN_ADDR="+broker.Addr,
+			"BROKER_TEST_GIVE_UP=", "KUBERNETES_SERVICE_HOST=cluster.example", "BROKER_SECRETS_STORE=not-registered")
+		output, err := inPod.CombinedOutput()
+		if err != nil || bytes.Count(output, []byte("status=200")) != 3 || bytes.Contains(output, []byte("Public spec")) || bytes.Contains(output, []byte(projected)) {
+			t.Fatalf("ordinary in-pod diagnostic returned %v, %s; want normal reads without store or cluster admission", err, output)
+		}
+	})
 
 	wrongAudience := mintPodToken(t, issuer, signing, account, "judge-check-api", "judge-pod")
 	if err := os.WriteFile(exchangeFile, []byte(wrongAudience), 0o600); err != nil {

@@ -16,17 +16,19 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const judgeDispatchCheckCommand = "judge-dispatch-check"
 
-func judgeDispatch(settings config.JudgeDispatchSettings, brokerURL string, exchange http.RoundTripper) (*judge.Dispatch, error) {
+func judgeDispatch(settings config.JudgeDispatchSettings, brokerURL string, exchange http.RoundTripper, timers clock.Clock) (*judge.Dispatch, error) {
 	if settings.JudgeDispatchURL == "" {
 		return nil, nil
 	}
@@ -37,18 +39,47 @@ func judgeDispatch(settings config.JudgeDispatchSettings, brokerURL string, exch
 	if err != nil {
 		return nil, err
 	}
-	trade, err := cipherclient.New(cipherclient.Config{
+	trade, err := cipherclient.NewWithTimeouts(cipherclient.Config{
 		BrokerURL: cipheraddr.New(brokerURL), Key: key,
 		Subject: cipherclient.NewProjectedToken(settings.JudgeDispatchExchangeTokenFile),
 		Session: oauthwire.DispatchJudge, NoLauncherCredential: true,
-		HTTP: &http.Client{Transport: exchange, Timeout: judgeDispatchTimeout, CheckRedirect: noJudgeRedirect},
-	})
+		HTTP: judgeHTTP(exchange, timers),
+	}, timers)
 	if err != nil {
 		return nil, err
 	}
-	return &judge.Dispatch{BaseURL: settings.JudgeDispatchURL, Commit: buildRelease(), HTTP: &http.Client{
-		Transport: cipherclient.NewTokenTransport(trade, nil), Timeout: judgeDispatchTimeout, CheckRedirect: noJudgeRedirect,
-	}}, nil
+	return &judge.Dispatch{BaseURL: settings.JudgeDispatchURL, Commit: buildRelease(),
+		HTTP: judgeHTTP(cipherclient.NewTokenTransport(trade, nil), timers)}, nil
+}
+
+func judgeHTTP(base http.RoundTripper, timers clock.Clock) *http.Client {
+	if timers == nil {
+		return &http.Client{Transport: base, Timeout: judgeDispatchTimeout, CheckRedirect: noJudgeRedirect}
+	}
+	return &http.Client{Transport: oidc.NewArmedTransport(base, timers.WithTimeout, judgeDispatchTimeout), CheckRedirect: noJudgeRedirect}
+}
+
+func judgeCheckTimers(getenv func(string) string, allowed bool) (clock.Clock, error) {
+	deadline, err := config.LoadTestGiveUp(getenv)
+	if err != nil {
+		return nil, err
+	}
+	if deadline.IsZero() {
+		return nil, nil
+	}
+	store, err := config.DeclaredStore(getenv)
+	if err != nil {
+		return nil, err
+	}
+	settings := []testSetting{{"BROKER_TEST_GIVE_UP", true}}
+	if err := refuseDevelopmentTestSettings(store, settings); err != nil {
+		return nil, err
+	}
+	if err := refuseOrdinaryTestSettings(allowed, settings); err != nil {
+		return nil, err
+	}
+	_, timers := testGiveUp(deadline)
+	return timers, nil
 }
 
 func noJudgeRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -138,7 +169,12 @@ func runJudgeDispatchCheck(ctx context.Context, args []string, stdout, stderr io
 		return 2
 	}
 	defer local.transport.CloseIdleConnections()
-	dispatch, err := judgeDispatch(settings, public, local)
+	timers, err := judgeCheckTimers(os.Getenv, testTimeUnitAllowed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	dispatch, err := judgeDispatch(settings, public, local, timers)
 	if err == nil {
 		err = checkJudgeDispatch(ctx, dispatch, *issue, *ask, stdout)
 	}
@@ -207,14 +243,19 @@ func judgeCheckReads(ctx context.Context, dispatch *judge.Dispatch, issue, ask s
 }
 
 // A read failure is reported after the broker starts; it does not stop the broker.
-func checkJudgeDispatchAtStart(ctx context.Context, dispatch *judge.Dispatch, check config.JudgeDispatchCheck, accessURL, accessTokenFile string) {
+func checkJudgeDispatchAtStart(ctx context.Context, dispatch *judge.Dispatch, check config.JudgeDispatchCheck, accessURL, accessTokenFile string, timers clock.Clock) {
 	defer func() {
 		if recover() != nil {
 			slog.Error("judge-dispatch-check: startup check stopped unexpectedly")
 		}
 	}()
 	issue, ask := check.Issue, check.Ask
-	ctx, cancel := context.WithTimeout(ctx, 8*judgeDispatchTimeout)
+	var cancel context.CancelFunc
+	if timers == nil {
+		ctx, cancel = context.WithTimeout(ctx, 8*judgeDispatchTimeout)
+	} else {
+		ctx, cancel = timers.WithTimeout(ctx, 8*judgeDispatchTimeout)
+	}
 	defer cancel()
 	if err := judgeCheckReads(ctx, dispatch, issue, ask, func(resource string, status int) {
 		slog.Info(judgeDispatchCheckCommand, "credential", "judge", "resource", resource, "status", status)
@@ -222,18 +263,18 @@ func checkJudgeDispatchAtStart(ctx context.Context, dispatch *judge.Dispatch, ch
 		slog.Warn(judgeDispatchCheckCommand, "error", err)
 	}
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", accessTokenFile)
-	if err := checkJudgeAccessAccount(ctx, accessURL, issue, ask, account); err != nil {
+	if err := checkJudgeAccessAccount(ctx, accessURL, issue, ask, account, timers); err != nil {
 		slog.Warn(judgeDispatchCheckCommand, "error", err)
 	}
 }
 
-func checkJudgeAccessAccount(ctx context.Context, base, issue, ask string, account ciphertoken.Account) error {
+func checkJudgeAccessAccount(ctx context.Context, base, issue, ask string, account ciphertoken.Account, timers clock.Clock) error {
 	token, err := account.Read()
 	if err != nil {
 		return errors.New("could not read the access-account credential")
 	}
 	project, _, _ := strings.Cut(issue, "-")
-	client := &http.Client{Timeout: judgeDispatchTimeout, CheckRedirect: noJudgeRedirect}
+	client := judgeHTTP(nil, timers)
 	var mismatch bool
 	for _, row := range []struct {
 		name, path string
