@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -32,6 +33,7 @@ const (
 	CodexModelVariable         = "LEGION_CODEX_MODEL"
 	CodexTokenFileVariable     = "LEGION_CODEX_TOKEN_FILE"
 	CodexPodTokenFile          = "/var/run/operator/token"
+	CodexRepositoryVariable    = "LEGION_CODEX_REPOSITORY"
 	CodexRoleEntry             = "legion/codex-role-server.js"
 )
 
@@ -43,6 +45,7 @@ var CodexRuntimeVariables = []string{
 	"LEGION_CODEX_LAUNCH_LOCK_FD",
 	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable,
 	CodexWorkDirectoryVariable,
+	CodexRepositoryVariable,
 	"LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY", "LEGION_CODEX_PANE_RECEIPT",
 }
 
@@ -165,6 +168,7 @@ func (i CodexInstall) Environment(home, prompt string, spec SpawnSpec) []string 
 		CodexBunVariable + "=" + i.Bun,
 		CodexPluginVariable + "=" + i.Plugin,
 		CodexRoleEntryVariable + "=" + i.RoleEntry,
+		CodexRepositoryVariable + "=" + spec.Repository.StringOrEmpty(),
 	}
 }
 
@@ -296,6 +300,7 @@ args = [%s]
 tools = { legion = { approval_mode = "approve" } }
 env_vars = [
   "CODEX_HOME", "LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY",
+  "LEGION_CODEX_BINARY", "LEGION_CODEX_REPOSITORY",
   "LEGION_BOOT_TOKEN_FILE", "LEGION_DAEMON_URL", "LEGION_ROLE", "LEGION_GENERATION", "LEGION_ISSUE", "LEGION_WORKSPACE",
   "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "LEGION_STATE_DIR",
   "GIT_TERMINAL_PROMPT", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "LEGION_POD_GIT_INCLUDES",
@@ -310,6 +315,8 @@ env_vars = [
 
 // CodexShellGatewayVariable identifies the gateway file or projection hidden from the worker shell.
 const CodexShellGatewayVariable = "LEGION_CODEX_SHELL_GATEWAY_PATH"
+
+const CodexWorkingCopyDirectory = ".legion-working-copy"
 
 // CodexShellPolicy stores the worker and side-question profiles before native startup.
 func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]string, error) {
@@ -326,6 +333,14 @@ func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]st
 	}
 	if !info.IsDir() || info.Mode().Perm() != 0o700 {
 		return nil, errors.New("the retained Codex delivery receipt directory must be a mode-0700 directory")
+	}
+	copyState := filepath.Join(home, CodexWorkingCopyDirectory)
+	if err := os.Mkdir(copyState, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("create the Codex working-copy state directory: %w", err)
+	}
+	info, err = os.Lstat(copyState)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return nil, errors.New("the Codex working-copy state must be a mode-0700 directory")
 	}
 	paths := make(map[string]bool)
 	var masks []string
@@ -353,9 +368,11 @@ func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]st
 			}
 		}
 	}
-	filesystem := "filesystem = {" + strings.Join(masks, ", ") + "}\n"
+	managed := "filesystem = {" + strings.Join(append(slices.Clone(masks), codexTOMLString(copyState)+` = "read"`), ", ") + "}\n"
+	filesystem := "filesystem = {" + strings.Join(append(masks, codexTOMLString(copyState)+` = "deny"`), ", ") + "}\n"
 	profiles := "\n[permissions.legion_shell]\nextends = \"legion_worker\"\n" + filesystem +
-		"\n[permissions.legion_side]\nextends = \":read-only\"\n" + filesystem
+		"\n[permissions.legion_side]\nextends = \":read-only\"\n" + filesystem +
+		"\n[permissions.legion_working_copy]\nextends = \"legion_worker\"\n" + managed
 	if err := storeCodexShellProfiles(home, profiles); err != nil {
 		return nil, fmt.Errorf("store Codex shell profiles: %w", err)
 	}
