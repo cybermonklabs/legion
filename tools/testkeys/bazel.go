@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,13 +13,15 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
-var buildFiles = []string{"MODULE.bazel.lock", ".bazelrc", ".bazelversion"}
+// The case checker judges every public Go test after its binary (bazel/go/wrapper.sh).
+var buildFiles = []string{"MODULE.bazel.lock", ".bazelrc", ".bazelversion", "bazel/casecap/check.go"}
 
 var buildDirs = []string{"patches", "bazel/patches", "bazel/go", "bazel/sh"}
 
@@ -93,19 +95,24 @@ var modelledAttrs = map[string]bool{
 	"generator_function": true, "generator_location": true, "generator_name": true,
 }
 
+// bazelView is how Bazel builds one test binary. files, embeds and builds hold, by the import path
+// of a package or ownPackage, the files Bazel compiles into it, those it embeds, and why the
+// analysis cannot stand for the build of it.
 type bazelView struct {
 	files    map[string]map[string]bool
 	embeds   map[string][]string
 	builds   map[string]string
-	testPath string
 	tags     []string
 	settings []string
+	race     bool
+	shards   int
 }
 
 type queryAttribute struct {
 	Name                string   `json:"name"`
 	ExplicitlySpecified bool     `json:"explicitlySpecified"`
 	StringValue         string   `json:"stringValue"`
+	IntValue            int      `json:"intValue"`
 	StringListValue     []string `json:"stringListValue"`
 	StringDictValue     []struct {
 		Key   string `json:"key"`
@@ -137,6 +144,7 @@ type queryRule struct {
 	Name      string           `json:"name"`
 	RuleClass string           `json:"ruleClass"`
 	Attribute []queryAttribute `json:"attribute"`
+	unread    string
 }
 
 func (r *queryRule) attr(name string) *queryAttribute {
@@ -146,6 +154,13 @@ func (r *queryRule) attr(name string) *queryAttribute {
 		}
 	}
 	return &queryAttribute{}
+}
+
+func (a *queryAttribute) labels() []string {
+	if a.StringValue == "" {
+		return a.StringListValue
+	}
+	return []string{a.StringValue}
 }
 
 func (r *queryRule) label() string {
@@ -165,12 +180,17 @@ func (r *queryRule) srcs() []string {
 	return out
 }
 
+func (r *queryRule) isTest() bool {
+	return strings.Contains(r.RuleClass, "go_test")
+}
+
 func (r *queryRule) unmodelled() string {
-	if !strings.HasPrefix(r.label(), "//") {
-		return ""
+	if r.unread != "" || !strings.HasPrefix(r.label(), "//") {
+		return r.unread
 	}
 	for _, a := range r.Attribute {
-		modelled := modelledAttrs[a.Name] && (a.Name != "gotags" || r.RuleClass != "go_library")
+		modelled := modelledAttrs[a.Name] && (a.Name != "gotags" || r.RuleClass != "go_library") ||
+			a.Name == "race" && r.isTest() && (a.StringValue == "on" || a.StringValue == "off")
 		if a.ExplicitlySpecified && !modelled && !a.empty {
 			return fmt.Sprintf("Bazel builds %s with %s = %q, which testkeys does not model", r.label(), a.Name, a.StringValue+strings.Join(a.StringListValue, " "))
 		}
@@ -194,39 +214,70 @@ func (r *queryRule) xdefs() []string {
 	return out
 }
 
-func readBazelQuery(file, label string) (*bazelView, error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, err
+// wrapperEnv is what every public Go test sets for bazel/go/wrapper.sh where it has nothing of its own
+// to say, and usualRun what its rule says of the run. Both are left out of the settings, so what a test
+// adds to them, or sets otherwise, is what moves its keys.
+var wrapperEnv = regexp.MustCompile(`^(GO_TEST_RUN_FROM_BAZEL=1|LEGION_CASE_CAPS=default|LEGION_CASE_CAP_TARGET=.*|LEGION_CASE_CAP_CHECK=\$\(rlocationpath //bazel/casecap:check\)|LEGION_GO_TARGET_ARG_COUNT=\d+)$`)
+
+var usualRun = map[string]bool{"size small": true, "srcs //bazel/go:wrapper.sh": true, "tags go-case-cap": true}
+
+// notOfTheRun are the attributes of a public test that say nothing of how it runs, or that are read
+// elsewhere. What a test reads through data is in no key, as README.md says.
+var notOfTheRun = map[string]bool{
+	"name": true, "args": true, "env": true, "data": true, "deps": true, "service": true, "test": true, "visibility": true, "testonly": true,
+	"target_compatible_with": true, "generator_function": true, "generator_location": true, "generator_name": true,
+}
+
+var ownCaps = regexp.MustCompile(`^test env LEGION_CASE_CAPS=\$\(rlocationpath //([^ :)]*):([^ )]+)\)$`)
+
+// caps are the case caps that a public test names in place of the default, by the content of their
+// file: the case checker judges the test by them.
+func (v *bazelView) caps(root string) ([]string, error) {
+	var out []string
+	for _, line := range v.settings {
+		if m := ownCaps.FindStringSubmatch(line); m != nil {
+			name := path.Join(m[1], m[2])
+			b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
+			if err != nil {
+				return nil, fmt.Errorf("the case caps of the test: %w", err)
+			}
+			out = append(out, "case caps "+name+" "+store.Key(string(b)))
+		}
 	}
-	defer f.Close()
-	byName := map[string]*queryRule{}
-	var tests []*queryRule
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 64<<20)
-	for sc.Scan() {
-		var target struct {
-			Rule *queryRule `json:"rule"`
+	return out, nil
+}
+
+func (r *queryRule) ranAs() []string {
+	var out []string
+	for _, a := range r.Attribute {
+		if !a.ExplicitlySpecified || a.empty || notOfTheRun[a.Name] {
+			continue
 		}
-		if err := json.Unmarshal(sc.Bytes(), &target); err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
+		values := slices.Clone(a.StringListValue)
+		for _, d := range a.StringDictValue {
+			values = append(values, d.Key+"="+d.Value)
 		}
-		if r := target.Rule; r != nil && strings.HasPrefix(r.RuleClass, "go_") {
-			byName[r.label()] = r
-			if strings.Contains(r.RuleClass, "go_test") {
-				tests = append(tests, r)
+		if len(values) == 0 {
+			values = []string{cmp.Or(a.StringValue, strconv.Itoa(a.IntValue))}
+		}
+		for _, value := range values {
+			if line := a.Name + " " + value; !usualRun[line] {
+				out = append(out, "public test "+line)
 			}
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
+	return out
+}
+
+// viewOf is how Bazel builds and runs a test binary: the rule of the test, the libraries it embeds,
+// every library linked into it, and how its public test runs it.
+func viewOf(test *queryRule, embedded, libraries []*queryRule, run *launch) *bazelView {
 	v := &bazelView{files: map[string]map[string]bool{}, embeds: map[string][]string{}, builds: map[string]string{}}
-	add := func(key string, r *queryRule, files []string) {
+	add := func(key string, r *queryRule) {
 		if v.files[key] == nil {
 			v.files[key] = map[string]bool{}
 		}
-		for _, f := range files {
+		for _, f := range r.srcs() {
 			v.files[key][f] = true
 		}
 		for _, label := range r.attr("embedsrcs").StringListValue {
@@ -238,68 +289,66 @@ func readBazelQuery(file, label string) (*bazelView, error) {
 			v.builds[key] = reason
 		}
 	}
-	for _, r := range byName {
-		if r.RuleClass == "go_library" {
-			add(r.attr("importpath").StringValue, r, r.srcs())
-			v.settings = append(v.settings, r.xdefs()...)
-		}
+	for _, r := range libraries {
+		add(r.attr("importpath").StringValue, r)
+		v.settings = append(v.settings, r.xdefs()...)
 	}
-	pkg, _, _ := strings.Cut(label, ":")
-	for _, t := range tests {
-		if !strings.HasPrefix(t.label(), pkg+":") {
-			continue
-		}
-		if v.testPath != "" {
-			return nil, fmt.Errorf("%s holds more than one Go test binary in %s", file, label)
-		}
-		v.testPath = t.attr("importpath").StringValue
-		rules := []*queryRule{t}
-		for i := 0; i < len(rules); i++ {
-			for _, e := range rules[i].attr("embed").StringListValue {
-				if lib := byName[strings.TrimPrefix(e, "@@")]; lib != nil {
-					rules = append(rules, lib)
-					v.testPath = lib.attr("importpath").StringValue
-				}
+	for _, r := range append([]*queryRule{test}, embedded...) {
+		add(ownPackage, r)
+	}
+	v.tags = test.attr("gotags").StringListValue
+	v.race = test.attr("race").StringValue == "on"
+	v.settings = append(v.settings, test.xdefs()...)
+	for i, arg := range run.args {
+		v.settings = append(v.settings, fmt.Sprintf("argument %d %s", i, arg))
+	}
+	for i, arg := range run.runner {
+		v.settings = append(v.settings, fmt.Sprintf("runner argument %d %s", i, arg))
+	}
+	for _, r := range run.envs {
+		for _, d := range r.attr("env").StringDictValue {
+			if pair := d.Key + "=" + d.Value; !wrapperEnv.MatchString(pair) {
+				v.settings = append(v.settings, "test env "+pair)
 			}
 		}
-		for _, r := range rules {
-			add(v.key(v.testPath, true), r, r.srcs())
-		}
-		v.tags = t.attr("gotags").StringListValue
-		v.settings = append(v.settings, t.xdefs()...)
-		for i, arg := range t.attr("args").StringListValue {
-			v.settings = append(v.settings, fmt.Sprintf("argument %d %s", i, arg))
-		}
-		for _, d := range t.attr("env").StringDictValue {
-			v.settings = append(v.settings, "test env "+d.Key+"="+d.Value)
-		}
 	}
-	if v.testPath == "" {
-		return nil, fmt.Errorf("%s holds no Go test binary of %s", file, label)
+	for _, r := range run.public {
+		v.settings = append(v.settings, r.ranAs()...)
 	}
+	v.shards = run.shards
 	sort.Strings(v.settings)
-	return v, nil
+	v.settings = slices.Compact(v.settings)
+	return v
 }
 
-func (v *bazelView) key(path string, test bool) string {
-	if test && (path == v.testPath || path == v.testPath+"_test") {
-		return v.testPath + " [test]"
+// ownPackage is the key of the packages that hold the binary's own tests: the package under test
+// with its test files, and its external test package. A Go test rule need not name their path, so
+// which they are is the go command's word.
+const ownPackage = "the test's own package"
+
+func keyOf(bin *golist.Binary, p *golist.Package) string {
+	if slices.Contains(bin.Tests, p) {
+		return ownPackage
 	}
-	return path
-}
-
-func (v *bazelView) keyOf(p *golist.Package) string {
-	return v.key(p.Path, p.ID != p.Path && p.Path == v.testPath || p.Path == v.testPath+"_test")
+	return p.Path
 }
 
 func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]string {
 	listed := map[string][]string{}
-	ignored := map[string][]string{}
+	// The go command lists a test file that this build leaves out with the package under test, also
+	// where all the binary's tests are in the external test package, so our own files go by path.
+	ignored := map[string]bool{}
+	file := func(key, name string) string {
+		if strings.Contains(name, "/") {
+			return name
+		}
+		return key + " " + name
+	}
 	for _, p := range bin.Packages {
 		if p.Std {
 			continue
 		}
-		key := v.keyOf(p)
+		key := keyOf(bin, p)
 		name := func(f string) string {
 			if rel, err := filepath.Rel(root, f); err == nil && p.Own {
 				return filepath.ToSlash(rel)
@@ -310,7 +359,7 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 			listed[key] = append(listed[key], name(f))
 		}
 		for _, f := range p.Ignored {
-			ignored[key] = append(ignored[key], name(filepath.Join(p.Dir, f)))
+			ignored[file(key, name(filepath.Join(p.Dir, f)))] = true
 		}
 	}
 	out := map[string]string{}
@@ -320,6 +369,10 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 			out[key] = "Bazel builds no package " + key
 			continue
 		}
+		if v.builds[key] != "" {
+			out[key] = v.builds[key]
+			continue
+		}
 		var missing, extra []string
 		for _, f := range files {
 			if !bazel[f] {
@@ -327,7 +380,7 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 			}
 		}
 		for f := range bazel {
-			if !slices.Contains(files, f) && !slices.Contains(ignored[key], f) {
+			if !slices.Contains(files, f) && !ignored[file(key, f)] {
 				extra = append(extra, f)
 			}
 		}
@@ -344,8 +397,6 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 			out[key] = fmt.Sprintf("Bazel compiles %s into %s, which the go command does not list", strings.Join(extra, ", "), key)
 		case generated >= 0:
 			out[key] = fmt.Sprintf("Bazel embeds %s into %s, which is no file of the checkout", v.embeds[key][generated], key)
-		case v.builds[key] != "":
-			out[key] = v.builds[key]
 		}
 	}
 	return out
@@ -353,7 +404,7 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 
 func (v *bazelView) mark(bin *golist.Binary, differ map[string]string) {
 	for _, p := range bin.Packages {
-		if reason := differ[v.keyOf(p)]; reason != "" && p.Unknown == "" {
+		if reason := differ[keyOf(bin, p)]; reason != "" && p.Unknown == "" {
 			p.Unknown = reason
 		}
 	}

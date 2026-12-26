@@ -5,17 +5,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
@@ -51,58 +50,86 @@ type shard struct {
 	cases  map[string]string
 }
 
+// writeRun writes the events of a run of target with these shards, and the reports CI's step copies.
 func writeRun(t *testing.T, shards ...shard) (string, string) {
 	t.Helper()
-	dir := t.TempDir()
-	var events []string
-	for _, s := range shards {
-		result := map[string]any{"status": "PASSED"}
-		if s.cached {
-			result["executionInfo"] = map[string]any{"cachedRemotely": true}
+	return capture(t, cistoreTest).moved(nil, nil).ran(shards...)
+}
+
+// ran is writeRun for a run of the capture's own command and configuration.
+func (c *captured) ran(shards ...shard) (string, string) {
+	c.t.Helper()
+	dir := c.t.TempDir()
+	var events []node
+	var result node
+	for _, e := range c.events {
+		if e["testResult"] == nil {
+			events = append(events, e)
+		} else {
+			result = e
 		}
+	}
+	add := func(label, status string, cached bool) {
+		e := clone(c, result)
+		in(e, "id", "testResult")["label"] = label
+		in(e, "testResult")["status"] = status
+		delete(in(e, "testResult"), "cachedLocally") // the captured run may have found its result in the cache
+		if cached {
+			in(e, "testResult", "executionInfo")["cachedRemotely"] = true
+		}
+		events = append(events, e)
+	}
+	for _, s := range shards {
 		top, status := "test-reports", "PASSED"
 		for _, r := range s.cases {
 			if r == "failed" {
 				top, status = "failed-tests", "FAILED"
 			}
 		}
-		result["status"] = status
 		label, name := target, "sub_test"
 		if s.number != 1 {
 			label, name = target+"_shard_"+strconv.Itoa(s.number), "sub_test_shard_"+strconv.Itoa(s.number)
 		}
-		ev, _ := json.Marshal(map[string]any{
-			"id":         map[string]any{"testResult": map[string]any{"label": label, "run": 1, "shard": 1, "attempt": 1}},
-			"testResult": result,
-		})
-		events = append(events, string(ev))
+		add(label, status, s.cached)
 		path := filepath.Join(dir, top, "pkg", "sub", name, "test.xml")
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
+			c.t.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte(junit(s.cases)), 0o644); err != nil {
-			t.Fatal(err)
+			c.t.Fatal(err)
 		}
 	}
-	other, _ := json.Marshal(map[string]any{"id": map[string]any{"testResult": map[string]any{"label": "//other:other_test", "shard": 1}}, "testResult": map[string]any{"status": "PASSED"}})
-	events = append(events, string(other))
-	events = append(events, commandEvents(nil, nil)...)
-	bep := filepath.Join(dir, "bep.json")
-	if err := os.WriteFile(bep, []byte(strings.Join(events, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return bep, dir
+	add("//other:other_test", "PASSED", false)
+	return (&captured{t: c.t, events: events}).writeEvents(dir), dir
 }
 
-func commandEvents(options, flags []string) []string {
-	parsed, _ := json.Marshal(map[string]any{"id": map[string]any{"optionsParsed": map[string]any{}}, "optionsParsed": map[string]any{"cmdLine": options}})
-	var list []map[string]string
-	for _, f := range flags {
-		list = append(list, map[string]string{"combinedForm": f})
+// commandEvents are the events of a bazel test command with these options and Starlark flags.
+func commandEvents(t *testing.T, options, flags []string) []string {
+	t.Helper()
+	c := capture(t, clockTest)
+	var out []string
+	for _, e := range c.events {
+		if parsed := in(e, "optionsParsed"); parsed != nil {
+			parsed["cmdLine"] = options
+		} else if line := in(e, "structuredCommandLine"); line != nil {
+			held := in(list(line["sections"])[0], "optionList")
+			var set []node
+			for _, f := range flags {
+				o := clone(c, list(held["option"])[0])
+				o["combinedForm"] = f
+				set = append(set, o)
+			}
+			held["option"] = set
+		} else {
+			continue
+		}
+		raw, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, string(raw))
 	}
-	line, _ := json.Marshal(map[string]any{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical",
-		"sections": []map[string]any{{"sectionLabel": "command options", "optionList": map[string]any{"option": list}}}}})
-	return []string{string(parsed), string(line)}
+	return out
 }
 
 func readRun(t *testing.T, r *report, bep, dir string) {
@@ -213,121 +240,11 @@ func TestTheReportNamesTheTargetsPackage(t *testing.T) {
 	}
 }
 
-type attrs map[string]any
-
-func queryLine(name, class string, set attrs) string {
-	var list []map[string]any
-	for _, attr := range slices.Sorted(maps.Keys(set)) {
-		a := map[string]any{"name": attr, "explicitlySpecified": true}
-		switch v := set[attr].(type) {
-		case nil:
-			a["type"] = "STRING"
-		case string:
-			a["type"], a["stringValue"] = "STRING", v
-		case []string:
-			a["type"], a["nodep"] = "STRING_LIST", false
-			if len(v) > 0 {
-				a["stringListValue"] = v
-			}
-		case map[string]string:
-			a["type"] = "STRING_DICT"
-			var dict []map[string]string
-			for _, k := range slices.Sorted(maps.Keys(v)) {
-				dict = append(dict, map[string]string{"key": k, "value": v[k]})
-			}
-			a["stringDictValue"] = dict
-		}
-		list = append(list, a)
-	}
-	b, _ := json.Marshal(map[string]any{"type": "RULE", "rule": map[string]any{"name": name, "ruleClass": class, "attribute": list}})
-	return string(b)
-}
-
-func queryView(t *testing.T, lines ...string) *bazelView {
-	t.Helper()
-	file := filepath.Join(t.TempDir(), "query.json")
-	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	view, err := readBazelQuery(file, target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return view
-}
-
-func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T) {
-	const third = "@@gazelle++go_deps+com_example_third//"
-	const sub, dep = "example.com/sub", "example.com/dep"
-	library := attrs{"srcs": []string{"//pkg/sub:sub.go"}, "importpath": sub, "deps": []string{"//dep:dep"}, "generator_name": "sub"}
-	test := attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}, "data": []string{"//x:y"}, "race": "auto", "gc_goopts": []string{}}
-	depends := attrs{"srcs": []string{"//dep:dep.go", "//dep:dep_windows.go"}, "importpath": dep}
-	bin := func() *golist.Binary {
-		return &golist.Binary{Packages: []*golist.Package{
-			{ID: dep, Path: dep, Dir: "/r/dep", Own: true, GoFiles: []string{"/r/dep/dep.go"}, Ignored: []string{"dep_windows.go"}},
-			{ID: "example.com/third", Path: "example.com/third", GoFiles: []string{"/m/third/a.go"}},
-			{ID: sub + " [" + sub + ".test]", Path: sub, Dir: "/r/pkg/sub", Own: true, GoFiles: []string{"/r/pkg/sub/sub.go", "/r/pkg/sub/sub_test.go"}},
-			{ID: "fmt", Path: "fmt", Std: true, GoFiles: []string{"/g/fmt/print.go"}},
-		}}
-	}
-	for _, c := range []struct {
-		name           string
-		rule           attrs
-		attr           string
-		value          any
-		marked, reason string
-	}{
-		{"as the go command lists it", nil, "", nil, "", ""},
-		{"a compiler option of a dependency", depends, "gc_goopts", []string{"-N", "-l"}, dep, `//dep:dep with gc_goopts = "-N -l"`},
-		{"build tags of a dependency's own", depends, "gotags", []string{"special"}, dep, `//dep:dep with gotags = "special"`},
-		{"an embedded file that a rule generates", library, "embedsrcs", []string{"//pkg/sub:assets/gen.js"}, sub, "Bazel embeds pkg/sub/assets/gen.js"},
-		{"a compiler option of the library the test embeds", library, "gc_goopts", []string{"-N"}, sub, `//pkg/sub:sub with gc_goopts = "-N"`},
-		{"the race detector", test, "race", "on", sub, `//pkg/sub:sub_test_inner with race = "on"`},
-		{"another architecture", test, "goarch", "arm64", sub, `with goarch = "arm64"`},
-		{"another directory to run in", test, "rundir", "/tmp", sub, `with rundir = "/tmp"`},
-		{"a value that the query does not show", test, "pure", nil, sub, `with pure = ""`},
-		{"a dictionary no Go rule has today", library, "new_dictionary", map[string]string{"a": "b"}, sub, "with new_dictionary"},
-		{"an attribute no Go rule has today", library, "new_attribute", "x", sub, `with new_attribute = "x"`},
-		{"a value from the workspace status", test, "x_defs", map[string]string{sub + ".Commit": "{STABLE_COMMIT}"}, sub, "stamps " + sub + ".Commit"},
-		{"the order of its files", depends, "srcs", []string{"//dep:dep_windows.go", "//dep:dep.go"}, dep, "in another order"},
-		{"a generated source", depends, "srcs", []string{"//dep:dep.go", "//dep:gen_go"}, dep, "Bazel compiles dep/gen_go"},
-		{"a source of the same name from another package", depends, "srcs", []string{"//other:dep.go"}, dep, "Bazel does not compile dep/dep.go"},
-	} {
-		rules := map[string]attrs{}
-		for name, rule := range map[string]attrs{"library": library, "test": test, "depends": depends} {
-			rules[name] = maps.Clone(rule)
-			if c.rule != nil && fmt.Sprint(rule) == fmt.Sprint(c.rule) {
-				rules[name][c.attr] = c.value
-			}
-		}
-		view := queryView(t,
-			queryLine("//pkg/sub:sub", "go_library", rules["library"]),
-			queryLine("//pkg/sub:sub_test_inner", "go_test_binary", rules["test"]),
-			queryLine("//dep:dep", "go_library", rules["depends"]),
-			queryLine(third+":third", "go_library", attrs{"srcs": []string{third + ":a.go"}, "importpath": "example.com/third", "copts": []string{"-O2"}}))
-		b := bin()
-		view.mark(b, view.mismatches("/r", b))
-		for _, p := range b.Packages {
-			if want := p.Path == c.marked; (p.Unknown != "") != want || want && !strings.Contains(p.Unknown, c.reason) {
-				t.Errorf("%s: %s is marked %q, want marked: %t with %q", c.name, p.Path, p.Unknown, want, c.reason)
-			}
-		}
-	}
-}
-
-func TestWhatBazelSetsForTheTestAndTheOptionsOfTheCommandJoinTheSettings(t *testing.T) {
-	view := queryView(t,
-		queryLine("//pkg/sub:sub", "go_library", attrs{"importpath": "example.com/sub"}),
-		queryLine("//dep:dep", "go_library", attrs{"importpath": "example.com/dep", "x_defs": map[string]string{"example.com/dep.V": "2"}}),
-		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"embed": []string{"//pkg/sub:sub"}, "x_defs": map[string]string{"example.com/sub.V": "1"},
-			"args": []string{"-test.v", "-test.short"}, "env": map[string]string{"MODE": "ci"}}))
-	if want := []string{"argument 0 -test.v", "argument 1 -test.short", "test env MODE=ci", "x_def example.com/dep.V=2", "x_def example.com/sub.V=1"}; !slices.Equal(view.settings, want) {
-		t.Errorf("the settings from the rules are %v, want %v", view.settings, want)
-	}
+func TestTheOptionsOfTheCommandJoinTheSettingsOrRefuse(t *testing.T) {
 	command := func(options, flags []string) *bazelRun {
 		t.Helper()
 		bep := filepath.Join(t.TempDir(), "bep.json")
-		if err := os.WriteFile(bep, []byte(strings.Join(commandEvents(options, flags), "\n")+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(bep, []byte(strings.Join(commandEvents(t, options, flags), "\n")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		run, err := readBEP(bep, target)
@@ -344,33 +261,39 @@ func TestWhatBazelSetsForTheTestAndTheOptionsOfTheCommandJoinTheSettings(t *test
 	if got := command(harmless, itest); !slices.Equal(got.options, want) || got.unknown != "" {
 		t.Errorf("the command's options are %v, refused because %q, want %v and no refusal", got.options, got.unknown, want)
 	}
-	for _, o := range []string{"--config=race", "--jobs=1", "--build_event_publish_all_actions", "--noremote_upload_local_results"} {
+	for _, o := range []string{"--config=race", "--jobs=1", "--build_event_publish_all_actions", "--noremote_upload_local_results",
+		"--nobuild_runfile_links", "--build_runfile_links", "--build_runfile_links=false"} {
 		if got := command(append(slices.Clone(harmless), o), itest); !slices.Equal(got.options, want) || got.unknown != "" {
-			t.Errorf("%s changed the settings to %v, refused because %q: Bazel lists what a configuration expands to", o, got.options, got.unknown)
+			t.Errorf("%s changed the settings to %v, refused because %q, want neither", o, got.options, got.unknown)
 		}
 	}
 	if got := command(append(slices.Clone(harmless), "--test_env=MODE=x"), itest); len(got.options) != len(want)+1 || got.unknown != "" {
 		t.Errorf("another test environment gave the options %v, refused because %q, want it in the settings", got.options, got.unknown)
 	}
-	for _, o := range []string{"--platforms=@rules_go//go/toolchain:linux_arm64", "--compilation_mode=dbg", "--define=x=y", "--features=race", "--an_option_of_a_later_bazel"} {
+	for _, o := range []string{"--platforms=@rules_go//go/toolchain:linux_arm64", "--compilation_mode=dbg", "--define=x=y", "--features=race",
+		"--nobuild_runfile_manifests", "--an_option_of_a_later_bazel"} {
 		if got := command(append(slices.Clone(harmless), o), itest); !strings.Contains(got.unknown, o) {
 			t.Errorf("%s is refused because %q, want it refused", o, got.unknown)
 		}
 	}
-	for _, flag := range []string{"--@@rules_go+//go/config:tags=[memory]", "--@@rules_go+//go/config:race=true", "--//bazel:flag=1"} {
-		if got := command(append(slices.Clone(harmless), "--config=memory"), append(slices.Clone(itest), flag)); !strings.Contains(got.unknown, flag) {
+	const link = "--@@rules_go+//go/config:gc_linkopts=[-extldflags, -nostdlib++]"
+	if got := command(harmless, append(slices.Clone(itest), link)); got.unknown != "" || !slices.Equal(got.options, append(slices.Clone(want), "bazel flag "+link)) {
+		t.Errorf("%s gives the settings %v, refused because %q, want it in them", link, got.options, got.unknown)
+	}
+	for _, flag := range []string{"--@@rules_go+//go/config:tags=[memory]", "--@@rules_go+//go/config:race=true", "--//bazel:flag=1", "--//bazel/go:record=true",
+		"--@@rules_go+//go/config:gc_linkopts_of_another_kind=x", "--@@rules_go+//go/config:gc_goopts=[-N]"} {
+		if got := command(append(slices.Clone(harmless), "--config=memory"), append(slices.Clone(itest), link, flag)); !strings.Contains(got.unknown, flag) {
 			t.Errorf("%s is refused because %q, want it refused", flag, got.unknown)
 		}
 	}
 	cut := filepath.Join(t.TempDir(), "bep.json")
-	if err := os.WriteFile(cut, []byte(commandEvents(harmless, itest)[0]+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(cut, []byte(commandEvents(t, harmless, itest)[0]+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if run, err := readBEP(cut, target); err != nil || run.unknown == "" {
 		t.Errorf("a build event file without the canonical command line is not refused (%v)", err)
 	}
 }
-
 func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T) {
 	files := map[string]string{
 		"MODULE.bazel":                 "include(\"//bazel:more.MODULE.bazel\")\n",
@@ -386,6 +309,7 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 		"patches/a-module.patch":       "a\n",
 		"bazel/tools/checks.bzl":       "load(\"//bazel/deep:deep.bzl\", \"deep\")\n",
 		"bazel/deep/deep.bzl":          "\n",
+		"bazel/casecap/check.go":       "package main\n",
 		"bazel/unrelated.bzl":          "\n",
 		"lint/lint.bzl":                "\n",
 		"packages/app/BUILD.bazel":     "\n",
@@ -422,21 +346,30 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 	}
 }
 
-func TestTheReportCountsTestsThatShareAWrittenVariable(t *testing.T) {
+func TestTheTableCountsSubtestsApartAndSharedStateOverTopLevelTests(t *testing.T) {
 	res := &keys.Result{
-		Tests:  []keys.TestKey{{Name: "TestA", Key: "a"}, {Name: "TestB", Key: "b"}, {Name: "TestC", Key: "c"}},
+		Tests: []keys.TestKey{{Name: "TestA", Key: "a"}, {Name: "TestA/sub", Key: "as"}, {Name: "TestA/sub/deeper", Key: "ad"},
+			{Name: "TestB", Key: "b"}, {Name: "TestC", Key: "c"}, {Name: "TestC/gone", Key: "cg"}},
 		Groups: []keys.Group{{Tests: []string{"TestA", "TestB"}, Vars: []keys.Join{{ID: "p.state", Tests: 2}}}},
 	}
-	bep, dir := writeRun(t, shard{number: 1, cases: map[string]string{"TestA": "passed", "TestC": "passed"}},
+	bep, dir := writeRun(t,
+		shard{number: 1, cases: map[string]string{"TestA": "passed", "TestA/sub": "passed", "TestA/sub/deeper": "skipped", "TestC": "passed"}},
 		shard{number: 2, cached: true, cases: map[string]string{"TestB": "passed"}})
+	st := store.NewMemory()
 	r := &report{target: target, keys: res}
 	readRun(t, r, bep, dir)
-	r.compare(context.Background(), store.NewMemory(), target, "abc123")
-	if r.written != 2 {
-		t.Fatalf("wrote %d passes, want TestA and TestC: a group is a report and holds back no pass", r.written)
+	r.compare(context.Background(), st, target, "abc123")
+	if r.written != 3 {
+		t.Fatalf("wrote %d passes, want TestA, TestA/sub and TestC: a subtest gets a pass of its own and a group holds back none", r.written)
+	}
+	if _, ok, err := st.Get(context.Background(), passKey(target, "TestA/sub", "as")); !ok || err != nil {
+		t.Fatalf("the subtest TestA/sub got no candidate pass of its own: %v", err)
 	}
 	text := r.markdown()
-	for _, want := range []string{"| Groups of top-level tests that share a written variable (report only) | 1 |", "| Top-level tests in those groups | 2 |", "| Largest group | 2 |", "p.state: 2 tests reach it"} {
+	for _, want := range []string{"| Tests and subtests | 6 |", "| Of those, subtests | 3 |", "| Ran in this job | 3 |", "| Skipped in this job | 1 |",
+		"| Results Bazel copied from its cache, not runs | 1 |", "| Not run in this job | 1 |",
+		"| Groups of top-level tests that share a written variable (report only) | 1 |", "| Top-level tests in those groups | 2 |",
+		"| Largest group | 2 |", "p.state: 2 tests reach it"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the report lacks %q:\n%s", want, text)
 		}
@@ -515,17 +448,17 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
-	write("query.json", strings.Join([]string{
-		queryLine("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:cgo.go", "//pkg/sub:embed.go", "//pkg/sub:pure.go"}, "embedsrcs": []string{"//pkg/sub:data.txt"}, "importpath": "example.com/ci/pkg/sub"}),
-		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}),
-	}, "\n")+"\n")
-	bep, reports := writeRun(t, shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
+	c := capture(t, cistoreTest).moved([]string{"//pkg/sub:cgo.go", "//pkg/sub:embed.go", "//pkg/sub:pure.go"}, []string{"//pkg/sub:sub_test.go"})
+	c.take("//pkg/sub:sub", "embedsrcs", "//pkg/sub:data.txt")
+	cquery := c.write(dir)
+	// The public test's arguments say that four share the tests out, so a fifth is a target of its own.
+	bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestRead": "passed"}}, shard{number: 5, cases: map[string]string{"TestRead": "failed"}})
 	store := t.TempDir()
 	ci := func() string {
 		t.Helper()
 		var out, errs strings.Builder
-		if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-query",
-			filepath.Join(dir, "query.json"), "-store", store, "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
+		if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-cquery",
+			cquery, "-store", store, "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
 			t.Fatalf("%v\n%s", err, out.String())
 		}
 		return out.String()
@@ -538,7 +471,8 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 			}
 		}
 	}
-	expect("on a first run", ci(), "| Tests with no key (not reusable) | 0 |", "| Candidate passes written | 1 |")
+	expect("on a first run", ci(), "| Tests with no key (not reusable) | 0 |", "| Candidate passes written | 1 |", "Bazel ran 1 shard attempts of the target")
+	keysAgree(t, dir, cquery, bep)
 	write("pkg/sub/pure.go", "//go:build !cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
 	expect("after an edit to the file Bazel leaves out", ci(), "| An unchanged key would have covered | 1 |")
 	write("pkg/sub/cgo.go", "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
@@ -547,11 +481,11 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	flagged := commandEvents([]string{"--config=memory"}, []string{"--@@rules_go+//go/config:tags=[memory]"})[1]
+	flagged := commandEvents(t, []string{"--config=memory"}, []string{"--@@rules_go+//go/config:tags=[memory]"})[1]
 	if err := os.WriteFile(bep, append(raw, flagged+"\n"...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	expect("with a Starlark flag", ci(), "| Tests with no key (not reusable) | 1 |", "--@@rules_go+//go/config:tags=[memory]")
+	expect("with a Starlark flag", ci(), "| **No test has a key, so none could be reused:** the bazel command holds --@@rules_go+//go/config:tags=[memory]")
 }
 
 func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
@@ -590,11 +524,11 @@ func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
 	write(dir, "go.mod", []byte("module example.com/ci\n\ngo 1.27\n\nrequire example.com/third v1.0.0\n"))
 	write(dir, "pkg/sub/sub.go", []byte("package sub\n\nimport \"example.com/third\"\n\nfunc Read() int { return third.N() }\n"))
 	write(dir, "pkg/sub/sub_test.go", []byte("package sub\n\nimport \"testing\"\n\nfunc TestRead(t *testing.T) { _ = Read() }\n"))
-	write(dir, "query.json", []byte(strings.Join([]string{
-		queryLine("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:sub.go"}, "importpath": "example.com/ci/pkg/sub"}),
-		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}),
-		queryLine("@@example_third//:third", "go_library", attrs{"srcs": []string{"@@example_third//:third.go", "@@example_third//:third.c"}, "importpath": "example.com/third"}),
-	}, "\n")+"\n"))
+	c := capture(t, cistoreTest).moved([]string{"//pkg/sub:sub.go"}, []string{"//pkg/sub:sub_test.go"})
+	c.add("//pkg/sub:sub", "@example_third//:third", "go_library")
+	c.take("@example_third//:third", "srcs", "@example_third//:third.go", "@example_third//:third.c")
+	c.set("@example_third//:third", "importpath", "example.com/third")
+	c.take("//pkg/sub:sub", "deps", "@example_third//:third")
 	for name, value := range map[string]string{
 		"GOWORK": "off", "GOFLAGS": "-mod=mod -modcacherw", "GOPROXY": "file://" + filepath.ToSlash(proxy), "GOSUMDB": "off",
 		"GOTOOLCHAIN": "local", "GOENV": "off", "GOCACHE": filepath.Join(cache, "build"), "GOPATH": filepath.Join(cache, "path"),
@@ -602,15 +536,213 @@ func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
-	bep, reports := writeRun(t, shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
+	bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
 	var out, errs strings.Builder
-	if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-query",
-		filepath.Join(dir, "query.json"), "-store", t.TempDir(), "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
+	if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-cquery",
+		c.write(dir), "-store", t.TempDir(), "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	for _, want := range []string{"| Tests with no key (not reusable) | 1 |", "is not a version testkeys has audited"} {
+	for _, want := range []string{"| **No test has a key, so none could be reused:** ", "is not a version testkeys has audited"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the report lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// TestCiKeysTheRaceBuildOfATargetApartFromItsPlainBuild runs the command over a package whose files
+// the race build tag divides: TestMode reaches them, and TestAlone reaches nothing that differs.
+func TestCiKeysTheRaceBuildOfATargetApartFromItsPlainBuild(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	write := func(name, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for name, value := range map[string]string{
+		"CGO_ENABLED": "0", "GOWORK": "off", "GOFLAGS": "", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOENV": "off",
+		"GOCACHE": filepath.Join(cache, "build"), "GOPATH": filepath.Join(cache, "path"), "GOMODCACHE": filepath.Join(cache, "mod"),
+		"LEGION_PLATFORM": "test",
+	} {
+		t.Setenv(name, value)
+	}
+	write("go.mod", "module example.com/ci\n\ngo 1.27\n")
+	write("pkg/sub/plain.go", "//go:build !race\n\npackage sub\n\nfunc Detector() int { return 0 }\n")
+	write("pkg/sub/racing.go", "//go:build race\n\npackage sub\n\nfunc Detector() int { return 1 }\n")
+	write("pkg/sub/sub_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestAlone(t *testing.T) {}\n\nfunc TestMode(t *testing.T) { _ = Detector() }\n")
+	const flag = "--@@rules_go+//go/config:race=true"
+	// keysOf runs the command over a capture whose test's rule has this race mode, and over the one that
+	// was built with the race detector for "on".
+	keysOf := func(mode string, flags ...string) map[string]keys.TestKey {
+		t.Helper()
+		from := cistoreTest
+		if mode == "on" {
+			from = oidcTest
+		}
+		c := capture(t, from).moved([]string{"//pkg/sub:plain.go", "//pkg/sub:racing.go"}, []string{"//pkg/sub:sub_test.go"})
+		c.set("//pkg/sub:sub_test_inner", "race", mode)
+		bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestAlone": "passed", "TestMode": "passed"}})
+		if len(flags) > 0 {
+			raw, err := os.ReadFile(bep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bep = write("flagged.json", string(raw)+commandEvents(t, nil, flags)[1]+"\n")
+		}
+		r := &report{target: target}
+		if err := r.run(context.Background(), &common{}, store.NewMemory(), dir, c.write(dir), bep, reports, "abc"); err != nil {
+			t.Fatalf("race = %q: %v", mode, err)
+		}
+		out := map[string]keys.TestKey{}
+		for _, k := range r.keys.Tests {
+			out[k.Name] = k
+		}
+		return out
+	}
+	plain, race := keysOf("auto"), keysOf("on")
+	for _, name := range []string{"TestAlone", "TestMode"} {
+		if p, r := plain[name], race[name]; p.Key == "" || r.Key == "" || p.Key == r.Key {
+			t.Errorf("%s has the plain key %q (%s) and the race key %q (%s), want two that differ", name, p.Key, p.Unknown, r.Key, r.Unknown)
+		}
+	}
+	if got := keysOf("off"); !maps.Equal(got, plain) {
+		t.Errorf("race = off gives the keys %v, want those of the plain build, %v", got, plain)
+	}
+	for name, k := range keysOf("auto", flag) {
+		if k.Key != "" || !strings.Contains(k.Unknown, flag) {
+			t.Errorf("race = auto under %s gives %s the key %q, refused because %q, want no key and the flag named", flag, name, k.Key, k.Unknown)
+		}
+	}
+	write("pkg/sub/plain.go", "//go:build !race\n\npackage sub\n\nfunc Detector() int { return 2 }\n")
+	if got := keysOf("on"); !maps.Equal(got, race) {
+		t.Errorf("an edit to the file the race build leaves out gives the race keys %v, want %v", got, race)
+	}
+	if got := keysOf("off")["TestMode"]; got.Key == "" || got.Key == plain["TestMode"].Key {
+		t.Errorf("an edit to the file the plain build compiles gives TestMode the plain key %q (%s), want another than before", got.Key, got.Unknown)
+	}
+	write("pkg/sub/racing.go", "//go:build race\n\npackage sub\n\nfunc Detector() int { return 3 }\n")
+	if got := keysOf("on")["TestMode"]; got.Key == "" || got.Key == race["TestMode"].Key {
+		t.Errorf("an edit to the file the race build compiles gives TestMode the race key %q (%s), want another than before", got.Key, got.Unknown)
+	}
+}
+
+// keysAgree holds ci to the keys command, which reads a package without Bazel: given what ci took from
+// Bazel as its settings, it gives each test the key that ci does, but for the line that names the
+// builder.
+func keysAgree(t *testing.T, dir, cquery, bep string) {
+	t.Helper()
+	ctx := context.Background()
+	b, err := (&common{}).builtBy(ctx, store.NewMemory(), dir, target, cquery, bep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.engine.NeedGraph = true
+	ci, err := runIn(ctx, b.engine, dir, b.bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := common{settings: b.engine.Settings}
+	keysFor := func(builder string) *keys.Result {
+		e, err := given.engine(store.NewMemory())
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.NeedGraph, e.BazelRoot = true, builder
+		opt := given.options()
+		opt.Env = []string{"CGO_ENABLED=1"}
+		res, err := compute(ctx, e, dir, "./pkg/sub", opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if same := keysFor(dir); len(ci.Tests) == 0 || !slices.Equal(same.Tests, ci.Tests) {
+		t.Errorf("ci gives the keys %v, and keys for the same builder %v", ci.Tests, same.Tests)
+	}
+	plain := keysFor("")
+	for _, k := range ci.Tests {
+		if got, want := keys.Diff(plain.Graph.Parts(k.Name), ci.Graph.Parts(k.Name)), []keys.Change{{Kind: "setting", What: "+ builder bazel"}}; k.Key == "" || !slices.Equal(got, want) {
+			t.Errorf("%s has the key %q (%s) in ci, which differs from that of keys by %v, want %v", k.Name, k.Key, k.Unknown, got, want)
+		}
+	}
+}
+
+// A report whose every test has no key says so and why before anything else, since a count alone
+// reads like any other number.
+func TestAReportWithNoKeyAtAllSaysSoFirst(t *testing.T) {
+	first := func(r *report) string {
+		t.Helper()
+		for _, line := range strings.Split(r.markdown(), "\n") {
+			if strings.HasPrefix(line, "|") || strings.HasPrefix(line, "**") {
+				return line
+			}
+		}
+		t.Fatal("the report holds no table and no statement")
+		return ""
+	}
+	none := []keys.TestKey{{Name: "TestA", Unknown: "a | b"}, {Name: "TestB", Unknown: "a | b"}, {Name: "TestC", Unknown: "c"}}
+	const said = "| **No test has a key, so none could be reused:** "
+	if got, want := first(&report{target: target, keys: &keys.Result{Tests: none}}), said+`a \| b (and 1 more reason, below) | 3 |`; got != want {
+		t.Errorf("the table starts with\n%s\nand not\n%s", got, want)
+	}
+	if got := first(&report{target: target, keys: &keys.Result{}}); !strings.HasPrefix(got, said+"the binary holds no test") {
+		t.Errorf("the table of a binary with no test starts with\n%s", got)
+	}
+	some := append(slices.Clone(none), keys.TestKey{Name: "TestD", Key: "d"})
+	if got, want := first(&report{target: target, keys: &keys.Result{Tests: some}}), "| Tests with no key (not reusable) | 3 |"; got != want {
+		t.Errorf("the table of a target with one keyed test starts with\n%s\nand not\n%s", got, want)
+	}
+	if got := first(&report{target: target, err: os.ErrNotExist}); !strings.HasPrefix(got, "**No test has a key, so none could be reused:** file does not exist") {
+		t.Errorf("the report of a build that could not be read starts with\n%s", got)
+	}
+}
+
+var (
+	rcLine     = regexp.MustCompile(`(?m)(?:^|["'])\s*(?:common|build|test)(:\w+)? (--[^"'\n]+)`)
+	jobCommand = regexp.MustCompile(`(?s)\n +bazel_flags=\(.*?\|\| status=\$\?`)
+	oneOption  = regexp.MustCompile(`(?:^|[\s"(])(--[\w@/][^\s"')]*)`)
+)
+
+// Every option of the bazel test command of CI's jobs is one that the command's reader knows, wherever
+// it is written: one that is not leaves every test of every target with no key, so the change that adds
+// it fails here. A --config that the jobs do not name is not read.
+func TestEveryOptionOfCIsBazelTestIsKnown(t *testing.T) {
+	const setup, workflows = ".github/actions/setup-bazel/", ".github/workflows/"
+	for _, name := range []string{".bazelrc", setup + "home-rc.sh", setup + "remote-cache.sh", setup + "sandbox.bazelrc", setup + "sandbox-rc.sh", setup + "action.yml",
+		workflows + "ci.yaml", workflows + "main-cache.yaml"} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var options []string
+		commands := jobCommand.FindAllString(string(raw), -1)
+		for _, m := range rcLine.FindAllStringSubmatch(string(raw), -1) {
+			if slices.Contains([]string{"", ":ci", ":linux"}, m[1]) {
+				commands = append(commands, m[2])
+			}
+		}
+		for _, command := range commands {
+			for _, m := range oneOption.FindAllStringSubmatch(command, -1) {
+				options = append(options, m[1])
+			}
+		}
+		if len(options) == 0 {
+			t.Errorf("no option of Bazel was found in %s", name)
+		}
+		for _, o := range options {
+			switch {
+			case harmlessOptions.MatchString(o) || harmlessFlags.MatchString(o):
+				t.Logf("%s: %s changes nothing that a test sees", name, o)
+			case runOptions.MatchString(o) || linkFlags.MatchString(o):
+				t.Logf("%s: %s joins every key", name, o)
+			default:
+				t.Errorf("%s gives Bazel %s, and testkeys does not know what it makes Bazel compile, so no test would have a key", name, o)
+			}
 		}
 	}
 }
