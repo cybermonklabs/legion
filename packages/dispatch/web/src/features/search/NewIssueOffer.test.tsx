@@ -63,6 +63,7 @@ function CurrentRoute(): ReactNode {
 interface Stubs {
   readonly createIssue: Mock<typeof api.createIssue>;
   readonly createMessage: Mock<typeof api.createMessage>;
+  readonly createSearchIntakeMessage: Mock<typeof api.createSearchIntakeMessage>;
   readonly patchIssue: Mock<typeof api.patchIssue>;
   readonly newIssueSettings: Mock<typeof api.getNewIssueSettings>;
   readonly queryClient: QueryClient;
@@ -80,6 +81,9 @@ function openBar(settings: { label: string; session: string }): Stubs {
   );
   const patchIssue = spyOn(api, "patchIssue").mockResolvedValue(issue("CORE-7"));
   const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as Message);
+  const createSearchIntakeMessage = spyOn(api, "createSearchIntakeMessage").mockResolvedValue(
+    {} as Message
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
@@ -94,6 +98,7 @@ function openBar(settings: { label: string; session: string }): Stubs {
   return {
     createIssue,
     createMessage,
+    createSearchIntakeMessage,
     newIssueSettings,
     patchIssue,
     queryClient,
@@ -105,6 +110,7 @@ function openBar(settings: { label: string; session: string }): Stubs {
         uploadArtifact,
         patchIssue,
         createMessage,
+        createSearchIntakeMessage,
       ]) {
         stub.mockRestore();
       }
@@ -145,7 +151,7 @@ test(`Make a new issue from “${words}” hands the focus on at its press`, asy
     expect(screen.queryByRole("option", { name: `Make a new issue from “${words}”` })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search" }));
     await act(async () => answer.resolve(issue("CORE-7")));
-    await waitFor(() => expect(bar.createMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(bar.createSearchIntakeMessage).toHaveBeenCalledTimes(1));
   } finally {
     stopFixup();
     bar.restore();
@@ -158,7 +164,7 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
   try {
     await user.click(await offerFor(user));
 
-    await waitFor(() => expect(bar.createMessage).toHaveBeenCalled());
+    await waitFor(() => expect(bar.createSearchIntakeMessage).toHaveBeenCalled());
     expect(bar.createIssue.mock.calls[0]?.[0]).toEqual({
       labels: ["from-the-bar"],
       project: "CORE",
@@ -170,11 +176,11 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
       name: "verification.md",
     });
     expect(bar.patchIssue.mock.calls[0]?.[1]).toEqual({ route: "session:sess-1" });
-    expect(bar.createMessage.mock.calls[0]?.[1]).toEqual({
+    expect(bar.createSearchIntakeMessage.mock.calls[0]?.[1]).toEqual({
       body: words,
-      delivery: "aside",
-      target: "session:sess-1",
+      session: "sess-1",
     });
+    expect(bar.createMessage).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
     );
@@ -196,6 +202,25 @@ test("does not route or send using a session from an earlier settings response",
     expect(bar.uploadArtifact).toHaveBeenCalledTimes(1);
     expect(bar.patchIssue).not.toHaveBeenCalled();
     expect(bar.createMessage).not.toHaveBeenCalled();
+    expect(bar.createSearchIntakeMessage).not.toHaveBeenCalled();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a search intake delivery that the relay suppresses does not open a conversation", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "", session: "sess-1" });
+  try {
+    bar.createSearchIntakeMessage.mockResolvedValue({
+      deliveries: [{ state: "failed" }],
+    } as Message);
+    await user.click(await offerFor(user));
+
+    await screen.findByText(/No conversation was started/i);
+    expect(bar.createIssue).toHaveBeenCalledTimes(1);
+    expect(bar.createMessage).not.toHaveBeenCalled();
+    expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
   } finally {
     bar.restore();
   }
@@ -215,6 +240,7 @@ test("with no session configured it makes the issue and says no conversation was
     expect(screen.getByTestId("search-new-issue-said").textContent).toContain("CORE-7 is made");
     expect(bar.patchIssue).not.toHaveBeenCalled();
     expect(bar.createMessage).not.toHaveBeenCalled();
+    expect(bar.createSearchIntakeMessage).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
     await user.click(screen.getByText("Open CORE-7"));
     await waitFor(() =>
@@ -262,6 +288,7 @@ test("a write refused after the create reports the issue as made and offers to c
     );
     expect(bar.patchIssue).not.toHaveBeenCalled();
     expect(bar.createMessage).not.toHaveBeenCalled();
+    expect(bar.createSearchIntakeMessage).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
 
     expect(screen.queryByText(`Make a new issue from “${words}”`)).toBeNull();

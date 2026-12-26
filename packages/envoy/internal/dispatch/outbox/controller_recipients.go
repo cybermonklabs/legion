@@ -207,9 +207,21 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 		if found && author.Kind == "session" {
 			addressed = author.ID
 		}
-		root, err = look.rootMessageAuthor(parent)
-		if err != nil {
-			return err
+		target := payloadString(event.Payload, "target")
+		if target == "" {
+			root, err = look.rootMessageAuthor(parent)
+			if err != nil {
+				return err
+			}
+		} else if addressed != "" {
+			if role, ok := strings.CutPrefix(target, "role:"); ok {
+				d.noteCopyRole(role)
+				if d.roles[role].resolution.Holder == addressed {
+					addressed = ""
+				}
+			} else if target == "session:"+addressed {
+				addressed = ""
+			}
 		}
 	default:
 		return nil
@@ -221,7 +233,7 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 		return nil
 	}
 	for _, recipient := range [2]string{root, addressed} {
-		if leave.keeps(recipient) && !event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) && d.addressedController(recipient) {
+		if (recipient == addressed || leave.keeps(recipient)) && !event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) && d.addressedController(recipient) {
 			d.addSession(recipient, "publish addressed reply to", recipient)
 		}
 	}

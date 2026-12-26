@@ -1591,10 +1591,8 @@ func selectEventDestinations(item *batchEvent, look lookup) (_ *destinations, ro
 			return d, err
 		}
 	}
-	if !targeted {
-		if err := addControllerReply(event, look, d); err != nil {
-			return d, err
-		}
+	if err := addControllerReply(event, look, d); err != nil {
+		return d, err
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
 		return d, err

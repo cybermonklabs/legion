@@ -57,6 +57,13 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 	root := seedComment(t, rig.database, issue, controller, "Controller thread", nil)
 	unrelatedRoot := seedComment(t, rig.database, issue, person, "Other thread", nil)
 	answered := seedComment(t, rig.database, issue, controller, "Controller reply", &unrelatedRoot)
+	leftRoot := seedComment(t, rig.database, issue, person, "Unfollowed thread", nil)
+	leftAnswer := seedComment(t, rig.database, issue, controller, "Controller in the unfollowed thread", &leftRoot)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, false)
+	`, leftRoot, feedHolder); err != nil {
+		t.Fatal(err)
+	}
 	rootMessage := seedMessage(t, rig.database, issue, controller, "Controller message", nil)
 	messageReply := seedMessage(t, rig.database, issue, person, "Person's reply", &rootMessage)
 	doc := seedDocument(t, rig.database, new(issue), "notes", controller, []model.Actor{controller, agent})
@@ -83,7 +90,18 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 		{"person thread reply", "comment.created", person, true, map[string]any{"reply_to": root}, 1},
 		{"agent thread reply", "comment.created", agent, false, map[string]any{"reply_to": root}, 1},
 		{"answer to a specific comment", "comment.created", agent, false, map[string]any{"reply_to": unrelatedRoot, "answers": answered}, 1},
+		{"exact comment reply after unfollow", "comment.created", person, true, map[string]any{"reply_to": leftRoot, "answers": leftAnswer}, 1},
+		{"incidental reply after unfollow", "comment.created", person, true, map[string]any{"reply_to": leftRoot}, 0},
 		{"agent reply in a controller message thread", "message.created", agent, false, map[string]any{"in_reply_to": messageReply}, 1},
+		{"exact message reply with inherited target", "message.answered", person, false, map[string]any{
+			"in_reply_to": rootMessage, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID,
+		}, 1},
+		{"message reply already targets its controller author", "message.answered", person, false, map[string]any{
+			"in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
+		}, 0},
+		{"targeted message reply does not copy incidental thread root", "message.answered", person, false, map[string]any{
+			"in_reply_to": messageReply, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID,
+		}, 0},
 		{"another reply in a thread the controller joined", "comment.created", person, true, map[string]any{"reply_to": unrelatedRoot}, 0},
 		{"claim change", "issue.released", person, false, map[string]any{"previous_claim": map[string]any{"actor": controller}}, 0},
 	} {

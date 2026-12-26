@@ -1886,6 +1886,14 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues/{key}/messages", { key }, input, bounds);
   }
 
+  createSearchIntakeMessage(
+    key: string,
+    input: Body<"/api/v1/issues/{key}/search-intake", "post">,
+    bounds: WriteBounds
+  ) {
+    return this.post("/api/v1/issues/{key}/search-intake", { key }, input, bounds);
+  }
+
   async createAgentMessage(
     sessionID: string,
     input: Body<typeof agentMessagesPath, "post">,

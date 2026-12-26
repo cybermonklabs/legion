@@ -12,12 +12,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 func init() {
 	controllerInboundScenarios["keep-addressed-contact"] = func(t *testing.T) {
 		r := startControllerInboundRig(t, controllerInboundScript, "INBOUNDA", nil)
 		r.keepAddressedContact()
+	}
+	controllerInboundScenarios["search-intake-send-time"] = func(t *testing.T) {
+		r := startControllerInboundRig(t, controllerInboundScript, "INTAKE", nil)
+		r.searchIntakeSendTime()
 	}
 }
 
@@ -105,7 +111,7 @@ func (r *controllerInboundRig) keepAddressedContact() {
 		if !staged || !directTurn {
 			t.Fatal("silence requires both settled copy probes and a subsequent direct message that starts a turn")
 		}
-		r.checkDispatchCopySilence(t, observer, session, probes)
+		r.checkDispatchCopySilence(t, observer, session, probes[:]...)
 	})
 	t.Run("controller-search-intake", func(t *testing.T) {
 		const path = "/api/v2/settings/new-issue"
@@ -153,6 +159,113 @@ func (r *controllerInboundRig) keepAddressedContact() {
 			time.Sleep(100 * time.Millisecond)
 		}
 	})
+}
+
+func (r *controllerInboundRig) searchIntakeSendTime() {
+	t := r.t
+	session := r.inboundRoleSession(r.architect)
+	observer := r.observe(r.architect)
+	prefix := "search-intake-" + randomSuffix(t)
+	issue := "/api/v1/issues/" + r.rootIssue
+	const settingsPath = "/api/v1/settings/new-issue"
+	r.person.request(t, http.MethodPut, settingsPath, map[string]string{"label": "intake", "session": session}, http.StatusOK, nil)
+	var configured struct{ Label, Session string }
+	r.person.request(t, http.MethodGet, settingsPath, nil, http.StatusOK, &configured)
+	if configured.Session != session || configured.Label != "intake" {
+		t.Fatalf("before the controller claim, search settings were %+v", configured)
+	}
+	r.person.request(t, http.MethodPatch, issue, map[string]string{"route": "session:" + configured.Session}, http.StatusOK, nil)
+	db, err := pgxpool.New(t.Context(), r.scratch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sendSearch := func(body string) (string, string) {
+		var posted struct{ ID string }
+		r.person.request(t, http.MethodPost, issue+"/search-intake", map[string]string{
+			"body": body, "session": configured.Session,
+		}, http.StatusCreated, &posted)
+		if posted.ID == "" {
+			t.Fatal("Dispatch did not return the automatic attempt's message")
+		}
+		var state string
+		r.await("the search intake intent to settle", paneReady, func() bool {
+			var count int
+			if err := db.QueryRow(t.Context(), `
+				select count(*), coalesce(min(state), '') from delivery_intents
+				where post_id = $1 and reason = 'search-intake' and target = $2
+			`, posted.ID, "session:"+session).Scan(&count, &state); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 {
+				t.Fatalf("search message %s has %d tagged intents to %s, want one", posted.ID, count, session)
+			}
+			return state != "pending"
+		})
+		return posted.ID, state
+	}
+	ordinary := prefix + "-ordinary"
+	ordinaryID, ordinaryState := sendSearch(ordinary)
+	if ordinaryState != "sent" {
+		t.Fatalf("ordinary search intent %s settled %q, want sent", ordinaryID, ordinaryState)
+	}
+	matchesOrdinary := func(input controllerInboundInput) bool {
+		return input.Card && strings.Contains(input.Text, ordinary) && strings.Contains(input.Text, ordinaryID)
+	}
+	observer.await(t, matchesOrdinary)
+	var inboxCopies, transcriptCards int
+	for _, stored := range r.storedFor(session) {
+		if strings.Contains(string(stored.data), ordinary) && strings.Contains(string(stored.data), ordinaryID) {
+			inboxCopies++
+		}
+	}
+	for _, input := range observer.snapshot(t) {
+		if matchesOrdinary(input) {
+			transcriptCards++
+		}
+	}
+	if inboxCopies != 1 || transcriptCards != 1 {
+		t.Fatalf("ordinary search %s: %d inbox envelopes and %d transcript cards, want one each", ordinaryID, inboxCopies, transcriptCards)
+	}
+	t.Logf("ordinary search %s settled sent to %s with one inbox envelope and one transcript card", ordinaryID, session)
+
+	role := claim.ControllerToken("intakeproof")
+	claimBody, err := json.Marshal(map[string]string{"role": string(role), "session_id": session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.listenerURL+"/v1/roles/set", bytes.NewReader(claimBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+r.listenerToken)
+	res, err := rigListenerClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(res.Body)
+		t.Fatalf("claim the controller role: %d %s", res.StatusCode, body)
+	}
+	r.await("the intake session to hold a controller role", paneReady, func() bool {
+		holder, _, err := r.roleHolder(role)
+		return err == nil && holder == session
+	})
+	ignored := prefix + "-automatic-after-claim"
+	ignoredID, ignoredState := sendSearch(ignored)
+	if ignoredState != "refused" {
+		t.Errorf("automatic search delivery settled %q, want refused without a send", ignoredState)
+	}
+	t.Logf("automatic search %s settled %s after the target acquired the controller role", ignoredID, ignoredState)
+	r.awaitInboundIdle(r.architect)
+	addressed := prefix + "-addressed-after-claim"
+	r.person.request(t, http.MethodPost, issue+"/messages", map[string]string{
+		"body": addressed, "target": "session:" + session, "delivery": "aside",
+	}, http.StatusCreated, nil)
+	observer.await(t, controllerInboundTurnWith(addressed))
+	r.checkDispatchCopySilence(t, observer, session, ignored)
 }
 
 func (r *controllerInboundRig) stageDispatchCopyProbes(t *testing.T, session string, agent controllerInboundClient, prefix string) [2]string {
@@ -205,7 +318,7 @@ func (r *controllerInboundRig) stageDispatchCopyProbes(t *testing.T, session str
 	return [2]string{routed, followed}
 }
 
-func (r *controllerInboundRig) checkDispatchCopySilence(t *testing.T, observer controllerInboundObserver, session string, probes [2]string) {
+func (r *controllerInboundRig) checkDispatchCopySilence(t *testing.T, observer controllerInboundObserver, session string, probes ...string) {
 	t.Helper()
 	inputs, stored := observer.snapshot(t), r.storedFor(session)
 	for _, marker := range probes {
