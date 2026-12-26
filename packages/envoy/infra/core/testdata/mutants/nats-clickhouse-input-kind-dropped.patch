@@ -1,0 +1,16 @@
+# nats-clickhouse-input-kind-dropped: a user the clickHouse input marks keeps no kind, so each layout step writes the static reader into CLIENTS, where its subscription of every reply inbox receives every other client's replies, and the held render refuses the reader as a user of no kind it knows.
+# package: ./infra/core/
+# must fail: TestALayoutRefusesAStaticClickHouseUser/first-hold-input
+# must fail: TestALayoutRefusesAStaticClickHouseUser/containment-input
+# must fail: TestTheHeldRenderReplacesOnlyWritersWithNoStopPath/clickhouse-input
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -288,7 +288,7 @@
+ 		}
+ 	}
+ 	grant := ClickHousePermissions()
+-	u.Publish, u.Subscribe, u.Kind = &grant.Publish, &grant.Subscribe, KindClickHouse
++	u.Publish, u.Subscribe = &grant.Publish, &grant.Subscribe
+ 	return u, nil
+ }
+ 

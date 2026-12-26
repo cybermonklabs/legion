@@ -19,9 +19,11 @@ import {
 } from "../src/assignee-acceptance";
 import {
   BROKER_REQUEST_REASON_MAX,
+  CATCHUP_SENDING_LIFE_MS,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   CHECK_STATES_UNSETTLED,
+  CLOCK_SKEW_BOUND_MS,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
@@ -122,6 +124,7 @@ import {
   POST_HISTORY_PAGE_LIMIT,
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
+  PUBLISH_ACK_WINDOW_MS,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   RESULT_CARRY_REASON_MAX,
@@ -266,11 +269,14 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderCatchupResolutionVectors, renderEnvoyCatchupGo } from "./gen-go-envoy-catchup";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
+import { renderEnvoyRetirementsGo } from "./gen-go-envoy-retirements";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
@@ -479,6 +485,26 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
+
+// ClockSkewBound is the bound on the skew between an Envoy program's clock and each NATS server's
+// clock: fan-out and catch-up take a message as gone from a stream by its stored time only once it
+// is more than the stream's age and this bound older than their own clock reads. Generated from
+// CLOCK_SKEW_BOUND_MS in packages/contracts, whose doc comment states the rule, so neither program
+// can lower the bound alone.
+const ClockSkewBound = ${CLOCK_SKEW_BOUND_MS} * time.Millisecond
+
+// PublishAckWindow is J, the longest time between a publish into a session mailbox and its
+// acknowledgement within which fan-out takes the acknowledgement's arrival on its own clock as the
+// stored message's write time when it names that message as a later copy's predecessor. Generated
+// from PUBLISH_ACK_WINDOW_MS in packages/contracts, whose doc comment states the rule.
+const PublishAckWindow = ${PUBLISH_ACK_WINDOW_MS} * time.Millisecond
+
+// CatchupSendingLife is L, the longest life of a catch-up sending connection: Cipher's callout makes
+// a catchup-answer user expire at the earlier of its token's expiry and its server's iat plus L, and
+// catch-up's confirmation record waits L and its margin after the read it names. Generated from
+// CATCHUP_SENDING_LIFE_MS in packages/contracts, whose doc comment states the rule, so Cipher and
+// catch-up read one L.
+const CatchupSendingLife = ${CATCHUP_SENDING_LIFE_MS} * time.Millisecond
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -2239,6 +2265,29 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/catchup_generated.go"),
+    rendered: renderEnvoyCatchupGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/retirements_generated.go"),
+    rendered: renderEnvoyRetirementsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/listenerwire/testdata/catchup/CatchupResolutionVector.json"
+    ),
+    rendered: renderCatchupResolutionVectors(),
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
+    rendered: renderEnvoyNativeTokenGo(),
+    language: "go",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
     rendered: renderEnvoyNativeRoleChainGo(),
     language: "go",
@@ -2306,7 +2355,6 @@ if (checkOnly) {
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
       process.exitCode = 1;
-      break;
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

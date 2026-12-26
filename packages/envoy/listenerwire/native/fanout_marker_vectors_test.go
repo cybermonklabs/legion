@@ -31,12 +31,13 @@ type fanoutMarkerInput struct {
 	GapLoss               string `json:"gap_loss"`
 	FencePartition        string `json:"fence_partition"`
 	FenceSeq              string `json:"fence_seq"`
+	ExpectedSeq           string `json:"expected_seq"`
 	Nonce                 string `json:"nonce"`
 }
 
 func (in fanoutMarkerInput) fanoutMarker() (native.FanoutMarker, error) {
-	var seqs [5]uint64
-	for i, text := range []string{in.SourceSeq, in.GapFirstSeq, in.FencePartition, in.FenceSeq, in.RegistrationRevision} {
+	var seqs [6]uint64
+	for i, text := range []string{in.SourceSeq, in.GapFirstSeq, in.FencePartition, in.FenceSeq, in.RegistrationRevision, in.ExpectedSeq} {
 		if text == "" {
 			continue
 		}
@@ -62,12 +63,13 @@ func (in fanoutMarkerInput) fanoutMarker() (native.FanoutMarker, error) {
 		GapLoss:               in.GapLoss,
 		FencePartition:        seqs[2],
 		FenceSeq:              seqs[3],
+		ExpectedSeq:           seqs[5],
 		Nonce:                 in.Nonce,
 	}, nil
 }
 
 func (in fanoutMarkerInput) idInputs() fanoutMarkerInput {
-	in.FencePartition, in.FenceSeq, in.MailboxStreamID, in.Nonce = "", "", "", ""
+	in.FencePartition, in.FenceSeq, in.ExpectedSeq, in.MailboxStreamID, in.Nonce = "", "", "", "", ""
 	return in
 }
 
@@ -163,6 +165,10 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 				{native.HeaderNatsExpectedLastSubjectSequence, native.FormatSequence(marker.FenceSeq)},
 				{native.HeaderNatsExpectedLastSubjectSequenceSubject, native.MailboxFenceSubject(marker.FencePartition)},
 			}
+			if marker.Kind == native.MarkerTerm {
+				writer[2] = [2]string{native.HeaderNatsExpectedLastSubjectSequence, native.FormatSequence(marker.ExpectedSeq)}
+				writer[3] = [2]string{native.HeaderNatsExpectedLastSubjectSequenceSubject, marker.MailboxSubject}
+			}
 			if got := pairsOf(headers); len(got) < len(writer) || !slices.Equal(got[:len(writer)], writer) {
 				t.Fatalf("the block opens with %q, want the writer lines %q", got, writer)
 			}
@@ -185,9 +191,9 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 				if item.Type != native.ItemTypeMarker || item.Marker != native.MarkerRegistration || item.MarkerSource == nil || *item.MarkerSource != want {
 					t.Fatalf("the registration marker decodes to %+v, want a registration marker of %+v", item, want)
 				}
-			case native.MarkerRebuildComplete:
-				if item.Type != native.ItemTypeMarker || item.Marker != native.MarkerRebuildComplete || item.MarkerSource != nil {
-					t.Fatalf("the rebuild_complete marker decodes to %+v, want one naming no source", item)
+			case native.MarkerRebuildComplete, native.MarkerTerm:
+				if item.Type != native.ItemTypeMarker || item.Marker != marker.Kind || item.MarkerSource != nil {
+					t.Fatalf("the %s marker decodes to %+v, want one naming no source", marker.Kind, item)
 				}
 			case native.GapKindContextUnknown:
 				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Context != marker.GapContext || item.Gap.Loss != marker.GapLoss || item.Gap.Digest != "" {
@@ -202,7 +208,7 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 			received[vector.Name] = frameHeaders
 		})
 	}
-	for _, kind := range []string{native.MarkerRegistration, native.MarkerRebuildComplete, native.GapKindRetention, native.GapKindStreamReplaced, native.GapKindRepositoryWithheld, native.GapKindContextUnknown} {
+	for _, kind := range []string{native.MarkerRegistration, native.MarkerRebuildComplete, native.MarkerTerm, native.GapKindRetention, native.GapKindStreamReplaced, native.GapKindRepositoryWithheld, native.GapKindContextUnknown} {
 		if !kinds[kind] {
 			t.Errorf("no fan-out marker vector of kind %s was built", kind)
 		}
@@ -336,12 +342,17 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	if got := pairsOf(headers); !slices.Equal(got[len(got)-3:], want) {
 		t.Fatalf("the marker ends with %q, want %q", got[len(got)-3:], want)
 	}
+	predecessor, err := native.FormatMailboxPredecessor(native.MailboxPredecessor{Seq: math.MaxUint64 - 1, UnixMs: native.MailboxPredecessorTimeMaxMs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := append(slices.Clone(headers), native.HeaderField{Name: native.HeaderMailboxPredecessor, Value: predecessor})
 	const sourceLimit int64 = native.NotificationsSourceLimitMinBytes
 	limit, err := native.MailboxMaxMsgSize(sourceLimit, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	size := encodedSize(t, headers)
+	size := encodedSize(t, stored)
 	if bound, err := native.CopyHeaderMaxBytes(1); err != nil || size > bound || int64(size)+sourceLimit > limit {
 		t.Fatalf("the largest context_unknown marker's header block is %d bytes, past the copy header bound %d (%v) or, with a body of the source limit %d, past max_msg_size %d", size, bound, err, sourceLimit, limit)
 	}
@@ -352,7 +363,7 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	republished := append(slices.Clone(headers),
+	republished := append(slices.Clone(stored),
 		native.HeaderField{Name: native.HeaderNatsStream, Value: native.MailboxStream},
 		native.HeaderField{Name: native.HeaderNatsSubject, Value: mailbox},
 		native.HeaderField{Name: native.HeaderNatsSequence, Value: native.FormatSequence(sequence)},
@@ -371,7 +382,7 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	}
 	service, err := native.BuildServiceFrame(native.ServiceFrame{
 		Kind:         native.FrameKindCatchup,
-		Stored:       native.StoredCopy{Subject: mailbox, Sequence: sequence, StoredAt: storedAt, Headers: headers.Map()},
+		Stored:       native.StoredCopy{Subject: mailbox, Sequence: sequence, StoredAt: storedAt, Headers: stored.Map()},
 		ReadStreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		RequestID:    strings.Repeat("b", 32),
 		LastSequence: sequence - 1,

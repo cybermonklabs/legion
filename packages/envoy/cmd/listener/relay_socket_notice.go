@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/githubevent"
 )
 
 const relaySocketNoticeCheckWait = 2 * time.Second
@@ -97,7 +98,7 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, original bus.StoredMes
 	case frameSize <= limit:
 		return fmt.Errorf("the message at stream sequence %d reaches the session in a frame of %d bytes, which the max payload of %d takes: it is relayed as itself, never as a notice", original.Sequence, frameSize, limit)
 	}
-	raw, named, err := exactJSONField(bytes.TrimPrefix(msg.Data, utf8BOM), "issued_at")
+	raw, named, err := githubevent.ExactJSONField(bytes.TrimPrefix(msg.Data, githubevent.BOM), "issued_at")
 	if err != nil || !named {
 		return fmt.Errorf("the notice names no single issued_at: %v", err)
 	}

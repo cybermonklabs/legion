@@ -51,6 +51,10 @@ const (
 // mailboxes.
 const MailboxStream = "ENVOY_MAILBOXES"
 
+// ControlStream is the control stream: the leading copies of fan-out's pass records, and
+// catch-up's witnesses and confirmation records beside them.
+const ControlStream = "ENVOY_CONTROL"
+
 // The headers of native mailbox copies and of the frames a client takes them in (header.go,
 // frame.go).
 const (
@@ -67,6 +71,7 @@ const (
 	HeaderOriginSubject                          = "Envoy-Origin-Subject"
 	HeaderOriginProject                          = "Envoy-Origin-Project"
 	HeaderMailboxStreamID                        = "Envoy-Mailbox-Stream-Id"
+	HeaderMailboxPredecessor                     = "Envoy-Mailbox-Predecessor"
 	HeaderSourceStreamID                         = "Envoy-Source-Stream-Id"
 	HeaderSourceSeq                              = "Envoy-Source-Seq"
 	HeaderRolePredecessor                        = "Envoy-Role-Predecessor"
@@ -91,6 +96,18 @@ const (
 	RoleCopyMsgIDPrefix = "role-copy:"
 )
 
+// FanoutMaxPartitions is the largest partition count fan-out runs, above the 128 at which its
+// benchmark stops: a readiness entry whose partitions is above it, or whose owner_phases holds more
+// than FanoutMaxPartitions + 1 entries, the router's slot among them, shows no ownership.
+// Generated from FANOUT_MAX_PARTITIONS.
+const FanoutMaxPartitions = 256
+
+// The fan-out series that catch-up's alert rules read.
+const (
+	FanoutHoldSecondsSeries   = "envoy_fanout_hold_seconds"
+	FanoutHoldOldestAgeSeries = "envoy_fanout_hold_oldest_age_seconds"
+)
+
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.
 const SessionContextsSeparator = ","
@@ -108,6 +125,7 @@ const (
 	ItemTypeGap               = "gap"
 	MarkerRegistration        = "registration"
 	MarkerRebuildComplete     = "rebuild_complete"
+	MarkerTerm                = "term"
 	MarkerGap                 = "gap"
 	GapKindRetention          = "retention"
 	GapKindStreamReplaced     = "stream_replaced"
@@ -126,7 +144,7 @@ const (
 )
 
 var (
-	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerGap}
+	markerKinds = []string{MarkerRegistration, MarkerRebuildComplete, MarkerTerm, MarkerGap}
 	// sessionGapKinds are the kinds a session mailbox's gap marker names.
 	sessionGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown}
 	// roleGapKinds are the kinds of a role message's gap.
@@ -148,7 +166,7 @@ var (
 // (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
-// 82,589 bytes under its 4,608-byte header block, its subject not counted.
+// 83,183 bytes under its 4,608-byte header block, its subject not counted.
 // RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least
 // byte bound of an ordered role catch-up request.
 const (
@@ -160,18 +178,19 @@ const (
 	ProjectKeyMaxBytes                 = 10
 	JetStreamHeaderMaxBytes            = 65535
 	JSONSequenceMax                    = 9007199254740991
-	FanoutCopyHeaderBaseBytes          = 4715
+	FanoutCopyHeaderBaseBytes          = 4778
 	RoleCopyHeaderMaxBytes             = 4496
-	SessionContextsMaxIDs              = 870
+	SessionContextsMaxIDs              = 869
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
-	RoleServiceFrameMaxBytes           = 101821
+	RoleServiceFrameMaxBytes           = 102415
 	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000
-	NotificationsSourceLimitMinBytes   = 87197
+	NotificationsSourceLimitMinBytes   = 87791
+	MailboxPredecessorTimeMaxMs        = 9223372036854
 )
 
 // The words of a role receipt answer (receipt.go).
@@ -219,6 +238,7 @@ const (
 	ContextRefusalAuthorityMismatch = "authority_mismatch"
 	ContextRefusalRetired           = "retired"
 	ContextRefusalUnknown           = "unknown"
+	ContextRefusalRegistrationMoved = "registration_moved"
 	ContextChallengeRetired         = "retired"
 	ContextChallengeUnknown         = "unknown"
 	ContextPartTopicText            = "topic_text"
@@ -227,7 +247,7 @@ const (
 
 var (
 	contextChangeKinds      = []string{ContextChangeRegistration, ContextChangeFollow, ContextChangeUnfollow, ContextChangeRetirement}
-	contextRefusals         = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown}
+	contextRefusals         = []string{ContextRefusalTooManyTopics, ContextRefusalTooManyContexts, ContextRefusalTransferPending, ContextRefusalUnavailable, ContextRefusalTextMissing, ContextRefusalAuthorityMissing, ContextRefusalAuthorityMismatch, ContextRefusalRetired, ContextRefusalUnknown, ContextRefusalRegistrationMoved}
 	contextChallengeReasons = []string{ContextChallengeRetired, ContextChallengeUnknown}
 	contextPartKinds        = []string{ContextPartTopicText, ContextPartStagedAuthorityPart}
 )
@@ -239,7 +259,7 @@ const (
 	ContextBindingMaxBytes      = 517
 	ContextChallengeMaxBytes    = 632
 	ContextPartRequestMaxBytes  = 524288
-	ContextManifestMaxBytes     = 43144
+	ContextManifestMaxBytes     = 43196
 	ContextManifestMaxTopics    = 512
 	ContextPartAnswerMaxBytes   = 81
 	ContextRefusalMaxBytes      = 120
@@ -266,3 +286,7 @@ const (
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
+// of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
+var mailboxPredecessorPattern = regexp.MustCompile(`^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$`)

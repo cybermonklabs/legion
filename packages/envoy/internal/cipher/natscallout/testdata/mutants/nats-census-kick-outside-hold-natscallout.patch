@@ -1,0 +1,14 @@
+# nats-census-kick-outside-hold-natscallout: the hold's census user, and with it its KICK, is admitted whenever the hold row can be read, released and prepared included.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS/kick-outside-hold
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -350,7 +350,7 @@
+ 		}
+ 		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
+ 	case natscred.HoldCensusUser:
+-		if !held {
++		if err != nil {
+ 			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
+ 		}
+ 		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount

@@ -1,0 +1,16 @@
+# nats-session-pattern-catchup-session: the shared session user publishes every catch-up session's subjects.
+# package: ./natsgrant/
+# must fail: TestNoClientPublishesACatchupSessionButItsOwnSession
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -625,7 +625,9 @@
+ }
+ 
+ func SessionPattern() Permissions {
+-	return session("*", inboxes)
++	grant := session("*", inboxes)
++	grant.Publish = append(grant.Publish, bus.CatchupSessionSubjects)
++	return grant
+ }
+ 
+ func Session(sessionID string) (Permissions, error) {

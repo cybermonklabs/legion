@@ -17,14 +17,28 @@ export function contextId(
   readOnly: boolean,
   projects: readonly string[]
 ): string {
-  for (const text of [sid, scope, ...projects]) {
-    if (!isWellFormedText(text)) {
-      throw new Error(`a context names text with no UTF-8 encoding: ${JSON.stringify(text)}`);
-    }
-  }
+  refuseIllFormed([sid, scope, ...projects]);
   const unique = [...new Set(projects)]
     .map((project) => ({ project, bytes: textBytes(project) }))
     .sort((left, right) => compareBytes(left.bytes, right.bytes))
     .map(({ project }) => project);
-  return sha256Hex(textBytes(JSON.stringify([ENVOY_CONTEXT_DOMAIN, sid, scope, readOnly, unique])));
+  return sha256Hex(contextText(sid, scope, readOnly, unique));
+}
+
+export function contextText(
+  sid: string,
+  scope: string,
+  readOnly: boolean,
+  projects: readonly string[]
+): Uint8Array {
+  refuseIllFormed([sid, scope, ...projects]);
+  return textBytes(JSON.stringify([ENVOY_CONTEXT_DOMAIN, sid, scope, readOnly, projects]));
+}
+
+function refuseIllFormed(texts: readonly string[]): void {
+  for (const text of texts) {
+    if (!isWellFormedText(text)) {
+      throw new Error(`a context names text with no UTF-8 encoding: ${JSON.stringify(text)}`);
+    }
+  }
 }

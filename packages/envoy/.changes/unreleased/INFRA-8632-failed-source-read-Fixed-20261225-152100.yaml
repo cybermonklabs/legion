@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Catch-up's confirming reads of `open` transfer keys share one read of ENVOY_NOTIFICATIONS'
+  identity a window also where that read fails. Before, each such key asked for the stream's
+  information again while the reads failed. The reads that share a failed read are made again
+  25 seconds later. The runbook of `EnvoyCatchupTransferKeyMissing` says what to do for a key that
+  names another session.
+time: 2026-12-25T15:21:00Z
+custom:
+    Issue: INFRA-8632

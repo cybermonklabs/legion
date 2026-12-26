@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
+import { ENVOY_CONTROL_STREAM } from "./envoy-native-frames";
 import {
   legacyPositionKeySubject,
   nativePositionDirectGetSubject,
@@ -12,6 +13,7 @@ import {
 import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
+  brokerWakeSubject,
   contextSubject,
   copyFenceSubject,
   daemonReadSubject,
@@ -20,7 +22,9 @@ import {
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+  ENVOY_CATCHUP_WITNESS_SUBJECT,
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
+  ENVOY_CONTROL_PASS_SUBJECT,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
@@ -35,8 +39,12 @@ import {
   envoyNativeFamilies,
   isLegacySessionId,
   isNativeSessionId,
+  type MergeStateCopy,
   mailboxFenceSubject,
+  mergeStateSubject,
+  noticeSubject,
   parseAgentInputSubject,
+  parseMergeStateSubject,
   parseRoleChainSubject,
   projectWakeSubject,
   readNativeOrigin,
@@ -143,6 +151,7 @@ const builders: Record<string, (args: Args) => string> = {
   deadLetterSubject: (a) => deadLetterSubject(text(a, 0), text(a, 1)),
   roleDeadLetterSubject: (a) => roleDeadLetterSubject(text(a, 0), text(a, 1)),
   transferKeySubject: (a) => transferKeySubject(text(a, 0)),
+  mergeStateSubject: (a) => mergeStateSubject(text(a, 0), text(a, 1), text(a, 2), text(a, 3)),
   daemonReadSubject: (a) => daemonReadSubject(text(a, 0)),
   daemonReplyPrefix: (a) => daemonReplyPrefix(text(a, 0)),
   agentSubject: (a) => agentSubject(text(a, 0), text(a, 1)),
@@ -150,6 +159,9 @@ const builders: Record<string, (args: Args) => string> = {
   authorityIndexSubject: () => ENVOY_AUTHORITY_INDEX_SUBJECT,
   agentInputCutSubject: () => AGENT_INPUT_CUT_SUBJECT,
   catchupVisibilitySubject: () => ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+  catchupWitnessSubject: () => ENVOY_CATCHUP_WITNESS_SUBJECT,
+  brokerWakeSubject: (a) => brokerWakeSubject(text(a, 0)),
+  noticeSubject: (a) => noticeSubject(text(a, 0), text(a, 1)),
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
   legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
   nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
@@ -196,7 +208,13 @@ test("each native family has a row of subjectProject, and each native subject na
   }
   for (const { fn, args, want } of subjects.builders) {
     const read = subjectProject(want);
-    if (
+    if (fn === "noticeSubject") {
+      expect({ want, project: read.project, ok: read.ok }).toEqual({
+        want,
+        project: text(args, 0),
+        ok: true,
+      });
+    } else if (
       want.startsWith("notifications.envoy.") ||
       want.startsWith(`$KV.${ENVOY_TRANSFERS_BUCKET}.`)
     ) {
@@ -304,10 +322,27 @@ describe("TestCatchupVisibilitySubjectVectors", () => {
   test("the builder's subject is its vector's, and its own row answers no project", () => {
     literalFamilyVectors(
       "catchupVisibilitySubject",
-      "notifications.envoy.catchup.visibility",
+      "notifications.envoy.control.catchup.visibility",
       ENVOY_CATCHUP_VISIBILITY_SUBJECT
     );
   });
+});
+
+test("the closing subjects and the leading copies' pass subject are ENVOY_CONTROL's", () => {
+  expect({
+    visibility: ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+    witness: ENVOY_CATCHUP_WITNESS_SUBJECT,
+    pass: ENVOY_CONTROL_PASS_SUBJECT,
+    stream: ENVOY_CONTROL_STREAM,
+  }).toEqual({
+    visibility: "notifications.envoy.control.catchup.visibility",
+    witness: "notifications.envoy.control.catchup.witness",
+    pass: "notifications.envoy.control.fanout.pass",
+    stream: "ENVOY_CONTROL",
+  });
+  for (const subject of [ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT]) {
+    expect({ subject, read: subjectProject(subject) }).toEqual({ subject, read: NO_PROJECT_READ });
+  }
 });
 
 describe("TestAuthorityIndexSubjectVectors", () => {
@@ -339,6 +374,7 @@ const SESSION_ID_BUILDERS = [
   "sessionServiceSubject",
   "roleCatchupSubject",
   "transferKeySubject",
+  "mergeStateSubject",
   "presenceKeySubject",
   "nativePositionKeySubject",
   "nativePositionDirectGetSubject",
@@ -346,6 +382,8 @@ const SESSION_ID_BUILDERS = [
   "agentInputSubject",
   "agentSubject",
   "legacyPositionKeySubject",
+  "brokerWakeSubject",
+  "noticeSubject",
 ];
 
 const bound = subjects.session_id_bound;
@@ -682,6 +720,37 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
         got: row.want,
       });
     }
+  }
+});
+
+test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {
+  const cases: [string, MergeStateCopy | undefined][] = [
+    [
+      "notifications.github._._.merge_state.ses_a.Acme.site_io.120",
+      { owner: "Acme", repo: "site_io", pullRequest: "120", sid: "ses_a" },
+    ],
+    [
+      "notifications.github._._.merge_state.ci.acme.widget.7",
+      { owner: "acme", repo: "widget", pullRequest: "7", sid: "ci" },
+    ],
+    [
+      "notifications.github._._.merge_state.stream.acme.widget.7",
+      { owner: "acme", repo: "widget", pullRequest: "7", sid: "stream" },
+    ],
+    [
+      "notifications.github._._.merge_state.pr.acme.widget.7",
+      { owner: "acme", repo: "widget", pullRequest: "7", sid: "pr" },
+    ],
+    ["notifications.github._._.merge_state.ses_a.acme.widget.07", undefined],
+    ["notifications.github._._.merge_state.ses_a.acme.widget", undefined],
+    ["notifications.github._._.merge_state.ses_a.acme.widget.7.x", undefined],
+    ["notifications.github._._.merge_state.ses*a.acme.widget.7", undefined],
+    ["notifications.github._._.merge_state.ses_a.*.widget.7", undefined],
+    ["notifications.github.acme.widget.pr.7.merge_state.ses_a", undefined],
+    ["notifications.github._._.push", undefined],
+  ];
+  for (const [subject, want] of cases) {
+    expect({ subject, got: parseMergeStateSubject(subject) }).toEqual({ subject, got: want });
   }
 });
 

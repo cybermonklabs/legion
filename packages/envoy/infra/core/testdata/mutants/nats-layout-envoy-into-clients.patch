@@ -1,0 +1,13 @@
+# nats-layout-envoy-into-clients: CLIENTS imports notifications.envoy.> whole, every protected family among it.
+# package: ./infra/core/
+# must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -273,6 +273,7 @@
+ 	for _, family := range clientsFamilies() {
+ 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
+ 	}
++	b.service(holder(bus.Stream), ClientsAccount, "notifications.envoy.>", Response{})
+ 	for _, ci := range []struct{ stream, subjects string }{
+ 		{topology.CIEventsStream, topology.CIEventsSubjects},
+ 		{topology.CICopiesStream, topology.CICopiesSubjects},

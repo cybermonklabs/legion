@@ -7,20 +7,22 @@
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
 // listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
 // publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does
-// each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
-// (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
-// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
-// Legion daemon's publisher, controller probe and agent registry writer, which are another module
-// and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
-// the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
+// listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
+// broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
+// harness's listener client (loadtest/listenerclient), the refill rig
+// (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the Legion
+// daemon's publisher, controller probe and agent registry writer, which are another module and so
+// need this package public. LegionHandoff is not an HTTP body: the listener publishes it on the bus
+// for a prospective daemon hand-off reader; no daemon opens that reader yet. It also holds the
+// requests, answers and records of the catch-up service (catchup.go and catchup_generated.go),
+// which sessions, the Legion daemon, the operator, fan-out and the catch-up service read and write.
 //
-// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
-// client links nothing of the server by reading its bodies, and clients_test.go holds each of those
-// clients to these types: one that encodes or decodes a body of its own, even one field of one,
-// fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
-// test reads its listener client instead, and holds the main package to naming no listener route
-// of its own.
+// It imports the standard library, httpoutage and listenerwire/native, each of which imports the
+// standard library alone (deps_test.go), so a client links nothing of the server by reading its
+// bodies, and clients_test.go holds each of the listener's clients to these types: one that
+// encodes or decodes a body of its own, even one field of one, fails it. The load-test harness's
+// main package also calls Dispatch, NATS and Cloud SQL, so the test reads its listener client
+// instead, and holds the main package to naming no listener route of its own.
 //
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
@@ -46,6 +48,7 @@ package listenerwire
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -512,11 +515,56 @@ type Health struct {
 	Key                  string   `json:"key,omitempty"`
 	MissingBuckets       []string `json:"missing_buckets,omitempty"`
 	*DurableLag
-	OIDC            *bool            `json:"oidc"`
-	Reason          string           `json:"reason,omitempty"`
-	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
+	OIDC            *bool              `json:"oidc"`
+	OwnerPhases     []FanoutOwnerPhase `json:"owner_phases,omitempty"`
+	Partitions      int                `json:"partitions,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	RoleClaimRepair *RoleClaimRepair   `json:"role_claim_repair,omitempty"`
+	Service         string             `json:"service,omitempty"`
 	*SessionCache
 	Status string `json:"status"`
+}
+
+const (
+	// FanoutReadinessService is fan-out's logical identity, the Service of its readiness body.
+	FanoutReadinessService = "envoy-fanout"
+	// FanoutRouterSlot is the slot token of the read-once layout's router.
+	FanoutRouterSlot = "router"
+	// FanoutReadinessActive is the one owner phase in which a slot counts as owned (fan-out's
+	// FanoutPhase active).
+	FanoutReadinessActive = "active"
+	fanoutLongestPhase    = "acquiring"
+)
+
+// FanoutOwnerPhase is one slot of a readiness body's OwnerPhases: the slot's token, the partition
+// number as a decimal string from "0" to P-1 or FanoutRouterSlot, and its owner key's phase as
+// fan-out's FanoutPhase writes it.
+type FanoutOwnerPhase struct {
+	Slot  string `json:"slot"`
+	Phase string `json:"phase"`
+}
+
+// ReadinessHealthMaxBytes is the encoded size of the largest readiness body fan-out stores with
+// partitions partitions, and the router's slot where router is set: Status healthy, Service
+// FanoutReadinessService, Partitions, one OwnerPhases entry for each slot in fan-out's longest
+// phase, and Google and OIDC null. The body's encoded maximum is its value at
+// native.FanoutMaxPartitions with the router.
+func ReadinessHealthMaxBytes(partitions int, router bool) int {
+	const entry = len(`{"slot":"","phase":""}`) + len(fanoutLongestPhase)
+	size := len(`{"google":null,"oidc":null,"owner_phases":[],"partitions":,"service":"","status":""}`) +
+		len(strconv.Itoa(partitions)) + len(FanoutReadinessService) + len(HealthHealthy)
+	slots := partitions
+	if router {
+		slots++
+		size += entry + len(FanoutRouterSlot)
+	}
+	for p := range partitions {
+		size += entry + len(strconv.Itoa(p))
+	}
+	if slots > 1 {
+		size += slots - 1
+	}
+	return size
 }
 
 type DurableLag struct {

@@ -1,0 +1,15 @@
+# nats-layout-kept-whole: CLIENTS imports notifications.envoy.kept.> whole, so a CLIENTS identity's own publish on notifications.envoy.kept.daemon.<p>.<role>, a family the role service writes, and on notifications.envoy.kept.zz.x, which no family row covers, is stored.
+# package: ./infra/core/
+# must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
+# must fail: TestAResidualKeptPublishFromCLIENTSIsNotStored
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -387,7 +387,7 @@
+ 	for _, subject := range bus.StreamCarriedSubjects() {
+ 		switch subject {
+ 		case bus.KeptTopicPrefix + ">":
+-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">")
++			families = append(families, subject)
+ 		case contracts.LegionNoticeTopicPrefix + ">":
+ 			families = append(families,
+ 				bus.LegionWakeTopic,

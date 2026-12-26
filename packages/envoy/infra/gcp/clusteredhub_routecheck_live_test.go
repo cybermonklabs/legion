@@ -27,6 +27,7 @@ const (
 	routeCheckPeers routeCheckGroup = iota
 	routeCheckLogs
 	routeCheckConnections
+	routeCheckBareConnection
 )
 
 // If this test fails because it is brittle, delete it.
@@ -42,6 +43,11 @@ func TestRouteCheckLogs(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestRouteCheckConnections(t *testing.T) {
 	testRouteCheck(t, routeCheckConnections)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestRouteCheckBareConnection(t *testing.T) {
+	testRouteCheck(t, routeCheckBareConnection)
 }
 
 func testRouteCheck(t *testing.T, group routeCheckGroup) {
@@ -375,7 +381,7 @@ func testRouteCheck(t *testing.T, group routeCheckGroup) {
 			"whose login the route credential refused"), "findings: %v", report.Findings)
 	})
 
-	run(routeCheckConnections, "a bare connection held open while the log is read", func(t *testing.T) {
+	run(routeCheckBareConnection, "a bare connection held open while the log is read", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]

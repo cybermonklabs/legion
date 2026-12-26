@@ -1,0 +1,109 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "catchup_lib",
+    srcs = [
+        "main.go",
+        "test_settings_natslive.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/catchup",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_binary(
+    name = "catchup",
+    embed = [":catchup_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "catchup_natslive",
+    embed = [":catchup_lib"],
+    gotags = ["natslive"],
+    visibility = ["//packages/envoy/internal/catchup:__pkg__"],
+)
+
+# keep
+go_test(
+    name = "catchup_sharded_test",
+    size = "small",
+    srcs = [
+        "chain_live_test.go",
+        "contextbudget_live_test.go",
+        "history_live_test.go",
+        "main_live_test.go",
+        "pod_grace_period_live_test.go",
+        "refund_signal_live_test.go",
+        "settings_live_test.go",
+        "sweep_watermark_live_test.go",
+        "test_settings_live_test.go",
+    ],
+    # TestTheCatchupPodGraceCoversTheDrainLimit reads the Deployment gcp:ClusteredNatsHub renders.
+    data = [
+        ":catchup",
+        ":catchup_natslive",
+        "//packages/envoy/infra/gcp:testdata/clustered-hub-catchup-deployment.golden",
+    ],  # keep
+    deadline = 60,
+    embed = [":catchup_lib"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-catchup",
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :catchup)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "natslive",
+                ],
+                "path": "$(rlocationpath :catchup_natslive)",
+            },
+        ],
+    })},  # keep
+    shards = 4,
+    # Every test file of the package is //go:build natslive, so the target is the natslive build of
+    # them (go_test's tagged): without the tag it holds no test.
+    tagged = "natslive",  # keep
+    # Its live tests run the program's start, which binds loopback ports, and build the program with
+    # the host go in the checkout (testcheckout, cmdtest.Build), with the runner's module cache, to
+    # run it as a process.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/catchuptest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+test_suite(
+    name = "catchup_test",
+    tests = [":catchup_sharded_test"] + [":catchup_sharded_test_shard_%d" % n for n in range(2, 5)],
+)

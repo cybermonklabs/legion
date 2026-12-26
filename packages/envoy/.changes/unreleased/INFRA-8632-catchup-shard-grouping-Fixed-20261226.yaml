@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Rebalances the catch-up natslive suite across 679 shard targets after the added
+  socket and recovery cases changed its compiled test order. The 60-second
+  deadlines, CPU booking and Docker declarations are unchanged.
+time: 2026-12-26T04:16:00Z
+custom:
+    Issue: INFRA-8632

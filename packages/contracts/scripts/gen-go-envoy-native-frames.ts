@@ -46,9 +46,13 @@ import {
 } from "../src/envoy-native-digest";
 import {
   CATCHUP_GAP_KINDS,
+  ENVOY_CONTROL_STREAM,
   ENVOY_MAILBOXES_STREAM,
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
+  FANOUT_HOLD_OLDEST_AGE_SERIES,
+  FANOUT_HOLD_SECONDS_SERIES,
+  FANOUT_MAX_PARTITIONS,
   FANOUT_MSG_ID_PREFIX,
   FRAME_HEADER,
   FRAME_ITEM_TYPES,
@@ -66,6 +70,9 @@ import {
   JETSTREAM_HEADER_MAX_BYTES,
   JSON_SEQUENCE_MAX,
   MAILBOX_KINDS,
+  MAILBOX_PREDECESSOR_HEADER,
+  MAILBOX_PREDECESSOR_PATTERN,
+  MAILBOX_PREDECESSOR_TIME_MAX_MS,
   MAILBOX_STREAM_ID_HEADER,
   MARKER_HEADER,
   MARKER_KINDS,
@@ -194,6 +201,10 @@ ${constBlock(
 // mailboxes.
 const MailboxStream = ${JSON.stringify(ENVOY_MAILBOXES_STREAM)}
 
+// ControlStream is the control stream: the leading copies of fan-out's pass records, and
+// catch-up's witnesses and confirmation records beside them.
+const ControlStream = ${JSON.stringify(ENVOY_CONTROL_STREAM)}
+
 ${constBlock(
   "// The headers of native mailbox copies and of the frames a client takes them in (header.go,\n// frame.go).",
   [
@@ -213,6 +224,7 @@ ${constBlock(
     ["HeaderOriginSubject", ORIGIN_SUBJECT_HEADER],
     ["HeaderOriginProject", ORIGIN_PROJECT_HEADER],
     ["HeaderMailboxStreamID", MAILBOX_STREAM_ID_HEADER],
+    ["HeaderMailboxPredecessor", MAILBOX_PREDECESSOR_HEADER],
     ["HeaderSourceStreamID", SOURCE_STREAM_ID_HEADER],
     ["HeaderSourceSeq", SOURCE_SEQ_HEADER],
     ["HeaderRolePredecessor", ROLE_PREDECESSOR_HEADER],
@@ -234,6 +246,16 @@ ${constBlock("// The age and the Nats-Msg-Id prefix of each writer's copies.", [
   ["RoleCopyTTL", ROLE_COPY_TTL],
   ["FanoutMsgIDPrefix", FANOUT_MSG_ID_PREFIX],
   ["RoleCopyMsgIDPrefix", ROLE_COPY_MSG_ID_PREFIX],
+])}
+// FanoutMaxPartitions is the largest partition count fan-out runs, above the 128 at which its
+// benchmark stops: a readiness entry whose partitions is above it, or whose owner_phases holds more
+// than FanoutMaxPartitions + 1 entries, the router's slot among them, shows no ownership.
+// Generated from FANOUT_MAX_PARTITIONS.
+const FanoutMaxPartitions = ${FANOUT_MAX_PARTITIONS}
+
+${constBlock("// The fan-out series that catch-up's alert rules read.", [
+  ["FanoutHoldSecondsSeries", FANOUT_HOLD_SECONDS_SERIES],
+  ["FanoutHoldOldestAgeSeries", FANOUT_HOLD_OLDEST_AGE_SERIES],
 ])}
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.
@@ -265,7 +287,7 @@ ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
 )
 
 ${constBlock(
-  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 82,589 bytes under its 4,608-byte header block, its subject not counted.\n// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least\n// byte bound of an ordered role catch-up request.",
+  "// The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is\n// SUBJECT_MAX_BYTES of src/subject.ts, the longest subject the bus publishes on.\n// NatsMaxControlLineBytes is nats-server's default max_control_line, the longest protocol line it\n// takes from a client, NatsSizeFieldMaxDigits the widest size field of a PUB or HPUB line it reads,\n// and NatsSubscriptionIDMaxDigits the widest subscription id of a SUB line: inputs of\n// NativeSessionIDMaxBytes, each with its source in src/subject.ts. The largest fan-out copy header\n// and the largest service frame of a session copy are functions of the context cap\n// (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and\n// SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.\n// NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of\n// 83,183 bytes under its 4,608-byte header block, its subject not counted.\n// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least\n// byte bound of an ordered role catch-up request.",
   [
     ["SubjectMaxBytes", SUBJECT_MAX_BYTES],
     ["NatsMaxControlLineBytes", NATS_MAX_CONTROL_LINE_BYTES],
@@ -287,6 +309,7 @@ ${constBlock(
     ["StoredReadPageMaxItems", STORED_READ_PAGE_MAX_ITEMS],
     ["StoredReadMaxWaitMs", STORED_READ_MAX_WAIT_MS],
     ["NotificationsSourceLimitMinBytes", NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES],
+    ["MailboxPredecessorTimeMaxMs", MAILBOX_PREDECESSOR_TIME_MAX_MS],
   ]
 )}
 ${constBlock("// The words of a role receipt answer (receipt.go).", [
@@ -356,5 +379,9 @@ ${constBlock(
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = ${goRegexp(STREAM_ID_PATTERN)}
+
+// mailboxPredecessorPattern is MAILBOX_PREDECESSOR_PATTERN of src/envoy-native-frames.ts, the form
+// of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
+var mailboxPredecessorPattern = ${goRegexp(MAILBOX_PREDECESSOR_PATTERN)}
 `;
 }

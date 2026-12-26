@@ -23,9 +23,11 @@ if (( shards > 1 )); then
   touch "${TEST_SHARD_STATUS_FILE:?Bazel sets TEST_SHARD_STATUS_FILE}"
 fi
 
+prefix=${FORCED_ORDER_PREFIX:-TestForcedOrder}
+
 list_tests() (
   cd "$root/$module/$1" || exit
-  "$2" -test.list '^TestForcedOrder' | awk '/^TestForcedOrder[[:alnum:]_]*$/'
+  "$2" -test.list "^${prefix}" | awk -v p="^${prefix}[[:alnum:]_]*$" '$0 ~ p'
 )
 
 run_case() {
@@ -59,7 +61,7 @@ for package; do
   binary=$binaries/${path##*/}.test
   listing=$(list_tests "$path" "$binary")
   if [[ -z $listing ]]; then
-    echo "FAIL $import_prefix/$path (no TestForcedOrder test listed)" >&2
+    echo "FAIL $import_prefix/$path (no ${prefix} test listed)" >&2
     exit 1
   fi
   while IFS= read -r name; do

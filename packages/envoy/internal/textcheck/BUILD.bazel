@@ -63,8 +63,10 @@ filegroup(
         if any([
             package == root or package.startswith(root + "/")
             for root in [
+                "packages/envoy/cmd/catchup",
                 "packages/envoy/cmd/dispatch",
                 "packages/envoy/cmd/intake-receiver",
+                "packages/envoy/internal/catchup",
                 "packages/envoy/internal/dispatch",
                 "packages/envoy/internal/intake",
             ]

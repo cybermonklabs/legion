@@ -29,21 +29,26 @@ type Proxy struct {
 	stop              context.CancelFunc
 	closing           sync.Once
 	rate              int
+	recordSubjects    bool
 	smallClientWindow bool
 
-	mu             sync.Mutex
-	delay          time.Duration
-	conns          map[net.Conn]struct{}
-	cut            bool
-	gate           chan struct{}
-	serverGate     chan struct{}
-	atGate         map[string]bool
-	withholds      []*Withheld
-	replies        []*Withheld
-	keepServerEnds bool
-	pullRequests   []PullRequest
-	keptDeliveries []KeptDelivery
-	changed        chan struct{}
+	mu              sync.Mutex
+	delay           time.Duration
+	conns           map[net.Conn]struct{}
+	cut             bool
+	accepted        int
+	refusedWhileCut int
+	gate            chan struct{}
+	serverGate      chan struct{}
+	atGate          map[string]bool
+	withholds       []*Withheld
+	replies         []*Withheld
+	subjects        []string
+	keepServerEnds  bool
+	announced       *announcedBuild
+	pullRequests    []PullRequest
+	keptDeliveries  []KeptDelivery
+	changed         chan struct{}
 }
 
 type ProxyOption func(*Proxy)
@@ -58,6 +63,10 @@ func ProxyClock(c clock.Clock) ProxyOption {
 
 func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
+}
+
+func ProxyRecordSubjects() ProxyOption {
+	return func(p *Proxy) { p.recordSubjects = true }
 }
 
 func ProxySmallClientWindow() ProxyOption {
@@ -110,6 +119,25 @@ func (p *Proxy) SetLatency(rtt time.Duration) {
 	p.delay = rtt / 2
 }
 
+// An unconfigured recorder's empty result would falsely prove that nothing was published.
+func (p *Proxy) TakeSubjects(t testing.TB) []string {
+	t.Helper()
+	if !p.recordSubjects {
+		t.Fatalf("the proxy at %s records no subjects: start it with ProxyRecordSubjects", p.listener.Addr())
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	subjects := p.subjects
+	p.subjects = nil
+	return subjects
+}
+
+func (p *Proxy) recordSubject(subject string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.subjects = append(p.subjects, subject)
+}
 func (p *Proxy) relaying(serverToClient bool) (time.Duration, []*Withheld) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -163,6 +191,67 @@ func (p *Proxy) KeepServerEnds() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.keepServerEnds = true
+}
+
+func (p *Proxy) AnnounceBuild(version, gitCommit string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.announced = &announcedBuild{version: version, gitCommit: gitCommit}
+}
+
+// nats.go ignores git_commit, so a non-string value rejects the bus's build read without
+// preventing the client from connecting.
+func (p *Proxy) AnnounceUnreadableBuild() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.announced = &announcedBuild{unreadable: true}
+}
+
+type announcedBuild struct {
+	version, gitCommit string
+	unreadable         bool
+}
+
+func (a announcedBuild) rewrite(line []byte) []byte {
+	body, ok := bytes.CutPrefix(bytes.TrimRight(line, "\r\n"), []byte("INFO "))
+	if !ok {
+		return line
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return line
+	}
+	if a.unreadable {
+		fields["git_commit"] = json.RawMessage("1234567")
+	} else {
+		for name, value := range map[string]string{"version": a.version, "git_commit": a.gitCommit} {
+			if value == "" {
+				delete(fields, name)
+				continue
+			}
+			fields[name], _ = json.Marshal(value)
+		}
+	}
+	rewritten, err := json.Marshal(fields)
+	if err != nil {
+		return line
+	}
+	return append(append([]byte("INFO "), rewritten...), "\r\n"...)
+}
+
+type serverFirstLine struct {
+	announced announcedBuild
+	line      []byte
+}
+
+func (f *serverFirstLine) add(read []byte) ([]byte, bool) {
+	end := bytes.IndexByte(read, '\n')
+	if end < 0 {
+		f.line = append(f.line, read...)
+		return nil, false
+	}
+	f.line = append(f.line, read[:end+1]...)
+	return append(f.announced.rewrite(f.line), read[end+1:]...), true
 }
 
 func (p *Proxy) Withhold(subject, contains string) *Withheld {
@@ -226,6 +315,13 @@ func (w *Withheld) Release() {
 	w.ops = nil
 }
 
+func (w *Withheld) Drop() {
+	w.proxy.stopWithholding(w)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.released = true
+	w.ops = nil
+}
 func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -321,7 +417,7 @@ func (p *Proxy) serve() {
 }
 
 func (p *Proxy) join(client net.Conn, number int) {
-	if !p.track(client) {
+	if !p.accept(client) {
 		return
 	}
 	server, err := net.Dial("tcp", p.target)
@@ -332,14 +428,31 @@ func (p *Proxy) join(client net.Conn, number int) {
 		p.untrack(client)
 		return
 	}
-	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}}
+	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}, announced: p.announcement()}
 	go p.relay(c, false)
 	p.relay(c, true)
 }
 
+func (p *Proxy) announcement() *announcedBuild {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.announced
+}
+
+// Count acceptance and refusal under one lock so Relayed cannot count a refused connection.
+func (p *Proxy) accept(client net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.accepted++
+	return p.trackLocked(client)
+}
 func (p *Proxy) track(conn net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.trackLocked(conn)
+}
+
+func (p *Proxy) trackLocked(conn net.Conn) bool {
 	select {
 	case <-p.ctx.Done():
 		_ = conn.Close()
@@ -347,6 +460,7 @@ func (p *Proxy) track(conn net.Conn) bool {
 	default:
 	}
 	if p.cut {
+		p.refusedWhileCut++
 		_ = conn.Close()
 		return false
 	}
@@ -361,6 +475,18 @@ func (p *Proxy) untrack(conns ...net.Conn) {
 		_ = conn.Close()
 		delete(p.conns, conn)
 	}
+}
+
+func (p *Proxy) refusedDials() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refusedWhileCut
+}
+
+func (p *Proxy) Relayed() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.accepted - p.refusedWhileCut
 }
 
 const proxyReadBuffer = 64 << 10
@@ -397,6 +523,7 @@ type proxyConn struct {
 	client, server net.Conn
 	kept           bool
 	subscriptions  map[string]string
+	announced      *announcedBuild
 }
 
 func (p *Proxy) keepServerEnd(c *proxyConn) bool {
@@ -430,13 +557,20 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	operations := &clientOperations{server: serverToClient}
 	var served *protocolStream
 	var keptLine func(line []byte)
+	var first *serverFirstLine
 	if serverToClient {
 		served = &protocolStream{fromServer: true}
 		keptLine = func(line []byte) { p.recordKept(c, line) }
+		if c.announced != nil {
+			first = &serverFirstLine{announced: *c.announced}
+		}
 	} else {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
+		if p.recordSubjects {
+			operations.record = p.recordSubject
+		}
 	}
 	go func() {
 		defer queue.close()
@@ -444,16 +578,23 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		for {
 			p.pass(serverToClient, reader)
 			read, err := src.Read(buffer)
-			if read > 0 {
+			received := buffer[:read]
+			if first != nil && read > 0 {
+				var whole bool
+				if received, whole = first.add(received); whole {
+					first = nil
+				}
+			}
+			if len(received) > 0 {
 				delay, withholds := p.relaying(serverToClient)
 				var due time.Time
 				if delay > 0 {
 					due = p.clock.Now().Add(delay)
 				}
 				if served != nil {
-					served.lines(buffer[:read], keptLine)
+					served.lines(received, keptLine)
 				}
-				data := operations.split(buffer[:read], withholds, queue, due)
+				data := operations.split(received, withholds, queue, due)
 				if len(data) > 0 {
 					queue.chunks <- proxyChunk{data: data, due: due}
 				}
@@ -502,6 +643,7 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 
 type clientOperations struct {
 	server     bool
+	record     func(subject string)
 	line       []byte
 	skip       bool
 	passed     bool
@@ -615,6 +757,9 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 				out = append(out, s.line...)
 			}
 			return out
+		}
+		if s.record != nil {
+			s.record(string(s.line[subject[0]:subject[1]]))
 		}
 		s.payload = size + len("\r\n")
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {

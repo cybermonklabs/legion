@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Catch-up serves predecessor mail. Each tail check and inherited read reads the session's chain of
+  succession links through a chain reader (`catchup.ChainReader`), stores the request's progress
+  report under `p.<pred>` of `envoy_session_positions` (never lowered and never above the copies it
+  sent), and decides each predecessor copy by the context's floor, direct mail, the context's scope
+  and the link's effective end, sending nothing of a live predecessor. The tail check answers
+  `predecessor_mail` and, for a restored mailbox stream, `restored_through`; the inherited read,
+  `envoy.catchup.v1.inherited.session.<sid>.<ctx>`, runs through the work queue, raises
+  `sent_through` before its first frame and answers the predecessors it covered page by page. A
+  dead letter of a predecessor's copy that catch-up sent is recorded under the refusing context.
+  The program binds no chain reader: it logs that once at start, and every tail check and
+  inherited read answers unavailable.
+  Context-change answers have no catch-up envelope. Registration answers the standalone
+  `CatchupRegisterResult`; other commits, parts and refusals use the native codecs.
+time: 2026-12-13T16:00:00Z
+custom:
+    Issue: INFRA-8632

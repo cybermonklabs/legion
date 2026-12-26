@@ -1,0 +1,14 @@
+# nats-verify-store-import-by-overlap: jetstream-account-import admits a store account's service import that only overlaps the JetStream API, so a $JS.> or > import passes as the API.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/store-import-by-wildcard
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -771,7 +771,7 @@
+ 			continue
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			if !subjectUnder(i.Subject, jsAPI+">") && !j.contextService(a.Name, i) {
++			if !natsgrant.SubjectsOverlap(i.Subject, jsAPI+">") && !j.contextService(a.Name, i) {
+ 				j.refuse(RuleJetStreamAccountImport, a.Name, i.Subject, "a store account imports from %s a service that is neither the JetStream API nor the declared context-source crossing", i.From)
+ 			}
+ 		}

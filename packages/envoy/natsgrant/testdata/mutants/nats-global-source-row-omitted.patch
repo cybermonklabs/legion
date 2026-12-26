@@ -1,0 +1,16 @@
+# nats-global-source-row-omitted: GlobalSourceMoveRows drops its last row, so the held operator's user service with no step tag, in the global account a first-hold move leaves, lacks one source row of that move.
+# package: ./natsgrant/
+# must fail: TestGlobalSourceMoveRowsAreTheAdditions
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheGlobalSourceRowsAreOnlyTheAdditions
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -149,5 +149,8 @@
+ 			}
+ 		}
+ 	}
++	if len(rows) > 0 {
++		rows = rows[:len(rows)-1]
++	}
+ 	return rows
+ }

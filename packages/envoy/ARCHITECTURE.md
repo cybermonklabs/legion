@@ -1,12 +1,12 @@
 # Envoy architecture
 
-The Go module `github.com/sjawhar/envoy` holds three of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server and the secrets broker.
+The Go module `github.com/sjawhar/envoy` holds four of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server, the secrets broker and the catch-up service of native delivery.
 Agent sessions reach the first two through `@legion/envoy-client`; the daemon calls both and reads Envoy's stream.
 `AGENTS.md` says how to work here, `docs/architecture.md` describes the transport and the listener's API, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
 ## Parts
 
-The three share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
+The four share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -18,6 +18,37 @@ The three share one module, which pins their dependency versions, and one image;
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+
+- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts, serves the stored reads and confirms each project that turns private; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
+  The stored-read subjects are no NATS Services endpoints: each replica holds one queue subscription to each of them, in the endpoints' queue group, for each leased rate slot it covers, so the servers hand it the share of the stored reads its slots give it, and a replica that covers no slot gets none.
+  Beside a session's verbs it serves a Legion daemon's trusted read, Dispatch's removal of a session's follow (`envoy.catchup.v1.unfollow.dispatch.<identity>`) and its read of a topic's native followers (`envoy.catchup.v1.follows.dispatch.<identity>`), each of which `natsgrant.Dispatch` lets Dispatch publish to for its own identity alone, and the operator's replay, and it answers each kind of caller only on a reply subject of that caller's family, the operator's under `natsgrant.OperatorInbox`.
+  The followers read finds candidates through the topic's follower and pattern index keys and checks each against its newest head.
+  A page reads indexes and resolves candidate heads with bounded concurrency, keeping each candidate's landing, recovery-epoch and witness checks independent.
+  A landed candidate uses one opening observation for its source and landing proof, followed by the resolver's terminal checks; sharing that observation between candidates or pages would hide a source change.
+  It writes only the registration witness required by the resolver and its replica's shared tail-check sync, and answers `unavailable` rather than omitting an unreadable candidate.
+  Each page fits 524,288 encoded bytes, and each replica admits one read per topic in flight within a token bucket whose `ENVOY_CATCHUP_FOLLOWS_RATE` defaults to 40 page requests a second.
+  Dispatch reads catch-up's `served` key of `envoy_context_records` through `envoybus.ConnectCatchupServed`, by the one direct get of that key that `natsgrant.Dispatch` grants, and takes only catch-up's own marker as served.
+  It reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers `unavailable` to every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains, and to Dispatch's removal of a follow of a session whose transfer key reads `activated`.
+  The program serves nothing until three facts hold: Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on; fan-out's readiness, read through `fanoutready`, shows its partitions owned; and, while catch-up's marker does not stand on the `served` key, `envoy_context_records` holds no recovery record that lacks what dates a retirement.
+  Such a record is an `envoy_recovery.*` entry of the bucket's metadata, above every record that carries `chain_cut`, that lacks `started_at` or names neither `replaced_stream_id` nor `chain_cut`: a restore wrote it before storage's restore wrote those fields, and the start check's log line names its key.
+  The program reads all three facts at its start and again every 5 seconds until all hold, never after, and its readiness does not wait for them.
+  Its start check reads fan-out's partition ownership through `fanoutready` (`internal/fanout/readiness`), using only the direct get of the readiness key in `envoy_fanout`, whose other keys include the secret `wake-key`.
+  Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
+
+- Dispatch reads its hub's legacy-relay retirement through `envoybus.ConnectLegacyRelayRetirement`, using only the direct get of `envoy_retirements.legacy-relay`.
+  A positive result requires a writer-owned put with the canonical bounded record.
+  Absence, an unreadable record and a delete marker grant no permission to start closing.
+
+- `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
+  It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
+  The resolver reads the head subject through its caller's reader and only as far as the rows it reaches need, so a confirmed registration resolves with no read of it and a context's churn does not raise the cost of the next change.
+
+- `internal/githubevent`: the read of the repository a GitHub event names in its own payload, by the exact keys the session's plugin reads, and the one reader of a frame's top-level fields under that read.
+  The edge relay and catch-up read a GitHub event's own repository through it, never from its subject: a subject writes a dot in a name as an underscore, so `acme/a.b` and `acme/a_b` publish on one subject.
+
+- `internal/senderbudget`: the sender budget every native path that sends for an agent session draws on, a token bucket kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; catch-up's charge endpoint serves it.
+
+- `listenerwire/native`, `presence` and `positions` are the shared contracts of native delivery: its wire contracts, its presence records and its session positions; Invariants holds their import and write rules.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
 
@@ -109,6 +140,22 @@ The three share one module, which pins their dependency versions, and one image;
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
 
+### The NATS account layout
+
+- `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
+  It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
+
+- `natslayout/reviewed` holds the reviewed data that judges a declaration: the placements, the family table and its classification, the closed lists and the fixture writer grants.
+  It is written apart from the code it judges and imports nothing of `natslayout`, so a change to that code cannot move the expectation with it.
+
+- `natslayout/verify` derives each refusal of a declaration, naming its rule, from the declaration, its occupants' grants and its streams' captures.
+  It decides nothing at run time: `infra/core` runs it before it writes a step, and the layout's tests run it on the declaration.
+  At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more.
+
+- `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
+
+- The hub's authorization assembly in `infra/gcp` owns the refusal of a static user whose rules admit a protected subject, a stream barrier or a flow-control form; `core`'s generic validation of an authorization, which `aws:NatsService` also takes, refuses no such user, and the ECS NATS service renders only the rules its deployment writes.
+
 ### The infrastructure module
 
 - `infra/` is the Go module `github.com/sjawhar/envoy/infra`, released on its own: the Pulumi plugin whose components deploy Envoy, and the `envoy-infra` command.
@@ -116,6 +163,14 @@ The three share one module, which pins their dependency versions, and one image;
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
+
+- `core` imports `natslayout` and its verifier, since a layout ships at the envoy-infra pin that applies it.
+  The verifier brings `nats-server/v2/server` (`SubjectMatchesFilter`, `NewSubjectTransformStrict` and `IsValidPublishSubject`) into the plugin and `envoy-infra` alone, and `natslayout` brings `listenerwire/native` into the plugin's build.
+
+- `core` also imports nats-server's `conf` to parse the one input of the deny digest, a hub's `auth.conf`.
+  The digest holds each static user's name and nonempty deny set alone, the held marker riding its own pod-template annotation and the step the callout annotation, so a step or the held marker alone leaves it unchanged.
+  Custom static grants stay supported: a user passes with denies that cover what its allow admits.
+  The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
 
 - `infra/aws-provider/` builds a corrected Pulumi AWS plugin from pinned upstream sources.
   `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
@@ -129,7 +184,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
-- A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
+- A session of a cohort that has not moved to the native path reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
+  A session of a moved cohort reads only through the native path: its mailbox copies in `ENVOY_MAILBOXES`, and the catch-up service's reads and frames (`cmd/catchup` with `internal/catchup`).
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
   With interest retention enabled, the session listener's retention durable keeps these messages to that age.
@@ -189,12 +245,59 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
 
-- The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
+- The envelope, the shared constants, the Dispatch tool specs, the block schema, the project token, the words and bounds of native delivery and the catch-up wire's types and field tables are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.
+
+- Every catch-up attempt that writes `envoy_context_records` makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
+  A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
+  Confirmed requests on a non-reconnecting client share one healthy reply subscription for that physical connection, but register separate waiters before their publish-and-flush fence.
+  A reply queued before connection loss still answers its own waiter even when the dispatcher has not delivered it yet; cancellation removes only that request's waiter.
+  A later call replaces a refused reply subscription without moving or resending an existing request.
+  Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
+  The context-record attempts, the dead-letter records, the sender notices, the witnesses, the confirmation records and the writes of a predecessor's progress go on the pinned connection.
+  Predecessor dead-letter intake validates its progress revision on that same pinned connection before accepting first-letter work, and that validation is its acceptance point rather than cross-stream physical letter storage.
+  The witnesses and the confirmation records are stored in ENVOY_CONTROL, beside the leading copies of the pass records.
+  A replica stores nothing while its hub check refuses or once it has read a confirmation record it cannot take: each connection checks admission under the caller's deadline, then checks in-memory permission again after readiness and immediately before handing each stored write to NATS (`bus.WithStoreGate`).
+  The hub check caches the build of an admitted socket, not a server ID, so a reconnect to the same server invalidates it without making another connection wait on the reconnect's handshake lock.
+  A bad confirmation also refuses each new sending socket and direct endpoint reply; cancelling a healthy drain alone still permits its admitted replies.
+  Frames, including inherited reads and replay, and stored-read and daemon-read answers go only on separate `catchup-answer` sending connections.
+  Each sending connection never reconnects and sends nothing until it has passed its own hub check, read a positive remaining user expiry no longer than `contracts.CatchupSendingLife`, and stored a newly acknowledged witness on its pinned connection.
+  Its user expires at most `contracts.CatchupSendingLife` after its server admitted it: Cipher signs a `catchup-answer` user to the earlier of its token's expiry and the authorization request's `iat` plus that life (`internal/cipher/natscallout`), while the replica's expiry read only checks the life that remains, and sets no limit of its own.
+  Its expiry inbox is unsubscribed and flushed before it sends.
+  Renewal starts at half `contracts.CatchupSendingLife`, unless the user's earlier expiry has already ended the connection.
+  A refused replacement leaves a still-usable sender serving.
+  Loss of the last usable sender removes endpoints, discovery answers and rate slots until admission succeeds again.
+
+- Catch-up applies a project's visibility from the leading copies of the pass records in ENVOY_CONTROL, where its witnesses and confirmation records live, never from the pass records of ENVOY_NOTIFICATIONS.
+  A replica applies the copies in stream order under one identity of ENVOY_CONTROL, and starts again from the newest copy when that identity changes, so a witness or a confirmation record names only a copy that the replica has applied.
+  The confirmation writer observes a copy only after matching identity reads and application, and ages each read on the process-monotonic clock.
+  It stores the newest eligible copy after L + M on the pinned connection, independently of serving and renewals; an unreadable confirmation record permanently stops serving, sending and record stores.
+  The record states to Dispatch's switch to private that, once it exists, catch-up hands NATS no frame or stored-read answer that it decided under an earlier copy of the same identity: each sending connection that could have sent under one has ended, since its user expired within L of its admission and its server stopped reading it within M after that.
+
+- Catch-up admits stored reads only at the rate of the leased slots `q.0` to `q.71` of `envoy_context_records` that a replica holds inside their cutoffs, and every read and write of a slot goes on the pinned connection.
+
+- Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.
+  A frames read or operator replay ends at the newest item it found in the mailboxes it read, and its answer's `tail_seq` names that item, never below its start or above the captured stream tail.
+  After applying stream-replacement rules, a session read whose capture is below its start captures once more; a second low capture or an above-capture replay answers retryable unavailable without an ordered reader.
+  An older newest-item answer can only hold that cursor back; a consumer's pending count, which can lag the stream, never ends a read.
+  A `retention` or `stream_replaced` gap in an answer still names the captured stream tail plus one when no frame carries its first sequence.
+  A read that runs under the read bound D alone, a queued request's or the operator's replay's, asks again for each leader read that no leader answers until D (`bus.AskAgain`): a server that has lost a stream's leader can leave a request unanswered for good.
+  A write is never sent again so, and a pull that no server answers ends its reader, since its consumer may have counted lost copies as delivered.
+  An empty subject index proves absence, not expiry; only the context's watermark decides whether to report a retention gap.
+  A registration keeps its captured triple while each answer recomputes the first watermark from current qualifying positions.
+  Without a usable own position, only that registration's qualified before-image can prove it had no earlier registration; an expired before-image supplies zero with no time.
+  A sibling without proof that it registered later contributes its current position conservatively, or zero with no time when no usable position exists.
+
+- A tail check names the newest item of the mailboxes the context's next read would read, capped at the stream tail captured with its identity, and zero when those mailboxes hold none.
+  The context's own mailbox is the whole set only when its position says activated under the current mailbox identity and resolved registration pair; otherwise the set is all the session's mailboxes.
+  A restore's `restored_through` is checked against the captured stream tail, not this mailbox-specific `tail_seq`, which may be lower.
+  An answer's gap number still uses the captured stream tail where no returned copy supplies its number.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
@@ -207,6 +310,28 @@ The three share one module, which pins their dependency versions, and one image;
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
+
+- With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
+
+- Only the hold census's grant names a `$SYS` subject, beside the exact publish of `$SYS.REQ.USER.INFO` that `natsgrant.NamesSystemSubject` lets a grant hold, and only its user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
+
+- Every grant `natsgrant` builds refuses each of the three role-lease keys its publish allow overlaps, but the held operator's own held rows on a key under a hold.
+  `natsgrant.HeldAPI` does not take the rule: it keeps the denies of the grant it is given and adds none of the keys', so its held grant refuses a key only where that grant does.
+  The hub's render refuses no static user over them; `envoy-infra barrier-read --role-lease-keys` refuses one that admits a key.
+
+- No message reaches two service imports of one account, but those of a listed disjoint pair.
+  A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
+
+- The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
+  `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
+  The verifier judges those rows against the family table but reads only the captures the code declares.
+  Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
+  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none.
+  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
+
+- ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
+  At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
+  No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
 ## Delegated credentials
 
@@ -233,7 +358,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
-- `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
+- `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; the Compose deployment runs no catch-up service.
+  `infra/README.md` deploys the image with Pulumi, and its `ClusteredNatsHub` runs catch-up, the one way it runs, as the Deployment `<n>-catchup` of two or more replicas.
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
 
@@ -248,13 +374,15 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `cmd/dispatch/main.go` and `internal/dispatch/api/routes_table.go`.
 
+- `cmd/catchup/main.go`, then `internal/catchup/service.go`.
+
 - `infra/README.md`.
 
 ## Component notes
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `envoy-catchup.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the catch-up service (`cmd/catchup`, `internal/catchup`, `internal/contextstate`, `internal/senderbudget` and, until fan-out has a note of its own, fan-out's readiness reader `internal/fanout/readiness`), the MCP bridge and the contracts.
 
 - `envoy-infra.md`: the Pulumi components of `infra/` and the `envoy-infra` command.
 

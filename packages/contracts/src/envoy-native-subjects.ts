@@ -1,13 +1,9 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import {
-  DIGEST_HEX_LENGTH,
-  GO_SPACE_CLASS,
-  isDigestHex,
-  isWellFormedText,
-} from "./envoy-native-text";
+import { DIGEST_HEX_LENGTH, GO_SPACE_CLASS, isDigestHex } from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
+  GITHUB_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legionWakeSubject,
   NATS_MAX_CONTROL_LINE_BYTES,
@@ -24,6 +20,7 @@ export const ENVOY_MAILBOX_FENCE_PREFIX = "notifications.envoy.mailbox.fence." a
 export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
 export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
+export const ENVOY_CONTROL_PASS_SUBJECT = "notifications.envoy.control.fanout.pass" as const;
 export const ENVOY_AUTHORITY_INDEX_SUBJECT = "notifications.envoy.authority.index" as const;
 export const ENVOY_CONTEXT_PREFIX = "notifications.envoy.context." as const;
 export const ENVOY_CONTEXT_SYNC_TOKEN = "sync" as const;
@@ -44,7 +41,11 @@ export const ENVOY_INBOX_ROOT = "_INBOX_envoy." as const;
 export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const;
 export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
-export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
+export const ENVOY_CATCHUP_VISIBILITY_SUBJECT =
+  "notifications.envoy.control.catchup.visibility" as const;
+export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.control.catchup.witness" as const;
+export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
+export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
@@ -160,10 +161,10 @@ export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   )
 );
 
-const NOT_IN_TOKEN = new RegExp(`[.*>\\p{Cc}${GO_SPACE_CLASS}]`, "u");
+export const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
 
 export function isSubjectToken(token: string): boolean {
-  return token !== "" && isWellFormedText(token) && !NOT_IN_TOKEN.test(token);
+  return SUBJECT_TOKEN_PATTERN.test(token);
 }
 
 export function isNativeSessionId(sid: string): boolean {
@@ -347,12 +348,69 @@ export function transferKeySubject(sid: string): string {
   return `$KV.${ENVOY_TRANSFERS_BUCKET}.${nativeSessionId(sid)}`;
 }
 
+export function brokerWakeSubject(sid: string): string {
+  return `${ENVOY_BROKER_WAKE_PREFIX}${nativeSessionId(sid)}`;
+}
+
+export function noticeSubject(project: string, sid: string): string {
+  if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
+    refuse("not a project key", project);
+  }
+  return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
+}
+
 export function daemonReadSubject(token: string): string {
   return `${ENVOY_CATCHUP_PREFIX}read.daemon.${legionToken(token)}`;
 }
 
 export function daemonReplyPrefix(token: string): string {
   return `${ENVOY_DAEMON_INBOX_PREFIX}${legionToken(token)}`;
+}
+
+export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
+
+export const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
+
+export function mergeStateSubject(
+  owner: string,
+  repo: string,
+  pullRequest: string,
+  sid: string
+): string {
+  const parts = [owner, repo].map((part) => {
+    const token = sanitizeSubjectSegment(part);
+    if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
+    return token;
+  });
+  if (!PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)) {
+    refuse("not a pull request number", pullRequest);
+  }
+  return bounded(
+    `${GITHUB_MERGE_STATE_PREFIX}${nativeSessionId(sid)}.${parts.join(".")}.${pullRequest}`
+  );
+}
+
+export interface MergeStateCopy {
+  readonly owner: string;
+  readonly repo: string;
+  readonly pullRequest: string;
+  readonly sid: string;
+}
+
+// The project reader shares these constants instead of importing this function, so the barrel
+// does not bundle native delivery code.
+export function parseMergeStateSubject(subject: string): MergeStateCopy | undefined {
+  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
+  const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
+    .slice(GITHUB_MERGE_STATE_PREFIX.length)
+    .split(".");
+  return extra.length === 0 &&
+    isNativeSessionId(sid) &&
+    isSubjectToken(owner) &&
+    isSubjectToken(repo) &&
+    PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
+    ? { owner, repo, pullRequest, sid }
+    : undefined;
 }
 
 export function envoyNativeFamilies(): string[] {
@@ -368,6 +426,7 @@ export function envoyNativeFamilies(): string[] {
     `${ENVOY_DEAD_LETTER_PREFIX}>`,
     AGENT_INPUT_CUT_SUBJECT,
     ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+    ENVOY_CATCHUP_WITNESS_SUBJECT,
     `${ENVOY_RETIRE_PREFIX}>`,
   ];
 }

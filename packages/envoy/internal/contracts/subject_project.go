@@ -3,6 +3,7 @@ package contracts
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -95,10 +96,13 @@ func init() {
 			return NoProject, ""
 		}},
 		{family: "notifications.github.>", read: func(rest []string) (string, string) {
-			if len(rest) >= 2 {
-				return "", rest[0] + "/" + rest[1]
+			if owner, repo, _, _, ok := native.ParseMergeStateSubject(GithubTopicPrefix + strings.Join(rest, ".")); ok {
+				return "", owner + "/" + repo
 			}
-			return "", ""
+			if len(rest) < 2 || (rest[0] == "_" && rest[1] == "_") {
+				return "", ""
+			}
+			return "", rest[0] + "/" + rest[1]
 		}},
 		{family: "notifications.slack.>", read: noProject},
 		{family: "notifications.ghostwispr.>", read: noProject},
@@ -120,6 +124,13 @@ func init() {
 			}
 			return NoProject, ""
 		}},
+		{family: native.NoticePrefix + ">", read: func(rest []string) (string, string) {
+			if len(rest) >= 2 {
+				return projectOfToken(rest[0]), ""
+			}
+			return NoProject, ""
+		}},
+		{family: native.BrokerWakePrefix + ">", read: noProject},
 		{family: "notifications.envoy.resume.>", read: noProject},
 		{family: GithubRateTopicPrefix + ">", read: noProject},
 		{family: "envoy.private.direct_send.>", read: noProject},
@@ -140,6 +151,7 @@ func init() {
 		{family: native.DeadLetterPrefix + ">", read: noProject},
 		{family: native.AgentInputCutSubject, read: noProject},
 		{family: native.CatchupVisibilitySubject, read: noProject},
+		{family: native.CatchupWitnessSubject, read: noProject},
 		{family: native.RetirePrefix + ">", read: noProject},
 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}
@@ -307,6 +319,24 @@ func TopicForms(topic string) []string {
 		forms = append(forms, twin)
 	}
 	return forms
+}
+
+// TopicOfForms is the topic whose forms forms names, as TopicForms gives them, in its new form
+// (CanonicalTopic of forms[0]): false where forms is empty or names a form that is not one of
+// TopicForms(forms[0]), which is a form of another topic. A read of one topic's forms, such as
+// Dispatch's read of a topic's native followers, takes no forms of two.
+func TopicOfForms(forms []string) (string, bool) {
+	if len(forms) == 0 {
+		return "", false
+	}
+	of := TopicForms(forms[0])
+	for _, form := range forms[1:] {
+		if !slices.Contains(of, form) {
+			return "", false
+		}
+	}
+	topic, _ := CanonicalTopic(forms[0])
+	return topic, true
 }
 
 func CanonicalRole(role string) (project, name string, legacy bool) {

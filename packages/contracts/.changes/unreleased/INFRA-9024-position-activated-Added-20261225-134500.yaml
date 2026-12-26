@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A native position takes an optional last member, `activated`, which is `true` or absent: `true`
+  says that the context takes live messages under the registration pair and the `mailbox_stream_id`
+  that the position names. `decodeEnvoyNativePosition` and `encodeEnvoyNativePosition` refuse
+  `false`, and `true` with a `read_seq` or a `registration_seq` of 0. The text of a position without
+  it is unchanged.
+time: 2026-12-25T13:45:00Z
+custom:
+    Issue: INFRA-9024

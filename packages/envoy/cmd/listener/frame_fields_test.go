@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/githubevent"
 )
 
 func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
@@ -33,8 +35,8 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 		{"an array", []byte(`[` + plain + `]`), "", "", nil, false},
 		{"an object with no end", []byte(`{"topic":"` + topic + `"`), "", "", nil, false},
 		{"a key with a bad escape", []byte(`{"top\x":"` + topic + `"}`), "", "", nil, false},
-		{"a repeated topic key", []byte(`{"topic":"` + topic + `","topic":"notifications.agent.ses_w"}`), "", "", errAmbiguousFrameKey, true},
-		{"a __proto__ key", []byte(`{"__proto__":{"topic":"` + topic + `"}}`), "", "", errPrototypeFrameKey, true},
+		{"a repeated topic key", []byte(`{"topic":"` + topic + `","topic":"notifications.agent.ses_w"}`), "", "", githubevent.ErrAmbiguousKey, true},
+		{"a __proto__ key", []byte(`{"__proto__":{"topic":"` + topic + `"}}`), "", "", githubevent.ErrPrototypeKey, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			frame, relayErr := readRoleFrame(tc.data)
@@ -43,12 +45,12 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 			}
 			for _, field := range []struct{ key, want string }{{"topic", tc.topic}, {"role", tc.role}} {
 				wantErr := tc.withheld
-				if field.key == "role" && !errors.Is(tc.withheld, errPrototypeFrameKey) {
+				if field.key == "role" && !errors.Is(tc.withheld, githubevent.ErrPrototypeKey) {
 					wantErr = nil
 				}
-				value, named, err := exactFrameField(tc.data, field.key)
+				value, named, err := githubevent.ExactField(tc.data, field.key)
 				if !errors.Is(err, wantErr) || (err != nil) != (wantErr != nil) {
-					t.Fatalf("exactFrameField(%s, %q) answers %v, want %v", tc.data, field.key, err, wantErr)
+					t.Fatalf("githubevent.ExactField(%s, %q) answers %v, want %v", tc.data, field.key, err, wantErr)
 				}
 				if err != nil {
 					continue

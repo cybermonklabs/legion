@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Each catch-up module has a subpath export of its own, `@legion/contracts/<module>`, which
+  `bun run build` writes to `dist/` too: `envoy-catchup`, `envoy-catchup-codec` and
+  `envoy-catchup-shapes`. `@legion/contracts/envoy-native` also exports `envoy-native-token`. The
+  barrel re-exports none of them, so a bundle that imports the barrel, such as Dispatch's web app,
+  does not carry them.
+time: 2026-12-21T12:00:00Z
+custom:
+    Issue: INFRA-8632

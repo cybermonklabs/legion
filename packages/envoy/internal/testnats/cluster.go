@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -15,6 +16,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -296,6 +298,33 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	}
 }
 
+// AwaitAccountInterest is AwaitInterest in the account named account rather than the global
+// account: a cluster whose configuration declares accounts (StartCatchupCluster) holds each
+// client's subscriptions in that client's account, and a member hears another member's
+// subscription there over its routes, as AwaitInterest says of the global account. A subscription
+// that crosses a stream import counts in the exporting account too, where nats-server keeps a
+// shadow of it that the member's routes carry, so a publish in the exporting account reaches it
+// once every member holds that interest.
+func (c *Cluster) AwaitAccountInterest(t testing.TB, account, subject string) {
+	t.Helper()
+	for i, server := range c.Servers {
+		if !server.running() {
+			continue
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold interest in %s in account %s", c.Name(i), subject, account), func() (string, bool) {
+			srv := server.natsServer()
+			if srv == nil {
+				return "the member is stopped", false
+			}
+			held, err := srv.LookupAccount(account)
+			if err != nil {
+				return err.Error(), false
+			}
+			interest := held.SubscriptionInterest(subject)
+			return fmt.Sprintf("interest %t", interest), interest
+		})
+	}
+}
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	listening := time.Now()
@@ -348,6 +377,7 @@ func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 
 func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) (string, error) {
 	var members []string
+	pools := map[string]int{}
 	routes := map[string][]RouteConn{}
 	for i, server := range c.Servers {
 		srv := server.natsServer()
@@ -358,12 +388,65 @@ func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInf
 		if err != nil {
 			return "", fmt.Errorf("read member %s's routes: %w", c.Name(i), err)
 		}
+		varz, err := srv.Varz(&natsserver.VarzOptions{})
+		if err != nil {
+			return "", fmt.Errorf("read member %s's route pool size: %w", c.Name(i), err)
+		}
 		members = append(members, c.Name(i))
+		pools[c.Name(i)] = max(varz.Cluster.PoolSize, 1)
 		for _, info := range infos {
 			routes[c.Name(i)] = append(routes[c.Name(i)], RouteConn{Rid: info.Rid, Peer: info.RemoteName, Account: info.Account, Start: info.Start})
 		}
 	}
-	return SettledRoutes(members, routes)
+	return routesUp(members, pools, routes)
+}
+
+func routesUp(members []string, pools map[string]int, routes map[string][]RouteConn) (string, error) {
+	var set []string
+	pinned := map[[2]string][]string{}
+	for _, member := range members {
+		pool := map[string]int{}
+		accounts := map[string]map[string]int{}
+		for _, route := range routes[member] {
+			set = append(set, fmt.Sprintf("%s/%d/%s", member, route.Rid, route.Peer))
+			if route.Account == "" {
+				pool[route.Peer]++
+				continue
+			}
+			if accounts[route.Peer] == nil {
+				accounts[route.Peer] = map[string]int{}
+			}
+			accounts[route.Peer][route.Account]++
+		}
+		for _, peer := range members {
+			if peer == member {
+				continue
+			}
+			want := max(pools[member], pools[peer])
+			switch held := pool[peer]; {
+			case held < want:
+				return "", fmt.Errorf("member %s holds %d of its %d pool routes to member %s", member, held, want, peer)
+			case held > want:
+				return "", fmt.Errorf("member %s holds %d pool routes to member %s, more than its pool of %d: a duplicate route", member, held, peer, want)
+			}
+			var held []string
+			for account, n := range accounts[peer] {
+				if n > 1 {
+					return "", fmt.Errorf("member %s holds %d routes to member %s pinned to account %s: a duplicate route", member, n, peer, account)
+				}
+				held = append(held, account)
+			}
+			slices.Sort(held)
+			pinned[[2]string{member, peer}] = held
+		}
+	}
+	for pair, held := range pinned {
+		if back := pinned[[2]string{pair[1], pair[0]}]; !slices.Equal(held, back) {
+			return "", fmt.Errorf("member %s holds routes to member %s pinned to accounts %v, and member %s holds %v back", pair[0], pair[1], held, pair[1], back)
+		}
+	}
+	slices.Sort(set)
+	return strings.Join(set, " "), nil
 }
 
 // RouteConn is one route connection a member reports, as nats-server's route monitor (Routez,
@@ -380,11 +463,10 @@ type RouteConn struct {
 // routes are not settled: it routes to every other member over at least one pool connection, and
 // each of its route connections started at least routeSettle ago. A caller compares two of its
 // answers, read around the step that needs the settled routes, to see that nothing registered in
-// between: AwaitReady reads around the members' records, and a real hub's start around a placement
-// probe. A connection pinned to an account (Account, "$SYS" for the system account's) does not
-// count toward a peer: it stays up while every pool connection to that peer is down, and the
-// pool's next registration, the first again, clears each member's record of the other
-// (server/route.go:2371-2389).
+// between, as a real hub's start does around a placement probe. A connection pinned to an account
+// (Account, "$SYS" for the system account's) does not count toward a peer: it stays up while every
+// pool connection to that peer is down, and the pool's next registration, the first again, clears
+// each member's record of the other (server/route.go:2371-2389).
 func SettledRoutes(members []string, routes map[string][]RouteConn) (string, error) {
 	var set []string
 	for _, member := range members {
@@ -447,6 +529,60 @@ func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
 	return fmt.Errorf("no running member leads stream %s", stream)
 }
 
+// AwaitStreamRestored waits for every expected live copy of stream in account to finish restoring.
+// When every member runs, the leader must also report every configured copy current and online.
+func (c *Cluster) AwaitStreamRestored(t testing.TB, js natsgo.JetStreamContext, account, stream string) {
+	t.Helper()
+	running := 0
+	for _, server := range c.Servers {
+		if server.natsServer() != nil {
+			running++
+		}
+	}
+	if running > 0 && running == len(c.Servers) {
+		AwaitSettledStream(t, js, stream)
+	}
+	untilErr(t, boundOf(t), fmt.Sprintf("every live copy of stream %s to finish restoring", stream), func() (error, bool) {
+		err := c.streamRestored(account, stream, func(srv *natsserver.Server) bool {
+			return srv.JetStreamIsStreamCurrent(account, stream)
+		})
+		return err, err == nil
+	})
+}
+
+func (c *Cluster) streamRestored(account, stream string, current func(*natsserver.Server) bool) error {
+	running, hosts, copies := 0, 0, 0
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		running++
+		detail, hosted, err := ownStream(srv, account, stream)
+		if err != nil {
+			return fmt.Errorf("read stream %s on member %s: %w", stream, c.Name(i), err)
+		}
+		if !hosted {
+			continue
+		}
+		hosts++
+		if detail.Config == nil {
+			return fmt.Errorf("member %s reports no configuration for stream %s", c.Name(i), stream)
+		}
+		copies = max(copies, max(1, detail.Config.Replicas))
+		if !current(srv) {
+			return fmt.Errorf("member %s hosts stream %s but is not current", c.Name(i), stream)
+		}
+	}
+	if hosts == 0 {
+		return fmt.Errorf("no running member hosts stream %s", stream)
+	}
+	if expected := min(copies, running); hosts != expected {
+		return fmt.Errorf("%d running members host stream %s, want %d live copies of %d configured", hosts, stream, expected, copies)
+	}
+	return nil
+}
+
 func (c *Cluster) metaApplied(commit *uint64) error {
 	if *commit == 0 {
 		leader := c.MetaLeader()
@@ -491,16 +627,16 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 		if srv == nil {
 			continue
 		}
-		held, hosted, err := ownStream(srv, account, stream)
-		last := held.State.LastSeq
+		detail, hosted, err := ownStream(srv, account, stream)
+		state := detail.State
 		switch {
 		case err != nil:
 			short = append(short, fmt.Sprintf("%s unread: %v", c.Name(i), err))
 		case !hosted:
-		case last >= seq:
+		case state.LastSeq >= seq:
 			stored++
 		default:
-			short = append(short, fmt.Sprintf("%s at %d", c.Name(i), last))
+			short = append(short, fmt.Sprintf("%s at %d", c.Name(i), state.LastSeq))
 		}
 	}
 	if stored < copies {
@@ -510,7 +646,7 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 }
 
 func ownStream(srv *natsserver.Server, account, stream string) (natsserver.StreamDetail, bool, error) {
-	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
+	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true, Config: true})
 	if err != nil {
 		return natsserver.StreamDetail{}, false, err
 	}
@@ -522,6 +658,82 @@ func ownStream(srv *natsserver.Server, account, stream string) (natsserver.Strea
 		}
 	}
 	return natsserver.StreamDetail{}, false, nil
+}
+
+// MessageExpired reports why a running member that hosts stream of account may still hold the
+// stream's message seq, or nil once none does: the stream's leader answers a read of seq on js
+// with "no message found", and after that answer the running members that host the stream all
+// hold, by their own stores (Jsz), as many messages from the same first sequence to the same last
+// one, at or above seq (heldAlike). A test waits for it before a read through a consumer that must
+// not return seq: a one-copy consumer of a replicated stream reads the store of the member it is
+// placed on, any member that hosts the stream, and each member expires a per-message TTL in its
+// own store at its own moment, so the leader's answer says nothing of the others' stores.
+//
+// No exported nats-server API reads one sequence of a follower's store, so the counts stand for
+// that read. They prove seq gone on every member only of a stream whose members remove a message
+// only as their own stores expire its per-message TTL: no age, count or byte limit and no subject
+// delete markers, and no delete or purge while the test waits. Every member stores the same
+// messages at the same sequences with the time the leader stored each, each before its TTL runs
+// out, and a pass of a member's expiry removes every message whose time and TTL have run out
+// (nats-server v2.15.4 fileStore.expireMsgs). So the messages a member has removed through its
+// last sequence are those of the earliest expiry times, and members that hold as many from the
+// same first sequence to the same last one hold the same ones. The leader no longer held seq
+// when it answered, before the members were read, and a removed message does not come back; the
+// member that answered is one of those read while it runs.
+func (c *Cluster) MessageExpired(ctx context.Context, js jetstream.JetStream, account, stream string, seq uint64) error {
+	handle, err := js.Stream(ctx, stream)
+	if err != nil {
+		return fmt.Errorf("read stream %s: %w", stream, err)
+	}
+	if _, err := handle.GetMsg(ctx, seq); err == nil {
+		return fmt.Errorf("the leader of %s holds sequence %d", stream, seq)
+	} else if !errors.Is(err, jetstream.ErrMsgNotFound) {
+		return fmt.Errorf("read sequence %d of %s at its leader: %w", seq, stream, err)
+	}
+	var stores []memberStore
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		detail, hosted, err := ownStream(srv, account, stream)
+		if err != nil {
+			return fmt.Errorf("read the store of %s on %s: %w", stream, c.Name(i), err)
+		}
+		if hosted {
+			stores = append(stores, memberStore{member: c.Name(i), state: detail.State})
+		}
+	}
+	return heldAlike(stores, seq)
+}
+
+// memberStore is a member's own store of a stream, as Jsz reads it.
+type memberStore struct {
+	member string
+	state  natsserver.StreamState
+}
+
+// heldAlike reports why stores, each a member's own store of one stream, may not hold the same
+// messages through seq, naming each store's count, first and last sequences; nil when they all
+// hold as many messages from the same first sequence to the same last one, at or above seq.
+func heldAlike(stores []memberStore, seq uint64) error {
+	if len(stores) == 0 {
+		return errors.New("no running member hosts the stream")
+	}
+	first := stores[0].state
+	held := make([]string, len(stores))
+	alike := true
+	for i, store := range stores {
+		held[i] = fmt.Sprintf("%s holds %d of %d-%d", store.member, store.state.Msgs, store.state.FirstSeq, store.state.LastSeq)
+		alike = alike && store.state.Msgs == first.Msgs && store.state.FirstSeq == first.FirstSeq && store.state.LastSeq == first.LastSeq
+	}
+	switch {
+	case !alike:
+		return fmt.Errorf("the members' stores differ: %s", strings.Join(held, "; "))
+	case first.LastSeq < seq:
+		return fmt.Errorf("the members' stores end before sequence %d: %s", seq, strings.Join(held, "; "))
+	}
+	return nil
 }
 
 // AwaitAgreedStreamLeader waits until the running members agree on a leader of the global

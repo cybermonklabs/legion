@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "readiness",
+    srcs = ["read.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/readiness",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "readiness_test",
+    size = "small",
+    srcs = ["read_live_test.go"],
+    deadline = 60,  # keep
+    # Every test of the package is in a //go:build natslive file, so the target is the natslive
+    # build of them (go_test's tagged): without the tag it holds no test.
+    tagged = "natslive",  # keep
+    # Its test starts an in-process NATS cluster (testnats.StartCatchupCluster) and dials it.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        ":readiness",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

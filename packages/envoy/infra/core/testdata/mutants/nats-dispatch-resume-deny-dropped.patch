@@ -1,0 +1,17 @@
+# nats-dispatch-resume-deny-dropped: natsgrant.Dispatch drops its publish deny of the listener's resume lane, so Dispatch's user, a non-writer of notifications.envoy.resume.> in CLIENTS, has its publish of the lane stored.
+# package: ./infra/core/
+# must fail: TestANonWriterInCLIENTSIsRefusedByItsOwnGrant/first-hold/resume/layout-dispatch
+# must fail: TestANonWriterInCLIENTSIsRefusedByItsOwnGrant/first-hold/resume/callout-dispatch
+# must fail: TestANonWriterInCLIENTSIsRefusedByItsOwnGrant/containment/resume/layout-dispatch
+# must fail: TestANonWriterInCLIENTSIsRefusedByItsOwnGrant/containment/resume/callout-dispatch
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -767,7 +767,7 @@
+ 	return built(Permissions{
+ 		Publish:     publish,
+ 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+-		PublishDeny: append(listener.PublishDeny, resumeLane),
++		PublishDeny: listener.PublishDeny,
+ 	})
+ }
+ 

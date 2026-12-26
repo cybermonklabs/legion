@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `envoy-infra:gcp:ClusteredNatsHub` renders the settings that catch-up's margin rests on rather
+  than take the nats chart's defaults, which they equal: the nats container's liveness probe on
+  `/healthz?js-enabled-only=true` every 30 seconds with a timeout of 5 and a failure threshold of 3,
+  the pods' `terminationGracePeriodSeconds` of 60, and `write_deadline: "10s"`, `debug: false` and
+  `trace: false` in `nats.conf`. The reloader applies the new `nats.conf` without restarting a
+  server; on a hub with `authCallout` that reload, as every accepted reload there, reconnects each
+  callout client once. It refuses a render whose stall term (period × failure threshold + timeout +
+  grace) is above 155 seconds, whose write deadline is not 10 seconds, or that turns debug or trace
+  on, naming the setting.
+time: 2026-12-22T05:30:00Z
+custom:
+  Issue: INFRA-8632

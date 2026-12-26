@@ -1,0 +1,13 @@
+# nats-today-consumer-info-dropped: at the containment cut CLIENTS imports no consumer info of a store, which the provisioning job reads of each durable it declares.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-topology
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -488,7 +488,6 @@
+ 		calls = append(calls, call{jsAPI + "CONSUMER.CREATE." + stream + ".>", Response{}})
+ 	}
+ 	calls = append(calls,
+-		call{jsAPI + "CONSUMER.INFO." + stream + ".*", Response{}},
+ 		call{jsAPI + "CONSUMER.DELETE." + stream + ".*", Response{}},
+ 		call{jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*", streamedResponse},
+ 		call{jsAPI + "CONSUMER.LIST." + stream, Response{}},

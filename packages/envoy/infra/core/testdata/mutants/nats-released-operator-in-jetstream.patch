@@ -1,0 +1,14 @@
+# nats-released-operator-in-jetstream: the layout places the released operator's service user in JETSTREAM.
+# package: ./infra/core/
+# must fail: TestTodaysOperationsWorkThroughCLIENTS
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -451,7 +451,7 @@
+ 	}
+ 	p := []Placement{
+ 		place(natsgrant.KindClickHouse, natscred.ClickHouseUser, ClickHouseAccount),
+-		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
++		place(natsgrant.KindOperator, natscred.ServiceUser, JetStreamAccount),
+ 	}
+ 	for _, account := range storeAccounts {
+ 		p = append(p, place(natsgrant.KindOperator, OperatorUser(account), account))

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-infra:gcp:ClusteredNatsHub` refuses a `catchup.identity` that no `BROKER_NATS_SERVICES`
+  entry can name: `-`, or one holding `/` or `=`. Such an identity rendered a Deployment whose
+  replicas serve nothing, since the auth service admits none of their answering connections.
+time: 2026-12-25T15:32:00Z
+custom:
+    Issue: INFRA-8632

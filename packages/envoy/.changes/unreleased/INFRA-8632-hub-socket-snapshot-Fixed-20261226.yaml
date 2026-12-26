@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The hub gate now refuses a passing check if a connection changed sockets during the check.
+  It returns `natsversion.ErrHubUnread` without retrying, and the next check judges the replacement.
+  Catch-up's hub-check and sending-dial logs use the builds captured by their own check, so a
+  reconnect before logging no longer prints a new socket's build beside an old socket's verdict.
+  `bus.HubGate.ServingWithBuilds` reports those builds with the verdict; `Serving` keeps its API.
+time: 2026-12-26T00:00:00Z
+custom:
+    Issue: INFRA-8632

@@ -1,0 +1,83 @@
+{
+  "stream": "KV_envoy_context_records",
+  "hashes": [
+    { "name": "envoy_context_heads_1", "hash": "pi0cInb0" },
+    { "name": "envoy_context_heads_2", "hash": "3HnwKBBh" },
+    { "name": "JS.store.API", "hash": "eWbs7RK6" },
+    { "name": "JS.other.API", "hash": "5tYUv9xn" }
+  ],
+  "cases": [
+    {
+      "name": "the direct form",
+      "value": "KV_envoy_context_records:C=pi0cInb0 7 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "",
+      "origin": { "revision": 7, "consumer_hash": "pi0cInb0" }
+    },
+    {
+      "name": "the direct form where a prefix is configured, a record sourced before the move",
+      "value": "KV_envoy_context_records:C=pi0cInb0 7 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "JS.store.API",
+      "origin": { "revision": 7, "consumer_hash": "pi0cInb0" }
+    },
+    {
+      "name": "the direct form of a source that names no consumer",
+      "value": "KV_envoy_context_records 7 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "",
+      "origin": { "revision": 7, "consumer_hash": "" }
+    },
+    {
+      "name": "the cross-account form with the configured prefix",
+      "value": "KV_envoy_context_records:eWbs7RK6:C=3HnwKBBh 8 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "JS.store.API",
+      "origin": { "revision": 8, "consumer_hash": "3HnwKBBh" }
+    },
+    {
+      "name": "the cross-account form with another prefix's hash",
+      "value": "KV_envoy_context_records:5tYUv9xn:C=3HnwKBBh 8 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "JS.store.API",
+      "refused": true
+    },
+    {
+      "name": "the cross-account form where no prefix is configured",
+      "value": "KV_envoy_context_records:eWbs7RK6:C=3HnwKBBh 8 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "",
+      "refused": true
+    },
+    {
+      "name": "another stream's name",
+      "value": "KV_envoy_transfers:C=pi0cInb0 7 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "",
+      "refused": true
+    },
+    {
+      "name": "a malformed C= part",
+      "value": "KV_envoy_context_records:C= 7 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "",
+      "refused": true
+    },
+    {
+      "name": "a C= part that is no hash",
+      "value": "KV_envoy_context_records:C=pi0cInb 7 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "",
+      "refused": true
+    },
+    {
+      "name": "revision 0",
+      "value": "KV_envoy_context_records:C=pi0cInb0 0 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "",
+      "refused": true
+    },
+    {
+      "name": "a revision that does not parse",
+      "value": "KV_envoy_context_records:C=pi0cInb0 18446744073709551616 $KV.envoy_context_records.h.*.*\f$KV.envoy_context_records.h.sync notifications.envoy.context.{{wildcard(1)}}.{{wildcard(2)}}\fnotifications.envoy.context.sync $KV.envoy_context_records.h.sync UbtuaqHp",
+      "api_prefix": "",
+      "refused": true
+    },
+    {
+      "name": "a value with one field",
+      "value": "KV_envoy_context_records:C=pi0cInb0",
+      "api_prefix": "",
+      "refused": true
+    }
+  ]
+}

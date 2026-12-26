@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A catch-up registration's first attempt and each part request keep the pinned connection on
+  which they read the context's hold. A connection replaced during the transfer-history read
+  therefore ends that attempt unavailable instead of letting it continue on the replacement.
+time: 2026-12-25T17:16:01Z
+custom:
+    Issue: INFRA-8632

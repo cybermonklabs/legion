@@ -1,0 +1,18 @@
+# nats-catchup-store-call-dropped: CATCHUP_STORE imports every catch-up storage call but the input's first, so its client's call gets no responders.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -346,6 +346,9 @@
+ 	// store it targets, a durable's stream for a durable.
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {
++		if c.Call == in.CatchupStorageCalls[0].Call {
++			continue
++		}
+ 		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
+ 	}
+ 

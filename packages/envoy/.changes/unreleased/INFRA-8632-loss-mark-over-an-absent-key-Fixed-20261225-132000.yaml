@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A context whose head a restore of `envoy_context_records` marks lost over a key that the restored
+  bucket does not hold can register again. That mark names 0 as the revision its write expected.
+  Catch-up read the 0 as a record its scan had passed over, so it answered each registration of the
+  context `unavailable`.
+time: 2026-12-25T13:20:00Z
+custom:
+    Issue: INFRA-8632

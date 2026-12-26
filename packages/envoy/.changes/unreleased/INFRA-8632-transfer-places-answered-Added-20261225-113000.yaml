@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Catch-up names a transfer's place in the session's transition chain. A registration that activates
+  a transfer writes the place into its head, last in `registration`, in the batch that writes the
+  session's activation latch, and answers it in `place` beside `transfer`; an answer of the same
+  registration again, and a retry found by its change id, answers the stored place. A flagged tail
+  check answers the registration's `place` and the latch's `session_place`.
+  `listenerwire.DecodeCatchup` refuses `transfer`, `place` and `accepted` without each other,
+  `session_transfer` and `session_place` without each other, each of them or `restored` without
+  `registration_set: true`, and `restored` on a registered answer or other than `true`.
+time: 2026-12-25T11:30:00Z
+custom:
+    Issue: INFRA-8632

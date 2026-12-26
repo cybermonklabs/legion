@@ -36,11 +36,16 @@ Change the source and regenerate; never edit these by hand.
   inventory of the issue tree's members at a stored version, from
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
-  `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
+  `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
+  `token_generated.go`, `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
   `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
-  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+  `listenerwire/catchup_generated.go` (the catch-up wire's types, field tables and constants, from
+  `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`) and
+  `listenerwire/testdata/catchup/CatchupResolutionVector.json` (the registration resolver's shared
+  vectors, `CATCHUP_RESOLUTION_VECTORS` and `CATCHUP_RESOLUTION_REFUSALS` of
+  `src/envoy-catchup-shapes.ts`), and here `src/block-schema.generated.ts` and
+  `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
@@ -139,6 +144,12 @@ Sender routing names `session_id` and the concrete notification `subject` on whi
 `deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity of the refused copy.
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
 A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
+
+A native position's `activated` is `true` or absent, and is the record's last member.
+`true` says that the context takes live messages under the registration pair and the `mailbox_stream_id` that the position names.
+Both decoders refuse `false`, and `true` with a `read_seq` or a `registration_seq` of 0.
+A decoder sees one record, so the writer keeps the rest of the rule: a write that names another pair or another `mailbox_stream_id`, or that starts `read_seq` again at 0, leaves `activated` out.
+Each decoder refuses a member that it does not know, so a service that reads native positions takes a decoder with `activated` before any client writes it.
 
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.

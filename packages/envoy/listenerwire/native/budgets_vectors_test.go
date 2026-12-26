@@ -5,6 +5,7 @@ package native_test
 import (
 	"encoding/base64"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -190,6 +191,11 @@ func TestCopyHeaderBound(t *testing.T) {
 			if len(vector.Input.SessionContexts) != contextCap {
 				t.Errorf("the largest copy header names %d contexts, want its cap %d", len(vector.Input.SessionContexts), contextCap)
 			}
+			longest, err := native.FormatMailboxPredecessor(native.MailboxPredecessor{Seq: math.MaxUint64, UnixMs: native.MailboxPredecessorTimeMaxMs})
+			if err != nil {
+				t.Fatalf("the longest predecessor: %v", err)
+			}
+			size = encodedSize(t, append(slices.Clone(headers), native.HeaderField{Name: native.HeaderMailboxPredecessor, Value: longest}))
 			formula := native.FanoutCopyHeaderBaseBytes + len(native.HeaderSessionContexts) + len(": ") + 65*contextCap - 1 + len("\r\n")
 			bound, err := native.FanoutCopyHeaderMaxBytes(contextCap)
 			if err != nil || size != formula || bound != formula {

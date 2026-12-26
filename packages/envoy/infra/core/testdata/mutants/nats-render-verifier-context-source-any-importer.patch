@@ -1,0 +1,18 @@
+# nats-render-verifier-context-source-any-importer: the verifier's context-source-crossing takes a row of the context-source crossing exported to any account, so the render's verifier passes each row crossed into CLIENTS.
+# package: ./infra/core/
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/context-source-subject-to-clients
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/context-source-first-flow-control-to-clients
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/context-source-second-flow-control-to-clients
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/context-source-info-to-clients
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/context-source-reset-to-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -860,7 +860,7 @@
+ 			return
+ 		}
+ 		for _, name := range to {
+-			if name != notifications {
++			if name == "" && name != notifications {
+ 				j.refuse(RuleContextSourceCrossing, account, subject, "a row of the context-source crossing is exported to %s, not %s", name, notifications)
+ 			}
+ 		}

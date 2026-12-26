@@ -1,0 +1,13 @@
+# nats-verify-visibility-off-route-exclusion: reviewed's route-exclusion rows leave out notifications.envoy.catchup.visibility, so a crossing of it from CLIENTS into the fan-out account, whose streams capture none of it, draws no refusal.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/visibility-from-clients-into-fanout
+--- a/packages/envoy/natslayout/reviewed/route-exclusion.json
++++ b/packages/envoy/natslayout/reviewed/route-exclusion.json
+@@ -1,7 +1,6 @@
+ {
+   "subjects": [
+     "$KV.envoy_retirements.legacy-relay",
+-    "notifications.envoy.catchup.visibility",
+     "notifications.envoy.catchup.witness",
+     "notifications.envoy.control.catchup.>",
+     "notifications.envoy.hold.barrier",

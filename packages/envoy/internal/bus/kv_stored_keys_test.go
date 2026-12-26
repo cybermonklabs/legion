@@ -542,6 +542,7 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 		})
 	}
 
+	created := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	pages := func(t *testing.T, byOffset map[int]answer) func(int) (subjectsPage, error) {
 		return func(offset int) (subjectsPage, error) {
 			scripted, ok := byOffset[offset]
@@ -586,6 +587,30 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 			name:  "a page from the leader of a clustered stream",
 			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leader: "n2", others: []string{"n1", "n3"}}},
 			want:  []string{"a"},
+		},
+		{
+			name: "two pages of one stream",
+			pages: map[int]answer{
+				0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}, created: created, id: "stream-1"},
+				1: {total: 3, first: 1, last: 4, msgs: 3, subjects: []string{"b", "c"}, created: created, id: "stream-1"},
+			},
+			want: []string{"a", "b", "c"},
+		},
+		{
+			name: "a second page of a stream created later",
+			pages: map[int]answer{
+				0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}, created: created, id: "stream-1"},
+				1: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"b", "c"}, created: created.Add(time.Second), id: "stream-1"},
+			},
+			fails: ErrIncompleteKeyList,
+		},
+		{
+			name: "a second page of a stream of another identity",
+			pages: map[int]answer{
+				0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}, created: created, id: "stream-1"},
+				1: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"b", "c"}, created: created, id: "stream-2"},
+			},
+			fails: ErrIncompleteKeyList,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -662,6 +687,8 @@ type answer struct {
 	leader            string
 	leaderless        bool
 	others            []string
+	created           time.Time
+	id                string
 }
 
 func (a answer) page(t *testing.T, prefix string) subjectsPage {
@@ -685,12 +712,19 @@ func (a answer) page(t *testing.T, prefix string) subjectsPage {
 	if peers != nil {
 		cluster["replicas"] = peers
 	}
-	data, err := json.Marshal(map[string]any{
+	body := map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_info_response",
 		"total":   a.total,
 		"state":   map[string]any{"first_seq": a.first, "last_seq": a.last, "messages": a.msgs, "subjects": subjects},
 		"cluster": cluster,
-	})
+	}
+	if !a.created.IsZero() {
+		body["created"] = a.created
+	}
+	if a.id != "" {
+		body["config"] = map[string]any{"metadata": map[string]string{StreamIDMetadataKey: a.id}}
+	}
+	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("render the scripted answer: %v", err)
 	}

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch can read its hub's canonical legacy relay retirement record through
+  `envoybus.ConnectLegacyRelayRetirement`. The reader accepts only a valid writer-owned put,
+  reports no message as absent, and refuses unreadable, malformed, sourced or deleted records.
+  Dispatch's grant adds only the literal retirement-key direct get. The account layout places
+  the retirement stream in its approved store account and imports that exact read into CLIENTS
+  at containment, without stream-info access or another key's read.
+time: 2026-12-26T04:00:00Z
+custom:
+    Issue: INFRA-8632

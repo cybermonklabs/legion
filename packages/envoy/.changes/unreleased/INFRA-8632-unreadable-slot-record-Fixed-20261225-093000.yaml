@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session's first registration now stores nothing and answers `unavailable` with the
+  one-second retry when the guard finds the slot record's subject listed but its record
+  unreadable, or when the stream refuses the commit's batch at sequence 0 while the head still
+  holds the revision the commit names. Before, it read the head back and sent its commit again
+  within the same request.
+time: 2026-12-25T09:30:00Z
+custom:
+    Issue: INFRA-8632

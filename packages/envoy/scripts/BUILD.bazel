@@ -149,6 +149,7 @@ filegroup(
     name = "files_fixtures_github_any",
     srcs = glob(["fixtures/github/*"]),
     visibility = [
+        "//packages/envoy/internal/catchup:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
@@ -251,6 +252,15 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
     "//packages/envoy/internal/testnats:forced_order_v2_10_29_hooks",
 ]
 
+_FORCED_ORDER_CONTROLWALK = ["./internal/catchup"]
+
+_FORCED_ORDER_CONTROLWALK_SOURCES = [
+    ":forced_order_controlwalk_go_srcs",
+    "//:go_work",
+    "//packages/envoy/internal/catchup:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
 # keep
 go_source_tree(
     name = "forced_order_intake_tree",
@@ -270,6 +280,13 @@ go_source_tree(
     name = "forced_order_v2_10_29_tree",
     testonly = True,
     srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
+)
+
+# keep
+go_source_tree(
+    name = "forced_order_controlwalk_tree",
+    testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_CONTROLWALK_SOURCES,
 )
 
 # keep
@@ -298,6 +315,15 @@ forced_order_binaries(
     packages = _FORCED_ORDER_V2_10_29,
     server = "2.10.29",
     tree = ":forced_order_v2_10_29_tree",
+)
+
+# keep
+forced_order_binaries(
+    name = "forced_order_controlwalk_binaries",
+    testonly = True,
+    module = "packages/envoy",
+    packages = _FORCED_ORDER_CONTROLWALK,
+    tree = ":forced_order_controlwalk_tree",
 )
 
 # keep
@@ -385,6 +411,34 @@ with_tools_test(
 )
 
 # keep
+with_tools_test(
+    name = "controlwalk_seam_test",
+    size = "small",
+    args = [
+        "packages/envoy",
+        "github.com/sjawhar/envoy",
+        "$(rootpath :forced_order_controlwalk_binaries)",
+        "$(rootpath //bazel/go:test2json)",
+        "-",
+    ] + _FORCED_ORDER_CONTROLWALK,
+    data = _FORCED_ORDER_CONTROLWALK_SOURCES + [
+        ":forced_order_controlwalk_binaries",
+        "//bazel/go:test2json",
+    ],
+    env = {
+        "FORCED_ORDER_PREFIX": "TestForcedOrderControlWalk",
+        "GO_TEST_TIMEOUT": "10m",
+    },
+    tags = [
+        "cpu:2",
+        "no-sandbox",
+        "requires-network",
+    ],
+    test = ":forced-order-run.sh",
+    tools = ["jq"],
+)
+
+# keep
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
@@ -411,6 +465,13 @@ go_srcs(
     deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
+# keep
+go_srcs(
+    name = "forced_order_controlwalk_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/catchup:catchup_test"],
+)
+
 hooked_test_binaries(
     name = "lastseqfault_binaries",
     testonly = True,
@@ -435,6 +496,19 @@ hooked_test_binaries(
     ],
     module = "packages/envoy",
     packages = ["./cmd/listener/"],
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_catchup_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_catchup_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./internal/catchup/"],
 )
 
 _LASTSEQFAULT_AFTER_LANDING = [
@@ -490,6 +564,22 @@ lastseqfault_tests(
     package = "./cmd/listener/",
 )
 
+lastseqfault_tests(
+    name = "lastseqfault_catchup",
+    binaries = ":lastseqfault_catchup_binaries",
+    cases = {
+        "TestLastSeqFaultTheBudgetRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheCreationRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheFirstSlotRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultThePredecessorProgress": _LASTSEQFAULT_AFTER_LANDING,
+    },
+    data = [
+        "//packages/envoy/internal/catchup:all_files",
+        "//packages/envoy/internal/lastseqfault:all_files",
+    ],
+    package = "./internal/catchup/",
+)
+
 # keep
 go_srcs(
     name = "lastseqfault_go_srcs",
@@ -502,6 +592,13 @@ go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/cmd/listener:listener_test"],
+)
+
+# keep
+go_srcs(
+    name = "lastseqfault_catchup_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/catchup:catchup_test"],
 )
 
 # keep

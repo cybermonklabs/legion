@@ -501,6 +501,14 @@ Otherwise it lists the bucket, reads the private projects again, and lists again
 A write that deleted a key reads the private projects a third time, lists the bucket again after that read, and puts each key of that read the new list lacks, a key another write deleted since its first list among them.
 So a project private at a write's last read of the private projects holds its key once that write, and every write that deleted the key before that read, has ended; a write whose last read came before the project turned private may delete its key, and the next write whose last read comes after it - at the next event commit, or within 5 seconds - puts it back.
 
+## Native catch-up tail checks
+
+A registered context's tail check names the newest item in the mailboxes its next read would read, never above the stream tail captured with the mailbox identity, and zero where those mailboxes hold none.
+Until the context's position says activated under its current registration and mailbox stream, the check covers all the session's mailboxes; after that it covers only the context's own.
+Mail sent only to other sessions therefore starts no read or position write on a quiet context's heartbeat; its periodic watermark refresh still applies.
+A restore's `restored_through` may exceed this mailbox-specific `tail_seq`, but the service refuses it if it exceeds the captured stream tail.
+Gap numbers that have no returned copy to name still use the captured stream tail plus one, not `tail_seq` plus one.
+
 ## Local end-to-end
 
 `scripts/e2e-local.sh` runs the listener end to end against a NATS server of this checkout's own build, with no container runtime.
@@ -517,9 +525,11 @@ Once the minimum is set every service passes the minimum's releases and the list
 A hold or a general value rests on at least one listed patched build, and a hold names catch-up and fan-out together (`HubRule.Invalid`); a unit test holds the compiled rule to that.
 The rule is unset until the first hold, general value or minimum, and while it does not check a service, that service's check passes every hub and reads nothing.
 
-A service on the hub serves only while `bus.HubGate`'s `Serving` answers nil; each gate is made for one service and every connection it holds to the hub (`bus.NewHubGate(natsversion.ServiceFanOut, connections...)`), and a refusal wraps `natsversion.ErrHubNotFixed` for a build the rule does not pass, or `natsversion.ErrHubUnread` for a build it could not read or a gate with no connection.
+A service on the hub serves only while `bus.HubGate`'s `Serving` answers nil; each gate is made for one service and every bus client it holds to the hub (`bus.NewHubGate(natsversion.ServiceFanOut, clients...)`), and a refusal wraps `natsversion.ErrHubNotFixed` for a build the rule does not pass, or `natsversion.ErrHubUnread` for a build it could not read or a gate with no connection.
 `bus.NewHubGateForTest` is the same gate checking a rule a test gives, in place of the hub's own (`natsversion.CurrentHubRule`).
+`ServingWithBuilds` runs the same check and reports each judged socket's build with the verdict, so callers can log that build without rereading a connection that might have reconnected.
 A binary built with the tag `hubruletest` takes its hub rule from `ENVOY_TEST_HUB_RULE`, a `HubRule` as JSON such as `{"General":true,"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}]}`, logs that it did, and stops at its start on a value it cannot read or a rule no release may carry; a build without the tag has no such code, for a test that runs a service's built binary.
+An `envoy-catchup` built with the tag `natslive` reads `ENVOY_CATCHUP_TEST_TIME_DIVISOR` (a whole number n that divides request_time, landing_wait, the drain limit, the stored read's wait bound and the drain's margin past request_time alike), `ENVOY_CATCHUP_TEST_CLOCK_OFFSET` (a Go duration added to its clock), `ENVOY_CATCHUP_TEST_SLOT_RATE` (the rate of its rate slots' clock, kept below 2.5), `ENVOY_CATCHUP_TEST_COPY_TTL` (how long it takes a session copy to live, at most fan-out's own 72 hours) and `ENVOY_CATCHUP_TEST_HISTORY` (`native`, which reads every session as one created native), and stops at its start on a value it cannot read; the shipped build has no such code, for the program tests that run its built binary.
 The gate checks the server its connection is on, at start and again once a reconnect, or a client's replacement connection, puts it on another server; it reads no other server.
 So during a hub rollout a service can serve while a server that is not fixed leads the streams it uses.
 Each service asks `Serving` before any write to a store, its start and periodic passes included, and before any lease, claim, consumer or NATS Services endpoint subscription, so a replica that may not serve holds no endpoint subscription and answers no `$SRV` ping.

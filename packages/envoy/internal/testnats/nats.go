@@ -108,6 +108,13 @@ type sharedTB struct {
 
 func (s *sharedTB) Cleanup(clean func()) { s.cleanups = append(s.cleanups, clean) }
 
+func (s *sharedTB) Output() io.Writer {
+	if s.report != nil {
+		return s.report
+	}
+	return os.Stderr
+}
+
 func (s *sharedTB) Errorf(format string, args ...any) {
 	s.failed = true
 	report := s.report
@@ -385,6 +392,8 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 	}
 	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
 		name, s.store, time.Since(began).Round(time.Millisecond), cutoff)
+	fmt.Fprintf(t.Output(), "the NATS server %s shutdown diagnostics (nats-server %p)\n", name, srv)
+	testwait.Diagnose(t, "the NATS server "+name+" to shut down", began, end, "the end of the stop's allowance")
 }
 
 func (s *Server) detach() *natsserver.Server {

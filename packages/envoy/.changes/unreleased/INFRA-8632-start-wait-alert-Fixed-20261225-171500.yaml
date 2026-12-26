@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up reports `envoy_catchup_start_waiting` 1 only while its hub check passes and it waits
+  for Dispatch's native removal step or fan-out's partition ownership. A wait on old recovery
+  records, a failed recovery read, or a confirmation record that the replica cannot decode no
+  longer hides the no-slot alert.
+time: 2026-12-25T17:15:00Z
+custom:
+  Issue: INFRA-8632

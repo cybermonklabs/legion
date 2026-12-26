@@ -16,14 +16,14 @@ const (
 )
 
 func TopicDigest(topic string) (string, error) {
-	return textDigest(TopicDigestTag, topic)
+	return TextDigest(TopicDigestTag, topic)
 }
 
 func ContextCkey(sid, ctx string) (string, error) {
 	if err := checkContext(sid, ctx); err != nil {
 		return "", err
 	}
-	return textDigest(ContextKeyTag, sid, ctx)
+	return TextDigest(ContextKeyTag, sid, ctx)
 }
 
 func ContextHeadKey(sid, ctx string) (string, error) {
@@ -54,6 +54,26 @@ func ContextTopicKey(sid, ctx, topic string) (string, error) {
 		return "", err
 	}
 	return ckey + "." + ContextTopicKeyToken + "." + topic, nil
+}
+
+// ContextHoldKey is the key of a context's collection hold, <ckey>.hold: 69 bytes, and 95 as a
+// subject, whatever the session id's length.
+func ContextHoldKey(sid, ctx string) (string, error) {
+	ckey, err := ContextCkey(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return ckey + ".hold", nil
+}
+
+// ContextBudgetKey is the key of a context's byte budget, <ckey>.budget: 71 bytes, and 97 as a
+// subject, whatever the session id's length.
+func ContextBudgetKey(sid, ctx string) (string, error) {
+	ckey, err := ContextCkey(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return ckey + ".budget", nil
 }
 
 func contextPartToken(part uint64) (string, error) {
@@ -110,6 +130,15 @@ func ContextTopicKeySubject(sid, ctx, topic string) (string, error) {
 	return keySubject(ContextRecordsBucket, key, err)
 }
 
+func ContextHoldKeySubject(sid, ctx string) (string, error) {
+	key, err := ContextHoldKey(sid, ctx)
+	return keySubject(ContextRecordsBucket, key, err)
+}
+
+func ContextBudgetKeySubject(sid, ctx string) (string, error) {
+	key, err := ContextBudgetKey(sid, ctx)
+	return keySubject(ContextRecordsBucket, key, err)
+}
 func ContextAuthorityKeySubject(sid, ctx string, part uint64) (string, error) {
 	key, err := ContextAuthorityKey(sid, ctx, part)
 	return keySubject(ContextRecordsBucket, key, err)
@@ -158,23 +187,61 @@ type contextWatermarkWire struct {
 	At  string `json:"at"`
 }
 
+func EncodeContextWatermark(w ContextWatermark) ([]byte, error) {
+	raw, err := encodeRecord(contextWatermarkWire{Seq: w.Seq, At: canonicalTime(w.At)})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeContextWatermark(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func DecodeContextWatermark(raw []byte) (ContextWatermark, error) {
+	r := readRecord("context watermark", raw, 0)
+	r.keys([]string{"seq", "at"})
+	w := ContextWatermark{Seq: r.integer("seq", JSONSequenceMax), At: r.time("at")}
+	if err := r.failed(); err != nil {
+		return ContextWatermark{}, err
+	}
+	return w, nil
+}
+
+// Decode the member's original bytes so nesting does not bypass its decoder's checks.
+func nestedPiece[T any](r *recordReader, name string, decode func([]byte) (T, error)) T {
+	var piece T
+	if r.failed() != nil {
+		return piece
+	}
+	piece, err := decode(r.fields[name])
+	if err != nil {
+		r.fail("%s: %s", name, strings.TrimPrefix(err.Error(), "native: "))
+	}
+	return piece
+}
+
 type contextCommitAnswerWire struct {
-	V                  int                  `json:"v"`
-	Change             string               `json:"change"`
-	Seq                uint64               `json:"seq"`
-	RegistrationSeq    uint64               `json:"registration_seq"`
-	RegistrationStream string               `json:"registration_stream"`
-	Watermark          contextWatermarkWire `json:"watermark"`
+	V                  int             `json:"v"`
+	Change             string          `json:"change"`
+	Seq                uint64          `json:"seq"`
+	RegistrationSeq    uint64          `json:"registration_seq"`
+	RegistrationStream string          `json:"registration_stream"`
+	Watermark          json.RawMessage `json:"watermark"`
 }
 
 func EncodeContextCommitAnswer(a ContextCommitAnswer) ([]byte, error) {
+	watermark, err := EncodeContextWatermark(a.Watermark)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := encodeRecord(contextCommitAnswerWire{
 		V:                  ContextChangeVersion,
 		Change:             a.Change,
 		Seq:                a.Seq,
 		RegistrationSeq:    a.RegistrationSeq,
 		RegistrationStream: a.RegistrationStream,
-		Watermark:          contextWatermarkWire{Seq: a.Watermark.Seq, At: canonicalTime(a.Watermark.At)},
+		Watermark:          watermark,
 	}, a.Change, a.RegistrationStream)
 	if err != nil {
 		return nil, err
@@ -195,11 +262,7 @@ func DecodeContextCommitAnswer(raw []byte) (ContextCommitAnswer, error) {
 		RegistrationSeq:    r.recordSeq("registration_seq"),
 		RegistrationStream: r.matching("registration_stream", isDigestHex, "64 lowercase hexadecimal characters"),
 	}
-	if r.failed() == nil {
-		w := r.object("watermark", r.fields["watermark"])
-		w.keys([]string{"seq", "at"})
-		a.Watermark = ContextWatermark{Seq: w.integer("seq", JSONSequenceMax), At: w.time("at")}
-	}
+	a.Watermark = nestedPiece(r, "watermark", DecodeContextWatermark)
 	if err := r.failed(); err != nil {
 		return ContextCommitAnswer{}, err
 	}
@@ -314,11 +377,12 @@ type ContextManifestTopic struct {
 }
 
 type ContextManifest struct {
-	Change       string
-	Kind         string
-	Topics       []ContextManifestTopic
-	Parts        uint64
-	Acknowledges *ContextBinding
+	Change        string
+	Kind          string
+	Topics        []ContextManifestTopic
+	Parts         uint64
+	ExpectsChange *string
+	Acknowledges  *ContextBinding
 }
 
 type contextManifestTopicWire struct {
@@ -327,12 +391,13 @@ type contextManifestTopicWire struct {
 }
 
 type contextManifestWire struct {
-	V            int                        `json:"v"`
-	Change       string                     `json:"change"`
-	Kind         string                     `json:"kind"`
-	Topics       []contextManifestTopicWire `json:"topics"`
-	Parts        uint64                     `json:"parts"`
-	Acknowledges *contextBindingWire        `json:"acknowledges,omitempty"`
+	V             int                        `json:"v"`
+	Change        string                     `json:"change"`
+	Kind          string                     `json:"kind"`
+	Topics        []contextManifestTopicWire `json:"topics"`
+	Parts         uint64                     `json:"parts"`
+	ExpectsChange *string                    `json:"expects_change,omitempty"`
+	Acknowledges  *contextBindingWire        `json:"acknowledges,omitempty"`
 }
 
 func EncodeContextManifest(m ContextManifest) ([]byte, error) {
@@ -343,10 +408,17 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 	for i, topic := range m.Topics {
 		topics[i] = contextManifestTopicWire{T: topic.Digest, F: topic.Follows}
 	}
-	wire := contextManifestWire{V: ContextChangeVersion, Change: m.Change, Kind: m.Kind, Topics: topics, Parts: m.Parts}
+	wire := contextManifestWire{V: ContextChangeVersion, Change: m.Change, Kind: m.Kind, Topics: topics, Parts: m.Parts, ExpectsChange: m.ExpectsChange}
 	texts := []string{m.Change, m.Kind}
+	if m.ExpectsChange != nil {
+		texts = append(texts, *m.ExpectsChange)
+	}
 	if m.Acknowledges != nil {
-		wire.Acknowledges = m.Acknowledges.wire()
+		acknowledges, err := m.Acknowledges.wire()
+		if err != nil {
+			return nil, err
+		}
+		wire.Acknowledges = acknowledges
 		texts = append(texts, m.Acknowledges.texts()...)
 	}
 	raw, err := encodeRecord(wire, texts...)
@@ -361,7 +433,7 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 
 func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 	r := readRecord("context manifest", raw, ContextManifestMaxBytes)
-	r.keys([]string{"v", "change", "kind", "topics", "parts"}, "acknowledges")
+	r.keys([]string{"v", "change", "kind", "topics", "parts"}, "expects_change", "acknowledges")
 	r.version(ContextChangeVersion)
 	m := ContextManifest{
 		Change: r.contextChange(),
@@ -388,6 +460,23 @@ func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 			}
 			seen[digest] = struct{}{}
 			m.Topics = append(m.Topics, ContextManifestTopic{Digest: digest, Follows: follows})
+		}
+	}
+	if r.failed() == nil && r.has("expects_change") {
+		named := 0
+		for _, member := range jsonMembers(raw) {
+			if member.name == "expects_change" {
+				named++
+			}
+		}
+		switch {
+		case named > 1:
+			r.fail("repeated member expects_change")
+		case m.Kind != ContextChangeRegistration:
+			r.fail("expects_change is on a manifest of kind %s, not registration", m.Kind)
+		default:
+			change := r.matching("expects_change", func(value string) bool { return value == "" || IsLowerHex(value, 32) }, "a change id or empty")
+			m.ExpectsChange = &change
 		}
 	}
 	if r.failed() == nil && r.has("acknowledges") {
@@ -505,7 +594,7 @@ func ContextHistory(currentStreamID string, restores []ContextHistoryRestore) (s
 		}
 		texts = append(texts, restore.StreamID, strconv.FormatUint(restore.RestoredThrough, 10))
 	}
-	return textDigest(ContextHistoryTag, texts...)
+	return TextDigest(ContextHistoryTag, texts...)
 }
 
 const bindingTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
@@ -555,18 +644,39 @@ type contextRetirementWire struct {
 	Stream string `json:"stream"`
 }
 
-type contextBindingWire struct {
-	Context    string                 `json:"context"`
-	Generation string                 `json:"generation"`
-	Revision   uint64                 `json:"revision"`
-	State      string                 `json:"state"`
-	History    string                 `json:"history"`
-	Reason     string                 `json:"reason"`
-	Retirement *contextRetirementWire `json:"retirement,omitempty"`
-	At         string                 `json:"at"`
+func EncodeContextRetirementPair(p ContextRetirementPair) ([]byte, error) {
+	raw, err := encodeRecord(contextRetirementWire{Seq: p.Seq, Stream: p.Stream}, p.Stream)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeContextRetirementPair(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
-func (b ContextBinding) wire() *contextBindingWire {
+func DecodeContextRetirementPair(raw []byte) (ContextRetirementPair, error) {
+	r := readRecord("context retirement pair", raw, 0)
+	r.keys([]string{"seq", "stream"})
+	p := ContextRetirementPair{Seq: r.integer("seq", JSONSequenceMax), Stream: r.streamIdentity("stream")}
+	if err := r.failed(); err != nil {
+		return ContextRetirementPair{}, err
+	}
+	return p, nil
+}
+
+type contextBindingWire struct {
+	Context    string          `json:"context"`
+	Generation string          `json:"generation"`
+	Revision   uint64          `json:"revision"`
+	State      string          `json:"state"`
+	History    string          `json:"history"`
+	Reason     string          `json:"reason"`
+	Retirement json.RawMessage `json:"retirement,omitempty"`
+	At         string          `json:"at"`
+}
+
+func (b ContextBinding) wire() (*contextBindingWire, error) {
 	w := &contextBindingWire{
 		Context:    b.Context,
 		Generation: b.Generation,
@@ -577,9 +687,13 @@ func (b ContextBinding) wire() *contextBindingWire {
 		At:         formatBindingTime(b.At),
 	}
 	if b.Retirement != nil {
-		w.Retirement = &contextRetirementWire{Seq: b.Retirement.Seq, Stream: b.Retirement.Stream}
+		retirement, err := EncodeContextRetirementPair(*b.Retirement)
+		if err != nil {
+			return nil, err
+		}
+		w.Retirement = retirement
 	}
-	return w
+	return w, nil
 }
 
 func (b ContextBinding) texts() []string {
@@ -605,9 +719,8 @@ func (r *recordReader) contextBinding() ContextBinding {
 		case b.Reason == ContextChallengeRetired && !r.has("retirement"):
 			r.fail("a retired binding names no retirement")
 		case b.Reason == ContextChallengeRetired:
-			pair := r.object("retirement", r.fields["retirement"])
-			pair.keys([]string{"seq", "stream"})
-			b.Retirement = &ContextRetirementPair{Seq: pair.integer("seq", JSONSequenceMax), Stream: pair.streamIdentity("stream")}
+			pair := nestedPiece(r, "retirement", DecodeContextRetirementPair)
+			b.Retirement = &pair
 		case r.has("retirement"):
 			r.fail("an unknown binding names a retirement")
 		}
@@ -617,7 +730,11 @@ func (r *recordReader) contextBinding() ContextBinding {
 }
 
 func EncodeContextBinding(b ContextBinding) ([]byte, error) {
-	raw, err := encodeRecord(b.wire(), b.texts()...)
+	wire, err := b.wire()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := encodeRecord(wire, b.texts()...)
 	if err != nil {
 		return nil, err
 	}
@@ -774,7 +891,11 @@ type contextChallengeWire struct {
 }
 
 func EncodeContextChallenge(a ContextChallenge) ([]byte, error) {
-	wire := contextChallengeWire{V: ContextChangeVersion, Change: a.Change, Challenge: a.Challenge.wire()}
+	challenge, err := a.Challenge.wire()
+	if err != nil {
+		return nil, err
+	}
+	wire := contextChallengeWire{V: ContextChangeVersion, Change: a.Change, Challenge: challenge}
 	if !a.GenerationSeen.IsZero() {
 		wire.GenerationSeen = formatBindingTime(a.GenerationSeen)
 	}

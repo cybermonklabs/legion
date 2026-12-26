@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `listenerwire` reads and writes the pass record of protocol 4, whose `ControlStreamID`,
+  `NotificationsStreamID`, `CoveredSeq` and `CoveredAt` name the identities of ENVOY_CONTROL and
+  ENVOY_NOTIFICATIONS a pass was computed under and the sequence and stored time of
+  ENVOY_NOTIFICATIONS' newest message read before its reads, and refuses protocol 3.
+time: 2026-12-21T11:40:00Z
+custom:
+    Issue: INFRA-8632

@@ -6,17 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
-
-// ErrNoMessage is wrapped by the error of a read the stream answered with no message:
-// StoredHeaderBlock at a sequence that holds none. It never proves the message absent: nats-server
-// v2.15.4 gives the same answer for a load error and from a leader that lost its quorum
-// (server/jetstream_api.go). A caller proves absence only by a bound it reads after the miss that a
-// stale answer can only weaken, such as the stream's first sequence above the place searched.
-var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 
 // StoredHeaderBlock reads the header block stream stores for its message at sequence seq from the
 // stream's leader, byte for byte: one stream message get naming seq alone, never a direct get
@@ -62,11 +54,4 @@ func (c *Client) StoredHeaderBlock(ctx context.Context, stream string, seq uint6
 		return []byte{}, nil
 	}
 	return block, nil
-}
-
-func checkName(kind, name string) error {
-	if name == "" || strings.ContainsAny(name, ".*> \t\r\n") {
-		return fmt.Errorf("%w: the %s name %q", ErrInvalidSubject, kind, name)
-	}
-	return nil
 }

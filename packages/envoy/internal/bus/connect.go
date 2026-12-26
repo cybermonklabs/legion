@@ -18,6 +18,13 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
+// WithDialGate asks permission immediately before every socket dial, including each configured
+// server in an initial connection attempt and every reconnect. permission must not wait or read
+// a connection. Its error refuses the dial without opening a socket.
+func WithDialGate(permission func() error) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.dialGate = permission })
+}
+
 type reconnectErrThrottle struct {
 	mu   sync.Mutex
 	now  func() time.Time
@@ -134,7 +141,7 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 			}
 		}
 		o.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
-			if authorizationRefusal(err) {
+			if AuthorizationRefused(err) {
 				if refusals.allow() {
 					lines.hand(slog.LevelError, refusalLine, refusalAttrs(name, urls, err)...)
 				}
@@ -152,7 +159,7 @@ func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name strin
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for !nc.IsConnected() && !nc.IsClosed() {
-		if err := nc.LastError(); authorizationRefusal(err) && refusals.allow() {
+		if err := nc.LastError(); AuthorizationRefused(err) && refusals.allow() {
 			logRefusal(logger, name, urls, err)
 		}
 		<-ticker.C
@@ -183,7 +190,9 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 	return nc, nil
 }
 
-func authorizationRefusal(err error) bool {
+// AuthorizationRefused reports whether err is the server's refusal of a connection's authorization:
+// an authorization violation, or an expired or revoked user or account.
+func AuthorizationRefused(err error) bool {
 	return errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
 		errors.Is(err, nats.ErrAuthRevoked) || errors.Is(err, nats.ErrAccountAuthExpired)
 }
@@ -222,6 +231,7 @@ func peerClosedWrite(err error) bool {
 }
 
 type connectCallbacks struct {
+	dialGate     func() error
 	reconnected  func(*nats.Conn)
 	disconnected func()
 	closed       func(*nats.Conn, <-chan struct{})
@@ -232,6 +242,11 @@ type connectCallbacks struct {
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
 	throttle := newReconnectErrThrottle(now)
 	note := func(nc *nats.Conn, up bool) {
+		if up {
+			if dialer, ok := nc.Opts.CustomDialer.(*severableDialer); ok {
+				dialer.admit(nc)
+			}
+		}
 		if callbacks.state != nil {
 			callbacks.state(nc, up)
 		}
@@ -279,6 +294,9 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		throttle.reset()
 	}
 	opts.ClosedCB = func(nc *nats.Conn) {
+		if dialer, ok := nc.Opts.CustomDialer.(*severableDialer); ok {
+			dialer.ended.Store(true)
+		}
 		note(nc, false)
 		written := make(chan struct{})
 		if callbacks.closed != nil {
@@ -350,6 +368,11 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if callbacks.dialGate != nil {
+			if err := callbacks.dialGate(); err != nil {
+				return nil, err
+			}
+		}
 		next := options(lines, name, urls, callbacks, now)
 		if settings != nil {
 			if err := settings(&next); err != nil {
@@ -373,7 +396,18 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		if attemptDialer != nil {
 			dial = attemptDialer.DialContext
 		}
-		next.CustomDialer = newSeverableDialer(dial)
+		var refused error
+		guarded := func(ctx context.Context, network, address string) (net.Conn, error) {
+			if callbacks.dialGate != nil {
+				if err := callbacks.dialGate(); err != nil {
+					refused = err
+					return nil, err
+				}
+			}
+			return dial(ctx, network, address)
+		}
+		sockets := newSeverableDialer(guarded)
+		next.CustomDialer = sockets
 		next.SkipHostLookup = true
 		type connectionResult struct {
 			conn *nats.Conn
@@ -382,6 +416,9 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		result := make(chan connectionResult, 1)
 		go func() {
 			conn, err := next.Connect()
+			if err == nil && !next.RetryOnFailedConnect {
+				sockets.admit(conn)
+			}
 			result <- connectionResult{conn: conn, err: err}
 		}()
 		select {
@@ -390,6 +427,9 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return connected.conn, nil
 			}
 			lastErr = connected.err
+			if refused != nil {
+				return nil, refused
+			}
 		case <-ctx.Done():
 			go func() {
 				connected := <-result

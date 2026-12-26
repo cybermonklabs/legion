@@ -1,0 +1,15 @@
+# nats-verify-reader-stream-import-allowed: reader-account judges a reader account's service imports alone, so a stream import into a reader account passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/reader-stream-import
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -395,9 +395,6 @@
+ 			}
+ 			exporters[i.Subject] = i.From
+ 		}
+-		for _, i := range a.StreamImports {
+-			j.refuse(RuleReaderAccount, name, i.Subject, "a reader takes no stream import")
+-		}
+ 	}
+ }
+ 

@@ -22,14 +22,21 @@ func WebhookListenerHost(machineID string) Permissions {
 	return webhookListener(ListenerHost(machineID), topology.Declared())
 }
 
+// CICopyAdvisories are the CI copy stream's create and delete advisories, which the webhook
+// listener's grants, WebhookListener and WebhookListenerHost, subscribe and the server publishes in
+// the account that holds the stream.
+func CICopyAdvisories() []string {
+	return []string{
+		"$JS.EVENT.ADVISORY.STREAM.CREATED." + topology.CICopiesStream,
+		"$JS.EVENT.ADVISORY.STREAM.DELETED." + topology.CICopiesStream,
+	}
+}
+
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
 	grant.Publish = append(grant.Publish, topology.CICopiesSubjects, topology.CIReceiptsSubjects)
 	grant.Publish = append(grant.Publish, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
-	grant.Subscribe = append(grant.Subscribe,
-		"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES",
-		"$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES",
-	)
+	grant.Subscribe = append(grant.Subscribe, CICopyAdvisories()...)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
 	for _, store := range table {
 		if store.Name() == topology.CIEventsStream {
@@ -42,7 +49,7 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
 		jsAck+bus.Stream+"."+bus.ListenerCIRepairsDurable+".>",
 	)
-	return grant
+	return built(grant)
 }
 
 func publishing(grant Permissions, lanes ...string) Permissions {

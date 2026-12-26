@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -20,10 +21,26 @@ var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to o
 var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its stream that is not its leader, or is behind the sequence asked for")
 
 type subjectsPage struct {
-	Error   *jetstream.APIError    `json:"error,omitempty"`
-	Total   int                    `json:"total"`
-	State   *jetstream.StreamState `json:"state,omitempty"`
-	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Error     *jetstream.APIError    `json:"error,omitempty"`
+	Total     int                    `json:"total"`
+	Created   time.Time              `json:"created"`
+	Config    *streamPageConfig      `json:"config,omitempty"`
+	State     *jetstream.StreamState `json:"state,omitempty"`
+	Cluster   *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Sources   []streamPageSource     `json:"sources,omitempty"`
+	TimeStamp time.Time              `json:"ts"`
+}
+
+type streamPageSource struct {
+	Name string `json:"name"`
+	Seq  uint64 `json:"seq"`
+}
+
+func (page *subjectsPage) id() string {
+	if page.Config == nil {
+		return ""
+	}
+	return page.Config.Metadata[StreamIDMetadataKey]
 }
 
 // HeldEntries reads live values in stored-key order. It reads a key from the
@@ -171,15 +188,44 @@ func decodeSubjectsPage(data []byte) (subjectsPage, error) {
 
 func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPage, error)) ([]string, error) {
 	var keys []string
-	listed := map[string]struct{}{}
-	var last string
-	for offset, back := 0, 1; ; {
+	checked := func(offset int) (subjectsPage, error) {
 		page, err := read(offset)
 		if err != nil {
-			return nil, err
+			return subjectsPage{}, err
 		}
-		if err := current(page, through); err != nil {
-			return nil, err
+		return page, current(page, through)
+	}
+	err := everySubject(checked, ErrIncompleteKeyList, func(subject string, _ uint64) error {
+		key, ok := strings.CutPrefix(subject, prefix)
+		if !ok {
+			return fmt.Errorf("the stream listed subject %s, outside %s>", subject, prefix)
+		}
+		keys = append(keys, key)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// A restore can preserve Created, and a later leader election can change it. Check both Created
+// and the stream identity so pages from different stores cannot establish one key list.
+func everySubject(read func(offset int) (subjectsPage, error), incomplete error, take func(subject string, count uint64) error) error {
+	listed := map[string]struct{}{}
+	var last string
+	var created time.Time
+	var id string
+	for offset, back, asked := 0, 1, 0; ; asked++ {
+		page, err := read(offset)
+		if err != nil {
+			return err
+		}
+		if asked == 0 {
+			created, id = page.Created, page.id()
+		} else if !page.Created.Equal(created) || page.id() != id {
+			return fmt.Errorf("%w: the page at %d is of a stream created at %s with the identity %q, the first page of one created at %s with the identity %q",
+				incomplete, offset, page.Created.Format(time.RFC3339Nano), page.id(), created.Format(time.RFC3339Nano), id)
 		}
 		subjects := slices.Sorted(maps.Keys(page.State.Subjects))
 		if offset > 0 && (len(subjects) == 0 || subjects[0] > last) {
@@ -188,21 +234,19 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 			continue
 		}
 		for _, subject := range subjects {
-			key, ok := strings.CutPrefix(subject, prefix)
-			if !ok {
-				return nil, fmt.Errorf("the stream listed subject %s, outside %s>", subject, prefix)
-			}
-			if _, again := listed[key]; again {
+			if _, again := listed[subject]; again {
 				continue
 			}
-			listed[key] = struct{}{}
-			keys = append(keys, key)
+			listed[subject] = struct{}{}
+			if err := take(subject, page.State.Subjects[subject]); err != nil {
+				return err
+			}
 		}
 		if offset+len(subjects) >= page.Total {
-			return keys, nil
+			return nil
 		}
 		if len(subjects) < 2 {
-			return nil, fmt.Errorf("%w: a page at %d of %d subjects listed %d", ErrIncompleteKeyList, offset, page.Total, len(subjects))
+			return fmt.Errorf("%w: a page at %d of %d subjects listed %d", incomplete, offset, page.Total, len(subjects))
 		}
 		last = max(last, subjects[len(subjects)-1])
 		offset, back = offset+len(subjects)-1, 1

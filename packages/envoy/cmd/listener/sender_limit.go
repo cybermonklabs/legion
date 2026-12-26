@@ -31,32 +31,9 @@ func newSenderLimit(perMinute, burst int, now func() time.Time) *senderLimit {
 }
 
 func parseSenderLimit(lookup func(string) string) (*senderLimit, error) {
-	rawRate := strings.TrimSpace(lookup(bus.SenderMessagesPerMinuteEnvVar))
-	rawBurst := strings.TrimSpace(lookup(bus.SenderMessageBurstEnvVar))
-	perMinute := 0
-	if rawRate != "" {
-		parsed, err := strconv.Atoi(rawRate)
-		if err != nil || parsed < 0 || parsed > bus.MaxSenderMessagesPerMinute {
-			return nil, fmt.Errorf("invalid %s %q: want a whole number of messages a minute from 0 to %d, or unset for no limit",
-				bus.SenderMessagesPerMinuteEnvVar, rawRate, bus.MaxSenderMessagesPerMinute)
-		}
-		perMinute = parsed
-	}
-	if perMinute == 0 {
-		if rawBurst != "" {
-			return nil, fmt.Errorf("%s is %q, but %s sets no limit: set a rate, or unset the burst",
-				bus.SenderMessageBurstEnvVar, rawBurst, bus.SenderMessagesPerMinuteEnvVar)
-		}
-		return nil, nil
-	}
-	burst := perMinute
-	if rawBurst != "" {
-		parsed, err := strconv.Atoi(rawBurst)
-		if err != nil || parsed < 1 {
-			return nil, fmt.Errorf("invalid %s %q: want a whole number of messages at once from 1 up, or unset for the rate",
-				bus.SenderMessageBurstEnvVar, rawBurst)
-		}
-		burst = parsed
+	perMinute, burst, err := bus.ParseSenderLimit(lookup)
+	if err != nil || perMinute == 0 {
+		return nil, err
 	}
 	return newSenderLimit(perMinute, burst, time.Now), nil
 }

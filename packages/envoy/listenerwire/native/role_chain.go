@@ -51,7 +51,7 @@ var roleChainOutcomeFields = map[string][]string{
 const roleChainRowBlank = `{"successor":"","predecessor":"","effective_end":"","state":""}`
 
 func (r *recordReader) roleChainContinuation() string {
-	if r.failed() != nil || isJSONNull(r.fields["continuation"]) {
+	if r.failed() != nil || IsJSONNull(r.fields["continuation"]) {
 		return ""
 	}
 	return r.matching("continuation", roleChainContinuationPattern.MatchString, "a continuation")
@@ -61,7 +61,7 @@ func appendRoleChainContinuation(out []byte, continuation string) []byte {
 	if continuation == "" {
 		return append(out, "null"...)
 	}
-	return appendJSONString(out, continuation)
+	return AppendJSONString(out, continuation)
 }
 
 func DecodeRoleChainRequest(raw []byte) (RoleChainRequest, error) {
@@ -96,8 +96,8 @@ func EncodeRoleChainRequest(req RoleChainRequest) ([]byte, error) {
 		return nil, fmt.Errorf("native: role chain request: kind %q", req.Kind)
 	}
 	out := strconv.AppendInt([]byte(`{"protocol":`), RoleChainProtocol, 10)
-	out = appendJSONString(append(out, `,"kind":`...), req.Kind)
-	out = appendJSONString(append(out, `,"session":`...), req.Session)
+	out = AppendJSONString(append(out, `,"kind":`...), req.Kind)
+	out = AppendJSONString(append(out, `,"session":`...), req.Session)
 	out = append(appendRoleChainContinuation(append(out, `,"continuation":`...), req.Continuation), '}')
 	if _, err := DecodeRoleChainRequest(out); err != nil {
 		return nil, err
@@ -198,10 +198,10 @@ func appendRoleChainRow(out []byte, row RoleChainRow) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out = appendJSONString(append(out, `{"successor":`...), row.Successor)
-	out = appendJSONString(append(out, `,"predecessor":`...), row.Predecessor)
-	out = appendJSONString(append(out, `,"effective_end":`...), end)
-	out = appendJSONString(append(out, `,"state":`...), row.State)
+	out = AppendJSONString(append(out, `{"successor":`...), row.Successor)
+	out = AppendJSONString(append(out, `,"predecessor":`...), row.Predecessor)
+	out = AppendJSONString(append(out, `,"effective_end":`...), end)
+	out = AppendJSONString(append(out, `,"state":`...), row.State)
 	return append(out, '}'), nil
 }
 
@@ -224,7 +224,7 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 		}
 	}
 	out := strconv.AppendInt([]byte(`{"protocol":`), RoleChainProtocol, 10)
-	out = appendJSONString(append(out, `,"outcome":`...), a.Outcome)
+	out = AppendJSONString(append(out, `,"outcome":`...), a.Outcome)
 	switch a.Outcome {
 	case RoleChainOutcomePage:
 		out = append(out, `,"rows":[`...)
@@ -244,7 +244,7 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 		if !slices.Contains(roleChainRefusalReasons, a.Reason) {
 			return nil, fmt.Errorf("native: role chain answer: unknown refusal %q", a.Reason)
 		}
-		out = appendJSONString(append(out, `,"reason":`...), a.Reason)
+		out = AppendJSONString(append(out, `,"reason":`...), a.Reason)
 	}
 	out = append(out, '}')
 	if _, err := DecodeRoleChainAnswer(out, req); err != nil {

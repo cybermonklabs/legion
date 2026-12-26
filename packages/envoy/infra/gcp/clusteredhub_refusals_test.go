@@ -325,6 +325,23 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"users[0].githubWebhook is set beside machineId"}},
 		{"a session user with no nkey", func(a *A) { a.SessionUser.NKey = "" }, "sessionUser", []string{"sessionUser.nkey is required"}},
 		{"a session user named as a user", func(a *A) { a.SessionUser.Name = "example-host-a" }, "sessionUser", []string{"name repeats users[0]"}},
+		{"a catch-up with no identity", func(a *A) { withCatchup(a).Identity = "" }, "catchup.identity", []string{"catchup.identity is required"}},
+		{"a catch-up identity of two tokens", func(a *A) { withCatchup(a).Identity = "catchup.rig" }, "catchup.identity",
+			[]string{`catchup.identity "catchup.rig" must be one NATS subject token`}},
+		{"a catch-up identity one byte past the role chain's 1,973", func(a *A) { withCatchup(a).Identity = strings.Repeat("a", 1974) }, "catchup.identity",
+			[]string{"must be one NATS subject token of at most 1973 bytes"}},
+		{"a catch-up identity holding a no-break space", func(a *A) { withCatchup(a).Identity = "catchup\u00a0rig" }, "catchup.identity",
+			[]string{`catchup.identity "catchup\u00a0rig" must be one NATS subject token`}},
+		{"a catch-up identity holding a vertical tab", func(a *A) { withCatchup(a).Identity = "catchup\vrig" }, "catchup.identity",
+			[]string{`catchup.identity "catchup\vrig" must be one NATS subject token`}},
+		{"a catch-up identity holding a control character", func(a *A) { withCatchup(a).Identity = "catchup\x7frig" }, "catchup.identity",
+			[]string{`catchup.identity "catchup\x7frig" must be one NATS subject token`}},
+		{"a catch-up identity holding a slash", func(a *A) { withCatchup(a).Identity = "a/b" }, "catchup.identity",
+			[]string{`catchup.identity "a/b" holds '/' or '=', or is '-', which no BROKER_NATS_SERVICES entry can name`}},
+		{"a catch-up identity holding an equals sign", func(a *A) { withCatchup(a).Identity = "a=b" }, "catchup.identity",
+			[]string{`catchup.identity "a=b" holds '/' or '=', or is '-', which no BROKER_NATS_SERVICES entry can name`}},
+		{"the catch-up identity '-'", func(a *A) { withCatchup(a).Identity = "-" }, "catchup.identity",
+			[]string{`catchup.identity "-" holds '/' or '=', or is '-', which no BROKER_NATS_SERVICES entry can name`}},
 		{"a user named after the listener's machine id", func(a *A) { a.Users[1].Name = "envoy-hub" }, "tailnet.listener",
 			[]string{`listener "envoy-hub": name repeats users[1]`}},
 	})
@@ -339,7 +356,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
 	digest := "@sha256:" + strings.Repeat("0", 64)
-	return []clusteredSeedRow{
+	return append([]clusteredSeedRow{
 		{"namespace", "namespace", "namespace", func(a *A, s string) { a.Namespace = s }},
 		{"name", "name", "name", func(a *A, s string) { a.Name = strings.ToLower(s) }},
 		{"serviceName", "serviceName", "serviceName", func(a *A, s string) { a.ServiceName = "nats-" + s }},
@@ -354,6 +371,10 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"accountLayout", "accountLayout", "accountLayout", func(a *A, s string) { a.AccountLayout = s }},
+		{"accountLayoutEdgeMachines", "accountLayoutEdgeMachines[0]", "accountLayoutEdgeMachines", func(a *A, s string) {
+			a.AccountLayoutEdgeMachines = []string{s}
+		}},
 		{"staticPublishDeny", "staticPublishDeny[0]", "staticPublishDeny", func(a *A, s string) { a.StaticPublishDeny = []string{s} }},
 		{"websocket.hostname", "websocket.hostname", "websocket.hostname", func(a *A, s string) {
 			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: s, TLSSecretName: "nats-websocket-tls"}
@@ -450,7 +471,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"the session user's nkey", "sessionUser", "sessionUser", func(a *A, s string) { a.SessionUser.NKey = s }},
 		{"tailnet.listener.nkey", "tailnet.listener", "tailnet.listener", func(a *A, s string) { listener(a).NKey = s }},
 		{"listener.nkey", "listener", "listener", func(a *A, s string) { ownListener(a).NKey = s }},
-	}
+	}, catchupSeedRows()...)
 }
 
 func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
