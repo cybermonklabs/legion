@@ -438,7 +438,7 @@ test("a phase worker falls back to the tree's architect, as the reminder does", 
     throw new Error("the state golden holds no LEGION-220 with an architect claim of its own");
   }
   expect(child.tree).toBe("LEGION-208");
-  expect(architect.state).toBe("failed");
+  expect(architect.state).toBe("failed to start");
   const toldWith = async (owner: string) => {
     const rig = tellerRig({
       session: {

@@ -4,7 +4,7 @@ import {
   unsavedInputOf,
 } from "@legion/proof-editor/editing-session";
 import { type ReactNode, useCallback, useSyncExternalStore } from "react";
-
+import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -12,7 +12,6 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { exactTimeLabel } from "../refs/Timestamp";
 
 function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNode {
   const { text } = entry;

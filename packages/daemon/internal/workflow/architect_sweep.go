@@ -47,7 +47,7 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 
 func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (string, bool) {
 	if run.Claim == nil {
-		if queuedStart(run) {
+		if run.StartQueued() {
 			return "has a start still queued", true
 		}
 		return "", false

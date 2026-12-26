@@ -33,7 +33,7 @@ func TestAGivenUpEventIsPublishedToTheExactClaim(t *testing.T) {
 		if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
 			Token: recipient.claim, Project: "legion", Tree: "LEGION-1", Issue: issue,
 			Role: "grader", Session: recipient.session, State: supervise.StateWorking,
-		}, ""); err != nil {
+		}); err != nil {
 			t.Fatalf("record grader claim %s: %v", recipient.claim, err)
 		}
 	}
@@ -111,7 +111,6 @@ func TestAPendingFaultCopyFinishesWithoutReachingTheController(t *testing.T) {
 		{Kind: "worker-died", Role: "architect"},
 		{Kind: "architect-stalled", Role: "architect", Reason: "The architect of LEGION-1 closed its turn without taking work."},
 		{Kind: "intake-gave-up", Count: 1, GiveUps: []record.NoticeGiveUp{{Consumer: "legion-go-LEGION-dispatch", ID: 9}}},
-		{Kind: "provider-errors", Role: "implementer", Reason: "Six turns ended in provider errors."},
 		{Kind: "memory-guard-kill", Role: "implementer", Reason: "The process crossed its memory limit."},
 		{Kind: "core-obligation-controller", Obligation: obligation},
 		{Kind: "claim-write-refused", Role: "implementer", Reason: "The store rejected the claim write."},
@@ -129,6 +128,10 @@ func TestAPendingFaultCopyFinishesWithoutReachingTheController(t *testing.T) {
 	for _, notice := range historical {
 		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", notice, now))
 	}
+	enqueueOutbox(t, runner.pool, runner.records, record.OutboxRow{
+		Kind: record.OutboxKindControllerNotice, Issue: "LEGION-1", NextAt: now,
+		Payload: []byte(`{"kind":"provider-errors","role":"implementer","reason":"Six turns ended in provider errors."}`),
+	})
 	released := record.OutboxRow{
 		Kind: record.OutboxKindControllerNotice, Issue: "LEGION-1", NextAt: now,
 		Payload: []byte(`{"kind":"workspace-taken","reason":"The workspace was taken.","obsolete_context":"the architect used the previous pod"}`),
