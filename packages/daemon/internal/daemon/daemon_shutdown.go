@@ -18,18 +18,17 @@ func stampBoot(ctx context.Context, st *store.Store, id int64) error {
 
 func (s *supervision) awaitStop(lived, failed <-chan error, bootID int64) error {
 	<-s.stopping.Done()
-	clock := s.plan.stopClock
 	if end := s.endConfirming; end != nil {
 		defer end()
-		cancelAtDrain := clock.AfterFunc(time.Until(s.drainBy), end)
+		cancelAtDrain := time.AfterFunc(time.Until(s.drainBy), end)
 		defer cancelAtDrain.Stop()
 	}
-	deadline := clock.NewTimer(time.Until(s.stopBy))
+	deadline := time.NewTimer(time.Until(s.stopBy))
 	defer deadline.Stop()
 	select {
 	case err := <-lived:
 		return err
-	case <-deadline.C():
+	case <-deadline.C:
 	}
 	s.log.Warn("legion daemon stopped waiting for its work", "project", s.cfg.Project, "boot", bootID,
 		"after", s.plan.stopBudget.String(), "deciding", s.supervisor.inDecision())
