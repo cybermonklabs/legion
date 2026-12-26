@@ -14,7 +14,10 @@ const (
 	rawName = "raw"
 )
 
-// RunFile is what only the run of a test knows of itself.
+// RunFile is what only the run of a test knows of itself. The runner of a Go test,
+// bazel/go/wrapper.sh, writes it beside the raw files of the test binary. Target is the Bazel label of
+// the test target, the same one whichever of its shards ran. Shard is the shard that ran, counted from
+// 1, and 0 where the target has none. Exit is the exit status of the test binary.
 type RunFile struct {
 	Target string `json:"target"`
 	Shard  int    `json:"shard"`
