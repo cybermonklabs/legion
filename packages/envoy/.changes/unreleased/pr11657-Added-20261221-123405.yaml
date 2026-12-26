@@ -13,7 +13,8 @@ body: |-
   nothing, and never 409 `KEY_COMMITTED`. Every `subscription.removed` carries
   `native_removal_protocol` 1, and while the turn-on record exists a trigger on `events` refuses one
   without it. The broker settles `subscription.remove_legacy_done` and `subscription.remove_refused`
-  at insert, so no outbox owes either, and the keyword fill's rules name both. New tables
+  at insert, so no outbox owes either, and their shared event classification excludes both from
+  the keyword fill. New tables
   `subscription_removal_attempts` and `envoy_transfers_sighting`, two concurrent partial indexes on
   `events`, and the counters `envoy_dispatch_follow_removal_unavailable_total`,
   `envoy_dispatch_follow_removals_overdue_total` and `envoy_dispatch_follow_removals_refused_total`,

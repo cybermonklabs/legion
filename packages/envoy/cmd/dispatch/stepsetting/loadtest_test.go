@@ -7,14 +7,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The stack starts from a migrated empty dispatch_seed in place of stack.sh seed, whose writes take
-// tens of minutes and have no bearing on the server's start: reset installs the commit trigger on
-// its copy of that template before Dispatch starts, which needs the migrated schema.
 func TestDispatchFromTheLoadTestStackAnswersTheStepOff(t *testing.T) {
 	root := checkout(t)
 	bundle, stepBinaries := runfile(t, "STEPSETTING_DEV_STACK_BIN"), runfile(t, "STEPSETTING_BINARIES")
@@ -38,11 +37,24 @@ func TestDispatchFromTheLoadTestStackAnswersTheStepOff(t *testing.T) {
 		}
 	}
 	loadtestRoot := filepath.Join(scratch, "root")
+	runCommand := func(ctx context.Context, stage string, command *exec.Cmd) error {
+		t.Helper()
+		began := time.Now()
+		bound := "no bound"
+		if end, ok := ctx.Deadline(); ok {
+			bound = fmt.Sprintf("%s left of the bound ending at %s", end.Sub(began), end.UTC().Format(time.RFC3339Nano))
+		}
+		t.Logf("%s: started at %s, %s", stage, began.UTC().Format(time.RFC3339Nano), bound)
+		command.WaitDelay = testwait.CleanupShare()
+		out, err := command.CombinedOutput()
+		t.Logf("%s: took %s, context %v, result %v; its whole output:\n%s", stage, time.Since(began), ctx.Err(), err, out)
+		return err
+	}
 	run := func(ctx context.Context, args ...string) error {
 		command := exec.CommandContext(ctx, "bash", append([]string{filepath.Join(root, "packages/envoy/loadtest/stack.sh")}, args...)...)
 		command.Env = childEnv("LOADTEST_ROOT="+loadtestRoot, "LOADTEST_PG_BINDIR="+pgbin, "LOADTEST_BINARIES="+binaries)
-		if out, err := command.CombinedOutput(); err != nil {
-			return fmt.Errorf("stack.sh %s: %w\n%s", args[0], err, lastLines(string(out), 80))
+		if err := runCommand(ctx, "stack.sh "+args[0], command); err != nil {
+			return fmt.Errorf("stack.sh %s: %w", args[0], err)
 		}
 		return nil
 	}
@@ -53,9 +65,46 @@ func TestDispatchFromTheLoadTestStackAnswersTheStepOff(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
-		if _, err := os.Stat(filepath.Join(loadtestRoot, "stack.json")); err == nil {
-			if err := run(context.Background(), "stop"); err != nil {
+		type childLog struct {
+			path string
+			out  []byte
+		}
+		var logs []childLog
+		for _, pattern := range []string{
+			filepath.Join(loadtestRoot, "logs", "*"),
+			filepath.Join(loadtestRoot, "pg", "log", "*"),
+			filepath.Join(scratch, "dispatch.log"),
+		} {
+			paths, err := filepath.Glob(pattern)
+			if err != nil {
 				t.Error(err)
+				continue
+			}
+			for _, path := range paths {
+				out, err := os.ReadFile(path)
+				if err != nil {
+					t.Error(err)
+					continue
+				}
+				logs = append(logs, childLog{path: path, out: out})
+			}
+		}
+		dumpLogs := func() {
+			t.Helper()
+			for _, log := range logs {
+				t.Logf("%s:\n%s", log.path, log.out)
+			}
+			logs = nil
+		}
+		if t.Failed() {
+			dumpLogs()
+		}
+		if _, err := os.Stat(filepath.Join(loadtestRoot, "stack.json")); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
+			defer cancel()
+			if err := run(ctx, "stop"); err != nil {
+				t.Error(err)
+				dumpLogs()
 			}
 		}
 	})
@@ -74,22 +123,25 @@ func TestDispatchFromTheLoadTestStackAnswersTheStepOff(t *testing.T) {
 	if err := json.Unmarshal(text, &recorded); err != nil {
 		t.Fatalf("stack.json: %v", err)
 	}
-	psql := exec.CommandContext(testwait.Context(t), filepath.Join(pgbin, "psql"), "-X", "-q", "-v", "ON_ERROR_STOP=1",
+	ctx := testwait.Context(t)
+	psql := exec.CommandContext(ctx, filepath.Join(pgbin, "psql"), "-X", "-q", "-v", "ON_ERROR_STOP=1",
 		"-h", "127.0.0.1", "-p", fmt.Sprint(recorded.Ports.Postgres), "-U", "postgres", "-d", "postgres",
 		"-c", "create database dispatch_seed strategy file_copy")
 	psql.Env = childEnv()
-	if out, err := psql.CombinedOutput(); err != nil {
-		t.Fatalf("the stack's Postgres refused the empty seed database: %v\n%s", err, out)
+	if err := runCommand(ctx, "create dispatch_seed", psql); err != nil {
+		t.Fatalf("the stack's Postgres refused the empty seed database: %v", err)
 	}
-	migrate := exec.CommandContext(testwait.Context(t), filepath.Join(loadtestRoot, "bin", "envoy-dispatch"), "migrate")
+	migrate := exec.CommandContext(ctx, filepath.Join(loadtestRoot, "bin", "envoy-dispatch"), "migrate")
 	migrate.Env = []string{
 		"PATH=/usr/local/bin:/usr/bin:/bin",
 		"HOME=" + scratch,
 		"TMPDIR=" + scratch,
+		"GOTRACEBACK=all",
 		fmt.Sprintf("DATABASE_URL=postgres://postgres@127.0.0.1:%d/dispatch_seed?sslmode=disable", recorded.Ports.Postgres),
 	}
-	if out, err := migrate.CombinedOutput(); err != nil {
-		t.Fatalf("the stack's envoy-dispatch migrate on the empty seed database: %v\n%s", err, lastLines(string(out), 80))
+	migrate.Cancel = func() error { return migrate.Process.Signal(syscall.SIGQUIT) }
+	if err := runCommand(ctx, "migrate dispatch_seed", migrate); err != nil {
+		t.Fatalf("the stack's envoy-dispatch migrate on the empty seed database: %v", err)
 	}
 	stack("reset", filepath.Join(scratch, "dispatch.log"))
 	requireStepOff(t, fmt.Sprintf("http://127.0.0.1:%d", recorded.Ports.Dispatch))
