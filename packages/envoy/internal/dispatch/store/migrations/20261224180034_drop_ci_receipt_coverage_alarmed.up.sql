@@ -1,0 +1,23 @@
+-- Drops ci_event_positions.receipt_coverage_alarmed (20261223141153). It kept the CI intake's
+-- receipt-window alarm to one log line per interval; #13366 removed that alarm and every statement
+-- that read or wrote the column, so no build after it names the column.
+--
+-- Rollout: this is the contracting half of a two-release change (internal/dispatch/store/README.md,
+-- "Rolling releases"). It may deploy only after a release that carries #13366 is the one serving:
+-- a build before #13366 writes the column, and that build's statements fail with undefined_column
+-- once it is gone. The release before this one, which carries #13366, neither reads nor writes it.
+--
+-- Dropping a column rewrites no row and takes ACCESS EXCLUSIVE on ci_event_positions for the catalog
+-- write alone. Each statement on the table is a one-row read or update of the intake's position, and
+-- the runner bounds each wait for the lock by pgmigrate's LockTimeout and tries again within its
+-- retry budget. The drop loses nothing a later release reads: the column only held whether the
+-- removed alarm had fired.
+--
+-- Rolling Dispatch back past it to a build before #13366 needs the column again, by hand, with no
+-- process of a release that carries this migration serving:
+--   alter table ci_event_positions add column receipt_coverage_alarmed boolean not null default false;
+--   delete from schema_migrations where version = 20261224180034;
+-- A constant default rewrites no row; every position then reads as not alarmed, as a new one did.
+
+-- squawk-ignore ban-drop-column
+alter table ci_event_positions drop column receipt_coverage_alarmed;
