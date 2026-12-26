@@ -97,6 +97,12 @@ A decision crossing a recorded standing hold fails.
 A confirmed gone pod must end without replacement.
 Unknown bound, hold, clock, readiness, identity or provenance evidence makes the affected case inconclusive, never a pass.
 
+Pause rounds also retain `pauseClearance` with `source: "pause-gate"`, `lastHeldAt` and `firstClearAt`, plus `activeTurnObservations`.
+The clearance bracket comes from direct reads of the atomic pause gate, independently of the scheduler and both ends of the resume request.
+Every decision must be after the bracket's upper endpoint and within two minutes of its lower endpoint, so it meets the bound for every possible clearance instant.
+Missing or ambiguous clearance, a missing independent post-resume active-turn witness, a turn observed ended before the decision, or a decision entry that does not name the witnessed working session fails as `pause-proof`.
+A replacement may end the witnessed turn after the valid decision.
+
 ## Captured fixture controls
 
 The [kind proof](pod-update-scheduling-kind.md) writes `cohort.json` for its main case and unanswered-peer round U.
@@ -121,8 +127,10 @@ pod update scheduling report controls: PASS
 The first control removes every enqueue and publication for U's eligible ready C while keeping its pre-answer snapshot, its later answer and settled report, and B's unanswered-hold evidence.
 C is the delayed tester of issue `SCHED-10`, and `replacementHeldByOtherClaim` identifies B.
 A hold on B is never an exemption from asking C.
-The later snapshots retain claim, session, pod and round identity, `answeredAt`, `lastTurnStart`, `activityAt`, `backgroundRunning` and state.
-The controls require C's answer after its selected snapshot, a settled report from C, a later settled but unanswered B snapshot, and the round's `onlyUnansweredHold` evidence.
+The later snapshots retain claim, session, pod and round identity, `answeredAt`, `lastTurnStart`, `lastTurnEnd`, `activityAt`, `backgroundRunning` and state.
+The controls require an independent working snapshot of C before its answer, with a nonzero open turn start that matches the later ended turn.
+The settled snapshot must have a nonzero end at or after that start and a background report at or after the end.
+They also require C's answer after its selected snapshot, a later settled but unanswered B snapshot, and the round's `onlyUnansweredHold` evidence.
 The second removes the due unheld round's decision while retaining completion.
 The third moves only completion five minutes later and requires the timely decision case to remain a pass.
 The fourth independently removes readiness and bound inputs and requires the affected cases to be inconclusive and the overall report not to pass.

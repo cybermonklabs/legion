@@ -546,6 +546,7 @@ type Machine struct {
 	unfinishedResults     []*promptResultOrigin
 	ordinaryResult        *promptResultOrigin
 	resultIngress         sync.Map
+	resultSeq             uint64
 	askDelivered          string
 	awaitingRecord        afterRecord
 	sentThrough           uint64
@@ -951,6 +952,14 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
+	}
+	if _, ended := ev.(StreamTurnEnd); ended {
+		if pass, fenceErr := m.fence(ctx, ev); !pass {
+			return fenceErr
+		}
+		if r := table[key{m.claim.State, onTurnEnd}]; r.act != nil {
+			defer m.promptResultsTurnEnded()
+		}
 	}
 	if timer, ok := ev.(Timer); ok && timer.Kind == TimerWindowEnd {
 		if pass, err := m.fence(ctx, ev); !pass {

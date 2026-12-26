@@ -88,7 +88,10 @@ function digestOf(revision: string): string {
 }
 
 function logOf(id: string): string {
-  if (id.startsWith("head-")) return `${probe}\x16--- PASS: ${testOf(id)} (1.00s)\n`;
+  if (id.startsWith("head-")) {
+    const pause = id === "head-pause" ? `DECISION-TIMES ${JSON.stringify(pauseRound())}\n` : "";
+    return `${probe}${pause}\x16--- PASS: ${testOf(id)} (1.00s)\n`;
+  }
   const lines = ["OBSERVATIONS-COMPLETE"];
   if (id === "holdgate-unread") {
     lines.push("ok watch-before-bound/unread", "FAIL hold-crossed/unread: synthetic");
@@ -106,6 +109,10 @@ function logOf(id: string): string {
   if (id === "base-main") {
     lines.push("FAIL ask-row/synthetic-sched-1-tester: exactly one committed ask required; got 0");
     lines.push("FAIL decided-before-bound/SCHED-1: synthetic");
+  }
+  if (["base-main", "partial-main", "standing-records"].includes(id)) {
+    for (const issue of id === "standing-records" ? ["SCHED-40"] : ["SCHED-1", "SCHED-2"])
+      lines.push(`ok C-turn-started/${issue}`, `ok C-turn-settled/${issue}`);
   }
   return `${probe}${lines.join("\n")}\n`;
 }
@@ -231,6 +238,20 @@ function cohort(caseId: string) {
             lastTurnEnd: at(1),
             activityAt: at(1),
             backgroundRunning: false,
+          },
+          {
+            at: at(3),
+            issue,
+            claim: id,
+            role: "tester",
+            session: id,
+            pod: id,
+            round: id,
+            state: "working",
+            lastReady: readyAt,
+            answeredAt: null,
+            lastTurnStart: at(2),
+            lastTurnEnd: "0001-01-01T00:00:00Z",
           },
         ]
       : [],
@@ -369,6 +390,158 @@ for (const missing of ["C answer", "C settlement", "B unanswered", "sole hold", 
     expect(() => controls(input)).toThrow();
   });
 }
+
+for (const [name, index, field, value] of [
+  ["missing working observation", 3, "state", "ready"],
+  ["zero turn start", 1, "lastTurnStart", "0001-01-01T00:00:00Z"],
+  ["zero turn end", 1, "lastTurnEnd", "0001-01-01T00:00:00Z"],
+  ["another completed turn", 1, "lastTurnStart", "2026-01-01T00:03:00Z"],
+  ["end before start", 1, "lastTurnEnd", "2026-01-01T00:01:00Z"],
+  ["report before end", 1, "activityAt", "2026-01-01T00:03:00Z"],
+  ["working observation after answer", 3, "at", "2026-01-01T00:05:00Z"],
+  ["working observation in another pod", 3, "pod", "another-pod"],
+] as const) {
+  test(`report controls and receipts refuse U C's ${name}`, () => {
+    const input = combine(cohort("head-main"), cohort("head-unanswered"));
+    expect(controls(input)).toHaveLength(4);
+    Reflect.set(input.snapshots[index], field, value);
+    expect(() => controls(input)).toThrow("turn");
+    const { directory, receipts } = evidence();
+    const file = receipts[0];
+    editReceipt(file, (receipt) => {
+      const unanswered = cohort("head-unanswered");
+      Reflect.set(unanswered.snapshots[index], field, value);
+      const combined = combine(cohort("head-main"), unanswered);
+      replaceArtifact(file, receipt.cases[1].artifacts.cohort, JSON.stringify(unanswered));
+      const report = reportOf(receipt);
+      report.unansweredCohort = receipt.cases[1].artifacts.cohort;
+      replaceArtifact(file, report.combinedCohort, JSON.stringify(combined));
+    });
+    expect(() => verifyReceipts(sha, receipts)).toThrow("report-evidence");
+    rmSync(file);
+    expect(() => writeReceipt(directory, "head-main-unanswered", sha, {
+      head: `synthetic@${headDigest}`,
+    })).toThrow();
+    expect(existsSync(file)).toBe(false);
+  });
+}
+
+type PauseObservation = {
+  claim: string; session: string; pod: string; generation: number; incarnation: string;
+  state: string; round: string; openedAt: string; lastTurnStart: string; lastTurnEnd: string;
+  active: boolean; awaitingPod: boolean; stage: string; startedAt: string; at: string;
+};
+
+type PauseFixture = {
+  id: string; issue: string; round: string; openedAt: string; effectiveBound: string;
+  pauseStartedAt: string; resumeStartedAt: string; resumedAt: string; decisionOrigin: string;
+  lastHoldClearedAt: string;
+  pauseClearance?: { lastHeldAt?: string; firstClearAt: string; source: string };
+  dueAtBound: boolean; selectedBeforeEvents: boolean; holdKnown: boolean; clockKnown: boolean;
+  launches: unknown[]; holds: { kind: string; startedAt: string; endedAt: string; evidence: string }[];
+  decisions: {
+    decidedAt: string; roundOpenedAt: string; effectiveBound: string;
+    unanswered: { claim: string; session: string; state: string }[];
+  }[];
+  completions: unknown[];
+  activeTurnObservations: PauseObservation[];
+};
+
+function pauseRound(): PauseFixture {
+  const at = (minute: number, second = 0) =>
+    `2026-01-01T00:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}.000Z`;
+  const witness = {
+    claim: "synthetic-sched-10-implementer", session: "pause-session", pod: "pause-pod",
+    generation: 1, incarnation: "pause-process", state: "working", round: "pod:pause-pod",
+    openedAt: at(0), lastTurnStart: at(1), lastTurnEnd: "0001-01-01T00:00:00Z",
+    active: true, awaitingPod: false,
+  };
+  return {
+    id: "pod:pause-pod", issue: "SCHED-10", round: "pod:pause-pod",
+    openedAt: at(0), effectiveBound: at(10), pauseStartedAt: at(3),
+    resumeStartedAt: at(12), resumedAt: at(12, 10),
+    lastHoldClearedAt: at(12, 1),
+    pauseClearance: { lastHeldAt: at(12, 1), firstClearAt: at(12, 2), source: "pause-gate" },
+    decisionOrigin: "scheduler", dueAtBound: true, selectedBeforeEvents: true,
+    holdKnown: true, clockKnown: true, launches: [],
+    holds: [{ kind: "pause", startedAt: at(3), endedAt: at(12, 2), evidence: "direct gate observations" }],
+    decisions: [{
+      decidedAt: at(13), roundOpenedAt: at(0), effectiveBound: at(10),
+      unanswered: [{ claim: witness.claim, session: witness.session, state: "working" }],
+    }],
+    completions: [],
+    activeTurnObservations: [
+      { ...witness, stage: "before-pause", startedAt: at(2), at: at(2, 1) },
+      { ...witness, stage: "paused", startedAt: at(11), at: at(11, 1) },
+      { ...witness, stage: "after-resume", startedAt: at(12, 3), at: at(12, 4) },
+    ],
+  };
+}
+
+for (const [name, change] of [
+  ["no independent post-resume witness", (row) => { row.activeTurnObservations.pop(); }],
+  ["inactive post-resume witness", (row) => { row.activeTurnObservations[2].active = false; }],
+  ["another post-resume turn", (row) => { row.activeTurnObservations[2].lastTurnStart = "2026-01-01T00:12:03Z"; }],
+  ["idle decision state", (row) => { row.decisions[0].unanswered[0].state = "idle"; }],
+  ["another decision session", (row) => { row.decisions[0].unanswered[0].session = "another-session"; }],
+  ["observed turn end before decision", (row) => {
+    row.activeTurnObservations.push({
+      ...row.activeTurnObservations[2], active: false, state: "ready",
+      startedAt: "2026-01-01T00:13:01Z", at: "2026-01-01T00:13:02Z",
+      lastTurnEnd: "2026-01-01T00:12:59Z",
+    });
+  }],
+  ["missing clearance observations", (row) => { delete row.pauseClearance; }],
+  ["clearance inferred from response", (row) => {
+    if (row.pauseClearance) row.pauseClearance.source = "http-response";
+  }],
+  ["decision before certain clearance", (row) => { row.decisions[0].decidedAt = "2026-01-01T00:12:01.500Z"; }],
+  ["decision inside ambiguous clearance bracket", (row) => {
+    if (row.pauseClearance) row.pauseClearance.firstClearAt = "2026-01-01T00:13:01Z";
+  }],
+  ["response-extended deadline", (row) => { row.decisions[0].decidedAt = "2026-01-01T00:14:05Z"; }],
+  ["missing clearance lower bound", (row) => {
+    if (row.pauseClearance) delete row.pauseClearance.lastHeldAt;
+  }],
+] satisfies [string, (row: PauseFixture) => void][]) {
+  test(`pause report and receipts refuse ${name}`, () => {
+    const row = pauseRound();
+    expect(evaluate({ ...cohort("head-main"), rounds: [row] }).cases.find(
+      (result) => result.type === "decision")?.status).toBe("pass");
+    change(row);
+    const report = evaluate({ ...cohort("head-main"), rounds: [row] });
+    expect(report.verdict).toBe("fail");
+    expect(report.findings.some((finding) => finding.kind === "pause-proof")).toBe(true);
+    const entry = { id: "head-pause", arm: "head", test: testOf("head-pause") };
+    expect(validateCase(entry, 0, logOf("head-pause"))).toEqual([]);
+    const invalid = `${probe}DECISION-TIMES ${JSON.stringify(row)}\n--- PASS: ${entry.test} (1.00s)\n`;
+    expect(validateCase(entry, 0, invalid).map(({ kind }) => kind)).toContain("case-pause");
+    const { directory, receipts } = evidence();
+    const file = receipts[9];
+    editReceipt(file, (receipt) => {
+      replaceArtifact(file, receipt.cases[0].artifacts.driverLog, invalid);
+    });
+    expect(() => verifyReceipts(sha, receipts)).toThrow("case-pause");
+    rmSync(file);
+    expect(() => writeReceipt(directory, "head-pause", sha, {
+      head: `synthetic@${headDigest}`,
+    })).toThrow("case-pause");
+    expect(existsSync(file)).toBe(false);
+  });
+}
+
+test("pause evidence permits the witnessed turn to end after a valid replacement decision", () => {
+  const row = pauseRound();
+  row.activeTurnObservations.push({
+    ...row.activeTurnObservations[2], active: false, state: "queued",
+    startedAt: "2026-01-01T00:13:01Z", at: "2026-01-01T00:13:02Z",
+    lastTurnEnd: "2026-01-01T00:13:01Z",
+  });
+  expect(validateCase({ id: "head-pause", arm: "head", test: testOf("head-pause") }, 0,
+    `${probe}DECISION-TIMES ${JSON.stringify(row)}\n--- PASS: ${testOf("head-pause")} (1.00s)\n`)).toEqual([]);
+  expect(evaluate({ ...cohort("head-main"), rounds: [row] }).cases.find(
+    (result) => result.type === "decision")?.status).toBe("pass");
+});
 
 test("the report CLI evaluates captured U evidence and refuses a missing ask or unknown readiness", () => {
   const directory = scratch();
@@ -1002,9 +1175,14 @@ for (const [id, keys] of [
   ["holdgate-unread", ["watch-before-bound/unread"]],
   ["standing-records", ["setup-margin/SCHED-40"]],
 ] as const) {
+  const required: string[] = [...keys];
+  if (["base-main", "partial-main", "standing-records"].includes(id)) {
+    for (const issue of id === "standing-records" ? ["SCHED-40"] : ["SCHED-1", "SCHED-2"])
+      for (const step of ["started", "settled"]) required.push(`C-turn-${step}/${issue}`);
+  }
   test(`${id} needs established setup even after completing its expected failures`, () => {
     const entry = { id, arm: id.split("-")[0], test: testOf(id) };
-    for (const key of keys) {
+    for (const key of required) {
       const log = logOf(id);
       for (const invalid of [
         log.replace(`ok ${key}\n`, ""),
@@ -1210,6 +1388,16 @@ for (const [index, id, key] of [
   [11, "partial-main", "Q-both-barriers"],
   [12, "holdgate-unread", "watch-before-bound/unread"],
   [13, "standing-records", "setup-margin/SCHED-40"],
+  [10, "base-main", "C-turn-started/SCHED-1"],
+  [10, "base-main", "C-turn-settled/SCHED-1"],
+  [10, "base-main", "C-turn-started/SCHED-2"],
+  [10, "base-main", "C-turn-settled/SCHED-2"],
+  [11, "partial-main", "C-turn-started/SCHED-1"],
+  [11, "partial-main", "C-turn-settled/SCHED-1"],
+  [11, "partial-main", "C-turn-started/SCHED-2"],
+  [11, "partial-main", "C-turn-settled/SCHED-2"],
+  [13, "standing-records", "C-turn-started/SCHED-40"],
+  [13, "standing-records", "C-turn-settled/SCHED-40"],
 ] as const) {
   for (const [name, log] of [
     ["missing", logOf(id).replace(`ok ${key}\n`, "")],
@@ -1234,6 +1422,7 @@ for (const [index, id, key] of [
     });
   }
 }
+
 
 test("the complete proof keeps its order and a group selects its own cases", () => {
   expect(parseSelection([]).cases.map(({ id }) => id)).toEqual([

@@ -66,6 +66,10 @@ body: |-
   A later turn end supersedes a deferred busy action, whose unrelated turn cannot confirm the
   rejected task; a refused resend write retains its post-turn work. An unsuccessful runtime stop
   or close does not suppress the result's remaining work.
+  Zero resets and committed supersessions preserve later provider failures, and completed ordinary
+  accounting releases issued-send capacity. Keyed checkpoints require their raw terminal mark.
+  Accepted cuts retain received accounting without reconfirming interrupted tasks, including after
+  refused end writes; independently deleted tasks repair invoked claim accounting without returning.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
   replacement completion; a replacement that ends in a keep, and a probe, log their duration too.

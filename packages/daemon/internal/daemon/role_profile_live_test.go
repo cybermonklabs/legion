@@ -1135,10 +1135,10 @@ func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, st
 	for time.Now().Before(deadline) {
 		held = l.listed(w.token)
 		served := operatorClaimOf(held)
-		if slices.ContainsFunc(states, func(state supervise.ClaimState) bool { return claimHeldIn(served, state, nil) }) {
+		if slices.ContainsFunc(states, func(state supervise.ClaimState) bool { return claimHeldIn(served, state, l.d.stored(w.token)) }) {
 			return true
 		}
-		if claimHeldIn(served, supervise.StateFailed, nil) {
+		if claimHeldIn(served, supervise.StateFailed, l.d.stored(w.token)) {
 			break
 		}
 		time.Sleep(time.Second)

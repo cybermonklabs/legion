@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +75,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 	const q = "SCHED-2"
 	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
 	r := newSchedulingRig(t, true, map[string][]claim.Role{p: {a, b, c}, q: {a, b, c}})
+	head := os.Getenv("LEGION_E2E_ARM") == "head"
 	for _, issue := range []string{p, q} {
 		for _, role := range []claim.Role{a, b} {
 			token := r.token(issue, role)
@@ -140,6 +142,8 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 	pReleased, orphanReleased, standingFailed := false, false, false
 	var pc, qc map[string]any
 	var pDeadline, qDeadline time.Time
+	workingC := map[string]supervise.Claim{}
+	settledC := map[string]bool{}
 	end := heldAt.Add(schedulingOrphanHold + 4*time.Minute)
 	r.until(end, func() bool {
 		now := time.Now().UTC()
@@ -173,9 +177,30 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 						margin = 4 * time.Minute
 					}
 					r.require("setup-margin/"+item.issue, !x.LastReady.After(item.bound.Add(-margin)) && !now.After(item.bound.Add(-margin)), "late C eligibility missed the required prebound setup margin")
-					r.tell(r.token(item.issue, b), schedulingPlan{Answer: item.round, Report: true})
 					r.tell(x.Token, schedulingPlan{Turn: "open"})
 				}
+			}
+		}
+		for _, issue := range []string{p, q} {
+			x := r.stored(r.token(issue, c))
+			if _, observed := workingC[issue]; !observed && x.State == supervise.StateWorking && !x.LastTurnStart.IsZero() && x.LastTurnStart.After(x.LastTurnEnd) {
+				workingC[issue] = x
+				r.snapshot(issue)
+				r.require("C-turn-started/"+issue, true, "independently observed C working in its nonzero turn")
+				round := pr
+				if issue == q {
+					round = qr
+				}
+				r.tell(r.token(issue, b), schedulingPlan{Answer: round, Report: true})
+			}
+			if !settledC[issue] && schedulingTurnSettled(x, workingC[issue]) {
+				settledC[issue] = true
+				r.snapshot(issue)
+				bound := pb
+				if issue == q {
+					bound = qb
+				}
+				r.require("C-turn-settled/"+issue, !now.After(bound), "C's same nonzero turn must end and its report settle before the bound, independently of asks and answers")
 			}
 		}
 		if pEligible && !pEnded {
@@ -183,9 +208,9 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 			cc := r.stored(r.token(p, c))
 			asked := cc.UpdateRound == pr && cc.UpdateTaskedAt != nil
 			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled &&
-				(asked || !now.Before(pDeadline)) {
+				workingC[p].Session != "" && (!head || asked || !now.Before(pDeadline)) {
 				plan := schedulingPlan{Report: true}
-				if asked {
+				if !head || asked {
 					plan.Answer = pr
 				}
 				r.tell(r.token(p, c), plan)
@@ -197,7 +222,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 			cc := r.stored(r.token(q, c))
 			asked := cc.UpdateRound == qr && cc.UpdateTaskedAt != nil
 			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled &&
-				(asked || !now.Before(qDeadline)) {
+				workingC[q].Session != "" && (!head || asked || !now.Before(qDeadline)) {
 				r.tell(r.token(q, c), schedulingPlan{Report: true})
 				qEnded = true
 			}
@@ -288,6 +313,13 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 		r.fail("Q-bound", "Q observation loop ended without its bound checkpoint")
 	}
 	for _, row := range []map[string]any{pRow, qRow} {
+		issue := row["issue"].(string)
+		if workingC[issue].Session == "" {
+			r.fail("C-turn-started/"+issue, "C's working turn was never independently observed")
+		}
+		if !settledC[issue] {
+			r.fail("C-turn-settled/"+issue, "C's same turn end and settled report were never independently observed")
+		}
 		r.require("eventual-completion/"+row["issue"].(string), r.completed(row), "completion after barrier release is required separately from decision timing")
 	}
 	r.until(time.Now().Add(time.Minute), func() bool {
@@ -315,6 +347,7 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	standing := []string{r1, r2}
 	seeds := map[string][]claim.Role{q: {a, b, c}, r1: {a}, r2: {a}}
 	r := newSchedulingRig(t, true, seeds)
+	head := os.Getenv("LEGION_E2E_ARM") == "head"
 	for issue, roles := range seeds {
 		for _, role := range roles {
 			if issue == q && role == c {
@@ -396,6 +429,8 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	var cRow map[string]any
 	var cDeadline time.Time
 	cAskChecked, cLateChecked, qDecisionChecked, qLateChecked, cEnded := false, false, false, false, false
+	var workingC supervise.Claim
+	cSettled := false
 	r.until(held.Add(2*time.Minute), func() bool {
 		now := time.Now().UTC()
 		if cRow == nil {
@@ -403,16 +438,27 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 				cRow = r.selectClaim(cToken, qr, qo, qb)
 				cDeadline = x.LastReady.Add(schedulingLimit)
 				r.require("setup-margin/"+q, !x.LastReady.After(qb.Add(-2*time.Minute)) && !now.After(qb.Add(-2*time.Minute)), "late C eligibility missed the required prebound setup margin")
-				r.tell(r.token(q, b), schedulingPlan{Answer: qr, Report: true})
 				r.tell(cToken, schedulingPlan{Turn: "open"})
 			}
+		}
+		if x := r.stored(cToken); cRow != nil && workingC.Session == "" && x.State == supervise.StateWorking &&
+			!x.LastTurnStart.IsZero() && x.LastTurnStart.After(x.LastTurnEnd) {
+			workingC = x
+			r.snapshot(q)
+			r.require("C-turn-started/"+q, true, "independently observed C working in its nonzero turn")
+			r.tell(r.token(q, b), schedulingPlan{Answer: qr, Report: true})
+		}
+		if !cSettled && schedulingTurnSettled(r.stored(cToken), workingC) {
+			cSettled = true
+			r.snapshot(q)
+			r.require("C-turn-settled/"+q, !now.After(qb), "C's same nonzero turn must end and its report settle before the bound, independently of asks and answers")
 		}
 		if cRow != nil && !cEnded {
 			bc := r.stored(r.token(q, b))
 			cc := r.stored(cToken)
 			asked := cc.UpdateRound == qr && cc.UpdateTaskedAt != nil
 			if bc.State != supervise.StateWorking && claim.ReadSessionWork(bc.ActivityAt, bc.LastTurnStart, bc.ActivityBackground) == claim.WorkSettled &&
-				(asked || !now.Before(cDeadline)) {
+				workingC.Session != "" && (!head || asked || !now.Before(cDeadline)) {
 				r.tell(cToken, schedulingPlan{Report: true})
 				cEnded = true
 			}
@@ -457,6 +503,12 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 	})
 	if cRow == nil {
 		r.fail("setup-margin/"+q, "C never became ready in the round's pod after the held act read; control setup is invalid")
+	}
+	if workingC.Session == "" {
+		r.fail("C-turn-started/"+q, "C's working turn was never independently observed")
+	}
+	if !cSettled {
+		r.fail("C-turn-settled/"+q, "C's same turn end and settled report were never independently observed")
 	}
 
 	for _, issue := range standing {

@@ -62,6 +62,8 @@ A fact passes through one pipeline:
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
+  Operator claim answers use only the caller's stated contract; an unstated or invalid contract receives the pre-claim-words shape because older `legion claims` clients stated none and decode strictly.
+  The current CLI states its own contract, and the full current schema stays unchanged.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
@@ -286,10 +288,12 @@ A fact passes through one pipeline:
   Arrival captures published identity and local unread-episode provenance before waiting for the machine lock, so recovery cannot rebind or discard the result while it waits.
   Ordinary synchronous results retain their own handling; a write cooldown alone does not select retained recovery.
   An ordinary result counts as handled for later replay only once its accounting is stored; a replay during later unread recovery applies what the stored row does not yet hold and finishes its pending confirmation or notice without repeating one already sent.
-  The result's journal observes each storage attempt with the exact stages it contains; a refused retry cannot erase an earlier ambiguous commit, and completed resets cannot clear a later failure run.
-  Issued-send history retains an accepted unfinished result's identity until its checkpoint completes.
+  The result's journal observes each storage attempt with the exact stages and supersessions it contains; a refused retry cannot erase an earlier ambiguous commit, and committed resets, including zero resets, cannot clear a later failure run.
+  Issued-send history retains an accepted unfinished result's identity until its checkpoint completes; resolved ordinary accounting releases capacity independently of pending callbacks and duplicate fencing.
   A retained result checkpoints its accounting with the claim and delivery before a later send or silent charge; its retry, retirement and notices finish separately, without applying the accounting twice.
   Completed ownership only deduplicates, and a later rebuild never revives its continuation.
+  An accepted cut preserves received accounting and its keyed terminal mark while leaving the interrupted task unconfirmed for resend; a possibly committed confirmation is interrupted durably before stopping the process.
+  An independently deleted operator-owned delivery leaves only its claim accounting to repair, without recreating the delivery or running the suppressed continuation.
 
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -287,7 +288,7 @@ func (s *supervision) podOperationCount() int {
 	return len(s.podUpdateActive)
 }
 
-func (s *supervision) logPodReplacementDecision(ctx context.Context, replace podReplacement, group []supervise.Claim, clock roundClock, decided time.Time) {
+func (s *supervision) readPodUpdateDelivery(ctx context.Context, replace podReplacement) (store.QueuedAsks, error) {
 	queued, err := s.supervisor.store.QueuedUpdateAsks(ctx, replace.issue, replace.round)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -295,6 +296,10 @@ func (s *supervision) logPodReplacementDecision(ctx context.Context, replace pod
 				"issue", replace.issue, "round", replace.round, "error", err)
 		}
 	}
+	return queued, err
+}
+
+func (s *supervision) logPodReplacementDecision(replace podReplacement, group []supervise.Claim, clock roundClock, decided time.Time, queued store.QueuedAsks, err error) {
 	type unansweredClaim struct {
 		Claim         string    `json:"claim"`
 		Role          string    `json:"role"`

@@ -314,7 +314,7 @@ func (r *providerErrorLive) ladderWalks() {
 	if held.Pending == nil || held.Pending.Task != task {
 		t.Fatalf("%s holds pending %+v, want the task it was given", token, held.Pending)
 	}
-	if claimHeldIn(held, supervise.StateFailed, nil) {
+	if claimHeldIn(held, supervise.StateFailed, r.d.stored(token)) {
 		t.Fatalf("%s failed while the ladder ran: %+v", token, held)
 	}
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
@@ -449,7 +449,7 @@ func (r *providerErrorLive) cannotClearFails() {
 	var failed api.OperatorClaim
 	r.await("the claim to fail", 4*time.Minute, func() bool {
 		failed = r.claim(token)
-		return claimHeldIn(failed, supervise.StateFailed, nil)
+		return claimHeldIn(failed, supervise.StateFailed, r.d.stored(token))
 	})
 	if failed.Failure == nil || failed.Failure.Cause != supervise.CauseProviderError ||
 		failed.Pending == nil || failed.Pending.ID != errored.Attrs["delivery"] || failed.Pending.Task != task {
@@ -489,7 +489,7 @@ func (r *providerErrorLive) cannotClearFails() {
 		!strings.Contains(stopped[0].Reason, wantStop) {
 		t.Fatalf("the architect got worker-restarts-stopped %+v, want one for testing naming %q", stopped, wantStop)
 	}
-	if got := len(r.rt.LaunchesOf(token)); got != launches || r.claim(token).State != string(supervise.StateFailed) {
+	if got := len(r.rt.LaunchesOf(token)); got != launches || !claimHeldIn(r.claim(token), supervise.StateFailed, r.d.stored(token)) {
 		t.Fatalf("%s did not stay failed without another launch: had %d launches, now %d", token, launches, got)
 	}
 	r.requireTesterEntry(token)
@@ -522,7 +522,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	r.note("`legion claims stop` on %s, which is %s in session %s", planner, before.State, before.Session)
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
 	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
-		return claimHeldIn(r.claim(planner), supervise.StateQueued, nil)
+		return claimHeldIn(r.claim(planner), supervise.StateQueued, r.d.stored(planner))
 	})
 	r.note("`legion claims list` now reads:\n%s", indentOutput(r.legionClaims("list")))
 
@@ -542,7 +542,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 
 	failing := r.token(r.failing, claim.RoleTester)
 	stale := r.claim(failing)
-	if stale.State != string(supervise.StateFailed) {
+	if !claimHeldIn(stale, supervise.StateFailed, r.d.stored(failing)) {
 		t.Fatalf("%s was %s before the retry, want it still failed at the restart limit", failing, stale.State)
 	}
 	stand := r.stands[malformedProvider]
@@ -568,8 +568,8 @@ func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) {
 	r.await(string(token)+" to run in a session of its own", paneReady, func() bool {
 		now = r.claim(token)
 		return now.Session != "" && now.Session != old &&
-			(claimHeldIn(now, supervise.StateReady, nil) || claimHeldIn(now, supervise.StateIdle, nil) ||
-				claimHeldIn(now, supervise.StateWorking, nil))
+			(claimHeldIn(now, supervise.StateReady, r.d.stored(token)) || claimHeldIn(now, supervise.StateIdle, r.d.stored(token)) ||
+				claimHeldIn(now, supervise.StateWorking, r.d.stored(token)))
 	})
 	launches := r.rt.LaunchesOf(token)
 	last := launches[len(launches)-1]

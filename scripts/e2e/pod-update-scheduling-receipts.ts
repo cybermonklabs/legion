@@ -3,7 +3,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { controls, evaluate } from "./pod-update-scheduling-report";
+import {
+  controls,
+  evaluate,
+  pauseProofFailures,
+  rfc3339Nanos,
+} from "./pod-update-scheduling-report";
 
 const BASE = "b7563a8277b6f7c0f422231635dc920d5f053ce0";
 const STANDING = "9b6ba5cb924b896dee803de008261bf209a4629a";
@@ -144,17 +149,6 @@ export function parseSelection(args: string[]): Selection {
   };
 }
 
-function rfc3339Nanos(value: unknown): bigint | undefined {
-  if (typeof value !== "string") return undefined;
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(
-    value
-  );
-  if (!match) return undefined;
-  const wholeSecondsMs = Date.parse(`${match[1]}${match[3]}`);
-  if (!Number.isFinite(wholeSecondsMs)) return undefined;
-  return BigInt(wholeSecondsMs) * 1_000_000n + BigInt((match[2] ?? "").padEnd(9, "0"));
-}
-
 function missedEnqueue(lines: string[], issue: string): boolean {
   const suffix = `-${issue.toLowerCase()}-tester`;
   if (
@@ -234,6 +228,26 @@ export function validateCase(
         `the head driver printed no --- PASS line for ${entry.test}: it skipped, or -test.run matched no test`
       );
     }
+    if (entry.id === "head-pause") {
+      const rows = lines
+        .filter((line) => line.startsWith("DECISION-TIMES "))
+        .map((line) => {
+          try {
+            return JSON.parse(line.slice("DECISION-TIMES ".length));
+          } catch {
+            return undefined;
+          }
+        });
+      const row =
+        rows.length === 1 && rows[0] !== null && typeof rows[0] === "object"
+          ? (rows[0] as Record<string, unknown>)
+          : undefined;
+      check(
+        row !== undefined && pauseProofFailures(row).length === 0,
+        "case-pause",
+        "head-pause needs independent clearance, active-turn and scheduler decision-boundary evidence"
+      );
+    }
   } else {
     check(
       status !== 0 && log.includes("OBSERVATIONS-COMPLETE"),
@@ -250,6 +264,10 @@ export function validateCase(
             : entry.arm === "standing"
               ? ["setup-margin/SCHED-40"]
               : [];
+    if (["base", "partial", "standing"].includes(entry.arm)) {
+      for (const issue of entry.arm === "standing" ? ["SCHED-40"] : ["SCHED-1", "SCHED-2"])
+        setup.push(`C-turn-started/${issue}`, `C-turn-settled/${issue}`);
+    }
     for (const key of setup) {
       check(
         lines.includes(`ok ${key}`) && !lines.some((line) => line.startsWith(`FAIL ${key}:`)),

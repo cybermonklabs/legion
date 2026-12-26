@@ -1304,6 +1304,8 @@ func (m *Machine) confirmCarryingMemory(news []byte, carried sentences) {
 	if r := m.ordinaryResult; r != nil && r.receipt.delivery == p.ID {
 		r.receipt.confirmed = true
 		r.confirmationAt = p.ConfirmedAt.Truncate(time.Microsecond)
+		r.required |= resultConfirmation | resultSilence
+		r.superseded &^= resultConfirmation | resultSilence
 		r.applied |= resultConfirmation | resultSilence
 	}
 	p.credit(news)

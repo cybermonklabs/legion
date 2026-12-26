@@ -514,55 +514,82 @@ func TestRejectedAskedEndsSuppressNoTerminalContinuation(t *testing.T) {
 }
 
 func TestDeletedOperatorTaskRepairsOnlyItsClaimAccountingAfterRepeatedRefusal(t *testing.T) {
-	h, s, r := resultRecoveryHarness(t)
-	id := updateTaskID(testRound)
-	h.m.mu.Lock()
-	h.m.claim.Pending.ID = id
-	for i := range h.m.issued {
-		h.m.issued[i].delivery = id
-	}
-	h.m.publish()
-	legacy := h.m.forStore(*h.m.claim.Pending)
-	h.m.mu.Unlock()
-	if err := h.store.PutDelivery(h.ctx, h.token, legacy); err != nil {
-		t.Fatal(err)
-	}
-	r.DeliveryID = id
-	s.full = func(Claim, Delivery) error { return checkRefusal() }
-	h.must(r)
-	h.advance(0)
-	s.full = nil
-	h.store.fail("RetireDelivery", checkRefusal())
-	s.read = func() (bool, error) { return false, errBoom }
-	if err := h.handle(RequestEnd{Claim: h.token, ProjectRelease: true, Reason: "the operator releases the project"}); err == nil {
-		t.Fatal("the operator's terminal checkpoint was not refused")
-	}
-	h.store.fail("RetireDelivery", nil)
-	c := h.store.load(h.token)
-	c.State, c.Locator, c.Budgets.PromptFailures = StateQueued, nil, 2
-	h.store.leaveWorkflow(c.Issue)
-	if _, err := h.store.RetireDelivery(h.ctx, StoredClaim(c), id); err != nil {
-		t.Fatal(err)
-	}
-	s.read = nil
-	refusals := 2
-	s.putClaim = func(Claim) error {
-		if refusals > 0 {
-			refusals--
-			return checkRefusal()
+	for _, invoked := range []bool{false, true} {
+		for _, committed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("invoked=%t/claim-stages-committed=%t", invoked, committed), func(t *testing.T) {
+				h, s, r := resultRecoveryHarness(t)
+				id := updateTaskID(testRound)
+				h.m.mu.Lock()
+				h.m.claim.Pending.ID = id
+				for i := range h.m.issued {
+					h.m.issued[i].delivery = id
+				}
+				h.m.publish()
+				legacy := h.m.forStore(*h.m.claim.Pending)
+				h.m.mu.Unlock()
+				if err := h.store.PutDelivery(h.ctx, h.token, legacy); err != nil {
+					t.Fatal(err)
+				}
+				r.DeliveryID = id
+				if invoked {
+					r.AgentInvoked, r.Error, r.HTTPStatus = true, "overloaded", 529
+				}
+				s.full = func(Claim, Delivery) error {
+					if committed {
+						return nil
+					}
+					return checkRefusal()
+				}
+				h.must(r)
+				h.advance(0)
+				s.full = nil
+				h.store.fail("RetireDelivery", checkRefusal())
+				s.read = func() (bool, error) { return false, errBoom }
+				if err := h.handle(RequestEnd{Claim: h.token, ProjectRelease: true, Reason: "the operator releases the project"}); err == nil {
+					t.Fatal("the operator's terminal checkpoint was not refused")
+				}
+				h.store.fail("RetireDelivery", nil)
+				c := h.store.load(h.token)
+				if committed && (c.Budgets.PromptFailures != 0 || invoked && c.ProviderErrorRun != 1) {
+					t.Fatalf("setup: the original checkpoint did not commit its claim stages: %+v", c)
+				}
+				c.State, c.Locator = StateQueued, nil
+				if !committed {
+					c.Budgets.PromptFailures = 2
+				}
+				h.store.leaveWorkflow(c.Issue)
+				if _, err := h.store.RetireDelivery(h.ctx, StoredClaim(c), id); err != nil {
+					t.Fatal(err)
+				}
+				s.read = nil
+				refusals := 2
+				s.putClaim = func(Claim) error {
+					if refusals > 0 {
+						refusals--
+						return checkRefusal()
+					}
+					return nil
+				}
+				h.advance(testProbe)
+				h.advance(2 * testProbe)
+				if c := h.store.load(h.token); c.Pending != nil || c.Budgets.PromptFailures != 0 || c.State != StateQueued || !c.Over {
+					t.Fatalf("deleted task was recreated or lost its accounting: %+v", c)
+				}
+				wantRun := 0
+				if invoked {
+					wantRun = 1
+				}
+				if c := h.store.load(h.token); c.ProviderErrorRun != wantRun || len(h.prompts()) != 3 {
+					t.Fatalf("claim-only recovery lost or repeated invoked accounting or ran a suppressed continuation: run=%d prompts=%d, want %d/3", c.ProviderErrorRun, len(h.prompts()), wantRun)
+				}
+				if h.m.hasPromptResults() {
+					h.advance(testProbe)
+				}
+				if !h.m.Evict() {
+					t.Fatal("the repaired claim marked over retained an unfinished accounting obligation")
+				}
+			})
 		}
-		return nil
-	}
-	h.advance(testProbe)
-	h.advance(2 * testProbe)
-	if c := h.store.load(h.token); c.Pending != nil || c.Budgets.PromptFailures != 0 || c.State != StateQueued || !c.Over {
-		t.Fatalf("deleted task was recreated or lost its accounting: %+v", c)
-	}
-	if h.m.hasPromptResults() {
-		h.advance(testProbe)
-	}
-	if !h.m.Evict() {
-		t.Fatal("the repaired claim marked over retained an unfinished accounting obligation")
 	}
 }
 
@@ -1063,24 +1090,48 @@ func waitForResultMutex(t *testing.T, h *harness, result StreamPromptResult) <-c
 func TestAResultKeepsTheUnreadEpisodeAcrossItsMutexWait(t *testing.T) {
 	for _, unreadAtIngress := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unread-at-ingress=%t", unreadAtIngress), func(t *testing.T) {
-			h, _, r := resultRecoveryHarness(t)
-			if !unreadAtIngress {
-				h.advance(0)
-				h.advance(testProbe)
+			for _, busy := range []bool{false, true} {
+				t.Run(fmt.Sprintf("busy=%t", busy), func(t *testing.T) {
+					h, _, r := resultRecoveryHarness(t)
+					if busy {
+						r.Outcome, r.Error = runtime.OutcomeAgentBusy, busyWords
+					}
+					if !unreadAtIngress {
+						h.advance(0)
+						h.advance(testProbe)
+					}
+					h.m.mu.Lock()
+					done := waitForResultMutex(t, h, r)
+					if !unreadAtIngress {
+						h.m.refusal = &claimRefusal{store: "PutClaim", err: checkRefusal()}
+						h.m.deferRefusal()
+					}
+					h.m.reread(h.ctx, "PutClaim")
+					h.m.unlock()
+					if err := testwait.Receive(t, "the result after its unread episode", done); err != nil {
+						t.Fatal(err)
+					}
+					if busy {
+						if _, waits := h.m.writesWait(); !waits {
+							t.Fatal("setup: late busy admission missed the rebuild cooldown")
+						}
+						if err := h.handleQuiet(StreamTurnStart{Claim: h.token}); err != nil && !errors.Is(err, errWritesWait) {
+							t.Fatal(err)
+						}
+						if !h.pending().ConfirmedAt.IsZero() {
+							t.Fatal("the busy receipt admitted after rebuild left the restored question able to confirm its rejected task")
+						}
+					}
+					h.advance(testProbe)
+					if busy {
+						if c := h.store.load(h.token); c.Pending == nil || !c.Pending.ConfirmedAt.IsZero() || c.Pending.AnsweredFailures != 0 {
+							t.Fatalf("late busy admission acquired task ownership: %+v", c)
+						}
+					} else {
+						wantResultCheckpoint(t, h, r, false)
+					}
+				})
 			}
-			h.m.mu.Lock()
-			done := waitForResultMutex(t, h, r)
-			if !unreadAtIngress {
-				h.m.refusal = &claimRefusal{store: "PutClaim", err: checkRefusal()}
-				h.m.deferRefusal()
-			}
-			h.m.reread(h.ctx, "PutClaim")
-			h.m.unlock()
-			if err := testwait.Receive(t, "the result after its unread episode", done); err != nil {
-				t.Fatal(err)
-			}
-			h.advance(testProbe)
-			wantResultCheckpoint(t, h, r, false)
 		})
 	}
 }
@@ -1319,6 +1370,40 @@ func TestABusyResultKeepsTheLaterTurnEndAcrossCheckpointReapplication(t *testing
 			}
 		})
 	}
+
+	t.Run("turn-end-during-refused-preliminary-repair", func(t *testing.T) {
+		for _, wrongClaim := range []bool{false, true} {
+			t.Run(fmt.Sprintf("wrong-claim=%t", wrongClaim), func(t *testing.T) {
+				h, s, r := resultRecoveryHarness(t)
+				r.Outcome, r.Error = runtime.OutcomeAgentBusy, busyWords
+				h.must(r)
+				h.advance(0)
+				s.putClaim = func(Claim) error { return errBoom }
+				h.advance(testProbe)
+				if h.m.owedWrite == nil || h.state() != StateWorking {
+					t.Fatal("setup: the busy continuation did not leave its Working claim write owed")
+				}
+				s.full = func(Claim, Delivery) error { return checkRefusal() }
+				ev := StreamTurnEnd{Claim: h.token}
+				if wrongClaim {
+					ev.Claim = "legion-infra-other-architect"
+				}
+				if err := h.handleQuiet(ev); err == nil {
+					t.Fatal("the preliminary repair or wrong claim was not refused")
+				}
+				s.full, s.putClaim = nil, nil
+				h.advance(2 * testProbe)
+				c := h.store.load(h.token)
+				if wrongClaim {
+					if c.State != StateWorking || len(h.prompts()) != 3 {
+						t.Fatalf("a wrongly fenced end changed the busy continuation: %+v", c)
+					}
+				} else if c.State == StateWorking || len(h.prompts()) != 4 {
+					t.Fatalf("the accepted end was consumed by preliminary repair: state=%s prompts=%d", c.State, len(h.prompts()))
+				}
+			})
+		}
+	})
 }
 
 func TestAnUnissuedOrdinaryResultCannotHoldRecoveryThroughItsUnfinishedJournal(t *testing.T) {

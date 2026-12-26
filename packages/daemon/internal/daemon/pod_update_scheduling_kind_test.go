@@ -3,7 +3,16 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
+	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -34,9 +43,10 @@ const daemon = process.env.LEGION_DAEMON_URL;
 const bootToken = (await Bun.file(process.env.LEGION_BOOT_TOKEN_FILE).text()).trim();
 const sessionId = "ses-proof-" + crypto.randomUUID();
 const send = value => process.stdout.write(JSON.stringify(value) + "\n");
-const post = async (url, body) => {
+const post = async (url, body, allowRefusal = false) => {
   const response = await fetch(url, {method:"POST", headers:{"content-type":"application/json"},
     body:JSON.stringify(body), signal:AbortSignal.timeout(25000)});
+  if (allowRefusal) return {accepted:response.ok,status:response.status,body:await response.text()};
   if (!response.ok) throw new Error(url + ": " + response.status + " " + await response.text());
   return response.status === 204 ? {} : await response.json();
 };
@@ -75,9 +85,10 @@ while (true) {
   }
   if (plan.turn === "open" && !streaming) { streaming = true; send({type:"agent_start"}); }
   if (plan.answer && plan.answer !== answered) {
-    await post(daemon + "/legion/v1/claims/ready-for-update", {...identity,
-      generation:registration.generation,round:plan.answer});
+    const outcome = await post(daemon + "/legion/v1/claims/ready-for-update", {...identity,
+      generation:registration.generation,round:plan.answer}, true);
     answered = plan.answer;
+    await post(control + "/answer", {claim:identity.claimToken,session:sessionId,round:plan.answer,...outcome});
   }
   if (plan.turn !== "open" && streaming) {
     await report(); streaming = false; send({type:"agent_end"});
@@ -86,3 +97,135 @@ while (true) {
   await Bun.sleep(1000);
 }
 `
+
+func TestSchedulingAgentEndsItsTurnAfterAnUpdateAnswer(t *testing.T) {
+	for _, accepted := range []bool{true, false} {
+		t.Run(strconv.FormatBool(accepted), func(t *testing.T) {
+			answers := make(chan struct {
+				Accepted bool
+				Status   int
+			}, 1)
+			type activityReport struct {
+				Activity struct {
+					At             time.Time
+					BackgroundWork struct {
+						Running bool
+					}
+				}
+			}
+			reports := make(chan activityReport, 8)
+			plans := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("content-type", "application/json")
+				switch req.URL.Path {
+				case "/legion/v1/claims/register":
+					_, _ = w.Write([]byte(`{"claimToken":"synthetic-claim","secret":"synthetic-secret","generation":1}`))
+				case "/legion/v1/claims/ready-for-update":
+					if accepted {
+						w.WriteHeader(http.StatusNoContent)
+					} else {
+						w.WriteHeader(http.StatusConflict)
+						_, _ = w.Write([]byte(`{"code":"FOREIGN_UPDATE_ROUND"}`))
+					}
+				case "/answer":
+					var answer struct {
+						Accepted bool
+						Status   int
+					}
+					if err := json.NewDecoder(req.Body).Decode(&answer); err != nil {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					answers <- answer
+					_, _ = w.Write([]byte(`{}`))
+				case "/legion/v1/claims/activity":
+					var report activityReport
+					if err := json.NewDecoder(req.Body).Decode(&report); err != nil {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					reports <- report
+					_, _ = w.Write([]byte(`{}`))
+				case "/plan":
+					if plans == 0 {
+						_, _ = w.Write([]byte(`{"turn":"open"}`))
+					} else {
+						_, _ = w.Write([]byte(`{"answer":"synthetic-round","report":true}`))
+					}
+					plans++
+				default:
+					_, _ = w.Write([]byte(`{}`))
+				}
+			}))
+			defer server.Close()
+			token := filepath.Join(t.TempDir(), "boot-token")
+			if err := os.WriteFile(token, []byte("synthetic-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bun", "-e", schedulingAgentSource, server.URL, "1")
+			cmd.Env = append(os.Environ(), "LEGION_DAEMON_URL="+server.URL, "LEGION_BOOT_TOKEN_FILE="+token)
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			output, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr syncBuffer
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				cancel()
+				_ = cmd.Wait()
+			}()
+			started, ended := false, false
+			decoder := json.NewDecoder(output)
+			for !ended {
+				var frame struct {
+					Type string
+				}
+				if err := decoder.Decode(&frame); err != nil {
+					t.Fatalf("agent must end its explicitly opened turn after accepted=%t answer: %v; stderr=%s", accepted, err, stderr.String())
+				}
+				started = started || frame.Type == "agent_start"
+				ended = frame.Type == "agent_end"
+			}
+			endedAt := time.Now().UTC()
+			if !started {
+				t.Fatal("agent ended a turn it never opened")
+			}
+			select {
+			case answer := <-answers:
+				status := http.StatusNoContent
+				if !accepted {
+					status = http.StatusConflict
+				}
+				if answer.Accepted != accepted || answer.Status != status {
+					t.Fatalf("answer observation=%+v, want accepted=%t status=%d", answer, accepted, status)
+				}
+			default:
+				t.Fatal("agent ended without recording its answer outcome")
+			}
+			for {
+				select {
+				case report := <-reports:
+					if report.Activity.At.Before(endedAt) {
+						continue
+					}
+					if report.Activity.BackgroundWork.Running {
+						t.Fatal("agent reported running background work after its turn ended")
+					}
+					return
+				case <-ctx.Done():
+					t.Fatal("agent did not report settled background work after its observed turn end")
+				}
+			}
+		})
+	}
+}

@@ -117,13 +117,13 @@ func (m *Machine) applyProviderError(t providerErrorTurn) (providerErrorClass, *
 }
 
 func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
+	m.invalidateResultStages("", resultProvider)
+	m.resultStage(resultProvider)
 	if m.claim.ProviderErrorRun == 0 {
 		return false
 	}
 	m.log.Info(line, append(attrs, "providerErrorRun", m.claim.ProviderErrorRun)...)
 	m.claim.ProviderErrorRun = 0
-	m.invalidateResultStages("", resultProvider)
-	m.resultStage(resultProvider)
 	return true
 }
 

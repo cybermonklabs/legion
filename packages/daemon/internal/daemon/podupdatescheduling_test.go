@@ -344,6 +344,58 @@ func TestPodUpdateDecisionLogFollowsFreshHoldsAndPrecedesWorkspaceRead(t *testin
 	if states[string(rig.tokens[claim.RoleImplementer])] != "delivered" || states[string(rig.tokens[claim.RoleTester])] != "unasked" {
 		t.Fatalf("fresh delivery states = %v, want delivered implementer and unasked tester", states)
 	}
+
+	for _, by := range []roundReplacer{viaProcess, viaIssue} {
+		for _, wait := range []struct{ name, table, query string }{
+			{"disk history", "issue_pod_disks", "%select exists (select 1 from issue_pod_disks%"},
+			{"ask delivery", "outbox", "%from outbox where issue = $1 and kind = 'update_ask'%"},
+		} {
+			t.Run(fmt.Sprintf("%d/%s", by, wait.name), func(t *testing.T) {
+				t.Parallel()
+				pause := &orderPause{}
+				role := onRecord(readyWorker(claim.RoleImplementer))
+				if by == viaIssue {
+					role = podlessMember(claim.RoleImplementer, supervise.StateQueued, false)
+				}
+				rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: pause.Paused}, role)
+				rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+				rig.settleAll()
+				rig.clockAt(podUpdateBound)
+				lock := holdLock(t, rig.pool.Config(), wait.name, "lock table "+wait.table+" in access exclusive mode")
+				letGo := sync.OnceFunc(func() { _ = lock.tx.Rollback(context.Background()) })
+				t.Cleanup(letGo)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					rig.s.makePodReplacement(rig.ctx, podReplacement{
+						issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod,
+						reasons: recordedReasons(podUpdateDrift), by: by,
+					})
+				}()
+				t.Cleanup(func() { letGo(); <-done })
+				testwait.Eventually(t, "the replacement's "+wait.name+" read to wait on its lock", func() bool {
+					_, waiting, err := waiterOn(rig.ctx, rig.pool, wait.query, lock)
+					return err == nil && waiting
+				})
+				pause.id.Store(1)
+				letGo()
+				testwait.Receive(t, "the replacement to read the pause after "+wait.name, done)
+				if lines := loggedLines(t, rig.logs.String(), decided); len(lines) != 0 ||
+					rig.workspaceReads() != 0 || len(rig.replacements()) != 0 || len(rig.issueReplacements()) != 0 {
+					t.Fatalf("a pause during the %s read produced a decision or replacement: %+v; log:\n%s", wait.name, lines, rig.logs)
+				}
+				pause.id.Store(0)
+				rig.s.makePodReplacement(rig.ctx, podReplacement{
+					issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod,
+					reasons: recordedReasons(podUpdateDrift), by: by,
+				})
+				if lines := loggedLines(t, rig.logs.String(), decided); len(lines) != 1 ||
+					lines[0]["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) {
+					t.Fatalf("the cleared pause must permit one decision at the original bound: %+v", lines)
+				}
+			})
+		}
+	}
 }
 
 func TestPodUpdateAskDeliveryReadFailureDoesNotHoldReplacement(t *testing.T) {

@@ -541,6 +541,8 @@ type podReplacement struct {
 func (s *supervision) replacePodForRound(ctx context.Context, replace podReplacement, hold cacheHold) (rewalk bool) {
 	issue, round, pod, reasons := replace.issue, replace.round, replace.pod, replace.reasons
 	at := s.plan.clock.Now()
+	earlierWork := s.roundPodHoldsEarlierWork(ctx, issue, round)
+	queued, deliveryErr := s.readPodUpdateDelivery(ctx, replace)
 	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -591,7 +593,6 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 			return false
 		}
 	}
-	earlierWork := s.roundPodHoldsEarlierWork(ctx, issue, round)
 	process, lost := podKnown(reading.through), notAskedToPush(told, round, clock, earlierWork)
 	if awaitsRoundPod(reading.through, round) {
 		process, lost = runtime.Known{}, lostClaims(told, round, earlierWork)
@@ -605,6 +606,8 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 		named:       notWaitedFor(told, round, clock, earlierWork),
 		lost:        lost,
 		earlierWork: earlierWork,
+		queued:      queued,
+		deliveryErr: deliveryErr,
 		call: func(ctx context.Context, due func(context.Context) error) error {
 			return s.runtime.ReplacePod(ctx, podKnown(reading.through), due)
 		},
@@ -617,6 +620,8 @@ type roundCall struct {
 	due                  func(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error
 	named, lost          []supervise.Claim
 	earlierWork          bool
+	queued               store.QueuedAsks
+	deliveryErr          error
 	call                 func(ctx context.Context, due func(context.Context) error) error
 }
 
@@ -639,7 +644,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return s.probeRound(ctx, replace, hold, at, told, live, clock, rc.process)
 	}
 	decided := s.plan.clock.Now().UTC()
-	s.logPodReplacementDecision(ctx, replace, told, clock, decided)
+	s.logPodReplacementDecision(replace, told, clock, decided, rc.queued, rc.deliveryErr)
 	operation, outcome, err := s.replaceRoundPod(ctx, replace, at, told, live, clock, rc)
 	s.logPodOperation(replace, decided, operation, outcome, err)
 	return false
@@ -1311,6 +1316,8 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		return false
 	}
 	at := s.plan.clock.Now()
+	earlierWork := s.roundPodHoldsEarlierWork(ctx, issue, round)
+	queued, deliveryErr := s.readPodUpdateDelivery(ctx, replace)
 	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1326,7 +1333,6 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 			"issue", issue, "round", round, "pod", pod, "reason", err)
 		return false
 	}
-	earlierWork := s.roundPodHoldsEarlierWork(ctx, issue, round)
 	lost := lostClaims(told, round, earlierWork)
 	return s.replaceForRound(ctx, replace, hold, at, told, live, deciding, clock, roundCall{
 		name:        "replacement by issue",
@@ -1336,6 +1342,8 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		named:       lost,
 		lost:        lost,
 		earlierWork: earlierWork,
+		queued:      queued,
+		deliveryErr: deliveryErr,
 		call: func(ctx context.Context, due func(context.Context) error) error {
 			return replacer.ReplaceIssuePod(ctx, issue, pod, due)
 		},

@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -808,15 +810,9 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	}
 
 	<-walk
-	claims, err := rig.pool.BeginTx(context.Background(), pgx.TxOptions{})
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the claims: %v", err)
-	}
-	letGo := sync.OnceFunc(func() { _ = claims.Rollback(context.Background()) })
+	claims := holdLock(t, rig.pool.Config(), "the claims", "lock table claims in access exclusive mode")
+	letGo := sync.OnceFunc(func() { _ = claims.tx.Rollback(context.Background()) })
 	t.Cleanup(letGo)
-	if _, err := claims.Exec(context.Background(), "lock table claims in access exclusive mode"); err != nil {
-		t.Fatalf("lock the claims against the request's read: %v", err)
-	}
 	answers = serve(context.Background())
 	select {
 	case recorder = <-answers:
@@ -830,6 +826,10 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	default:
 		t.Error("the request whose read of the claims passed its bound still holds the walk's turn")
 	}
+	testwait.Eventually(t, "the expired claim census to release its table-lock wait", func() bool {
+		_, waiting, err := waiterOn(rig.ctx, rig.pool, "%select c.token%", claims)
+		return err == nil && !waiting
+	})
 	rig.s.podRoundRecordBound = 0
 	parent, cancelParent := context.WithCancel(context.Background())
 	defer cancelParent()
@@ -838,11 +838,8 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 		_, _, err := rig.s.postRequestedPodUpdate(parent, podUpdateIssue)
 		cancelled <- err
 	}()
-	testwait.Eventually(t, "the request's claim census to wait for the table lock", func() bool {
-		var waiting bool
-		err := claims.QueryRow(context.Background(), `select exists(select 1 from pg_stat_activity
-			where datname=current_database() and pg_backend_pid()=any(pg_blocking_pids(pid))
-				and query ilike '%select c.token%')`).Scan(&waiting)
+	testwait.Eventually(t, "the request's new claim census to wait for the table lock", func() bool {
+		_, waiting, err := waiterOn(rig.ctx, rig.pool, "%select c.token%", claims)
 		return err == nil && waiting
 	})
 	cancelParent()
@@ -907,5 +904,76 @@ func TestPodUpdateTheControllerAsksForOverAKeptPodOpensARoundThatKeepsItAgain(t 
 	}
 	if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
 		t.Fatalf("the decline row reads %q of pod %q after the requested round, want unpushed_work of the kept pod %s", reason, pod, podUpdatePod)
+	}
+}
+
+type expiredCensusCommit struct {
+	pgx.QueryTracer
+	read      context.Context
+	committed bool
+}
+
+func (c *expiredCensusCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = c.QueryTracer.TraceQueryStart(ctx, conn, data)
+	if strings.HasPrefix(data.SQL, "select c.token") {
+		c.read = ctx
+	}
+	if strings.EqualFold(data.SQL, "commit") && c.read != nil {
+		<-c.read.Done()
+	}
+	return ctx
+}
+
+func (c *expiredCensusCommit) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	c.QueryTracer.TraceQueryEnd(ctx, conn, data)
+	if data.CommandTag.String() == "COMMIT" && data.Err == nil && c.read != nil {
+		c.committed = true
+	}
+}
+
+func TestPodUpdateTheControllerAsksForRefusesASuccessfulCensusPastItsRequestBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, issue string
+		roles       []podUpdateRole
+	}{
+		{"no claim", "LEGION-999", []podUpdateRole{readyWorker(claim.RoleImplementer)}},
+		{"open round", podUpdateIssue, []podUpdateRole{onRecord(readyWorker(claim.RoleImplementer))}},
+		{"two pods", podUpdateIssue, []podUpdateRole{readyWorker(claim.RoleImplementer),
+			{role: claim.RoleTester, state: supervise.StateReady, session: true, pod: podUpdatePreviousPod}}},
+		{"no pod", podUpdateIssue, []podUpdateRole{{role: claim.RoleImplementer, state: supervise.StateQueued}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, tc.roles...)
+			rig.settleAll()
+			trace := &expiredCensusCommit{QueryTracer: sqlcheck.Process}
+			st, err := store.OpenGated(rig.ctx, rig.pool.Config().ConnString(), pg.Gate{}, trace)
+			if err != nil {
+				t.Fatalf("open the store whose census commits after expiry: %v", err)
+			}
+			t.Cleanup(st.Close)
+			st.Pool().UseProject(podUpdateProject)
+			rig.sup.store = st
+			rig.s.podRoundRecordBound = 300 * time.Millisecond
+			route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+			recorder := httptest.NewRecorder()
+			route.handler.ServeHTTP(recorder, route.request(context.Background(), tc.issue))
+			if trace.read == nil || !errors.Is(trace.read.Err(), context.DeadlineExceeded) || !trace.committed {
+				t.Fatalf("the claim census must commit successfully after expiry: read=%v committed=%t", trace.read, trace.committed)
+			}
+			var failure api.Failure
+			if err := json.Unmarshal(recorder.Body.Bytes(), &failure); err != nil {
+				t.Fatalf("decode the request's answer: %v; body %s", err, recorder.Body)
+			}
+			if recorder.Code != http.StatusServiceUnavailable || failure.Code != "POD_UPDATE_BUSY" ||
+				recorder.Header().Get("Retry-After") != strconv.Itoa(int(orphanSweepInterval/time.Second)) {
+				t.Fatalf("the successful expired census answered %d %s, want 503 POD_UPDATE_BUSY with the sweep retry: %s",
+					recorder.Code, failure.Code, recorder.Body)
+			}
+			if opened, inFlight := charged(rig.s); !opened.IsZero() || len(inFlight) != 0 || len(rig.asks()) != 0 {
+				t.Fatalf("the expired census charged an opening at %v, in flight %v, asks %+v", opened, inFlight, rig.asks())
+			}
+		})
 	}
 }

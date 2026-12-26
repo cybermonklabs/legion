@@ -65,6 +65,143 @@ function boundedArray(value: unknown, name: string): ObjectValue[] {
   return value as ObjectValue[];
 }
 
+export function rfc3339Nanos(value: unknown): bigint | undefined {
+  if (typeof value !== "string") return undefined;
+  const match =
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match) return undefined;
+  const seconds = Date.parse(`${match[1]}${match[3]}`);
+  if (!Number.isFinite(seconds)) return undefined;
+  return BigInt(seconds) * 1_000_000n + BigInt((match[2] ?? "").padEnd(9, "0"));
+}
+
+export function pauseProofFailures(row: ObjectValue): string[] {
+  const failures: string[] = [];
+  const opened = rfc3339Nanos(row.openedAt),
+    bound = rfc3339Nanos(row.effectiveBound);
+  const paused = rfc3339Nanos(row.pauseStartedAt);
+  const clearance = object(row.pauseClearance);
+  const held = rfc3339Nanos(clearance?.lastHeldAt),
+    clear = rfc3339Nanos(clearance?.firstClearAt);
+  const allowance = 120_000_000_000n;
+  if (
+    opened === undefined ||
+    bound === undefined ||
+    paused === undefined ||
+    bound <= opened ||
+    paused >= bound - allowance
+  )
+    failures.push("pause must begin with more than two minutes of the original grace remaining");
+  if (
+    clearance?.source !== "pause-gate" ||
+    held === undefined ||
+    clear === undefined ||
+    held > clear ||
+    bound === undefined ||
+    held <= bound ||
+    clear - held >= allowance
+  )
+    failures.push("independent held/clear gate observations must bound overdue clearance unambiguously");
+  const decisions = list(row.decisions);
+  const times = decisions.map((line) => rfc3339Nanos(line.decidedAt));
+  if (decisions.length === 0 || times.some((at) => at === undefined))
+    failures.push("pause requires a scheduler decision with its own time");
+  for (const [index, line] of decisions.entries()) {
+    const at = times[index];
+    const loggedOpen = rfc3339Nanos(line.roundOpenedAt),
+      loggedBound = rfc3339Nanos(line.effectiveBound);
+    if (
+      at === undefined ||
+      held === undefined ||
+      clear === undefined ||
+      at < clear ||
+      at > held + allowance ||
+      loggedOpen === undefined ||
+      opened === undefined ||
+      loggedBound === undefined ||
+      bound === undefined ||
+      loggedOpen / 1000n !== opened / 1000n ||
+      loggedBound / 1000n !== bound / 1000n
+    )
+      failures.push("decision must retain opening/bound and meet every possible gate-clearance window");
+  }
+  const first = times.reduce<bigint | undefined>(
+    (earliest, at) => at !== undefined && (earliest === undefined || at < earliest) ? at : earliest,
+    undefined
+  );
+  const observations = list(row.activeTurnObservations);
+  const witness = observations.find(
+    (entry) => entry.stage === "before-pause" && entry.active === true
+  );
+  const turn = rfc3339Nanos(witness?.lastTurnStart);
+  const priorEnd = rfc3339Nanos(witness?.lastTurnEnd);
+  const matches = (entry: ObjectValue) =>
+    witness !== undefined &&
+    entry.claim === witness.claim &&
+    entry.session === witness.session &&
+    entry.pod === witness.pod &&
+    entry.generation === witness.generation &&
+    entry.incarnation === witness.incarnation &&
+    entry.round === row.round &&
+    rfc3339Nanos(entry.openedAt) === opened &&
+    rfc3339Nanos(entry.lastTurnStart) === turn &&
+    rfc3339Nanos(entry.lastTurnEnd) === priorEnd &&
+    entry.state === "working" &&
+    entry.active === true &&
+    entry.awaitingPod === false;
+  if (
+    witness === undefined ||
+    !text(witness.claim) ||
+    !text(witness.session) ||
+    !text(witness.pod) ||
+    !text(witness.incarnation) ||
+    turn === undefined ||
+    turn <= 0n ||
+    priorEnd === undefined ||
+    priorEnd >= turn ||
+    !matches(witness) ||
+    !observations.some(
+      (entry) =>
+        entry.stage === "after-resume" &&
+        matches(entry) &&
+        clear !== undefined &&
+        (rfc3339Nanos(entry.startedAt) ?? -1n) >= clear
+    )
+  )
+    failures.push(
+      "pause needs an independent post-resume observation of the same active claim/session/pod/turn"
+    );
+  for (const entry of observations) {
+    const at = rfc3339Nanos(entry.at),
+      end = rfc3339Nanos(entry.lastTurnEnd);
+    if (entry.claim !== witness?.claim || entry.session !== witness?.session || first === undefined)
+      continue;
+    if (
+      (entry.active !== true && at !== undefined && at <= first) ||
+      (turn !== undefined && end !== undefined && end >= turn && end <= first)
+    )
+      failures.push("the independently witnessed turn ended or lost activity before the decision");
+  }
+  const boundary = decisions.find((_, index) => times[index] === first);
+  const unanswered = list(boundary?.unanswered);
+  if (
+    unanswered.length !== 1 ||
+    unanswered[0].claim !== witness?.claim ||
+    unanswered[0].session !== witness?.session ||
+    unanswered[0].state !== "working"
+  )
+    failures.push("the decision boundary must record the witnessed unanswered session as working");
+  if (
+    row.decisionOrigin !== "scheduler" ||
+    list(row.launches).some((entry) => {
+      const at = rfc3339Nanos(entry.at);
+      return at === undefined || first === undefined || at <= first;
+    })
+  )
+    failures.push("launches must remain isolated through the scheduler-origin decision");
+  return failures;
+}
+
 export function evaluate(input: ObjectValue): Report {
   if (input.schema !== 1) throw new Error("schema must be 1");
   const claims = boundedArray(input.claims, "claims");
@@ -368,6 +505,14 @@ export function evaluate(input: ObjectValue): Report {
       result({ id, type: "decision", status: "inconclusive" });
       continue;
     }
+    if (r.pauseStartedAt !== undefined || holdEvidence.some((hold) => hold.value.kind === "pause")) {
+      const failures = pauseProofFailures(r);
+      if (failures.length > 0) {
+        for (const detail of failures) finding(id, "pause-proof", detail);
+        result({ id, type: "decision", status: "fail" });
+        continue;
+      }
+    }
     const decisions = list(r.decisions);
     const decisionTimes = decisions
       .map((d) => moment(d.decidedAt))
@@ -553,9 +698,11 @@ export function controls(input: ObjectValue): string[] {
       "controls require captured fixture U's eligible ready claim C and a due unheld round with decision plus completion"
     );
   if (input.source !== "fixture") throw new Error("controls accept captured fixture evidence only");
-  const settledSnapshots = list(input.snapshots).filter((snapshot) => {
+  const snapshots = list(input.snapshots);
+  const settledSnapshots = snapshots.filter((snapshot) => {
     const activity = moment(snapshot.activityAt);
-    const turn = moment(snapshot.lastTurnStart);
+    const turn = moment(snapshot.lastTurnStart),
+      end = moment(snapshot.lastTurnEnd);
     return (
       snapshot.pod === held.pod &&
       snapshot.round === held.round &&
@@ -564,14 +711,50 @@ export function controls(input: ObjectValue): string[] {
       activity !== undefined &&
       activity > 0 &&
       turn !== undefined &&
-      activity >= turn
+      turn > 0 &&
+      end !== undefined &&
+      end >= turn &&
+      activity >= end
     );
   });
   const selectedAt = moment(held.snapshotAt) ?? Infinity;
-  const answered = settledSnapshots
-    .filter((s) => s.claim === held.claim && s.session === held.session)
-    .map((s) => moment(s.answeredAt))
-    .find((at) => at !== undefined && at >= selectedAt);
+  const answeredSnapshot = settledSnapshots.find((settled) => {
+    const answer = moment(settled.answeredAt),
+      end = moment(settled.lastTurnEnd);
+    return (
+      settled.claim === held.claim &&
+      settled.session === held.session &&
+      answer !== undefined &&
+      answer >= selectedAt &&
+      end !== undefined &&
+      snapshots.some((working) => {
+        const at = moment(working.at),
+          start = moment(working.lastTurnStart);
+        return (
+          working.claim === held.claim &&
+          working.session === held.session &&
+          working.pod === held.pod &&
+          working.round === held.round &&
+          working.state === "working" &&
+          working.answeredAt === null &&
+          at !== undefined &&
+          at >= selectedAt &&
+          at <= answer &&
+          at <= end &&
+          start !== undefined &&
+          start > 0 &&
+          start <= at &&
+          start === moment(settled.lastTurnStart) &&
+          (moment(working.lastTurnEnd) ?? Infinity) < start
+        );
+      })
+    );
+  });
+  if (answeredSnapshot === undefined)
+    throw new Error(
+      "controls require U C's independently observed working turn and matching nonzero turn end and settled report"
+    );
+  const answered = moment(answeredSnapshot.answeredAt);
   const peerUnanswered = settledSnapshots.some(
     (s) =>
       s.claim === held.replacementHeldByOtherClaim &&

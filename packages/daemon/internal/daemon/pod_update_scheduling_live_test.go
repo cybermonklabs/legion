@@ -68,6 +68,7 @@ type schedulingRig struct {
 	selected        []map[string]any
 	rounds          []map[string]any
 	slowSteps       []map[string]any
+	answerOutcomes  []map[string]any
 	failures        []string
 	publicationHeld bool
 	launchesHeld    bool
@@ -285,6 +286,23 @@ func (r *schedulingRig) serveControl(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("content-type", "application/json")
+	if req.URL.Path == "/answer" {
+		var outcome map[string]any
+		if json.NewDecoder(req.Body).Decode(&outcome) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		outcome["at"] = time.Now().UTC()
+		r.mu.Lock()
+		r.answerOutcomes = append(r.answerOutcomes, outcome)
+		r.mu.Unlock()
+		if outcome["accepted"] != true {
+			r.fail("answer-refused/"+fmt.Sprint(outcome["claim"]), "round=%v session=%v status=%v body=%v",
+				outcome["round"], outcome["session"], outcome["status"], outcome["body"])
+		}
+		_, _ = w.Write([]byte(`{}`))
+		return
+	}
 	if req.URL.Path == "/quiet" {
 		var quiet struct {
 			Session string
@@ -706,6 +724,14 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 	r.require("publication/"+string(token), len(pubs) == 1 && correct == 1,
 		fmt.Sprintf("one ask publication, to the correct role topic and round, required; got %d, %d of them to that topic and round", len(pubs), correct))
 }
+
+func schedulingTurnSettled(current, working supervise.Claim) bool {
+	return working.State == supervise.StateWorking && !working.LastTurnStart.IsZero() &&
+		current.Session == working.Session && current.Generation == working.Generation &&
+		current.State != supervise.StateWorking && sameSchedulingTime(current.LastTurnStart, working.LastTurnStart) &&
+		!current.LastTurnEnd.Before(working.LastTurnStart) && !current.ActivityAt.Before(current.LastTurnEnd) &&
+		claim.ReadSessionWork(current.ActivityAt, current.LastTurnStart, current.ActivityBackground) == claim.WorkSettled
+}
 func (r *schedulingRig) settled(issue string, round string, unanswered claim.Token) bool {
 	count := 0
 	for _, c := range r.group(issue) {
@@ -775,12 +801,14 @@ func (r *schedulingRig) finish() {
 	}
 	r.mu.Lock()
 	failed := slices.Clone(r.failures)
+	answers := slices.Clone(r.answerOutcomes)
 	r.mu.Unlock()
 	bundle := map[string]any{"schema": 1, "source": "fixture", "observedAt": time.Now().UTC(), "observationStarted": r.started,
 		"clockKnown": true, "provenance": map[string]any{
 			"arm": os.Getenv("LEGION_E2E_ARM"), "variant": os.Getenv("LEGION_E2E_CASE"),
 			"revision": os.Getenv("LEGION_E2E_REVISION"), "image": os.Getenv("LEGION_E2E_IMAGE"), "configuration": api.SettingsOf(r.cfg)},
 		"claims": r.selected, "rounds": r.rounds, "slowSteps": r.slowSteps, "snapshots": r.snapshots, "runtimeCalls": r.rt.observations(), "failures": failed}
+	bundle["answerOutcomes"] = answers
 	for _, key := range []string{"claims", "rounds", "slowSteps", "snapshots"} {
 		if bundle[key] == nil {
 			bundle[key] = []any{}

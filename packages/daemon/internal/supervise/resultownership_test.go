@@ -233,6 +233,113 @@ func TestACompletedResultResetPreservesLaterFailures(t *testing.T) {
 			t.Fatalf("replaying A's committed reset stored ProviderErrorRun=%d, want 1 for B's new run", c.ProviderErrorRun)
 		}
 	})
+
+	t.Run("provider-run-zero-reset", func(t *testing.T) {
+		h, s, first, _ := ownershipWorkingResults(t)
+		h.store.fail("MarkDeliveryRan", checkRefusal())
+		if err := h.handle(first); err == nil {
+			t.Fatal("the clean result's ran mark was not refused")
+		}
+		c := h.store.load(h.token)
+		if c.ProviderErrorRun != 0 || c.Pending == nil || c.Pending.ConfirmedAt.IsZero() || c.Pending.Ran {
+			t.Fatalf("setup: zero reset and confirmation did not commit before the refused ran mark: %+v", c)
+		}
+		h.store.fail("MarkDeliveryRan", nil)
+		h.advance(testProbe)
+		h.pluginTurn(1, true, 529)
+		h.store.fail("PutClaim", checkRefusal())
+		s.read = func() (bool, error) { return false, errBoom }
+		if _, err := h.m.PodUpdateTold(h.ctx, testRound); err == nil || h.m.rereadOwed == "" {
+			t.Fatalf("later told mark did not leave unread recovery: %v", err)
+		}
+		h.store.fail("PutClaim", nil)
+		h.must(first)
+		s.read = nil
+		h.advance(2 * testProbe)
+		if c := h.store.load(h.token); c.ProviderErrorRun != 1 {
+			t.Fatalf("replaying the committed zero reset erased the later provider failure: run=%d, want 1", c.ProviderErrorRun)
+		}
+	})
+
+	t.Run("provider-error-superseded-by-clean-reset", func(t *testing.T) {
+		h, s, first, second := ownershipWorkingResults(t)
+		first.Error, first.HTTPStatus = "overloaded", 529
+		committed := false
+		s.full = func(c Claim, d Delivery) error {
+			if !committed && c.ProviderErrorRun == 1 && d.ProviderErrorRetries == 1 {
+				if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+					t.Fatal(err)
+				}
+				committed = true
+			}
+			return errBoom
+		}
+		if err := h.handle(first); !errors.Is(err, errBoom) || !committed {
+			t.Fatalf("the provider result did not lose its committed reply: committed=%t err=%v", committed, err)
+		}
+		s.full = func(c Claim, _ Delivery) error {
+			if c.ProviderErrorRun != 0 {
+				return errBoom
+			}
+			return nil
+		}
+		h.must(second)
+		if c := h.store.load(h.token); c.ProviderErrorRun != 0 || c.Pending == nil ||
+			c.Pending.ProviderErrorRetries != 1 || !c.Pending.Ran || c.Pending.ConfirmedAt.IsZero() {
+			t.Fatalf("the later clean result did not commit the reset and the earlier retry: %+v", c)
+		}
+		s.full = nil
+		h.store.fail("PutClaim", checkRefusal())
+		s.read = func() (bool, error) { return false, errBoom }
+		if _, err := h.m.PodUpdateTold(h.ctx, testRound); err == nil || h.m.rereadOwed == "" {
+			t.Fatalf("later told mark did not leave unread recovery: %v", err)
+		}
+		h.store.fail("PutClaim", nil)
+		h.must(first)
+		s.read = nil
+		h.advance(2 * testProbe)
+		if c := h.store.load(h.token); c.ProviderErrorRun != 0 || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
+			t.Fatalf("the older provider result repeated after its committed clean reset: run=%d pending=%+v", c.ProviderErrorRun, c.Pending)
+		}
+	})
+
+	t.Run("silent-run-capacity", func(t *testing.T) {
+		h := readyHarness(t)
+		h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
+		s := &resultCheckpointStore{memStore: h.store}
+		h.m.deps.Store = s
+		for i := range maxIssuedSends + 1 {
+			sent := h.prompts()[i]
+			takebacks := 0
+			s.delivery = func(Delivery) error {
+				takebacks++
+				if takebacks == 1 {
+					return errBoom
+				}
+				return nil
+			}
+			r := StreamPromptResult{Claim: h.token, DeliveryID: sent.DeliveryID, SendID: sent.SendID,
+				Error: agentRefusal, Outcome: runtime.OutcomeNoTurnRun}
+			if err := h.handle(r); !errors.Is(err, errBoom) {
+				t.Fatalf("result %d returned %v, want its delivery-only takeback error", i, err)
+			}
+			c := h.store.load(h.token)
+			if c.Pending == nil || c.Pending.AnsweredFailures != i+1 || c.Budgets.PromptFailures != 0 {
+				t.Fatalf("result %d did not commit its answer/reset: %+v", i, c)
+			}
+			s.delivery = nil
+			h.observe(runtime.Alive)
+			got := h.prompts()
+			if len(got) != i+2 || got[i+1].SendID == sent.SendID {
+				t.Fatalf("completed origin %d prevented a distinct next send: %+v", i, got)
+			}
+			c = h.store.load(h.token)
+			if c.Pending == nil || len(c.Pending.IssuedSends) > maxIssuedSends ||
+				!slices.ContainsFunc(c.Pending.IssuedSends, func(s IssuedSend) bool { return s.Request == got[i+1].SendID }) {
+				t.Fatalf("the distinct next send after origin %d was not durably bounded: %+v", i, c.Pending)
+			}
+		}
+	})
 }
 
 func TestUncommittedResultNoticesDoNotBorrowLaterOwnership(t *testing.T) {

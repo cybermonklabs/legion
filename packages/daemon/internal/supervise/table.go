@@ -1637,6 +1637,12 @@ func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) erro
 		m.ordinaryResult.receipt.outcome = outcome
 	}
 	a.failed = outcome != runtime.OutcomeAgentBusy
+	if origin := m.ordinaryResult; origin != nil {
+		origin.required |= resultSilence
+		if a.failed && a.issued {
+			origin.required |= resultAnswer
+		}
+	}
 	m.noteSendAnswered(a, false)
 	if m.unansweredPrompt.delivery == r.DeliveryID {
 		m.unansweredPrompt = unansweredSend{}
@@ -2190,10 +2196,13 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) end(ctx context.Context, kind endKind) error {
+	takesResults := m.takesPromptResults(m.Deciding())
 	if err := m.release(ctx); err != nil {
 		return err
 	}
-	m.acceptPromptResults(ctx)
+	if takesResults {
+		m.acceptPromptResults(ctx, false)
+	}
 	return m.ended(ctx, kind, stopMade)
 }
 

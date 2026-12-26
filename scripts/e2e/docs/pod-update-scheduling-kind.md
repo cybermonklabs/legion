@@ -170,7 +170,9 @@ Only after that does P's B end its turn and report settled.
 C must receive its ask within two minutes of `max(openedAt, LastReady)`.
 The fixture selects C from its independent ready-session snapshot before inspecting membership or ask events.
 The head must record C in the round; archived controls must not wait for missing membership, asks or accepted answers.
-Only after delivery and B's settled report may C answer, end its turn and report settled, at least two minutes before the bound.
+On the head, only delivery and B's settled report permit C to answer, end its turn and report settled, at least two minutes before the bound.
+Archived arms end C's independently observed working turn and report as soon as B settles, without waiting for membership, an ask or an accepted answer.
+P's agent attempts its answer independently and records a refusal as a behavioral failure without withholding its end or report.
 The driver verifies that no hold remains from the claims themselves.
 P's decision must come after C's stored answer and settled report, and before its bound.
 
@@ -186,6 +188,7 @@ Q's C launches at an independent wall-clock checkpoint even when P never reaches
 On the fixed checkout P's actual call must already be held.
 Q's C must be ready at least two minutes before its bound, and the head must record it in the round.
 Then B ends and reports; C receives its ask, ends its turn and reports settled but never answers.
+Archived Q settles C independently of membership and delivery, while retaining the missing-ask failure and every deadline observation.
 The driver reads the claims to establish C's missing answer as the sole remaining hold.
 No decision may precede Q's bound.
 A decision is required by bound plus two minutes while both barriers remain blocked.
@@ -207,6 +210,7 @@ The wrapper holds reads of those two issues only and never takes the runtime's p
 Q's A and B are asked and answer; B holds its turn open, as in the main case, so the round cannot end while queued C has no ready session.
 Q's C launches once the wrapper records a held read in flight, must be ready at least two minutes before Q's bound, and then B ends its turn; C ends its turn and reports settled without answering, so it is Q's only hold.
 The fixture selects C independently before reading membership or asks, requires membership on the head, and does not wait for missing membership or asks in archived controls.
+The archived standing arm ends C's observed turn and reports once B settles, without waiting for the ask deadline.
 
 Each of Q's asks must come within two minutes of `max(openedAt, LastReady)`, and Q's decision within two minutes of its bound, judged as in the main case.
 Neither standing issue may be decided in any round, nor get a runtime replacement call, after the failed call that left its record standing, since every read of its act fails and that record stands to the end of the case.
@@ -232,7 +236,7 @@ The script removes its fixture namespace's Sandboxes and claims between cases.
 
 Before an intentional daemon stop in the restart and split cases, each live agent acknowledges an explicit quiet plan after finishing its earlier HTTP posts.
 Only then does the fixture stop the daemon; after boot serves again, it releases that plan.
-Unexpected transport errors and non-2xx responses still fail the stand-in rather than being caught or retried.
+Unexpected transport errors and non-2xx responses fail the stand-in, except that an update-answer refusal is recorded at the control endpoint and permits the planned turn end and report.
 
 Fixed-bound variants observe continuously so an early crossing followed by recovery still fails.
 Each such watch must start before the bound (`watch-before-bound/<variant>`): a watch that starts after it never sees the hold at the bound.
@@ -246,6 +250,8 @@ The physical pod read and subsequent replacement remain real.
 In U, A and B receive their asks when the round opens.
 A answers and reports settled; B reports settled without answering.
 C's independent ready-session snapshot is captured before its membership or ask is inspected.
+The fixture explicitly opens C's turn and independently observes its nonzero start and working state before allowing its answer.
+Its settlement snapshot must retain the same session and turn start, a matching nonzero end and a background report at or after that end.
 After C's timely ask, answer and settled report, the fixture snapshots all claims to establish B's missing answer as the sole hold.
 On the head, C must be ready at least four minutes before U's effective bound, and its answer and settled report must arrive at least two minutes before that bound.
 A fixture that misses either margin is invalid setup, not a product failure.
@@ -260,12 +266,18 @@ No replacement decision or replacement may cross the pause.
 Keep an independently observed real claim in an active turn in the round's pod across pause and resume, through the scheduler decision or its deadline.
 The claim must not be failed, passed over, awaiting a pod or already settled.
 Capture its session, pod, turn and round-opening evidence before pause and after resume, and verify that its turn remains active through that observation window.
+The decision's sole unanswered entry must name that session in `working` state.
+An independently observed turn end at or before the decision fails; a valid replacement may end the turn afterward.
 The active turn prevents completion before the bound but must no longer hold replacement once the round is correctly overdue.
 
 Isolate post-resume launches before they enter a machine decision, through the scheduler decision or its deadline.
 That fixture barrier must hold no machine mutex, walk turn or registered replacement operation and must create no replacement hold.
 Resume while overdue and require the changed scheduling path to reread current claims and holds.
 Once pause is the last applicable hold to clear, require the scheduler's replacement decision within two minutes.
+While the resume request runs separately, the fixture reads the atomic project-pause gate directly.
+The last held sample's read-start and the first clear sample's read-end bound every possible clearance instant independently of the scheduler and HTTP response.
+The decision must be at or after the first clear sample and no later than two minutes after the last held sample.
+An ambiguous bracket is refused rather than extending the window to the response time.
 Record that decision's origin and effective bound beside the independent active-turn observation.
 A launch-path replacement, runtime call or completion alone cannot satisfy the assertion.
 Release fixture barriers after observing the decision or deadline, on either outcome.
@@ -291,7 +303,6 @@ The cases run head-main and head-records first, then the other head cases shorte
 
 - `base`: an archive of exactly `b7563a8277b6f7c0f422231635dc920d5f053ce0`, overlaid with only the current fixture and its three nil-default boot seams, not a scheduler fix.
   Revision-specific adapters change only fixture setup and compile-time interfaces needed for the supported delayed launch; the archived daemon's production scheduling remains unchanged.
-  All archived arms adapt the fixture's supported process-end operation to the archived stop request and retired state, disable archived idle pod release, and use their older claim-write and workspace-reader signatures.
   Runtime wrapper methods keep the archived interface signatures and delegate to that arm's real runtime.
 
 - `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
@@ -318,6 +329,8 @@ Partial must also establish `ok P-answer-margin` and `ok Q-both-barriers`, and m
 `P-call-before-Q` has no positive line, and a later passing Q barrier cannot repair that failed precondition.
 Holdgate must establish `ok watch-before-bound/unread`; a failed or missing watch window cannot qualify its hold-crossing failure.
 Standing must establish `ok setup-margin/SCHED-40`.
+Base and partial also require `ok C-turn-started/<issue>` and `ok C-turn-settled/<issue>` for both `SCHED-1` and `SCHED-2`; standing requires both for `SCHED-40`.
+These independent observations establish C's working turn and matching end/report before the bound, so a fixture-created running-turn hold cannot qualify a control.
 An explicit failure of any setup key required by that arm rejects the control even if it also prints the positive line.
 Base's expected `P-call-before-Q` and `Q-both-barriers` failures remain allowed, as do old controls' `Q-sole-unanswered` and absent-instrumentation failures.
 The unreadable-pod mutant must fail at `hold-crossed/unread`, not at setup or a timeout.

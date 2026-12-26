@@ -80,6 +80,9 @@ func (s *supervision) decideRequestedPodUpdate(ctx, waits context.Context, issue
 		return refusePodUpdate(api.PodUpdateReleased, "the pod update of %s refused: %s", issue, api.ProjectReleaseHeldSentence)
 	}
 	claims, err := s.supervisor.LiveClaims(waits)
+	if err == nil {
+		err = waits.Err()
+	}
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}

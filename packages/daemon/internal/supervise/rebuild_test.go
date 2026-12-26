@@ -388,6 +388,7 @@ var rebuildFields = map[string]string{
 	"unfinishedResults":     "kept: unfinished ordinary results retain their own write progress until an unread replay takes ownership",
 	"ordinaryResult":        "kept: the current ordinary handler's accounting journal, cleared by its caller after the decision returns",
 	"resultIngress":         "kept: published issuance captured by terminal arrivals still waiting for the machine lock",
+	"resultSeq":             "kept: the acceptance order of exact result origins across rebuilds",
 	"resultWorking":         "kept: the current continuation's settlement guard, cleared by its caller after the decision returns",
 	"registeredPods":        built + ": the row's joined with memory's, and no fake process registers in a pod",
 	"claim":                 built,

@@ -549,8 +549,8 @@ func (m *Machine) protectsIssued(s issuedSend) bool {
 	if slices.ContainsFunc(m.resultReceipts, func(r *promptResultReceipt) bool {
 		return r.phase < resultAccounted && matches(r.promptResultIdentity)
 	}) || slices.ContainsFunc(m.unfinishedResults, func(r *promptResultOrigin) bool {
-		return matches(r.receipt.promptResultIdentity)
-	}) || m.ordinaryResult != nil && matches(m.ordinaryResult.receipt.promptResultIdentity) {
+		return r.receipt.holds(m.claim) && r.accountingOwed() && matches(r.receipt.promptResultIdentity)
+	}) || m.ordinaryResult != nil && m.ordinaryResult.accountingOwed() && matches(m.ordinaryResult.receipt.promptResultIdentity) {
 		return true
 	}
 	protected := false

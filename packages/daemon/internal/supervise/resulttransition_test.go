@@ -297,105 +297,154 @@ func TestABusyRejectionSurvivesEverySynchronousRebuildDuringCooldown(t *testing.
 }
 
 func TestAFullHistoryKeepsAnIssuedResultWaitingAcrossTheReread(t *testing.T) {
-	h := readyHarness(t)
-	h.openUpdate(testRound, testReasons)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing, Generation: 7})
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.conn.FailPrompt(promptRefusal(agentRefusal))
-	for range maxIssuedSends - 2 {
-		h.observe(runtime.Alive)
-	}
-	sent := h.wantPrompts(maxIssuedSends)
-	old := sent[1]
-	s := &resultCheckpointStore{memStore: h.store}
-	h.m.deps.Store = s
-	committed := false
-	s.delivery = func(d Delivery) error {
-		if !committed {
-			if err := s.memStore.PutDelivery(h.ctx, h.token, d); err != nil {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("registered-after-cap=%t", late), func(t *testing.T) {
+			h := readyHarness(t)
+			h.openUpdate(testRound, testReasons)
+			h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing, Generation: 7})
+			h.advance(testRPC)
+			h.observe(runtime.Alive)
+			h.advance(testRPC)
+			h.conn.FailPrompt(promptRefusal(agentRefusal))
+			for range maxIssuedSends - 2 {
+				h.observe(runtime.Alive)
+			}
+			sent := h.wantPrompts(maxIssuedSends)
+			old := sent[1]
+			s := &resultCheckpointStore{memStore: h.store}
+			h.m.deps.Store = s
+			committed := false
+			s.delivery = func(d Delivery) error {
+				if !committed {
+					if err := s.memStore.PutDelivery(h.ctx, h.token, d); err != nil {
+						t.Fatal(err)
+					}
+					committed = true
+					return errBoom
+				}
+				return nil
+			}
+			s.full = func(Claim, Delivery) error { return checkRefusal() }
+			s.read = func() (bool, error) { return false, errBoom }
+			if err := h.handle(h.sweepEvent()); err == nil || h.m.rereadOwed == "" {
+				t.Fatalf("lost send-33 record did not leave unread recovery: %v", err)
+			}
+			if c := h.store.load(h.token); !committed || c.Pending == nil || c.Pending.IssuedSends[0].Request != old.SendID || len(h.prompts()) != maxIssuedSends {
+				t.Fatalf("setup: lost record did not leave stored 2..33 and live 1..32: committed=%t pending=%+v", committed, c.Pending)
+			}
+			r := StreamPromptResult{Claim: h.token, DeliveryID: old.DeliveryID, SendID: old.SendID, AgentInvoked: true, Error: "overloaded", HTTPStatus: 529}
+			h.m.mu.Lock()
+			var done <-chan error
+			s.full, s.delivery, s.read = nil, nil, nil
+			if late {
+				published := h.m.view.Load()
+				h.m.reread(h.ctx, "PutClaimAndDelivery")
+				if h.m.issuedAt(old.DeliveryID, old.SendID) >= 0 {
+					t.Fatal("setup: the late arrival's issued identity survived the first cap")
+				}
+				h.m.view.Store(published)
+				done = waitForResultMutex(t, h, r)
+				h.m.publish()
+			} else {
+				done = waitForResultMutex(t, h, r)
+				h.m.reread(h.ctx, "PutClaimAndDelivery")
+			}
+			h.m.unlock()
+			if err := testwait.Receive(t, "the old issued result after the successful reread", done); err != nil {
 				t.Fatal(err)
 			}
-			committed = true
-			return errBoom
-		}
-		return nil
-	}
-	s.full = func(Claim, Delivery) error { return checkRefusal() }
-	s.read = func() (bool, error) { return false, errBoom }
-	if err := h.handle(h.sweepEvent()); err == nil || h.m.rereadOwed == "" {
-		t.Fatalf("lost send-33 record did not leave unread recovery: %v", err)
-	}
-	if c := h.store.load(h.token); !committed || c.Pending == nil || c.Pending.IssuedSends[0].Request != old.SendID || len(h.prompts()) != maxIssuedSends {
-		t.Fatalf("setup: lost record did not leave stored 2..33 and live 1..32: committed=%t pending=%+v", committed, c.Pending)
-	}
-	r := StreamPromptResult{Claim: h.token, DeliveryID: old.DeliveryID, SendID: old.SendID, AgentInvoked: true, Error: "overloaded", HTTPStatus: 529}
-	h.m.mu.Lock()
-	done := waitForResultMutex(t, h, r)
-	s.full, s.delivery, s.read = nil, nil, nil
-	h.m.reread(h.ctx, "PutClaimAndDelivery")
-	h.m.unlock()
-	if err := testwait.Receive(t, "the old issued result after the successful reread", done); err != nil {
-		t.Fatal(err)
-	}
-	h.advance(testProbe)
-	c := h.store.load(h.token)
-	if c.Pending == nil || c.ProviderErrorRun != 1 || c.Pending.ProviderErrorRetries != 1 || c.Budgets.PromptFailures != 0 {
-		t.Fatalf("history capping discarded a valid waiting arrival: run=%d budgets=%+v pending=%+v", c.ProviderErrorRun, c.Budgets, c.Pending)
+			h.advance(testProbe)
+			c := h.store.load(h.token)
+			if c.Pending == nil || c.ProviderErrorRun != 1 || c.Pending.ProviderErrorRetries != 1 || c.Budgets.PromptFailures != 0 {
+				t.Fatalf("history capping discarded a valid waiting arrival: run=%d budgets=%+v pending=%+v", c.ProviderErrorRun, c.Budgets, c.Pending)
+			}
+			if len(c.Pending.IssuedSends) > maxIssuedSends || !slices.ContainsFunc(c.Pending.IssuedSends, func(s IssuedSend) bool {
+				return s.Request == old.SendID && s.ResultApplied
+			}) {
+				t.Fatalf("the admitted result did not retain a bounded durable terminal identity: %+v", c.Pending.IssuedSends)
+			}
+		})
 	}
 }
 
 func TestAFullCheckpointedHistoryNeverTransmitsAnUnrecordedNextSend(t *testing.T) {
-	h := readyHarness(t)
-	h.conn.FailPrompt(promptRefusal(agentRefusal))
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
-	for range maxIssuedSends - 1 {
-		h.observe(runtime.Alive)
-	}
-	sent := h.wantPrompts(maxIssuedSends)
-	h.conn.FailPrompt(nil)
-	h.openUpdate(testRound, testReasons)
-	h.store.fail("PutClaim", checkRefusal())
-	if _, err := h.m.PodUpdateTold(h.ctx, testRound); err == nil {
-		t.Fatal("setup: told mark was not refused")
-	}
-	h.store.fail("PutClaim", nil)
-	for _, send := range sent {
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: send.DeliveryID, SendID: send.SendID, Outcome: runtime.OutcomeNoTurnRun, Error: agentRefusal})
-	}
-	h.advance(0)
-	_ = h.handleQuiet(StreamTurnEnd{Claim: h.token})
-	h.advance(testProbe)
-	got := h.prompts()
-	if len(got) <= maxIssuedSends {
-		t.Fatalf("completed history did not release room for a next send: prompts=%d", len(got))
-	}
-	next := got[len(got)-1]
-	c := h.store.load(h.token)
-	if c.Pending == nil || len(c.Pending.IssuedSends) > maxIssuedSends {
-		t.Fatalf("new sends did not retain bounded durable issuance: %+v", c.Pending)
-	}
-	for _, transmitted := range got[maxIssuedSends:] {
-		if !slices.ContainsFunc(c.Pending.IssuedSends, func(s IssuedSend) bool { return s.Request == transmitted.SendID }) {
-			t.Fatalf("the transmitted send %s has no durable issuance: %+v", transmitted.SendID, c.Pending.IssuedSends)
-		}
-	}
-	h.store.fail("PutClaim", checkRefusal())
-	if _, err := h.m.PodUpdateTold(h.ctx, testRound); err == nil {
-		t.Fatal("setup: the next result did not enter unread recovery")
-	}
-	h.store.fail("PutClaim", nil)
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: next.DeliveryID, SendID: next.SendID, AgentInvoked: true, Error: "overloaded", HTTPStatus: 529})
-	h.advance(0)
-	h.advance(testProbe)
-	if c := h.store.load(h.token); c.ProviderErrorRun != 1 || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
-		t.Fatalf("the next actually issued result was discarded: run=%d pending=%+v", c.ProviderErrorRun, c.Pending)
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("uncommitted-checkpoint=%t", lost), func(t *testing.T) {
+			h := readyHarness(t)
+			h.conn.FailPrompt(promptRefusal(agentRefusal))
+			h.must(RequestDeliver{Claim: h.token, Task: "the task", Generation: 7})
+			for range maxIssuedSends - 1 {
+				h.observe(runtime.Alive)
+			}
+			sent := h.wantPrompts(maxIssuedSends)
+			h.conn.FailPrompt(nil)
+			h.openUpdate(testRound, testReasons)
+			h.store.fail("PutClaim", checkRefusal())
+			if _, err := h.m.PodUpdateTold(h.ctx, testRound); err == nil {
+				t.Fatal("setup: told mark was not refused")
+			}
+			h.store.fail("PutClaim", nil)
+			s := &resultCheckpointStore{memStore: h.store}
+			h.m.deps.Store = s
+			attempts := 0
+			if lost {
+				s.full = func(Claim, Delivery) error {
+					attempts++
+					switch attempts {
+					case 1:
+						return errBoom
+					case 2:
+						return checkRefusal()
+					}
+					return nil
+				}
+			}
+			for _, send := range sent {
+				h.must(StreamPromptResult{Claim: h.token, DeliveryID: send.DeliveryID, SendID: send.SendID, Outcome: runtime.OutcomeNoTurnRun, Error: agentRefusal})
+			}
+			h.advance(0)
+			if lost {
+				h.advance(2 * testProbe)
+				c := h.store.load(h.token)
+				if attempts < 3 || c.Pending == nil || !slices.ContainsFunc(c.Pending.IssuedSends, func(s IssuedSend) bool {
+					return s.Request == sent[len(sent)-1].SendID && s.ResultApplied
+				}) {
+					t.Fatalf("unchanged answered accounting substituted for the raw keyed terminal mark: attempts=%d pending=%+v", attempts, c.Pending)
+				}
+			}
+			_ = h.handleQuiet(StreamTurnEnd{Claim: h.token})
+			h.advance(testProbe)
+			got := h.prompts()
+			if len(got) <= maxIssuedSends {
+				t.Fatalf("completed history did not release room for a next send: prompts=%d", len(got))
+			}
+			next := got[len(got)-1]
+			c := h.store.load(h.token)
+			if c.Pending == nil || len(c.Pending.IssuedSends) > maxIssuedSends {
+				t.Fatalf("new sends did not retain bounded durable issuance: %+v", c.Pending)
+			}
+			for _, transmitted := range got[maxIssuedSends:] {
+				if !slices.ContainsFunc(c.Pending.IssuedSends, func(s IssuedSend) bool { return s.Request == transmitted.SendID }) {
+					t.Fatalf("the transmitted send %s has no durable issuance: %+v", transmitted.SendID, c.Pending.IssuedSends)
+				}
+			}
+			h.store.fail("PutClaim", checkRefusal())
+			if _, err := h.m.PodUpdateTold(h.ctx, testRound); err == nil {
+				t.Fatal("setup: the next result did not enter unread recovery")
+			}
+			h.store.fail("PutClaim", nil)
+			h.must(StreamPromptResult{Claim: h.token, DeliveryID: next.DeliveryID, SendID: next.SendID, AgentInvoked: true, Error: "overloaded", HTTPStatus: 529})
+			h.advance(0)
+			h.advance(testProbe)
+			if c := h.store.load(h.token); c.ProviderErrorRun != 1 || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
+				t.Fatalf("the next actually issued result was discarded: run=%d pending=%+v", c.ProviderErrorRun, c.Pending)
+			}
+		})
 	}
 }
 
 func TestARequestEndOwnsAResultOnlyAfterItsRuntimeActionSucceeds(t *testing.T) {
-	for _, action := range []string{"accepted", "runtime-refused", "pause-ended", "turn-kept"} {
+	for _, action := range []string{"accepted", "runtime-refused", "pause-ended", "pause-ends-during-stop", "turn-kept"} {
 		t.Run(action, func(t *testing.T) {
 			h, s, r := resultRecoveryHarness(t)
 			if action == "turn-kept" {
@@ -410,12 +459,36 @@ func TestARequestEndOwnsAResultOnlyAfterItsRuntimeActionSucceeds(t *testing.T) {
 			h.must(r)
 			h.advance(0)
 			s.full = nil
+			defer func() { h.m.deps.Runtime = h.rt }()
 			request := RequestEnd{Claim: h.token, Reason: "the workflow ended", ProjectRelease: true}
 			switch action {
 			case "runtime-refused":
 				h.rt.FailStop(errBoom)
 			case "pause-ended":
 				request.Pause = 7
+			}
+			if action == "pause-ends-during-stop" {
+				flag := &pauseFlag{}
+				flag.set(7)
+				h.m.deps.Paused = flag.Paused
+				request.Pause = 7
+				gate := &gatedRuntime{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
+				h.m.deps.Runtime = gate
+				done := make(chan error, 1)
+				go func() { done <- h.m.Handle(h.ctx, request) }()
+				testwait.Receive(t, "the validated pause's Stop", gate.entered)
+				flag.set(0)
+				close(gate.release)
+				if err := testwait.Receive(t, "the stop after the pause ended", done); err != nil && !errors.Is(err, errWritesWait) {
+					t.Fatal(err)
+				}
+				h.advance(2 * testProbe)
+				c := h.store.load(h.token)
+				if c.State != StateQueued || c.Pending == nil || c.ProviderErrorRun != 1 || c.Budgets.PromptFailures != 0 ||
+					c.FailureCause != "" || len(h.prompts()) != 3 {
+					t.Fatalf("the pause that ended during Stop lost its accepted accounting or ran its continuation: %+v", c)
+				}
+				return
 			}
 			err := h.handle(request)
 			if action == "accepted" {
@@ -440,34 +513,107 @@ func TestARequestEndOwnsAResultOnlyAfterItsRuntimeActionSucceeds(t *testing.T) {
 }
 
 func TestARequestEndDurablyInterruptsACommittedConfirmationBeforeStopping(t *testing.T) {
-	h, s, r := resultRecoveryHarness(t)
-	c := h.store.load(h.token)
-	c.State = StateWorking
-	if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
-		t.Fatal(err)
+	for _, unknown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unknown-confirmation=%t", unknown), func(t *testing.T) {
+			h, s, r := resultRecoveryHarness(t)
+			c := h.store.load(h.token)
+			c.State = StateWorking
+			if _, err := h.store.PutClaim(h.ctx, StoredClaim(c)); err != nil {
+				t.Fatal(err)
+			}
+			r.AgentInvoked, r.Error, r.Status = true, "", shimwire.PromptStatusCompleted
+			confirmed := 0
+			h.m.deps.TaskConfirmed = func(Claim) { confirmed++ }
+			h.must(r)
+			if unknown {
+				s.full = func(c Claim, d Delivery) error {
+					if _, err := s.memStore.PutClaimAndDelivery(h.ctx, c, d); err != nil {
+						t.Fatal(err)
+					}
+					return errors.Join(pg.ErrCommitOutcomeUnknown, errBoom)
+				}
+			}
+			h.advance(0)
+			if c := h.store.load(h.token); c.Pending == nil || c.Pending.ConfirmedAt.IsZero() || !c.Pending.Ran || confirmed != 0 {
+				t.Fatalf("setup: committed confirmation did not precede its callback: told=%d pending=%+v", confirmed, c.Pending)
+			}
+			stops := len(h.calls("Stop"))
+			s.full = func(Claim, Delivery) error { return checkRefusal() }
+			s.delivery = func(Delivery) error { return checkRefusal() }
+			request := RequestEnd{Claim: h.token, Reason: "the release bound passed", CutsTurn: true, ProjectRelease: true}
+			if err := h.handle(request); err == nil {
+				t.Fatal("the refused durable interruption answered success")
+			}
+			if len(h.calls("Stop")) != stops || h.store.load(h.token).Pending.ConfirmedAt.IsZero() {
+				t.Fatal("RequestEnd stopped the runtime before taking back the committed or uncertain confirmation")
+			}
+			s.full, s.delivery = nil, nil
+			h.must(request)
+			c = h.store.load(h.token)
+			if c.State != StateQueued || c.Pending == nil || !c.Pending.Interrupted || !c.Pending.ConfirmedAt.IsZero() || confirmed != 0 {
+				t.Fatalf("accepted cut did not retain its durable interruption without the old callback: told=%d claim=%+v pending=%+v", confirmed, c, c.Pending)
+			}
+		})
 	}
-	r.AgentInvoked, r.Error, r.Status = true, "", shimwire.PromptStatusCompleted
-	confirmed := 0
-	h.m.deps.TaskConfirmed = func(Claim) { confirmed++ }
-	h.must(r)
-	h.advance(0)
-	if c := h.store.load(h.token); c.Pending == nil || c.Pending.ConfirmedAt.IsZero() || !c.Pending.Ran || confirmed != 0 {
-		t.Fatalf("setup: committed confirmation did not precede its callback: told=%d pending=%+v", confirmed, c.Pending)
-	}
-	stops := len(h.calls("Stop"))
-	s.full = func(Claim, Delivery) error { return checkRefusal() }
-	s.delivery = func(Delivery) error { return checkRefusal() }
-	request := RequestEnd{Claim: h.token, Reason: "the release bound passed", CutsTurn: true, ProjectRelease: true}
-	if err := h.handle(request); err == nil {
-		t.Fatal("the refused durable interruption answered success")
-	}
-	if len(h.calls("Stop")) != stops || h.store.load(h.token).Pending.ConfirmedAt.IsZero() {
-		t.Fatal("RequestEnd stopped the runtime before taking back the committed confirmation")
-	}
-	s.full, s.delivery = nil, nil
-	h.must(request)
-	c = h.store.load(h.token)
-	if c.State != StateQueued || c.Pending == nil || !c.Pending.Interrupted || !c.Pending.ConfirmedAt.IsZero() || confirmed != 0 {
-		t.Fatalf("accepted cut did not retain its durable interruption without the old callback: told=%d claim=%+v pending=%+v", confirmed, c, c.Pending)
+}
+
+func TestARequestEndCutKeepsReceivedCleanAccountingWithoutReconfirmation(t *testing.T) {
+	for _, earlier := range []bool{false, true} {
+		for _, refusedEnd := range []bool{false, true} {
+			t.Run(fmt.Sprintf("earlier-confirmation=%t/refused-end=%t", earlier, refusedEnd), func(t *testing.T) {
+				h, s, r := resultRecoveryHarness(t)
+				c := h.store.load(h.token)
+				c.State = StateWorking
+				if earlier {
+					c.Pending.ConfirmedAt = h.clock.Now()
+				}
+				if _, err := h.store.PutClaimAndDelivery(h.ctx, StoredClaim(c), *c.Pending); err != nil {
+					t.Fatal(err)
+				}
+				r.AgentInvoked, r.Error, r.Status = true, "", shimwire.PromptStatusCompleted
+				told := 0
+				h.m.deps.TaskConfirmed = func(Claim) { told++ }
+				s.full = func(Claim, Delivery) error { return checkRefusal() }
+				h.must(r)
+				h.advance(0)
+				s.full = func(c Claim, d Delivery) error {
+					marked := slices.ContainsFunc(d.IssuedSends, func(send IssuedSend) bool {
+						return send.Request == r.SendID && send.ResultApplied
+					})
+					if refusedEnd && d.Interrupted && marked && c.Budgets.PromptFailures == 0 {
+						return checkRefusal()
+					}
+					return nil
+				}
+				end := RequestEnd{Claim: h.token, CutsTurn: true, ProjectRelease: true}
+				err := h.handle(end)
+				if refusedEnd {
+					if err == nil {
+						t.Fatal("the accepted end's accounting write was not refused")
+					}
+					s.full = nil
+					h.advance(2 * testProbe)
+					h.must(end)
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				c = h.store.load(h.token)
+				if c.State != StateQueued || c.Pending == nil || !c.Pending.Interrupted || !c.Pending.ConfirmedAt.IsZero() ||
+					c.Pending.Ran || c.Budgets.PromptFailures != 0 || told != 0 ||
+					!slices.ContainsFunc(c.Pending.IssuedSends, func(send IssuedSend) bool {
+						return send.Request == r.SendID && send.ResultApplied
+					}) {
+					t.Fatalf("the cut's clean result confirmed the interrupted task again: told=%d claim=%+v pending=%+v", told, c, c.Pending)
+				}
+				h.advance(2 * testProbe)
+				h.restart()
+				h.must(RequestSpawn{Claim: h.token})
+				h.reach(StateReady)
+				got := h.prompts()
+				if len(got) != 4 || got[3].DeliveryID != r.DeliveryID || got[3].SendID == r.SendID {
+					t.Fatalf("the interrupted clean result was retired instead of sent again: %+v", got)
+				}
+			})
+		}
 	}
 }

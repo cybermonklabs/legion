@@ -105,6 +105,7 @@ Each image version must name its arm's revision.
 Every referenced artifact must exist and match its SHA-256, and retained status and executable-hash files must match their receipt fields.
 
 A head case requires status zero, its own Go test's `--- PASS: <test> (` at line start with an optional leading `\x16`, and `IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime`.
+`head-pause` must also retain one `DECISION-TIMES` row that passes the report's clearance-bracket, independent active-turn and scheduler-boundary checks.
 A control requires a nonzero status, `OBSERVATIONS-COMPLETE`, the same image-probe marker, and every named behavioral failure for its arm.
 Base and partial require Q's bound observation and a missing or late first C enqueue and decision failure; base also requires P's missing or late first C enqueue and pre-bound decision failure.
 Both require `ok setup-margin/SCHED-1` and `ok setup-margin/SCHED-2`.
@@ -114,6 +115,8 @@ A later passing Q barrier does not excuse either failed P precondition.
 Holdgate requires the unreadable-pod hold-crossing failure and `ok watch-before-bound/unread`, with no failed watch-window setup.
 Standing requires C's ask and Q's decision failures beyond thirty seconds.
 Standing also requires `ok setup-margin/SCHED-40`.
+Base and partial require `ok C-turn-started/<issue>` and `ok C-turn-settled/<issue>` for `SCHED-1` and `SCHED-2`; standing requires them for `SCHED-40`.
+The matching turn must end and its report settle before the bound, independently of membership, delivery or an accepted answer.
 Each required setup key must have its exact positive line and no `FAIL <key>:` line, even if `OBSERVATIONS-COMPLETE` and all expected behavioral failures are present.
 Base's expected `FAIL P-call-before-Q:` and `FAIL Q-both-barriers:` remain allowed.
 Old controls may also fail `Q-sole-unanswered` and instrumentation checks that their daemon source does not implement.
@@ -150,6 +153,9 @@ It checks malformed non-report cohorts, a gone cohort relabeled as pause, failed
 It exercises U C's missing ask despite B's unanswered hold, preserves C's pre-answer eligibility after its later answer and report, and rejects an early U decision while B is the sole hold.
 Missing readiness or bound evidence stays inconclusive; later completion neither excuses a missing due decision nor invalidates a timely decision.
 Controls require C's later answer and settlement and B's sole unanswered-hold evidence; recombination refuses a combined cohort that drops those retained snapshots.
+The test changes C's working observation, turn identity, zero or reversed start/end and report time independently and requires the report controls and receipts to refuse each otherwise valid input.
+Pause refusals change the independent post-resume witness, decision state/session, pre-decision end or clearance bracket while keeping the surrounding successful case.
+The pause report, case validator, receipt writer and verifier reject each such input; an end caused by replacement after the decision remains valid.
 It changes the configured image independently for every report and non-report cohort, recomputes artifact hashes, and requires both verification and the writer to refuse the evidence.
 Its live CLI, writer and offline controls distinguish missing and late first enqueues from timely duplicates, including a timely first row followed by a late second row.
 The report CLI is exercised with the captured synthetic combination, a missing C enqueue, missing readiness and malformed JSON; the expected exit statuses are zero, one, two and one.

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A `legion claims` from before the claim words reads the daemon's operator claim answers again:
+  a caller that states no contract, or one below the claim words, is served each claim's stored
+  state and no `inTurn`, the shape it decodes strictly. `legion` now states its own contract on
+  every operator request, so it is served the claim word and `inTurn` (daemon API entry
+  20261226074928, operator-claim-compatibility).
+time: 2026-12-26T07:45:00Z
+custom:
+    Issue: pr8914
