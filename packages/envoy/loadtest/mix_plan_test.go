@@ -380,22 +380,38 @@ func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 	}
 }
 
-func workflowIssues(t *testing.T, ctx context.Context, database *store.Store, runs int) map[string]string {
+func workflowIssues(t *testing.T, ctx context.Context, database *store.Store, s *mixSetup, runs int) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `select id::text, attributes->>'issue' from workflow_nodes where kind in ('plan', 'step')`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	issueOf := map[string]string{}
+	var originals []string
 	var id, issue string
 	if _, err := pgx.ForEachRow(rows, []any{&id, &issue}, func() error {
 		issueOf[id] = issue
-		for run := range runs {
-			issueOf[mixRunID(id, 1, run)] = issue
+		project, number, err := splitIssueKey(issue)
+		if err != nil {
+			return err
+		}
+		if number <= s.spans[project] {
+			originals = append(originals, id)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	for _, id := range originals {
+		for replica := range max(1, s.copy.Multiple) {
+			issue, held := issueOf[copyReplicaID(id, replica)]
+			if !held {
+				continue
+			}
+			for run := range runs {
+				issueOf[copyReplicaID(mixRunID(id, 1, run), replica)] = issue
+			}
+		}
 	}
 	return issueOf
 }
@@ -446,7 +462,6 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	if held != copies*len(keys)*3 {
 		t.Fatalf("the copy holds %d workflow records, want %d plans, steps and retros across all replicas", held, copies*len(keys)*3)
 	}
-	issueOf := workflowIssues(t, ctx, database, 600)
 	others := slices.Clone(keys)
 	slices.Reverse(others)
 	write := func(method, route string, ids []string) mixRoute {
@@ -462,6 +477,7 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	rec := copyRecord{Multiple: copies, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}}}
 	s := planAsTheRunDoes(t, database, doc, rec)
 	s.opt.phaseCopies = copies
+	issueOf := workflowIssues(t, ctx, database, s, 600)
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	sent := map[string]int{}
 	replicas := map[string]bool{}
@@ -740,7 +756,7 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(5, 11))
 	sent := map[string]int{}
-	issueOf := workflowIssues(t, ctx, database, 300)
+	issueOf := workflowIssues(t, ctx, database, s, 300)
 	for range 240 {
 		req, ok := d.draw(r)
 		if !ok {
