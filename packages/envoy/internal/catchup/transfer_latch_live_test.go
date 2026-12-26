@@ -3,16 +3,21 @@
 package catchup_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -68,6 +73,7 @@ func TestATransferKeyAtAnotherPlaceThanTheChainsActivatesNothing(t *testing.T) {
 			key := g.key(native.TransferActivated, transferID, "")
 			key.Commit.Transition.Place = place
 			g.put(key)
+			release := g.holdConfirmingReads()
 			began := time.Now()
 			c, answer := g.register(1, nil)
 			g.ordinary(c, answer)
@@ -79,133 +85,262 @@ func TestATransferKeyAtAnotherPlaceThanTheChainsActivatesNothing(t *testing.T) {
 				t.Errorf("the registration logged %d errors naming the session, want none\n%s", n, g.logs)
 			}
 			latchIs(t, r, "the registration under an activated key at another place", rigSession, latch)
-			g.counted(reads, began, [3]int64{1, 0, 1}, 0)
+			release()
+			g.counted(reads, began, [3]int64{1, 0, 1}, 0, catchup.KeySightingReadFailed)
 		})
 	}
 }
 
 type droppedLatch struct {
-	r            *rig
-	a            *replica
-	g            *gate
-	reads        *sightingReads
-	logs         *logLines
-	hostA, hostB *contextClient
-	transferID   string
-	latch        *listenerwire.CatchupSlotLatch
+	r          *rig
+	a          *replica
+	g          *gate
+	reads      *sightingReads
+	logs       *logLines
+	hostA      *contextClient
+	transferID string
+	latch      *listenerwire.CatchupSlotLatch
 }
 
 func dropActivationLatch(t *testing.T) droppedLatch {
 	t.Helper()
+	return dropActivationLatchWith(t, catchup.Hooks{})
+}
+
+func dropActivationLatchWith(t *testing.T, hooks catchup.Hooks) droppedLatch {
+	t.Helper()
 	r := newRig(t, rigConfig{})
-	g, reads := startSightings(t, r, 0)
+	g, reads := startSightingsWith(t, r, 0, replicaConfig{hooks: hooks})
 	transferID := id.New()
 	history := moved(t, transferID)
 	g.histories.Set(rigSession, history)
-	d := droppedLatch{r: r, a: g.a, g: g, reads: reads, logs: g.logs, hostA: r.contextOf(1, rigSession, 0), hostB: r.contextOf(1, rigSession, 1), transferID: transferID,
+	d := droppedLatch{r: r, a: g.a, g: g, reads: reads, logs: g.logs, hostA: r.contextOf(1, rigSession, 0), transferID: transferID,
 		latch: &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place}}
 	open := g.put(g.key(native.TransferOpen, transferID, ""))
+	snapshot := snapshotBucket(t, r)
 	activation, _ := d.hostA.admit(d.hostA.registerRequest(betaTopic))
 	g.activation(d.hostA, activation, open)
-	latchIs(t, r, "the activation's slot batch", rigSession, d.latch)
 	g.keyState = native.TransferActivated
 	g.put(g.key(native.TransferActivated, transferID, ""))
-	ordinary, _ := d.hostB.admit(d.hostB.registerRequest(betaTopic))
-	admitted(t, "host B's registration beside the standing latch", ordinary)
-	if n := counter(t, d.a.service, catchup.TransferLatchWrittenBackSeries); n != 0 {
-		t.Fatalf("host B's registration beside the standing latch counted %d write-backs, want none", n)
-	}
-	slots, revision := slotRecord(t, r, rigSession)
-	slots.Latch = nil
-	body, err := listenerwire.EncodeCatchup(slots)
-	if err != nil {
-		t.Fatal(err)
-	}
-	slotKey, err := native.ContextSlotKey(rigSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.writer.WriteKey(slotKey, body, revision)
-	h := r.writer.Head(d.hostA.sid, d.hostA.ctx)
-	lost := *h.Value
-	lost.Lost = listenerwire.CatchupLostKept
-	r.writer.Landed(d.hostA.sid, d.hostA.ctx, r.writer.WriteHead(d.hostA.sid, d.hostA.ctx, lost, h.Revision))
+	restoreBucketFrom(t, r, d.hostA, snapshot)
+	landSync(t, r)
 	latchIs(t, r, "the restore", rigSession, nil)
+	if h := r.writer.Head(d.hostA.sid, d.hostA.ctx); h.Value == nil || h.Value.Lost != listenerwire.CatchupLostKept {
+		t.Fatalf("the restore left host A's head %+v, want the replaced bucket's with lost %s", h, listenerwire.CatchupLostKept)
+	}
 	return d
 }
 
-// The R2 schedule with V2c's repair: host A's context activates the moved session's transfer T1,
-// the transfer key turns activated and host B's context registers ordinary beside it. A restore
-// then drops the session's activation latch from its slot record and marks A's context lost. A's
-// next registration commits, and its batch writes the latch back from the activated key, T1 at the
-// move's place, counted once in envoy_catchup_transfer_latch_written_back_total and logged as an
-// error naming the session and T1; B's flagged tail check then names T1 in session_transfer. B's
-// own registration, which found the latch standing, wrote nothing back.
-func TestARegistrationAfterARestoreWritesBackTheActivationLatch(t *testing.T) {
-	d := dropActivationLatch(t)
-	again, _ := d.hostA.admit(d.hostA.registerRequest(betaTopic))
-	admitted(t, "host A's registration after the restore", again)
-	latchIs(t, d.r, "host A's registration after the restore", rigSession, d.latch)
-	if n := counter(t, d.a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
-		t.Errorf("host A's registration after the restore counted %d write-backs, want one", n)
-	}
-	if n := d.logs.errorsNaming(rigSession); n != 1 {
-		t.Errorf("the replica logged %d errors naming the session, want the write-back's one\n%s", n, d.logs)
-	}
-	tail := registeredTail(t, "host B's flagged tail check after the write-back", requestTail(t, d.hostB, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)}))
-	if tail.Registration.SessionTransfer != d.transferID {
-		t.Errorf("host B's flagged tail check after the write-back answered session_transfer %q, want %s", tail.Registration.SessionTransfer, d.transferID)
+func dropActivationLatchWithholdingACommit(t *testing.T) (d droppedLatch, withhold func() <-chan *testnats.Withheld) {
+	t.Helper()
+	var head atomic.Pointer[string]
+	withheld := make(chan *testnats.Withheld, 1)
+	d = dropActivationLatchWith(t, catchup.Hooks{BucketSending: func(ctx context.Context, subject string, batch bool) error {
+		commit := head.Load()
+		if !batch || commit == nil || subject != *commit || !head.CompareAndSwap(commit, nil) {
+			return nil
+		}
+		stream, err := d.r.js.Stream(ctx, catchuptest.ContextRecordsStream)
+		if err != nil {
+			return err
+		}
+		withheld <- d.a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, stream.CachedInfo().State.LastSeq+2)
+		return nil
+	}})
+	return d, func() <-chan *testnats.Withheld {
+		commit := catchuptest.HeadKey(t, d.hostA.sid, d.hostA.ctx)
+		head.Store(&commit)
+		return withheld
 	}
 }
 
-// A write-back whose commit's answer is lost on a live connection is counted too: in the R2
-// schedule, host A's registration after the restore, following the topics its activation stored,
-// so its batch is the first write after the challenge it acknowledges, has the acknowledgement of
-// that batch, which writes the latch back, withheld on A's pinned connection past the attempt's
-// wait, while the connection stays up, so the batch answers bus.ErrUnacknowledged. The
-// registration's next attempt finds its commit registered and sends no batch, and the registration
-// is admitted: the pinned client is the one before, the slot record holds T1's latch, the counter
-// reads 1 and one error names the session.
-func TestALatchWriteBackWhoseCommitAnswerIsLostIsCounted(t *testing.T) {
+func (d droppedLatch) writtenBackOnce(t *testing.T, what string) {
+	t.Helper()
+	latchIs(t, d.r, what, rigSession, d.latch)
+	if n := counter(t, d.a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
+		t.Errorf("%s: the replica counted %d write-backs, want one", what, n)
+	}
+	lines := d.logs.naming("ERROR", rigSession)
+	if len(lines) != 1 || lines[0]["transfer_id"] != d.latch.Transfer || lines[0]["place"] != float64(d.latch.Place) {
+		t.Errorf("%s: the replica logged the errors %v naming the session, want the write-back's one, of %+v", what, lines, d.latch)
+	}
+}
+
+func (d droppedLatch) wroteNoneBack(t *testing.T, what string) {
+	t.Helper()
+	latchIs(t, d.r, what, rigSession, nil)
+	if n := counter(t, d.a.service, catchup.TransferLatchWrittenBackSeries); n != 0 {
+		t.Errorf("%s: the replica counted %d write-backs, want none", what, n)
+	}
+	if n := d.logs.errorsNaming(rigSession); n != 0 {
+		t.Errorf("%s: the replica logged %d errors naming the session, want none\n%s", what, n, d.logs)
+	}
+}
+
+func (d droppedLatch) restoredChallenge(t *testing.T, place uint64) listenerwire.CatchupTailChallenge {
+	t.Helper()
+	got := flaggedChallenge(t, d.hostA, native.ContextChallengeUnknown)
+	if got.SessionTransfer != d.transferID || !at(got.SessionPlace, place) || got.Restored == nil || !*got.Restored {
+		raw, _ := json.Marshal(got)
+		t.Errorf("host A's flagged challenge after the restore is %s, want session_transfer %s at session_place %d and restored", raw, d.transferID, place)
+	}
+	return got
+}
+
+// The latch write-back's first run, on two hosts of a moved session, A and B. A activates the
+// session's transfer T1 on context C0 and T1's key turns activated; then envoy_context_records alone
+// is restored to before the activation, its pre-restore sync completed, so the slot record holds no
+// latch and C0's head is lost. A's registration of C0 with no acknowledges is answered C0's challenge
+// and writes nothing but the session's read fence; A's flagged tail check of C0 answers the restored
+// challenge, T1 and its place from the key; neither writes a latch back. A's registration that
+// acknowledges it commits, and its batch writes the latch back from the key, counted once in
+// envoy_catchup_transfer_latch_written_back_total and logged as one error that names the session, T1
+// and its place. B's flagged tail check of C0 then names T1 and its place from the latch, and B's
+// registration of C1, which finds the latch, commits with no second count and no second error.
+func TestARegistrationAfterARestoreWritesBackTheActivationLatch(t *testing.T) {
 	d := dropActivationLatch(t)
-	request := d.hostA.registerRequest(transferFollowed...)
+	request := d.hostA.registerRequest(betaTopic)
+	revision, before := headRevision(t, d.r, d.hostA), d.r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	challenged(t, "host A's registration of C0 with no acknowledges after the restore", d.hostA.registerWith(request))
+	if now := headRevision(t, d.r, d.hostA); now != revision {
+		t.Errorf("host A's registration of C0 with no acknowledges moved its head from %d to %d", revision, now)
+	}
+	onlyLandingSyncs(t, d.r, "host A's registration of C0 with no acknowledges", before, fenceSubject(t, rigSession))
+	d.wroteNoneBack(t, "host A's registration of C0 with no acknowledges")
+	challenge := d.restoredChallenge(t, d.latch.Place)
+	d.wroteNoneBack(t, "host A's restored challenge")
+	admitted(t, "host A's registration of C0 after the restore", d.hostA.registerWith(acknowledging(request, challenge.Challenge)))
+	d.writtenBackOnce(t, "host A's registration of C0 after the restore")
+
+	hostB := d.r.contextOf(2, rigSession, 0)
+	tail := registeredTail(t, "host B's flagged tail check of C0", requestTail(t, hostB, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)}))
+	if tail.Registration.SessionTransfer != d.latch.Transfer || !at(tail.Registration.SessionPlace, d.latch.Place) {
+		t.Errorf("host B's flagged tail check of C0 answered session_transfer %q at session_place %s, want the latch %+v", tail.Registration.SessionTransfer, jsonText(t, tail.Registration.SessionPlace), d.latch)
+	}
+	c1 := d.r.contextOf(2, rigSession, 1)
+	ordinary, _ := c1.admit(c1.registerRequest(betaTopic))
+	ordinaryRegistration(t, d.r, c1, "host B's registration of C1 beside the latch", ordinary)
+	d.writtenBackOnce(t, "host B's registration of C1 beside the latch")
+}
+
+// The latch write-back's third run: host A's acknowledged registration of its context after the
+// restore sends the batch that writes the latch back, the bucket's stream stores it, and A's
+// replica's pinned connection ends before the stream's answer reaches it. The registration answers
+// unavailable, the slot record holds T1's latch, and the write-back is counted once with one error.
+// Once the connection may be dialled again, A's registration sent again finds its change registered
+// and the latch written: the slot record keeps its revision, and nothing more is counted or logged.
+func TestLatchWriteBackThirdRunAnEndedConnectionCountsOnce(t *testing.T) {
+	d, withhold := dropActivationLatchWithholdingACommit(t)
+	request := acknowledging(d.hostA.registerRequest(betaTopic), d.restoredChallenge(t, d.latch.Place).Challenge)
+	withheld := withhold()
+	answers := askContextAsync[listenerwire.CatchupRegisterResult](d.hostA, listenerwire.CatchupVerbRegister, encode(t, request))
+	commit := testwait.Receive(t, "host A's registration to send its commit batch", withheld)
+	t.Cleanup(commit.Release)
+	testwait.Receive(t, "the stream's answer to the commit batch", commit.Held())
+	d.a.pinned.Cut()
+	ended := testwait.Receive(t, "the answer to host A's registration once its pinned connection ended", answers)
+	if ended.err != nil || ended.answer.Refusal == nil || ended.answer.Refusal.Refused != native.ContextRefusalUnavailable {
+		raw, _ := json.Marshal(ended.answer)
+		t.Fatalf("host A's registration whose pinned connection ended with its commit in flight was answered %s (%v), want unavailable", raw, ended.err)
+	}
+	d.writtenBackOnce(t, "the commit whose connection ended")
+	_, landed := slotRecord(t, d.r, rigSession)
+	d.a.pinned.Restore()
+	testwait.Until(t, "host A's registration sent again once its pinned connection may be dialled", func() (string, bool) {
+		again, _ := d.hostA.admit(retryOf(request))
+		raw, _ := json.Marshal(again)
+		return string(raw), again.Result != nil
+	})
+	if _, revision := slotRecord(t, d.r, rigSession); revision != landed {
+		t.Errorf("host A's registration sent again wrote the slot record at %d, want it as the commit whose connection ended left it at %d", revision, landed)
+	}
+	d.writtenBackOnce(t, "host A's registration sent again")
+}
+
+// The latch write-back's sixth run: a write-back whose commit's answer is lost on a live connection
+// is counted too. Host A's acknowledged registration of its context after the restore has the
+// acknowledgement of its commit batch, which writes the latch back, withheld on its replica's pinned
+// connection past the attempt's wait, while the connection stays up, so the batch answers
+// bus.ErrUnacknowledged. The registration's next attempt finds its change registered and sends no
+// batch, and the registration is admitted: the pinned client is the one before, the slot record
+// holds T1's latch, the counter reads 1 and one error names the session, T1 and its place.
+func TestALatchWriteBackWhoseCommitAnswerIsLostIsCounted(t *testing.T) {
+	d, withhold := dropActivationLatchWithholdingACommit(t)
+	request := acknowledging(d.hostA.registerRequest(betaTopic), d.restoredChallenge(t, d.latch.Place).Challenge)
+	pinned := catchup.PinnedClientForTest(d.a.service)
+	withheld := withhold()
+	admitted(t, "host A's registration whose commit answer was dropped", d.hostA.registerWith(request))
+	if now := catchup.PinnedClientForTest(d.a.service); now != pinned || !now.Connected() {
+		t.Fatal("the replica's pinned connection ended while the commit's answer was withheld, so the answer was not lost on a live connection")
+	}
+	dropped := testwait.Receive(t, "host A's registration to send its commit batch", withheld)
+	t.Cleanup(dropped.Release)
+	select {
+	case <-dropped.Held():
+	default:
+		t.Fatal("the acknowledgement of the commit batch was not held back, so nothing was dropped")
+	}
+	d.writtenBackOnce(t, "host A's registration whose commit answer was dropped")
+}
+
+// A write-back batch that the server refuses counts no write-back, though the read again after it
+// fails (R2: "each write-back batch that catch-up attempts adds one unless an answer of the server
+// refuses it"): in the R2 schedule, host A's acknowledged registration after the restore has its
+// commit batch, which would write the latch back, refused busy at its send, and its pinned
+// connection is cut there, so its read of the head again after the busy wait fails. The
+// registration answers unavailable, the counter reads 0, no error names the session and the slot
+// record holds no latch. Once the connection may be dialled again, the registration sent again
+// writes the latch back, counted once with one error.
+func TestALatchWriteBackRefusedBusyIsNotCountedWhenItsReadAgainFails(t *testing.T) {
+	var watched atomic.Pointer[string]
+	var cut atomic.Pointer[func()]
+	var refused atomic.Int64
+	d := dropActivationLatchWith(t, catchup.Hooks{BucketSending: func(_ context.Context, subject string, batch bool) error {
+		if head := watched.Load(); !batch || head == nil || subject != *head || refused.Add(1) != 1 {
+			return nil
+		}
+		(*cut.Load())()
+		return bus.ErrBatchBusy
+	}})
+	cutPinned := d.a.pinned.Cut
+	cut.Store(&cutPinned)
+	request := d.hostA.registerRequest(betaTopic)
 	first := d.hostA.registerWith(request)
 	if first.Challenge == nil {
 		raw, _ := json.Marshal(first)
 		t.Fatalf("host A's first registration after the restore was answered %s, want the lost head's challenge", raw)
 	}
 	request = acknowledging(request, first.Challenge.Challenge)
-	commit := d.r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq + 2
-	pinned := catchup.PinnedClientForTest(d.a.service)
-	dropped := d.a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, commit)
-	t.Cleanup(dropped.Release)
-	admitted(t, "host A's registration whose commit answer was dropped", d.hostA.registerWith(request))
-	if now := catchup.PinnedClientForTest(d.a.service); now != pinned || !now.Connected() {
-		t.Fatal("the replica's pinned connection ended while the commit's answer was withheld, so the answer was not lost on a live connection")
+	head := catchuptest.HeadKey(t, d.hostA.sid, d.hostA.ctx)
+	watched.Store(&head)
+	if answer := d.hostA.registerWith(request); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("host A's registration whose write-back batch was refused busy was answered %s, want unavailable", raw)
 	}
-	select {
-	case <-dropped.Held():
-	default:
-		t.Fatalf("the acknowledgement of the batch whose head is at %d was not held back, so nothing was dropped", commit)
+	if refused.Load() == 0 {
+		t.Fatal("host A's registration sent no commit batch, so none was refused")
 	}
-	latchIs(t, d.r, "host A's registration whose commit answer was dropped", rigSession, d.latch)
-	if n := counter(t, d.a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
-		t.Errorf("the write-back whose commit answer was dropped counted %d write-backs, want one", n)
-	}
-	if n := d.logs.errorsNaming(rigSession); n != 1 {
-		t.Errorf("the replica logged %d errors naming the session, want the write-back's one\n%s", n, d.logs)
-	}
+	d.wroteNoneBack(t, "host A's registration whose write-back batch was refused busy")
+	d.a.pinned.Restore()
+	var again registrationReply
+	testwait.Until(t, "host A's registration once its pinned connection may be dialled", func() (string, bool) {
+		again, _ = d.hostA.admit(retryOf(request))
+		raw, _ := json.Marshal(again)
+		return string(raw), again.Result != nil
+	})
+	d.writtenBackOnce(t, "host A's registration sent again")
 }
 
 // The latch write-back's second run: after the R2 restore, which dropped the latch and marked host
 // A's context lost, the test writes T1's key activated with its transition at place 8, while the
 // chain holds T1's move at 7. Host A's registration of its context, with no acknowledges, answers
 // transfer_pending, since the transfer gate refuses it before classifying, and records a missing-key
-// sighting. A's flagged tail check of the context, which reads no chain, answers its challenge. A's
-// registration that acknowledges that challenge answers transfer_pending too, and records nothing,
-// the session's sighting being held. Neither writes a latch, neither moves the missing-key counter
-// or its gauge nor logs an error, and no write-back is counted; the confirming read raises the
-// counter and the gauge by one, with one error log that names both places.
+// sighting. A's flagged tail check of the context, which reads no chain, answers its restored
+// challenge, T1 at the key's place 8. A's registration that acknowledges that challenge answers
+// transfer_pending too, and records nothing, the session's sighting being held. Neither writes a
+// latch, neither moves the missing-key counter or its gauge nor logs an error, and no write-back is
+// counted; the confirming read raises the counter and the gauge by one, with one error log that
+// names both places.
 func TestLatchWriteBackSecondRunAKeyAtAnotherPlaceRefusesTheRestoredContextsRegistrations(t *testing.T) {
 	d := dropActivationLatch(t)
 	key := d.g.key(native.TransferActivated, d.transferID, "")
@@ -218,12 +353,7 @@ func TestLatchWriteBackSecondRunAKeyAtAnotherPlaceRefusesTheRestoredContextsRegi
 		raw, _ := json.Marshal(refused)
 		t.Fatalf("host A's registration with no acknowledges under a key at place 8 was answered %s, want transfer_pending", raw)
 	}
-	tail := requestTail(t, d.hostA, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)})
-	if tail.Challenge == nil {
-		raw, _ := json.Marshal(tail)
-		t.Fatalf("host A's flagged tail check of its restored context was answered %s, want its challenge", raw)
-	}
-	acknowledged := d.hostA.registerWith(acknowledging(request, tail.Challenge.Challenge))
+	acknowledged := d.hostA.registerWith(acknowledging(request, d.restoredChallenge(t, 8).Challenge))
 	if acknowledged.Refusal == nil || acknowledged.Refusal.Refused != string(listenerwire.CatchupRefusalTransferPending) {
 		raw, _ := json.Marshal(acknowledged)
 		t.Errorf("host A's registration acknowledging the challenge under a key at place 8 was answered %s, want transfer_pending", raw)
@@ -260,6 +390,7 @@ func TestLatchWriteBackFourthRunARegisteredContextBesideTheLatchIsOrdinaryUnderA
 	key := g.key(native.TransferActivated, transferID, "")
 	key.Commit.Transition.Place = 6
 	g.put(key)
+	release := g.holdConfirmingReads()
 	began := time.Now()
 	again, answer := g.register(0, nil)
 	g.ordinary(again, answer)
@@ -271,7 +402,8 @@ func TestLatchWriteBackFourthRunARegisteredContextBesideTheLatchIsOrdinaryUnderA
 		t.Errorf("host A's registration logged %d errors naming the session, want none\n%s", n, g.logs)
 	}
 	latchIs(t, r, "host A's registration under a key at another place", rigSession, latch)
-	g.counted(reads, began, [3]int64{1, 0, 1}, 0)
+	release()
+	g.counted(reads, began, [3]int64{1, 0, 1}, 0, catchup.KeySightingReadFailed)
 }
 
 // The latch write-back's fifth run, with no restore: the session's latch names T1 at T1's place in
@@ -281,8 +413,9 @@ func TestLatchWriteBackFourthRunARegisteredContextBesideTheLatchIsOrdinaryUnderA
 // registration, its sighting's confirming read counts the holding-latch case, a rise of one in the
 // missing-key counter and in envoy_catchup_transfer_key_latch_place_total with one error that names
 // both places, and the gauge stays 0. A flagged tail check of a context C2 of the session that never
-// registered answers a challenge whose session_transfer names T1, from the latch, with no activating
-// transfer, and whose transfer_topics are the latched key's committed topic digests.
+// registered answers a challenge whose session_transfer and session_place name T1 at 7, from the
+// latch, with no activating transfer and no restored, and whose transfer_topics are the latched
+// key's committed topic digests.
 func TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredContextsChallengeNamesTheLatch(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	g, reads := startSightings(t, r, 0)
@@ -297,6 +430,7 @@ func TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredCon
 	key := g.key(native.TransferActivated, transferID, "")
 	key.Commit.Transition.Place = 8
 	g.put(key)
+	release := g.holdConfirmingReads()
 	began := time.Now()
 	again, answer := g.register(0, nil)
 	g.ordinary(again, answer)
@@ -305,7 +439,8 @@ func TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredCon
 		t.Errorf("host A's registration logged %d errors naming the session, want none\n%s", n, g.logs)
 	}
 	latchIs(t, r, "host A's registration under a key above the chain's place", rigSession, latch)
-	g.counted(reads, began, [3]int64{1, 0, 1}, 0)
+	release()
+	g.counted(reads, began, [3]int64{1, 0, 1}, 0, catchup.KeySightingReadFailed)
 	c2 := r.contextOf(1, rigSession, 2)
 	tail := requestTail(t, c2, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)})
 	if tail.Challenge == nil {
@@ -313,65 +448,69 @@ func TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredCon
 		t.Fatalf("the flagged tail check of C2, which never registered, was answered %s, want its challenge", raw)
 	}
 	topics := slices.Sorted(slices.Values(key.Commit.Topics))
-	if tail.Challenge.SessionTransfer != transferID || tail.Challenge.Transfer != nil || !slices.Equal(tail.Challenge.TransferTopics, topics) {
+	if tail.Challenge.SessionTransfer != transferID || !at(tail.Challenge.SessionPlace, latch.Place) || tail.Challenge.Restored != nil || tail.Challenge.Transfer != nil || !slices.Equal(tail.Challenge.TransferTopics, topics) {
 		raw, _ := json.Marshal(tail.Challenge)
-		t.Errorf("C2's flagged challenge is %s, want session_transfer %s from the latch, no transfer, and the key's topics %v", raw, transferID, topics)
+		t.Errorf("C2's flagged challenge is %s, want session_transfer %s at session_place %d from the latch, no restored, no transfer, and the key's topics %v", raw, transferID, latch.Place, topics)
 	}
 }
 
-// The second restore the write-back repairs: envoy_transfers restored to before the transfer key's
-// end after the collector deleted the slot record. A context of the moved session activates T1 and
-// retires, the collector's deletes of its head and of the session's slot record are written as
-// delete markers, and T1's key ends; envoy_transfers is then restored to a point before that end, so
-// the key reads activated again at the chain's place while no slot record holds the latch. The next
-// context's registration is ordinary, its batch writes the latch back at the chain's place, the
-// write-back is counted once and logged as an error naming the session, and no missing key is
-// counted.
+// The latch write-back's seventh run, the second restore the write-back repairs. Host A activates T1
+// on context C0, T1's key turns activated, envoy_transfers is snapshotted, C0 retires and T1's key is
+// deleted. The collector deletes C0's head 72 hours after its retirement, by the replica's clock, and
+// the slot record, whose latch names T1, once two passes an hour apart find the same delete marker in
+// T1's key. envoy_transfers is then restored from the snapshot, so T1's key is activated again while
+// no slot record holds the latch. A's registration of C2, a context that never registered, which
+// acknowledges its restored challenge, is ordinary, and its batch, the slot record's first write,
+// writes the latch back at T1's place, counted once with one error; no missing key is counted.
 func TestALatchWriteBackAfterEnvoyTransfersRestoredPastTheCollectedSlotRecordIsCounted(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a, histories, logs := startGate(r)
-	g := &gate{t: t, r: r, a: a, histories: histories, logs: logs, sid: rigSession, keyState: native.TransferOpen}
+	clock := &collectionClock{}
+	g, _ := startSightingsWith(t, r, 0, replicaConfig{now: clock.now})
 	transferID := id.New()
 	history := moved(t, transferID)
-	histories.Set(rigSession, history)
-	open := g.put(g.key(native.TransferOpen, transferID, ""))
-	activated, answer := g.register(0, nil)
-	g.activation(activated, answer, open)
-	activated.retired()
-	head, err := native.ContextHeadKey(activated.sid, activated.ctx)
-	if err != nil {
+	g.histories.Set(rigSession, history)
+	d := droppedLatch{r: r, a: g.a, g: g, logs: g.logs, transferID: transferID, latch: &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place}}
+	config := r.streamInfo(transfersKV).Config
+	config.Metadata = maps.Clone(config.Metadata)
+	if config.Metadata == nil {
+		config.Metadata = map[string]string{}
+	}
+	config.Metadata[bus.StreamIDMetadataKey] = "transfers-before"
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatal(err)
 	}
+	open := g.put(g.key(native.TransferOpen, transferID, ""))
+	c0, answer := g.register(0, nil)
+	g.activation(c0, answer, open)
+	g.keyState = native.TransferActivated
+	g.put(g.key(native.TransferActivated, transferID, ""))
+	snapshot := snapshotTransfers(t, r)
+	c0.retired()
+	landedHead(t, r, c0)
+	g.deleteKey()
+
 	slotKey, err := native.ContextSlotKey(rigSession)
 	if err != nil {
 		t.Fatal(err)
 	}
-	markKey(t, r, head)
-	markKey(t, r, slotKey)
-	transfers, err := r.js.KeyValue(testnats.Context(t), native.TransfersBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transferKey, err := native.TransferKey(rigSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := transfers.Delete(testnats.Context(t), transferKey); err != nil {
-		t.Fatalf("end the transfer key: %v", err)
-	}
-	g.keyState = native.TransferActivated
-	g.put(g.key(native.TransferActivated, transferID, ""))
-	missing := counter(t, a.service, "envoy_catchup_transfer_key_missing_total")
-	next, answer := g.register(1, nil)
-	g.ordinary(next, answer)
-	latchIs(t, r, "the registration after envoy_transfers was restored", rigSession, &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: history.NewestMove.Place})
-	if n := counter(t, a.service, catchup.TransferLatchWrittenBackSeries); n != 1 {
-		t.Errorf("the registration after envoy_transfers was restored counted %d write-backs, want one", n)
-	}
-	if n := counter(t, a.service, "envoy_catchup_transfer_key_missing_total") - missing; n != 0 {
-		t.Errorf("the registration after envoy_transfers was restored counted %d missing keys, want none", n)
-	}
-	if n := logs.errorsNaming(rigSession); n != 1 {
-		t.Errorf("the replica logged %d errors naming the session, want the write-back's one\n%s", n, logs)
-	}
+	clock.advance(73 * time.Hour)
+	collector := passCollector(g.a)
+	monotonic := time.Now()
+	catchup.SetCollectorClockForTest(collector, func() time.Time { return monotonic })
+	collectionPass(t, collector)
+	headMarked(t, r, c0.ctx)
+	collectionPresent(t, r, slotKey)
+	latchIs(t, r, "the first pass after C0's retirement", rigSession, d.latch)
+	monotonic = monotonic.Add(time.Hour)
+	collectionPass(t, collector)
+	collectionDeleted(t, r, slotKey, "72h")
+
+	restoreTransfersFrom(t, r, snapshot)
+	d.hostA = r.contextOf(1, rigSession, 2)
+	challenge := d.restoredChallenge(t, d.latch.Place)
+	collectionDeleted(t, r, slotKey, "72h")
+	registered := d.hostA.registerWith(acknowledging(d.hostA.registerRequest(betaTopic), challenge.Challenge))
+	ordinaryRegistration(t, r, d.hostA, "host A's registration of C2 after the restore of envoy_transfers", registered)
+	d.writtenBackOnce(t, "host A's registration of C2 after the restore of envoy_transfers")
+	g.missingIs("after host A's registration of C2", [3]int64{})
 }

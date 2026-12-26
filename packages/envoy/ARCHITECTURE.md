@@ -19,15 +19,17 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
-- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts and serves the stored reads; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
+- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts, serves the stored reads and confirms each project that turns private; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
   The stored-read subjects are no NATS Services endpoints: each replica holds one queue subscription to each of them, in the endpoints' queue group, for each leased rate slot it covers, so the servers hand it the share of the stored reads its slots give it, and a replica that covers no slot gets none.
   Beside a session's verbs it serves a Legion daemon's trusted read, Dispatch's removal of a session's follow (`envoy.catchup.v1.unfollow.dispatch.<identity>`) and its read of a topic's native followers (`envoy.catchup.v1.follows.dispatch.<identity>`), each of which `natsgrant.Dispatch` lets Dispatch publish to for its own identity alone, and the operator's replay, and it answers each kind of caller only on a reply subject of that caller's family, the operator's under `natsgrant.OperatorInbox`.
   The followers read finds candidates through the topic's follower and pattern index keys and checks each against its newest head.
   It writes only the registration witness required by the resolver and its replica's shared tail-check sync, and answers `unavailable` rather than omitting an unreadable candidate.
   Each page fits 524,288 encoded bytes, and each replica admits one read per topic in flight within a token bucket whose `ENVOY_CATCHUP_FOLLOWS_RATE` defaults to 40 page requests a second.
   Dispatch reads catch-up's `served` key of `envoy_context_records` through `envoybus.ConnectCatchupServed`, by the one direct get of that key that `natsgrant.Dispatch` grants, and takes only catch-up's own marker as served.
-  It reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains `unavailable`.
-  The program serves nothing until Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on and fan-out's readiness, read through `fanoutready`, shows its partitions owned: it reads both at its start and again every 5 seconds until both hold, never after, and its readiness does not wait for them.
+  It reads the role service's predecessor chain (`ChainReader`), the sweep watermark of a role mailbox subject (`SweepWatermarkReader`) and each session's verified transition history (`ProfileHistory`) through interfaces that `cmd/catchup` binds to no reader, so the program answers `unavailable` to every registration of a native session, tail check, inherited read and read of a role predecessor that only the watermark explains, and to Dispatch's removal of a follow of a session whose transfer key reads `activated`.
+  The program serves nothing until three facts hold: Dispatch's `/healthz`, at `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports the native removal step on; fan-out's readiness, read through `fanoutready`, shows its partitions owned; and, while catch-up's marker does not stand on the `served` key, `envoy_context_records` holds no recovery record that lacks what dates a retirement.
+  Such a record is an `envoy_recovery.*` entry of the bucket's metadata, above every record that carries `chain_cut`, that lacks `started_at` or names neither `replaced_stream_id` nor `chain_cut`: a restore wrote it before storage's restore wrote those fields, and the start check's log line names its key.
+  The program reads all three facts at its start and again every 5 seconds until all hold, never after, and its readiness does not wait for them.
   Its start check reads fan-out's partition ownership through `fanoutready` (`internal/fanout/readiness`), using only the direct get of the readiness key in `envoy_fanout`, whose other keys include the secret `wake-key`.
   Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
 
@@ -38,7 +40,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - `internal/githubevent`: the read of the repository a GitHub event names in its own payload, by the exact keys the session's plugin reads, and the one reader of a frame's top-level fields under that read.
   The edge relay and catch-up read a GitHub event's own repository through it, never from its subject: a subject writes a dot in a name as an underscore, so `acme/a.b` and `acme/a_b` publish on one subject.
 
-- `internal/senderbudget`: the sender budget every path that sends for an agent session draws on, kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; catch-up's reserve and settle endpoints serve it.
+- `internal/senderbudget`: the sender budget every native path that sends for an agent session draws on, a token bucket kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; catch-up's charge endpoint serves it.
 
 - `listenerwire/native`, `presence` and `positions` are the shared contracts of native delivery: its wire contracts, its presence records and its session positions; Invariants holds their import and write rules.
 
@@ -109,6 +111,13 @@ The four share one module, which pins their dependency versions, and one image; 
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
+
+- Dispatch sends each `controller.feed` copy only to the project's controller role.
+  It publishes no copy on an owner topic, issue route or follower's subject.
+  A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
+  Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
+  A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
+  An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
@@ -191,6 +200,14 @@ The four share one module, which pins their dependency versions, and one image; 
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
 
+- A session's interest row is deleted only once the session is gone, save a row this build cannot decode, which a removal of every topic deletes: a removal that empties a row stores it with no topics.
+  Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.
+  So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
+  The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
+
+- A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
+  A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
+
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
@@ -202,6 +219,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
+  A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 
@@ -225,10 +243,11 @@ The four share one module, which pins their dependency versions, and one image; 
 - Every catch-up attempt that writes `envoy_context_records` makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
   A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
   Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
-  The context-record attempts, the dead-letter records, the sender notices, the witnesses and the confirmation records go on the pinned connection.
+  The context-record attempts, the dead-letter records, the sender notices, the witnesses, the confirmation records and the writes of a predecessor's progress go on the pinned connection.
   The witnesses and the confirmation records are stored in ENVOY_CONTROL, beside the leading copies of the pass records.
   Frames, including inherited reads and replay, and stored-read and daemon-read answers go only on separate `catchup-answer` sending connections.
   Each sending connection never reconnects and sends nothing until it has passed its own hub check, read a positive remaining user expiry no longer than `contracts.CatchupSendingLife`, and stored a newly acknowledged witness on its pinned connection.
+  Its user expires at most `contracts.CatchupSendingLife` after its server admitted it: Cipher signs a `catchup-answer` user to the earlier of its token's expiry and the authorization request's `iat` plus that life (`internal/cipher/natscallout`), while the replica's expiry read only checks the life that remains, and sets no limit of its own.
   Its expiry inbox is unsubscribed and flushed before it sends.
   Renewal starts at half `contracts.CatchupSendingLife`, unless the user's earlier expiry has already ended the connection.
   A refused replacement leaves a still-usable sender serving.
@@ -238,11 +257,14 @@ The four share one module, which pins their dependency versions, and one image; 
   A replica applies the copies in stream order under one identity of ENVOY_CONTROL, and starts again from the newest copy when that identity changes, so a witness or a confirmation record names only a copy that the replica has applied.
   The confirmation writer observes a copy only after matching identity reads and application, and ages each read on the process-monotonic clock.
   It stores the newest eligible copy after L + M on the pinned connection, independently of serving and renewals; an unreadable confirmation record permanently stops serving, sending and record stores.
+  The record confirms to Dispatch's switch to private that every replica applies the copy it names: each sending connection that could have sent under an earlier copy has ended, since its user expired within L of its admission and its server stopped reading it within M after that.
 
 - Catch-up admits stored reads only at the rate of the leased slots `q.0` to `q.71` of `envoy_context_records` that a replica holds inside their cutoffs, and every read and write of a slot goes on the pinned connection.
 
 - Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.
   A mailbox read completes by reaching its captured tail or proving that no matching message remains through it, never from a consumer's pending count, which can lag the stream.
+  A read that runs under the read bound D alone, a queued request's or the operator's replay's, asks again for each leader read that no leader answers until D (`bus.AskAgain`): a server that has lost a stream's leader can leave a request unanswered for good.
+  A write is never sent again so, and a pull that no server answers ends its reader, since its consumer may have counted lost copies as delivered.
   An empty subject index proves absence, not expiry; only the context's watermark decides whether to report a retention gap.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.

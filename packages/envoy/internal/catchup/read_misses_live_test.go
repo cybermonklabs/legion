@@ -34,7 +34,7 @@ import (
 // pair at 0, and no other: healed and persisting for each of the six readers, and told for the
 // mailbox reader alone, so the alert on persisting reads the series from before its first count.
 func TestTheReadMissSeriesDeclaresEveryReaderAndOutcome(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	service := catchuptest.Start(t, cluster)
 

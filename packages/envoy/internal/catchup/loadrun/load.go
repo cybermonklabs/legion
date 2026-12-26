@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -84,10 +83,10 @@ type pageIdentity struct {
 	start  uint64
 }
 
-func Start(t *testing.T, run Run) *Load {
+func Start(t *testing.T, run Run, artifacts string) *Load {
 	t.Helper()
 	load := newLoad(t, run, options{})
-	load.execute(t)
+	load.execute(t, artifacts)
 	return load
 }
 
@@ -117,7 +116,7 @@ func newLoad(t *testing.T, run Run, opts options) *Load {
 			sessions = append(sessions, fmt.Sprintf("ses_load_%s_%06d", offer.Kind, i))
 		}
 	}
-	l.cluster = testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	l.cluster = catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: 30 * time.Minute, SessionIDs: sessions,
 		DaemonTokens: []string{"infra"}, DispatchIdentities: []string{"load"},
 		StoreRoom: 32 << 20, MemberProcesses: true, TokenLife: 3 * time.Hour,
@@ -294,7 +293,7 @@ func (l *Load) awaitSlots(t *testing.T) {
 	})
 }
 
-func (l *Load) execute(t *testing.T) {
+func (l *Load) execute(t *testing.T, artifacts string) {
 	t.Helper()
 	l.awaitSlots(t)
 	if l.Report.Parameters.WarmUp > 0 {
@@ -384,11 +383,7 @@ func (l *Load) execute(t *testing.T) {
 	l.recording = false
 	l.mu.Unlock()
 	l.finish(t)
-	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
-		if err := l.Artifact(dir); err != nil {
-			t.Error(err)
-		}
-	} else if err := l.Artifact(t.TempDir()); err != nil {
+	if err := l.Artifact(artifacts); err != nil {
 		t.Error(err)
 	}
 }

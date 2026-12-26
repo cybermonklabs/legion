@@ -28,7 +28,7 @@ import (
 // before the program started: a binding that read the session so would admit it.
 func TestTheProgramsHistoryBindingAnswersEveryNativeRegistrationUnavailable(t *testing.T) {
 	sessions := []string{"ses_program_first", "ses_program_second"}
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond,
 		SessionIDs:        sessions,
 	})

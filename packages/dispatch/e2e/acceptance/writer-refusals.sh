@@ -1946,7 +1946,7 @@ readonly -a openapi_optional_losers=(
   'DELETE /api/v2/artifacts/{id}'
 )
 
-readonly -a openapi_settings_gains=(
+readonly -a openapi_listed_gains=(
   'settings|PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
   'settings|DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
   'settings|PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}'
@@ -1964,9 +1964,11 @@ readonly -a openapi_settings_gains=(
   'settings|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
   'settings|PATCH /api/v2/projects/{key} authority body:default_repository=null'
   'settings|PATCH /api/v2/projects/{key} authority body:proven_sessions=null'
+  'person|GET /api/v2/issues authority query:unread=true'
+  'person|GET /api/v2/projects/{key}/issues authority query:unread=true'
 )
 
-readonly -a openapi_settings_losses=(
+readonly -a openapi_listed_losses=(
   'person|DELETE /api/v1/projects/{key}/proven-sessions'
   'person|PUT /api/v1/projects/{key}/default-assignee'
   'person|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
@@ -2036,8 +2038,8 @@ openapi_compare() {
     --slurpfile main "$work/openapi-main.units" --arg main_at "$openapi_main_commit" \
     --argjson expected "$(jq -cn '$ARGS.positional' --args "${openapi_expected_losers[@]}")" \
     --argjson optional "$(jq -cn '$ARGS.positional' --args "${openapi_optional_losers[@]}")" \
-    --argjson gains "$(jq -cn '$ARGS.positional' --args "${openapi_settings_gains[@]}")" \
-    --argjson losses "$(jq -cn '$ARGS.positional' --args "${openapi_settings_losses[@]}")" \
+    --argjson gains "$(jq -cn '$ARGS.positional' --args "${openapi_listed_gains[@]}")" \
+    --argjson losses "$(jq -cn '$ARGS.positional' --args "${openapi_listed_losses[@]}")" \
     "$openapi_compare_filter" >"$work/openapi-$1.diff" 2>"$work/jq" ||
     fixture_fail "compare the OpenAPI documents (${1})" "$(<"$work/jq")"
   ! grep -q '^FAIL' "$work/openapi-$1.diff"

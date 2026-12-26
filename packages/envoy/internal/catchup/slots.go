@@ -690,11 +690,20 @@ func (r *rateSlots) write(ctx context.Context, conn *bus.Client, epoch uint64, w
 	case fault == slotUnsent:
 		err = bus.ErrUnacknowledged
 	case w.kind != writeCreate:
-		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, value, w.revision)
+		kind := kindSlotTake
+		if w.kind == writeRenewal {
+			kind = kindSlotRenewal
+		}
+		if err = r.s.hooks.conditional(attempt, kind, slotSubject(w.slot), w.revision); err == nil {
+			revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, value, w.revision)
+		}
 	case r.s.hooks.rateSlotCreate != nil && r.s.hooks.rateSlotCreate(w.slot):
 		revision, err = conn.PutKey(attempt, native.ContextRecordsBucket, key, value)
 	default:
 		revision, err = r.s.createIfAbsent(attempt, conn, contextRecordsStream, slotSubject(w.slot), kindRateSlot, func(ctx context.Context, expected uint64) (uint64, error) {
+			if err := r.s.hooks.conditional(ctx, kindRateSlot, slotSubject(w.slot), expected); err != nil {
+				return 0, err
+			}
 			return conn.UpdateKey(ctx, native.ContextRecordsBucket, key, value, expected)
 		})
 	}

@@ -120,7 +120,8 @@ func catchupServedSeries(t *testing.T) map[string]servedBy {
 }
 
 // readServedLists is every sample name the lists serve: counter and gauge names from the # TYPE
-// lines of each list, and only _bucket, _sum and _count for each histogram.
+// lines of each list, and only _bucket, _sum and _count for each histogram. A list's other lines
+// are the samples its program serves from its start (startSamples).
 func readServedLists(t *testing.T, lists ...servedBy) map[string]servedBy {
 	t.Helper()
 	series := make(map[string]servedBy)
@@ -130,7 +131,7 @@ func readServedLists(t *testing.T, lists ...servedBy) map[string]servedBy {
 			t.Fatalf("read %s: %v", list.file, err)
 		}
 		for line := range strings.Lines(string(raw)) {
-			if line = strings.TrimSpace(line); line == "" {
+			if line = strings.TrimSpace(line); line == "" || !strings.HasPrefix(line, "#") {
 				continue
 			}
 			fields := strings.Fields(line)

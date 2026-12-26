@@ -13,9 +13,9 @@ import (
 )
 
 // catchupImage is one member of an image catch-up cluster: its client URL and its monitoring URL,
-// each as Docker published the port.
+// each as Docker published the port, and the configuration file it was started with.
 type catchupImage struct {
-	url, monitor string
+	url, monitor, config string
 }
 
 // startCatchupImages starts the three members of an image catch-up cluster on image, each
@@ -131,6 +131,48 @@ func imageInterest(t testing.TB, monitor, account, subject string) (bool, error)
 		}
 	}
 	return false, nil
+}
+
+// AwaitNoRoutedInterest returns once no other member holds interest in one of subjects, each a
+// subscription's own subject, in account that a route from member carried to it, so none sends
+// member a request on them. It reads each member's monitoring endpoint (routez).
+func (c *CatchupCluster) AwaitNoRoutedInterest(t testing.TB, member int, account string, subjects ...string) {
+	t.Helper()
+	for i := range c.URLs() {
+		if i == member {
+			continue
+		}
+		var monitor string
+		if c.images == nil {
+			monitor = c.Servers[i].MonitorURL()
+		} else {
+			monitor = c.images[i].monitor
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold no interest from member %s in account %s", c.Name(i), c.Name(member), account), func() (string, bool) {
+			var routez struct {
+				Routes []struct {
+					RemoteName string `json:"remote_name"`
+					Account    string `json:"account"`
+					Subs       []struct {
+						Subject string `json:"subject"`
+						Sid     string `json:"sid"`
+					} `json:"subscriptions_list_detail"`
+				} `json:"routes"`
+			}
+			if err := monitorRead(t, monitor, "/routez", url.Values{"subs": {"detail"}}, &routez); err != nil {
+				return err.Error(), false
+			}
+			var held []string
+			for _, route := range routez.Routes {
+				for _, sub := range route.Subs {
+					if route.RemoteName == c.Name(member) && routeSubscriptionAccount(route.Account, sub.Sid) == account && slices.Contains(subjects, sub.Subject) {
+						held = append(held, sub.Subject)
+					}
+				}
+			}
+			return fmt.Sprintf("held %v", held), len(held) == 0
+		})
+	}
 }
 
 // nats-server keys routed interest as `R account subject [queue]`, `L origin account subject

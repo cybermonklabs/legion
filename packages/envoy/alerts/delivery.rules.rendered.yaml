@@ -62,6 +62,12 @@ groups:
         annotations:
           owner: catchup
           summary: A context byte-budget refund was left unknown or dropped.
+      - alert: EnvoyCatchupRetirementRecordFault
+        expr: sum(increase(envoy_catchup_retirement_record_fault_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A store fault removed a retirement's record from ENVOY_NOTIFICATIONS before its age.
       - alert: envoy_catchup_lease_store_refused
         expr: sum(increase(envoy_catchup_lease_events_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",event="store_refused"}[5m])) > 0
         for: 0s
@@ -73,7 +79,7 @@ groups:
         for: 0s
         annotations:
           owner: catchup
-          summary: A broker rejected a catch-up answer token for its issued-at offset or exported no counter sample for ten minutes.
+          summary: A broker observed a catch-up answer authentication whose issued-at offset exceeded three seconds or exported no counter sample for ten minutes.
       - alert: envoy_catchup_peer_inactive
         expr: max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[60s])) and on () kube_deployment_spec_replicas{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}",deployment="${catchup_deployment}"})
         for: 0s
@@ -115,7 +121,7 @@ groups:
         for: 0s
         annotations:
           owner: catchup
-          summary: A registration wrote back a moved session's activation latch after envoy_context_records was restored without envoy_transfers or envoy_transfers was restored to before the transfer key's end after the collector deleted the slot record.
+          summary: A registration wrote back a moved session's activation latch after a restore of envoy_context_records that envoy_transfers did not share, a restore of envoy_transfers to before an operator's or a fault's delete of the session's transfer key after the collector deleted the session's slot record, or an operator's write or a fault.
       - alert: EnvoyCatchupTransferKeyMissing
         expr: max(envoy_catchup_transfer_key_missing_held{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > 0 or max(increase(envoy_catchup_transfer_key_latch_place_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > 0
         for: 0s

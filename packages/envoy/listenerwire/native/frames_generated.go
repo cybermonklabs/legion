@@ -96,6 +96,12 @@ const (
 	RoleCopyMsgIDPrefix = "role-copy:"
 )
 
+// FanoutMaxPartitions is the largest partition count fan-out runs, above the 128 at which its
+// benchmark stops: a readiness entry whose partitions is above it, or whose owner_phases holds more
+// than FanoutMaxPartitions + 1 entries, the router's slot among them, shows no ownership.
+// Generated from FANOUT_MAX_PARTITIONS.
+const FanoutMaxPartitions = 256
+
 // The fan-out series that catch-up's alert rules read.
 const (
 	FanoutHoldSecondsSeries   = "envoy_fanout_hold_seconds"
@@ -160,7 +166,7 @@ var (
 // (FanoutCopyHeaderMaxBytes, ServiceFrameHeaderMaxBytes), of which FanoutCopyHeaderBaseBytes and
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
-// 83,154 bytes under its 4,608-byte header block, its subject not counted.
+// 83,183 bytes under its 4,608-byte header block, its subject not counted.
 // RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least
 // byte bound of an ordered role catch-up request.
 const (
@@ -178,12 +184,12 @@ const (
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
-	RoleServiceFrameMaxBytes           = 102386
+	RoleServiceFrameMaxBytes           = 102415
 	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000
-	NotificationsSourceLimitMinBytes   = 87762
+	NotificationsSourceLimitMinBytes   = 87791
 	MailboxPredecessorTimeMaxMs        = 9223372036854
 )
 

@@ -216,17 +216,7 @@ func TestTheFallbackSyncWaitsAtAFullBucketAndLandsOnceRoomFrees(t *testing.T) {
 				c.retired()
 				cid = c.ctx
 			}
-			subject, err := native.ContextSubject(rigSession, cid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(subject)); err != nil {
-				t.Fatal(err)
-			}
+			dropContextRecords(t, r)
 			clock.advance(73 * time.Hour)
 			p, err := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}).ScanContext(testnats.Context(t), rigSession, cid)
 			if err != nil {

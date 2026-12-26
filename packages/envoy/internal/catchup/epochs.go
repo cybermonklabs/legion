@@ -36,10 +36,6 @@ type headEpoch struct {
 	// apiPrefix is the external API prefix of ENVOY_NOTIFICATIONS's source of the bucket read with
 	// the epoch (sourcePrefix), under which a record's header is read.
 	apiPrefix string
-	// Dating and the epoch must share one notifications read: a restore between separate reads
-	// could otherwise apply the earlier stream's sequence floor to the later recovery history.
-	notificationsFirst, notificationsLast, notificationsRestoredThrough uint64
-	notificationsHistory                                                listenerwire.RecoveryChain
 }
 
 // maxHeadEpochs is the most epochs a landing hashes, from the epoch the bucket's restore began, or
@@ -104,11 +100,6 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	first := uint64(1)
 	current := headEpoch{origin: status.ID, notifications: notifications.ID, apiPrefix: sourcePrefix(notifications.Sources)}
 	current.bucketHistory, current.streamHistory = chain.Links(), history.Links()
-	current.notificationsHistory = history
-	current.notificationsFirst, current.notificationsLast = notifications.FirstSequence, notifications.LastSequence
-	if restore, ok := history.Restore(); ok {
-		current.notificationsRestoredThrough = restore.RestoredThrough
-	}
 	if restore, ok := chain.Restore(); ok {
 		first = restore.Epoch
 		current.restored = true

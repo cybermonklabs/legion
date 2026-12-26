@@ -430,6 +430,10 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}
+	if auth.Layout != natslayout.StepNone && args.Catchup != nil {
+		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout %q and catchup: catch-up's component does not check that its workload may start beside an accounts block; "+
+			"leave one of the two inputs unset", args.AccountLayout)
+	}
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
 	auth.StaticUsersTCPOnly = s.websocket != nil

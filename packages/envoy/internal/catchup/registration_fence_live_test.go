@@ -99,8 +99,8 @@ func TestARegistrationCannotReplaceAnActivationAfterItsTailCheck(t *testing.T) {
 		registrationMoved(t, "the stale registration", request.Change, askContext[listenerwire.CatchupRegisterResult](first, listenerwire.CatchupVerbRegister, body))
 		committedNothing(t, r, first, "the stale registration", before, bucket)
 		next := registeredTail(t, "the next flagged tail check", requestTail(t, first, listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)}))
-		if next.Registration.Change != activated.Commit.Change || next.Registration.Transfer == nil || next.Registration.Transfer.ID != transferID || !slices.Equal(next.Registration.Accepted, activated.Accepted) {
-			t.Errorf("the next tail check answered %+v, want the activation %+v", next.Registration, activated)
+		if next.Registration.Change != activated.Commit.Change || next.Registration.Transfer == nil || next.Registration.Transfer.ID != transferID || !at(next.Registration.Place, key.Commit.Transition.Place) || !slices.Equal(next.Registration.Accepted, activated.Accepted) {
+			t.Errorf("the next tail check answered %s, want the activation %s", jsonText(t, next.Registration), jsonText(t, activated))
 		}
 	})
 }
@@ -210,8 +210,8 @@ func TestATailCheckReportsTheSessionLatchAfterTheActivatingDescriptorWasReplaced
 	ordinary.registered(betaTopic)
 	request := listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: new(true)}
 	before := registeredTail(t, "before any activation", requestTail(t, ordinary, request))
-	if before.Registration.SessionTransfer != "" || before.Registration.Transfer != nil || before.Registration.Accepted != nil || before.Registration.Follows != nil {
-		t.Fatalf("the pre-activation check answered %+v, want no transfer and no follows", before.Registration)
+	if before.Registration.SessionTransfer != "" || before.Registration.SessionPlace != nil || before.Registration.Transfer != nil || before.Registration.Place != nil || before.Registration.Accepted != nil || before.Registration.Follows != nil {
+		t.Fatalf("the pre-activation check answered %s, want no transfer, no place and no follows", jsonText(t, before.Registration))
 	}
 	transferID := id.New()
 	histories.Set(rigSession, moved(t, transferID))
@@ -226,12 +226,12 @@ func TestATailCheckReportsTheSessionLatchAfterTheActivatingDescriptorWasReplaced
 		for _, flag := range []*bool{nil, new(false), new(true)} {
 			request := listenerwire.CatchupTailRequest{RequestID: newRequestID(), RegistrationSet: flag}
 			got := registeredTail(t, "the session activation latch", requestTail(t, c, request))
-			want := ""
+			want, place := "", got.Registration.SessionPlace == nil
 			if flag != nil && *flag {
-				want = transferID
+				want, place = transferID, at(got.Registration.SessionPlace, key.Commit.Transition.Place)
 			}
-			if got.Registration.SessionTransfer != want || got.Registration.Transfer != nil || got.Registration.Accepted != nil {
-				t.Errorf("the tail of %s answered %+v, want session_transfer %q without a context activation", c.ctx, got.Registration, want)
+			if got.Registration.SessionTransfer != want || !place || got.Registration.Transfer != nil || got.Registration.Place != nil || got.Registration.Accepted != nil {
+				t.Errorf("the tail of %s answered %s, want session_transfer %q with its place alone, without a context activation", c.ctx, jsonText(t, got.Registration), want)
 			}
 		}
 	}

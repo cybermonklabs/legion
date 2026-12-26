@@ -33,13 +33,15 @@ const (
 	confirmReadEvery = 10 * time.Second
 )
 
-// Each cause keepPinned reports for an end of the pinned connection, or dialPinned for a refused
-// connect (confirmationPinnedEnded).
+// Each cause keepPinned reports for an end of the pinned connection, and dialPinned for a refused
+// connect and for a storage connection that had a connection event between a planned end and the
+// replacement's install (confirmationPinnedEnded).
 const (
 	pinnedEndPlanned         = "planned"
 	pinnedEndConnection      = "connection"
 	pinnedEndUnreadableToken = "unreadable_token"
 	pinnedEndAuthRefused     = "authorization_refused"
+	pinnedEndStorageChanged  = "storage_connection_changed"
 )
 
 // confirmationRead is a copy of ENVOY_CONTROL's pass subject as the writer read it: its sequence,
@@ -179,9 +181,12 @@ func (w *confirmationWriter) restart(identity string) {
 	w.generation++
 }
 
-// confirmationPinnedEnded tells the writer an end of the pinned connection by its cause. A planned
-// end keeps the writer's reads, so R9's bound holds across the replica's own replacement; an end
-// the replica did not make, and a refused connect while the replacement is dialled, start it again.
+// confirmationPinnedEnded tells the writer an end of the pinned connection, or what ended its
+// replacement's claim to the reads, by its cause. A planned end keeps the writer's reads, so R9's
+// bound holds across the replica's own replacement, while the storage connection stays up until
+// the replacement is installed; an end the replica did not make, a refused connect while the
+// replacement is dialled, and a storage connection that had any connection event in that time
+// start it again.
 func (s *Service) confirmationPinnedEnded(cause string) {
 	if hook := s.hooks.pinnedEnded; hook != nil {
 		hook(cause)
@@ -214,7 +219,9 @@ func (s *Service) copyAnswered(ctx context.Context, seq uint64) time.Time {
 // confirmCopyRead hands the writer copy, a copy the replica applied or holds applied, read at at
 // between two reads of ENVOY_CONTROL's identity that answered before and after. The caller holds
 // s.passes.mu, so the writer learns copies in the order the replica applies them. A read under a
-// new identity starts the writer again under it.
+// new identity starts the writer again under it. The read's wall time is the replica's clock at
+// at, its clock now less the monotonic time since at, so a record's WaitBegan is when its wait
+// began however long the walk ran after the answer.
 func (s *Service) confirmCopyRead(before string, copy chainLink[listenerwire.CatchupPassRecord], after string, at time.Time) {
 	if before != after {
 		return
@@ -231,7 +238,7 @@ func (s *Service) confirmCopyRead(before string, copy chainLink[listenerwire.Cat
 	if w.state.identity != before {
 		w.restart(before)
 	}
-	w.state.observe(confirmationRead{seq: copy.Seq, stored: copy.Time, arrived: at, wall: s.now()})
+	w.state.observe(confirmationRead{seq: copy.Seq, stored: copy.Time, arrived: at, wall: s.now().Add(-time.Since(at))})
 	w.mu.Unlock()
 	w.notify()
 }
@@ -239,6 +246,17 @@ func (s *Service) confirmCopyRead(before string, copy chainLink[listenerwire.Cat
 // confirmationBounds are L and M, each a test's where it sets one.
 func (s *Service) confirmationBounds() (life, margin time.Duration) {
 	return cmp.Or(s.hooks.sendingLife, contracts.CatchupSendingLife), cmp.Or(s.hooks.confirmMargin, confirmMargin)
+}
+
+// errStoresHeld is the error of a publish that mayStore held back.
+var errStoresHeld = errors.New("catch-up stores nothing while its hub check refuses or it reads a record of a form it cannot take")
+
+// mayStore reports whether the replica may store now: every record it read is of a form it knows
+// and its hub check passes (checkHub). The witness, the dead-letter record, the sender's notice and
+// the confirmation record ask it before each publish, each retry's included, since a replica whose
+// hub check refuses, or that read a record it cannot take, stores nothing.
+func (s *Service) mayStore(ctx context.Context) bool {
+	return s.causeHolds(servingRecordForm) && s.checkHub(ctx)
 }
 
 // startConfirmation runs the writer (confirmationLoop) until the stop channel closes, from the
@@ -390,7 +408,7 @@ func (s *Service) confirmationTry(ctx context.Context, started time.Time, life, 
 	w.mu.Lock()
 	prepared := generation == w.generation && !time.Now().Before(read.arrived.Add(life+margin))
 	w.mu.Unlock()
-	if current, err := s.pinned(); !prepared || err != nil || current != conn || !s.causeHolds(servingRecordForm) || !s.checkHub(ctx) {
+	if current, err := s.pinned(); !prepared || err != nil || current != conn || !s.mayStore(ctx) {
 		return nil
 	}
 	record.WaitEnded = s.now().UTC()

@@ -42,13 +42,15 @@ func TestTheServiceReplacesOnlyItsEndedPinnedClient(t *testing.T) {
 	if got := proxy.Relayed(); got != 1 {
 		t.Fatalf("startup relayed %d pinned connections, want 1", got)
 	}
-	// The pinned client's one write at the start is its store of served: the guard's read of the
-	// bucket's stream, then the create. Beside it each try of the confirmation record's writer reads
-	// ENVOY_CONTROL's identity and then its newest record; the writer tries at its start and again
-	// once the replica's first read of the copies starts it under ENVOY_CONTROL's identity, so how
-	// many tries reach the proxy before Start returns is the writer's timing. Nothing reads
-	// ENVOY_NOTIFICATIONS.
-	served := []string{"$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream, servedKeySubject}
+	// Before it serves, the pinned client reads what the start check needs of the bucket: it opens the
+	// bucket and reads served at the stream's leader, then the stream's recovery records. Its one write
+	// at the start is its store of served: the guard's read of the bucket's stream, then the create.
+	// Beside them each try of the confirmation record's writer reads ENVOY_CONTROL's identity and then
+	// its newest record; the writer tries at its start and again once the replica's first read of the
+	// copies starts it under ENVOY_CONTROL's identity, so how many tries reach the proxy before Start
+	// returns is the writer's timing. Nothing reads ENVOY_NOTIFICATIONS.
+	info := "$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream
+	bucket := []string{info, info, "$JS.API.STREAM.MSG.GET." + catchuptest.ContextRecordsStream, info, info, servedKeySubject}
 	identity, newest := "$JS.API.STREAM.INFO."+native.ControlStream, "$JS.API.STREAM.MSG.GET."+native.ControlStream
 	subjects := proxy.TakeSubjects(t)
 	var stores []string
@@ -64,8 +66,8 @@ func TestTheServiceReplacesOnlyItsEndedPinnedClient(t *testing.T) {
 			stores = append(stores, subject)
 		}
 	}
-	if !slices.Equal(stores, served) || newests == 0 || unpaired {
-		t.Fatalf("the idle pinned client published on %v, want its store of served %v and the confirmation writer's tries, each a read of %s and then of %s, and no stream-subject read", subjects, served, identity, newest)
+	if !slices.Equal(stores, bucket) || newests == 0 || unpaired {
+		t.Fatalf("the idle pinned client published on %v, want its start check and its store of served %v and the confirmation writer's tries, each a read of %s and then of %s, and no stream-subject read", subjects, bucket, identity, newest)
 	}
 
 	proxy.Cut()
@@ -202,7 +204,7 @@ func TestStopBoundsThePinnedWatcherJoinAndClosesALateDial(t *testing.T) {
 
 func newPinnedLifecycleService(t *testing.T) (*catchup.Service, *testnats.Proxy, *logtest.Recorder) {
 	t.Helper()
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 	logs := &logtest.Recorder{}
@@ -225,7 +227,7 @@ type pinnedTokenRig struct {
 func startPinnedTokenRig(t *testing.T, config testnats.CatchupClusterConfig, hooks catchup.Hooks) pinnedTokenRig {
 	t.Helper()
 	config.ResponseThreshold = responseThreshold
-	cluster := testnats.StartCatchupCluster(t, config)
+	cluster := catchuptest.StartCatchupCluster(t, config)
 	catchuptest.CreateStores(t, cluster)
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 	hooks.PinnedURLs = []string{proxy.URL()}
@@ -307,7 +309,7 @@ func pinnedEnded(t *testing.T, client *bus.Client) time.Time {
 	})
 }
 
-// The replica ends its pinned connection natscred.ServiceRenewBefore before the token it
+// The replica ends its pinned connection 8 minutes (pinnedRenewLead) before the token it
 // presented lapses (here Hooks.PinnedRenewBefore, 35 seconds, of a token of 50 seconds), before
 // the server would end it at that expiry, so member 0 records the connection closed by its client
 // and not as an authentication expiry. The token file holds a later token by then, as the kubelet
@@ -412,6 +414,119 @@ func TestAPinnedConnectionEndedBeforeALateTokenRewriteIsReplacedWithTheLaterToke
 	}
 }
 
+// A writer hold shorter than the storage connection's first reconnect try, which begins and ends
+// while the replica waits, after its pinned connection's planned end, for the token file to take a
+// later token, meets no pinned dial and refuses no connect; it still ends the storage connection,
+// and that connection event starts the confirmation's writer again before the replacement is
+// installed, so no read made before the hold counts toward a record after it. The test makes the
+// hold by ending the connections the callout admitted while the callout goes on admitting the
+// token, so the storage connection's first reconnect is admitted, and then renews the token.
+func TestAHoldShorterThanAReconnectWhileThePinnedReplacementWaitsStartsTheWriterAgain(t *testing.T) {
+	var ends recorder[authHoldEnd]
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 50 * time.Second}, catchup.Hooks{
+		PinnedRenewBefore: 35 * time.Second,
+		PinnedEnded:       func(cause string) { ends.add(authHoldEnd{cause: cause, at: time.Now()}) },
+	})
+	original, err := catchup.PinnedForTest(r.service)
+	if err != nil {
+		t.Fatalf("the started replica has no pinned client: %v", err)
+	}
+	pinnedEnded(t, original)
+	before := len(r.cluster.Callout().Requests())
+	held := time.Now()
+	for member := range r.cluster.Servers {
+		if err := r.cluster.ReloadCallout(t, member); err != nil {
+			t.Fatalf("reload member %d to end the connections its callout admitted: %v", member, err)
+		}
+	}
+	testwait.Until(t, "the storage connection's reconnect after the hold to be admitted", func() (bool, bool) {
+		for _, request := range r.cluster.Callout().Requests()[before:] {
+			if request.Admitted && strings.HasPrefix(request.Name, catchup.ServiceName+"-store") {
+				return true, true
+			}
+		}
+		return false, false
+	})
+	for _, request := range r.cluster.Callout().Requests()[before:] {
+		if !request.Admitted {
+			t.Fatalf("the callout refused %s during a hold that was to refuse nothing", request.Name)
+		}
+	}
+	if relayed := r.proxy.Relayed(); relayed != 1 {
+		t.Fatalf("the replica made %d pinned connections by the hold's end, want its first alone: the hold was to meet no pinned dial", relayed)
+	}
+	r.cluster.RenewToken(t)
+	r.replaced(t)
+	installed := time.Now()
+	if !slices.ContainsFunc(ends.all(), func(end authHoldEnd) bool {
+		return end.cause == "storage_connection_changed" && !end.at.Before(held) && end.at.Before(installed)
+	}) {
+		t.Fatalf("the hold during the pinned replacement's wait did not start the confirmation's writer again before the replacement stood: the writer was told %+v", ends.all())
+	}
+}
+
+// keptReadsMargin is the test's M where a planned redial must fall inside the writer's wait: long
+// enough that the record of a copy read at the rig's start falls due after the pinned
+// connection's planned end, 20 seconds in.
+const keptReadsMargin = 20 * time.Second
+
+// A storage reconnect before the pinned connection's planned end, as the storage client's keeper
+// makes when it moves to the later token ahead of the pin, keeps the confirmation writer's reads
+// across the planned redial, since the storage connection's current connection began before that
+// end and stays up until the replacement is installed: the writer is told only the planned end,
+// and its record of a copy read before the end lands within L + M + 10 s of that read.
+func TestAStorageReconnectBeforeThePinnedEndKeepsTheWritersReads(t *testing.T) {
+	var ends recorder[authHoldEnd]
+	log := &confirmationLog{}
+	h := log.hooks(catchup.Hooks{
+		PinnedRenewBefore: 30 * time.Second,
+		PinnedEnded:       func(cause string) { ends.add(authHoldEnd{cause: cause, at: time.Now()}) },
+	})
+	h.ConfirmMargin = keptReadsMargin
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{TokenLife: 50 * time.Second, ResponseThreshold: responseThreshold})
+	cluster.Callout().SetSendingLife(confirmationLife)
+	catchuptest.CreateStores(t, cluster)
+	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	h.PinnedURLs = []string{proxy.URL()}
+	service := catchuptest.StartWith(t, cluster, func(c *catchup.Config) { catchup.SetHooks(c, h) })
+	r := pinnedTokenRig{cluster: cluster, proxy: proxy, service: service, logs: &logtest.Recorder{}}
+	original, err := catchup.PinnedForTest(r.service)
+	if err != nil {
+		t.Fatalf("the started replica has no pinned client: %v", err)
+	}
+	writer := catchuptest.NewWriter(t, r.cluster)
+	writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
+	seq, identity := writer.LastCopy(), writer.ControlIdentity()
+	read := log.read(t, identity, seq)
+	// The later token lives minutes, so the replacement's own planned end comes long after the
+	// record is due, and the storage client's keeper moves to it at once, before the planned end.
+	renewed := time.Now().Add(5 * time.Minute)
+	r.cluster.WriteToken(t, testnats.CatchupToken(t, renewed), renewed)
+	later := r.liveToken(t)
+	testwait.Until(t, "the storage connection to reconnect with the later token", func() (bool, bool) {
+		for _, request := range r.cluster.Callout().Requests() {
+			if request.Admitted && request.Token == later && strings.HasPrefix(request.Name, catchup.ServiceName+"-store") {
+				return true, true
+			}
+		}
+		return false, false
+	})
+	if !original.Connected() {
+		t.Fatal("the pinned connection ended before the storage connection reconnected: the reconnect was to come before the planned end")
+	}
+	pinnedEnded(t, original)
+	r.replaced(t)
+	stored := log.confirmed(t, identity, seq)
+	if bound := confirmationLife + keptReadsMargin + 10*time.Second; stored.published.Sub(read.at) > bound {
+		t.Errorf("the record of copy %d landed %s after its read, past L + M + 10 s, %s: the writer did not keep its reads across the planned redial", seq, stored.published.Sub(read.at), bound)
+	}
+	for _, end := range ends.all() {
+		if end.cause != "planned" {
+			t.Errorf("the writer was told %q across a planned redial whose storage connection began before the planned end and stayed up: %+v", end.cause, ends.all())
+		}
+	}
+}
+
 // pinnedEndBound is how soon after the callout admits its CONNECT a pinned connection ends that
 // has no end to wait for, or whose end has already come: at once, and the rest of the bound is room
 // for a loaded machine.
@@ -509,7 +624,7 @@ func TestAPinnedConnectionPresentingATokenWhoseExpiryCannotBeReadEndsAndIsNotDia
 	}
 }
 
-// A pinned connection whose CONNECT presented a token whose end, natscred.ServiceRenewBefore
+// A pinned connection whose CONNECT presented a token whose end, 8 minutes (pinnedRenewLead)
 // before its expiry (here Hooks.PinnedRenewBefore, a minute), had already come ends at once, at
 // that end, before the server would end it at the token's expiry 45 seconds on, so member 0
 // records it closed by its client.

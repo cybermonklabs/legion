@@ -15,11 +15,13 @@ import (
 
 var errFoundOtherChange = errors.New("a context holds the derived change id under another change")
 var errNoRemoval = errors.New("the context no longer follows any named topic")
+var errMovingBack = errors.New("the session's verified current profile is legacy under its activated transfer key")
 
 type dispatchContext struct {
 	h       head
 	derived string
 	found   bool
+	conn    *bus.Client
 }
 
 func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDispatchUnfollowRequest) (listenerwire.CatchupDispatchUnfollowAnswer, bool) {
@@ -29,7 +31,7 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 	identity := strings.TrimPrefix(req.Subject(), strings.TrimSuffix(listenerwire.CatchupDispatchUnfollowPattern, "*"))
 	unavailable := func(cause string, err error) (listenerwire.CatchupDispatchUnfollowAnswer, bool) {
 		s.logger.Warn("catch-up answers Dispatch's removal unavailable: "+cause, "identity", identity, "session", request.SessionID, "change", request.Change, "error", err)
-		return refuse(unavailableRefusal())
+		return refuse(s.unavailableAnswer(err))
 	}
 	if !native.ValidNativeSessionID(request.SessionID) {
 		s.logger.Warn("catch-up refuses Dispatch's removal of a session that is not native", "identity", identity, "session", request.SessionID, "change", request.Change)
@@ -46,13 +48,13 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 	slices.Sort(texts)
 	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
 	defer cancel()
-	if cause, err := s.dispatchUnfollowFence(ctx, request.SessionID); err != nil {
-		return unavailable(cause, err)
-	}
 	for {
 		conn, err := s.pinned()
 		if err != nil {
 			return unavailable("it could not open the session's context records", err)
+		}
+		if cause, err := s.dispatchUnfollowFence(ctx, conn, request.SessionID); err != nil {
+			return unavailable(cause, err)
 		}
 		_, revision, body, err := s.readSlotRecord(ctx, conn, request.SessionID)
 		if err != nil {
@@ -80,6 +82,9 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 					}
 				case c.h.registered() && followsNamedForm(c.h, named):
 					committed, counted, err = s.dispatchCommit(ctx, c, texts)
+					if err == nil && counted {
+						err = s.committedRemoval(ctx, conn, c, request.Change, named)
+					}
 					if err == nil && counted {
 						s.logger.Info("catch-up committed Dispatch's removal of a session's follow", "identity", identity, "asker_kind", request.Asker.Kind, "asker", request.Asker.ID,
 							"session", request.SessionID, "context", c.h.cid, "change", request.Change, "derived_change", c.derived, "requested_topics", texts, "seq", committed)
@@ -124,11 +129,7 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 	}
 }
 
-func (s *Service) dispatchUnfollowFence(ctx context.Context, sid string) (string, error) {
-	conn, err := s.pinned()
-	if err != nil {
-		return "it could not open its pinned connection to read the session's transfer key", err
-	}
+func (s *Service) dispatchUnfollowFence(ctx context.Context, conn *bus.Client, sid string) (string, error) {
 	key, held, err := s.transferKey(ctx, conn, sid)
 	if err != nil {
 		return "it could not read the session's transfer key", err
@@ -136,10 +137,27 @@ func (s *Service) dispatchUnfollowFence(ctx context.Context, sid string) (string
 	if !held || key.State != native.TransferActivated {
 		return "", nil
 	}
-	if _, err := s.readProfile(ctx, sid); err != nil {
-		return "the session's transfer key is activated and its verified current profile is legacy or could not be read", err
+	reading, err := s.verifiedReading(ctx, sid)
+	if err != nil {
+		return "the session's transfer key is activated and its verified transition history could not be read", err
+	}
+	if reading.Profile().Name == ProfileLegacy {
+		return "the session's transfer key is activated and it is moving back", errMovingBack
 	}
 	return "", nil
+}
+
+func (s *Service) pinnedAs(conn *bus.Client) func() (*bus.Client, error) {
+	return func() (*bus.Client, error) {
+		standing, err := s.pinned()
+		if err != nil {
+			return nil, err
+		}
+		if standing != conn {
+			return nil, refusedWith(listenerwire.CatchupRefusalUnavailable)
+		}
+		return conn, nil
+	}
 }
 
 func namedForms(topics []string) (map[string]string, error) {
@@ -196,7 +214,7 @@ func (s *Service) dispatchContext(ctx context.Context, conn *bus.Client, h head,
 	if found && !removalOf(change, named) {
 		return dispatchContext{}, errFoundOtherChange
 	}
-	return dispatchContext{h: h, derived: derived, found: found}, nil
+	return dispatchContext{h: h, derived: derived, found: found, conn: conn}, nil
 }
 
 func (s *Service) placedHead(ctx context.Context, conn *bus.Client, h head) (landingAnchor, error) {
@@ -281,7 +299,7 @@ func (s *Service) foundUnfollow(ctx context.Context, conn *bus.Client, c dispatc
 func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts []string) (uint64, bool, error) {
 	ctx, cancel := context.WithTimeout(withUnknownCause(ctx, readFenceDispatchRemoval), s.operationWait())
 	defer cancel()
-	commit, err := s.changeTopics(ctx, c.h.sid, c.h.cid, listenerwire.CatchupChangeUnfollow, c.derived, texts, true)
+	commit, err := s.changeTopicsOn(ctx, s.pinnedAs(c.conn), c.h.sid, c.h.cid, listenerwire.CatchupChangeUnfollow, c.derived, texts, true)
 	if errors.Is(err, errNoRemoval) {
 		return 0, false, nil
 	}
@@ -293,6 +311,15 @@ func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts [
 		return 0, false, noFollowInForce(err)
 	}
 	return commit.Seq, true, nil
+}
+
+func (s *Service) committedRemoval(ctx context.Context, conn *bus.Client, c dispatchContext, changeID string, named map[string]string) error {
+	h, err := s.readHead(ctx, conn, c.h.sid, c.h.cid)
+	if err != nil {
+		return err
+	}
+	_, err = s.dispatchContext(ctx, conn, h, changeID, named)
+	return err
 }
 
 func noFollowInForce(err error) error {

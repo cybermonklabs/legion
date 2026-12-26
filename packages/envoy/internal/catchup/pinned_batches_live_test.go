@@ -43,7 +43,7 @@ func TestAReplicasNextPinnedClientKeepsThePlacesOfTheBatchesTheOneBeforeLeftOpen
 			_, err := c.conn.RequestWithContext(ctx, c.subject(listenerwire.CatchupVerbRegister), encode(t, held))
 			done <- err
 		}()
-		testwait.Receive(t, "the commit batch of "+sid+" to reach its head", hold.Held())
+		awaitHeld(t, "the commit batch of "+sid+" to reach its head", hold, done)
 		lost = append(lost, done)
 	}
 	before := catchup.PinnedClientForTest(a.service)

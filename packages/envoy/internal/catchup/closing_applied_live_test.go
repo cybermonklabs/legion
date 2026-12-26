@@ -589,6 +589,114 @@ func TestAReadThatWaitsAcrossAnotherReadsIdentityChangeAppliesNothing(t *testing
 	startsCounted(t, a, logs, "identity", 1)
 }
 
+// heldPassRead is a read of the copies that the PassReadAnswered hook holds after its closing
+// identity read, at the first copy it answers with sequence at, until release closes.
+type heldPassRead struct {
+	mu      sync.Mutex
+	at      uint64
+	held    chan struct{}
+	release chan struct{}
+}
+
+func newHeldPassRead() *heldPassRead {
+	return &heldPassRead{held: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (h *heldPassRead) answered(_ string, seq uint64, _ string, _ time.Time) {
+	h.mu.Lock()
+	hold := h.at != 0 && seq == h.at
+	if hold {
+		h.at = 0
+	}
+	h.mu.Unlock()
+	if hold {
+		close(h.held)
+		<-h.release
+	}
+}
+
+// holdAt holds the next read whose answers carry the copy at seq, and answers that read's error.
+func (h *heldPassRead) holdAt(t *testing.T, a *replica, seq uint64) <-chan error {
+	t.Helper()
+	h.mu.Lock()
+	h.at = seq
+	h.mu.Unlock()
+	read := make(chan error, 1)
+	go func() {
+		_, _, err := catchup.NewestPassForTest(testwait.Context(t), a.service)
+		read <- err
+	}()
+	testwait.Receive(t, "the read of the copies to wait after its closing identity read", h.held)
+	return read
+}
+
+// A read of the copies that found an older copy and closes after a read that found a newer one,
+// under the same identity of ENVOY_CONTROL, lowers nothing: read F, held after its closing identity
+// read with the applied copy A as the newest it found, closes after read R found C, which the
+// replica holds since a get misses the copy B between them. The replica's newest read keeps C, so A,
+// below it, decides nothing.
+func TestAnOlderReadOfTheCopiesKeepsTheNewerCopyAnotherReadFound(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	held := newHeldPassRead()
+	config := (&passesApplied{}).config("a", &logLines{})
+	parked := parkFollower(t, &config.hooks)
+	config.hooks.PassReadAnswered = held.answered
+	a := r.start("a", 0, config)
+	parked()
+	identity := r.writer.ControlIdentity()
+	applied := leadingCopy(r, chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic))
+	requireNewestPass(t, a, applied, applied)
+	readF := held.holdAt(t, a, applied)
+
+	between := leadingCopy(r, chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	newer := leadingCopy(r, chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read == (bus.StreamRead{Stream: native.ControlStream, Seq: between}) {
+			return bus.SubjectMessage{}, noMessage
+		}
+		return leader()
+	})
+	requireNewestPass(t, a, newer, newer)
+	restore()
+	close(held.release)
+	if err := testwait.Receive(t, "read F's answer", readF); err != nil {
+		t.Fatalf("read F of %d: %v", applied, err)
+	}
+	got := catchup.AppliedForTest(a.service)
+	if id, tip := got.NewestRead(); got.Seq != applied || id != identity || tip != newer {
+		t.Errorf("after read F closed, the replica applies %d and its newest read found %d of %s, want %d applied below the newest read's %d of %s", got.Seq, tip, id, applied, newer, identity)
+	}
+}
+
+// A read of the copies under identity I that closes after a restore gave ENVOY_CONTROL identity J
+// with no copy, and after a read under J found none, takes nothing back: read F, held after its
+// closing identity read under I, closes after read R found no copy under J, so the replica's newest
+// read stays J's, which found none, and I's copy decides nothing.
+func TestAReadOfAnEarlierIdentityClosingAfterAnEmptyRestoreTakesNothingBack(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	held := newHeldPassRead()
+	config := (&passesApplied{}).config("a", &logLines{})
+	parked := parkFollower(t, &config.hooks)
+	config.hooks.PassReadAnswered = held.answered
+	a := r.start("a", 0, config)
+	parked()
+	archive := controlArchive(t, r)
+	first := r.writer.ControlIdentity()
+	applied := leadingCopy(r, chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic))
+	requireNewestPass(t, a, applied, applied)
+	readF := held.holdAt(t, a, applied)
+
+	restoreStreamFrom(t, r, native.ControlStream, archive)
+	r.writer.RestoreControl(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-empty-restore", PreviousStreamID: first, StreamID: "control-restored-empty", RestoredThrough: r.streamInfo(native.ControlStream).State.LastSeq})
+	next := r.writer.ControlIdentity()
+	requireNewestPass(t, a, 0, 0)
+	close(held.release)
+	testwait.Receive(t, "read F's answer", readF)
+	if id, tip := catchup.AppliedForTest(a.service).NewestRead(); id != next || tip != 0 {
+		t.Errorf("after read F of %s closed, the replica's newest read found %d of %s, want none of %s", first, tip, id, next)
+	}
+}
+
 // followerReads counts the reads that the replica's follower of the copies begins
 // (catchup.Hooks.PassReading).
 type followerReads struct{ log recorder[struct{}] }

@@ -6,7 +6,19 @@
 
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/../.." && pwd)
+if [ "${1:-}" = --bundle ]; then
+  out=${2:?name the bundle output directory}
+  mkdir -p "$out/testdata"
+  bun build --target=bun --format=esm --entry-naming='[name].[ext]' --outdir="$out" \
+    scripts/e2e/verification-results.ts \
+    packages/dispatch/e2e/fake-envoy.ts packages/dispatch/e2e/fake-github.ts
+  cp -- scripts/e2e/testdata/quoted-metadata-neutral.json "$out/testdata/"
+  cp -R -- packages/dispatch/e2e/testdata/github-provider "$out/testdata/"
+  exit
+fi
+
+root=${TEST_SRCDIR:+$TEST_SRCDIR/_main}
+root=${root:-$(cd "$(dirname "$0")/../.." && pwd)}
 started=$SECONDS
 check=setup
 
@@ -36,6 +48,22 @@ database_url=${DATABASE_URL:-}
 dispatch_port=${VERIFICATION_RESULTS_E2E_DISPATCH_PORT:-}
 envoy_port=${VERIFICATION_RESULTS_E2E_ENVOY_PORT:-}
 github_port=${VERIFICATION_RESULTS_E2E_GITHUB_PORT:-}
+nats_bin=''
+driver=$root/scripts/e2e/verification-results.ts
+fake_envoy=$root/packages/dispatch/e2e/fake-envoy.ts
+fake_github=$root/packages/dispatch/e2e/fake-github.ts
+if [ -n "${TEST_SRCDIR:-}" ]; then
+  database_url=${LEGION_TEST_PG_DSN:?the Bazel proof needs its PostgreSQL service}
+  export DATABASE_URL=$database_url
+  dispatch_bin=$TEST_SRCDIR/${VERIFICATION_RESULTS_DISPATCH_RUNFILE:?}
+  dispatch_cli=$TEST_SRCDIR/${VERIFICATION_RESULTS_CLI_RUNFILE:?}
+  nats_bin=$TEST_SRCDIR/${VERIFICATION_RESULTS_NATSD_RUNFILE:?}
+  bundle=$TEST_SRCDIR/${VERIFICATION_RESULTS_BUNDLE_RUNFILE:?}
+  driver=$bundle/verification-results.js
+  fake_envoy=$bundle/fake-envoy.js
+  fake_github=$bundle/fake-github.js
+  [ -x "$nats_bin" ] || fail "the declared natsd is not executable"
+fi
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
@@ -76,7 +104,10 @@ trap 'cleanup 143' TERM
 begin prerequisites
 [ -n "$database_url" ] ||
   fail "DATABASE_URL is required: it names a loopback PostgreSQL database this run resets (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in go bun curl psql openssl python3; do
+if [ -z "$nats_bin" ]; then
+  command -v go >/dev/null || fail "go is not on PATH"
+fi
+for tool in bun curl psql openssl python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 
@@ -84,6 +115,7 @@ case "$database_url" in
   postgres://* | postgresql://*) ;;
   *) fail "DATABASE_URL must be a postgres:// or postgresql:// URL" ;;
 esac
+db_host=''
 require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the database" || fail "$db_host"
 if [ -n "$dispatch_bin" ]; then
   [ -x "$dispatch_bin" ] || fail "DISPATCH_BIN=$dispatch_bin is not an executable file"
@@ -111,8 +143,11 @@ if [ -z "$dispatch_bin" ]; then
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
-  fail "./internal/testnats/cmd/natsd did not build"
+if [ -z "$nats_bin" ]; then
+  nats_bin=$work/bin/natsd
+  go -C "$root/packages/envoy" build -o "$nats_bin" ./internal/testnats/cmd/natsd ||
+    fail "./internal/testnats/cmd/natsd did not build"
+fi
 pass
 
 begin reset-database
@@ -120,7 +155,7 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin nats
-start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
+start_process nats "$nats_bin" -envoy-stream -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
   grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
@@ -130,7 +165,7 @@ note "JetStream on $nats_url"
 pass
 
 begin fake-envoy
-FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
+FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$fake_envoy"
 if [ -z "$envoy_port" ]; then
   await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
     reported_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:' envoy_port
@@ -141,7 +176,7 @@ note "fake Envoy listener on http://127.0.0.1:$envoy_port"
 pass
 
 begin fake-github
-FAKE_GITHUB_PORT=$github_port start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
+FAKE_GITHUB_PORT=$github_port start_process fake_github bun "$fake_github"
 if [ -z "$github_port" ]; then
   await_start fake_github "$fake_github_pid" 60 "the fake GitHub to report its port" \
     reported_port "$work/logs/fake_github.log" 'fake github listener on 127\.0\.0\.1:' github_port
@@ -200,7 +235,7 @@ VERIFICATION_RESULTS_E2E_AGENT_TOKEN=$agent_token \
   VERIFICATION_RESULTS_E2E_CASES=$cases \
   VERIFICATION_RESULTS_E2E_DATABASE_URL=$database_url \
   VERIFICATION_RESULTS_E2E_DISPATCH_CLI=$dispatch_cli \
-  bun "$root/scripts/e2e/verification-results.ts" "$dispatch_url" "$nats_url" "$github_url" ||
+  bun "$driver" "$dispatch_url" "$nats_url" "$github_url" ||
   status=$?
 kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the run; see $work/logs/dispatch.log"
 case "$status" in

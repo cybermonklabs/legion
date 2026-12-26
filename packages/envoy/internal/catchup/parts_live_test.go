@@ -376,8 +376,8 @@ func TestTheLargestRegistrationInPartsCommitsAllTopicsAndAuthorityParts(t *testi
 		t.Fatalf("the largest registration answered %+v and left %+v; want all 256 topics and three authority parts", result.Commit, current)
 	}
 	body, err := listenerwire.EncodeCatchup(*current.Value)
-	if err != nil || len(body) > 83154 {
-		t.Fatalf("the committed head holds %d bytes, %v; want at most 83154", len(body), err)
+	if err != nil || len(body) > listenerwire.CatchupContextHeadMaxBytes {
+		t.Fatalf("the committed head holds %d bytes, %v; want at most %d", len(body), err, listenerwire.CatchupContextHeadMaxBytes)
 	}
 	for n, want := range parts {
 		key, err := native.ContextAuthorityKeySubject(c.sid, c.ctx, uint64(n))

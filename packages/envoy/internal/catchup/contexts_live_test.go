@@ -688,11 +688,12 @@ func TestAWriteThatRacesARewriteRetriesOnTheNewerRecord(t *testing.T) {
 }
 
 // Topic 257 of a context is refused too_many_topics with no write: a registration of 256 topics is
-// admitted with all of them; a follow of one topic more, a follow whose body asks 257 topics and a
-// registration whose body asks 257 topics are each refused too_many_topics and store nothing, so the
-// follow of one topic more leaves the bucket's last sequence where it was and stores no text of its
-// topic. A body of 257 topics that the codec refuses for another cause as well is refused
-// bad_request.
+// admitted with all of them; a follow of one topic more, a follow whose body asks 257 topics, a
+// registration in parts whose manifest follows 257 staged and stored topics and a registration
+// whose body asks 257 topics are each refused too_many_topics and store nothing, so the follow of
+// one topic more leaves the bucket's last sequence where it was and stores no text of its topic,
+// and the manifest commits nothing. A body of 257 topics that the codec refuses for another cause
+// as well is refused bad_request.
 func Test256TopicsRegisterAnd257AnswerTooManyTopicsWithNoWrite(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -744,6 +745,28 @@ func Test256TopicsRegisterAnd257AnswerTooManyTopicsWithNoWrite(t *testing.T) {
 	}
 	if records := c.records(); len(records) != 1 {
 		t.Errorf("the refused follows left %d records, want the registration's alone", len(records))
+	}
+
+	last, err := listenerwire.EncodeCatchupTopicText(topics[listenerwire.CatchupTopicsMax])
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifested := newChangeID()
+	items := []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: last}}
+	for n, part := range parts {
+		items = append(items, native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Index: uint64(n), Bytes: part})
+	}
+	sendContextPart(c, listenerwire.CatchupVerbRegister, manifested, items...)
+	reply := askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, manifestBody(t, manifested, native.ContextChangeRegistration, uint64(len(parts)), topics...))
+	if reply.Change != manifested || reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalTooManyTopics {
+		t.Errorf("a manifest that follows 257 topics was answered %+v, want too_many_topics", reply)
+	}
+	if records := c.records(); len(records) != 1 {
+		t.Errorf("the manifest of 257 topics left %d records, want the registration's alone", len(records))
 	}
 
 	wide := r.contextOf(1, rigSession, 1)
@@ -1574,9 +1597,11 @@ func (h *resolutionHold) during(proxy *testnats.Proxy, c *contextClient, send fu
 // restored stream still holds. A follow sent again under its own id, over a head that is its own
 // record, and a session's own retirement under a new change id over the retirement in force each
 // answer the first copy's sequence, the commit answer the change was first given, and write nothing.
-// The follow's step 2 classifies its head registered at the pair it answers, so it resolves that
-// registration no second time: from that classification on, every read of the context bucket's
-// state on the replica's pinned connection is held back until the answer comes (resolutionHold).
+// Each is sent again twice: first with every read answered, where a wait for the head's landing
+// would find the later copy, then with every read of the context bucket's state on the replica's
+// pinned connection held back from the context's first classification on until the answer comes
+// (resolutionHold): the follow's step 2 classifies its head registered at the pair it answers, so it
+// resolves that registration no second time.
 func TestACommitAnswerNamesTheFirstCopyOnceANewEpochLandsTheHeadAgain(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -1608,14 +1633,22 @@ func TestACommitAnswerNamesTheFirstCopyOnceANewEpochLandsTheHeadAgain(t *testing
 				t.Fatalf("the change's own record is at %d, want its commit answer's %d", first, committed.Seq)
 			}
 			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-			result, refusal := hold.during(a.pinned, c, send)
-			if got := stored(t, "the change sent again", result, refusal); got != first {
-				t.Errorf("the change sent again answered the sequence %d, want the first copy's %d, not the later copy's %d", got, first, again)
-			}
-			want := committed
-			want.Change = result.Change
-			if !sameCommit(*result, want) {
-				t.Errorf("the change sent again answered %+v, want the first commit answer %+v under its own change id", *result, want)
+			for _, sent := range []struct {
+				what string
+				send func() (*native.ContextCommitAnswer, *native.ContextRefusal)
+			}{
+				{"the change sent again", send},
+				{"the change sent again under the hold", func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return hold.during(a.pinned, c, send) }},
+			} {
+				result, refusal := sent.send()
+				if got := stored(t, sent.what, result, refusal); got != first {
+					t.Errorf("%s answered the sequence %d, want the first copy's %d, not the later copy's %d", sent.what, got, first, again)
+				}
+				want := committed
+				want.Change = result.Change
+				if !sameCommit(*result, want) {
+					t.Errorf("%s answered %+v, want the first commit answer %+v under its own change id", sent.what, *result, want)
+				}
 			}
 			committedNothing(t, r, c, "the change sent again", revision, before)
 		})
@@ -2843,8 +2876,10 @@ func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 // A registration of a registered context whose authority does not hash to the context is refused
 // authority_mismatch and writes nothing over the registration in force (case 7): neither the
 // authority a request carries nor the staged parts of a registration in parts reach a key of the
-// bucket, an authority part, a staged part or the head among them; the bucket's stream stores
-// nothing after each request but a landing wait's sync.
+// bucket, an authority part, a staged part or the head among them, and a manifest whose topics are
+// the registration in force's, which would commit nothing, is refused the same way rather than
+// answered as that registration; the bucket's stream stores nothing after each request but a
+// landing wait's sync.
 func TestAnAuthorityThatDoesNotHashToTheContextKeepsThePartsInForce(t *testing.T) {
 	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", contextProjects(0)...)}})
 	r.start("a", 0, replicaConfig{})
@@ -2877,4 +2912,13 @@ func TestAnAuthorityThatDoesNotHashToTheContextKeepsThePartsInForce(t *testing.T
 		t.Errorf("the manifest whose staged parts do not hash to the context was answered %+v, want authority_mismatch", reply)
 	}
 	onlyLandingSyncs(t, r, "the manifest whose staged parts do not hash to the context", before)
+
+	equal := newChangeID()
+	sendContextPart(c, listenerwire.CatchupVerbRegister, equal, native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Bytes: staged[0]})
+	before = r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	reply = askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, manifestBody(t, equal, native.ContextChangeRegistration, uint64(len(staged)), alphaTopic))
+	if reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
+		t.Errorf("the manifest of the topics in force whose staged parts do not hash to the context was answered %+v, want authority_mismatch", reply)
+	}
+	onlyLandingSyncs(t, r, "the manifest of the topics in force whose staged parts do not hash to the context", before)
 }

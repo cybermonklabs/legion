@@ -38,27 +38,9 @@ type hooks struct {
 	// token, and the slot clock's time and the replica's order of that token (rateSlots.order); it
 	// runs before the read touches a store, so a test holds an admitted read there.
 	readAdmitted func(kind listenerwire.CatchupStoredReadKind, slots []int, at time.Duration, order uint64)
-	// readWaits is called when a stored read or a daemon read that found nothing to answer is
-	// about to subscribe the subject it reads for its wait, with that subject. A publish there
-	// before the subscription takes is heard by no notification, so a test publishes here to see
-	// the read find it all the same.
+	// readWaits is called when a stored read or a daemon read that found nothing to answer begins
+	// its wait, with the subject it reads. A message stored here is read only as the wait ends.
 	readWaits func(ctx context.Context, subject string)
-	// readRechecking is called when such a read holds its subscription and has read the store
-	// just after the server took the subscription, or just after a notification it heard, still
-	// finding nothing, with the subject it reads, before it waits readSettle to read the store once
-	// more. A message stored here that no notification announces, as one published through a
-	// server that has not yet learnt of the subscription, or one stored after its notification
-	// came, is found by that read.
-	readRechecking func(ctx context.Context, subject string)
-	// readSettled is called the first time such a read has read the store once more after
-	// readSettle and still found nothing, with the subject it reads: from here only a notification
-	// wakes it before its wait ends.
-	readSettled func(ctx context.Context, subject string)
-	// readHears is called when such a read takes a notification of a publish on the subject it
-	// reads, with that subject, and the read drops the notification when it answers false, as one
-	// a server that had not yet learnt of the subscription never sent; nil hears every
-	// notification.
-	readHears func(ctx context.Context, subject string) bool
 	// pagePassed is told of each pass a read makes of one page (readOnce), with the subject, the
 	// first sequence the page reads, the pass's number from 1, and whether a pass after the first
 	// fell short of the first pass's last item, so a test counts the leader passes of each page.
@@ -152,6 +134,7 @@ type hooks struct {
 	servedTimer       func(ctx context.Context, d time.Duration) <-chan time.Time
 	registrationTimer func(ctx context.Context, d time.Duration) <-chan time.Time
 	followsPublishing func(ctx context.Context)
+	textsPublishing   func(ctx context.Context)
 	// passEntered is called on a collection pass's goroutine as the pass starts, before its scan,
 	// and passExited as it ends, so a test sees each pass's start and end apart from its timers and
 	// holds a pass at its start.
@@ -162,6 +145,9 @@ type hooks struct {
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
+	// retentionMarginsScaled shrinks the retention rule's margins, its multiples of S and
+	// clockStepBack, in the ratio retentionTTL has to native.FanoutCopyTTL (SetCopyTTL).
+	retentionMarginsScaled bool
 	// pinnedURLs and answerURLs are the URLs the pinned and the answering connections dial in
 	// place of Settings.NATSURLs, so a test puts each kind of connection behind a proxy of its own.
 	pinnedURLs  []string
@@ -182,9 +168,9 @@ type hooks struct {
 	// zero keeps the program's bounds alone.
 	requestTimeout time.Duration
 	requestEnded   func(ctx context.Context, took time.Duration, timedOut bool)
-	// pinnedRenewBefore takes the place of natscred.ServiceRenewBefore as the lead before its
-	// token's expiry at which the replica ends its pinned connection, so a test with a token of
-	// minutes sees the end; zero keeps ServiceRenewBefore.
+	// pinnedRenewBefore takes the place of pinnedRenewLead as the lead before its token's expiry at
+	// which the replica ends its pinned connection, so a test with a token of minutes sees the end;
+	// zero keeps pinnedRenewLead.
 	pinnedRenewBefore time.Duration
 	// sendingLife takes the place of L, the most a sending connection's user lives, so a test
 	// runs a lease of seconds; zero keeps L.
@@ -229,8 +215,9 @@ type hooks struct {
 	// newest record started, when its publish was sent and answered, the acknowledged stream
 	// sequence, the record, and the publish's error, nil for an acknowledged store.
 	recordStored func(started, published, acked time.Time, seq uint64, record listenerwire.CatchupVisibilityConfirmation, err error)
-	// pinnedEnded is told the cause of each end of the pinned connection and of each refused
-	// connect of its dial (confirmationPinnedEnded).
+	// pinnedEnded is told the cause of each end of the pinned connection, of each refused connect of
+	// its dial, and of a storage connection's event between a planned end and the replacement's
+	// install (confirmationPinnedEnded).
 	pinnedEnded func(cause string)
 	// socketDialed is told, with the test host's clock, when the replica dials each sending
 	// connection, named connection.
@@ -291,10 +278,23 @@ type hooks struct {
 	// test fails a registration that has subscribed every endpoint.
 	endpointsFlush func(ctx context.Context, flush func(context.Context) error) error
 	streamStatus   func(ctx context.Context, stream string, status bus.StreamStatus) (bus.StreamStatus, error)
+	serverTime     func(ts time.Time) time.Time
 
 	keyWindow       time.Duration
 	keyDrop         time.Duration
 	keySightingRead func(sid string, outcome keyOutcome)
+
+	transferKeyReadFails func(ctx context.Context, sid string) error
+
+	workDropping func(ctx context.Context)
+	workSettled  func(ctx context.Context, running bool)
+}
+
+func (h hooks) serverTimeOf(ts time.Time) time.Time {
+	if h.serverTime != nil {
+		return h.serverTime(ts)
+	}
+	return ts
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -331,22 +331,6 @@ func (h hooks) readWaiting(ctx context.Context, subject string) {
 	if h.readWaits != nil {
 		h.readWaits(ctx, subject)
 	}
-}
-
-func (h hooks) readRecheckDue(ctx context.Context, subject string) {
-	if h.readRechecking != nil {
-		h.readRechecking(ctx, subject)
-	}
-}
-
-func (h hooks) readNotifiedOnly(ctx context.Context, subject string) {
-	if h.readSettled != nil {
-		h.readSettled(ctx, subject)
-	}
-}
-
-func (h hooks) notificationHeard(ctx context.Context, subject string) bool {
-	return h.readHears == nil || h.readHears(ctx, subject)
 }
 
 func (h hooks) pagePass(ctx context.Context, subject string, firstSeq uint64, pass int, short bool) {
@@ -531,5 +515,17 @@ func (h hooks) conditional(ctx context.Context, kind writeKind, subject string, 
 func (h hooks) keySightingSettled(sid string, outcome keyOutcome) {
 	if h.keySightingRead != nil {
 		h.keySightingRead(sid, outcome)
+	}
+}
+
+func (h hooks) workDrops(ctx context.Context) {
+	if h.workDropping != nil {
+		h.workDropping(ctx)
+	}
+}
+
+func (h hooks) workSettles(ctx context.Context, running func() bool) {
+	if h.workSettled != nil {
+		h.workSettled(ctx, running())
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
@@ -35,9 +34,10 @@ func ownRetirementRecord(t *testing.T, r *rig, c *contextClient, change string) 
 
 // After a restore of the bucket with restored_through 100, records of the earlier bucket at
 // revisions 101 to 110 stay in ENVOY_NOTIFICATIONS, and a retirement at revision 105 after the
-// restore must not be dated by them: a record of an epoch the restore ended does not count, nor one
-// of the current epoch under a retirement whose origin is an earlier bucket's. A record other than
-// those old ones aged out, so the stream's first sequence is above 1.
+// restore must not be dated by them: the records of an epoch the restore ended name changes of the
+// bucket it replaced, and those of the current epoch repeat, or follow, a retirement whose origin is
+// that bucket, which the restore dates. Each names the revision its write expected, the record's
+// before it. A record other than those old ones aged out, so the stream's first sequence is above 1.
 func TestEarlierEpochRevisionsDoNotDateARetirementAtAReusedRevision(t *testing.T) {
 	for _, oldOrigin := range []bool{false, true} {
 		t.Run(fmt.Sprintf("old_retirement_origin_%t", oldOrigin), func(t *testing.T) {
@@ -49,7 +49,11 @@ func TestEarlierEpochRevisionsDoNotDateARetirementAtAReusedRevision(t *testing.T
 			template.Change.ID = newChangeID()
 			template.Change.Identity.Origin = r.writer.ContextRecordsIdentity()
 			template.Collect = &listenerwire.CatchupHeadCollect{Keys: 1}
-			body := encode(t, template)
+			var bodies [10][]byte
+			for i := range bodies {
+				template.ExpectedRevision = uint64(100 + i)
+				bodies[i] = encode(t, template)
+			}
 			writeBucketRecovery(t, r, r.writer.ContextRecordsIdentity(), 100, 2)
 			catchuptest.AttachHeadSource(t, r.cluster, 2, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq+1)
 			pauseHeadSource(t, r, 2)
@@ -75,16 +79,16 @@ func TestEarlierEpochRevisionsDoNotDateARetirementAtAReusedRevision(t *testing.T
 					return leader()
 				}
 				n := read.Add(1)
-				if n > 10 {
+				if n > int64(len(bodies)) {
 					return bus.SubjectMessage{}, noMessage
 				}
 				msg := sample
-				msg.Sequence, msg.Data = request.Seq, body
+				msg.Sequence, msg.Data = request.Seq, bodies[n-1]
 				msg.Header = map[string][]string{"Nats-Stream-Source": {fmt.Sprintf("%s:C=%s %d", catchuptest.ContextRecordsStream, contextstate.SourceHash(consumer), 100+n)}}
 				return msg, nil
 			})
 			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-			passed, err := catchup.RetirementPassedAtForTest(testnats.Context(t), a.service, c.sid, c.ctx, 105, origin, time.Now())
+			passed, err := catchup.RetirementDueAtForTest(testnats.Context(t), a.service, c.sid, c.ctx, 105, origin)
 			if passed {
 				t.Fatalf("old-epoch revisions 101..110 dated the new retirement at 105: %v", err)
 			}
@@ -135,7 +139,7 @@ func TestANotificationsRestoreBetweenRetirementDatingReadsInvalidatesTheFirstSeq
 		return leader()
 	})
 	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-	passed, err := catchup.RetirementPassedAtForTest(testnats.Context(t), a.service, c.sid, c.ctx, retired.Revision, retired.Value.Change.Identity.Origin, time.Now())
+	passed, err := catchup.RetirementDueAtForTest(testnats.Context(t), a.service, c.sid, c.ctx, retired.Revision, retired.Value.Change.Identity.Origin)
 	if !restored.Load() || passed || err == nil {
 		t.Fatalf("the dating across the notifications restore returned %t, %v; restore reached %t", passed, err, restored.Load())
 	}

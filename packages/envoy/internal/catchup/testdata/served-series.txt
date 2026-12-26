@@ -18,6 +18,7 @@
 # TYPE envoy_catchup_read_misses_total counter
 # TYPE envoy_catchup_record_form_refused_total counter
 # TYPE envoy_catchup_requests_in_flight gauge
+# TYPE envoy_catchup_retirement_record_fault_total counter
 # TYPE envoy_catchup_retirement_requests_undecodable_total counter
 # TYPE envoy_catchup_slots_held gauge
 # TYPE envoy_catchup_start_waiting gauge
@@ -37,3 +38,83 @@
 # TYPE envoy_messages_oldest_owed_age_seconds gauge
 # TYPE envoy_messages_refused_total counter
 # TYPE envoy_unreadable_subject_total counter
+envoy_catchup_budget_faults_total{kind="refund_dropped"} 0
+envoy_catchup_budget_faults_total{kind="refund_late"} 0
+envoy_catchup_budget_faults_total{kind="refund_unknown"} 0
+envoy_catchup_budget_faults_total{kind="refunded"} 0
+envoy_catchup_budget_faults_total{kind="store_unanswered"} 0
+envoy_catchup_budget_faults_total{kind="unanswered_counted"} 0
+envoy_catchup_collection_passes_unfinished_total 0
+envoy_catchup_context_cap_refusals_total 0
+envoy_catchup_context_hold_overdue_total 0
+envoy_catchup_context_hold_seconds_bucket{le="+Inf"} 0
+envoy_catchup_context_hold_seconds_bucket{le="0.01"} 0
+envoy_catchup_context_hold_seconds_bucket{le="0.1"} 0
+envoy_catchup_context_hold_seconds_bucket{le="1"} 0
+envoy_catchup_context_hold_seconds_bucket{le="10"} 0
+envoy_catchup_context_hold_seconds_bucket{le="120"} 0
+envoy_catchup_context_hold_seconds_bucket{le="150"} 0
+envoy_catchup_context_hold_seconds_bucket{le="270"} 0
+envoy_catchup_context_hold_seconds_bucket{le="30"} 0
+envoy_catchup_context_hold_seconds_bucket{le="60"} 0
+envoy_catchup_context_hold_seconds_count 0
+envoy_catchup_context_hold_seconds_sum 0
+envoy_catchup_context_holds_total{outcome="cancelled"} 0
+envoy_catchup_context_holds_total{outcome="connection_ended"} 0
+envoy_catchup_context_holds_total{outcome="failed"} 0
+envoy_catchup_context_holds_total{outcome="hold_lost"} 0
+envoy_catchup_context_holds_total{outcome="landed"} 0
+envoy_catchup_context_holds_total{outcome="timed_out"} 0
+envoy_catchup_follows_refusals_total{reason="bad_value"} 0
+envoy_catchup_follows_refusals_total{reason="in_flight"} 0
+envoy_catchup_follows_refusals_total{reason="rate"} 0
+envoy_catchup_github_withheld_total{reason="ambiguous_key"} 0
+envoy_catchup_github_withheld_total{reason="not_in_project"} 0
+envoy_catchup_github_withheld_total{reason="prototype_key"} 0
+envoy_catchup_lease_events_total{event="expiry_refused"} 0
+envoy_catchup_lease_events_total{event="renewal"} 0
+envoy_catchup_lease_events_total{event="store_refused"} 0
+envoy_catchup_lease_events_total{event="witness_mismatch"} 0
+envoy_catchup_lease_events_total{event="witness_refused"} 0
+envoy_catchup_pass_starts_total{cause="identity"} 0
+envoy_catchup_pass_starts_total{cause="start"} 0
+envoy_catchup_read_fences_total{cause="dispatch_removal",outcome="acknowledged"} 0
+envoy_catchup_read_fences_total{cause="dispatch_removal",outcome="refused"} 0
+envoy_catchup_read_fences_total{cause="dispatch_removal",outcome="unanswered"} 0
+envoy_catchup_read_fences_total{cause="stored_read",outcome="acknowledged"} 0
+envoy_catchup_read_fences_total{cause="stored_read",outcome="refused"} 0
+envoy_catchup_read_fences_total{cause="stored_read",outcome="unanswered"} 0
+envoy_catchup_read_fences_total{cause="unknown",outcome="acknowledged"} 0
+envoy_catchup_read_fences_total{cause="unknown",outcome="refused"} 0
+envoy_catchup_read_fences_total{cause="unknown",outcome="unanswered"} 0
+envoy_catchup_read_misses_total{reader="enumeration",outcome="healed"} 0
+envoy_catchup_read_misses_total{reader="enumeration",outcome="persisting"} 0
+envoy_catchup_read_misses_total{reader="head",outcome="healed"} 0
+envoy_catchup_read_misses_total{reader="head",outcome="persisting"} 0
+envoy_catchup_read_misses_total{reader="key",outcome="healed"} 0
+envoy_catchup_read_misses_total{reader="key",outcome="persisting"} 0
+envoy_catchup_read_misses_total{reader="mailbox",outcome="healed"} 0
+envoy_catchup_read_misses_total{reader="mailbox",outcome="persisting"} 0
+envoy_catchup_read_misses_total{reader="mailbox",outcome="told"} 0
+envoy_catchup_read_misses_total{reader="page",outcome="healed"} 0
+envoy_catchup_read_misses_total{reader="page",outcome="persisting"} 0
+envoy_catchup_read_misses_total{reader="queue",outcome="healed"} 0
+envoy_catchup_read_misses_total{reader="queue",outcome="persisting"} 0
+envoy_catchup_retirement_record_fault_total 0
+envoy_catchup_stored_read_refusals_total{kind="daemon",reason="in_flight"} 0
+envoy_catchup_stored_read_refusals_total{kind="daemon",reason="rate"} 0
+envoy_catchup_stored_read_refusals_total{kind="session",reason="in_flight"} 0
+envoy_catchup_stored_read_refusals_total{kind="session",reason="rate"} 0
+envoy_catchup_stored_reads_total{kind="daemon"} 0
+envoy_catchup_stored_reads_total{kind="session"} 0
+envoy_catchup_transfer_key_latch_place_total 0
+envoy_catchup_transfer_key_missing_total 0
+envoy_catchup_transfer_latch_written_back_total 0
+envoy_catchup_unavailable_answers_total{reason="context_held"} 0
+envoy_catchup_unavailable_answers_total{reason="context_rate"} 0
+envoy_catchup_unavailable_answers_total{reason="texts_rate"} 0
+envoy_context_landing_waits{path="collector"} 0
+envoy_context_landing_waits{path="follows"} 0
+envoy_context_landing_waits{path="retirement"} 0
+envoy_context_landing_waits{path="step2"} 0
+envoy_context_landing_waits{path="tail_check"} 0

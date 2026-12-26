@@ -16,6 +16,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 // errIncompleteSubjectList is a page of a stream's subject list that cannot be a page of one sorted
@@ -28,12 +30,12 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 // created, the first and last sequences it holds, its stored bytes (Bytes), how many sequences its
 // leader reports lost (LostMessages, the length of state.lost.msgs), its configuration
 // metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
-// max payload), whether it allows a per-message TTL (Nats-TTL), whether it denies the delete of a
-// message (DeniesDeletes), the streams it sources (Sources), its other replicas as the leader
-// reports them (Peers), the answering server's clock as it
-// gathered the answer (ServerTime, the reply's ts), and, for a read under a filter, the count of
-// messages it holds on each subject under that filter. A bucket's status is its stream's,
-// KV_<bucket>.
+// max payload), how long it keeps a message (MaxAge, 0 for no limit), whether it allows a
+// per-message TTL (Nats-TTL), whether it denies the delete of a message (DeniesDeletes), the
+// streams it sources (Sources), its other replicas as the leader reports them (Peers), the
+// answering server's clock as it gathered the answer (ServerTime, the reply's ts), and, for a read
+// under a filter, the count of messages it holds on each subject under that filter. A bucket's
+// status is its stream's, KV_<bucket>.
 type StreamStatus struct {
 	ID               string
 	Created          time.Time
@@ -43,6 +45,7 @@ type StreamStatus struct {
 	LostMessages     uint64
 	Metadata         map[string]string
 	MaxMessageSize   int32
+	MaxAge           time.Duration
 	AllowsMessageTTL bool
 	DeniesDeletes    bool
 	Sources          []StreamSource
@@ -59,18 +62,24 @@ type PeerActivity struct {
 }
 
 // StreamSource is one stream a stream sources, the durable consumer it sources through, "" for a
-// source that names none, and the external API prefix it reaches the stream's account through
-// (sources[].external.api), "" for a stream of its own account.
+// source that names none, the external API prefix it reaches the stream's account through
+// (sources[].external.api), "" for a stream of its own account, and Progress, the origin sequence
+// of the last message the stream stored from it (sources[].seq), 0 where the leader reports none:
+// every message of the source at or below Progress was stored or passed over. The leader's answer
+// names no consumer beside a sequence, so where the stream has more than one source of that name,
+// each takes the least sequence of them.
 type StreamSource struct {
 	Name      string
 	Consumer  string
 	APIPrefix string
+	Progress  uint64
 }
 
 // streamPageConfig is what StreamStatus reads of the configuration a STREAM.INFO answer carries
 // (subjectsPage), the metadata that holds the stream's identity (subjectsPage.id) among it.
 type streamPageConfig struct {
 	MaxMsgSize  int32             `json:"max_msg_size"`
+	MaxAge      time.Duration     `json:"max_age"`
 	AllowMsgTTL bool              `json:"allow_msg_ttl"`
 	DenyDelete  bool              `json:"deny_delete"`
 	Metadata    map[string]string `json:"metadata"`
@@ -98,7 +107,8 @@ type streamPageConfig struct {
 // server's answer. A stream name that would not stay one token of the request's subject, or a
 // filter a read cannot filter on, is ErrInvalidSubject, refused before anything is sent. A refusal
 // of the send while nats.go reconnects the connection is ErrReconnecting. ctx bounds every page;
-// one carrying no deadline is bounded by the client's request wait (jetStreamWait).
+// one carrying no deadline is bounded by the client's request wait (jetStreamWait), and one of
+// AskAgain has each page asked again.
 func (c *Client) StreamStatus(ctx context.Context, stream, filter string) (StreamStatus, error) {
 	named := func(err error) error {
 		if filter == "" {
@@ -118,17 +128,19 @@ func (c *Client) StreamStatus(ctx context.Context, stream, filter string) (Strea
 	if err != nil {
 		return StreamStatus{}, named(err)
 	}
-	ctx, cancel := c.requestBound(ctx)
+	ctx, cancel := c.requestBoundAs(ctx, TimedRequest{Op: TimedInfo, Subject: stream})
 	defer cancel()
 	status, err := streamStatusOf(filter, func(offset int) (subjectsPage, error) {
-		if err := c.connectionReady(ctx, conn); err != nil {
-			return subjectsPage{}, err
-		}
-		page, err := streamStatusPageAt(ctx, conn, stream, filter, offset)
-		if err != nil {
-			return subjectsPage{}, c.readConnectionError(err)
-		}
-		return page, nil
+		return askLeader(ctx, func(ctx context.Context) (subjectsPage, error) {
+			if err := c.connectionReady(ctx, conn); err != nil {
+				return subjectsPage{}, err
+			}
+			page, err := streamStatusPageAt(ctx, conn, stream, filter, offset)
+			if err != nil {
+				return subjectsPage{}, c.readConnectionError(err)
+			}
+			return page, nil
+		})
 	})
 	if err != nil {
 		return StreamStatus{}, named(err)
@@ -206,6 +218,12 @@ func streamStatusPageAt(ctx context.Context, conn *nats.Conn, stream, filter str
 // status is the StreamStatus page holds, with no subjects: a page streamStatusPageAt took, which
 // holds a configuration.
 func (page *subjectsPage) status() StreamStatus {
+	progress := map[string]uint64{}
+	for _, source := range page.Sources {
+		if least, seen := progress[source.Name]; !seen || source.Seq < least {
+			progress[source.Name] = source.Seq
+		}
+	}
 	var sources []StreamSource
 	for _, source := range page.Config.Sources {
 		consumer, apiPrefix := "", ""
@@ -215,7 +233,7 @@ func (page *subjectsPage) status() StreamStatus {
 		if source.External != nil {
 			apiPrefix = source.External.API
 		}
-		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer, APIPrefix: apiPrefix})
+		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer, APIPrefix: apiPrefix, Progress: progress[source.Name]})
 	}
 	var peers []PeerActivity
 	if page.Cluster != nil {
@@ -237,6 +255,7 @@ func (page *subjectsPage) status() StreamStatus {
 		LostMessages:     lost,
 		Metadata:         page.Config.Metadata,
 		MaxMessageSize:   page.Config.MaxMsgSize,
+		MaxAge:           page.Config.MaxAge,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
 		DeniesDeletes:    page.Config.DenyDelete,
 		Sources:          sources,
@@ -262,10 +281,14 @@ type ConsumerSettings struct {
 	FilterSubjects []string
 }
 
-// ConsumerSettingsOf is the ConsumerSettings config sets. ConsumerState reads a durable's settings
-// from its leader's answer through it, so a durable's declaration, mapped here too, compares with
-// what a durable holds field by field (Equal).
-func ConsumerSettingsOf(config nats.ConsumerConfig) ConsumerSettings {
+// DeclaredConsumerSettings is the ConsumerSettings a durable's declaration sets (topology.Consumer),
+// mapped as ConsumerState maps what a durable's leader answers, so a declared durable compares with
+// the one the server holds field by field (Equal).
+func DeclaredConsumerSettings(consumer topology.Consumer) ConsumerSettings {
+	return consumerSettingsOf(consumer.Config)
+}
+
+func consumerSettingsOf(config nats.ConsumerConfig) ConsumerSettings {
 	filters := config.FilterSubjects
 	if config.FilterSubject != "" {
 		filters = []string{config.FilterSubject}
@@ -345,7 +368,7 @@ func (c *Client) ConsumerState(ctx context.Context, stream, durable string) (Con
 		return ConsumerState{}, named(errors.New("the durable's answer holds no state"))
 	}
 	return ConsumerState{
-		ConsumerSettings: ConsumerSettingsOf(info.Config),
+		ConsumerSettings: consumerSettingsOf(info.Config),
 		Pending:          info.NumPending,
 		Delivered:        info.Delivered.Stream,
 		AckFloor:         info.AckFloor.Stream,

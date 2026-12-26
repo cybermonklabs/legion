@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -26,70 +28,55 @@ import (
 // responseThreshold is the response threshold of each test's cluster: the export list's default R.
 const responseThreshold = time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond
 
-// Two replicas each list, in their NATS Services $SRV.INFO answer, an endpoint on every subject a
-// catch-up endpoint takes requests on (catchuptest.EndpointSubjects: each verb of
+// Two replicas each hold, as the members list their subscriptions (subsz), a subscription on every
+// subject a catch-up endpoint takes requests on (catchuptest.EndpointSubjects: each verb of
 // listenerwire.AllCatchupVerbs under the session import, the daemon's trusted read, the operator's
-// replay and Dispatch's removal), every endpoint in the one queue group both replicas share. The
-// replicas are started without catchuptest.Start's wait for each endpoint's interest, so a missing
-// endpoint fails here by its subject.
-func TestEveryCatchupEndpointIsListedInSRVInfo(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+// replay and Dispatch's removal), held by the two replicas' answering connections, every one in the
+// one queue group both replicas share. The replicas are started without catchuptest.Start's wait
+// for each endpoint's interest, so a missing endpoint fails here by its subject.
+func TestEveryCatchupEndpointIsSubscribedByEachReplica(t *testing.T) {
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	for range 2 {
 		if err := catchuptest.New(t, cluster).Start(testnats.Context(t)); err != nil {
 			t.Fatalf("start a replica: %v", err)
 		}
 	}
-	discovery := "$SRV.INFO." + catchup.ServiceName
-	cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, discovery)
-
-	// Each round asks once and reads the answers that come within a short window, until a round
-	// reads both replicas': a member hears the second replica's discovery subscription over its
-	// routes some time after the first's.
-	operator := cluster.Connect(t, 1, cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
-	infos := testwait.Until(t, "both replicas to answer "+discovery, func() (map[string]micro.Info, bool) {
-		infos := map[string]micro.Info{}
-		inbox := operator.NewInbox()
-		answers, err := operator.SubscribeSync(inbox)
-		if err != nil {
-			t.Fatalf("subscribe to the %s answers: %v", discovery, err)
+	type holder struct {
+		member int
+		cid    uint64
+	}
+	endpoints := catchuptest.EndpointSubjects()
+	listed := testwait.Until(t, "both replicas to subscribe every endpoint", func() (map[string]map[holder]string, bool) {
+		listed := map[string]map[holder]string{}
+		for _, subject := range endpoints {
+			listed[subject] = map[holder]string{}
 		}
-		defer func() { _ = answers.Unsubscribe() }()
-		if err := operator.PublishRequest(discovery, inbox, nil); err != nil {
-			t.Fatalf("ask the replicas for their %s: %v", discovery, err)
-		}
-		for {
-			msg, err := answers.NextMsg(200 * time.Millisecond)
-			if err != nil {
-				return infos, false
-			}
-			var info micro.Info
-			if err := json.Unmarshal(msg.Data, &info); err != nil {
-				t.Fatalf("decode a %s answer %q: %v", discovery, msg.Data, err)
-			}
-			if info.Name != catchup.ServiceName {
-				t.Fatalf("a %s answer names the service %q, want %q", discovery, info.Name, catchup.ServiceName)
-			}
-			infos[info.ID] = info
-			if len(infos) == 2 {
-				return infos, true
+		for member := range cluster.Servers {
+			for _, sub := range listedSubscriptions(t, cluster, member) {
+				if held, ok := listed[sub.Subject]; ok {
+					held[holder{member, sub.Cid}] = sub.Queue
+				}
 			}
 		}
+		for _, held := range listed {
+			if len(held) < 2 {
+				return listed, false
+			}
+		}
+		return listed, true
 	})
-	groups := map[string]bool{}
-	for id, info := range infos {
-		listed := map[string]string{}
-		for _, endpoint := range info.Endpoints {
-			listed[endpoint.Subject] = endpoint.QueueGroup
+	groups, holders := map[string]bool{}, map[holder]bool{}
+	for _, subject := range endpoints {
+		if len(listed[subject]) != 2 {
+			t.Errorf("the members list %d subscriptions on %s, want one of each replica", len(listed[subject]), subject)
 		}
-		for _, subject := range catchuptest.EndpointSubjects() {
-			group, ok := listed[subject]
-			if !ok {
-				t.Errorf("replica %s's $SRV.INFO answer lists no endpoint on %s (it lists %v)", id, subject, info.Endpoints)
-				continue
-			}
-			groups[group] = true
+		for h, queue := range listed[subject] {
+			groups[queue], holders[h] = true, true
 		}
+	}
+	if len(holders) != 2 {
+		t.Errorf("%d connections hold the endpoints' subscriptions, want the two replicas' answering connections", len(holders))
 	}
 	if len(groups) != 1 || groups[""] {
 		t.Errorf("the replicas' endpoints are in the queue groups %v, want one named group both replicas share", groups)
@@ -110,7 +97,7 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the context id of %s: %v", sid, err)
 	}
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold:  responseThreshold,
 		DaemonTokens:       []string{token},
 		SessionIDs:         []string{sid},
@@ -272,6 +259,26 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 	}
 }
 
+// No endpoint takes a session's request on a verb outside listenerwire.AllCatchupVerbs: a native
+// session whose charge is counted gets no responder on its context's reserve and settle subjects.
+func TestTheReserveAndSettleSubjectsHaveNoResponder(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{configure: senderRate})
+	c := r.contextOf(1, rigSession, 0)
+	requireCounted(t, "the session's charge", chargeOnce(t, c))
+	for _, verb := range []listenerwire.CatchupVerb{"reserve", "settle"} {
+		body := encode(t, listenerwire.CatchupChargeRequest{RequestID: newRequestID(), Source: senderbudget.AgentSource})
+		msg, err := c.conn.RequestWithContext(testnats.Context(t), c.subject(verb), body)
+		if !errors.Is(err, natsgo.ErrNoResponders) {
+			var answer []byte
+			if msg != nil {
+				answer = msg.Data
+			}
+			t.Errorf("the session's request on %s was answered %q (%v), want no responder", c.subject(verb), answer, err)
+		}
+	}
+}
+
 // decoders decodes a body as each catch-up wire type, by name, as listenerwire.CatchupVerbTypes
 // names the types.
 var decoders = map[string]func([]byte) error{
@@ -287,10 +294,8 @@ var decoders = map[string]func([]byte) error{
 	"CatchupRetireRequest":           decodes[listenerwire.CatchupRetireRequest],
 	"CatchupDeadLetterRequest":       decodes[listenerwire.CatchupDeadLetterRequest],
 	"CatchupDeadLetterAnswer":        decodes[listenerwire.CatchupDeadLetterAnswer],
-	"CatchupReserveRequest":          decodes[listenerwire.CatchupReserveRequest],
-	"CatchupReserveAnswer":           decodes[listenerwire.CatchupReserveAnswer],
-	"CatchupSettleRequest":           decodes[listenerwire.CatchupSettleRequest],
-	"CatchupSettleAnswer":            decodes[listenerwire.CatchupSettleAnswer],
+	"CatchupChargeRequest":           decodes[listenerwire.CatchupChargeRequest],
+	"CatchupChargeAnswer":            decodes[listenerwire.CatchupChargeAnswer],
 	"CatchupStoredReadRequest":       decodes[listenerwire.CatchupStoredReadRequest],
 	"CatchupStoredReadAnswer":        decodes[listenerwire.CatchupStoredReadAnswer],
 	"CatchupTextsRequest":            decodes[listenerwire.CatchupTextsRequest],

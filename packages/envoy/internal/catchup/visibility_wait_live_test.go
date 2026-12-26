@@ -3,17 +3,20 @@
 package catchup_test
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -36,6 +39,11 @@ type visibilityWaitCase struct {
 
 func newVisibilityWaitCase(t *testing.T, path string, count int, z bool) *visibilityWaitCase {
 	t.Helper()
+	return newVisibilityWaitCaseWith(t, path, count, z, catchup.Hooks{})
+}
+
+func newVisibilityWaitCaseWith(t *testing.T, path string, count int, z bool, hooks catchup.Hooks) *visibilityWaitCase {
+	t.Helper()
 	r := newRig(t, rigConfig{sessions: []string{"ses_wait_second"}})
 	v := &visibilityWaitCase{t: t, r: r, run: catchuptest.NewRunClock(), path: path, pred: "ses_wait_predecessor", active: 0}
 	if path == "own_project" {
@@ -43,8 +51,9 @@ func newVisibilityWaitCase(t *testing.T, path string, count int, z bool) *visibi
 	}
 	chains := catchuptest.NewChains()
 	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), v.pred)...)
+	hooks.WaitClock = v.run
 	for i := range count {
-		v.replicas = append(v.replicas, r.start(fmt.Sprintf("wait-%d", i), 0, replicaConfig{chain: chains, hooks: catchup.Hooks{WaitClock: v.run}}))
+		v.replicas = append(v.replicas, r.start(fmt.Sprintf("wait-%d", i), 0, replicaConfig{chain: chains, hooks: hooks}))
 	}
 	projects := []string{closingListed}
 	if z {
@@ -328,6 +337,10 @@ func TestAWaitEndsAtItsEnds(t *testing.T) {
 		v.waits(v.n)
 		v.step(30 * time.Second)
 		v.pass(false, line(waitW, native.ProjectVisibilityPublic, 10))
+		testwait.Until(t, "the replica's follower of the pass subject to end the wait the copy decides", func() (int64, bool) {
+			got, present := waitGauge(t, v.replicas[0], "merged", "no_line")
+			return got, !present
+		})
 		v.step(2960 * time.Second)
 		v.pass(false, listenerwire.CatchupPassProject{Project: waitW, Outcome: listenerwire.CatchupPassFailed})
 		v.step(10 * time.Second)
@@ -521,4 +534,69 @@ func TestAPublicProjectsLowerRevisionLineMakesEachReadWait(t *testing.T) {
 			requireWaitGauge(t, v.replicas[0], path, "stale", 30)
 		})
 	}
+}
+
+// A merged read of the successor whose cursor is past an inherited read's undecided copy keeps
+// that read's wait: the merged read reads only the successor's own mailboxes, never the
+// predecessor's where the copy is, so while the two reads alternate the inherited wait keeps its
+// start and passes 720 seconds.
+func TestAMergedReadPastAnInheritedCopyKeepsTheInheritedWait(t *testing.T) {
+	v := newVisibilityWaitCase(t, "inherited", 1, false)
+	v.waits(v.n)
+	for range 26 {
+		v.step(30 * time.Second)
+		v.r.idleOf(v.n.sid, v.n.ctx)
+		id := newRequestID()
+		v.n.send(merged(id, v.r.writer.MailboxIdentity(), v.seq))
+		answer, _ := v.n.answerOf(id)
+		resultOf(t, "the merged read past the inherited copy", id, answer)
+		v.waits(v.n)
+	}
+	requireWaitGauge(t, v.replicas[0], "inherited", "no_line", 780)
+}
+
+// A stored read that applies a newer copy itself forgets no visibility wait: only the replica's
+// follower of the copies does, after its own read. With the follower held at its read, another
+// context's own read applies the copy that decides the merged wait's project and sends its own copy
+// of that project, and the merged wait stands; at the follower's next read it is gone.
+func TestOnlyTheFollowerOfTheCopiesForgetsADecidedWait(t *testing.T) {
+	var holding atomic.Bool
+	held, resume := make(chan struct{}), make(chan struct{})
+	v := newVisibilityWaitCaseWith(t, "merged", 1, false, catchup.Hooks{PassReading: func(ctx context.Context) {
+		if !holding.Load() {
+			return
+		}
+		select {
+		case held <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}})
+	v.waits(v.n)
+	v.retry(v.n, time.Minute)
+	requireWaitGauge(t, v.replicas[0], "merged", "no_line", 60)
+	holding.Store(true)
+	testwait.Receive(t, "the follower of the copies at its read", held)
+	v.r.writer.PassCopy(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(waitW, native.ProjectVisibilityPublic, 10)}})
+	other := v.r.clientOf(1, "ses_wait_second", v.r.publicContext("ses_wait_second", closingListed))
+	seq := v.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: other.sid, ContextID: other.ctx, OriginSubject: contracts.AgentSubject(waitW, other.sid)})
+	v.r.idleOf(other.sid, other.ctx)
+	id := newRequestID()
+	other.send(own(id, 0))
+	answer, at := other.answerOf(id)
+	frames := other.framesOf(id, at)
+	resultOf(t, "the other context's read", id, answer)
+	if len(frames) != 1 || frames[0].frame.Sequence != seq {
+		t.Fatalf("the other context's read sent %+v, want its copy %d, which the newer copy decides", frames, seq)
+	}
+	requireWaitGauge(t, v.replicas[0], "merged", "no_line", 60)
+	resume <- struct{}{}
+	testwait.Receive(t, "the follower's next read", held)
+	requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
+	holding.Store(false)
+	resume <- struct{}{}
 }

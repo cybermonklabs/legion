@@ -2,7 +2,6 @@ import {
   CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
   CATCHUP_AUTHORITY_PROJECTS_MAX,
   CATCHUP_AUTHORITY_REPOSITORIES_MAX,
-  CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_CLOSING_RECORD_MAX_BYTES,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
@@ -20,8 +19,9 @@ import {
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_PROTOCOL,
+  CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
-  CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SLOT_RECORD_MAX_BYTES,
   CATCHUP_SLOTS_MAX,
@@ -59,8 +59,8 @@ import {
  *   its writers, so no deployed reader meets it; after that first value, a value that gains a
  *   field takes a new version;
  * - `budget_record`, a sender's budget record, whose own fields are bounded at
- *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
- *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`. A field added
+ *   CATCHUP_BUDGET_RECORD_MAX_BYTES, which leaves no room for `protocol`: the record rule, with the
+ *   version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`. A field added
  *   before the first budget record is stored in production stays in version 1, whose readers merge
  *   before or with its writers, so no deployed reader meets it; after that first record, a record
  *   that gains a field takes a new version;
@@ -71,8 +71,8 @@ import {
  *   before any other check, its byte bound included, and refuses any other form as an unknown form
  *   (`CatchupUnknownFormError`) apart from every other refusal, so that a replica tells a record of
  *   a later form, which may be longer, from one of its own form that does not decode;
- * - `record_part`, an object inside a record, a context value, a budget record or a slot record: no
- *   protocol of its own, and the refusal of a field it does not know, which it keeps where a body
+ * - `record_part`, an object inside a record, a context value or a slot record: no protocol of its
+ *   own, and the refusal of a field it does not know, which it keeps where a body
  *   carries it too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
  * - `recovery_record`, the existing unversioned stream-metadata record: a decoder ignores unknown
  *   fields, except that epoch and sync_completed belong only to the context bucket's shape.
@@ -239,7 +239,6 @@ export type CatchupClosedListName =
   | "refusal_reason"
   | "context_record_kind"
   | "stored_read_kind"
-  | "settle_outcome"
   | "pass_outcome"
   | "project_visibility"
   | "context_status"
@@ -341,7 +340,14 @@ const activationFields: readonly CatchupField[] = [
     go: "Transfer",
     type: { of: "object", shape: "CatchupHeadTransfer" },
     optional: true,
-    doc: "The transfer the registration activated, present exactly with accepted, including a no-op answer of that registration.",
+    doc: "The transfer the registration activated, present exactly with place and accepted, including a no-op answer of that registration.",
+  },
+  {
+    name: "place",
+    go: "Place",
+    type: seq(),
+    optional: true,
+    doc: "The transfer's place in the session's transition chain, which the latch its activation wrote holds: beside transfer, never inside it, and present exactly with it.",
   },
   {
     name: "accepted",
@@ -355,7 +361,7 @@ const activationFields: readonly CatchupField[] = [
       sorted: true,
     },
     optional: true,
-    doc: "The registration descriptor's accepted digests, never its current follows, each once in ascending order; present exactly with transfer.",
+    doc: "The registration descriptor's accepted digests, never its current follows, each once in ascending order; present exactly with transfer and place.",
   },
 ];
 
@@ -456,7 +462,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupBucketRecoveryRecord: {
     kind: "recovery_record",
-    doc: "A restore of KV_envoy_context_records: the four stream-recovery fields plus the new source consumer's epoch and whether the replaced bucket's sync completed.",
+    doc: "A restore of KV_envoy_context_records: the four stream-recovery fields plus the new source consumer's epoch, whether the replaced bucket's sync completed and the four optional fields that date a retirement.",
     fields: [
       ...recoveryFields,
       {
@@ -470,6 +476,34 @@ export const CATCHUP_SHAPES = {
         go: "SyncCompleted",
         type: { of: "bool" },
         doc: "Whether the replaced bucket's pre-restore sync completed, required even when false.",
+      },
+      {
+        name: "replaced_stream_id",
+        go: "ReplacedStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of the stream this restore deleted, absent where that stream did not answer the restore's one read of it.",
+      },
+      {
+        name: "landed_through",
+        go: "LandedThrough",
+        type: seq(),
+        optional: true,
+        doc: "The highest revision of the replaced stream that its source's progress proves landed in ENVOY_NOTIFICATIONS, absent where the restore holds no such proof.",
+      },
+      {
+        name: "started_at",
+        go: "StartedAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "ENVOY_NOTIFICATIONS's server time, read after the replaced stream's source was removed and before writers resumed.",
+      },
+      {
+        name: "chain_cut",
+        go: "ChainCut",
+        type: { of: "bool" },
+        optional: true,
+        doc: "True where the replaced stream did not answer, so records below this one may be missing; false reads as absent.",
       },
     ],
   },
@@ -495,7 +529,7 @@ export const CATCHUP_SHAPES = {
         go: "Reason",
         type: { of: "enum", list: "refusal_reason" },
         optional: true,
-        doc: "For unavailable, and only for it, where a word names its cause: sender_rate_limited for a reservation the sender's empty budget refuses, whose retry_after_ms is the wait until the budget holds one message again.",
+        doc: "For unavailable, and only for it, where a word names its cause: sender_rate_limited for a charge the sender's empty budget refuses, whose retry_after_ms is the wait until the budget holds one message again.",
       },
       {
         name: "retirement_seq",
@@ -565,7 +599,7 @@ export const CATCHUP_SHAPES = {
     kind: "body",
     base: "context_challenge",
     maxBytes: CATCHUP_TAIL_CHALLENGE_MAX_BYTES,
-    doc: "The native tail challenge with optional flagged transfer metadata; its binding and native fields keep the native challenge codec's rules.",
+    doc: "The native tail challenge with optional flagged transfer metadata, its places and its restored mark; its binding and native fields keep the native challenge codec's rules.",
     fields: [
       {
         name: "registration_set",
@@ -579,7 +613,14 @@ export const CATCHUP_SHAPES = {
         go: "SessionTransfer",
         type: { of: "random_id" },
         optional: true,
-        doc: "The session slot record's activation-latch transfer id, under the echo.",
+        doc: "The session slot record's activation-latch transfer id, or on a restored answer the activated transfer key's, under the echo.",
+      },
+      {
+        name: "session_place",
+        go: "SessionPlace",
+        type: seq(),
+        optional: true,
+        doc: "The place that latch holds, or on a restored answer the place in that key's transition, present exactly with session_transfer.",
       },
       ...activationFields,
       {
@@ -595,6 +636,13 @@ export const CATCHUP_SHAPES = {
         },
         optional: true,
         doc: "The matching latched transfer key's committed topic digests when no activating descriptor is answered; never accepted or a promise that texts remain.",
+      },
+      {
+        name: "restored",
+        go: "Restored",
+        type: { of: "bool" },
+        optional: true,
+        doc: "True where session_transfer and session_place come from the session's activated transfer key in place of a latch that a restore removed or put back below that key's place.",
       },
     ],
   },
@@ -657,6 +705,13 @@ export const CATCHUP_SHAPES = {
         type: { of: "random_id" },
         optional: true,
         doc: "The session slot record's activation-latch transfer id, only with registration_set:true, whether this context activated it or not.",
+      },
+      {
+        name: "session_place",
+        go: "SessionPlace",
+        type: seq(),
+        optional: true,
+        doc: "The place that latch holds, present exactly with session_transfer.",
       },
       {
         name: "follows",
@@ -922,17 +977,11 @@ export const CATCHUP_SHAPES = {
     ],
   },
   CatchupDeadLetterAnswer: answer("dead-letter", recordResult),
-  CatchupReserveRequest: {
+  CatchupChargeRequest: {
     kind: "body",
-    doc: "A sender reservation, envoy.catchup.v1.reserve.session.<sid>.<ctx>, for the session of its subject: one logical publication and its source.",
+    doc: "A charge of the sender budget, envoy.catchup.v1.charge.session.<sid>.<ctx>, for the session of its subject: the source of the one message it charges.",
     fields: [
       requestId,
-      {
-        name: "publication_id",
-        go: "PublicationID",
-        type: { of: "random_id" },
-        doc: "The logical publication's id, which its retries keep.",
-      },
       {
         name: "source",
         go: "Source",
@@ -941,64 +990,19 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
-  CatchupReserveResult: {
+  CatchupChargeResult: {
     kind: "body",
-    doc: "What a reservation answers: whether it is counted, and for a counted one the instance its settle names.",
+    doc: "What a charge answers: whether it is counted.",
     fields: [
       {
         name: "counted",
         go: "Counted",
         type: { of: "bool" },
-        doc: "Whether the reservation charges the sender's budget: false for an uncounted message or no rate.",
-      },
-      {
-        name: "instance",
-        go: "Instance",
-        type: { of: "random_id" },
-        optional: true,
-        doc: "For a counted reservation, and only for it: the reservation's instance, 128 random bits its writer drew, which the settle names. A duplicate reservation within one refill time of the reservation's making answers the same instance; one after it is charged again under a new instance.",
+        doc: "Whether the charge took one message from the sender's budget: false for an uncounted message or no rate.",
       },
     ],
   },
-  CatchupReserveAnswer: answer("reserve", { of: "object", shape: "CatchupReserveResult" }),
-  CatchupSettleRequest: {
-    kind: "body",
-    doc: "A settle of a reservation, envoy.catchup.v1.settle.session.<sid>.<ctx>, from the publish acknowledgement. A settle whose instance the sender's record does not hold open refunds nothing.",
-    fields: [
-      requestId,
-      {
-        name: "publication_id",
-        go: "PublicationID",
-        type: { of: "random_id" },
-        doc: "The logical publication's id, as its reservation named it.",
-      },
-      {
-        name: "instance",
-        go: "Instance",
-        type: { of: "random_id" },
-        doc: "The reservation's instance, as the counted reservation answered it.",
-      },
-      {
-        name: "outcome",
-        go: "Outcome",
-        type: { of: "enum", list: "settle_outcome" },
-        doc: "What the publish's acknowledgement said.",
-      },
-    ],
-  },
-  CatchupSettleResult: {
-    kind: "body",
-    doc: "What a settle answers.",
-    fields: [
-      {
-        name: "refunded",
-        go: "Refunded",
-        type: { of: "bool" },
-        doc: "Whether the charge was given back.",
-      },
-    ],
-  },
-  CatchupSettleAnswer: answer("settle", { of: "object", shape: "CatchupSettleResult" }),
+  CatchupChargeAnswer: answer("charge", { of: "object", shape: "CatchupChargeResult" }),
   CatchupStoredReadRequest: {
     kind: "body",
     doc: "An operation-scoped stored read, envoy.catchup.v1.read.<kind>.<caller>: one subject with no wildcard, exactly one start, a wait and a page size.",
@@ -1477,13 +1481,13 @@ export const CATCHUP_SHAPES = {
         type: seq(1),
         optional: true,
         zeroWhenAbsent: true,
-        doc: "The head key revision that the write's expectation named, which a scan compares with the revision of the head before it: a registration's commit names the creation record's revision or that of the head it replaces, and every other head write the revision it read and writes conditional on. A head with none reads as 0, which names no revision.",
+        doc: "The head key revision that the write's expectation named, which a scan compares with the revision of the head before it: a registration's commit names the creation record's revision or that of the head it replaces, and every other head write the revision it read and writes conditional on. A head with none reads as 0, which names no revision, except in the loss mark that a restore writes over a key the restored bucket does not hold, whose write expects 0.",
       },
     ],
   },
   CatchupHeadRegistration: {
     kind: "record_part",
-    doc: "The registration in force that a head names: its commit's position in ENVOY_NOTIFICATIONS, its change id, its identity, its witness, the digest of each topic of its accepted set, its watermark triple and the transfer it activated.",
+    doc: "The registration in force that a head names: its commit's position in ENVOY_NOTIFICATIONS, its change id, its identity, its witness, the digest of each topic of its accepted set, its watermark triple and the transfer it activated with that transfer's place.",
     fields: [
       {
         name: "seq",
@@ -1544,6 +1548,13 @@ export const CATCHUP_SHAPES = {
         type: { of: "object", shape: "CatchupHeadTransfer" },
         optional: true,
         doc: "For a registration that activated a transfer: the transfer.",
+      },
+      {
+        name: "place",
+        go: "Place",
+        type: seq(),
+        optional: true,
+        doc: "The transfer's place in the session's transition chain, the place of the latch the same batch wrote; present exactly with transfer.",
       },
     ],
   },
@@ -2209,74 +2220,22 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
-  CatchupBudgetEntry: {
-    kind: "record_part",
-    doc: "One reservation that holds a charge of its sender's budget, open or charged, made within the last refill time: its key's digest, its instance and the time it was made, under o while it is open, under r in place of o once a duplicate logical send has reused it while open, and under c once it is charged. Each time is microseconds since 1970 UTC on the balance's own clock.",
-    fields: [
-      {
-        name: "k",
-        go: "KeyDigest",
-        type: { of: "digest" },
-        doc: "The digest of its reservation key, the sending session and the logical publication's id (CatchupBudgetKeyDigest), so a long publication id cannot make the record larger.",
-      },
-      {
-        name: "i",
-        go: "Instance",
-        type: { of: "random_id" },
-        doc: "Its instance, 128 random bits the writer that made it drew, which a settle names.",
-      },
-      {
-        name: "o",
-        go: "OpenMadeMicros",
-        type: seq(),
-        optional: true,
-        doc: "While it is open and no duplicate logical send has reused it, and only then: the time it was made. Its charge counts toward the burst until it is settled or one refill time after this time.",
-      },
-      {
-        name: "r",
-        go: "ReusedMadeMicros",
-        type: seq(),
-        optional: true,
-        doc: "While it is open and a duplicate logical send has reused it, and only then: the time it was made, which the mark keeps. Its charge counts toward the burst as an open one's does, and a settle of it by any outcome keeps it charged and gives nothing back, since the earlier send may have stored the message.",
-      },
-      {
-        name: "c",
-        go: "ChargedMadeMicros",
-        type: seq(),
-        optional: true,
-        doc: "Once it is charged, and only then: the time it was made. Its charge is used up.",
-      },
-    ],
-  },
   CatchupBudgetRecord: {
     kind: "budget_record",
     maxBytes: CATCHUP_BUDGET_RECORD_MAX_BYTES,
-    doc: "One sender's budget, the key <sid> of envoy_sender_budget: its balance, when it was last refilled, and one entry for each reservation that holds a charge taken within the last refill time. Restart reads it and never refills. Its encoding is at most CatchupBudgetRecordMaxBytes.",
+    doc: "One sender's budget, the key <sid> of envoy_sender_budget: its balance and when it was last refilled, and nothing else. Restart reads it and never refills. Its encoding is at most CatchupBudgetRecordMaxBytes.",
     fields: [
       {
         name: "b",
         go: "Balance",
-        type: { of: "count", min: 0, max: CATCHUP_SENDER_BURST_MAX },
-        doc: "The messages the budget holds: with the open entries, at most its burst.",
+        type: seq(),
+        doc: "The messages the budget holds: at most its burst, and at most JSON_SEQUENCE_MAX.",
       },
       {
         name: "t",
         go: "RefilledMicros",
         type: seq(),
         doc: "The time up to which the balance is refilled, in microseconds since 1970 UTC on the balance's own clock.",
-      },
-      {
-        name: "e",
-        go: "Entries",
-        type: {
-          of: "list",
-          item: { of: "object", shape: "CatchupBudgetEntry" },
-          minItems: 0,
-          maxItems: CATCHUP_BUDGET_ENTRIES_MAX,
-          unique: true,
-          by: "k",
-        },
-        doc: "The entries, each reservation key once, at most CatchupBudgetEntriesMax.",
       },
     ],
   },
@@ -2333,16 +2292,30 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
+  CatchupUnsentRange: {
+    kind: "record_part",
+    doc: "One range of a predecessor progress's unsent sequences: first through last, both in it.",
+    fields: [
+      { name: "first", go: "First", type: seq(1), doc: "The range's first sequence." },
+      {
+        name: "last",
+        go: "Last",
+        type: seq(1),
+        doc: "The range's last sequence, at or above first.",
+      },
+    ],
+  },
   CatchupPredecessorProgress: {
     kind: "record",
+    protocol: CATCHUP_PREDECESSOR_PROGRESS_PROTOCOL,
     maxBytes: CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
-    doc: "N's progress through predecessor P, the value of p.<pred> in envoy_session_positions, which the catch-up service alone writes, only by an update on the key's revision or a create. Under another mailbox_stream_id, or with no key, both sequences read as 0. Its encoding is at most CatchupPredecessorProgressMaxBytes.",
+    doc: "N's progress through predecessor P, the value of p.<pred> in envoy_session_positions, which the catch-up service alone writes, only by an update on the key's revision or a create. Under another mailbox_stream_id, or with no key, both sequences read as 0 and unsent as empty. Its encoding is at most CatchupPredecessorProgressMaxBytes. Protocol 2 added unsent.",
     fields: [
       {
         name: "mailbox_stream_id",
         go: "MailboxStreamID",
         type: { of: "stream_id" },
-        doc: "The identity of ENVOY_MAILBOXES that both sequences count in.",
+        doc: "The identity of ENVOY_MAILBOXES that every sequence counts in.",
       },
       {
         name: "progress",
@@ -2354,7 +2327,18 @@ export const CATCHUP_SHAPES = {
         name: "sent_through",
         go: "SentThrough",
         type: seq(),
-        doc: "The sequence of the last copy of P's that the service selected to send N, raised before the first frame that sends it, so no progress report or dead letter names a copy above it.",
+        doc: "The sequence of the last frame of P's mailboxes that the service sent N, a copy or a gap item in a copy's place, raised once the read that sends it has sent its frames, so no progress report it stores or refusal it accepts names a copy above it.",
+      },
+      {
+        name: "unsent",
+        go: "Unsent",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupUnsentRange" },
+          minItems: 0,
+          maxItems: CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
+        },
+        doc: "The sequences above progress and at or below sent_through whose copy of P's the service did not send N in a frame: a copy passed over at selection, one withheld at its send, and one in whose place a gap item went. A sequence that holds no copy of P's N can inherit may sit in a range too; a copy the service sent N never does. At most CatchupPredecessorProgressUnsentMax ranges in ascending order, the first above progress, the last at or below sent_through, and a sequence or more between each and the next, so one set of sequences has one encoding; always written, empty for none.",
       },
     ],
   },
@@ -2601,8 +2585,7 @@ export const CATCHUP_VERB_TYPES = {
   unfollow: ["CatchupUnfollowRequest"],
   retire: ["CatchupRetireRequest"],
   deadletter: ["CatchupDeadLetterRequest", "CatchupDeadLetterAnswer"],
-  reserve: ["CatchupReserveRequest", "CatchupReserveAnswer"],
-  settle: ["CatchupSettleRequest", "CatchupSettleAnswer"],
+  charge: ["CatchupChargeRequest", "CatchupChargeAnswer"],
   read: ["CatchupStoredReadRequest", "CatchupStoredReadAnswer"],
   texts: ["CatchupTextsRequest", "CatchupTextsAnswer"],
 } as const satisfies Record<

@@ -11,15 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/collectors"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -39,6 +37,7 @@ type CatchupMemberProcess struct {
 	process    *Process
 }
 
+// MemberProcessInfo is every member that KillMemberProcess has not killed.
 func (c *CatchupCluster) MemberProcessInfo() []CatchupMemberProcess {
 	return slices.Clone(c.processMembers)
 }
@@ -106,12 +105,37 @@ func (c *CatchupCluster) startMemberProcesses(t testing.TB, authorization string
 	}
 }
 
+func (c *CatchupCluster) memberProcess(t testing.TB, member int) *Process {
+	t.Helper()
+	i := slices.IndexFunc(c.processMembers, func(m CatchupMemberProcess) bool { return m.Name == memberName(member) })
+	if i < 0 {
+		t.Fatalf("member %d is not a running member process", member)
+	}
+	return c.processMembers[i].process
+}
+
+// KillMemberProcess ends member with SIGKILL, so it hands over the leadership of no group it leads,
+// and returns once the process is gone. The cluster runs without it until the test ends.
+func (c *CatchupCluster) KillMemberProcess(t testing.TB, member int) {
+	t.Helper()
+	process := c.memberProcess(t, member)
+	if err := process.cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill member %d: %v", member, err)
+	}
+	bound := boundOf(t)
+	if !receivedBy(process.reaped, bound) {
+		t.Fatalf("member %d had not ended by %s after its kill", member, bound)
+	}
+	if status, ok := process.cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("member %d ended with %v, want SIGKILL's end", member, process.cmd.ProcessState)
+	}
+	_, _ = process.shutdown(t, bound)
+	c.processMembers = slices.DeleteFunc(c.processMembers, func(m CatchupMemberProcess) bool { return m.Name == memberName(member) })
+}
+
 func (c *CatchupCluster) PauseMemberProcess(t testing.TB, member int) func() {
 	t.Helper()
-	if member < 0 || member >= len(c.processMembers) {
-		t.Fatalf("member %d is not an owned member process", member)
-	}
-	process := c.processMembers[member].process.cmd.Process
+	process := c.memberProcess(t, member).cmd.Process
 	if err := process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("pause member %d: %v", member, err)
 	}
@@ -159,12 +183,7 @@ func ServeCatchupMemberProcess() error {
 	if err != nil {
 		return err
 	}
-	registry := prometheus.NewRegistry()
-	if err := registry.Register(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})); err != nil {
-		_ = metricsListener.Close()
-		return err
-	}
-	metrics := &http.Server{Handler: promhttp.HandlerFor(registry, promhttp.HandlerOpts{})}
+	metrics := &http.Server{Handler: http.HandlerFunc(serveProcessCPU)}
 	metricsDone := make(chan error, 1)
 	go func() { metricsDone <- metrics.Serve(metricsListener) }()
 	defer func() { _ = metrics.Close(); <-metricsDone }()
@@ -183,4 +202,18 @@ func ServeCatchupMemberProcess() error {
 	fmt.Println(ProcessReady + string(ready))
 	AwaitStop()
 	return nil
+}
+
+// serveProcessCPU answers process_cpu_seconds_total in Prometheus' text form: the user and system
+// CPU seconds of this process, the quantity Prometheus' process collector reads from /proc.
+func serveProcessCPU(w http.ResponseWriter, _ *http.Request) {
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	seconds := float64(usage.Utime.Nano()+usage.Stime.Nano()) / 1e9
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_, _ = fmt.Fprintf(w, "# HELP process_cpu_seconds_total Total user and system CPU time spent in seconds.\n"+
+		"# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total %s\n", strconv.FormatFloat(seconds, 'g', -1, 64))
 }

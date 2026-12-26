@@ -3,7 +3,6 @@
 package catchup_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,12 +11,12 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/micro"
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -26,7 +25,7 @@ import (
 // bucket stays as the rig left it, which the rig's cleanup reads, and nothing of the catch-up
 // service names the bucket or its stream. That is no subject the replica sent on any of its
 // connections from its start, whose reads take every store it uses by name, the confirmation's,
-// the retirement's and the collection's writes among them; no endpoint its $SRV.INFO answer lists,
+// the retirement's and the collection's writes among them; no subscription the members list for it,
 // and no subject an endpoint is declared on; none of the session account's exports; no publish or
 // subscribe entry of the grants of the service's answering and storage identities, from which the
 // rig's cluster renders those users; and no name, subject or durable of a store the service reads.
@@ -62,7 +61,7 @@ func TestCatchupNeitherWritesNorNamesTheRoleLeasesBucket(t *testing.T) {
 	}
 	names := map[string][]string{
 		"the subjects the replica sent":                          sent,
-		"the endpoints the replica's discovery lists":            listedEndpoints(t, r),
+		"the subscriptions the members list for the replica":     listedEndpoints(t, r),
 		"the endpoints' and the stored reads' declared subjects": slices.Concat(catchuptest.EndpointSubjects(), catchuptest.StoredReadSubjects()),
 	}
 	for _, export := range listenerwire.CatchupSessionExports {
@@ -70,8 +69,8 @@ func TestCatchupNeitherWritesNorNamesTheRoleLeasesBucket(t *testing.T) {
 	}
 	forbidden := roleLeasesSubjects(t)
 	for identity, grant := range map[string]testnats.Grant{
-		"the answering identity's": testnats.CatchupAnswererGrant(),
-		"the storage identity's":   testnats.CatchupStorageGrant(),
+		"the answering identity's": catchuptest.AnswerGrant(t),
+		"the storage identity's":   catchuptest.StorageGrant(),
 	} {
 		for direction, rules := range map[string]testnats.GrantRules{"publish": grant.Publish, "subscribe": grant.Subscribe} {
 			names[identity+" "+direction+" grant"] = slices.Concat(rules.Allow, rules.Deny)
@@ -186,26 +185,20 @@ func roleLeasesSubjects(t *testing.T) []string {
 	return subjects
 }
 
-// listedEndpoints is the subject of each endpoint that the rig's one replica lists in its NATS
-// Services $SRV.INFO answer.
+// listedEndpoints is the subject of each subscription the members list (subsz) under catch-up's
+// request prefix or NATS Services' $SRV., the subjects the rig's one replica serves on.
 func listedEndpoints(t *testing.T, r *rig) []string {
 	t.Helper()
-	discovery := "$SRV.INFO." + catchup.ServiceName
-	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, discovery)
-	msg, err := r.operator.RequestWithContext(testnats.Context(t), discovery, nil)
-	if err != nil {
-		t.Fatalf("ask the replica for its %s: %v", discovery, err)
-	}
-	var info micro.Info
-	if err := json.Unmarshal(msg.Data, &info); err != nil {
-		t.Fatalf("decode the %s answer %q: %v", discovery, msg.Data, err)
-	}
-	subjects := make([]string, 0, len(info.Endpoints))
-	for _, endpoint := range info.Endpoints {
-		subjects = append(subjects, endpoint.Subject)
+	var subjects []string
+	for member := range r.cluster.Servers {
+		for _, sub := range listedSubscriptions(t, r.cluster, member) {
+			if strings.HasPrefix(sub.Subject, native.CatchupPrefix) || strings.HasPrefix(sub.Subject, "$SRV.") {
+				subjects = append(subjects, sub.Subject)
+			}
+		}
 	}
 	if len(subjects) == 0 {
-		t.Fatalf("the replica's %s answer lists no endpoint", discovery)
+		t.Fatal("the members list no subscription of the replica's endpoints")
 	}
 	return subjects
 }

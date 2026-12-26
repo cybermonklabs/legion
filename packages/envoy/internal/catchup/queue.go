@@ -219,6 +219,14 @@ func (s *Service) heldSubject(ctx context.Context, subject string) heldOutcome {
 	return heldPersisting
 }
 
+// askingAgain is ctx for the reads that run under the read bound D alone, a queued request's and the
+// operator's replay's: a read of a stream that no leader answers within requestWait is asked again,
+// retryPause later, until D ends it (bus.AskAgain). The answer and the deletes of the readers go
+// under contexts of their own, which ask nothing again.
+func askingAgain(ctx context.Context) context.Context {
+	return bus.AskAgain(ctx, requestWait, retryPause)
+}
+
 // run is the handler of the queue's consumption (consume): it runs one request the durable
 // delivered, on the reader the consumption took for it before its pull (bus.WithSlots), which the
 // consumption gives back once run's outcome is sent, so a replica holds no request it cannot run,
@@ -226,15 +234,15 @@ func (s *Service) heldSubject(ctx context.Context, subject string) heldOutcome {
 // While it lasts the consumption keeps the request in progress, every third of the durable's
 // AckWait. A request whose receipt time is more than Q (Settings.MaxQueueAge) ago on the service's
 // clock is answered unavailable with no read. Every other request runs its reads, an own-mailbox
-// read or a merged read, all within D (Settings.ReadBound) of the run's start (read), and the
-// answer, its result or the refusal its read met, is published within the minute after they end or
-// given up (publishAnswer). Every reader its reads opened, one for each attempt an identity change
-// started again, is deleted once they end, before the answer, since a delete is no read. The request
-// is acknowledged once its answer is published or given up (bus.Done), and handed back to the
-// durable at once when a stop ends the run before its answer is published (handBack), so another
-// replica runs it. A delivery that holds no queued request is dropped for good (bus.Poison). A
-// replica that serves nothing, or whose hub check refuses (mayWork), runs nothing and hands the
-// delivery back at once, so a serving replica runs it.
+// read or a merged read, all within D (Settings.ReadBound) of the run's start (read), each asked
+// again while no leader answers it (askingAgain), and the answer, its result or the refusal its read
+// met, is published within the minute after they end or given up (publishAnswer). Every reader its
+// reads opened, one for each attempt an identity change started again, is deleted once they end,
+// before the answer, since a delete is no read. The request is acknowledged once its answer is
+// published or given up (bus.Done), and handed back to the durable at once when a stop ends the run
+// before its answer is published (handBack), so another replica runs it. A delivery that holds no
+// queued request is dropped for good (bus.Poison). A replica that serves nothing, or whose hub check
+// refuses (mayWork), runs nothing and hands the delivery back at once, so a serving replica runs it.
 func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 	// The run ends as Stop begins, as every request's context does, not only at the stop of the
 	// consumption, which Stop makes once its endpoints are stopped.
@@ -264,7 +272,7 @@ func (s *Service) run(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 	} else {
 		s.hooks.runStarted(ctx, queued)
 		deadline := started.Add(s.settings.ReadBound)
-		readCtx, cancel := context.WithDeadline(ctx, deadline)
+		readCtx, cancel := context.WithDeadline(askingAgain(ctx), deadline)
 		if queued.Inherited != nil {
 			var result native.InheritedReadAnswer
 			result, err = s.inherited(readCtx, deadline, queued)
@@ -340,10 +348,11 @@ func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome
 // publishAnswer publishes answer on the stored reply subject of queued within answerMinute, or a
 // test's own minute (SetAnswerMinute), of readsEnded, after flushing the sending connections that
 // carried its frames. The flush proves each frame reached its sending connection's own server
-// before the answer is sent, not that a frame reaches the session's server first. A failed send is
-// tried again until the minute ends; once a send is taken, one flush confirms it, and a failed
-// flush is logged, never sent again. At the minute's end, or at ctx's end, the answer is given up
-// and nothing more is published for the request, since an answer that late can reach the library
+// before the answer is sent, not that a frame reaches the session's server first; it runs to its
+// end within the minute once begun, whatever ctx does (flushContext). A failed send is tried again
+// until the minute ends; once a send is taken, one flush confirms it, and a failed flush is
+// logged, never sent again. At the minute's end, or at ctx's end, the answer is given up and
+// nothing more is published for the request, since an answer that late can reach the library
 // after it counted the attempt lost.
 func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte, readsEnded time.Time) bool {
 	minute := cmp.Or(s.hooks.answerMinute, answerMinute)
@@ -351,7 +360,10 @@ func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.Catchup
 	defer cancel()
 	s.hooks.answerDue(within, queued)
 	if within.Err() == nil {
-		if err := s.flushSending(within); err != nil {
+		flushCtx, endFlush := flushContext(within, readsEnded.Add(minute))
+		err := s.flushSending(flushCtx)
+		endFlush()
+		if err != nil {
 			s.logger.Warn("catch-up could not confirm a request's frames before its answer", "session", queued.SessionID, "context", queued.ContextID, "request_id", queuedID(queued), "error", err)
 		}
 	}
