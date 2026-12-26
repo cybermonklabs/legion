@@ -124,7 +124,7 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // over at one of those checks, or "" for a notice that passes them all. The transaction can still
 // pass over a notice this answers "" for: a delivery's notice when the store holds no delivery of
 // its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
-// never routed to that role (routedToRole). An error is a failed read of the kept lane, on which
+// never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
 // the outbox records nothing and reads the notice again on its next pass.
 func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
 	read, err := readExpiryNotice(ctx, reader, stored)

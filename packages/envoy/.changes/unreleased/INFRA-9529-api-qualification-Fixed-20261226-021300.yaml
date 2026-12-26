@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch API checks follow promoted JSON fields, viewer-resolution accounting,
+  comment cuts and meaning-search argument types. Stored-format answers are
+  captured independently from the pinned base, and the restored-corpus probe
+  keeps its manual measurement route.
+time: 2026-12-26T02:13:00Z
+custom:
+    Issue: INFRA-9529

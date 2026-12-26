@@ -1465,6 +1465,34 @@
       "round_trips": 17
     }
   },
+  "GET /api/v1/issues/{key}/references [incoming disclosure]": {
+    "cold": {
+      "statements": 16,
+      "round_trips": 25
+    },
+    "not modified": {
+      "statements": 16,
+      "round_trips": 16
+    },
+    "warm": {
+      "statements": 16,
+      "round_trips": 16
+    }
+  },
+  "GET /api/v1/issues/{key}/references [incoming disclosure] trees": {
+    "cold": {
+      "statements": 16,
+      "round_trips": 25
+    },
+    "not modified": {
+      "statements": 16,
+      "round_trips": 16
+    },
+    "warm": {
+      "statements": 16,
+      "round_trips": 16
+    }
+  },
   "GET /api/v1/issues/{key}/references trees": {
     "cold": {
       "statements": 17,
