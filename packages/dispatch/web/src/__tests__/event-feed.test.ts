@@ -2478,6 +2478,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     receipt: "receipt-1",
   }),
   "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
+  "workflow.task.github_readiness.changed": event("workflow.task.github_readiness.changed", {
+    repository: "example/widgets",
+    number: 7,
+    head: "2222222222222222222222222222222222222222",
+  }),
   "workflow.wait.acknowledged": event("workflow.wait.acknowledged", {
     wait_id: "first-wait",
     answer_event_id: 24,

@@ -410,10 +410,5 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if !checksUnchanged {
 		return false, tx.Commit(ctx)
 	}
-	if r.broker != nil {
-		if err := oweWindowTaskReadiness(ctx, tx, repo.full, p.Number, p.Head); err != nil {
-			return false, err
-		}
-	}
 	return covered, tx.Commit(ctx)
 }

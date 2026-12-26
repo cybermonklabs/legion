@@ -225,7 +225,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 			continue
 		}
 		a := w.TaskResultAttempt(slot)
-		if a == nil || !a.PassStands {
+		if a == nil || !a.PassStands || !w.reviewReadyForSuccessor(a) {
 			return nil, false
 		}
 		if pull != nil && !pull.holdsReport(a.Report) {

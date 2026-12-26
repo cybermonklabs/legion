@@ -1023,6 +1023,9 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 		if a == nil || !a.PassStands && !a.Delivered {
 			return false
 		}
+		if !w.reviewReadyForSuccessor(a) {
+			return false
+		}
 		if w.needsTaskDelivery(task, *p) && !a.Delivered {
 			return false
 		}

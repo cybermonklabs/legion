@@ -90,18 +90,25 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		}
 		return pull
 	}
-	read(t, oldHead)
+	if first := read(t, oldHead).GitHubReadiness; first == nil || first.State != "UNKNOWN" {
+		t.Fatalf("configured repository before its first observation: %+v, want UNKNOWN", first)
+	}
 	repo, err := settingRepo(repository)
 	if err != nil {
 		t.Fatal(err)
 	}
-	write := func(t *testing.T, head, review string, at time.Time) {
+	writeWithRules := func(t *testing.T, head, review string, at time.Time, rules *mergewindow.GitHubReadinessRules) {
 		t.Helper()
 		pull := windowGitHubPull{Number: number, Head: head, BaseRef: "main", State: "OPEN", Mergeable: "MERGEABLE"}
-		observation := &mergewindow.GitHubReadiness{Head: head, BaseRef: "main", Base: "base", Review: review, Conflict: "MERGEABLE", ReadAt: at}
+		observation := &mergewindow.GitHubReadiness{Head: head, BaseRef: "main", Base: "base", Review: review, Conflict: "MERGEABLE", ReadAt: at, Rules: rules}
 		if _, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, at, observation, nil); err != nil {
 			t.Fatal(err)
 		}
+	}
+	rules := &mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}
+	write := func(t *testing.T, head, review string, at time.Time) {
+		t.Helper()
+		writeWithRules(t, head, review, at, rules)
 	}
 	for _, tc := range []struct {
 		name, current, observed, review, expected string
@@ -171,4 +178,56 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a preceding writer invalidates and restores the same approval", func(t *testing.T) {
+		take := func(want int) {
+			t.Helper()
+			tx, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			got, err := TakeWindowTaskReadinessWakes(ctx, tx, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != want || want == 1 && (got[0].Head != currentHead || got[0].Number != number || got[0].Repository != repository) {
+				t.Errorf("native readiness wakes = %+v, want %d for the current pull", got, want)
+			}
+		}
+		write(t, currentHead, "APPROVED", windowTestStart.Add(4*time.Second))
+		take(1)
+		replaceReview := func(review string) {
+			t.Helper()
+			if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+				set github_readiness = jsonb_set(github_readiness, '{review}', to_jsonb($3::text))
+				where repo = $1 and number = $2`, repository, number, review); err != nil {
+				t.Fatal(err)
+			}
+		}
+		replaceReview("")
+		take(1)
+		replaceReview("APPROVED")
+		take(1)
+		replaceReview("APPROVED")
+		take(0)
+	})
+	t.Run("approval requires known branch policy", func(t *testing.T) {
+		writeWithRules(t, currentHead, "APPROVED", windowTestStart.Add(5*time.Second), nil)
+		if got := read(t, currentHead).GitHubReadiness; got == nil || got.State != "UNKNOWN" {
+			t.Fatalf("approval with unread branch policy: %+v, want UNKNOWN", got)
+		}
+		requireApproval := *rules
+		requireApproval.Reviews.Approvals = 1
+		writeWithRules(t, currentHead, "NONE", windowTestStart.Add(6*time.Second), &requireApproval)
+		if got := read(t, currentHead).GitHubReadiness; got == nil || got.State != "UNKNOWN" {
+			t.Fatalf("no approval where one is required: %+v, want UNKNOWN", got)
+		}
+		writeWithRules(t, currentHead, "APPROVED", windowTestStart.Add(7*time.Second), &requireApproval)
+		if got := read(t, currentHead).GitHubReadiness; got == nil || got.State != "YES" || got.Head != currentHead {
+			t.Fatalf("approval with known branch policy: %+v, want YES at %s", got, currentHead)
+		}
+	})
 }

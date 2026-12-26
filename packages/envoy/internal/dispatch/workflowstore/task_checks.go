@@ -254,6 +254,36 @@ func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, 
 	return pulls
 }
 
+func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
+	if !a.Definition.ReviewsWork() || a.Report == nil || a.Delivered {
+		return true
+	}
+	launch := a.LatestLaunch()
+	if launch == nil || launch.Placement == nil {
+		return true
+	}
+	head := a.Report.Commit
+	pulls := w.reviewPulls(a, launch.Placement, head)
+	if len(pulls) == 0 {
+		return launch.Placement.PullRequest == 0
+	}
+	for _, pull := range pulls {
+		if pull.GitHubReadiness == nil {
+			continue
+		}
+		if pull.Head != head {
+			return false
+		}
+		if pull.State == "merged" && pull.Protected && pull.Merge != "" {
+			continue
+		}
+		if pull.State != "open" || pull.GitHubReadiness.Head != head || pull.GitHubReadiness.State != report.GitHubReadinessYes {
+			return false
+		}
+	}
+	return true
+}
+
 type ReviewCheckReadiness struct {
 	Repository string   `json:"repository"`
 	Number     int      `json:"number"`
