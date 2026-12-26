@@ -129,6 +129,9 @@ body: |-
   Companion migration tests keep their exercise deadline separate from historical fixture
   construction. The asynchronous batch-refusal proof reports worker errors to its test goroutine,
   and search-at-a-cut scenarios finalize their full text-history fixture once after their writes.
+
+  The orbit.go import boundary scans Go files with bounded parallel reads and reports violations
+  in source-path order.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586

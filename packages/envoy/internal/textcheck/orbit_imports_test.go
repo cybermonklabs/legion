@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -16,9 +17,13 @@ func TestOnlyTheBusImportsOrbit(t *testing.T) {
 	const orbit = "github.com/synadia-io/orbit.go"
 	const bus = "packages/envoy/internal/bus/"
 	const root = "../../../.."
-	files := token.NewFileSet()
-	read := 0
-	err := filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
+	type source struct {
+		at, rel   string
+		forbidden []string
+		err       error
+	}
+	var sources []source
+	walkErr := filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -37,26 +42,50 @@ func TestOnlyTheBusImportsOrbit(t *testing.T) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		file, err := parser.ParseFile(files, at, nil, parser.ImportsOnly)
-		if err != nil {
-			return fmt.Errorf("parse imports in %s: %w", rel, err)
-		}
-		read++
-		for _, spec := range file.Imports {
-			importPath, err := strconv.Unquote(spec.Path.Value)
-			if err != nil {
-				return fmt.Errorf("unquote import in %s: %w", rel, err)
-			}
-			if (importPath == orbit || strings.HasPrefix(importPath, orbit+"/")) && !strings.HasPrefix(rel, bus) {
-				t.Errorf("%s imports %q outside %s", rel, importPath, bus)
-			}
-		}
+		sources = append(sources, source{at: at, rel: rel})
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("read the Go files under %s: %v", root, err)
+	work := make(chan int)
+	var workers sync.WaitGroup
+	for range min(8, len(sources)) {
+		workers.Go(func() {
+			for i := range work {
+				src := &sources[i]
+				file, err := parser.ParseFile(token.NewFileSet(), src.at, nil, parser.ImportsOnly|parser.SkipObjectResolution)
+				if err != nil {
+					src.err = fmt.Errorf("parse imports in %s: %w", src.rel, err)
+					continue
+				}
+				for _, spec := range file.Imports {
+					importPath, err := strconv.Unquote(spec.Path.Value)
+					if err != nil {
+						src.err = fmt.Errorf("unquote import in %s: %w", src.rel, err)
+						break
+					}
+					if (importPath == orbit || strings.HasPrefix(importPath, orbit+"/")) && !strings.HasPrefix(src.rel, bus) {
+						src.forbidden = append(src.forbidden, importPath)
+					}
+				}
+			}
+		})
 	}
-	if read == 0 {
+	for i := range sources {
+		work <- i
+	}
+	close(work)
+	workers.Wait()
+	for _, src := range sources {
+		for _, importPath := range src.forbidden {
+			t.Errorf("%s imports %q outside %s", src.rel, importPath, bus)
+		}
+		if src.err != nil {
+			t.Fatalf("read the Go files under %s: %v", root, src.err)
+		}
+	}
+	if walkErr != nil {
+		t.Fatalf("read the Go files under %s: %v", root, walkErr)
+	}
+	if len(sources) == 0 {
 		t.Fatalf("read no Go file under %s: the check cannot see the repository", root)
 	}
 }
