@@ -157,6 +157,10 @@ def write_findings(path, found) -> None:
 def read_findings(path) -> list:
     """Each problem the framed file at `path` holds (write_findings), read back as it was written.
 
+    The file is opened and read as a group file is (file_bytes), so a path this check cannot open
+    or read, one a permission denies, a directory, a dangling symlink or a file removed before the
+    open among them, is one refusal naming that path, and the inventory's other findings stand.
+
     The file says how many problems it holds, and each record says how many bytes it holds and
     what their CRC-32 is. All of it is checked: a header that is missing, a length this reader
     cannot read, a length whose bytes no line feed ends, a length the file cannot hold, bytes
@@ -164,7 +168,9 @@ def read_findings(path) -> list:
     the reading with a refusal of its own naming the file, and the problems before it stand, so a
     changed byte anywhere gives back either what was written or a refusal, never another
     problem."""
-    raw = Path(path).read_bytes()
+    raw, unread = file_bytes(Path(path))
+    if raw is None:
+        return [f"{path}: this check cannot read the findings of bazel/go/go_name_lists.py: {unread}"]
     header = HEADER.match(raw)
     if header is None:
         shown = raw[:40].decode(errors="replace").replace("\x00", "?")
@@ -213,10 +219,9 @@ def verdict(path, status: int) -> tuple:
 
     The file is the result. A run that ends badly after writing a complete file, a run whose
     output it could not print among them, is a warning beside its problems, never a verdict of its
-    own: only a file this check cannot read at all leaves whether the lists hold unknown."""
-    if not Path(path).is_file():
-        return ([f"bazel/go/go_name_lists.py exited {status} and wrote no findings file, so whether the Go test "
-                 "name lists hold is UNKNOWN: its standard error is above"], None)
+    own, and a file this check cannot open, read or frame is a refusal of that path, which fails
+    the inventory beside everything else it found. Nothing here is UNKNOWN: only the inventory
+    failing to run at all, a Bazel query it cannot ask among them, leaves the lists unchecked."""
     found = read_findings(path)
     warning = None
     if status not in (0, 1):

@@ -417,13 +417,56 @@ finally:
     sys.stdout, sys.stderr = kept
 # The inventory's verdict of that run: a status of its own, a complete file.
 problems, warning = verdict(path, 120)
-missing, unknown = verdict(path + '.gone', 120)
-print(problems == found, warning is not None, 'UNKNOWN' in missing[0], unknown is None,
+missing, _ = verdict(path + '.gone', 120)
+print(problems == found, warning is not None, 'cannot read the findings' in missing[0],
+      not any('UNKNOWN' in problem for problem in problems + missing),
       warned.getvalue().count('cannot print one problem'), sep='|')
 INNER
 ) || status=$?
-check "the findings stand as the result, the exit is a warning, and only a missing file is UNKNOWN" \
+check "the findings stand as the result, the exit is a warning, and a file it cannot read is a refusal" \
   "$(is "$status:$out" '0:True|True|True|True|2')"
+
+echo "case: a findings file this check cannot open is one refusal naming it, and the rest still report"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/spools" <<'INNER'
+import os
+import sys
+from pathlib import Path
+
+from go_name_lists import read_findings, verdict, write_findings
+
+root = Path(sys.argv[1])
+root.mkdir(parents=True, exist_ok=True)
+written = ['packages/a/test_groups.bzl:2: its group names TestOne, which no _test.go file declares']
+good = root / 'good'
+write_findings(good, written)
+denied = root / 'denied'
+write_findings(denied, written)
+denied.chmod(0)
+folder = root / 'folder'
+folder.mkdir(exist_ok=True)
+dangling = root / 'dangling'
+if not dangling.is_symlink():
+    os.symlink('nowhere', dangling)
+removed = root / 'removed'
+write_findings(removed, written)
+removed.unlink()
+shapes = {'a permission denies': denied, 'a directory': folder, 'a dangling symlink': dangling,
+          'a file removed before the open': removed}
+refusals = named = unknown = 0
+for shape, path in shapes.items():
+    found, warning = verdict(path, 1)
+    refusals += len(found) == 1 and 'cannot read the findings' in found[0]
+    named += len(found) == 1 and found[0].startswith(str(path) + ':')
+    unknown += any('UNKNOWN' in problem for problem in found)
+# Every other findings file of the run still reports, and a good one is unchanged.
+stands = read_findings(good) == written and verdict(good, 0) == (written, None)
+denied.chmod(0o644)
+print(len(shapes), refusals, named, unknown, stands, sep='|')
+INNER
+) || status=$?
+check "each unreadable findings file is one refusal naming its path, with no UNKNOWN, and the good one stands" \
+  "$(is "$status:$out" '0:4|4|4|0|True')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
