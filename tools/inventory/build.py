@@ -574,7 +574,6 @@ def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir
     if excluded is None:
         unknown.append("the plan does not say which tests no full run selects, so nothing "
                        "accounts for a target the inventory holds no list for")
-        excluded = []
     evidence_run = None
     if bep is None:
         unknown.append("no build event file of the run that wrote the reports was given, so "

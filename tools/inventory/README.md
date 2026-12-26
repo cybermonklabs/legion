@@ -40,7 +40,7 @@ It needs everything `collect.sh` gathers: the lists the test binaries declare, t
 
 Some of the expected tests exist only because a run reported them, so the inventory records in `evidence_run` the run whose events `--bep` names, with the options that run was given: an inventory made from the run under test expects of that run what it did, and `compare` refuses it for that.
 It carries over the `restricted` and `excluded` lists of the plan, and `--unreadable` brings in what the gatherer itself could not read, so a judgement over the saved files reads a gathering that reported UNKNOWN as one, not as a gathering that found everything.
-The inventory records those items in `unreadable`, and records `null` there where no `--unreadable` file named them: a gathering that reported UNKNOWN and a gatherer nobody asked are otherwise one document, and `compare` refuses the second.
+The inventory records those items in `unreadable`, an empty list where the gatherer had none, and records `null` there where no `--unreadable` file was given or that file could not be read: a gathering that reported UNKNOWN and a gatherer nobody asked are otherwise one document. The observations of a run record the same, and `compare` refuses either document without the list.
 Both routes to a Go target's declared tests are read: the unchanged binary's own `-test.list` and the lists the run left. Where the runner's lists are the only route, nothing confirms what the runner under test wrote, and the target is UNKNOWN.
 The inventory to judge a run by is the one a **reference** gather wrote, never the one gathered in the run under test: `collect.sh` builds both documents of a run from that run's own events, so an inventory from the run under test records it as its evidence run, and `compare` refuses it for that. A filtered evidence run is refused as well: the names only a run can give are in the list because that run reported them.
 
@@ -62,8 +62,9 @@ A report is matched to its action by the path the run wrote it to, which ties by
 The observations also hold the invocation the run's events carry and what its own command line says about the tests it ran, read from the parsed command line and from the canonical one, since a Starlark setting such as `--@rules_go//go/config:tags`, which decides which test files compile at all, is in the canonical one alone.
 Every word of that line is judged by one rule: it is an option this reader knows to leave the tests of a target alone, or an option a later reader needs, or it is UNKNOWN and named. A reader that keeps the options it knows and drops the rest is blind to every option nobody thought of, which is how `--action_env=TESTBRIDGE_TEST_ONLY=…`, a filter that reaches a test action, left no trace at all.
 The value of a `--test_env` is dropped, since the name is what selects and a value is where a credential would sit, and no UNKNOWN ever shows a value.
-The count of words the line held is recorded beside the options: a list of no option says nothing unless a reader knows how many words it is out of. The count is of both lines together, the parsed one and the words the canonical one adds to it, so it exceeds either.
+The count of words the line held is recorded beside the options: a list of no option says nothing unless a reader knows how many words it is out of. The count is of both lines together, the parsed one and the words the canonical one adds to it, so it is at least as large as either.
 Where the events hold neither line, the run says nothing about whether it left tests out by name, and that is UNKNOWN; where they hold one of the two, the options are read from it and the line that is missing is named.
+An option this repository starts to pass, in `.bazelrc`, `.github/actions/setup-bazel` or `bazel/full-suite.sh`, makes every inventory and every observation UNKNOWN until `evidence.py` classifies it; `tools/testkeys/ci.go` reads the same line by the same rule.
 
 ### `compare`
 
@@ -90,7 +91,7 @@ A run read a second time under another name is the same run, which the invocatio
 A target no reference ended a test of is held to nothing either, and is named: a reference of one target says nothing about the names of another.
 Where two references ran the same target, a name one ended and the other did not is a disagreement: the comparison names it and is incomplete, rather than falling back to a count.
 
-The inventory is judged too. One that does not say whether it holds every public test target, or that does not say which run its evidence came from, is UNKNOWN; one made from the run under test holds that run to its own names and is refused.
+The inventory is judged too. One that does not say whether it holds every public test target, which tests no full run selects, what of it or of its evidence could not be read, or which run that evidence came from, is UNKNOWN; one made from the run under test holds that run to its own names and is refused.
 `--subset` is the caller's statement that the inventory covers the targets it names and not every public test target: without it an inventory a `--target` selection narrowed is incomplete, naming how many public test targets it leaves out, and with it the verdict records what that waived.
 
 ## What UNKNOWN means

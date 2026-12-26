@@ -56,7 +56,7 @@ def observations(targets, run="inv-1", unknown=(), commit="c0ffee", role="under-
             "invocation": invocation or (f"{run}-invocation" if run else None),
             "configuration": configuration, "options": list(options) if options else options,
             "option_words": option_words if options is not None else None,
-            "role": role, "targets": targets, "unknown": list(unknown)}
+            "role": role, "targets": targets, "unknown": list(unknown), "unreadable": []}
 
 
 def full(run="inv-1", **named):
@@ -878,25 +878,43 @@ class EvidenceRunTests(unittest.TestCase):
                          if "which run its evidence came from" in row["detail"]])
 
 
-class GathererNotesTests(unittest.TestCase):
-    """What the gatherer of the evidence could not read is part of the inventory, so a document
-    that carries no account of it is refused. Without the rule, a gathering that reported UNKNOWN
-    and one that nobody asked are the same file."""
+class UnsaidListTests(unittest.TestCase):
+    """Each document holds lists that are empty on a clean run, so a document that lacks one of
+    them reads as clean unless the comparison names the hole. Without the rule, a gathering that
+    reported UNKNOWN and one whose gatherer nobody asked are the same file."""
 
-    def test_an_inventory_that_says_nothing_of_its_gatherer_is_unknown(self):
-        for held in (None, "none"):
-            with self.subTest(unreadable=held):
-                document = inventory()
-                if held is None:
-                    del document["unreadable"]
-                else:
-                    document["unreadable"] = held
-                verdict = compare.compare(document, [full()], references=[reference()])
-                self.assertEqual(verdict["verdict"], "incomplete")
-                self.assertTrue([row for row in named(verdict, "inventory-unknown")
-                                 if "the gatherer of its evidence" in row["detail"]])
+    def refused(self, kind, words, *, held=None, under=None, against=None):
+        """One finding, of this kind: the hole itself and nothing it dragged in."""
+        verdict = compare.compare(held or inventory(), [under or full()],
+                                  references=[against or reference()])
+        self.assertEqual(verdict["verdict"], "incomplete")
+        self.assertEqual([row["kind"] for row in verdict["findings"]], [kind])
+        self.assertIn(words, verdict["findings"][0]["detail"])
 
-    def test_an_inventory_whose_gatherer_reported_nothing_passes(self):
+    def lacking(self, document, key):
+        """The document with the key gone, and with a value there that is no list."""
+        gone = {name: value for name, value in document.items() if name != key}
+        return ("gone", gone), ("null", {**document, key: None}), ("no list", {**document, key: {}})
+
+    def test_an_inventory_that_lacks_one_of_its_lists_is_unknown(self):
+        for key, words in (("unknown", "what of it could not be read"),
+                           ("excluded", "which tests no full run selects"),
+                           ("unreadable", "the gatherer of its evidence")):
+            for how, held in self.lacking(inventory(), key):
+                with self.subTest(key=key, how=how):
+                    self.refused("inventory-unknown", words, held=held)
+
+    def test_a_run_that_lacks_one_of_its_lists_is_unknown(self):
+        for key, words in (("unknown", "what of it could not be read"),
+                           ("unreadable", "what its gatherer could not read")):
+            for how, run in self.lacking(full(), key):
+                with self.subTest(key=key, how=how, used_as="the run under test"):
+                    self.refused("observation-unknown", words, under=run)
+            for how, run in self.lacking(reference(), key):
+                with self.subTest(key=key, how=how, used_as="a reference"):
+                    self.refused("reference-unknown", words, against=run)
+
+    def test_documents_whose_lists_are_all_there_and_empty_pass(self):
         document = compare.compare(inventory(), [full()], references=[reference()])
         self.assertEqual(document["verdict"], "pass")
 

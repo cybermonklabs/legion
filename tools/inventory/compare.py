@@ -105,8 +105,12 @@ def _document_problems(findings, document, kind, commit, *, role=None):
     computes is expected only because a run reported it, so a filter on the run under test can
     take a name out of the run and nothing else would say so."""
     run = document.get("run")
-    for line in document.get("unknown", []):
+    for line in document.get("unknown") or ():
         _finding(findings, f"{kind}-unknown", line, run=run)
+    for key, what in (("unknown", "what of it could not be read"),
+                      ("unreadable", "what its gatherer could not read")):
+        if not isinstance(document.get(key), list):
+            _finding(findings, f"{kind}-unknown", f"the run does not say {what}", run=run)
     if not run:
         _finding(findings, f"{kind}-unknown",
                  "the run carries no id, so no reader can tell its findings from another run's")
@@ -273,10 +277,11 @@ def _inventory_problems(findings, inventory, observed, *, subset):
                  f"a target selection left {len(restricted)} public test targets out of the "
                  f"inventory, the first of them {sorted(restricted)[0]}, so it is no list of what "
                  "a full run must run")
-    if not isinstance(inventory.get("unreadable"), list):
-        _finding(findings, "inventory-unknown",
-                 "the inventory does not say what the gatherer of its evidence could not read, so "
-                 "a gathering that reported UNKNOWN reads as one that found everything")
+    for key, what in (("unknown", "what of it could not be read"),
+                      ("excluded", "which tests no full run selects"),
+                      ("unreadable", "what the gatherer of its evidence could not read")):
+        if not isinstance(inventory.get(key), list):
+            _finding(findings, "inventory-unknown", f"the inventory does not say {what}")
     # The subtests a run names at run time are in the inventory because its evidence run reported
     # them. By design that run is a reference: an inventory made from the run under test expects
     # of it what it did, and one made from a run that left tests out by name holds a list that

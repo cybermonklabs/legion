@@ -44,17 +44,16 @@ def _tracked():
 
 
 def _unreadable(path):
-    """What the gatherer could not read, one item a line, or None where no file names them. Its
-    notes are written before this step; without them a judgement over the saved files reads a
-    gathering that reported UNKNOWN as one that found everything, which is why a document built
-    without them says so rather than carrying an empty list."""
+    """What the gatherer could not read, one item a line, and what this command could not read of
+    that. The items are None where no file gives them, so the document says that rather than
+    carrying an empty list, which would read as a gathering that found everything."""
     if not path:
-        return None
+        return None, []
     try:
         return [line.strip() for line in pathlib.Path(path).read_text().splitlines()
-                if line.strip()]
+                if line.strip()], []
     except OSError as error:
-        return [f"the gatherer's own unknown items could not be read: {error}"]
+        return None, [f"the gatherer's own unknown items could not be read: {error}"]
 
 
 def run_plan(args):
@@ -73,8 +72,7 @@ def run_build(args):
     census = [json.loads(line) for line in pathlib.Path(args.census).read_text().splitlines() if line.strip()]
     cases = [json.loads(line) for line in pathlib.Path(args.cases).read_text().splitlines() if line.strip()]
     bun_rows = json.loads(pathlib.Path(args.bun_rows).read_text()) if args.bun_rows else {}
-    unreadable = _unreadable(args.unreadable)
-    unread = []
+    unreadable, unread = _unreadable(args.unreadable)
     skips = None
     if args.skips:
         try:
@@ -103,10 +101,11 @@ def run_build(args):
 
 def run_observe(args):
     plan_doc = json.loads(pathlib.Path(args.plan).read_text())
+    unreadable, unread = _unreadable(args.unreadable)
     document = evidence.observe(pathlib.Path(args.bep), _directory(args.testlogs), args.run_id,
                                 bun_directories=plan.bun_directories(plan_doc),
                                 commit=args.commit, configuration=args.configuration,
-                                role=args.role, unreadable=_unreadable(args.unreadable))
+                                role=args.role, unreadable=unreadable, unread=unread)
     write_json(args.out, document)
     if document["targets"] and not document["unknown"]:
         return 0

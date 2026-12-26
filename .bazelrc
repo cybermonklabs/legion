@@ -1,8 +1,3 @@
-# Two readers judge every word of a run's own command line, and name any word they do not know:
-# tools/testkeys/ci.go and tools/inventory/evidence.py. An option added here, in
-# .github/actions/setup-bazel or in bazel/full-suite.sh that neither knows makes their answers
-# UNKNOWN until it is classified there.
-
 build --symlink_prefix=/
 
 startup --host_jvm_args=-Xmx1g

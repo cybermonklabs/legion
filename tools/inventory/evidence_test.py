@@ -449,12 +449,15 @@ class OptionTests(unittest.TestCase):
         self.assertIn("could not be read", line)
 
     def test_a_line_that_is_no_event_is_named_and_the_rest_is_read(self):
-        """A run the machine killed leaves its last line half written."""
+        """A run the machine killed leaves its last line half written. However many lines are
+        broken, the document names the fault once, since no line says which event it was."""
         with TemporaryDirectory() as temp:
             path = events(Path(temp) / "bep.json", started(), options(*RAN_WITH),
-                          canonical(*RAN_WITH), result("//p:one"), summary("//p:one"))
+                          canonical(*RAN_WITH))
             with open(path, "a") as handle:
                 handle.write('{"id": {"testResu\n')
+                handle.write(json.dumps(result("//p:one")) + "\n")
+                handle.write('{"id": {"testSumm\n')
             read = evidence.read_bep(path)
         self.assertEqual(read["invocation"], "inv-1")
         self.assertEqual([row["label"] for row in read["results"]], ["//p:one"])
@@ -812,8 +815,11 @@ class ObserveTests(unittest.TestCase):
             path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
             carried = self.observe(path, testlogs,
                                    unreadable=["//p:other: the run left no test report"])
-            silent = self.observe(path, testlogs, unreadable=None)
+            silent = evidence.observe(path, testlogs, commit="c0ffee",
+                                      configuration=CONFIGURATION, role="under-test")
         self.assertIn("//p:other: the run left no test report", carried["unknown"])
+        self.assertEqual(carried["unreadable"], ["//p:other: the run left no test report"])
+        self.assertIsNone(silent["unreadable"])
         self.assertTrue([line for line in silent["unknown"]
                          if "the gatherer of this run" in line])
 

@@ -72,7 +72,7 @@ def observations(label, tests, *, cached=False, run="inv-1", role="under-test",
     return {"schema": "legion.inventory.observations.v1", "run": run, "commit": commit,
             "invocation": f"{run}-invocation", "options": ["--cache_test_results=0"],
             "option_words": 2, "configuration": configuration, "role": role,
-            "unknown": [], "targets": [
+            "unknown": [], "unreadable": [], "targets": [
                 {"label": label, "status": "PASSED", "cached": cached, "runs": 1,
                  "tests": [{"name": name, "result": result,
                             "attempt": {"run": 1, "shard": 1, "attempt": 1}}
@@ -233,8 +233,8 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(document["status"], "unknown")
         self.assertIn("//p:other_test: -test.list failed, so its tests could not be named",
                       document["unknown"])
-        self.assertIn("//p:other_test: -test.list failed, so its tests could not be named",
-                      document["unreadable"])
+        self.assertEqual(document["unreadable"], [
+            "//p:other_test: -test.list failed, so its tests could not be named"])
 
     def test_an_inventory_built_without_the_gatherers_notes_says_so(self):
         """A gathering that reported UNKNOWN and a gatherer nobody asked would otherwise be one
@@ -249,18 +249,34 @@ class BuildTests(unittest.TestCase):
                             for line in document["unknown"]), document["unknown"])
 
     def test_a_file_of_unknown_items_that_cannot_be_read_is_itself_unknown(self):
+        """The gatherer's own account is then unread, so the field that holds it says so. The
+        failure is this command's and not an item the gatherer named."""
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
             code = scene.build(unreadable="gone-unknown.txt")
             document = scene.read("inventory.json")
         self.assertEqual(code, 2)
+        self.assertIsNone(document["unreadable"])
         self.assertTrue(any("gone-unknown.txt" in line for line in document["unknown"]))
 
+    def test_what_the_command_itself_could_not_read_is_no_item_of_the_gatherer(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.write("unknown.txt", "//p:other_test: the run left no test report\n")
+            code = scene.build("--hand", scene.path("gone-cases.tsv"))
+            document = scene.read("inventory.json")
+        self.assertEqual(code, 2)
+        self.assertEqual(document["unreadable"], ["//p:other_test: the run left no test report"])
+        self.assertTrue(any("gone-cases.tsv" in line for line in document["unknown"]))
+
     def test_a_build_event_file_the_command_cannot_read_is_named(self):
-        """`--bep ""` and a path that holds nothing are the holes `--skips`, `--hand` and
-        `--unreadable` each make an UNKNOWN line of, rather than an exception out of the
-        command, which no exit code of the contract describes."""
-        for given in ("", "gone-bep.json"):
+        """`--bep ""` gives no file and a path that holds nothing gives an unreadable one. Each
+        is an UNKNOWN line, as it is for `--skips`, `--hand` and `--unreadable`, rather than an
+        exception out of the command, which no exit code of the contract describes."""
+        for given, words, evidence_run in (
+                ("", "no build event file of the run that wrote the reports was given", None),
+                ("gone-bep.json", "the build event file could not be read",
+                 {"invocation": None, "options": None, "option_words": None})):
             with self.subTest(bep=given):
                 with TemporaryDirectory() as temp:
                     scene = Scene(temp)
@@ -276,8 +292,9 @@ class BuildTests(unittest.TestCase):
                     document = scene.read("inventory.json")
                 self.assertEqual(code, 2)
                 self.assertEqual(document["status"], "unknown")
-                self.assertTrue(any("build event file" in line
-                                    for line in document["unknown"]), document["unknown"])
+                self.assertEqual(document["evidence_run"], evidence_run)
+                self.assertTrue(any(words in line for line in document["unknown"]),
+                                document["unknown"])
 
 
 class ObserveTests(unittest.TestCase):
@@ -340,6 +357,16 @@ class ObserveTests(unittest.TestCase):
             document = scene.read("observations.json")
         self.assertEqual(code, 2)
         self.assertIn("//p:other_test: the run left no test report", document["unknown"])
+        self.assertEqual(document["unreadable"], ["//p:other_test: the run left no test report"])
+
+    def test_a_file_of_unknown_items_the_command_cannot_read_is_named(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            code = scene.observe(unreadable="gone-unknown.txt")
+            document = scene.read("observations.json")
+        self.assertEqual(code, 2)
+        self.assertIsNone(document["unreadable"])
+        self.assertTrue(any("gone-unknown.txt" in line for line in document["unknown"]))
 
     def test_an_observation_built_without_the_gatherers_notes_says_so(self):
         with TemporaryDirectory() as temp:
@@ -347,6 +374,7 @@ class ObserveTests(unittest.TestCase):
             code = scene.observe(unreadable=None)
             document = scene.read("observations.json")
         self.assertEqual(code, 2)
+        self.assertIsNone(document["unreadable"])
         self.assertTrue(any("the gatherer of this run" in line
                             for line in document["unknown"]), document["unknown"])
 

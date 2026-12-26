@@ -510,7 +510,7 @@ def run_problems(bep_path, bep, testlogs):
 
 
 def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
-            configuration=None, role=None, unreadable=None):
+            configuration=None, role=None, unreadable=None, unread=()):
     """The observations of one run: for each test target the build event file names, its overall
     status, whether its result was a cache hit, how many runs it had and the result of each test
     the reports of that target hold, each with the test action that reported it.
@@ -528,9 +528,10 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     the gatherer leaves `INVOCATION` beside the reports, and a tree that names another run, or
     none, is UNKNOWN rather than read as this run's.
 
-    `unreadable` names what the gatherer of this run could not read or did not finish, and is
-    None where nobody asked the gatherer: a run whose gathering reported UNKNOWN and one whose
-    gatherer was never read are otherwise one document."""
+    `unreadable` names what the gatherer of this run could not read or did not finish. It is None
+    where nothing gives the gatherer's account, which the document records and names: a gathering
+    that reported UNKNOWN and one whose gatherer was never read are otherwise one document.
+    `unread` names what the caller itself could not read."""
     bep = read_bep(bep_path)
     run = run_id or bep["invocation"] or str(bep_path)
     directories = bun_directories or {}
@@ -539,7 +540,7 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
         by_label.setdefault(result["label"], []).append(result)
     labels = sorted(set(by_label) | set(bep["summaries"]))
     targets = []
-    unknown = [*(unreadable or ()), *run_problems(bep_path, bep, testlogs)]
+    unknown = [*(unreadable or ()), *unread, *run_problems(bep_path, bep, testlogs)]
     if unreadable is None:
         unknown.append(f"{bep_path}: nothing says what the gatherer of this run could not read, "
                        "so a gathering that reported UNKNOWN reads as one that found everything")
@@ -615,5 +616,6 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
         "option_words": bep["option_words"],
         "role": role,
         "targets": targets,
+        "unreadable": None if unreadable is None else list(unreadable),
         "unknown": sorted(unknown),
     }

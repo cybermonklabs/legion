@@ -1202,7 +1202,7 @@ class WholeInventoryTests(unittest.TestCase):
                 testlogs_dir=scene.testlogs, skips=None, skips_path="s.sh", hand=[],
                 commit="c0ffee", unreadable=[], bep=scene.bep)
         self.assertEqual(document["status"], "unknown")
-        self.assertEqual(document["excluded"], [])
+        self.assertIsNone(document["excluded"])
         self.assertTrue(any("no full run selects" in line for line in document["unknown"]),
                         document["unknown"])
 
