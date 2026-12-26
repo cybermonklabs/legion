@@ -17,6 +17,7 @@ export interface HarnessListener {
   readonly argv: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
   readonly heldAhead?: { readonly keeperEnv: string; readonly portEnv: string };
+  readonly startsWithPrevious?: boolean;
   readonly report: (line: string) => number | undefined;
   readonly health?: string;
   readonly deployed: boolean;
@@ -101,6 +102,7 @@ function dispatchListeners(): HarnessListener[] {
     id: "dispatch-b",
     key: "dispatchB",
     name: "Dispatch B",
+    startsWithPrevious: binaryB === undefined,
   } as const;
   return [
     {

@@ -43,7 +43,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if job.name == "retire-plain-refresh-tokens" {
 				issuer = oidctest.New(t)
 				issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, multiprocessServerURL+"/auth/callback")
-				maps.Copy(env, cookieSignIn(issuer))
+				maps.Copy(env, cookieSignIn(t, issuer))
 				env["DISPATCH_SERVER_URL"] = multiprocessServerURL
 			}
 			job.seed(t, db)

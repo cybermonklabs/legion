@@ -693,7 +693,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	half := max(2*window+1, pullsBeforeStop+window+1)
 	total := 2 * half
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
-	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over")
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
 
 	binding := consumerBinding(t, js, bus.DispatchDeliveryDurable)
@@ -726,7 +726,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	requireBusSettings(t, js, baseline, "after the previous build restarted")
 
 	waitForIntakeDecision(t, builds.previous(), 0, "after the previous build restarted", nil)
-	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over", 60*time.Second)
+	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the second hand-over")
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "before the handling snapshot")
 	done, abandoned := fake.handled()
 	handOvers := []handOver{currentHandOver, previousHandOver}

@@ -645,3 +645,9 @@ var registeredStoredComment = "with stored as (" + storedReassemblyWriterRead + 
 func RegisteredStoredComment() string { // want `^headsreads: RegisteredStoredComment runs storedReassemblyQuery, the one statement of the read StoredReassembly, and not through StoredReassembly:`
 	return registeredStoredComment
 }
+
+var registeredStoredInnerQuery = "with stored as (select repo from public.pull_request_heads) " + storedReassemblyQuery
+
+func RegisteredStoredInnerQuery() string { // want `^headsreads: RegisteredStoredInnerQuery runs storedReassemblyQuery, the one statement of the read StoredReassembly, and not through StoredReassembly:`
+	return registeredStoredInnerQuery
+}

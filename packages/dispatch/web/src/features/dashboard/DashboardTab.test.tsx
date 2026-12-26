@@ -12,8 +12,8 @@ import {
   issueCoverageQuery,
   issueOpenAsksQuery,
   issueQuery,
-  issueResultsQuery,
   referenceTargetsQuery,
+  standingResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import type {
@@ -67,11 +67,11 @@ function drawDashboard(page: DashboardPage) {
   client.setQueryData(handoffsQuery(KEY).queryKey, []);
   client.setQueryData(issueOpenAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, decisionsRead([]));
-  client.setQueryData(issueCoverageQuery(KEY).queryKey, {
+  client.setQueryData(issueCoverageQuery(KEY, false).queryKey, {
     ...(coverageBody as unknown as IssueCoverage),
     requirements: [],
   });
-  client.setQueryData(issueResultsQuery(KEY).queryKey, {
+  client.setQueryData(standingResultsQuery(KEY, false).queryKey, {
     ...(resultsBody as unknown as IssueCheckResults),
     checks: [],
   });

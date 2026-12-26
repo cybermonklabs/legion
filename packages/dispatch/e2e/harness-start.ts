@@ -257,34 +257,53 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       kept.set(listener, held);
       env[harnessVariables[listener.key]] = String(held.port);
     }
+    const groups: HarnessListener[][] = [];
     for (const listener of listeners) {
-      const held = kept.get(listener);
-      const heldInputs =
-        listener.heldAhead === undefined
-          ? {}
-          : held === undefined
-            ? { [listener.heldAhead.portEnv]: String(given[listener.key].port) }
-            : { [listener.heldAhead.keeperEnv]: held.socket };
-      const baseEnv: NodeJS.ProcessEnv = {
-        ...environment,
-        ...env,
-        ...listener.env,
-        ...heldInputs,
-      };
-      const running = supervisor.startPiped(listener.name, listener.argv, dispatchPackage, baseEnv);
-      const watched = watch(running, listener, options.logDir, options.processLogDir);
-      processes.push(watched);
-      env[harnessVariables[listener.key]] = String(
-        await serving(watched, given[listener.key].port, supervisor, who)
-      );
-      if (listener.key === "dispatchA" || listener.key === "dispatchB") {
-        managedByTarget[listener.key === "dispatchA" ? "a" : "b"] = {
-          baseEnv,
-          current: watched,
-          givenPort: given[listener.key].port,
-          listener,
-          overrides: {},
+      const last = groups.at(-1);
+      if (listener.startsWithPrevious && last !== undefined) last.push(listener);
+      else groups.push([listener]);
+    }
+    for (const group of groups) {
+      const started = group.map((listener) => {
+        const held = kept.get(listener);
+        const heldInputs =
+          listener.heldAhead === undefined
+            ? {}
+            : held === undefined
+              ? { [listener.heldAhead.portEnv]: String(given[listener.key].port) }
+              : { [listener.heldAhead.keeperEnv]: held.socket };
+        const baseEnv: NodeJS.ProcessEnv = {
+          ...environment,
+          ...env,
+          ...listener.env,
+          ...heldInputs,
         };
+        const running = supervisor.startPiped(
+          listener.name,
+          listener.argv,
+          dispatchPackage,
+          baseEnv
+        );
+        const watched = watch(running, listener, options.logDir, options.processLogDir);
+        processes.push(watched);
+        return { baseEnv, listener, watched };
+      });
+      const ports = await Promise.all(
+        started.map(({ listener, watched }) =>
+          serving(watched, given[listener.key].port, supervisor, who)
+        )
+      );
+      for (const [index, { baseEnv, listener, watched }] of started.entries()) {
+        env[harnessVariables[listener.key]] = String(ports[index]);
+        if (listener.key === "dispatchA" || listener.key === "dispatchB") {
+          managedByTarget[listener.key === "dispatchA" ? "a" : "b"] = {
+            baseEnv,
+            current: watched,
+            givenPort: given[listener.key].port,
+            listener,
+            overrides: {},
+          };
+        }
       }
     }
   } catch (error) {

@@ -94,7 +94,7 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close of "+drafted+" to be told to the architect", func() bool {
 				return len(r.architectNotices(r.key, "pr-closed-others-open")) > 0 || len(r.architectNotices(r.key, "pr-closed-unmerged")) > 0
 			})
-			testwait.Until(t, "the outbox to hold no row of "+r.key, func() ([]string, bool) {
+			testwait.Until(t, "the outbox of "+r.key+" to hold only its goal timer", func() ([]string, bool) {
 				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 order by id", r.key)
 				if err != nil {
 					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
@@ -103,8 +103,32 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
 				}
-				return kinds, len(kinds) == 0
+				return kinds, slices.Equal(kinds, []string{string(record.OutboxKindGoalCheckDue)})
 			})
+			var goal *record.GoalCheck
+			timer := record.OutboxRow{Issue: r.key, Kind: record.OutboxKindGoalCheckDue}
+			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				goal, err = r.records.GoalCheckOf(ctx, tx, r.key)
+				if err != nil {
+					return err
+				}
+				return tx.QueryRow(ctx, `select id, payload, next_at from outbox where issue = $1 and kind = $2`,
+					r.key, string(record.OutboxKindGoalCheckDue)).Scan(&timer.ID, &timer.Payload, &timer.NextAt)
+			}); err != nil {
+				t.Fatalf("read the goal and its timer of %s: %v", r.key, err)
+			}
+			if goal == nil || goal.Issue != r.key || goal.Generation != 1 || goal.Opening == "" || goal.OpenedAt.IsZero() ||
+				!goal.DueAt.Equal(goal.OpenedAt.Add(time.Hour)) {
+				t.Fatalf("the close of %s left the goal %+v, want the active goal of %s generation 1 due one hour after opening", drafted, goal, r.key)
+			}
+			payload, err := record.DecodeOutboxPayload(timer)
+			due, ok := payload.(record.GoalCheckDue)
+			if err != nil || !ok || due.Opening != goal.Opening || !due.DueAt.Equal(goal.DueAt) ||
+				!timer.NextAt.Equal(goal.DueAt) || !timer.NextAt.After(time.Now()) {
+				t.Fatalf("the close of %s left goal timer %+v decoded as %+v (%v), want opening %s scheduled at %s in the future",
+					drafted, timer, payload, err, goal.Opening, goal.DueAt)
+			}
 			others, unmerged := r.architectNotices(r.key, "pr-closed-others-open"), r.architectNotices(r.key, "pr-closed-unmerged")
 			if tc.ownOpen {
 				if len(unmerged) != 0 || r.pullState(liveRepo, r.number) != string(record.PullRequestOpen) {

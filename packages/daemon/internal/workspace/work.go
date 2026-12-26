@@ -167,7 +167,7 @@ func mergedAncestry(mergedHeads []string) string {
 func CheckMergedHeads(mergedHeads []string) error {
 	for _, head := range mergedHeads {
 		if !commitID.MatchString(head) {
-			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, 40 lowercase hexadecimal digits", head)
+			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, 40 lowercase hexadecimal digits, or 64 in a SHA-256 repository", head)
 		}
 	}
 	return nil
@@ -225,62 +225,6 @@ func readOrdinaryWork(r jjRead, attribution string, mergedHeads []string) (strin
 	}, mergedHeads)
 }
 
-const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) & (~empty() | ~description(exact:""))`
-
-func ReadAllWork(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	r := jjRead{run: run, jj: jj, dir: dir, tempDir: tempDir, global: global}
-	head, changed, listed, work, err := readWork(r, func() (string, error) {
-		return allWorkRevset, nil
-	}, mergedHeads)
-	if err != nil {
-		return "", false, nil, err
-	}
-	located, err := layoutWorkspace(dir)
-	if err != nil {
-		return "", false, nil, err
-	}
-	git := readGit(run, located.Clone)
-	tags, err := originTagHeads(r)
-	if err != nil {
-		return "", false, nil, err
-	}
-	stashes, err := stashReflog(git)
-	if err != nil {
-		return "", false, nil, err
-	}
-	held, err := heldHeads(git, mergedHeads)
-	if err != nil {
-		return "", false, nil, err
-	}
-	origin := slices.Concat([]string{"--remotes=origin"}, tags, held)
-	if len(work) > 0 {
-		if work, err = lessGitReaches(r, git, listed, work, origin); err != nil {
-			return "", false, nil, err
-		}
-	}
-	args := slices.Concat([]string{"rev-list", "--exclude=refs/jj/*", "--all"}, stashes, []string{"--not"}, origin)
-	refs, err := git(args...)
-	if err != nil {
-		return "", false, nil, fmt.Errorf("read Git refs: %w", err)
-	}
-	for _, id := range OutputLines(refs) {
-		if slices.Contains(work, id) {
-			continue
-		}
-		holds, err := gitCommitIsWork(git, id)
-		if err != nil {
-			return "", false, nil, err
-		}
-		if holds {
-			work = append(work, id)
-		}
-	}
-	if err := historyWhole(git, located.Clone, work, origin); err != nil {
-		return "", false, nil, err
-	}
-	return head, changed, work, nil
-}
-
 func gitReadOptions(clone string) []string {
 	return []string{"--no-pager", "--no-lazy-fetch", "--no-replace-objects", "--shallow-file", "",
 		"--git-dir=" + filepath.Join(clone, ".git"),
@@ -334,21 +278,6 @@ func historyWhole(git func(args ...string) (string, error), clone string, work, 
 	return nil
 }
 
-func stashReflog(git func(args ...string) (string, error)) ([]string, error) {
-	refs, err := git("for-each-ref", "--format=%(refname)", "refs/stash")
-	if err != nil {
-		return nil, fmt.Errorf("read whether refs/stash exists: %w", err)
-	}
-	if !slices.Contains(OutputLines(refs), "refs/stash") {
-		return nil, nil
-	}
-	entries, err := git("rev-list", "--walk-reflogs", "refs/stash")
-	if err != nil {
-		return nil, fmt.Errorf("read refs/stash's reflog: %w", err)
-	}
-	return OutputLines(entries), nil
-}
-
 func heldHeads(git func(args ...string) (string, error), mergedHeads []string) ([]string, error) {
 	if len(mergedHeads) == 0 {
 		return nil, nil
@@ -358,21 +287,6 @@ func heldHeads(git func(args ...string) (string, error), mergedHeads []string) (
 		return nil, fmt.Errorf("read which merged heads Git holds: %w", err)
 	}
 	return OutputLines(held), nil
-}
-
-func gitCommitIsWork(git func(args ...string) (string, error), id string) (bool, error) {
-	object, err := git("cat-file", "commit", id)
-	if err != nil {
-		return false, fmt.Errorf("read Git commit %s: %w", id, err)
-	}
-	if _, description, _ := strings.Cut(object, "\n\n"); strings.TrimSpace(description) != "" {
-		return true, nil
-	}
-	changes, err := git("diff-tree", "--no-commit-id", "--root", "-m", "-r", "--raw", "--no-renames", id)
-	if err != nil {
-		return false, fmt.Errorf("read Git commit %s's change: %w", id, err)
-	}
-	return changes != "", nil
 }
 
 func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (head string, changed bool, listed string, work []string, err error) {
