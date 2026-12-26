@@ -1,0 +1,5 @@
+kind: Fixed
+body: Cached-list read checks require the sight gate's single viewer-resolution query before comparing the remaining SQL with the list's one basis statement, preserving the cache-hit, ETag and response-byte assertions.
+time: 2026-12-26T14:52:00Z
+custom:
+  Issue: INFRA-7301
