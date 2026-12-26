@@ -207,8 +207,8 @@ func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(consumers.Close)
-	count, err := consumers.pendingOn(testwait.Context(t), "s-test", subject, 1)
-	if err != nil || count != 2 {
+	count, counted, err := consumers.pendingOn(testwait.Context(t), "s-test", []string{subject}, 1)
+	if err != nil || !counted || count != 2 {
 		t.Fatalf("pendingOn = %d, %v; want two messages", count, err)
 	}
 }

@@ -46,6 +46,10 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
+	storedReader               storedReader
+	laneRefused                *metrics.Counter
+	originCopiesTooLarge       *metrics.Counter
+	formMail                   *formMail
 	edge                       *edgeGrant
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
@@ -160,6 +164,7 @@ const durableRetryDelay = 30 * time.Second
 type deliveryMessage struct {
 	data            []byte
 	mode            deliveryMode
+	subject         string
 	msg             *nats.Msg
 	metadata        *nats.MsgMetadata
 	heldForConsumer bool
@@ -198,10 +203,13 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			_ = msg.Ack()
 			return
 		}
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg}
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
+		}
+		if durableLaneRefused(cfg, message) {
+			return
 		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
 		switch verdict {
@@ -221,7 +229,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		handler(deliveryMessage{data: msg.Data, mode: coreDelivery})
+		handler(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
 	}
 }
 
@@ -365,6 +373,10 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		if form, ok := contracts.PerSessionFormOf(message.subject); ok {
+			formDelivery(cfg, message, item, form.Session)
+			return
+		}
 		if message.mode == durableDelivery && strings.HasPrefix(message.msg.Subject, contracts.AgentTopicPrefix) && item.Topic != message.msg.Subject {
 			storedForwardDelivery(cfg, message, item, agentSubjectSession(message.msg.Subject))
 			return

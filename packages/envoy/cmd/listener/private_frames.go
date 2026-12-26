@@ -21,7 +21,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
@@ -33,44 +32,44 @@ const withheldFrameUnread = "frame_unread"
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none")
 }
 
-func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+func (m *sessionRelays) privateWithholds(scope copyScope) frameVerdict {
 	if m.private == nil {
 		return framePasses()
 	}
-	var scope sessionScope
-	if entry, err := m.sessions.Get(sessionID); err == nil {
-		scope = entryScope(entry)
-		if scope.known && !entry.BrokerToken && len(entry.Projects) == 0 {
+	var held sessionScope
+	if entry, err := m.sessions.Get(scope.reader); err == nil {
+		held = entryScope(entry)
+		if held.known && !entry.BrokerToken && len(entry.Projects) == 0 {
 			return framePasses()
 		}
 	}
-	named, unread, issue := privateFrameProjects(sessionID, msg)
+	named, unread, issue := privateFrameProjects(scope)
 	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
 	private, readable := m.private.current()
 	if unread != "" {
-		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(scope.projects, project) })
+		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(held.projects, project) })
 		switch {
 		case !readable:
 			return frameGivesBack()
 		case !unnamed:
 			return framePasses()
-		case !scope.known:
+		case !held.known:
 			return frameGivesBack()
 		}
 		return frameDrops(unread)
 	}
 	for _, project := range named {
 		switch {
-		case scope.known && slices.Contains(scope.projects, project):
+		case held.known && slices.Contains(held.projects, project):
 		case !readable:
 			return frameGivesBack()
 		case !slices.Contains(private, project):
-		case !scope.known:
+		case !held.known:
 			return frameGivesBack()
 		default:
 			return frameDrops(withheldPrivateProject)
@@ -80,20 +79,20 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return framePasses()
 	}
 	pending := false
-	verdict := issue.project(msg.Data, func(project string) bool {
-		if slices.Contains(scope.projects, project) {
+	verdict := issue.project(scope.data, func(project string) bool {
+		if slices.Contains(held.projects, project) {
 			return true
 		}
 		if readable && !slices.Contains(private, project) {
 			return true
 		}
-		if !readable || !scope.known {
+		if !readable || !held.known {
 			pending = true
 		}
 		return false
 	}, func() bool {
-		return readable && scope.known && !slices.ContainsFunc(private, func(project string) bool {
-			return !slices.Contains(scope.projects, project)
+		return readable && held.known && !slices.ContainsFunc(private, func(project string) bool {
+			return !slices.Contains(held.projects, project)
 		})
 	})
 	if pending && verdict.action == framePass {
@@ -102,28 +101,33 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	return verdict
 }
 
-func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string, issue dispatchProjectableFrame) {
-	topic, _, err := exactFrameTopic(msg.Data)
-	if err != nil {
-		return nil, frameKeyWithheld(err).reason, issue
+func privateFrameProjects(scope copyScope) (named []string, unread string, issue dispatchProjectableFrame) {
+	if scope.topicErr != nil {
+		return nil, frameKeyWithheld(scope.topicErr).reason, issue
 	}
-	if strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix) {
-		if _, _, err := exactFrameField(msg.Data, "role"); err != nil {
-			return nil, frameKeyWithheld(err).reason, issue
+	agent := strings.HasPrefix(scope.subject, contracts.AgentTopicPrefix)
+	if !agent {
+		named = topicNamedProjects(scope.subject)
+	}
+	if scope.origin != scope.subject {
+		named = append(named, topicNamedProjects(scope.origin)...)
+	}
+	if agent || scope.isForm {
+		if scope.roleErr != nil {
+			return nil, frameKeyWithheld(scope.roleErr).reason, issue
 		}
-		frame, err := readRoleFrame(msg.Data)
-		if err != nil {
+		if scope.frameErr != nil {
 			return nil, withheldFrameUnread, issue
 		}
-		topic, topicErr := fieldText("topic", frame.topic)
-		mark, markErr := fieldText("role", frame.mark)
+		topic, topicErr := fieldText("topic", scope.frame.topic)
+		mark, markErr := fieldText("role", scope.frame.mark)
 		if topicErr != nil || markErr != nil {
 			return nil, withheldFrameUnread, issue
 		}
-		if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-			named = topicNamedProjects(topic)
+		if scope.isForm || !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
+			named = append(named, topicNamedProjects(topic)...)
 		}
-		roles := []string{frame.role}
+		roles := []string{scope.frame.role}
 		if mark != "" {
 			roles = append(roles, store.RoleClaimKeyOf(mark))
 		}
@@ -133,46 +137,41 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 			}
 		}
 	} else {
-		named = append(topicNamedProjects(msg.Subject), topicNamedProjects(topic)...)
+		named = append(named, topicNamedProjects(scope.topic)...)
 	}
-	source, _, err := exactFrameField(msg.Data, "source")
-	if err != nil {
-		return nil, frameKeyWithheld(err).reason, issue
+	if scope.sourceErr != nil {
+		return nil, frameKeyWithheld(scope.sourceErr).reason, issue
 	}
-	if source != "dispatch" {
+	if scope.source != "dispatch" {
 		return named, "", issue
 	}
-	event, delivery, err := dispatchFrameEvent(msg.Data)
 	switch {
-	case err != nil:
-		return nil, frameKeyWithheld(err).reason, issue
-	case event == nil:
-		if dispatchAnnouncement(msg.Subject, topic, msg.Data) {
+	case scope.eventErr != nil:
+		return nil, frameKeyWithheld(scope.eventErr).reason, issue
+	case scope.event == nil:
+		if dispatchAnnouncement(scope.subject, scope.topic, scope.data) {
 			return named, "", issue
 		}
 		return nil, withheldDispatchProjectUnread, issue
-	}
-	project, child, placed, err := dispatchEventProjects(event)
-	if err != nil {
-		return nil, frameKeyWithheld(err).reason, issue
+	case scope.projectsErr != nil:
+		return nil, frameKeyWithheld(scope.projectsErr).reason, issue
 	}
 	switch {
-	case project != "":
-		if project != contracts.NoProject {
-			named = append(named, project)
+	case scope.owner != "":
+		if scope.owner != contracts.NoProject {
+			named = append(named, scope.owner)
 		}
-		if child != "" {
-			named = append(named, child)
+		if scope.child != "" {
+			named = append(named, scope.child)
 		}
-		return named, "", dispatchProjectableFrame{event: event, delivery: delivery}
-	case placed || delivery == nil:
+		return named, "", scope.projection()
+	case scope.placed || scope.delivery == nil:
 		return nil, withheldDispatchProjectUnread, issue
 	}
-	direct, err := dispatchDirectMessage(event, delivery, sessionID)
 	switch {
-	case err != nil:
-		return nil, frameKeyWithheld(err).reason, issue
-	case !direct || !sessionsOwnAgentSubject(sessionID, msg.Subject):
+	case scope.directErr != nil:
+		return nil, frameKeyWithheld(scope.directErr).reason, issue
+	case !scope.direct || !scope.ownSubject():
 		return nil, withheldDispatchProjectUnread, issue
 	}
 	return named, "", issue
@@ -200,12 +199,3 @@ func dispatchAnnouncement(subject, topic string, data []byte) bool {
 }
 
 const dispatchStartedSubject = "notifications.dispatch.server.started"
-
-func sessionsOwnAgentSubject(sessionID, subject string) bool {
-	if subject == contracts.LegacyAgentSubject(sessionID) {
-		return true
-	}
-	rest, found := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	_, target, cut := strings.Cut(rest, ".")
-	return found && cut && target == sessionID
-}

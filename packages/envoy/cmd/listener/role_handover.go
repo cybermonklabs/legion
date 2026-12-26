@@ -309,24 +309,26 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	if err != nil {
 		return false, err
 	}
-	agent := contracts.LegacyAgentSubject(record.Previous)
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
+	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.formMail)
 	for {
 		if stall != nil {
 			if err := stall(ctx, record.Previous); err != nil {
 				return false, err
 			}
 		}
-		message, err := cfg.client.NextStoredMessage(ctx, agent, next)
+		message, err := scan.next(ctx, next)
 		switch {
 		case errors.Is(err, nats.ErrMsgNotFound):
 			return false, nil
 		case err != nil:
-			return false, fmt.Errorf("read %s after %d: %w", agent, next, err)
+			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
 		}
-		if _, kind := takenMessage(message, record, true, base); kind != takenNone {
-			return true, nil
+		if bus.LaneMessageRefusal(message) == "" {
+			if _, kind := takenMessage(message, record, true, base); kind != takenNone {
+				return true, nil
+			}
 		}
 		next = message.Sequence + 1
 	}
@@ -394,22 +396,25 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	return true, nil
 }
 
-func messageToSession(frame roleFrame, session string) bool {
+func messageToSession(frame roleFrame, subject, session string) bool {
+	if named, underForm := formSession(subject); underForm {
+		return named == session
+	}
 	topic, err := fieldText("topic", frame.topic)
 	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
 }
 
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64) error {
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, message bus.StoredMessage) error {
 	item := frame.envelope()
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
-	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, seq)
+	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, message.Sequence)
 	if handed.EventID == "" {
-		handed.EventID = handedOverEventID(previous, seq)
+		handed.EventID = handedOverEventID(previous, message.Sequence)
 	}
 	msgID := handedOverMsgID(successor, handed.EventID)
 	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, bus.Keep{})
+		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, bus.ForwardKeep(message.Keep.Origin, bus.Keep{}))
 	}); err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}

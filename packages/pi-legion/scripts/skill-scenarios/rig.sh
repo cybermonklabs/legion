@@ -393,9 +393,9 @@
 #                                 server at Postgres's default of 100 is refused
 #   SKILL_SCENARIOS_NATS_URL      a NATS the batch uses in place of the container it would start,
 #                                 as a URL (nats://<host>:<port>). It must run JetStream, as the
-#                                 container does (`-js`), on a nats-server at or above the floor
-#                                 packages/envoy/natsversion holds: v2.11.12, v2.12.4, or v2.14.0
-#                                 and later (the container runs the image
+#                                 container does (`-js`), on a nats-server the listener takes
+#                                 (packages/envoy/natsversion): v2.12.5 or later in 2.12, or
+#                                 v2.14.0 and later (the container runs the image
 #                                 scripts/e2e/lib/nats-image.sh reads). It must be a scratch server
 #                                 of the batch's own: the listener, every tester-proof run's agent
 #                                 (as ENVOY_NATS_URL) and a forward run's Dispatch for a world with

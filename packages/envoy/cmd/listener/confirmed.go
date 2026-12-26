@@ -238,7 +238,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}, s.record, s.sender, &s.item)
 	switch {
 	case err != nil:
-		s.refused(err)
+		s.refused(s.shownHandoffError(err))
 		return
 	case handed != nil:
 		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
@@ -301,6 +301,15 @@ func (s *roleSend) shownRecipient(id string) string {
 		return ""
 	}
 	return id
+}
+
+func (s *roleSend) shownHandoffError(err error) error {
+	var failed *handoffFailed
+	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" {
+		return err
+	}
+	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, failed.session,
+		strings.ReplaceAll(err.Error(), failed.session, "(hidden)"), err)
 }
 
 func (s *roleSend) keepNotSent(err error) {

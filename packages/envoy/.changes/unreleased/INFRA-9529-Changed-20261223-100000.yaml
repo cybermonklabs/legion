@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The listener's durable and each session consumer filter on `notifications.envoy.brokerwake.>`
+  and `notifications.envoy.notice.>`, which the stream does not carry until a deployment captures
+  them, and the publish route refuses a topic on either lane by name whatever the stream captures.
+  A session's consumer filters on its followed topics as before and on its own per-session forms
+  beside them. A follow may overlap one of those forms in part, which nats-server takes from
+  v2.12.5 on, so **the listener now needs nats-server v2.12.5 or later in 2.12, or v2.14.0 and
+  later**: it no longer starts against any 2.11 release or v2.12.4. On a cluster run v2.12.6 or
+  later, and upgrade every server before the listener, whose start checks only the server it is
+  connected to. The Legion daemon's floor is unchanged.
+  `Envoy-Subject` names the session's agent subject for a copy on one of its own per-session forms,
+  and the subject the message was stored on for every other frame. The relay writes
+  `Envoy-Scope-Subject` itself, for a copy on a per-session form and for a hand-over or drained copy
+  whose trusted origin is a per-session form or a project or no-project agent subject, and drops any
+  value a stored message brings; an edge relay socket judges the frame's projects and repository by that scope and
+  strips the header before the host, refusing one the relay would not write (`scope_subject`).
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-9529

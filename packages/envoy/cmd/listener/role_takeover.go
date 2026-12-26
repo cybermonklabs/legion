@@ -385,6 +385,9 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		life, lifeFrom = handoverRecordLife, takeoverBase(record)
 	}
 	lifeOver := started.Sub(lifeFrom) > life
+	if lifeOver {
+		cfg.formMail = nil
+	}
 	result := takeoverPassResult{record: stored}
 	written := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
 		sequence, writeErr := writeTakeoverRecord(ctx, cfg, stored, record)
@@ -441,14 +444,13 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return written(record, true, pending)
 	}
-	agent := contracts.LegacyAgentSubject(record.Previous)
 	bounded := lifeOver && !handover
 	var last uint64
 	if bounded {
 		var err error
-		last, err = cfg.client.LastStoredSequence(ctx, agent)
+		last, err = lastTakenSequence(ctx, cfg.client, record.Previous)
 		if err != nil {
-			return result, fmt.Errorf("read the end of %s: %w", agent, err)
+			return result, err
 		}
 		if last == 0 || last < record.Next {
 			record.Finished = true
@@ -478,7 +480,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	base := takeoverBase(record)
 	next := record.Next
 	if next == 0 {
-		start, missed, err := takeoverStart(ctx, cfg, record, agent, base.Add(-maxRoleKeepWindow), handover)
+		start, missed, err := takeoverStart(ctx, cfg, record, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {
 			return result, err
 		}
@@ -509,14 +511,20 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return nil
 	}
+	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.formMail)
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
+		message, err := scan.next(ctx, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
 		}
 		if err != nil {
-			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
+			return stop(fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err))
+		}
+		if reason := bus.LaneMessageRefusal(message); reason != "" {
+			refuseLaneMessage(cfg.laneRefused, cfg.logger, laneRefusedHandover, record.Previous, message.Subject, reason)
+			next = message.Sequence + 1
+			continue
 		}
 		frame, kind := takenMessage(message, record, handover, base)
 		if kind == takenNone {
@@ -539,7 +547,12 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenRoleCopy:
 			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
 			item := frame.envelope()
-			if _, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence, takenFrameKeep(message.Keep, item, message.Time)); err != nil {
+			_, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence, takenFrameKeep(message.Keep, item, message.Time))
+			if originCopyTooLarge(message.Keep, err) {
+				reportOriginCopyTooLarge(cfg, originCopyTakeover, message.Keep, message.Sequence, item, slog.String("error", err.Error()))
+				break
+			}
+			if err != nil {
 				return stop(err)
 			}
 			copied++
@@ -547,7 +560,12 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				others = append(others, frame.role)
 			}
 		case takenDirectCopy:
-			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence); err != nil {
+			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
+			if originCopyTooLarge(message.Keep, err) {
+				reportOriginCopyTooLarge(cfg, originCopyHandover, message.Keep, message.Sequence, frame.envelope(), slog.String("error", err.Error()))
+				break
+			}
+			if err != nil {
 				return stop(err)
 			}
 			handed++
@@ -602,7 +620,7 @@ func floorStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous
 	return floor + 1, true, nil
 }
 
-func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, agent string, since time.Time, handover bool) (uint64, bool, error) {
+func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
 			return 0, false, err
@@ -617,21 +635,20 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	case !record.FloorMissed:
 		return 0, true, nil
 	}
-	var first bus.StoredMessage
 	from := since.UTC().Format(time.RFC3339)
 	if handover {
 		from = "its first message"
-		first, err = cfg.client.NextStoredMessage(ctx, agent, next)
-	} else {
-		first, err = cfg.client.FirstStoredMessageSince(ctx, agent, since)
 	}
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, false, nil
-	}
+	start, err := takenStart(ctx, cfg.client, record.Previous, cfg.formMail, func(subject string) (bus.StoredMessage, error) {
+		if handover {
+			return cfg.client.NextStoredMessage(ctx, subject, next)
+		}
+		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
+	})
 	if err != nil {
-		return 0, false, fmt.Errorf("read %s from %s: %w", agent, from, err)
+		return 0, false, fmt.Errorf("read %s's own subjects from %s: %w", record.Previous, from, err)
 	}
-	return first.Sequence, false, nil
+	return start, false, nil
 }
 
 func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord, record bus.TakeoverRecord) (uint64, error) {
@@ -660,21 +677,24 @@ const (
 	takenDirectCopy
 )
 
-func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, takenKind) {
+func takenFrame(subject string, data []byte, role, previous string, handover bool) (roleFrame, takenKind) {
+	if session, underForm := formSession(subject); underForm && session == "" {
+		return roleFrame{}, takenNone
+	}
 	frame, err := readRoleFrame(data)
 	switch {
 	case err != nil:
 		return roleFrame{}, takenNone
 	case frame.role != "" && (frame.role == role || handover):
 		return frame, takenRoleCopy
-	case frame.role == "" && handover && messageToSession(frame, previous):
+	case frame.role == "" && handover && messageToSession(frame, subject, previous):
 		return frame, takenDirectCopy
 	}
 	return roleFrame{}, takenNone
 }
 
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleFrame, takenKind) {
-	frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
+	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
 		return roleFrame{}, takenNone
 	}
@@ -841,8 +861,14 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return giveBack("its role's claim could not be read", err)
 	}
 	item := frame.envelope()
-	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, takenFrameKeep(bus.KeepOf(msg.Header), item, msg.StoredAt)); err != nil {
+	keep := takenFrameKeep(bus.KeepOf(msg.Subject, msg.Header), item, msg.StoredAt)
+	err = relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, keep)
+	tooLarge := originCopyTooLarge(keep, err)
+	if err != nil && !tooLarge {
 		return giveBack("its copy to the role's kept lane did not store", err)
+	}
+	if tooLarge {
+		reportOriginCopyTooLarge(m.cfg, originCopyRelay, keep, msg.StreamSeq, item, slog.String("error", err.Error()))
 	}
 	ended := true
 	if err := msg.Ack(); err != nil {
@@ -852,6 +878,9 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			slog.String("role", role),
 			slog.String("event_id", eventID),
 			slog.String("error", err.Error()))
+	}
+	if tooLarge {
+		return roleFrameResult{handled: true, ended: ended}
 	}
 	m.logger.Info("listener session relay copied a role message to the role's kept lane: another session holds the role, or none does",
 		slog.String("session_id", sessionID),

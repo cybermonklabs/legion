@@ -2478,6 +2478,11 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	if consumerInfo.Config.FilterSubject != "" || !slices.Equal(consumerInfo.Config.FilterSubjects, bus.StreamSubjects()) {
 		t.Fatalf("migrated consumer filters = %#v", consumerInfo.Config)
 	}
+	for _, lane := range []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"} {
+		if !slices.Contains(consumerInfo.Config.FilterSubjects, lane) {
+			t.Fatalf("migrated consumer filters = %q, want %s among them: the listener's durable names each envoy lane before the stream captures it", consumerInfo.Config.FilterSubjects, lane)
+		}
+	}
 	if consumerInfo.Config.InactiveThreshold != consumerInactiveThreshold {
 		t.Fatalf("migrated consumer inactive threshold = %v, want %v", consumerInfo.Config.InactiveThreshold, consumerInactiveThreshold)
 	}
@@ -3224,6 +3229,8 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		deliveryDuration:      met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
 		roleKeptExpired:       met.NewCounter("test_role_kept_expired", "test"),
 		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
+		laneRefused:           newLaneRefusedCounter(met),
+		originCopiesTooLarge:  newOriginCopiesTooLargeCounter(met),
 		roleReceipts:          met.NewCounter("test_role_receipts", "test"),
 		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
 		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),

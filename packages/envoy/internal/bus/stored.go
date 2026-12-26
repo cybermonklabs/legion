@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +26,7 @@ type StoredMessage struct {
 	Data          []byte
 	MsgID         string
 	Keep          Keep
+	HeaderBlock   []byte
 	serverWritten bool
 }
 
@@ -44,30 +47,9 @@ func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredM
 }
 
 func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
-	request := struct {
-		Filter string `json:"subjects_filter"`
-		Offset int    `json:"offset"`
-	}{Filter: subject, Offset: math.MaxInt32}
-	data, err := json.Marshal(request)
+	info, err := c.filteredStreamInfo(ctx, subject, math.MaxInt32)
 	if err != nil {
 		return 0, err
-	}
-	reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
-	if err != nil {
-		return 0, err
-	}
-	var info struct {
-		Total *int           `json:"total"`
-		Error *nats.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(reply.Data, &info); err != nil {
-		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
-	}
-	if info.Error != nil {
-		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
-	}
-	if info.Total == nil || *info.Total < 0 {
-		return 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
 	}
 	if *info.Total == 0 {
 		return 0, nil
@@ -86,6 +68,56 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 		return 0, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
 	}
 	return last.Sequence, nil
+}
+
+// StoredSubjects is each subject under filter that the stream holds a message on, and the stream's
+// last sequence, from one STREAM.INFO. The server reads that sequence before it lists the subjects,
+// so a subject the answer leaves out held no message at or below it. More subjects than one answer
+// lists is an error, never a shorter list.
+func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, uint64, error) {
+	info, err := c.filteredStreamInfo(ctx, filter, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(info.State.Subjects) != *info.Total {
+		return nil, 0, fmt.Errorf("bus: %s lists %d of the %d subjects it holds under %s", Stream, len(info.State.Subjects), *info.Total, filter)
+	}
+	return slices.Collect(maps.Keys(info.State.Subjects)), info.State.LastSeq, nil
+}
+
+type filteredStreamInfo struct {
+	Total *int `json:"total"`
+	State struct {
+		LastSeq  uint64            `json:"last_seq"`
+		Subjects map[string]uint64 `json:"subjects"`
+	} `json:"state"`
+	Error *nats.APIError `json:"error"`
+}
+
+func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset int) (filteredStreamInfo, error) {
+	request := struct {
+		Filter string `json:"subjects_filter"`
+		Offset int    `json:"offset"`
+	}{Filter: filter, Offset: offset}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return filteredStreamInfo{}, err
+	}
+	reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
+	if err != nil {
+		return filteredStreamInfo{}, err
+	}
+	var info filteredStreamInfo
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+	}
+	if info.Error != nil {
+		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+	}
+	if info.Total == nil || *info.Total < 0 {
+		return filteredStreamInfo{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	}
+	return info, nil
 }
 
 // StoredMessageExists reports whether the notification stream still holds the message at stream
@@ -191,20 +223,23 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		return StoredMessage{}, err
 	}
 	stored := StoredMessage{
-		Sequence: message.Sequence,
-		Subject:  message.Subject,
-		Time:     message.Time,
-		Data:     message.Data,
+		Sequence:    message.Sequence,
+		Subject:     message.Subject,
+		Time:        message.Time,
+		Data:        message.Data,
+		HeaderBlock: message.Header,
 	}
+	var header nats.Header
 	if len(message.Header) > 0 {
-		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
+		if decoded, err := nats.DecodeHeadersMsg(message.Header); err == nil {
+			header = decoded
 			stored.MsgID = header.Get(nats.MsgIdHdr)
-			stored.Keep = KeepOf(header)
 			if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
 				stored.serverWritten = serverWroteHeaders(header)
 			}
 		}
 	}
+	stored.Keep = KeepOf(message.Subject, header)
 	return stored, nil
 }
 

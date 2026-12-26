@@ -77,6 +77,7 @@ const (
 	deadLetterExpired      deadLetterReason = "expired"
 	deadLetterDeliveryMode deadLetterReason = "delivery_mode"
 	deadLetterKeyConflict  deadLetterReason = "key_conflict"
+	deadLetterTooLarge     deadLetterReason = "too_large"
 )
 
 const unconfirmedClaimSuffix = "_unconfirmed"
@@ -988,6 +989,14 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			continue
 		}
+		if originCopyTooLarge(stored.Keep, forwarded) {
+			cfg.attemptCache.Clear(key, holder)
+			if err := endCopy(stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, duplicate || claim.forwardUnconfirmed())); err != nil {
+				result.end, err = roleKeepWriteFailed(err)
+				return result, err
+			}
+			continue
+		}
 		if forwarded != nil {
 			cfg.attemptCache.Clear(key, holder)
 			var unconfirmed uint64
@@ -1090,6 +1099,7 @@ const (
 	keptCopyModeClaimed
 	keptCopyExpiryClaimed
 	keptCopyKeyConflictClaimed
+	keptCopyTooLargeClaimed
 )
 
 func (c keptCopyClaim) forwardUnconfirmed() bool {
@@ -1113,6 +1123,8 @@ func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
 		return keptCopyClaim{kind: keptCopyExpiryClaimed, unconfirmed: unconfirmed}
 	case deadLetterKeyConflict:
 		return keptCopyClaim{kind: keptCopyKeyConflictClaimed, unconfirmed: unconfirmed}
+	case deadLetterTooLarge:
+		return keptCopyClaim{kind: keptCopyTooLargeClaimed, unconfirmed: unconfirmed}
 	}
 	return keptCopyClaim{kind: keptCopyExpiryClaimed}
 }
@@ -1161,6 +1173,9 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	}
 	if claim.kind == keptCopyKeyConflictClaimed {
 		return keptKeyConflictVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
+	}
+	if claim.kind == keptCopyTooLargeClaimed {
+		return keptTooLargeVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
 	}
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
@@ -1239,6 +1254,21 @@ func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, sto
 	return verdict
 }
 
+func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
+	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
+	untold := unaccountedKeptCopy(kind, forwarded)
+	return keptCopyVerdict{
+		step: keptDropStep(kind),
+		item: item, at: at,
+		drop: keptRoleDrop{reason: deadLetterTooLarge, forwarded: forwarded},
+		report: func() {
+			untold.count(*cfg)
+			reportOriginCopyTooLarge(*cfg, originCopyDrain, stored.Keep, stored.Sequence, item,
+				append([]slog.Attr{slog.String("role", role)}, untold.attrs()...)...)
+		},
+	}
+}
+
 func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, kind bus.KeptCopyKind, age time.Duration, stale bool, untold keptCopyUntold) func() {
 	keptBy := keptCopyKeptBy(kind)
 	return func() {
@@ -1304,6 +1334,8 @@ func (d keptRoleDrop) summary() string {
 	switch {
 	case d.reason == deadLetterKeyConflict:
 		return "its key is already in use for another role"
+	case d.reason == deadLetterTooLarge:
+		return "it is too large for the message bus"
 	case d.reason == deadLetterDeliveryMode && d.unreadable:
 		return "Envoy could not read its delivery mode"
 	case d.reason == deadLetterDeliveryMode:
@@ -1320,6 +1352,13 @@ func (d keptRoleDrop) explanation() string {
 	const readRole = "You can use envoy_role_get to see which session holds the role before you send the message again."
 	if d.reason == deadLetterKeyConflict {
 		reason := "Envoy could not send this copy because its key names a withdrawn forward for another role."
+		if d.forwarded {
+			reason += " An earlier forward attempt may have reached a holder."
+		}
+		return reason
+	}
+	if d.reason == deadLetterTooLarge {
+		reason := "Envoy adds a header that names where the message was first published. With that header, the message is too large for the message bus, so Envoy could not send it."
 		if d.forwarded {
 			reason += " An earlier forward attempt may have reached a holder."
 		}

@@ -139,11 +139,15 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
+	cfg := harness.config
+	if cfg.formMail, err = listFormMail(ctx, client); err != nil {
+		t.Fatalf("list the forms that hold a message, as a sweep does before its passes: %v", err)
+	}
 	relay.Arm(1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		handOverSweptRole(ctx, harness.config, role, records, nil, func() {})
+		handOverSweptRole(ctx, cfg, role, records, nil, func() {})
 	}()
 	testwait.Until(t, "the relay to drop the sweep's lane discovery request", func() (int, bool) { n := relay.Sent(); return n, n > 0 })
 	cancel()
@@ -180,11 +184,15 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
+	cfg := listener.cfg
+	if cfg.formMail, err = listFormMail(ctx, client); err != nil {
+		t.Fatalf("list the forms that hold a message, as a sweep does before its passes: %v", err)
+	}
 	relay.Arm(1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
+		handOverSweptRole(ctx, cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
 	}()
 	testwait.Until(t, "the relay to drop the sweep's lane discovery request", func() (int, bool) { n := relay.Sent(); return n, n > 0 })
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
