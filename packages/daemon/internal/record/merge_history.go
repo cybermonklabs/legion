@@ -178,7 +178,8 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		}
 		checkColumns = "pc.pr_number, pc.repo, pc.merge_sha, " + checkOwn
 		checkJoin = ` left join lateral (
-			select pr_number, repo, merge_sha from production_checks where issue = i.key
+			select source.pr_number, source.repo, source.merge_sha from production_checks source
+			where source.issue = i.key` + schema.withoutDependency("source.repo", "source.pr_number") + `
 			order by ` + order + ` limit 1) pc on true`
 	}
 	clockColumns, clockJoin := "null::text[], null::integer[]", ""
@@ -202,7 +203,8 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 			select pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha
 			from pull_requests pr
 			where pr.issue = i.key and pr.branch = 'legion/' || i.key
-				and (coalesce(nullif(i.github_repo, ''), i.repo) = '' or lower(pr.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))
+				and (coalesce(nullif(i.github_repo, ''), i.repo) = '' or lower(pr.repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))`+
+		schema.withoutDependency("pr.repo", "pr.number")+`
 			order by `+ownFirst+`case pr.state when 'closed' then 1 else 0 end,
 				coalesce(pr.base = nullif(i.default_branch, ''), false) desc,
 				case pr.state when 'closed' then -pr.number else pr.number end
@@ -307,6 +309,14 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 
 type mergeSchema struct {
 	snapshot, mergedAsOwn, cleared, checks, dependencies bool
+}
+
+func (s mergeSchema) withoutDependency(repo, number string) string {
+	if !s.dependencies {
+		return ""
+	}
+	return ` and not exists (select 1 from pull_request_merge_dependencies d where d.issue = i.key
+		and d.repo = lower(coalesce(nullif(` + repo + `, ''), i.repo)) and d.number = ` + number + `)`
 }
 
 func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {

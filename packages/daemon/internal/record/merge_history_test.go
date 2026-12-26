@@ -131,7 +131,14 @@ func TestTheMergeHistoryOfAnIssueWithTwoCheckRowsReadsTheNewestMergesCheck(t *te
 			}
 		}
 		assert(12)
-		_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, Merge{Number: 11, SHA: sha, Base: "main", Repo: issue.Repo, MergedAt: at})
+		must(t, records.ReplacePullRequestLinks(ctx, tx, issue.Key, []PullRequestLink{{Issue: issue.Key, Repo: issue.Repo, Number: 12}}))
+		marked, err := records.MarkPullRequestMergeDependency(ctx, tx, issue.Key, issue.Repo, 12)
+		must(t, err)
+		if !marked {
+			t.Fatal("mark the newest check's pull request as a merge dependency")
+		}
+		assert(11)
+		_, err = records.PutMergeSnapshot(ctx, tx, issue.Key, Merge{Number: 11, SHA: sha, Base: "main", Repo: issue.Repo, MergedAt: at})
 		must(t, err)
 		assert(11)
 	})
