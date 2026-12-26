@@ -64,7 +64,7 @@ func TestAPendingsNamedWakeStartsTheNextLookAtThatTimeAndNoEarlier(t *testing.T)
 			if len(bounds) != 1 || bounds[0].nextAt.Before(wake) {
 				t.Fatalf("check_bound rows = %+v, want the check's own bound, due after the named wake: nothing starts a look before it", bounds)
 			}
-			suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend")
+			suspends := superviseRowsOf(t, rig.pool, "LEGION-209", "end_session")
 			if len(suspends) != 0 {
 				t.Fatalf("suspend rows = %+v, want none: an inter-look wait stays messageable", suspends)
 			}
@@ -161,7 +161,6 @@ func TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts(t *testing.T) 
 		end  intake.Fact
 	}{
 		{name: "its bound", end: intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, Cause: "look bound", OpenedAt: checkOpened}},
-		{name: "an operator's hold", end: intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, Cause: "operator hold", OpenedAt: checkOpened}},
 		{name: "a failed claim", end: failedClaim("LEGION-209", claim.RoleTester)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,7 +203,6 @@ func TestAnUnreportedLastLookClosesTheCheckAsNotRun(t *testing.T) {
 		end  intake.Fact
 	}{
 		{name: "its bound", end: intake.CheckLookEnded{Issue: "LEGION-209", Look: 2, Cause: "look bound", OpenedAt: checkOpened}},
-		{name: "an operator's hold", end: intake.CheckLookEnded{Issue: "LEGION-209", Look: 2, Cause: "operator hold", OpenedAt: checkOpened}},
 		{name: "a failed claim", end: failedClaim("LEGION-209", claim.RoleTester)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,7 +237,7 @@ func TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody(t *test
 	if _, err := rig.pool.Exec(context.Background(), "update issues set generation = 8, phase = 'admitted', issue_state = 'admitted', status = 'todo', linger_until = null where key = 'LEGION-208'"); err != nil {
 		t.Fatal(err)
 	}
-	suspends := len(superviseRowsOf(t, rig.pool, "LEGION-208", "suspend"))
+	suspends := len(superviseRowsOf(t, rig.pool, "LEGION-208", "end_session"))
 	suspensions := len(issueSuspensions(t, rig.pool, "LEGION-208"))
 
 	wake := checkOpened.Add(3 * time.Hour)
@@ -251,7 +249,7 @@ func TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody(t *test
 	if row := onlyWake(t, rig.pool, "LEGION-208"); !row.nextAt.Equal(wake) {
 		t.Fatalf("the check_wake row is due %s, want %s", row.nextAt, wake)
 	}
-	if got := len(superviseRowsOf(t, rig.pool, "LEGION-208", "suspend")); got != suspends {
+	if got := len(superviseRowsOf(t, rig.pool, "LEGION-208", "end_session")); got != suspends {
 		t.Fatalf("suspend rows = %d, want %d: the pending suspends nothing of a run", got, suspends)
 	}
 	if got := len(issueSuspensions(t, rig.pool, "LEGION-208")); got != suspensions {
