@@ -194,13 +194,9 @@ func TestTheDeduplicationMigrationRewritesNothingAndBlocksNoClaimWrite(t *testin
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	for _, migration := range all {
-		if migration.Version == claimsWithoutDeduplicationVersion {
-			continue
-		}
-		if _, err := st.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
+	baseline := slices.Delete(slices.Clone(all), at, at+1)
+	if _, err := st.migrate(ctx, baseline); err != nil {
+		t.Fatalf("migrate the baseline without deduplication: %v", err)
 	}
 	writer := meteredStore(t, dsn, nil)
 	writerBackend := backendOf(t, ctx, writer.pool)

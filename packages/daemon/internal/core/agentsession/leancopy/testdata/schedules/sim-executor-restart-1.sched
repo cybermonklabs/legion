@@ -1,0 +1,15 @@
+# TestSimulation/saved/executor-restart: what driver d2 fed Step after its acquire.
+opened ""
+input 1 wake
+recovered live exited missing
+checkpoint 2 0
+turn_started 3 1
+reply 4 1 1 final none "t1s1_call_1" executor "t1s1_call_2" executor
+tool_planned 5 "t1s1_call_1"
+tool_planned 6 "t1s1_call_2"
+tool_started 7 "t1s1_call_1"
+tool_started 8 "t1s1_call_2"
+tool_result 9 "t1s1_call_1" ok
+tool_result 10 "t1s1_call_2" ok
+reply 11 1 2 final none
+turn_ended 12 1 done

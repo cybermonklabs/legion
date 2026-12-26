@@ -515,11 +515,15 @@ minute that was not stored.
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
 NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. The
-stream acknowledges the publish on the daemon's reply inbox. Each message stays in an in-memory
-buffer until the stream acknowledges it. Each pass first reads ClickHouse's durable
-`clickhouse-notifications` (the grant's consumer info on `ENVOY_NOTIFICATIONS`). Until a filter
-covers `notifications.envoy.github_rate.>`, it buffers each minute's message, then publishes the
+`notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
+receives the stream's acknowledgements on `_INBOX.>`. A message takes at most 65,536 bytes in the
+stream, its subject, headers and checksum included: a minute whose one message would take more
+goes as parts, each a message of its own under the next `seq`, the first with the windows, then
+whole callers, then whole holds, every part with the minute's `read_at` and `leaving`. Each message
+stays in an in-memory buffer until the stream acknowledges it. Each pass first reads ClickHouse's
+durable `clickhouse-notifications` (the grant's consumer info on `ENVOY_NOTIFICATIONS`). Until a
+filter covers `notifications.envoy.github_rate.>`, it buffers each minute's messages, then
+publishes the
 buffered messages in order with their original read times and sequence numbers when the durable
 reads the lane. A message the stream does not take stays buffered with every message after it, and
 the next pass sends it again under the same message id, so the stream keeps one copy even where it
@@ -1505,6 +1509,7 @@ What each part is for:
   under `admission.blocked` and in the tick notice's `blocked` list.
   No value turns the notice off,
   so a deployment that wants fewer notices raises the number, to 596 at most),
+  `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
   `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
   (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -55,7 +56,7 @@ func fileExists(path string) func() bool {
 	}
 }
 
-const commandLives = `ticks=0; while [ "$ticks" -lt 1200 ]; do sleep 0.05; ticks=$((ticks+1)); done`
+const commandLives = `read -r hold <&3`
 
 func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 	t.Parallel()
@@ -67,10 +68,11 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		lock, ready := filepath.Join(dir, "index.lock"), filepath.Join(dir, "ready")
 		budget := time.Second
 		fake, ctx := fakeBudget(t, budget)
+		start := withLifeline(newPipeLifeline(t), procgroup.NoReaper)
 		script := `: >"$1"; trap 'rm -f "$1"; exit 0' TERM; : >"$2"; ` + commandLives
 
 		answered := inFlight(func() commandAnswer {
-			out, err := runCommandOn(ctx, procgroup.NoReaper, fake.Now, budget, time.Now(), environment, dir, nil, []string{"sh", "-c", script, "sh", lock, ready})
+			out, err := runCommandOn(ctx, start, fake.Now, budget, time.Now(), environment, dir, nil, []string{"sh", "-c", script, "sh", lock, ready})
 			return commandAnswer{out, err}
 		})
 		awaitRunning(t, "the command's report that it runs ("+ready+")", fileExists(ready), answered)
@@ -92,8 +94,12 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		trapped := filepath.Join(dir, "helper-trapped")
 		budget := time.Second
 		fake, ctx := fakeBudget(t, budget)
-		helper := `trap '' TERM; : >"$2"; while [ -e "$2" ]; do sleep 0.05; done`
-		script := `sh -c "$2" sh "$3" "$4" & trap '' TERM; until [ -e "$4" ]; do sleep 0.01; done; : >"$1"; ` + commandLives
+		if err := syscall.Mkfifo(trapped, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		start := withLifeline(newPipeLifeline(t), procgroup.NoReaper)
+		helper := `trap '' TERM; printf 'ready\n' >"$2"; read -r hold <&3`
+		script := `sh -c "$2" sh "$3" "$4" & trap '' TERM; read -r ready <"$4" || exit 2; : >"$1"; ` + commandLives
 
 		began := make(chan struct{})
 		var beginning sync.Once
@@ -104,7 +110,7 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		}
 		started := time.Now()
 		answered := inFlight(func() commandAnswer {
-			out, err := runCommandOn(ctx, procgroup.NoReaper, graceNow, budget, started, environment, dir, nil, []string{"sh", "-c", script, "sh", ready, helper, marker, trapped})
+			out, err := runCommandOn(ctx, start, graceNow, budget, started, environment, dir, nil, []string{"sh", "-c", script, "sh", ready, helper, marker, trapped})
 			return commandAnswer{out, err}
 		})
 		awaitRunning(t, "the command's report that it runs ("+ready+")", fileExists(ready), answered)
@@ -131,7 +137,8 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		}
 		budget, timeout := time.Second, testwait.Remaining(t)
 		fake, ctx := fakeBudget(t, budget)
-		run := NewRunner(procgroup.NoReaper, timeout, map[string]string{"git": fakeGit}).(execRunner)
+		start := withLifeline(newPipeLifeline(t), procgroup.NoReaper)
+		run := NewRunner(start, timeout, map[string]string{"git": fakeGit}).(execRunner)
 		run.graceNow = fake.Now
 
 		started := time.Now()

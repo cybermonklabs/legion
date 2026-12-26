@@ -150,6 +150,23 @@ export function useInboxOwnSend({
   const heldPastRead = useRef(new Set<string>());
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
+  const renderedHost = useRef<InboxOwnSend | null>(null);
+  const committedHost = useRef<InboxOwnSend | null>(null);
+  useLayoutEffect(() => {
+    committedHost.current = renderedHost.current;
+  });
+  const keptHost = useRef<{ readonly host: InboxOwnSend; readonly state: string } | null>(null);
+  const objectIds = useRef({ next: 1, of: new WeakMap<object, number>() });
+  const objectId = (value: object | undefined): number => {
+    if (value === undefined) return 0;
+    const ids = objectIds.current;
+    const known = ids.of.get(value);
+    if (known !== undefined) return known;
+    const id = ids.next;
+    ids.next += 1;
+    ids.of.set(value, id);
+    return id;
+  };
   const askWrites = [
     useInboxWrites(AskAnswerWritesContext),
     useInboxWrites(AskDeclineWritesContext),
@@ -347,7 +364,7 @@ export function useInboxOwnSend({
     },
     contextFor: (subject: InboxListRow | undefined): InboxOwnSend => {
       const paneId = subject === undefined ? undefined : rowId(subject);
-      return {
+      renderedHost.current = {
         canLand: (form) => {
           const id = form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ?? paneId;
           if (id === undefined) return false;
@@ -373,6 +390,29 @@ export function useInboxOwnSend({
         },
         viewStop,
       };
+      const pending = [...pendingAsks.current].map(
+        ([askId, { ask }]) => `${askId}:${objectId(ask.press)}`
+      );
+      const marks = [...sentHere.current].map(
+        ([id, mark]) =>
+          `${id}:${objectId(mark)}:${mark.settledAt ?? "-"}:${keepsSend(id, mark) ? 1 : 0}`
+      );
+      const state = [paneId ?? "", ...pending, "|", ...marks].join(" ");
+      const kept = keptHost.current;
+      if (kept !== null && kept.state === state) return kept.host;
+      const rendered = () => renderedHost.current as InboxOwnSend;
+      const committed = () => (committedHost.current ?? renderedHost.current) as InboxOwnSend;
+      const host: InboxOwnSend = {
+        canLand: (form) => committed().canLand(form),
+        settling: (press) => rendered().settling(press),
+        onAskSendStart: (press, takesRow) => committed().onAskSendStart(press, takesRow),
+        onAskSendRefused: (press) => committed().onAskSendRefused(press),
+        onAskSendLanded: (press, readBack) => committed().onAskSendLanded(press, readBack),
+        composerHold: (thread) => rendered().composerHold(thread),
+        viewStop: () => committed().viewStop(),
+      };
+      keptHost.current = { host, state };
+      return host;
     },
     afterSelection: () => {
       for (const [id, mark] of sentHere.current) {
