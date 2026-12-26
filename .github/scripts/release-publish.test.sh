@@ -372,8 +372,8 @@ case "$3" in
   inspect)
     if [ "$4" = --format ]; then printf '%s\\n' "$DIGEST"; exit; fi
     case "$HELD" in
-      missing) echo "ERROR: $IMAGE:latest: not found" >&2; exit 1 ;;
-      offline) echo "registry read failed" >&2; exit 1 ;;
+      missing) printf 'ERROR: %s: not found' "$IMAGE:latest" >&2; exit 1 ;;
+      offline) printf '%s' "$DIAGNOSTIC" >&2; exit 9 ;;
       *) printf '%s\\n' "$HELD" ;;
     esac ;;
   create) printf '%s\\n' "$*" >> "$TAG_WRITES" ;;
@@ -382,11 +382,12 @@ esac
 """)
     docker.chmod(0o755)
     tag_writes = work / "tag-writes"
-    def run(candidate, held):
+    def run(candidate, held, diagnostic=""):
         tag_writes.write_text("")
         env = dict(os.environ, PATH=str(docker.parent) + ":" + os.environ["PATH"],
                    IMAGE="example.invalid/listener", DIGEST="sha256:" + "8" * 64,
-                   RUNNER_TEMP=str(work), GITHUB_SHA=candidate, HELD=held, TAG_WRITES=str(tag_writes))
+                   RUNNER_TEMP=str(work), GITHUB_SHA=candidate, HELD=held, TAG_WRITES=str(tag_writes),
+                   DIAGNOSTIC=diagnostic)
         return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo,
                               env=env, capture_output=True, text=True)
     def manifest(sha):
@@ -394,8 +395,21 @@ esac
     later = run(old, manifest(new))
     assert later.returncode == 0 and not tag_writes.read_text(), (later, tag_writes.read_text())
     assert run(new, manifest(new)).returncode == 0 and not tag_writes.read_text()
-    for held in ("offline", manifest("0" * 40)):
-        assert run(new, held).returncode and not tag_writes.read_text()
+    assert run(new, manifest("0" * 40)).returncode and not tag_writes.read_text()
+    message = "  ::notice::registry response\nregistry read failed ##[notice]fixture"
+    tokens = set()
+    for ending in ("", "\n"):
+        result = run(new, "offline", message + ending)
+        assert result.returncode == 1 and not result.stdout and not tag_writes.read_text(), "latest changed on inspection failure"
+        pause = result.stderr.split("\n", 1)[0]
+        prefix = "::stop-commands::"
+        token = pause.removeprefix(prefix)
+        assert pause.startswith(prefix) and len(token) >= 16 and token not in tokens, \
+            "latest inspection diagnostics did not start with a fresh command pause"
+        assert result.stderr == f"{pause}\n{message}{ending}\n::{token}::\n", \
+            "latest inspection diagnostic bytes or stderr resume line changed"
+        tokens.add(token)
+    print("PASS: latest inspection failures keep stderr as data and exit 1")
     for held in ("missing", manifest(old)):
         assert run(new, held).returncode == 0 and len(tag_writes.read_text().splitlines()) == 1
 
