@@ -6,6 +6,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 from xml.sax.saxutils import quoteattr
 
 from inventory import build, evidence
@@ -928,16 +929,25 @@ class BunRowsContractTests(unittest.TestCase):
     runs the parser again and holds the fixture to it, since a hand-written shape cannot witness
     a contract between two components.
 
-    The parser needs the repository's pinned TypeScript compiler. Bazel names it in
-    `BUN_TIMEOUT_TYPESCRIPT_RUNFILE`, as it does for casecap's own test; outside Bazel
-    `BUN_TIMEOUT_TYPESCRIPT` or the checkout's `node_modules` gives it. Only a checkout with no
-    compiler skips the case."""
+    The parser needs the repository's pinned TypeScript compiler. Bazel declares it a runfile of
+    this test and names it in `BUN_TIMEOUT_TYPESCRIPT_RUNFILE`, as it does for casecap's own
+    test; outside Bazel `BUN_TIMEOUT_TYPESCRIPT` or the checkout's `node_modules` gives it. A
+    build that declared the compiler and delivered no file is this target's own fault, so the
+    case fails there and names the path it was given. Only a checkout that holds no compiler at
+    all skips: a skip under Bazel would report 'no compiler' for a build that promised one, and
+    the contract would go unchecked in every run that matters."""
 
     REPO = Path(__file__).resolve().parents[2]
 
     def compiler(self):
-        if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ:
-            return Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+        runfile = os.environ.get("BUN_TIMEOUT_TYPESCRIPT_RUNFILE")
+        if runfile is not None:
+            declared = Path(os.environ.get("TEST_SRCDIR", ""), runfile)
+            if not declared.is_file():
+                self.fail(f"BUN_TIMEOUT_TYPESCRIPT_RUNFILE names {declared}, which is no file: "
+                          "the build declares the pinned TypeScript compiler a runfile of this "
+                          "test, so this case is not skipped for want of one")
+            return declared
         if "BUN_TIMEOUT_TYPESCRIPT" in os.environ:
             return Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         local = self.REPO / "node_modules/typescript/lib/typescript.js"
@@ -951,6 +961,41 @@ class BunRowsContractTests(unittest.TestCase):
         sources = {path: [path, (self.REPO / path).read_text()] for path in CONTRACTS_BUN_ROWS}
         from casecap import bun_timeouts
         self.assertEqual(bun_timeouts.parse_sources(sources, compiler), CONTRACTS_BUN_ROWS)
+
+
+class BunCompilerDeclarationTests(unittest.TestCase):
+    """A skip for want of the TypeScript compiler is honest only where nothing promised one.
+    Under Bazel the compiler is a declared runfile of `build_test`, so a skip there says 'no
+    compiler' of a build that delivered one, and the contract between `build` and the parser
+    goes unchecked in exactly the runs a check is read from. These cases run
+    `BunRowsContractTests` itself and read its outcome."""
+
+    CASE = "test_the_fixture_is_the_answer_the_parser_writes"
+
+    def outcome(self, environment, repo):
+        """`BunRowsContractTests`'s own outcome under an environment and a checkout root."""
+        case = BunRowsContractTests(self.CASE)
+        with mock.patch.dict(os.environ, environment, clear=True), \
+                mock.patch.object(BunRowsContractTests, "REPO", Path(repo)):
+            return case.run(unittest.TestResult())
+
+    def test_a_compiler_the_build_declared_and_did_not_deliver_fails_the_case(self):
+        with TemporaryDirectory() as temp:
+            result = self.outcome(
+                {"TEST_SRCDIR": temp, "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "bun/typescript.js"},
+                temp)
+            self.assertEqual(result.skipped, [])
+            self.assertEqual(result.errors, [])
+            self.assertEqual(len(result.failures), 1)
+            self.assertIn(str(Path(temp, "bun/typescript.js")), result.failures[0][1])
+
+    def test_a_checkout_that_holds_no_compiler_at_all_skips(self):
+        """Outside Bazel nothing declared a compiler, so the case has none to be held to."""
+        with TemporaryDirectory() as temp:
+            result = self.outcome({}, temp)
+            self.assertEqual(result.failures, [])
+            self.assertEqual(result.errors, [])
+            self.assertEqual(len(result.skipped), 1)
 
 
 class HarnessTargetTests(unittest.TestCase):
