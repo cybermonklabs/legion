@@ -194,7 +194,6 @@
 ./packages/envoy/internal/dispatch/dashboard	plain
 ./packages/envoy/internal/dispatch/delivery	plain
 ./packages/envoy/internal/dispatch/delivery	race
-./packages/envoy/internal/dispatch/delivery/distinct	plain
 ./packages/envoy/internal/dispatch/delivery/distinct	race
 ./packages/envoy/internal/dispatch/delivery/githubfacts	plain
 ./packages/envoy/internal/dispatch/delivery/linearhistory	plain
