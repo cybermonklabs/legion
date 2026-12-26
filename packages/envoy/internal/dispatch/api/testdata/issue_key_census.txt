@@ -548,6 +548,10 @@ api.createDeliverySessionGroupInput actor.proven none
 api.createDeliverySessionGroupInput actor.service none
 api.createDeliverySessionGroupInput name none
 api.createDeliverySessionGroupInput sessions[] none
+api.createGoingRequestInput context.block none
+api.createGoingRequestInput context.issue issue
+api.createGoingRequestInput context.path none
+api.createGoingRequestInput context.project none
 api.createGoingRequestInput project none
 api.createGoingRequestInput words none
 api.createHandoffInput actor.act.agent none
@@ -968,6 +972,7 @@ api.editMessageInput actor.service none
 api.editMessageInput body none
 api.fileRoundTripInput file none
 api.fileRoundTripInput new_document none
+api.goingCancelInput reason none
 api.goingReviewInput decision none
 api.goingReviewInput plan none
 api.goingReviewInput rows[].row none
@@ -2075,6 +2080,7 @@ path decisions/{block_id} none
 path deliveries/{attempt} none
 path documents/{id} none
 path followers/{session_id} none
+path going-requests/{id} none
 path going-runs/{id} none
 path handoffs/{phase} none
 path issues/{key} issue
