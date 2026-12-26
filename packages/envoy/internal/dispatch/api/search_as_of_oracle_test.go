@@ -355,12 +355,8 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterO
 
 func holdCutScenario(t *testing.T, crossing bool, c cutReadsCase) {
 	t.Helper()
-	t.Run(cutScenarioName(crossing), func(t *testing.T) {
-		rawByProject := make(map[string]map[string]map[string]int, 2)
-		t.Run(c.name(), func(t *testing.T) {
-			holdCutCase(t, crossing, c, rawByProject)
-		})
-	})
+	rawByProject := make(map[string]map[string]map[string]int, 2)
+	holdCutCase(t, crossing, c, rawByProject)
 }
 
 func cutScenarioName(crossing bool) string {
