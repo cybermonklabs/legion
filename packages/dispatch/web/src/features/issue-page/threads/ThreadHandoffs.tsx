@@ -1,11 +1,13 @@
 import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "../../../api/client";
 import { handoffHistoryQuery } from "../../../api/queries";
+import type { HandoffSummary } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
+import { compareTimestamps } from "../../../lib/timestamps";
 import { HandoffFields, handoffQuery } from "../../conversation/HandoffFields";
 import { AgentName } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
@@ -19,26 +21,67 @@ const HANDOFF_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 export function HandoffLinks({
   issueKey,
+  onOpen,
   onToggle,
   open,
 }: {
   readonly issueKey: string;
+  readonly onOpen: (link: HTMLAnchorElement) => void;
   readonly onToggle: (open: boolean) => void;
   readonly open: boolean;
 }): ReactNode {
   return (
     <details onToggle={(event) => onToggle(event.currentTarget.open)} open={open}>
       <summary>{THREADS_WORDS.handoffs}</summary>
-      {open ? <HandoffVersions issueKey={issueKey} /> : null}
+      <HandoffVersions issueKey={issueKey} key={issueKey} onOpen={onOpen} open={open} />
     </details>
   );
 }
 
-function HandoffVersions({ issueKey }: { readonly issueKey: string }): ReactNode {
-  const history = useInfiniteQuery(handoffHistoryQuery(issueKey, THREADS_PAGE));
+function compareVersions(first: HandoffSummary, second: HandoffSummary): number {
+  return (
+    compareTimestamps(second.created_at, first.created_at) ||
+    (first.id === second.id ? 0 : first.id > second.id ? -1 : 1)
+  );
+}
+
+function HandoffVersions({
+  issueKey,
+  onOpen,
+  open,
+}: {
+  readonly issueKey: string;
+  readonly onOpen: (link: HTMLAnchorElement) => void;
+  readonly open: boolean;
+}): ReactNode {
+  const history = useInfiniteQuery({
+    ...handoffHistoryQuery(issueKey, THREADS_PAGE),
+    enabled: open,
+  });
+  const [revealed, setRevealed] = useState<{
+    readonly data: typeof history.data;
+    readonly versions: readonly HandoffSummary[];
+    readonly remaining: number;
+  }>({ data: undefined, versions: [], remaining: 0 });
+  const data = history.data;
+  if (data !== undefined && data !== revealed.data) {
+    const fresh = data.pages.flatMap((page) => page.handoffs ?? []);
+    const read = new Set(fresh.map((version) => version.id));
+    const kept = revealed.versions.filter((version) => !read.has(version.id));
+    const boundary = fresh.at(-1);
+    const heldPastBoundary =
+      boundary === undefined
+        ? 0
+        : kept.filter((version) => compareVersions(version, boundary) > 0).length;
+    setRevealed({
+      data,
+      versions: kept.length === 0 ? fresh : [...fresh, ...kept].sort(compareVersions),
+      remaining: Math.max(0, (data.pages.at(-1)?.remaining ?? 0) - heldPastBoundary),
+    });
+  }
+  if (!open) return null;
   if (history.data === undefined) return <HandoffsUnread read={history} />;
-  const versions = history.data.pages.flatMap((page) => page.handoffs ?? []);
-  const remaining = history.data.pages.at(-1)?.remaining ?? 0;
+  const { remaining, versions } = revealed;
   if (versions.length === 0) return <p>{THREADS_WORDS.handoffs_empty}</p>;
   return (
     <>
@@ -47,6 +90,18 @@ function HandoffVersions({ issueKey }: { readonly issueKey: string }): ReactNode
           <li key={handoff.id}>
             <Link
               className="underline"
+              onClick={(event) => {
+                if (
+                  event.button === 0 &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.altKey &&
+                  !event.shiftKey &&
+                  !event.defaultPrevented
+                ) {
+                  onOpen(event.currentTarget);
+                }
+              }}
               to={{
                 pathname: buildIssuePath({ key: issueKey, kind: "threads" }),
                 search: new URLSearchParams({ [HANDOFF_PARAM]: handoff.id }).toString(),

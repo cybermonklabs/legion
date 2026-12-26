@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
+import { focusNoScroll } from "../../../components/focus-place";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
@@ -101,6 +102,22 @@ export function ThreadsView({
   const hasAddress = record !== undefined || handoffId !== undefined;
   const open = hasAddress || newThread;
   const keepHandoffList = handoffId !== undefined && handoffsOpen;
+  const handoffOpener = useRef<
+    { readonly link: HTMLAnchorElement; readonly top: number } | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    if (record !== undefined || newThread) {
+      handoffOpener.current = undefined;
+      return;
+    }
+    if (handoffId !== undefined) return;
+    const opener = handoffOpener.current;
+    handoffOpener.current = undefined;
+    if (opener?.link.isConnected !== true) return;
+    const page = document.scrollingElement;
+    if (page !== null) page.scrollTop += opener.link.getBoundingClientRect().top - opener.top;
+    focusNoScroll(opener.link);
+  }, [handoffId, newThread, record]);
   const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
@@ -193,7 +210,14 @@ export function ThreadsView({
             }}
           />
           {issueTab ? (
-            <HandoffLinks issueKey={issue.key} onToggle={setHandoffsOpen} open={handoffsOpen} />
+            <HandoffLinks
+              issueKey={issue.key}
+              onOpen={(link) => {
+                handoffOpener.current = { link, top: link.getBoundingClientRect().top };
+              }}
+              onToggle={setHandoffsOpen}
+              open={handoffsOpen}
+            />
           ) : null}
         </div>
       ) : null}
