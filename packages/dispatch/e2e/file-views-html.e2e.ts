@@ -308,6 +308,38 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
   });
 });
 
+// Each engine handles a download before the file's frame has been loaded.
+// SLOW(>=2s): opens the issue and saves an attachment.
+test("a cold tab can follow a page address and save the file @firefox @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Cold HTML download" });
+  const file = await uploadFixture(issue.key, "dashboard.html");
+  await withAlice(browser, async (page) => {
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page.locator('iframe[title="dashboard.html"]')).toHaveCount(0);
+    const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
+    await page.evaluate((href) => {
+      const link = document.createElement("a");
+      link.textContent = "Open cold file page address";
+      link.href = href;
+      document.body.append(link);
+    }, address);
+    const link = page.getByRole("link", { name: "Open cold file page address" });
+    await expect(link).toHaveAttribute("href", address);
+    const [saved] = await Promise.all([
+      page.waitForEvent("download", { timeout: 10_000 }),
+      link.click({ timeout: 10_000, noWaitAfter: true }),
+    ]);
+    expect(saved.suggestedFilename()).toBe("dashboard.html");
+    const path = await saved.path();
+    if (path === null) throw new Error("cold page-address download has no local file");
+    expect(await readFile(path, "utf8")).toBe(fixtureText("dashboard.html"));
+    await expect(page.getByText("Dashboard ready", { exact: true })).toHaveCount(0);
+  });
+});
+
 // Each engine applies its own cross-origin resource rules in a sandboxed frame.
 // SLOW(>=2s): starts a server and waits for its two requests.
 test("a sandboxed HTML file can load and send synthetic data to another site @firefox @webkit", async ({
