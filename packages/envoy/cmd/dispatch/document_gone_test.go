@@ -64,8 +64,9 @@ func (h goneHandler) call(t *testing.T, method, path, body string, status int) [
 	return answer.body
 }
 
-func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
+func heldGoneRoutes(t *testing.T, database *store.Store, phase func(string), name string, childOutput func()) (goneHandler, func()) {
 	t.Helper()
+	phase(name + " boot begin")
 	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{
 		"DATABASE_URL":                      database.Pool.Config().ConnString(),
 		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
@@ -92,12 +93,21 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var waitRoutes func()
 	stop := sync.OnceFunc(func() {
+		phase(name + " stop begin")
+		defer func() {
+			phase(name + " stop end")
+			childOutput()
+		}()
 		cancel()
+		phase(name + " document shutdown begin")
 		if err := documents.Shutdown(testwait.Context(t)); err != nil {
 			t.Errorf("shut down the held candidate's document service: %v", err)
 		}
+		phase(name + " document shutdown end")
 		if waitRoutes != nil {
+			phase(name + " route wait begin")
 			testwait.Returns(t, "the held candidate's route work to finish", waitRoutes)
+			phase(name + " route wait end")
 		}
 	})
 	t.Cleanup(stop)
@@ -123,6 +133,7 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	if answer := handler.send(t, http.MethodGet, "/healthz", "", nil); answer.status != http.StatusOK {
 		t.Fatalf("the held candidate is not healthy: %s", answer)
 	}
+	phase(name + " boot healthy")
 	return handler, stop
 }
 
@@ -245,20 +256,60 @@ func keepAnswer(t *testing.T, p goneRequests, document, block, sum string) httpA
 	return p.send(t, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep", string(body), asUser(dispatchTestLogin))
 }
 
+func logGonePhase(t *testing.T, started time.Time, phase string) {
+	t.Helper()
+	now := time.Now()
+	giveUp, bounded := testwait.GiveUpAt(t)
+	var remaining time.Duration
+	if bounded {
+		remaining = giveUp.Sub(now)
+	}
+	t.Logf("basebuild timing phase=%q at=%s elapsed=%s give_up_at=%s bounded=%t remaining=%s",
+		phase, now.UTC().Format(time.RFC3339Nano), now.Sub(started), giveUp.UTC().Format(time.RFC3339Nano), bounded, remaining)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
+	started := time.Now()
+	phase := func(name string) { logGonePhase(t, started, name) }
+	var previous, current *dispatchProcess
+	childOutput := func() {
+		if previous != nil {
+			t.Logf("basebuild previous child output:\n%s", previous.Output.String())
+		}
+		if current != nil {
+			t.Logf("basebuild current child output:\n%s", current.Output.String())
+		}
+	}
+	t.Cleanup(func() {
+		phase("test cleanup end")
+		childOutput()
+	})
+	defer phase("test body return")
 	ctx := context.Background()
+	phase("empty database begin")
 	databaseURL := storetest.Empty(t)
+	phase("empty database end")
+	phase("pinned base build begin")
 	base := baseRelease(t)
+	phase("pinned base build end")
+	phase("candidate build begin")
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
+	phase("candidate build end")
+	phase("database connection begin")
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	defer database.Close(ctx)
+	phase("database connection end")
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	phase("previous boot begin")
+	previous = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	phase("previous process started")
 	previous.waitHealthy(t)
+	phase("previous healthy")
+	phase("fixture seed begin")
 	baseCommit := announcedBaseCommit(t, ctx, database)
 	for _, project := range []string{"GONE", "GSA", "GSB"} {
 		previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"`+project+`","name":"`+project+` project"}`, http.StatusCreated)
@@ -271,12 +322,20 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	)
 	linkedBody := "We chose Postgres. This shapes dispatch://" + issue + "/spec#b-r1."
 	decisions := agentUpload(t, previous, issue, "decisions.md", "# Decisions\n\n"+linkedHeading+"\n\n"+linkedBody+"\n\n"+otherHeading+"\n\n"+otherBody+"\n")
+	phase("fixture settle begin")
 	settledDocument(t, ctx, previous, database, decisions)
+	phase("fixture settle end")
 	previous.call(t, http.MethodPut, "/api/v1/projects/GSA/gated-steps", `{"steps":["decisions","criteria","spec"]}`, http.StatusOK)
 	previous.call(t, http.MethodPut, "/api/v1/projects/GSB/gated-steps", `{"steps":["decisions"]}`, http.StatusOK)
 	t.Logf("the base release %s wrote %s's decisions.md %s and the two projects' steps", baseCommit, issue, decisions)
+	phase("fixture seed end")
+	phase("previous stop begin")
 	stopProcess(t, previous)
+	phase("previous stop end")
+	phase("previous no-live wait begin")
 	waitNoLiveProcess(t, ctx, database)
+	phase("previous no-live wait end")
+	phase("candidate migration preparation begin")
 
 	if _, err := database.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, decisions); err != nil {
 		t.Fatalf("clear the decisions document's role: %v", err)
@@ -287,9 +346,13 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	storetest.WithTestDeadline(t, migrated)
 	t.Cleanup(migrated.Pool.Close)
+	phase("candidate migration preparation end")
+	phase("candidate migrate begin")
 	if err := migrated.Migrate(ctx); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)
 	}
+	phase("candidate migrate end")
+	phase("candidate migration assertions begin")
 	var role *string
 	if err := database.QueryRow(ctx, `select role from artifacts where id = $1::uuid`, decisions).Scan(&role); err != nil || role != nil {
 		t.Fatalf("after this branch's migrations the decisions document's role reads %v (%v), want null: no migration rewrites a row", role, err)
@@ -308,7 +371,9 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 
 	installedNumbersOf(t, ctx, migrated.Pool)
-	held, closeHeld := heldGoneRoutes(t, migrated)
+	phase("candidate migration assertions end")
+	held, closeHeld := heldGoneRoutes(t, migrated, phase, "held_routes_1", childOutput)
+	phase("held_routes_1 body begin")
 	if member, present := healthzMembers(t, held)["decisions_step_owed"]; present {
 		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held, want no such member", member)
 	}
@@ -358,20 +423,27 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 			t.Fatalf("publishing %s stored %v, want %v", write.published, got, write.stored)
 		}
 	}
+	phase("held_routes_1 body end")
 	closeHeld()
 
-	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
+	phase("candidate boot begin")
+	current = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{
 			"DISPATCH_TEST_HOOKS":                   "1",
 			"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms",
 			"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
 		}})
+	phase("candidate process started")
 	current.waitHealthy(t)
+	phase("candidate healthy")
+	phase("candidate decision conversion begin")
 	testwait.Until(t, "/healthz to report zero decisions owed", func() (any, bool) {
 		member := healthzMembers(t, current)["decisions_step_owed"]
 		owed, present := member.(float64)
 		return member, present && owed == 0
 	})
+	phase("candidate decision conversion end")
+	phase("candidate conversion assertions begin")
 	t.Logf("/healthz answers decisions_step_owed 0 after the step's passes")
 	var retired bool
 	if err := database.QueryRow(ctx, `select a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1::uuid`, decisions).Scan(&role, &retired); err != nil || role != nil || !retired {
@@ -430,8 +502,12 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if agentEntries != 2 || keptNodeBlock == "" {
 		t.Fatalf("after the conversion the Decisions read answers %d decision nodes and the kept one at %q, want the two sections as nodes", agentEntries, keptNodeBlock)
 	}
+	phase("candidate conversion assertions end")
+	phase("candidate stop begin")
 	stopProcess(t, current)
-	afterRoutes, _ := heldGoneRoutes(t, migrated)
+	phase("candidate stop end")
+	afterRoutes, _ := heldGoneRoutes(t, migrated, phase, "held_routes_2", childOutput)
+	phase("held_routes_2 body begin")
 	if retiredKeep := keepAnswer(t, afterRoutes, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 TARGET_NOT_FOUND", retiredKeep)
 	}
@@ -521,6 +597,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	`).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("%d rows hold decisions after this head's routes ran (%v), want none: no route stores it", stored, err)
 	}
+	phase("held_routes_2 body end")
 }
 
 func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
