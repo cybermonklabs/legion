@@ -4,6 +4,8 @@ body: |-
     production's pool sizes and the suite's own clients plus the superuser reserve, since a
     Dispatch process now opens one more connection, 139, for the anchor artifact spelling fill's
     lease. Its test connection budget gives 56 slots.
+    Real-clock sleep allowances no longer retain removed waits in the pod-wait, role-holder
+    and idle tests.
 time: 2026-12-23T00:50:00Z
 custom:
     Issue: INFRA-7439

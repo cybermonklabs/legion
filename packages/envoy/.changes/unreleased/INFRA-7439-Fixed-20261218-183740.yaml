@@ -56,6 +56,9 @@ body: |-
   statement updates only its own owner's metadata row.
   The NATS callout expiry test declares and loads its pinned Alpine image and starts its local
   tag through the isolated Docker wrapper, with inherited Ryuk settings excluded.
+  The event-store fixture waits for readiness without unconditional sleeps, returns the first
+  DDL transport error, waits a full interval after each pending probe, and observes its owned
+  process ending during restart settlement. Stale real-clock sleep allowances are removed.
 time: 2026-12-18T18:37:40Z
 custom:
     Issue: INFRA-7439
