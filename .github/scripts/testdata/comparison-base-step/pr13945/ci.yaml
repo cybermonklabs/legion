@@ -1,0 +1,73 @@
+jobs:
+  ci:
+    steps:
+      - name: Find the comparison base
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUSH_HEAD: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          # Checkout's depth 0 fetches every branch and tag. Keep the ancestry of the event's exact commits.
+          fetch_history() {
+            git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$@"
+          }
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if [[ "$GITHUB_REF" != "refs/pull/$PR_NUMBER/merge" || "$head" != "$GITHUB_SHA" ]]; then
+              echo '::error::Expected the GitHub pull request merge commit; resolve any merge conflict shown on the pull request.' >&2
+              exit 1
+            fi
+            fetch_history "$head"
+            parents=$(git show -s --format=%P "$head")
+            read -r base pr_parent extra <<< "$parents"
+            if [[ -z "$base" || -z "$pr_parent" || "$pr_parent" != "$PR_HEAD" || -n "$extra" ]]; then
+              echo '::error::Expected the pull request head as the second parent of the GitHub merge commit; resolve any merge conflict shown on the pull request.' >&2
+              exit 1
+            fi
+            git update-ref "refs/remotes/origin/$PR_BASE_REF" "$base"
+            kind=pull-request
+            registry_mode='head'
+            # The merge bot ties a run that stopped at its limit to the pull request whose event
+            # started it by this record (INFRA-7964's R16). GitHub's pull_requests field of a run
+            # can name another pull request of the same head branch.
+            mkdir -p -- "$RUNNER_TEMP/bazel-bep"
+            jq -n --argjson pull_request "$PR_NUMBER" --arg base_ref "$PR_BASE_REF" --arg base_sha "$PR_BASE" \
+              --arg head_sha "$head" --arg kind "$kind" --arg base "$base" \
+              '{pull_request: $pull_request, base_ref: $base_ref, base_sha: $base_sha, head_sha: $head_sha, kind: $kind, base: $base}' \
+              > "$RUNNER_TEMP/bazel-bep/event.json"
+          else
+            if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/automation/merge-bot/* ||
+                  ! "$PUSH_HEAD" =~ ^[a-f0-9]{40}$ || "$head" != "$PUSH_HEAD" || "$head" != "$GITHUB_SHA" ]]; then
+              printf '::error::Expected a merge bot staging push at %s; checked out %s for %s.\n' "$PUSH_HEAD" "$head" "$GITHUB_REF" >&2
+              exit 1
+            fi
+            # The merge bot stages a group as a first-parent chain of commits on the main commit it
+            # built the group on (cleangroups' Commit). Test the group against that commit: the first
+            # parent of the oldest commit of the chain that main does not hold.
+            fetch_history "$head" '+refs/heads/main:refs/remotes/origin/main'
+            group=$(git rev-list --first-parent "$head" --not refs/remotes/origin/main)
+            if [[ -z "$group" ]]; then
+              printf '::error::main already holds the staged commit %s.\n' "$head" >&2
+              exit 1
+            fi
+            oldest=${group##*$'\n'}
+            if ! base=$(git rev-parse --verify --quiet "$oldest^1"); then
+              printf '::error::The staged commit %s has no parent.\n' "$oldest" >&2
+              exit 1
+            fi
+            kind=merged-range
+            registry_mode=merged-range
+          fi
+          printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+          {
+            printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_BASE_KIND=%s\n' "$kind"
+            printf 'REGISTRY_MODE=%s\n' "$registry_mode"
+            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+            printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+            printf 'TESTED_SHA=%s\n' "$head"
+          } >> "$GITHUB_ENV"

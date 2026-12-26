@@ -116,6 +116,40 @@ harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "check_comparison_base_step",
+    size = "small",
+    src = ".github/scripts/check-comparison-base-step.sh",
+    data = [".github/workflows/ci.yaml"],
+    tags = ["block-network"],
+    tools = [
+        "pyyaml",
+        "shellcheck",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "check_comparison_base_step_probe",
+    size = "small",
+    src = ".github/scripts/check-comparison-base-step.probe.sh",
+    args = [
+        "$(location .github/scripts/check-comparison-base-step.sh)",
+        ".",
+    ],
+    data = [
+        ".github/scripts/check-comparison-base-step.sh",
+        ".github/scripts/testdata/comparison-base-step/pr13945/ci.yaml",
+        ".github/workflows/ci.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "pyyaml",
+        "shellcheck",
+    ],
+)
+
+# keep
 harness_test(
     name = "ci_failed_targets_test",
     size = "small",
@@ -133,6 +167,25 @@ tool_harness_test(
         ".github/scripts/ci-selection-inputs.py",
         "//bazel/sh:test-lib.sh",
     ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "test_target_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "test_target_test",
+    ],
+    data = [
+        ".github/scripts/test-target.py",
+        ".github/scripts/test_target_test.py",
+        "//bazel/go:test2json",
+    ],
+    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
     tags = ["block-network"],
     tools = ["git"],
 )
