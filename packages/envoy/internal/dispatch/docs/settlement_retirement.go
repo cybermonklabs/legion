@@ -35,7 +35,7 @@ func (s *Service) retireSettlementRoom(room string) {
 	var reserved *roomState
 	ctx, cancel := context.WithTimeout(context.Background(), store.ServerTransactionBound)
 	defer cancel()
-	err := target.WithHold(ctx, func(held *websocket.RoomHold) error {
+	err := s.withRoomCloseHold(ctx, room, target, func(held *websocket.RoomHold) error {
 		if s.retireEntered != nil {
 			s.retireEntered(room)
 		}

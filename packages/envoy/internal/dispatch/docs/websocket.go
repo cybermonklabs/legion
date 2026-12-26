@@ -115,9 +115,11 @@ type servicePersistenceAdapter struct {
 	service *Service
 }
 
+var errLoadDuringRoomClose = fmt.Errorf("document room close is pending: %w", websocket.ErrTooManyRooms)
+
 func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room string) ([]byte, error) {
 	if a.service.srv.roomLoadFenced(room) {
-		return nil, websocket.ErrTooManyRooms
+		return nil, errLoadDuringRoomClose
 	}
 	if residentOnly, _ := ctx.Value(residentRoomContextKey{}).(bool); residentOnly {
 		return nil, websocket.ErrRoomNotFound
@@ -335,6 +337,16 @@ func (s *Service) refuseIfRebuilding(room string) error {
 	return nil
 }
 
+func (s *Service) refuseUnavailableRoom(ctx context.Context, room string) error {
+	if err := s.refuseIfRebuilding(room); err != nil {
+		return err
+	}
+	if s.shuttingDown(room) && !isShutdownLoad(ctx) {
+		return ErrServiceUnavailable
+	}
+	return nil
+}
+
 func (s *Service) allowInject(ctx context.Context, info websocket.InjectInfo) error {
 	return s.allowInjectOf(ctx, info, nil)
 }
@@ -344,11 +356,8 @@ func (s *Service) allowWriteInject(ctx context.Context, info websocket.InjectInf
 }
 
 func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, open *bool) error {
-	if err := s.refuseIfRebuilding(info.Room); err != nil {
+	if err := s.refuseUnavailableRoom(ctx, info.Room); err != nil {
 		return err
-	}
-	if s.shuttingDown(info.Room) && !isShutdownLoad(ctx) {
-		return ErrServiceUnavailable
 	}
 	if err := s.awaitRoomRecovery(ctx, info.Room); err != nil {
 		return err

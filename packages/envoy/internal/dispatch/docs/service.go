@@ -1523,12 +1523,22 @@ func (s *Service) closeReservedRoom(ctx context.Context, reservation roomCloseRe
 	return closed, err
 }
 
+func (s *Service) withRoomCloseHold(ctx context.Context, room string, target websocket.RoomHandle, close func(*websocket.RoomHold) error) error {
+	if err := s.refuseUnavailableRoom(ctx, room); err != nil {
+		return err
+	}
+	if err := s.roomFailure(room); err != nil {
+		return err
+	}
+	return target.WithHold(ctx, close)
+}
+
 func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt.Doc) (closed bool, err error) {
 	target := s.srv.LookupRoom(room)
 	if live == nil || target.Doc() != live {
 		return false, nil
 	}
-	err = target.WithHold(ctx, func(held *websocket.RoomHold) error {
+	err = s.withRoomCloseHold(ctx, room, target, func(held *websocket.RoomHold) error {
 		if s.afterRoomClosePinned != nil {
 			s.afterRoomClosePinned(room)
 		}

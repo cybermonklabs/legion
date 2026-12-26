@@ -304,7 +304,8 @@ func TestAColdSocketReconnectsWhileItsOldRoomFinalizes(t *testing.T) {
 	go func() {
 		defer close(done)
 		closeErr = service.srv.closeOwned(ctx, room, old, func() bool {
-			return service.srv.LookupRoom(room) == old
+			_, owned := service.invalidateForEviction(room, old)
+			return owned
 		}, func(err error) error { return err })
 	}()
 	select {
@@ -315,7 +316,7 @@ func TestAColdSocketReconnectsWhileItsOldRoomFinalizes(t *testing.T) {
 		t.Fatalf("the old room did not reach its unload hook: %v", ctx.Err())
 	}
 	if current := service.srv.LookupRoom(room); current != (websocket.RoomHandle{}) {
-		t.Fatal("the old room's unload began before the provider removed it")
+		t.Fatalf("the cold reconnect needs an empty room slot before it dials; the original is still mapped: %t", current == old)
 	}
 	requireEnds(t, first, "the old room's close did not disconnect the first socket")
 	connectWithScope(t, server.URL, room, "alice", "read-write", text+"\n")
