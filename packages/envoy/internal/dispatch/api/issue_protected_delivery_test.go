@@ -170,7 +170,7 @@ func TestABlockerIsMetByItsPlannedProtectedIntegrationsWhileItsIssueIsOpen(t *te
 	requireEligibility("with both planned merges on main and "+blocker+" still open", true, []string{})
 
 	setDeliveryHeadState(t, rig.database, 71, "main", "open")
-	requireDeliveryCounts(t, rig.database, "with the second integration open again", blocker, 2, 1, 0)
+	requireDeliveryCounts(t, rig.database, "with the second integration open again", blocker, 2, 1, 1)
 	requireEligibility("with the second planned merge open again", false, []string{blocker})
 
 	setDeliveryHeadState(t, rig.database, 71, "main", "merged")
