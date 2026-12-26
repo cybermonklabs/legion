@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -20,9 +23,9 @@ var ciTestEnvelope = contracts.Envelope{
 	IssuedAt: 1, PayloadSummary: "workflow_job completed", TraceID: "trace-ci",
 }
 
-func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
+func ciCountedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, options...)
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
 			config := store.Config()
@@ -54,18 +57,100 @@ func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testin
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+type endedBounds struct {
+	mu    sync.Mutex
+	asked []time.Duration
+	ends  []context.CancelCauseFunc
+}
+
+func (b *endedBounds) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	bounded, end := context.WithCancelCause(ctx)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.asked = append(b.asked, d)
+	b.ends = append(b.ends, end)
+	return bounded, func() { end(nil) }
+}
+
+func (b *endedBounds) endCI() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if i := slices.Index(b.asked, ciPublishBound); i >= 0 {
+		b.ends[i](context.DeadlineExceeded)
+	}
+}
+
+func (b *endedBounds) timeouts() []time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.asked)
+}
+
+var errAFourthSend = errors.New("the publish began a fourth send after the test ended its CI bound")
+
 func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
-	client, counted := ciCountedClient(t)
-	began := time.Now()
-	_, err := client.PublishCI(context.Background(), ciTestEnvelope)
-	took, sent := time.Since(began), counted.messages()
+	bounds := &endedBounds{}
+	client, counted := ciCountedClient(t, WithPublishAcknowledgementClock(bounds))
+	ctx, stop := context.WithCancelCause(context.WithValue(testwait.Context(t), firstReadLimitKey{}, time.Hour))
+	defer stop(nil)
+	var mu sync.Mutex
+	var answered2, began3 time.Time
+	fourth := make(chan struct{})
+	counted.starting = func(n int) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch n {
+		case 3:
+			began3 = time.Now()
+		case 4:
+			close(fourth)
+			stop(errAFourthSend)
+		}
+	}
+	counted.after = func(n int, _ error) {
+		if n == 2 {
+			mu.Lock()
+			defer mu.Unlock()
+			answered2 = time.Now()
+		}
+	}
+	counted.read = func(sent int) {
+		if sent == 3 {
+			bounds.endCI()
+		}
+	}
+	published := make(chan error, 1)
+	go func() {
+		_, err := client.PublishCI(ctx, ciTestEnvelope)
+		published <- err
+	}()
+	giveUp, bounded := testwait.GiveUpAt(t)
+	var err error
+	select {
+	case err = <-published:
+	case <-fourth:
+	case <-testwait.Context(t).Done():
+	}
+	select {
+	case <-fourth:
+		t.Fatalf("%v: the publish does not end at its CI bound", errAFourthSend)
+	default:
+	}
+	if bounded && !time.Now().Before(giveUp) {
+		t.Fatalf("the publish had not ended at the test's give-up, %s, with %d sends made", giveUp.Format(time.RFC3339Nano), len(counted.messages()))
+	}
+	sent := counted.messages()
 	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
 		t.Fatalf("a CI publish no stream takes = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
 	}
-	if took > ciPublishBound+500*time.Millisecond || len(sent) < 2 || len(sent) > 5 {
-		t.Fatalf("the publish took %s and %d sends, want at most %s and two to five sends", took, len(sent), ciPublishBound)
+	if asked := bounds.timeouts(); !slices.Contains(asked, ciPublishBound) || len(sent) != 3 {
+		t.Fatalf("the publish asked its acknowledgement clock for %v and made %d sends (%v), want ciPublishBound (%s) among them and three sends: the test ends that bound alone, in the stream read after the third send", asked, len(sent), context.Cause(ctx), ciPublishBound)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gap, least := began3.Sub(answered2), promptRedialBase/2; gap < least {
+		t.Fatalf("the third send began %s after the second send's answer, want at least %s: the pause before a third send is never shorter", gap, least)
 	}
 }
 
