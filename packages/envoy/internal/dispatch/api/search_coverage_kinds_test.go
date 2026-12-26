@@ -46,12 +46,18 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	fillCoverageCounts(t, database)
 
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, "delete from embeddings where kind = 'issue'"); err != nil {
+	applySearchUpkeep(t, database)
+	if _, err := database.Pool.Exec(ctx, "delete from embedding_queue where kind = 'issue'"); err != nil {
 		t.Fatalf("delete the issue's queue row: %v", err)
 	}
-	if err := embedqueue.Cover(ctx, embedqueue.Deps{Store: database, Embedder: embedder}); err != nil {
+	if _, err := database.Pool.Exec(ctx, "delete from embeddings where kind = 'issue'"); err != nil {
+		t.Fatalf("delete the issue's old shape: %v", err)
+	}
+	held, release := heldSearchQueue(t, database, embedder)
+	if err := embedqueue.Cover(ctx, held); err != nil {
 		t.Fatalf("the coverage pass: %v", err)
 	}
+	release()
 	processAllPending(t, database, embedder)
 
 	report := searchCoverageResponse(t, handler)

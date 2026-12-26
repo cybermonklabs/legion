@@ -331,6 +331,7 @@ When an embedder is configured, the boot goroutine logs `dispatch: starting embe
 Its order against `dispatch: registered this server process` is therefore observable even if the queue goroutine runs later.
 A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
 Background embedding and identity repair act only for the active embedder identity.
+A process that holds the embedding queue's hold looks at the active identity once a second and ends the hold once its own identity is no longer active, so a live process of the active identity takes the hold and embeds.
 A process with another identity defers that background work, but still embeds search queries with its own identity.
 It finds only vectors of that identity, so it can answer by keyword alone with no degradation for the identity mismatch; missing keyword indexes can still mark it `indexes_building` (`runSearch`).
 Its coverage report also uses its own identity.

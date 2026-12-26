@@ -33,6 +33,13 @@
 #                           the same from this build's prepared replay template (replay-prepare;
 #                           refused without one), and before Dispatch starts, `loadgen replay-checksum
 #                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
+#   stack.sh drain STEP_DIR BOUND_SECONDS
+#                           wait for replay embeddings, this build's upkeep and exact coverage;
+#                           record how the wait ended in STEP_DIR/drain.json.
+#   stack.sh pg-statements-extension
+#                           create pg_stat_statements in database dispatch, which a reset makes again
+#                           from its template (run-step.sh's comparison step, before loadgen
+#                           pg-statements).
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
 #                           (same database and listener path, its log appended), with the same
@@ -131,10 +138,11 @@
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
 #
 # setup, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check, replay-seed,
-# replay-get and replay-prepare take the root's run lock (common.sh) for their run, and are refused
-# while another run holds it; run-step.sh's and run-series.sh's own calls pass, and so does
-# loadgen's restart-dispatch inside a step (loadgen inherits the run's lock descriptor and gets its
-# token). status, build-info, loadgen and replay-manifest take no lock.
+# replay-get, replay-prepare, drain and pg-statements-extension take the root's run lock
+# (common.sh) for their run, and are refused while another run holds it; run-step.sh's and
+# run-series.sh's own calls pass, and so does loadgen's restart-dispatch inside a step (loadgen
+# inherits the run's lock descriptor and gets its token). status, build-info, loadgen and
+# replay-manifest take no lock.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -519,7 +527,8 @@ start_postgres() {
   check_port postgres postgres
   local log=$LOGS/postgres.out
   spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
+    -c shared_preload_libraries=pg_textsearch,pg_stat_statements -c pg_textsearch.compress_segments=off \
+    -c track_commit_timestamp=on
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
@@ -802,9 +811,9 @@ check_pg_bindir() {
   done
   share=$("$PGBIN/pg_config" --sharedir)/extension
   lib=$("$PGBIN/pg_config" --pkglibdir)
-  for ext in vector btree_gin pg_textsearch; do
+  for ext in vector btree_gin pg_stat_statements pg_textsearch; do
     if [ ! -f "$share/$ext.control" ] || [ ! -f "$lib/$ext.so" ]; then
-      die "the native Postgres in $PGBIN has no $ext extension ($share/$ext.control, $lib/$ext.so). Install PostgreSQL 18 with vector, contrib btree_gin and pg_textsearch 1.5.1 before setup. This stack does not modify that installation."
+      die "the native Postgres in $PGBIN has no $ext extension ($share/$ext.control, $lib/$ext.so). Install PostgreSQL 18 with vector, contrib btree_gin and pg_stat_statements, and pg_textsearch 1.5.1 before setup. This stack does not modify that installation."
     fi
   done
   if ! grep -Eq "^[[:space:]]*default_version[[:space:]]*=[[:space:]]*'1[.]5[.]1'[[:space:]]*(#.*)?$" \
@@ -1087,6 +1096,12 @@ cmd_restart_dispatch() {
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 
+cmd_pg_statements_extension() {
+  need_stack
+  running postgres || die "Postgres is not running; stack.sh start first"
+  sql dispatch 'create extension if not exists pg_stat_statements' >/dev/null
+}
+
 cmd_stop() {
   [ -f "$STACK" ] || return 0
   local names=("$@") p
@@ -1124,7 +1139,7 @@ if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
 fi
 
 case ${1:-} in
-  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
+  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare | drain | pg-statements-extension) lock_root "$ROOT" ;;
 esac
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
@@ -1155,6 +1170,8 @@ case ${1:-} in
   replay-manifest) cmd_replay_manifest "${@:2}" ;;
   replay-get) cmd_replay_get "${@:2}" ;;
   replay-prepare) cmd_replay_prepare "${@:2}" ;;
+  drain) cmd_drain "${@:2}" ;;
+  pg-statements-extension) cmd_pg_statements_extension ;;
   status) cmd_status ;;
   build-info) cmd_build_info ;;
   loadgen) loadgen "${@:2}" ;;
