@@ -126,6 +126,46 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 			"negative_control": "Deleted the inventory's route list and saw the run fail.",
 		}, http.StatusCreated)
 	})
+	for _, version := range []int{1, 2} {
+		prefix := fmt.Sprintf("/api/v%d", version)
+		from := strings.Repeat("a", 40)
+		to := strings.Repeat(fmt.Sprint(version+2), 40)
+		exec(t, f.Pool, `insert into pull_request_heads (repo, number, head_sha, state, issue_key)
+			values ('example/repo', $1, $2, 'open', $3)`, 70+version, to, issue.Key)
+		exec(t, f.Pool, `insert into pull_request_former_heads (repo, number, head_sha)
+			values ('example/repo', $1, $2)`, 70+version, from)
+		path := prefix + "/issues/" + issue.Key + "/result-carries"
+		input := map[string]string{
+			"check": "audit", "commit": to, "carried_from": from, "reason": "Only unrelated text changed.",
+		}
+		const resultCount = `select count(*) from check_results where issue_key=$1`
+		const resultEventCount = `select count(*) from events where issue_key=$1 and type='result.recorded'`
+		results := number(t, f, resultCount, issue.Key)
+		resultEvents := number(t, f, resultEventCount, issue.Key)
+		check(prefix+" carried check result dry run", nil, func() {
+			f.request(t, http.MethodPost, path+"/dry-run", input, http.StatusOK)
+			if writes := number(t, f, `select count(*) from test_upkeep_writes`); writes != 0 {
+				t.Fatalf("the carry preview wrote %d upkeep input rows, want none", writes)
+			}
+			if got := number(t, f, resultCount, issue.Key); got != results {
+				t.Fatalf("the carry preview left %d results, want %d", got, results)
+			}
+			if got := number(t, f, resultEventCount, issue.Key); got != resultEvents {
+				t.Fatalf("the carry preview left %d result events, want %d", got, resultEvents)
+			}
+		})
+		check(prefix+" carried check result", []string{"result"}, func() {
+			f.request(t, http.MethodPost, path, input, http.StatusCreated)
+			if got := number(t, f, resultCount, issue.Key); got != results+1 {
+				t.Fatalf("the carry left %d results, want %d", got, results+1)
+			}
+			if got := number(t, f, `select count(*) from check_results
+				where issue_key=$1 and check_block_id='audit' and commit_sha=$2 and carried_from=$3 and verdict='pass'`,
+				issue.Key, to, from); got != 1 {
+				t.Fatalf("the carry stored %d passes from %s at %s, want one", got, from, to)
+			}
+		})
+	}
 	check("handoff", []string{"handoff"}, func() {
 		f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/implement", map[string]any{
 			"actor": map[string]string{"kind": "session", "id": "inventory-worker"}, "body": `{"what":"Finished"}`,
@@ -205,6 +245,38 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 	v2Doc := "/api/v2/artifacts/" + issueV2.PrimaryArtifactID
 	check("v2 issue title", []string{"issue_text"}, func() {
 		f.request(t, http.MethodPatch, v2Issue, map[string]string{"title": "Version two renamed"}, http.StatusOK)
+	})
+	const reversalRun = "d81575a5-df3c-41e1-988e-dde8f4b8a25b"
+	exec(t, f.Pool, `insert into going_runs (id, author_login, words, level, mode, state, finished_at)
+		values ($1::uuid, 'alice', 'Restore the issue title', 'standard', 'ask', 'done', now())`, reversalRun)
+	exec(t, f.Pool, `insert into going_plans (run_id, plan, step, state, summary, version, proposal)
+		values ($1::uuid, 1, 1, 'done', 'Restore the issue title', 'inventory', '{}'::jsonb)`, reversalRun)
+	exec(t, f.Pool, `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+		values ($1::uuid, 1, 0, '{"tool":"dispatch_issue_update","class":"field","arguments":{}}'::json,
+			'{}'::integer[], 'done', '{}'::json)`, reversalRun)
+	exec(t, f.Pool, `insert into going_plan_landings (run_id, plan, row, step, call, answer, effect)
+		select $1::uuid, 1, 0, 2, 1, '{"status":200}'::jsonb,
+			jsonb_build_object('kind', 'field', 'item', key, 'fields', jsonb_build_array('title'),
+				'before', jsonb_build_object('title', 'Version two'),
+				'after', jsonb_build_object('title', title), 'sequence', last_seq)
+		from issues where key=$2`, reversalRun, issueV2.Key)
+	check("v2 command title reversal", []string{"issue_text"}, func() {
+		var receipt struct {
+			Lines []struct {
+				Fields []struct {
+					Field string
+					OK    bool
+				}
+			}
+		}
+		must(t, json.Unmarshal(f.request(t, http.MethodPut, "/api/v2/going-runs/"+reversalRun+"/reversal", nil, http.StatusOK), &receipt))
+		if len(receipt.Lines) != 1 || len(receipt.Lines[0].Fields) != 1 ||
+			receipt.Lines[0].Fields[0].Field != "title" || !receipt.Lines[0].Fields[0].OK {
+			t.Fatalf("the reversal did not restore its title field: %+v", receipt)
+		}
+		if title := textAt(t, f, `select title from issues where key=$1`, issueV2.Key); title != "Version two" {
+			t.Fatalf("the reversed title = %q, want Version two", title)
+		}
 	})
 	check("v2 primary upload", []string{"issue_text", "document_version"}, func() {
 		f.request(t, http.MethodPost, v2Issue+"/artifacts", map[string]string{"name": "spec.md", "content": "Version two replacement."}, http.StatusCreated)
@@ -503,6 +575,7 @@ POST /projects/{key}/artifacts/{slug}/versions # document_version
 POST /artifacts/{id}/rebuild # document_version, issue_text for the primary document
 DELETE /artifacts/{id} # document_version of the untouched document's one version
 POST /issues/{key}/results # result
+POST /issues/{key}/result-carries # result
 POST /issues/{key}/handoffs/{phase} # handoff
 POST /projects/{key}/architecture-sources/{owner}/{repo}/sync # component
 POST /projects/{key}/architecture-sources/sync # component
@@ -529,6 +602,8 @@ POST /artifacts/{id}/versions # document_version, issue_text for the primary doc
 POST /artifacts/{id}/rebuilds # document_version, issue_text for the primary document
 DELETE /artifacts/{id} # document_version of the untouched document's one version
 POST /issues/{key}/results # result
+POST /issues/{key}/result-carries # result
+PUT /going-runs/{id}/reversal # issue_text, document_version if a close settles a pending document
 POST /issues/{key}/handoffs # handoff
 POST /projects/{key}/architecture-syncs # component
 DELETE /projects/{key}/architecture-sources/{owner}/{repo} # component
@@ -580,7 +655,6 @@ POST /delivery/session-groups
 DELETE /delivery/session-groups/{id}
 PATCH /delivery/session-groups/{id}
 POST /deploys
-POST /going/requests
 POST /issues/{key}/artifacts/{slug}/premortem-convert
 PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
 PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}
@@ -596,6 +670,7 @@ POST /issues/{key}/nodes/{id}/settle
 POST /issues/{key}/nodes/{id}/state
 PUT /issues/{key}/plans/{id}
 POST /issues/{key}/results/dry-run
+POST /issues/{key}/result-carries/dry-run
 POST /issues/{key}/risks
 PUT /issues/{key}/role-holders
 POST /issues/{key}/status-change
@@ -681,7 +756,9 @@ POST /definitions
 POST /delivery-rank # a read in one read-only transaction; it writes no row
 POST /deploys
 POST /going-requests
+PUT /going-requests/{id}/cancellation
 POST /going-runs # going_runs, going_run_grants and the run's graph interaction node
+PUT /going-runs/{id}/plan-review
 PUT /going-runs/{id}/state # going_runs and going_run_events
 PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
 PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}
@@ -693,6 +770,7 @@ POST /issues/{key}/messages
 POST /issues/{key}/parent-approvals
 PUT /issues/{key}/plans/{id}
 POST /issues/{key}/results/dry-run
+POST /issues/{key}/result-carries/dry-run
 PUT /issues/{key}/role-holder-session-set
 PUT /issues/{key}/role-holder-set
 POST /issues/{key}/status-writes

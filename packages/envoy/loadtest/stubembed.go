@@ -306,6 +306,7 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 				"Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's\n"+
 				"DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.\n"); err != nil {
 			fmt.Fprintf(os.Stderr, "loadgen stub-embed: write usage: %v\n", err)
+			os.Exit(1)
 		}
 	}
 	if err := parseArgs(fs, args); err != nil {

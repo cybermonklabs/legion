@@ -84,6 +84,7 @@ func runWindowStatement(args []string) error {
 				"Writes "+windowStatementFileName+": the calls, total and mean time of the statements\n"+
 				pgStatementsFileName+" keeps under kept."+windowStatementKeep+", or why the step has none.\n"); err != nil {
 			fmt.Fprintf(os.Stderr, "loadgen window-statement: write usage: %v\n", err)
+			os.Exit(1)
 		}
 	}
 	if err := parseArgs(fs, args); err != nil {

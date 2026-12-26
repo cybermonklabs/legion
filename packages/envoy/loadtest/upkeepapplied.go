@@ -76,6 +76,7 @@ func runUpkeepApplied(args []string) error {
 				"Writes "+upkeepAppliedFileName+": the batches, issue text marks, superseded marks and their\n"+
 				"markdown bytes of the step's "+strconv.Quote(upkeep.AppliedMessage)+" lines.\n"); err != nil {
 			fmt.Fprintf(os.Stderr, "loadgen upkeep-applied: write usage: %v\n", err)
+			os.Exit(1)
 		}
 	}
 	if err := parseArgs(fs, args); err != nil {

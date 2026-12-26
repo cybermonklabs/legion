@@ -1,8 +1,9 @@
 kind: Fixed
 body: >-
   Dispatch's takeover and stopped-agent tests observe committed work and settled delivery attempts.
-  Load-test cleanup and help output report resource errors.
+  Load-test cleanup reports resource errors, and failed help output exits unsuccessfully.
   Previous-build test helpers remain available under each supported test tag.
+  Search upkeep's write-route checks exercise carried results and title reversals.
 time: 2026-12-26T07:26:49Z
 custom:
   Issue: INFRA-7369

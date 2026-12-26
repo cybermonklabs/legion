@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -130,17 +132,50 @@ func TestReplaySucceededIDsTrackCompletedActions(t *testing.T) {
 
 func TestTheUsageWriterReportsOutputFailures(t *testing.T) {
 	t.Parallel()
-	fs := flag.NewFlagSet("fixture", flag.ContinueOnError)
-	fs.String("step", "", "step directory")
-	file, err := os.CreateTemp(t.TempDir(), "usage")
+	if args := flag.Args(); len(args) > 0 {
+		os.Args = append([]string{"loadgen"}, args...)
+		main()
+		return
+	}
+	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	fs.SetOutput(file)
-	if err := writeFlagUsage(fs, ""); !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("writing usage to a closed file returned %v, want os.ErrClosed", err)
+	for _, command := range []string{"pg-statements", "stub-embed", "window-statement", "upkeep-applied"} {
+		for _, tc := range []struct {
+			name     string
+			arg      string
+			openFlag int
+			exit     int
+		}{
+			{"h/writable", "-h", os.O_WRONLY, 0},
+			{"h/read-only", "-h", os.O_RDONLY, 1},
+			{"help/writable", "-help", os.O_WRONLY, 0},
+			{"help/read-only", "-help", os.O_RDONLY, 1},
+			{"unknown/writable", "-unknown-flag", os.O_WRONLY, 2},
+		} {
+			t.Run(command+"/"+tc.name, func(t *testing.T) {
+				file, err := os.OpenFile(filepath.Join(t.TempDir(), "stderr"), os.O_CREATE|tc.openFlag, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := file.Close(); err != nil {
+						t.Error(err)
+					}
+				})
+				cmd := exec.CommandContext(t.Context(), self, "-test.run=^TestTheUsageWriterReportsOutputFailures$", "--", command, tc.arg)
+				cmd.Stderr = file
+				if err := cmd.Run(); err != nil {
+					var exited *exec.ExitError
+					if !errors.As(err, &exited) {
+						t.Fatal(err)
+					}
+				}
+				if code := cmd.ProcessState.ExitCode(); code != tc.exit {
+					t.Fatalf("loadgen %s %s with %s stderr exited %d, want %d", command, tc.arg, tc.name, code, tc.exit)
+				}
+			})
+		}
 	}
 }

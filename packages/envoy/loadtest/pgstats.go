@@ -687,6 +687,7 @@ func runPGStatements(args []string) error {
 				"-keep names and those waits as "+pgStatementsFileName+". Exits 3 when the database has no\n"+
 				pgStatementsExtension+" or a view it can read, 2 for a usage error and 1 for any other failure.\n"); err != nil {
 			fmt.Fprintf(os.Stderr, "loadgen pg-statements: write usage: %v\n", err)
+			os.Exit(1)
 		}
 	}
 	if err := parseArgs(fs, args); err != nil {
