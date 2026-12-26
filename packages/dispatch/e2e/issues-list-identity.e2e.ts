@@ -114,6 +114,12 @@ test("a refused list read after an account change leaves no row of the reader wh
   await second.close();
 });
 
+function prioritiesEntry(page: Page) {
+  return page
+    .getByRole("navigation", { name: "Navigation" })
+    .getByRole("link", { name: /^Priorities/ });
+}
+
 // SLOW(>=2s): it seeds 101 issues so that the list holds more than one page.
 test("returning to the Issues page reads one page, however deep the reader scrolled", async ({
   page,
@@ -144,7 +150,10 @@ test("returning to the Issues page reads one page, however deep the reader scrol
   reads.length = 0;
   await page.getByRole("link", { name: /^Priorities/ }).click();
   // The reader has left only once the page they asked for is drawn: a reader who turns back inside
-  // the same frame never left, and keeps what they had.
+  // the same frame never left, and keeps what they had. The address and the rail's selected entry
+  // change with the URL alone, before the page's code arrives, so only the heading proves the leave.
+  await expect(page).toHaveURL(/\/priorities$/);
+  await expect(prioritiesEntry(page)).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "Priorities", level: 1 })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/issues$/);
@@ -156,6 +165,7 @@ test("returning to the Issues page reads one page, however deep the reader scrol
   await expect(page.getByText("101 open issues in board order.", { exact: true })).toBeVisible();
   reads.length = 0;
   await page.getByRole("link", { name: /^Priorities/ }).click();
+  await expect(prioritiesEntry(page)).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "Priorities", level: 1 })).toBeVisible();
   await page
     .getByRole("navigation", { name: "Navigation" })
