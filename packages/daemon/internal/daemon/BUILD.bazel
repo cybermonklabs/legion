@@ -316,7 +316,6 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/contractshape",
-        "//packages/envoy/dispatchbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/hosttool",

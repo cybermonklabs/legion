@@ -368,17 +368,6 @@ type loggedHold struct {
 	generation uint64
 }
 
-// RefreshHeld is one decision of the replacement hold that held a claim's automatic stale-plugin
-// replacement (holdsReplacement), as the machine tells it (Deps.RefreshHeld): the hold, the launch
-// it holds (Generation), and the store's failure where the decision could not read that launch's
-// activity report (ReadErr). A turn's hold is decided over the claim alone (claimHold) and reads
-// no report, so ReadErr is nil for it.
-type RefreshHeld struct {
-	Hold       RefreshHold
-	Generation uint64
-	ReadErr    error
-}
-
 func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
 	hold, decided := claimHold(m.claim)
 	var report ActivityReport
@@ -388,24 +377,19 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
 		hold = reportHold(m.claim, report, readErr)
 	}
 	if hold == HoldNone {
-		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
+		m.loggedHold = loggedHold{}
 		return false
-	}
-	m.refreshHold = loggedHold{hold: hold, generation: m.claim.Generation}
-	if tell := m.deps.RefreshHeld; tell != nil {
-		telling, cancel := m.bounded(ctx)
-		tell(telling, m.current(), RefreshHeld{Hold: hold, Generation: m.claim.Generation, ReadErr: readErr})
-		cancel()
 	}
 	if hold == HoldTurn {
 		m.loggedHold = loggedHold{}
 		m.holdStaleRelaunch(trigger)
 		return true
 	}
-	if m.loggedHold == m.refreshHold {
+	current := loggedHold{hold: hold, generation: m.claim.Generation}
+	if m.loggedHold == current {
 		return true
 	}
-	m.loggedHold = m.refreshHold
+	m.loggedHold = current
 	attrs := []any{"hold", string(hold), "generation", m.claim.Generation, "reportedAt", report.At,
 		"lastTurnStart", m.claim.LastTurnStart, "kinds", report.Kinds, "trigger", trigger}
 	if readErr != nil {

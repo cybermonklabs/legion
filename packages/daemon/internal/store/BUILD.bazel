@@ -41,7 +41,6 @@ go_library(
         "retired_outbox.go",
         "role_holders.go",
         "scoped.go",
-        "stale_refresh_holds.go",
         "start_queued.go",
         "state_events.go",
         "store.go",

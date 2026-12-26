@@ -1,5 +1,0 @@
-kind: Changed
-body: Daemon refresh-notice tests check delivery outcomes without requiring production call names or statement positions.
-time: 2026-12-25T21:33:03Z
-custom:
-    Issue: pr8632

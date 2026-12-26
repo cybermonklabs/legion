@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
@@ -52,6 +52,11 @@ type Extension = typeof ENVOY | typeof LEGION;
 interface Answer {
   readonly status: number;
   readonly code: string | null;
+  readonly prerequisiteInjection?: {
+    readonly originalStatus: number;
+    readonly originalCode: string | null;
+    readonly body: { readonly owes: false; readonly work: "" };
+  };
 }
 
 const NOT_SENT: Answer = { status: 0, code: "not-sent" };
@@ -69,8 +74,146 @@ const route = (path: string): string => `${daemonBase}${path}`;
 const REGISTER_ROUTE = route("/legion/v1/claims/register");
 const READY_ROUTE = route("/legion/v1/claims/ready");
 const ACTIVITY_ROUTE = route("/legion/v1/claims/activity");
+const TASK_ROUTE = route("/legion/v1/claims/task");
+const READY_REPLAY = "ready";
+const ACTIVITY_REPLAY = "activity";
+
+interface NormalReader {
+  register(input: Record<string, unknown>): Promise<Record<string, unknown>>;
+  ready(input: Record<string, unknown>): Promise<void>;
+  activity(input: Record<string, unknown>): Promise<void>;
+  task(input: Record<string, unknown>): Promise<unknown>;
+}
+
+interface NormalReaderModule {
+  createLegionDaemonClient(
+    base: string,
+    options: { pluginContract: number; fetch: typeof fetch }
+  ): NormalReader;
+}
+
+interface ReaderOutcome {
+  readonly completed: boolean;
+  readonly accepted: boolean;
+  readonly name?: string;
+  readonly status?: number;
+  readonly code?: string;
+  readonly provenance?: string;
+  readonly route?: string;
+  readonly responseBytes?: number;
+  readonly responseHeaders?: Record<string, string>;
+  readonly responseSHA256?: string;
+  readonly pluginContract?: number;
+}
+
+interface CapturedCall {
+  readonly url: string;
+  readonly init: RequestInit;
+  readonly input: Record<string, unknown>;
+  readonly status: number;
+  readonly body: string;
+  readonly headers: Headers;
+}
+
+const capturedCalls = new Map<string, CapturedCall>();
+let oldReader: NormalReaderModule | undefined;
+
+async function normalReader(fetcher: typeof fetch): Promise<NormalReader> {
+  oldReader ??= (await import(required("STALE_PLUGIN_OLD_READER"))) as NormalReaderModule;
+  const contract = Number(required("STALE_PLUGIN_OLD_CONTRACT"));
+  if (!Number.isSafeInteger(contract) || contract <= 0) throw new Error("old reader has no contract");
+  return oldReader.createLegionDaemonClient(daemonURL.toString(), {
+    pluginContract: contract,
+    fetch: fetcher,
+  });
+}
+
+async function readerOutcome(work: () => Promise<unknown>): Promise<ReaderOutcome> {
+  try {
+    await work();
+    return { completed: true, accepted: true };
+  } catch (error) {
+    const fields = error as { name?: string; status?: number; code?: string };
+    return {
+      completed: true,
+      accepted: false,
+      name: error instanceof Error ? error.name : "unknown",
+      ...(typeof fields.status === "number" ? { status: fields.status } : {}),
+      ...(typeof fields.code === "string" ? { code: fields.code } : {}),
+    };
+  }
+}
+
+async function decodeCaptured(
+  path: string,
+  method: "register" | "ready" | "activity",
+  malformed = false
+): Promise<ReaderOutcome> {
+  const captured = capturedCalls.get(path);
+  if (captured === undefined) throw new Error(`the old bundle made no ${path} request`);
+  const headers = new Headers(captured.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  headers.delete("transfer-encoding");
+  const status = malformed ? 200 : captured.status;
+  const body = malformed ? "{}" : captured.body;
+  if (status === 204 && body !== "") throw new Error(`captured ${path} 204 has ${body.length} bytes`);
+  const replay = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(status === 204 ? null : body, { status, headers }),
+  });
+  try {
+    let consumedHeaders: Record<string, string> = {};
+    const reader = await normalReader((async (_input, init) => {
+      const response = await hostFetch(new URL(path, replay.url), init);
+      consumedHeaders = Object.fromEntries(response.headers);
+      return response;
+    }) as typeof fetch);
+    return {
+      ...(await readerOutcome(() => reader[method](captured.input))),
+      provenance: malformed ? "protocol-valid malformed loopback replay" : "captured actual old-bundle exchange loopback replay",
+      route: path,
+      status,
+      responseBytes: Buffer.byteLength(body),
+      responseHeaders: consumedHeaders,
+      responseSHA256: createHash("sha256").update(body).digest("hex"),
+      pluginContract: Number(required("STALE_PLUGIN_OLD_CONTRACT")),
+    };
+  } finally {
+    await replay.stop(true);
+  }
+}
+
+async function exchangeFreshActivity(): Promise<ReaderOutcome> {
+  const captured = capturedCalls.get(ACTIVITY_ROUTE);
+  if (captured === undefined) throw new Error(`the old bundle made no ${ACTIVITY_ROUTE} request`);
+  const payload = structuredClone(captured.input);
+  if (isObject(payload.activity)) payload.activity.at = new Date().toISOString();
+  let status = 0;
+  let responseBody = "";
+  const reader = await normalReader((async (input, init) => {
+    const marked: RequestInit = { ...init };
+    ownRequests.add(marked);
+    const response = await globalThis.fetch(input, marked);
+    status = response.status;
+    responseBody = await response.clone().text();
+    return response;
+  }) as typeof fetch);
+  const outcome = await readerOutcome(() => reader.activity(payload));
+  return {
+    ...outcome,
+    provenance: "fresh authenticated daemon exchange",
+    route: ACTIVITY_ROUTE,
+    status,
+    responseBytes: Buffer.byteLength(responseBody),
+    responseSHA256: createHash("sha256").update(responseBody).digest("hex"),
+    pluginContract: Number(required("STALE_PLUGIN_OLD_CONTRACT")),
+  };
+}
 
 const daemonRequests: DaemonRequest[] = [];
+let qualifyNextOwed = false;
 const ownRequests = new WeakSet<RequestInit>();
 let bundleActivity:
   | { readonly url: string; readonly init: RequestInit; readonly body: Record<string, unknown> }
@@ -127,7 +270,14 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
     request.answer = answer;
     appendFileSync(
       requestLog,
-      `${JSON.stringify({ at, method, route: path, status: answer.status, code: answer.code })}\n`
+      `${JSON.stringify({
+        at,
+        method,
+        route: path,
+        ...answer,
+        source: own ? "harness-normal-reader-or-crafted-input" : "running-old-bundle",
+        pluginContract: new Headers(init?.headers).get("Legion-Plugin-Contract"),
+      })}\n`
     );
     answered.resolve(answer);
   };
@@ -142,6 +292,44 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
     .clone()
     .text()
     .then(answerCode, () => null);
+  const responseBody = await response.clone().text();
+  if (qualifyNextOwed && path === route("/legion/v1/claims/owed")) {
+    qualifyNextOwed = false;
+    const injected = { owes: false, work: "" } as const;
+    appendFileSync(requestLog, `${JSON.stringify({
+      at,
+      method,
+      route: path,
+      prerequisiteInjection: "owed-response-only",
+      originalStatus: response.status,
+      originalBody: responseBody,
+      injectedStatus: 200,
+      injectedBody: injected,
+    })}\n`);
+    settle({
+      status: 200,
+      code: null,
+      prerequisiteInjection: {
+        originalStatus: response.status,
+        originalCode: code,
+        body: injected,
+      },
+    });
+    return Response.json(injected, { status: 200 });
+  }
+  if (!own && init !== undefined && typeof init.body === "string") {
+    const value = parsed(init.body);
+    if (isObject(value)) {
+      capturedCalls.set(path, {
+        url,
+        init,
+        input: value,
+        status: response.status,
+        body: responseBody,
+        headers: new Headers(response.headers),
+      });
+    }
+  }
   settle({ status: response.status, code });
   return response;
 }) as typeof fetch;
@@ -317,6 +505,7 @@ const handlers: {
 }[] = [];
 const toolOwners = new Map<string, Extension>();
 let activeTools: readonly string[] = [];
+const sentMessages: string[] = [];
 
 async function emit(event: string, payload: unknown): Promise<string[]> {
   const failures: string[] = [];
@@ -343,12 +532,17 @@ function hostApi(extension: Extension): PiApi {
       standIn.pi.registerTool(tool);
     },
     sendMessage: (message: Parameters<typeof standIn.pi.sendMessage>[0], options: unknown) => {
+      sentMessages.push(JSON.stringify(message));
       standIn.pi.sendMessage(message, options);
       queueMicrotask(() => {
         void emit("message_end", {
           message: { role: "custom", ...message, timestamp: Date.now() },
         });
       });
+    },
+    sendUserMessage: (content: string, options?: unknown) => {
+      sentMessages.push(JSON.stringify({ boundary: "sendUserMessage", content }));
+      standIn.pi.sendUserMessage(content, options);
     },
     getCommands: () => [],
     getActiveTools: () => activeTools,
@@ -493,6 +687,10 @@ async function run(command: Command): Promise<Record<string, unknown>> {
         register: register === undefined ? NOT_SENT : await register.answered,
         ready: ready === undefined ? NOT_SENT : await ready.answered,
         ...(failures.length > 0 ? { failures } : {}),
+        normalReader: {
+          register: register === undefined ? { completed: false } : await decodeCaptured(REGISTER_ROUTE, "register"),
+          ready: ready === undefined ? { completed: false } : await decodeCaptured(READY_ROUTE, READY_REPLAY),
+        },
       };
     }
     case "child": {
@@ -516,7 +714,17 @@ async function run(command: Command): Promise<Record<string, unknown>> {
         await turn.promise;
         sent = bundleRequest(from, ACTIVITY_ROUTE);
       }
-      return { ...(sent === undefined ? NOT_SENT : await sent.answered) };
+      const answer = sent === undefined ? NOT_SENT : await sent.answered;
+      const replay = sent === undefined
+        ? { completed: false }
+        : await decodeCaptured(ACTIVITY_ROUTE, ACTIVITY_REPLAY);
+      const captured = capturedCalls.get(ACTIVITY_ROUTE);
+      const activity = captured?.input.activity;
+      const background = isObject(activity) ? activity.backgroundWork : undefined;
+      const fresh = sent !== undefined && isObject(background) && background.running === true
+        ? await exchangeFreshActivity()
+        : undefined;
+      return { ...answer, normalReader: replay, ...(fresh === undefined ? {} : { normalReaderFresh: fresh }) };
     }
     case "raw-activity": {
       const copied = bundleActivity;
@@ -600,6 +808,63 @@ async function run(command: Command): Promise<Record<string, unknown>> {
         ...(report === undefined ? NOT_SENT : await report.answered),
         requests: await bundleRequestsSince(from),
         ...(failures.length > 0 ? { failures } : {}),
+      };
+    }
+    case "reader-controls":
+      return {
+        activity: await decodeCaptured(ACTIVITY_ROUTE, ACTIVITY_REPLAY, true),
+        ready: await decodeCaptured(READY_ROUTE, READY_REPLAY, true),
+        register: await decodeCaptured(REGISTER_ROUTE, "register", true),
+        mutation: { status: 200, body: "{}" },
+      };
+    case "task-read": {
+      const captured = capturedCalls.get(ACTIVITY_ROUTE);
+      if (captured === undefined) throw new Error("no authenticated old activity request to bind task read");
+      const { claimToken, sessionId, secret } = captured.input;
+      const reader = await normalReader((async (input, init) => {
+        const marked: RequestInit = { ...init };
+        ownRequests.add(marked);
+        return globalThis.fetch(input, marked);
+      }) as typeof fetch);
+      const from = daemonRequests.length;
+      const outcome = await readerOutcome(() => reader.task({ claimToken, sessionId, secret }));
+      return {
+        normalReader: outcome,
+        requests: await Promise.all(
+          daemonRequests.slice(from).map(async (request) => ({
+            route: request.route,
+            ...(await request.answered),
+          }))
+        ),
+        sentMessages: sentMessages.length,
+      };
+    }
+    case "reminder-task": {
+      const timer = timers.findLast(
+        (timer) => timer.extension === LEGION && timer.kind === "timeout" &&
+          (timer.delayMs === 120_000 || timer.delayMs === 300_000)
+      );
+      if (timer === undefined) throw new Error("old bundle armed no reminder timer");
+      const uninjectedFrom = daemonRequests.length;
+      await timer.callback();
+      const uninjectedRequests = await bundleRequestsSince(uninjectedFrom);
+      const rearmed = timers.findLast(
+        (timer) => timer.extension === LEGION && timer.kind === "timeout" &&
+          (timer.delayMs === 120_000 || timer.delayMs === 300_000)
+      );
+      if (rearmed === undefined) throw new Error("old bundle did not re-arm its reminder timer");
+      const from = daemonRequests.length;
+      const sentBefore = sentMessages.length;
+      qualifyNextOwed = true;
+      await rearmed.callback();
+      qualifyNextOwed = false;
+      const requests = await bundleRequestsSince(from);
+      return {
+        uninjectedOwed: { requests: uninjectedRequests },
+        requests,
+        taskRead: requests.some((request) => request.route === TASK_ROUTE),
+        sentMessages: sentMessages.slice(sentBefore),
+        alive: true,
       };
     }
     case "alive":

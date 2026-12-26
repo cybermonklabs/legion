@@ -1,9 +1,5 @@
 //go:build e2e
 
-// What stale_plugin_background_live_test.go's checks drive and read: how a check prints its line
-// and fails, the waits each check makes on a fact, the race's Envoy message, the lifecycle watch
-// that binds a relaunch to a child's marker, the claim row read through SQL, and what a failed run
-// leaves for its reader (keepDiagnostics).
 package daemon
 
 import (

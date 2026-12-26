@@ -2,11 +2,17 @@
 
 - `stale-plugin-background.sh`
 
-  an automatic plugin-contract refresh waits for the background work a worker's process reported, refreshes that worker once the work ends, keeps the project controller's immediate refresh, serves an old plugin its re-registration, its ready and its activity reports while its refresh waits, and tells the held role's owner once a refresh is held past `worker_background_hours`, once for the hold and once more for a waiting task that no telling named, once it has waited past the limit, while the held work goes on, driven through two builds of the daemon run one after the other as external `legion start` processes under the tmux runtime, over one store, one state directory, one tmux server and one held API socket, with real Oh My Pi panes on each build's own plugins and the old build's packed plugins under a stand-in host:
-  a second run of the driver builds the fixed side with a fault overlay, so the machine's activity read fails while a file exists, and holds that a failed read replaces nothing.
+  An automatic plugin-contract refresh preserves a worker's acknowledged background work, then refreshes it through the existing boot, sweep or task path.
+  The proof keeps the project controller's immediate refresh and serves an old plugin its re-registration, readiness and activity reports during deferral.
+  It requires no dedicated held-refresh output before or after an isolated daemon restart.
+  Two builds run as external `legion start` processes under tmux, over one store, state directory, tmux server and held API socket.
+  The panes use real Oh My Pi with each build's own plugins, and a stand-in host loads the old build's packed plugins.
+  A second run builds the fixed side with a fault overlay.
+  Its machine's activity read fails while a file exists, and the proof requires that failed read to replace nothing.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), a loopback PostgreSQL (`LEGION_TEST_PG_DSN`), `go`, `git`, `jj` 0.38 or later, `bun` with this checkout's `node_modules`, `tmux`, `tar`, `jq`, `awk`, `python3` and `sha256sum`; with published releases, `curl` and `npm` too
   Runs from a checkout on a Linux host, amd64 or arm64, since the run executes each side's linux build.
   `LEGION_OMP_PATH` is the absolute path of an executable file, the Oh My Pi every pane runs; one that is unset, not absolute or not executable is refused with exit 2.
+  Run process-lifecycle proof only in CI or an external capable runner, never in an issue pod or against live work.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -72,12 +78,12 @@ The preflight refuses the run with exit 2, naming the fact, unless all of these 
 ## The driver
 
 `TestStalePluginBackgroundLive` and `TestStalePluginActivityReadFaultLive` (`internal/daemon/stale_plugin_background_live_test.go`, `-tags e2e`) are built once for both runs, with `HEAD`'s stamp, or with none where both sides are published releases, and each runs through [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) with that driver handed over, a `nats-server`, a store database, a state directory and an evidence subdirectory of its own.
-`STALE_PLUGIN_BACKGROUND_DRIVER` names a driver its caller built with `HEAD`'s stamp in place of that build, as [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) and [`stale-plugin-background-limit-controls.sh`](./stale-plugin-background-limit-controls.md#stale-plugin-background-limit-controlssh) hand one to every arm.
+`STALE_PLUGIN_BACKGROUND_DRIVER` names a driver its caller built with `HEAD`'s stamp in place of that build, as [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) hands one to every arm.
 The driver migrates its store as the old side's (above), seeds each worker through the store as a claim mid-launch holding its start task, as [`busy-relaunch-delivery.sh`](./busy-relaunch-delivery.md#busy-relaunch-deliverysh)'s driver seeds its panes, and boots the old daemon, which launches them and the daemon-launched controller.
 The main run's workers launch in the order B, L, W, R, D, H, I, M, and the failed-read run's in the order B, F.
 B is the sweep's beacon in both runs: its child B0 never ends, so B is held background at every pass of the fixed daemon and posted with no credit, and every pass writes its pass line.
 A pass writes that line only where it posts a claim, so without B a wait for more pass lines after the last other stale claim has refreshed would wait for a line no sweep writes.
-In the main run B and L are the limit case's roles ([below](#the-limit-case)).
+The main run also keeps L and its real old-plugin child L0 for the held-refresh output check ([below](#held-refresh-output-check)).
 M launches last, so the phase reminder timer its start turn arms fires five minutes later, well after `missing-report`'s two passes.
 That timer starts no turn: the fixed daemon refuses its owed check (`claims/owed`) of M's stale claim, so it sends no reminder, clears M's wake and has the pane report that wake's change, and that activity report between turns is what ends M's unreported hold.
 The driver waits for M's start turn to end on its own report before the swap clears M's report.
@@ -91,13 +97,14 @@ Each pane's model is a scripted stand-in of `busy_relaunch_live_test.go` (`scrip
 An older side's pi-envoy appends a message after a request's last one when its read of people's answers from Dispatch changed or failed, and the panes' Dispatch answers that read 404, so a request of an old pane's turn can end in that line rather than in its prompt or its tool's result: the stand-in's rules find their marker anywhere in a request's conversation (`turnHolding`).
 Its `async` bash calls start the children, each with `timeout: 0`, since the bash tool's default deadline of 300 s would end a child the old daemon started before the swap: each child is `bash -c` that writes its own pid, waits for a flag file the driver creates, and then writes a marker that holds its finish time.
 The pacing is one wake a minute and one refresh credit (`worker_wakes_per_minute: 1`, `worker_wake_burst: 1`), which is what makes R's refresh park behind D's.
-The limit is short: `worker_background_hours: 0.3`, 18 minutes, with `worker_silence_minutes: 16`.
+The rig sets `worker_background_hours: 0.3` (18 minutes) and `worker_silence_minutes: 16`.
+These existing settings exercise the controller tick and make a restored-producer control observable.
+They establish no production deadline for a held refresh.
 The registration deadline is thirty boot timeouts, so I's held start is still adopted, not relaunched, when `initial-registration` lets it go.
 
 Each check prints one line `check <name>: pass|fail <detail>`, in the order of the tables below, and a run stops at its first failed check.
 After each run the script prints `stale plugin background <run>: first failed check: <line>` where one failed; a control arm reads the run's `checks.txt` itself.
 A race the pacing did not give prints `check <name>: void <detail>`, which the script answers with exit 2.
-So does a main run in which a wait on pass lines before the limit case ended past the fixed boot plus the limit ([below](#the-limit-case)).
 A refused input exits 2 as well, naming the fact; in release-pair mode, so does a release file or npm package the script cannot fetch.
 Every other failure, a failed check among them, exits 1.
 The last line is `stale plugin background e2e: PASS (<outcomes>) in <n>s (evidence: <dir>)`, or `stale plugin background e2e: FAIL at <check> (<outcomes>) after <n>s (evidence: <dir>)`.
@@ -126,64 +133,105 @@ This precision rule applies only to the driver's command and marker bounds, not 
 | `w-refresh-once` | W's flag | one relaunch bound to child W's marker, the same session, the fixed contract, `launch_failures` unchanged, and no further relaunch over two more pass lines |
 | `r-refresh-once` | child R's flag | the same for R |
 | `initial-registration` | I's flag | I's first registration at the old contract, its relaunch uncharged, and its replacement registered at the fixed contract |
-| `host-register` | the host's `session_start` with H's launch environment, session id and session file | the old bundles' re-registration answered 200 and their ready 204, and the host still running 10 s later |
-| `host-activity` | the bundle's own report naming child H2, a process the host started | 204, and H's row reading running |
+| `host-register` | the host's `session_start` with H's launch environment, session id and session file | the old bundles' normal registration reader accepts 200, readiness is exactly empty 204, and the host still runs 10 s later |
+| `host-activity` | the bundle's own report naming child H2, a process the host started | exactly empty 204, and H's row reading running |
 | `host-fences` | reports with a wrong secret, another session and a malformed body | 403, 403 and 400, and H's row unchanged |
 | `host-read-record` | the bundle's `legion` tool `read_record` | 200 with H's issue record |
 | `host-grant-refused` | the bundle's `legion` tool `request_backward_move` to `planning` | `POST /legion/v1/grants` answered 409 `STALE_PLUGIN_CONTRACT` in the host's request log, and no backward-move request |
 | `host-refresh-once` | H1's flag, then H2's once the turn H1's result started in H's pane has ended, then the host's settled report | the pane's own report from that turn, made with its replaced secret, changing nothing, and one relaunch of H bound to both markers |
 | `host-old-generation` | a task delivered to H's new process whose bash call starts child H3, then one turn the host emits | the old bundle's zero-work turn-end report, made with the old generation's secret, answered 403, and the new generation's row still reading running with its report time unchanged; H's row is read after any answer, and a fail at another answer names the answer and that row as `row-after-old-report answered=<status> current=<generation> generation=<generation> state=<state> running=<bool> reportAt=<time> kinds=<kinds>` |
 | `no-refusal` | the fixed daemon's whole log | no stale refusal of `claims/ready` or `claims/activity` for W, R, D or H |
-| `limit-child-alive` | the time, from the fixed boot to that boot plus the limit and a margin | L kept its generation and its original child L0 runs; on a relaunch, the limit witness below and a fail |
-| `limit-told` | the decision or sweep that finds each hold past the limit | L's first telling and B's first telling, each past its hold's start plus the limit, on its owner's topic, with each field of the telling's words: L's naming its task, B's naming none; each hold begun at the fixed boot; no telling to any other topic |
-| `limit-told-once` | two pass lines | still one telling of L's hold and one of B's, and none to any other topic |
-| `limit-later-task` | B's later task, queued once B's first telling is read | one more telling of B, first read past that task's queue time plus the limit, naming that task, with each other field as before; L told once, B twice, no other topic |
-| `limit-marker` | L0's flag | the same as `w-refresh-once`, for L |
+
+Drain compatibility requires the supported old plugin's normal readers to complete registration, readiness and both running-work and zero-work activity calls.
+Record reader completion independently of the HTTP status and stored activity.
+A 204 response or changed store row alone does not establish that the deployed reader finished.
+Exercise the old plugin's normal `claims/task` reader while refresh is held.
+Require the stale refusal to execute no task and leave the client alive, then require the task once on the current plugin.
+Historical status and store observations alone establish neither reader completion nor survival after the stale task refusal.
+
+Focused supervisor cases also cover a restored stale claim whose reconnected shim sends hello.
+`TestEveryAutomaticReplacementPathReadsTheHold/restored-hello/{unreported,background,settled}` keeps unknown or running work held after the foreground turn ends.
+Only settled activity permits its eligible paced relaunch.
+Its negative control must fail at that entry's own deferral assertion with final-wake protection retained.
+An earlier `boot-hold` failure does not qualify this control.
 
 The host is [`stale-plugin-background-host.ts`](../stale-plugin-background-host.ts), run with `bun --preload lib/stale-plugin-background-host-stub.ts` and the environment H's Oh My Pi was launched with, read from that process's `/proc/<pid>/environ`.
-It loads the old side's unpacked `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` unmodified, and the driver speaks to it in JSON lines, one request on stdin and one answer on stdout matched by `id`: `start`, `child`, `report`, `raw-activity`, `tool`, `turn` and `alive`, and its stdin closed ends it.
+It loads the old side's unpacked `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` unmodified, and the driver speaks to it in JSON lines, one request on stdin and one answer on stdout matched by `id`: `start`, `child`, `report`, `raw-activity`, `tool`, `turn`, `reader-controls`, `task-read`, `reminder-task` and `alive`, and closing its stdin ends it.
 A packed bundle leaves four Oh My Pi packages external, which the host supplies at run time, so the unpacked bundles resolve none of them outside an install: the stub is the Bun runtime plugin that supplies them, `@oh-my-pi/pi-coding-agent` as `packages/pi-envoy/scripts/role-takeover/host-stub.ts`'s stand-in, and `@oh-my-pi/pi-utils` and `@oh-my-pi/pi-tui` as the real packages pi-envoy's install holds, imported by the path resolved at run time because no specifier written in `scripts/e2e/lib` resolves pi-envoy's dependencies.
 `@oh-my-pi/pi-ai` and every subpath of `@oh-my-pi/pi-coding-agent` stay unresolved: the bundles import them only on demand, inside a `catch` or a failure path of their own, and none of those runs in the host's steps.
 The host never writes H's transcript: every entry a bundle appends stays in its process.
 The timers the bundles arm on the session context are kept and never run on their own: a report pass runs only when the driver sends `report`, so no pass of the host's own comes between the driver's steps.
 `report` runs pi-legion's report interval, the first 5 s interval a bundle arms once its boot `claims/ready` is answered: a bundle from before `CAPABILITY_TICK_MS` arms that interval alone, a later one whose claim has a capability arms the capability schedule's own 5 s interval right after it, and the stall sweep's 5 s interval is armed before the claim boots.
 `host-register`'s 10 s is twice the 5 s that pi-legion's `exitAfterHostStop` gives a stopped client before it exits.
-The driver closes the host after `no-refusal`, before the limit case.
+The driver closes the host after `no-refusal`, before the held-refresh output check.
 
-### The limit case
+The script also builds the selected old source tree's unchanged normal daemon client with its old contracts and dependencies.
+Its manifest binds the compiler, input hashes, old contract and module digest.
+The host replays captured registration, readiness and activity responses through that reader over loopback HTTP and awaits the result.
+It records the consumed status, headers and body digest.
+While background work runs, it also makes a fresh authenticated activity exchange through the same reader.
+These separate invocations qualify decoding, not the running bundle's caught activity promise.
+The malformed-response control sends protocol-valid HTTP 200 with `{}` through that reader and requires its contract-decoder rejection.
 
-The limit case is the main run's last five checks, in `internal/daemon/stale_plugin_background_limit_live_test.go`.
-Its limit L is the run's `worker_background_hours`, 0.3 hours, set from the measured run 49520716423: the fixed daemon booted 8m24s after the old one, and the last hold of another role ended 10m18s after that boot (H's relaunch), so 18 minutes leaves every role but L and B untold.
+For the running old bundle's task consumer, `reminder-task` first observes the real stale `claims/owed` refusal.
+A one-pass harness-only `owes:false,work:""` response then lets the unchanged reminder reach `claims/task`.
+The task request, old contract header and real stale refusal are unchanged.
+The proof records the injected prerequisite separately and observes both message-send boundaries, the surviving host and children, and the unchanged owed task.
+It requires no task delivery or execution under the old contract.
 
-Its roles:
+### Held-refresh output check
 
-- L, with child L0, is held at the fixed boot.
-  Right after that boot the driver gives L a task of the operator's, which waits, since a stale claim's task is held for its replacement, so L's first telling names it.
-  L0 runs until `limit-marker`.
+The main run holds a real child under the old plugin while an unconfirmed task waits for that role's refresh.
+The first observation window starts only after the background hold and waiting task both exist.
+It lasts 21 minutes.
+The driver then restarts only the isolated daemon over the same store, state directory and API socket.
+The role and child keep running throughout shutdown and startup.
+After daemon readiness, a second 21-minute observation window checks the same held work and task.
+Capture cursors continue across the restart and include its shutdown and startup output.
 
-- B, held for the whole run and with no task until its first telling, is first told with no task named.
-  At the first read that finds that telling, the driver gives B a task of the operator's.
-  B's first telling named no task, so that task is a waiting task no telling named: once it has waited past L, B is told once more, naming it.
-  The later task runs on B rather than on L because a claim with an unconfirmed pending task refuses a newer one.
+At every sample, the proof requires the original generation, session, role-process identity and child identity.
+The child must still run without its completion marker.
+The same task must remain unconfirmed and must not execute under the old plugin.
+The proof captures each output independently:
 
-No architect is seeded, and B and L are each the one role of a root of their own.
-The daemon publishes each telling to the role topic of the root architect of the held role's issue, which no claim holds, and the driver reads it from the notice listener's publishes there (`envoyFront`).
-It counts only `refresh-held` tellings: exactly one for L, one for B's hold and one for B's later task, and none on any other topic, so none for W, R, D, H, I, M or the controller.
+- Owner-role publications.
 
-The driver writes the words it expects of each telling itself and compares the notice's reason with them sentence by sentence, in this order: the held role and its issue with the hold's start, `The limit is 18m0s.`, the class `background`, the last report as the held claim's row holds it at the first read of the telling (its time and kinds), the waiting task (its id, and its phase where it has one; an operator's task has none) or that none waits, that the hold and the work continue, the five acts that end a phase worker's hold, and the last sentence that tells the reader to read the role's state first.
-The notice's role is `implementer`, its phase the waiting task's, and its `heldSince` the hold's start the store keeps (`stale_refresh_holds`).
-That start lies at or after the moment the driver started the fixed daemon, and no later than the held role's hold line with `trigger=boot`, which the daemon writes after the decision it told.
+- Messages written on the held role's issue.
 
-`limit-child-alive` watches L and L0 until the fixed boot plus L plus a margin: one sweep that finds the hold past L, one more where B's replacement takes the refresh gate's one credit first, and one relaunch (`staleRelaunchWithin`).
-The driver pins L0's PID and start ticks before the fixed daemon boots.
-If L's generation moves, the driver observes the pinned L0 as it observes child R at R's final wake ([below](#unexpected-generation-at-the-final-wake)), keeps that observation in `limit-child-observations.jsonl`, and writes `limit-interrupted-work.jsonl` before the failure, only where it saw L0 ended with no marker.
-That witness is one JSON object with the fields of the interruption witness, `check` being `"limit-child-alive"` and `child` `"L0"` ([`stale-plugin-background-limit-controls.md`](./stale-plugin-background-limit-controls.md#the-limit-witness)).
+- Controller publications and model output.
 
-Every main-run check before the limit case that waits on pass lines (`missing-report`, `sweep-hold`, `w-refresh-once`, `r-refresh-once` and `host-refresh-once`) records when that wait ended in `pass-waits.jsonl`.
-A wait that ended at or past the fixed boot plus L voids the run: the holds those checks read could then have stood past L, so a telling of one would not be a fault.
-The limit case's own waits, `limit-marker`'s among them, are not held to that bound.
+- Writes to an isolated alert route.
 
-The limit case ends about 2L + 5 minutes after the fixed boot: B's later task is queued about L after it and waits L more, and `limit-marker` takes about three minutes.
+- The daemon's complete raw logs, including shutdown and startup.
+
+The forbidden-output assertion rejects dedicated held-refresh output on any captured route.
+That includes `refresh-held` and `refresh-held-alert` output, telling issue messages, and these dedicated daemon-log prefixes:
+
+- `supervise: a held stale-plugin refresh`
+
+- `supervise: the telling of a held stale-plugin refresh`
+
+- `outbox refresh-held telling ...`
+
+The last prefix includes `outbox refresh-held telling written on its issue and sent to the alert route: its architect did not take it`.
+A fallback must not claim that an owner rejected or did not receive a notice whose earlier delivery outcome is unknown.
+Ordinary supervision hold diagnostics and the controller tick's listing of long-running background work are allowed.
+Neither establishes delivery of a dedicated notice.
+
+After both windows, the driver releases the child.
+Its original marker must precede exactly one eligible refresh onto the current contract.
+The session and waiting task remain bound to that refresh, and the task is delivered exactly once on the current plugin.
+A completion report only stores safe state.
+Refresh follows the existing boot, sweep or task path and pacing, including the retry of a refresh held for a turn.
+The sweep also refreshes eligible idle claims with no task owed.
+
+The forbidden-output assertion needs a restored-producer negative control.
+Prepare a scratch tree of the final candidate that restores only the removed producer and its required state, kinds and wiring.
+Run that tree through `stale-plugin-background.sh --part main --fixed-tree <control-tree>` with the final driver's source-bound executable.
+Keep the candidate's forbidden-output assertion unchanged.
+The control must emit dedicated output and fail at that assertion, not at compilation, setup, child survival or another earlier check.
+Record the control tree and patch digests, driver and binary digests, contract stamps, old-side selection and actual captured output.
+Source that contains the producer is not a qualified control until this run detects its output.
 
 ### Unexpected generation at the final wake
 
@@ -236,7 +284,7 @@ The sweep's own claim read, every store write and the activity route keep the tr
 
 ## For the control arms
 
-[`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) and [`stale-plugin-background-limit-controls.sh`](./stale-plugin-background-limit-controls.md#stale-plugin-background-limit-controlssh) make the main run once per arm, each with `--part main`, `--old-commit <baseline> --old-tree <dir>`, `STALE_PLUGIN_BACKGROUND_DRIVER`, and one of two flags for its fixed side.
+[`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) makes the main run once per arm, each with `--part main`, `--old-commit <baseline> --old-tree <dir>`, `STALE_PLUGIN_BACKGROUND_DRIVER`, and one of two flags for its fixed side.
 `--control-patch` and `--fixed-tree` each need `--part main`, and the script refuses either without it with exit 2.
 `--control-patch <file.patch>` builds the fixed side from a `git archive` of `HEAD` with that patch applied by `git apply`: a unified diff of the repository, in `git diff`'s form, of files under `packages/daemon/` alone, renaming and copying none.
 A patch that breaks that rule is refused with exit 2, naming why ([`lib/stale-plugin-control-patch.sh`](./lib/stale-plugin-control-patch.md#libstale-plugin-control-patchsh)), since the fixed side's plugins are packed from the checkout and a hunk anywhere else would never reach the run; so is a patch that does not apply cleanly to that tree, naming the patch and git's words.
@@ -264,5 +312,7 @@ Each run's subdirectory keeps its transcript, `proof.log`, `checks.txt`, `bindin
 `host-requests.jsonl` is the host's request log, which holds no secret and no body, `host.log` is the host's stderr, and `dispatch-pane-requests.log` holds the Dispatch calls the panes made.
 For an unexpected generation at R's final wake, or of a claim with a child at the boot, `child-observations.jsonl` keeps the explicit final observation of the pinned child, including read errors.
 `interrupted-work.jsonl` exists only when that observation proves the original child ended without its marker, and is written before the named failure starts teardown.
-The main run's limit case adds `tellings.jsonl` (each `refresh-held` notice the listener took, with its topic and when the driver first read it), `pass-waits.jsonl` (when each wait on pass lines before the limit case ended, beside the fixed boot plus the limit), and, where L's generation moves in `limit-child-alive`, `limit-child-observations.jsonl` and, only for an observed end of L0 with no marker, `limit-interrupted-work.jsonl`.
+The held-refresh output check also preserves separate captures of owner-role publications, issue messages, controller output and isolated alert-route writes.
+The raw daemon logs cover both observation windows and the restart between them.
+Its observation evidence binds each sample to the original role and child identities, the unconfirmed task and the absence of a marker.
 Before it ends the panes, the driver adds what a reader of a failure needs: `model-requests.jsonl` (every request each model stand-in took, with its last message's text), `model-rules.jsonl` (each scripted answer and whether a request took it), `sessions/` (every Oh My Pi session file of the run) and `panes/` (each tmux pane's screen).

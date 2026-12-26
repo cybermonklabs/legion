@@ -423,7 +423,6 @@ var rebuildFields = map[string]string{
 	"floorHeld":             built + ", but for the row's own pending delivery, whose hold the gate logged and does not log again",
 	"turnRepoint":           built,
 	"loggedHold":            built,
-	"refreshHold":           built,
 	"reregistering":         built,
 	"busyTurn":              built,
 	"turnsDelivery":         built,

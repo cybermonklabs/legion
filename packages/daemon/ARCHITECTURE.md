@@ -177,13 +177,23 @@ A fact passes through one pipeline:
 - `worker_silence_minutes` makes the daemon send the silent agent no task.
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
   So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
-  That relaunch waits, as every stale-plugin refresh but the project controller's does, while the session reports background work running or has reported nothing.
+  That relaunch waits, as every stale-plugin refresh but the project controller's does, while a foreground turn or generation-matched acknowledged background work runs.
+  Missing, stale or unreadable store-owned activity holds replacement too, including the final read at a paced wake.
+  A matching-generation shim hello can end a restored foreground turn, but does not establish that background work ended.
+  The same activity admission rule still protects that work before any eligible relaunch.
+  A hold keeps the pending task, session and generation, consumes no refresh credit and charges no launch failure.
+  Ordinary hold diagnostics are deduplicated by hold and generation.
+  A fresh matching zero-work report removes the background hold when no turn runs, without posting an eager refresh.
+  The pending refresh follows the existing boot, sweep or task path and pacing, or retries when a turn it awaited ends.
+  The sweep also refreshes eligible idle claims with no task owed.
   At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
   The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses the first registration of a session whose launch installs a plugin other than the daemon's, and refuses its re-registration only where no hold stands.
   An `owner-step` notice is an Envoy notice and carries no floor.
-  `worker_silence_minutes` bounds only the controller tick's `silent` list and the stalled-tree measure; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on and how long a held stale-plugin refresh lasts before the daemon tells the held role's owner.
-  A held refresh's acceptance, terminal fallback, copy creation and publication share one persistent telling identity, independent of an attempt's row or send key.
-  A recorded acceptance prevents a later fallback, and a terminal fallback prevents later copies from delivering or being recreated.
+  `worker_silence_minutes` bounds only the controller tick's `silent` list and the stalled-tree measure.
+  `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
+  A held refresh produces no dedicated notice, issue message, alert or telling log, and has no telling timer or stored told state.
+  Held re-registration keeps the normal 200 body, and readiness and accepted activity keep exactly empty 204 responses.
+  Authentication, session, body and authenticated-generation checks still apply, and unrelated routes keep their stale-contract refusals.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.

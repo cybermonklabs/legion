@@ -1873,45 +1873,38 @@ A name in no row of this table is the pane's as the daemon holds it.
   be lost. The old session's transcript stays in the session store. A session that never finished
   a turn, the controller's first or a fresh one, is not replaced: the keeper retries it with its
   waits, and one Error line says so and names, as `oldSession`, the session a fresh one replaced.
-- **A pane on an older plugin contract is relaunched onto the current one.** A pane whose plugin
-  registered a daemon API contract other than the daemon's own, as every running pane has once the
-  daemon moves to a release with a new contract, is relaunched onto the host's `pi-legion`, or a
-  Claude Code pane onto what `LEGION_CLAUDE_PLUGIN_DIR` holds
-  (`docs/kubernetes/contract-discipline.md`). The controller's pane is relaunched at once,
-  mid-turn, and a background job the controller runs ends with it. A worker's pane is
-  relaunched only once no turn runs and the last
-  activity report its plugin sent since its last turn began names no background work running (an
-  async job, a subagent, a Claude Code background task). A worker's pane out of a turn that waits
-  for such a report logs `supervise: the process speaks another plugin contract; its relaunch waits
-  for the work its process reported`, with `hold=` naming why, once for each change of hold or
-  generation, and its plugin's ready and activity reports are served meanwhile. Its next task is
-  held with it, since a stale claim is handed no task, and a hold for running work
-  (`hold=background`) has no bound while that work runs. Past `worker_background_hours` (four hours
-  by default), a hold of any `hold=` is told once for each launch to the architect that owns the
-  issue, in a `refresh-held` notice that names the task that waits and the acts that end the hold,
-  and the hold goes on.
-  Where that architect cannot take the notice, the daemon writes it on the issue as a Dispatch
-  message and the alert route gets one `refresh-held-alert`, with the operator's commands that end
-  the hold.
-  The project's controller gets no copy.
-  A daemon without the workflow writes each telling once in its log
-  ([Troubleshooting](site/src/content/docs/legion/troubleshooting.md#a-tree-does-not-move-after-a-restart)).
-  The relaunch follows within a minute, plus the pacing's wait, after a report that names no work
-  running. A pane that has sent no report (`hold=unreported`), such as a Claude Code pane that has
-  run no turn, waits until it reports.
-  A named claim, such as `implementer-2`, whose process runs a plugin from before the plugins
-  reported under their own registered claim, stays `unreported` while that process runs: its
-  plugin sends each report under its role's claim token, which the daemon refuses at
-  authentication (`api: refused a session activity report`). Its relaunch waits for the remedy
-  below, and its telling past `worker_background_hours` names a refusal of each report as one
-  possible cause.
+- **A pane on an older plugin contract is relaunched onto the current one.**
+  A pane whose plugin registered another daemon API contract is relaunched onto the host's `pi-legion`.
+  A Claude Code pane uses what `LEGION_CLAUDE_PLUGIN_DIR` holds (`docs/kubernetes/contract-discipline.md`).
+  The controller's pane is relaunched at once, mid-turn, and a background job the controller runs ends with it.
+  Every other role keeps its foreground turn and generation-matched acknowledged background work.
+  Replacement requires a current store-owned activity report, dated since the last turn began, that names no running work.
+  Missing, stale or unreadable activity holds the replacement.
+  The daemon rechecks at the replacement boundary, including a paced wake.
+  A pane outside a turn that waits for a report logs `supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported`.
+  Its `hold=` names why, once for each change of hold or generation ([Troubleshooting](site/src/content/docs/legion/troubleshooting.md#a-tree-does-not-move-after-a-restart)).
+  Its next task stays owed and is not sent to the old process.
+  The hold changes no session or generation, consumes no refresh credit and charges no launch failure.
+  The old plugin can re-register with the normal 200 response and send readiness and activity reports with exactly empty 204 responses.
+  Authentication, session, generation and body checks still apply.
+  A fresh matching zero-work report removes the background hold when no turn runs.
+  The report stores that state without posting an eager refresh.
+  The pending refresh follows the existing boot, sweep or task path, or retries when a turn it awaited ends.
+  The sweep also refreshes eligible idle claims with no task owed.
+  The minute sweep and pacing determine when an eligible relaunch proceeds.
+  A held refresh produces no dedicated notice, issue message, alert or telling log.
+  `worker_background_hours` controls only the controller tick's listing of long-running background work, not a refresh deadline.
+  A pane that has sent no report (`hold=unreported`), such as a Claude Code pane that has run no turn, waits until it reports.
+  A named claim, such as `implementer-2`, can run a plugin that reports under its role's claim token instead of its registered claim.
+  The daemon refuses those reports at authentication (`api: refused a session activity report`), so that process stays `unreported`.
+  Its relaunch waits for the remedy below.
   Every launch onto the current plugin reports under its own claim.
   Where a `background` or an `unreported` wait does not end, such as for a forgotten dev server or
   a hung subagent, end the work in that session.
   Outside a turn, `legion claims retry --claim <claim> --fresh-session` ends the old session and
   launches a fresh one on the current plugin.
-  For a role other than a tree's root architect, `legion claims stop --claim <claim>` ends its
-  process and the job with it; `legion claims retry --claim <claim>` starts it again.
+  `legion claims stop --claim <claim>` ends its process and the job with it.
+  `legion claims retry --claim <claim>` starts it again.
   A job that a turn starts after the turn's last report of no running work, and that no report
   names before the turn ends, is not waited for.
 

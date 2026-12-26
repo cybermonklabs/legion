@@ -352,7 +352,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the controller's tick lists as silent a worker whose session has reported background work running in every report since it began, or before the daemon tells the held role's owner of a held stale-plugin refresh. A report that nothing runs ends the count of background work. The telling does not release the hold. Decimals are allowed.",
+			Description: "Hours before the controller's tick lists as silent a worker whose session has reported background work running in every report since it began. A report that nothing runs ends that count. Decimals are allowed.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{

@@ -66,17 +66,6 @@ func rowReads(t *testing.T, h *harness, token claim.Token, generation uint64, wa
 	}
 }
 
-// An old plugin whose refresh is held for the work its process reported keeps every call it makes
-// between turns: its activity report is answered 204 and recorded on the claim's row, its ready
-// is answered 204, its re-registration through the registration route is answered 200 with a
-// secret, and the boot ready that follows that registration is answered 204. A 4xx answer to the
-// boot's registration or ready stops the plugin's process (pi-shared's bootLegionClaim), and
-// with it the work the hold keeps, so no answer here is the stale refusal or a 409, and the daemon
-// writes no stale refusal line. The re-registration relaunches nothing: the work still runs.
-//
-// The report of running work raises nothing, since that work holds the refresh. A later report
-// that nothing runs any more raises exactly one refresh of the claim, with the trigger
-// `activity`, before its 204, so the owed refresh is raised now rather than at the next sweep.
 func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld(t *testing.T) {
 	h := newDrainHarness(t)
 	worker := staleIdleWorker(t, h)
@@ -91,15 +80,16 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 				what, recorder.Code, recorder.Body, status)
 			return false
 		}
+		if status == http.StatusNoContent && recorder.Body.Len() != 0 {
+			t.Errorf("%s answered 204 with body %q, want an empty body", what, recorder.Body.String())
+			return false
+		}
 		return true
 	}
 
 	running := runningJob(time.Now().Add(-time.Minute))
 	if served("the activity report naming a running async job", worker.reportOver(worker.secret, running), http.StatusNoContent) {
 		rowReads(t, h, worker.token, generation, running, "after the report of the running job")
-	}
-	if raises := *h.raised; len(raises) != 0 {
-		t.Errorf("the report of running work raised %+v, want nothing: that work holds the refresh", raises)
 	}
 
 	served("the ready", h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
@@ -124,10 +114,6 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 		if served("the report that nothing runs any more", worker.reportOver(registered.Secret, settled), http.StatusNoContent) {
 			rowReads(t, h, worker.token, generation, settled, "after the report that nothing runs")
 		}
-		raises := *h.raised
-		if want := []raisedRefresh{{token: worker.token, trigger: "activity"}}; !slices.Equal(raises, want) {
-			t.Errorf("the settled report of an idle stale claim raised %+v, want exactly %+v", raises, want)
-		}
 	}
 
 	if c := h.stored(worker.token); c.Generation != generation {
@@ -141,12 +127,7 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 	}
 }
 
-// The settled report of a stale claim in a turn raises its refresh too, as the one in no turn
-// does: the route reads nothing of the claim's turn after the machine's decision, and the machine
-// holds the refresh it is posted for that turn's end (supervise's holdStaleRelaunch). The report
-// of running work in the same turn raises nothing. Neither report takes the claim out of its turn
-// or relaunches its process.
-func TestASettledReportOfAStaleClaimInATurnRaisesItsRefreshToo(t *testing.T) {
+func TestASettledReportOfAStaleClaimInATurnStoresItsActivityWithoutRefreshing(t *testing.T) {
 	h := newDrainHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -162,18 +143,12 @@ func TestASettledReportOfAStaleClaimInATurnRaisesItsRefreshToo(t *testing.T) {
 	if recorder := worker.reportOver(worker.secret, running); recorder.Code != http.StatusNoContent {
 		t.Fatalf("the report of a running job in the turn = %d %s, want 204", recorder.Code, recorder.Body)
 	}
-	if raises := *h.raised; len(raises) != 0 {
-		t.Errorf("the report of running work in the turn raised %+v, want nothing: that work holds the refresh", raises)
-	}
 
 	settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}
 	if recorder := worker.reportOver(worker.secret, settled); recorder.Code != http.StatusNoContent {
 		t.Fatalf("the report that nothing runs, sent in the turn = %d %s, want 204", recorder.Code, recorder.Body)
 	}
 	rowReads(t, h, worker.token, c.Generation, settled, "after the report that nothing runs, sent in the turn")
-	if raises, want := *h.raised, []raisedRefresh{{token: worker.token, trigger: "activity"}}; !slices.Equal(raises, want) {
-		t.Errorf("the settled report of a stale claim in a turn raised %+v, want exactly %+v", raises, want)
-	}
 	if after := h.stored(worker.token); after.State != supervise.StateWorking || after.Generation != c.Generation {
 		t.Errorf("the claim is %s at generation %d after the reports, want it still in its turn at generation %d",
 			after.State, after.Generation, c.Generation)
@@ -183,18 +158,6 @@ func TestASettledReportOfAStaleClaimInATurnRaisesItsRefreshToo(t *testing.T) {
 	}
 }
 
-// A stale claim's activity report keeps the fences every report has, and one it gains: a wrong
-// secret and a session other than the claim's are refused 403 claim.InvalidSecret and write
-// nothing; a body the route cannot decode is refused 400 naming the field, as anyone's is, and
-// not the stale refusal; a report dated ahead of the daemon is written at its receipt; a report
-// older than the one the row holds is answered 204 and changes nothing; a report of the same
-// instant as the one the row holds is written, the last arrival winning as it does for any
-// claim; and a report sent with the secret of the launch the claim has left is refused 403 and
-// writes nothing onto the launch that replaced it. That old secret fails the route's own secret
-// check first (authenticated), since the claim holds the new launch's capability by then; the
-// machine's fence of a report by its generation and its session, which the route's check cannot
-// reach, has its own test (supervise's
-// TestTheMachineFencesAnActivityReportByItsLaunchAndItsSession).
 func TestAStaleClaimsActivityKeepsItsFences(t *testing.T) {
 	ctx := context.Background()
 	h := newDrainHarness(t)
@@ -280,15 +243,6 @@ type staleCredentialRow struct {
 	coded bool
 }
 
-// Every route of the API's table refuses an idle stale claim's call, but for
-// the routes skipped by name here: the drain (claims/register, claims/ready and claims/activity),
-// claims/ready-for-update, which no stale refusal guards by design (api/update.go: the update
-// round serves a stale claim), children/park and phase/retry, which answer 410 to every caller
-// (removedChildRoute, removedRetryRoute), the state reads, which admit a claim's credential with no stale rule
-// (stateReader), and the routes no claim credential authenticates. A route that is neither
-// skipped nor refusing fails by name, and so does a route added to the table later that has no
-// row here. The secret form of claims/turn-outcome is the one walked; its boot-token form names a
-// launch's boot token, which no stale claim's secret is.
 func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 	h := newHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -438,21 +392,6 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 	}
 }
 
-// A stale claim's activity report that reaches the daemon while the claim's machine is in the
-// middle of a decision waits for that decision and is recorded once it ends: the report goes
-// through the machine (supervise.RequestActivity), so it is decided after the decision the
-// machine is in, never beside it. A client that gave up while it waited sends the report again,
-// and that report is recorded.
-//
-// The decision is a closed stream's (supervise.StreamClosed), held inside the probe it makes of
-// the claim's process (fake.Runtime.HoldProbe) until the test lets it go; the probe finds the
-// process running, so the claim stays at its launch. The test lets it go only once the route has
-// asked for the claim's machine (testSupervisor.beforeMachine), past which every step it takes
-// waits for that machine: its authentication reads the claim (supervise.Machine.Claim), which waits
-// out the decision in flight, before the report is handed to the machine. Each write the claim's
-// machine makes of the report is recorded with the event the machine was deciding at that moment
-// (machineActivityWrites): a write beside the held decision, one outside any decision of the
-// machine's, or one the route makes without the machine, fails here.
 func TestAStaleClaimsReportBehindADecisionIsRecorded(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

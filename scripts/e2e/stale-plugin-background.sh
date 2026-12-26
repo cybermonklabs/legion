@@ -289,6 +289,33 @@ stale_plugin_migrations "$root" "$old_rev" "$old_migrations" ||
 old_migration_files=("$old_migrations"/*.up.sql)
 echo "old side store migrations: ${#old_migration_files[@]} from $old_rev, the newest ${old_migration_files[-1]##*/}" >>"$bindings"
 note "the old side's ${#old_migration_files[@]} store migrations, the newest ${old_migration_files[-1]##*/}"
+old_reader_root=${old_root:-}
+if [ -z "$old_reader_root" ]; then
+  old_reader_root=$setup_dir/old-reader-source
+  archive_tree "$old_rev" "$old_reader_root"
+fi
+[ -d "$old_reader_root/node_modules" ] ||
+  (cd "$old_reader_root" && bun install --frozen-lockfile) >"$evidence_dir/reader-install.log" 2>&1 ||
+  fail "installing the exact old reader's dependencies failed; see $evidence_dir/reader-install.log"
+old_reader=$setup_dir/old-daemon-client.mjs
+(
+  cd "$old_reader_root" &&
+    bun build packages/pi-shared/src/daemon-client.ts --target bun --format esm --outfile "$old_reader" --metafile="$evidence_dir/old-reader-metafile.json"
+) >"$evidence_dir/reader-build.log" 2>&1 ||
+  fail "building the old commit $old_rev's unchanged normal daemon reader failed; see $evidence_dir/reader-build.log"
+cp "$old_reader" "$evidence_dir/old-daemon-client.mjs"
+echo "old normal reader: commit $old_rev entry packages/pi-shared/src/daemon-client.ts sha256 $(sha256sum "$old_reader_root/packages/pi-shared/src/daemon-client.ts" | awk '{print $1}'); built module sha256 $(sha256sum "$old_reader" | awk '{print $1}')" >>"$bindings"
+echo "old normal reader compiler: bun $(bun --version); plugin contract bound by preflight below" >>"$bindings"
+(
+  cd "$old_reader_root" &&
+    jq -r '.inputs | keys[]' "$evidence_dir/old-reader-metafile.json" |
+    while IFS= read -r input; do
+      [ -f "$input" ] || { echo "unreadable reader dependency $input" >&2; exit 1; }
+      sha256sum "$input"
+    done
+) >"$evidence_dir/old-reader-inputs.sha256" ||
+  fail "hashing the old normal reader's exact dependency inputs failed"
+sha256sum "$evidence_dir/old-reader-inputs.sha256" >>"$bindings"
 pass
 
 begin profiles
@@ -365,6 +392,7 @@ else
   build_daemon_driver "$driver_bin" "$stamp" || fail "the driver did not build"
   note "built the driver from $root/packages/daemon with -tags e2e${stamp:+ and the stamp $stamp}"
 fi
+echo "driver $driver_bin sha256 $(sha256sum "$driver_bin" | awk '{print $1}')" >>"$bindings"
 pass
 
 run_proof() {
@@ -379,7 +407,7 @@ run_proof() {
     set -e
     export STALE_PLUGIN_OLD_LEGION=$old_legion STALE_PLUGIN_FIXED_LEGION=$legion \
       STALE_PLUGIN_OLD_CONTRACT=$old_contract STALE_PLUGIN_FIXED_CONTRACT=$fixed_contract \
-      STALE_PLUGIN_OMP_HOME=$setup_dir/omp-home-$run STALE_PLUGIN_HOST_BUNDLES=$plugins/old \
+      STALE_PLUGIN_OMP_HOME=$setup_dir/omp-home-$run STALE_PLUGIN_HOST_BUNDLES=$plugins/old STALE_PLUGIN_OLD_READER=$old_reader \
       STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR=$dir STALE_PLUGIN_OLD_MIGRATIONS=$old_migrations
     live_daemon_proof "stale plugin background $run" "stale-plugin-background-$run" "$test" "$dir" "$timeout" "$driver_bin"
   )

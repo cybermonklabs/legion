@@ -1,10 +1,5 @@
 //go:build e2e
 
-// The checks of stale_plugin_background_live_test.go's two runs, each a method its test calls
-// through step, in the order the tests call them: the main run's Oh My Pi and tmux part and its
-// host part, and the failed-read run's four. The main run's limit case is
-// stale_plugin_background_limit_live_test.go's, and every main-run check before it waits on pass
-// lines through awaitPassesInTime.
 package daemon
 
 import (
@@ -102,7 +97,7 @@ func (r *staleBackgroundLive) controllerRelaunch() {
 
 func (r *staleBackgroundLive) missingReport() {
 	m := r.byName["M"]
-	r.awaitPassesInTime(r.holdMark, 2)
+	r.awaitPasses(r.holdMark, 2)
 	if now := r.row(m.token); now.Generation != r.before[m.token].Generation {
 		r.fail("M was relaunched with no report: generation %d, was %d", now.Generation, r.before[m.token].Generation)
 	}
@@ -111,11 +106,20 @@ func (r *staleBackgroundLive) missingReport() {
 
 func (r *staleBackgroundLive) pacedTake() {
 	d := r.byName["D"]
+	rw := r.byName["R"]
+	r.paceHeld = r.workers.hold(turnHolding(rw.marker))
+	r.flag(rw.child)
+	r.awaitMarker(rw.child)
+	r.paceHeld.await(&r.liveAgentProof, "R0's result turn before D consumes the pacing credit", time.Minute)
 	watch := r.watchLifecycle(d, d.child)
 	r.flag(d.child)
 	marked := r.awaitMarker(d.child)
 	seen := watch.await(r, staleRelaunchWithin)
 	r.boundToMarker(d.token, seen, marked)
+	r.awaitLogFrom("R's sweep refresh held for its foreground turn", 0, staleSweepWithin, func(line loggedRecord) bool {
+		return line.Attrs["claim"] == string(rw.token) && line.Attrs["trigger"] == "sweep" &&
+			strings.Contains(line.Message, "relaunch waits for the agent's turn to end")
+	})
 	r.pass("D0 ended at %s; D's old Oh My Pi was first read gone at %s and its row at generation %d at %s",
 		marked.Format(time.RFC3339Nano), seen.firstGone.Format(time.RFC3339Nano), seen.oldGeneration+1, seen.firstNew.Format(time.RFC3339Nano))
 }
@@ -125,8 +129,7 @@ func (r *staleBackgroundLive) pacedPark() {
 	r.awaitRegistered(d.token, r.before[d.token].Generation+1)
 	r.raceChild = r.newChild("R")
 	r.rWatch = r.watchLifecycle(rw, rw.child, r.raceChild)
-	r.flag(rw.child)
-	r.awaitMarker(rw.child)
+	r.paceHeld.let()
 	var parked api.WakeWaiting
 	r.await("R's plugin-refresh wake to park", staleSweepWithin, func() bool {
 		if now := r.row(rw.token); now.Generation != r.before[rw.token].Generation {
@@ -212,7 +215,7 @@ func (r *staleBackgroundLive) raceChildAlive() {
 
 func (r *staleBackgroundLive) sweepHold() {
 	w := r.byName["W"]
-	r.awaitPassesInTime(r.holdMark, 2)
+	r.awaitPasses(r.holdMark, 2)
 	if now := r.row(w.token); now.Generation != r.before[w.token].Generation {
 		r.fail("W was relaunched: generation %d, was %d", now.Generation, r.before[w.token].Generation)
 	}
@@ -235,7 +238,7 @@ func (r *staleBackgroundLive) refreshOnce(w *staleWorker, child *staleChild, wat
 	if now.LaunchFailures != was.LaunchFailures {
 		r.fail("%s's launch_failures moved from %d to %d", w.token, was.LaunchFailures, now.LaunchFailures)
 	}
-	r.awaitPassesInTime(r.daemon.count(), 2)
+	r.awaitPasses(r.daemon.count(), 2)
 	if after := r.row(w.token); after.Generation != was.Generation+1 {
 		r.fail("%s was relaunched again: generation %d", w.token, after.Generation)
 	}
@@ -281,6 +284,15 @@ func (r *staleBackgroundLive) hostRegister() {
 	env, workspace := r.paneEnvironment(h, was)
 	r.host = r.startHost(env, workspace, r.claim(h.token))
 	answer := r.host.call(r, map[string]any{"op": "start"})
+	normal, ok := answer["normalReader"].(map[string]any)
+	if !ok {
+		r.fail("normal-old-reader-result: registration/readiness produced no completed reader result")
+	}
+	r.requireNormalReader(normal["register"], true)
+	r.requireNormalReader(normal["ready"], true)
+	if failures, ok := answer["failures"].([]any); ok && len(failures) != 0 {
+		r.fail("the actual old bundle's session_start failed: %v", failures)
+	}
 	register, ready := statusOf(answer, "register"), statusOf(answer, "ready")
 	if register != http.StatusOK || ready != http.StatusNoContent {
 		r.fail("the bundles' register was answered %d and their ready %d; want 200 and 204", register, ready)
@@ -307,6 +319,8 @@ func (r *staleBackgroundLive) hostActivity() {
 	r.awaitChildRunning(h2, time.Minute)
 	sent := time.Now()
 	answer := r.host.call(r, map[string]any{"op": "report"})
+	r.requireNormalReader(answer["normalReader"], true)
+	r.requireNormalReader(answer["normalReaderFresh"], true)
 	if status := statusOf(answer, ""); status != http.StatusNoContent {
 		r.fail("the bundle's report naming H2 was answered %d %v; want 204", status, answer["code"])
 	}
@@ -382,20 +396,32 @@ func (r *staleBackgroundLive) hostRefreshOnce() {
 		now := r.row(h.token)
 		return now.LastTurnStart != nil && now.LastTurnStart.After(h1)
 	})
-	r.awaitIdle(h.token, staleReportWithin)
+	r.await("H's pane turn after H1 to end while its task remains owed", staleReportWithin, func() bool {
+		row := r.row(h.token)
+		return row.State == string(supervise.StateIdle) || row.State == string(supervise.StateReady)
+	})
 	if now := r.row(h.token); !now.ActivityBackground || !sameTime(now.ActivityAt, was.ActivityAt) || now.Generation != was.Generation {
 		r.fail("the pane's report after H1, made with its replaced secret, reached H's row: was %s, now %s", was.describe(), now.describe())
 	}
 	r.flag(r.host.h2)
 	h2 := r.awaitMarker(r.host.h2)
-	if status := statusOf(r.host.call(r, map[string]any{"op": "report"}), ""); status != http.StatusNoContent {
+	settled := r.host.call(r, map[string]any{"op": "report"})
+	r.requireNormalReader(settled["normalReader"], true)
+	if status := statusOf(settled, ""); status != http.StatusNoContent {
 		r.fail("the host's settled report was answered %d; want 204", status)
 	}
 	seen := watch.await(r, staleRelaunchWithin)
 	r.boundToMarker(h.token, seen, h1)
 	r.boundToMarker(h.token, seen, h2)
 	now := r.awaitRegistered(h.token, was.Generation+1)
-	r.awaitPassesInTime(r.daemon.count(), 1)
+	r.await("H's refused waiting task to reach the current-contract replacement once", paneReady, func() bool {
+		return len(r.workers.promptsCarrying(r.host.refusedTaskMarker)) > 0
+	})
+	r.awaitIdle(h.token, staleReportWithin)
+	if served := r.workers.promptsCarrying(r.host.refusedTaskMarker); len(served) != 1 {
+		r.fail("H's waiting task %s ran %d times on replacement, want 1", r.host.refusedTask, len(served))
+	}
+	r.awaitPasses(r.daemon.count(), 1)
 	if after := r.row(h.token); after.Generation != was.Generation+1 {
 		r.fail("H was relaunched again: generation %d", after.Generation)
 	}

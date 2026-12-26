@@ -34,9 +34,6 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		if !s.storeStaleActivity(w, r, m, held.Generation, req) {
 			return
 		}
-		if !req.Activity.BackgroundWork.Running && s.raiseStaleRefresh != nil {
-			s.raiseStaleRefresh(r.Context(), req.ClaimToken, "activity")
-		}
 	} else if !s.storeActivity(w, r, held.Generation, req) {
 		return
 	}

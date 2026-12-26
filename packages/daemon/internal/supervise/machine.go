@@ -305,10 +305,8 @@ func (c Claim) ProjectReleased() bool {
 
 type ClaimView struct {
 	Claim
-	Stopping              bool
-	WakeWaiting           *WakeWaiting
-	RefreshHold           RefreshHold
-	RefreshHoldGeneration uint64
+	Stopping    bool
+	WakeWaiting *WakeWaiting
 }
 
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
@@ -402,7 +400,6 @@ type Deps struct {
 	DeliveryHoldEnds        func(c Claim, source string)
 	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
-	RefreshHeld             func(ctx context.Context, c Claim, held RefreshHeld)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
@@ -581,7 +578,6 @@ type Machine struct {
 	floorHeld             string
 	turnRepoint           *runtime.Observation
 	loggedHold            loggedHold
-	refreshHold           loggedHold
 	reregistering         bool
 	busyTurn              bool
 	turnsDelivery         string
@@ -729,7 +725,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
-	m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
+	m.loggedHold = loggedHold{}
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -1387,21 +1383,11 @@ func (m *Machine) publish() {
 	} else if m.waitsOutLaunchFailures() {
 		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
 	}
-	if m.refreshHoldStands() {
-		view.RefreshHold, view.RefreshHoldGeneration = m.refreshHold.hold, m.refreshHold.generation
-	}
 	if a, watching := m.timers[TimerRegistration]; watching && m.claim.Locator != nil {
 		view.registration, view.watching = RegistrationWatch{Claim: m.claim.Token, Incarnation: m.claim.Locator.Incarnation,
 			Deadline: a.due, LaunchFailureLimit: m.deps.Limits.LaunchFailures}, true
 	}
 	m.view.Store(view)
-}
-
-func (m *Machine) refreshHoldStands() bool {
-	h := m.refreshHold
-	return h.hold != HoldNone && h.generation == m.claim.Generation &&
-		m.claim.PluginContract != m.deps.PluginContract && HoldsCapability(m.claim.State) &&
-		(h.hold != HoldTurn || m.claim.State == StateWorking)
 }
 
 func (m *Machine) pacedWake() *wake {
@@ -3018,7 +3004,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if p := m.claim.Pending; p != nil && m.copyTurnNews(p) {
 		m.unsaved = true
 	}
-	m.staleRelaunch, m.turnRepoint, m.loggedHold, m.refreshHold = nil, nil, loggedHold{}, loggedHold{}
+	m.staleRelaunch, m.turnRepoint, m.loggedHold = nil, nil, loggedHold{}
 	m.busyTurn = false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil

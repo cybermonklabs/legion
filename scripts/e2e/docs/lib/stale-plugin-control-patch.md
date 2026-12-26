@@ -26,4 +26,5 @@ It refuses:
 git runs at `/`, outside any repository.
 Run in a subdirectory of one, `git apply` leaves out of `--numstat` and `--summary` every path outside that directory and answers 0, so a caller there would read a patch of the daemon as one that changes no file, and miss a rename.
 
-[`stale-plugin-background.sh`](../stale-plugin-background.md#for-the-control-arms) reads it of its `--control-patch` in its argument check, and [`stale-plugin-background-controls.sh`](../stale-plugin-background-controls.md#the-control-patches) and [`stale-plugin-background-limit-controls.sh`](../stale-plugin-background-limit-controls.md#the-control-patches) of each arm's patch in their `inputs` check, before anything is built.
+[`stale-plugin-background.sh`](../stale-plugin-background.md#for-the-control-arms) reads it of its `--control-patch` in its argument check.
+[`stale-plugin-background-controls.sh`](../stale-plugin-background-controls.md#the-control-patches) reads each arm's patch in its `inputs` check, before anything is built.

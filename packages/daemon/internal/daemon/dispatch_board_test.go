@@ -423,12 +423,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.serveResults(key, req, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
 		b.takeCloseWait(key, req, w)
-	case req.Method == http.MethodPost && key != "" &&
-		(path == "/api/v1/issues/"+key+"/comments" || path == "/api/v1/issues/"+key+"/messages"):
+	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/comments":
 		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
-		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, strings.HasSuffix(path, "/messages"), w)
+		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/status-writes":
 		b.takeStatusWrite(key, true, req, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
@@ -974,20 +973,13 @@ func (b *liveDispatch) decode(req *http.Request, w http.ResponseWriter) string {
 	return write.Body
 }
 
-func (b *liveDispatch) record(write liveDispatchWrite, message bool, w http.ResponseWriter) {
+func (b *liveDispatch) record(write liveDispatchWrite, w http.ResponseWriter) {
 	b.mu.Lock()
 	b.posted = append(b.posted, write)
 	if _, held := b.issues[write.Issue]; held {
-		actor := map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)}
-		if message {
-			id := fmt.Sprintf("message-%s-%d", write.Issue, len(b.posted))
-			b.appendEvent(write.Issue, "message.created", actor,
-				func() map[string]any { return map[string]any{"id": id, "body": write.Body} })
-		} else {
-			id := fmt.Sprintf("comment-%s-%d", write.Issue, len(b.posted))
-			b.appendEvent(write.Issue, "comment.created", actor,
-				func() map[string]any { return map[string]any{"id": id, "issue_key": write.Issue, "body": write.Body} })
-		}
+		id := fmt.Sprintf("comment-%s-%d", write.Issue, len(b.posted))
+		b.appendEvent(write.Issue, "comment.created", map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)},
+			func() map[string]any { return map[string]any{"id": id, "issue_key": write.Issue, "body": write.Body} })
 	}
 	b.mu.Unlock()
 	_, _ = io.WriteString(w, `{}`)

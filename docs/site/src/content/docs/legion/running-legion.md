@@ -2673,31 +2673,11 @@ Closing the terminal leaves the project without one, and the daemon logs
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
 A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
 of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
-`session-store-fault`, `worker-stalled`, `stall-stopped`, or `refresh-held-alert` notice has the
-key `outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
+`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
+`outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
 microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
 number the old store used, and the created_at gives each of its alerts a line of its own on the
 same day.
-
-A `refresh-held-alert` tells of a stale-plugin refresh held past `worker_background_hours` whose
-telling's delivery to its owner architect ends undelivered.
-At each such ending the daemon writes the telling on the held role's issue as a Dispatch message,
-and queues one alert.
-The project's controller gets no copy.
-The alert's `role` is the held role, its `issue` the held role's issue, and its detail the time
-the hold began, in RFC 3339.
-Its `text`, like the message, holds the telling, then why the owner architect did not take it,
-then the operator's commands that end the hold.
-Outside a turn, `legion claims retry --claim <claim> --fresh-session` starts a fresh session.
-For a role other than a tree's root architect, it also offers `legion claims stop --claim <claim>`.
-For a role held on an issue of another project, the daemon writes no message and queues the alert
-alone, under its own project key: the alert's `issue` is that key, and its detail is the time the
-hold began, then the held issue (`<time>, issue <held issue>`).
-The message and the alert do not wait for each other.
-A daemon without the workflow (no `dispatch_url`) queues no alert: it writes each telling once as
-a line of its log, with the operator's commands as the acts that end the hold.
-Read the message on the held role's issue, or the alert's `text` where no message is written, and
-end the hold with the operator's commands it names.
 
 A `terminal-fact-failed` alert is a claim's ready or failure that the daemon could not apply, and a
 `launch-fact-failed` alert is a claim's launch fact that it could not apply, live or in the boot's
@@ -2743,9 +2723,7 @@ line's text, `Legion daemon of <KEY>: ` and the summary; `url`, the alert's own 
 one (a failed watched run's GitHub URL), else this part of this page; `program`,
 `Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`,
 `<kind> on <issue>`, then `, role <role>` where the alert names a role, then `: <detail>` where
-named (such as `<owner>/<repo>/<file>` for a watched workflow, or the time the hold began for a
-`refresh-held-alert`, with the held issue where it is another project's); and `instructions`, the
-whole text.
+named (such as `<owner>/<repo>/<file>` for a watched workflow); and `instructions`, the whole text.
 The line names the alert's subject and link; read the whole text in the alert line of the daemon's
 log.
 
@@ -2756,10 +2734,7 @@ that is not a topic's full name stops the daemon at boot, naming the variable;
 to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
 until the intake gives it up and tells the controller
 ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-With the variable unset, alerts reach no one and never the controller, and a `refresh-held-alert`
-reaches only the operator who reads its alert line in the daemon's log: that line is then the
-deployment's telling of the held refresh, and the comment on the held role's issue is still
-written.
+With the variable unset, alerts reach no one and never the controller.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
 The notice's outbox row ends, or the watched run's message is acknowledged, rather than tried again.

@@ -1,71 +1,5 @@
 //go:build e2e
 
-// The live proof that an automatic plugin-contract refresh does not replace a worker's process
-// while the background work that process reported still runs, that the refresh comes once that
-// work ends, that the project controller keeps its immediate refresh, and that an old plugin is
-// served its re-registration, its ready and its activity reports while its refresh waits.
-// scripts/e2e/stale-plugin-background.sh builds the two daemons (the old side and the fixed side)
-// with .github/scripts/release-build-legion.sh, packs and installs each side's two plugins into
-// the Oh My Pi profiles `old` and `new`, checks the two contracts, and then builds this driver, or
-// takes the one its caller built (STALE_PLUGIN_BACKGROUND_DRIVER), and runs it twice through
-// scripts/e2e/lib/live-daemon-proof.sh, which owns each run's nats-server:
-// TestStalePluginBackgroundLive, the main run, and TestStalePluginActivityReadFaultLive, the
-// failed-read run, whose fixed side carries the fault overlay
-// scripts/e2e/lib/stale-plugin-fault-activity-read.go.txt.
-//
-// Both daemons of a run are external `legion start` processes under the tmux runtime, one after
-// the other, over one legion.yaml but for how each side's build presents itself to Dispatch
-// (writeConfig), one store, one state directory, one TMUX_TMPDIR and one API socket the driver
-// holds from start to end (LEGION_LISTEN_FD, as startBase in delivery_rank_base_live_test.go hands
-// its archived binary). Each daemon gets its own
-// LEGION_OMP_PATH, a wrapper that runs the real Oh My Pi under that side's profile: the tmux server
-// the old daemon forks keeps the old daemon's environment for every later pane, OMP_PROFILE among
-// it, so a profile read from the daemon's environment alone would put the fixed daemon's panes on
-// the old plugin. The old side's wrapper also holds the Oh My Pi start of claim I until the driver
-// creates I's flag, so I's first registration reaches the fixed daemon from the old plugin.
-//
-// The panes are real Oh My Pi processes. Their model is one scripted stand-in for the workers and
-// one for the daemon-launched controller (scriptedStandin, busy_relaunch_live_test.go), whose
-// `async` bash calls start the children: each child is `bash -c` that writes its own pid, waits
-// for a flag file the driver creates, and then writes a marker that holds its finish time. The
-// Envoy listener the daemon and its panes are told is one server, envoyFront
-// (live_agent_proof_test.go), routed by path: the daemon's publishes and role reads go to the
-// noticeListener, and every call of a pane to paneListenerHandler, which answers a registration
-// with the session's own consumer subject, the subject the race's message is published on. The
-// Dispatch the daemon is told is the run's liveDispatch board; a pane's own Dispatch call is
-// answered 404 and logged to dispatch-pane-requests.log, since the board answers the daemon's
-// calls alone. A side on dispatch_token_broker trades its Dispatch token at the package's scratch
-// broker, whose answers to that daemon's whoami and controller publication the board gives
-// (servedBootCall). GitHub is loopbackGitHub (delivery_rank_base_live_test.go) over a bare
-// acme/widgets that holds main and each issue's branch.
-//
-// The main run ends with the limit case (stale_plugin_background_limit_live_test.go): a hold past
-// the run's short `worker_background_hours` tells its owner, once for the hold and once more for a
-// waiting task that no telling named, once it has waited past the limit, and the held work goes on.
-//
-// The proof prints one line `check <name>: pass|fail <detail>` for each check, in the order its
-// test calls them, and stops at the first check that fails: a control arm of
-// scripts/e2e/stale-plugin-background-controls.sh or of
-// scripts/e2e/stale-plugin-background-limit-controls.sh reads which check failed first. A race the
-// pacing did not give (race's or race-report's reading after R's dueAt), or a wait on pass lines
-// before the limit case that ends past the fixed boot plus the limit (awaitPassesInTime), prints
-// `check <name>: void <detail>`, which the script answers with exit 2. Every wait is on a fact — a
-// store row, a log line, a file, a field of the daemon's state or of its claim listing, a publish
-// the listener took — bounded by the wait's own limit; no sleep decides an order.
-//
-// Its evidence, in the directory STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR names: checks.txt (each
-// check's line), old-daemon.log and fixed-daemon.log (each daemon's JSON log), daemon-lines.jsonl
-// (each hold, pass, wake and relaunch line read from them), lifecycle.jsonl (from each child's
-// flag on, every 200 ms read of the claim's row and of the processes bound to that child;
-// watchLifecycle), rows.jsonl (each claim row a check read that differs from that claim's last
-// one there), markers/ (each child's pid file, flag and marker), host-requests.jsonl and host.log
-// (the host's request log and its stderr), dispatch-pane-requests.log, and what takeDown keeps
-// before it ends the panes (keepDiagnostics): model-requests.jsonl and model-rules.jsonl (every
-// request each model stand-in took, and each scripted answer with whether a request took it),
-// sessions/ (every Oh My Pi session file of the run) and panes/ (each tmux pane's screen). The
-// limit case adds tellings.jsonl (each refresh-held notice the listener took, when the driver first
-// read it), pass-waits.jsonl (when each wait on pass lines before it ended), and, where L is
-// relaunched before its child ends, limit-child-observations.jsonl and limit-interrupted-work.jsonl.
 package daemon
 
 import (
@@ -203,21 +137,25 @@ type staleBackgroundLive struct {
 	iFlag           string
 
 	old, fixed          *staleDaemon
+	daemons             []*staleDaemon
 	before              map[claim.Token]staleRow
 	holdMark, faultMark int
 	rDueAt              time.Time
 	raceChild           *staleChild
+	paceHeld            *heldRequest
 	raceOriginal        staleChildIdentity
 	raceHeld            *heldRequest
 	f1Marked            time.Time
 	f1Watch             *replacement
 	rWatch              *replacement
-	limitFrom           time.Time
-	limitTask           *api.DeliveryView
-	laterTask           *api.DeliveryView
-	limitChecks         bool
-	tellings            []staleTelling
-	tellingsRead        int
+	outputs             *staleOutputs
+	alertEnv            []string
+	fixedStarted        time.Time
+	absence             *staleAbsence
+	absenceTask         *api.DeliveryView
+	absenceTaskMarker   string
+	absenceTaskChild    *staleChild
+	absenceTaskHeld     *heldRequest
 
 	current string
 	printed bool
@@ -227,9 +165,7 @@ type staleBackgroundLive struct {
 	rowsWritten map[claim.Token]string
 }
 
-// TestStalePluginBackgroundLive is the main run: the Oh My Pi and tmux part's twelve checks, from
-// boot-hold to initial-registration, the host part's eight, from host-register to no-refusal,
-// and the limit case's five, from limit-child-alive to limit-marker.
+// TestStalePluginBackgroundLive preserves old-plugin work and task custody across an upgrade and restart.
 //
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestStalePluginBackgroundLive(t *testing.T) {
@@ -239,6 +175,7 @@ func TestStalePluginBackgroundLive(t *testing.T) {
 	r.swapDaemons()
 
 	r.step("boot-hold", r.bootHold)
+	r.step("absence-armed", r.armAbsence)
 	r.step("controller-relaunch", r.controllerRelaunch)
 	r.step("missing-report", r.missingReport)
 	r.step("paced-take", r.pacedTake)
@@ -256,22 +193,20 @@ func TestStalePluginBackgroundLive(t *testing.T) {
 
 	r.step("host-register", r.hostRegister)
 	r.step("host-activity", r.hostActivity)
+	r.step("host-reader-controls", r.hostReaderControls)
 	r.step("host-fences", r.hostFences)
 	r.step("host-read-record", r.hostReadRecord)
 	r.step("host-grant-refused", r.hostGrantRefused)
+	r.step("host-task-refused", r.hostTaskRefused)
 	r.step("host-refresh-once", r.hostRefreshOnce)
 	r.step("host-old-generation", r.hostOldGeneration)
 	r.step("no-refusal", r.noRefusal)
 	r.host.close(r)
 
-	r.step("limit-child-alive", r.limitChildAlive)
-	r.step("limit-told", r.limitTold)
-	r.step("limit-told-once", r.limitToldOnce)
-	r.step("limit-later-task", r.limitLaterTask)
-	r.step("limit-marker", func() {
-		l := r.byName["L"]
-		r.refreshOnce(l, l.child, r.watchLifecycle(l, l.child))
-	})
+	r.step("dedicated-output-absent", r.firstAbsenceWindow)
+	r.step("held-daemon-restart", r.restartHeldDaemon)
+	r.step("dedicated-output-absent-after-restart", r.secondAbsenceWindow)
+	r.step("absence-marker-refresh-once", r.finishAbsence)
 }
 
 // TestStalePluginActivityReadFaultLive is the failed-read run: one worker F, child F1, and a fixed
@@ -367,10 +302,11 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 			w.served.let()
 		}
 	}
-	envoy := httptest.NewServer(envoyFront{notices: r.notices})
+	r.outputs = newStaleOutputs(r)
+	envoy := httptest.NewServer(r.outputs.envoy(envoyFront{notices: r.notices}))
 	t.Cleanup(envoy.Close)
 	r.cfg.EnvoyURL = envoy.URL
-	dispatch := httptest.NewServer(&staleDispatchFront{board: r.board, log: filepath.Join(r.evidence, "dispatch-pane-requests.log")})
+	dispatch := httptest.NewServer(&staleDispatchFront{board: r.board, log: filepath.Join(r.evidence, "dispatch-pane-requests.log"), outputs: r.outputs})
 	t.Cleanup(dispatch.Close)
 	r.cfg.DispatchURL = dispatch.URL
 
@@ -378,6 +314,7 @@ func newStaleBackgroundLive(t *testing.T, specs []staleWorkerSpec, fault bool) *
 	overlays := r.writeOverlays()
 	r.writeWrappers(omp)
 	proxy, ca := r.serveGitHub()
+	proxy, ca = r.isolateAlerts(proxy, ca)
 	r.proxyEnv = []string{
 		"HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy, "ALL_PROXY=", "https_proxy=" + proxy, "http_proxy=", "all_proxy=",
 		"NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=", "SSL_CERT_FILE=" + ca, "GIT_SSL_CAINFO=" + ca,
@@ -417,14 +354,13 @@ func (c *staleChild) bashCall() map[string]any {
 func (r *staleBackgroundLive) writeProfiles() {
 	t := r.t
 	var models strings.Builder
-	models.WriteString("# Written by packages/daemon/internal/daemon/stale_plugin_background_live_test.go.\nproviders:\n")
+	models.WriteString("providers:\n")
 	for _, s := range []*scriptedStandin{r.workers, r.controller} {
 		fmt.Fprintf(&models, "  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
 			"    models:\n      - id: %s\n        name: %s\n        contextWindow: 200000\n        maxTokens: 8192\n",
 			s.name, s.url, s.name+standinModelID, s.name)
 	}
-	settings := "# Written by packages/daemon/internal/daemon/stale_plugin_background_live_test.go.\n" +
-		"enabledModels:\n  - " + standinModel(staleWorkerProvider) + "\n  - " + standinModel(staleControllerProvider) + "\n" +
+	settings := "enabledModels:\n  - " + standinModel(staleWorkerProvider) + "\n  - " + standinModel(staleControllerProvider) + "\n" +
 		"startup:\n  setupWizard: false\n"
 	for _, profile := range []string{staleOldProfile, staleNewProfile} {
 		agent := filepath.Join(r.home, ".omp", "profiles", profile, "agent")
@@ -448,7 +384,7 @@ func (r *staleBackgroundLive) writeOverlays() map[string]string {
 		"controller":      filepath.Join(dir, staleControllerProvider+".yml"),
 	}
 	writeProofFile(r.t, overlays["operator"],
-		"# The operator's pane overlay (runtime.tmux.pi_config_files), which every pane names first.\nretry:\n  enabled: false\n")
+		"retry:\n  enabled: false\n")
 	writeRoleOverlay(r.t, overlays["operator-models"], standinModel(staleWorkerProvider))
 	writeRoleOverlay(r.t, overlays["implementer"], standinModel(staleWorkerProvider))
 	writeRoleOverlay(r.t, overlays["controller"], standinModel(staleControllerProvider))
@@ -468,7 +404,7 @@ func (r *staleBackgroundLive) writeWrappers(omp string) {
 				shellQuote(i.issue), shellQuote(r.iFlag))
 		}
 		path := filepath.Join(dir, "omp")
-		body := "#!/bin/sh\n# Written by packages/daemon/internal/daemon/stale_plugin_background_live_test.go.\n" +
+		body := "#!/bin/sh\n" +
 			"OMP_PROFILE=" + profile + "\nexport OMP_PROFILE\n" + hold + "exec " + shellQuote(omp) + " \"$@\"\n"
 		if err := testexec.WriteFile(path, []byte(body), 0o700); err != nil {
 			r.t.Fatal(err)
@@ -533,8 +469,7 @@ func (r *staleBackgroundLive) writeConfig(overlays map[string]string, broker boo
 	if broker {
 		brokerSetting = "dispatch_token_broker: true\n"
 	}
-	body := fmt.Sprintf(`# Written by packages/daemon/internal/daemon/stale_plugin_background_live_test.go.
-project: %s
+	body := fmt.Sprintf(`project: %s
 bind: %s
 port: %d
 daemon_url: %q
@@ -563,7 +498,7 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, r.cfg.Bind, r.cfg.Port, r.cfg.DaemonURL, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile,
-		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, brokerSetting, r.cfg.EnvoyURL, r.cfg.NatsURLs[0], len(r.order), staleSilence.Minutes(), staleLimit.Hours(), r.cfg.Project,
+		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, brokerSetting, r.cfg.EnvoyURL, r.cfg.NatsURLs[0], len(r.order), staleRigSilence.Minutes(), staleRigBackground.Hours(), r.cfg.Project,
 		overlays["operator"], overlays["operator-models"], overlays["implementer"], overlays["controller"], app("implement"), app("review"))
 	name := "legion.yaml"
 	if broker {
@@ -662,6 +597,9 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 		env = append(env, "LEGION_GH_PATH="+gh)
 	}
 	env = append(append(env, r.proxyEnv...), extra...)
+	if side == "fixed" {
+		env = append(env, r.alertEnv...)
+	}
 	if r.broker[side] {
 		env = sharedScratchBroker().withDaemonIdentity(env)
 	}
@@ -681,6 +619,7 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 		t.Fatalf("start the %s daemon: %v", side, err)
 	}
 	go func() { d.err = d.cmd.Wait(); close(d.exited) }()
+	r.daemons = append(r.daemons, d)
 	if side == "old" {
 		r.old = d
 	} else {
@@ -698,26 +637,28 @@ func (r *staleBackgroundLive) startDaemon(side, legion string, extra ...string) 
 	r.note("the %s daemon (%s, profile %s, dispatch_token_broker %t) serves %s", side, legion, profile, r.broker[side], r.cfg.DaemonURL)
 }
 
-func (r *staleBackgroundLive) stopOld() {
+func (r *staleBackgroundLive) stopDaemon(side, legion string, d *staleDaemon) {
 	t := r.t
-	stop := exec.Command(r.oldLegion, "stop", "--config", r.configs["old"])
+	stop := exec.Command(legion, "stop", "--config", r.configs[side])
 	stop.Dir = r.home
-	stop.Env = r.old.env
+	stop.Env = d.env
 	out, err := stop.CombinedOutput()
+	r.appendEvidence("daemon-transitions.jsonl", map[string]any{"at": time.Now(), "side": side, "pid": d.cmd.Process.Pid, "stopOutput": string(out)})
 	if err != nil {
-		t.Fatalf("legion stop of the old daemon: %v\n%s", err, out)
+		t.Fatalf("legion stop of the %s daemon: %v\n%s", side, err, out)
 	}
 	select {
-	case <-r.old.exited:
+	case <-d.exited:
 	case <-time.After(time.Minute):
-		t.Fatalf("the old daemon did not exit within a minute of `legion stop`: %s", strings.TrimSpace(string(out)))
+		t.Fatalf("the %s daemon did not exit within a minute of `legion stop`: %s", side, strings.TrimSpace(string(out)))
 	}
-	r.note("%s; the old daemon exited (%v)", strings.TrimSpace(string(out)), r.old.err)
+	r.note("%s; the %s daemon exited (%v)", strings.TrimSpace(string(out)), side, d.err)
 }
 
 func (r *staleBackgroundLive) takeDown() {
 	r.keepDiagnostics()
-	for _, d := range []*staleDaemon{r.fixed, r.old} {
+	for i := len(r.daemons) - 1; i >= 0; i-- {
+		d := r.daemons[i]
 		if d == nil {
 			continue
 		}
@@ -786,7 +727,7 @@ func (r *staleBackgroundLive) swapDaemons() {
 			t.Fatalf("child %s ended before the old daemon's stop; model-requests.jsonl names the job's end Oh My Pi reported, if any", w.child.name)
 		}
 	}
-	r.stopOld()
+	r.stopDaemon("old", r.oldLegion, r.old)
 	r.before = map[claim.Token]staleRow{}
 	for _, token := range append(r.tokens(), r.controllerToken) {
 		row := r.row(token)
@@ -817,15 +758,12 @@ func (r *staleBackgroundLive) swapDaemons() {
 	if r.faultFile != "" {
 		extra = append(extra, staleFaultFileEnv+"="+r.faultFile)
 	}
-	_, limit := r.byName["L"]
 	r.pinChildren()
-	if limit {
-		r.limitFrom = time.Now()
-	}
+	r.fixedStarted = time.Now()
 	r.startDaemon("fixed", r.fixedLegion, extra...)
 	r.daemon = r.fixed.log
-	if limit {
-		r.queueLimitTask()
+	if _, held := r.byName["L"]; held {
+		r.queueAbsenceTask()
 	}
 }
 
@@ -862,6 +800,9 @@ func (d *daemonLogTap) Write(p []byte) (int, error) {
 			return len(p), nil
 		}
 		d.decode(d.pending[:end])
+		if d.side == "fixed" {
+			d.r.outputs.logLine(d.pending[:end])
+		}
 		d.pending = d.pending[end+1:]
 	}
 }
@@ -884,13 +825,23 @@ func (d *daemonLogTap) decode(line []byte) {
 }
 
 type staleDispatchFront struct {
-	board *liveDispatch
-	log   string
-	mu    sync.Mutex
+	board   *liveDispatch
+	log     string
+	mu      sync.Mutex
+	outputs *staleOutputs
 }
 
 func (f *staleDispatchFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if strings.HasPrefix(req.UserAgent(), "legion-daemon/") {
+		if req.Method != http.MethodGet && req.Method != http.MethodHead {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			f.outputs.keep("issue-message", req.Method+" "+req.URL.Path, string(body), 0)
+		}
 		f.board.ServeHTTP(w, req)
 		return
 	}

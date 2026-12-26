@@ -36,10 +36,9 @@ Whichever arms run, the `inputs` check checks every arm's control patch, and the
 
 It runs by hand from a checkout with what the main script needs, or in an external build Job.
 It runs on a Linux host: the main script builds each side's `legion` for this host's linux target and runs it.
-Give a run of every arm 280 minutes: 1.5 times the expected container runtime of a passing run of the first command above, rounded up to the next five minutes; a run of fewer arms takes less.
-The reference run took 10,409 seconds of container runtime (173 minutes 29 seconds) over ten passing arms, with a script runtime of 10,291 seconds; the budget uses the whole container runtime.
-The reference run seeded no worker L; L, the limit case's role, adds one launch to the old daemon's boot wave of each arm, a minute at one wake a minute, so the expected runtime is 11,009 seconds.
-1.5 times 11,009 seconds is 16,513.5 seconds, 275.2 minutes, rounded up to 280.
+Give a run of every arm 280 minutes.
+An individual `--arm` run needs only its own build, setup and expected-failure path.
+The full positive run's two observation windows are not a required wait for an arm that must fail earlier.
 An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 80-minute deadline is itself no control.
 
 ## The arms
@@ -53,7 +52,7 @@ The arms run in this order.
 | `m-register` | a stale re-registration (`staleRegistration` from `reregister`) reads no hold and is refused and relaunched as before the fix; the wake that relaunch parks still reads the hold | `host-register`: the old bundles' re-registration is answered 409, and the host exits with status 1 |
 | `m-wake` | a parked wake's recheck (`staleReplacementOverturned`) overturns a replacement for a current contract or a turn alone, and reads no activity | `race-child-alive`: R's parked wake replaces R, and the original child R is observed ended before its marker and before teardown, with the interruption witness below |
 | `m-final` | `staleReplacementOverturned` returns false, so nothing overturns a parked replacement at its wake's turn; the lane's decision and the re-registration's hold are kept | `race-child-alive`, with the same observed interruption and witness as `m-wake` |
-| `m-resume` | no refresh owed after a hold is raised: the activity route raises no refresh after a settled report (`api.Options.RaiseStaleRefresh`'s call in `api/activity.go` removed), and the lane's decision relaunches nothing for a claim whose machine once held its replacement (`heldOnce`, a `sync.Map` the change adds to `supervise/plugin.go`), so neither the turn-end retry, the sweep nor the boot pass raises it | `paced-take`: D, held at the boot, is never relaunched after D0's marker |
+| `m-resume` | the lane's decision refuses to relaunch a claim that its machine previously held, so turn-end retry, sweep and boot cannot resume its eligible refresh | `paced-take`: D, held at the boot, is never relaunched after D0's marker |
 | `m-controller` | step 1 of the hold rule, the controller's own claim, is removed from `supervise.claimHold`, which `supervise.ReplacementHold` and the machine's read of it both begin with, so the project controller is held as a worker is | `controller-relaunch`: the controller, in its turn at the fixed daemon's boot, is held for that turn and not relaunched at once |
 | `d-activity` | `claims/activity` (`api/activity.go`) refuses a stale claim again, with the claim routes' 409 (`api.server.refuseIfStaleClaim`) | `host-activity`: the host's report, sent while H is idle, is refused 409 |
 | `d-bypass` | `api.server.staleClaim` answers that no claim is stale, so every route serves an old client; the machine's own reading of `supervise.StaleRefusesCalls` is kept | `host-grant-refused`: the grant `request_backward_move` asks for is minted |
@@ -89,7 +88,7 @@ The main script builds and packs it as it stands (`--fixed-tree`), with `HEAD`'s
 
 Every other arm's fixed side is `HEAD` with the arm's one change applied: its control patch, `scripts/e2e/lib/stale-plugin-control-<arm>.patch`, a unified diff of the repository in `git diff`'s form, of files under `packages/daemon/` alone, renaming and copying none.
 The main script applies it with `git apply` to its `git archive` of `HEAD` (`--control-patch`), and refuses the run with exit 2, naming the patch and git's words, where it does not apply cleanly.
-A patch touches each file its change needs: `m-resume` and `d-generation` touch two, and every other arm one.
+A patch touches only the files its mutation needs.
 Each changed block is marked by a comment that opens `// Control arm <arm>:`, an import's trailing comment among them, and so is each declaration a change adds (the table names each).
 The `inputs` check refuses the run with exit 2 before anything is built, naming the patch and why, where a patch breaks that rule, which [`lib/stale-plugin-control-patch.sh`](./lib/stale-plugin-control-patch.md#libstale-plugin-control-patchsh) holds for this script and the main script both (the fixed side's plugins are packed from the checkout, not from the patched tree, so a hunk anywhere else would never reach the run), and where it does not apply cleanly to `HEAD`'s tree, read into an index of the run's own (`git apply --cached --check`), so the checkout's own index and working tree are neither read nor written.
 A patch that does not apply was made against code `HEAD` has since moved, so the arm cannot be built as its one change.

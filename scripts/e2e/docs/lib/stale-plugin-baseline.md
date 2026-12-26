@@ -1,7 +1,8 @@
 # lib/stale-plugin-baseline.sh
 
-`stale-plugin-background.sh`, `stale-plugin-background-controls.sh` and `stale-plugin-background-limit-controls.sh` source this helper to select the same old commit before building either side, and `stale-plugin-no-install-kind.sh` sources it for its refusal of an explicit older commit and for its older commit's store migrations.
-Both control scripts use that commit for their shared old tree, and `stale-plugin-background-controls.sh` also for the unfixed tree onto which it copies `HEAD`'s added contract entries.
+`stale-plugin-background.sh` and `stale-plugin-background-controls.sh` source this helper to select the same old commit before building either side.
+`stale-plugin-no-install-kind.sh` sources it to refuse an explicit older commit and obtain that commit's store migrations.
+The control script uses that commit for its shared old tree and the unfixed tree onto which it copies `HEAD`'s added contract entries.
 The helper runs no fetch of its own and changes no tree, index, ref or process lifecycle; a read of a blob the partial clone lacks fetches it, as Git does, and `stale_plugin_migrations` alone writes, into the directory its caller names.
 The selector's callers first fetch the complete history of `HEAD` and main with `fetch_head_and_main` from [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh); `stale-plugin-no-install-kind.sh` fetches the same history itself, and the release-pair mode fetches only the old release's commit.
 

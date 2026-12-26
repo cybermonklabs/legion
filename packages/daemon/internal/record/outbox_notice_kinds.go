@@ -9,9 +9,6 @@ import (
 
 type NoticeKind string
 
-// RefreshHeldNotice tells the owner of a held role's issue that the role's stale-plugin refresh has
-// been held past the limit.
-const RefreshHeldNotice NoticeKind = "refresh-held"
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
@@ -68,7 +65,6 @@ const (
 	ClosedCheckFailedNotice   NoticeKind = "closed-check-failed"
 	MergeUnreadNotice         NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice   NoticeKind = "claim-write-refused"
-	RefreshHeldAlertNotice    NoticeKind = "refresh-held-alert"
 	ArchitectEscalationNotice NoticeKind = "architect-escalation"
 	StallStoppedNotice        NoticeKind = "stall-stopped"
 )

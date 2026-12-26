@@ -19,7 +19,7 @@ import (
 
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
 	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
-	"_attestation_block_identity.up.sql", "_stale_refresh_holds.up.sql"}
+	"_attestation_block_identity.up.sql"}
 
 type oldDefaultStepsRig struct {
 	*inFlightRig

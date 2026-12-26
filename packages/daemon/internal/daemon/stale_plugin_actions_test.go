@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -42,37 +41,14 @@ func newHeldActRig(t *testing.T, inTurn bool) *heldActRig {
 		}
 		rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
 		rig.awaitPosted(worker)
-		rig.wantPublished(worker, supervise.HoldTurn)
 	} else {
 		rig.reregistersStale(worker)
-		rig.wantPublished(worker, supervise.HoldBackground)
 	}
-	rig.sweepTells()
-	rig.clock.advance(tellerLimit + time.Second)
-	rig.sweepTells()
 	return r
-}
-
-func (r *heldActRig) acts() string {
-	r.t.Helper()
-	told := r.tellings()
-	if len(told) != 1 {
-		r.t.Fatalf("the held role was told %d times, want once: %+v", len(told), told)
-	}
-	reason := told[0].notice.Reason
-	from := strings.Index(reason, "To end the hold, do one of these: ")
-	to := strings.Index(reason, " Read the state of the role")
-	if from < 0 || to < from {
-		r.t.Fatalf("the telling names no acts: %q", reason)
-	}
-	return reason[from:to]
 }
 
 func (r *heldActRig) wantHoldEnded(relaunches int) {
 	r.t.Helper()
-	if hold, generation := r.published(claim.RoleImplementer); hold != supervise.HoldNone {
-		r.t.Fatalf("the machine still publishes the hold %q of launch %d, want none once the act has ended it", hold, generation)
-	}
 	if got := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn")); got != relaunches {
 		r.t.Fatalf("%d processes were started for the role, want %d: the act's own, and no refresh", got, relaunches)
 	}
@@ -101,9 +77,8 @@ func (r *heldActRig) movesTheIssueTo(status string) {
 	r.drain()
 }
 
-func TestEachActAHeldRefreshsTellingNamesEndsTheHoldByItsOwnResult(t *testing.T) {
+func TestExplicitActionsKeepTheirHeldRoleLifecyclePolicy(t *testing.T) {
 	t.Parallel()
-	offered := heldActions(endInTheSession, askToStop, askFresh, moveToBacklog)
 	stops := func(r *heldActRig) {
 		r.handle(claim.RoleImplementer, supervise.RequestStop{Claim: r.token, By: supervise.AskedByController, Asked: true})
 		if c := r.claimOf(claim.RoleImplementer); c.State != supervise.StateQueued || c.Locator != nil {
@@ -131,8 +106,8 @@ func TestEachActAHeldRefreshsTellingNamesEndsTheHoldByItsOwnResult(t *testing.T)
 				if !errors.As(err, &refused) || refused.State != supervise.StateWorking {
 					r.t.Fatalf("the fresh session in a turn answered %v, want the refusal of a claim in a turn", err)
 				}
-				if hold, _ := r.published(claim.RoleImplementer); hold != supervise.HoldTurn {
-					r.t.Fatalf("the refused fresh session left the hold %q, want the turn's hold standing", hold)
+				if c := r.claimOf(claim.RoleImplementer); c.State != supervise.StateWorking || c.Generation != 1 {
+					r.t.Fatalf("the refused fresh session left the role %s at launch %d, want it working at launch 1", c.State, c.Generation)
 				}
 				return
 			}
@@ -147,9 +122,9 @@ func TestEachActAHeldRefreshsTellingNamesEndsTheHoldByItsOwnResult(t *testing.T)
 		{name: "a move of the issue to backlog", take: func(r *heldActRig) { r.leavesFor("backlog") }},
 		{name: "a move of the issue to icebox", take: func(r *heldActRig) { r.leavesFor("icebox") }},
 	}
-	for i, act := range heldOperatorActs("held", false) {
-		acts = append(acts, heldAct{name: "the operator's " + strings.Join(operatorRouteCommands(t, act, "held"), ", then "), take: func(r *heldActRig) {
-			for _, command := range operatorRouteCommands(r.t, heldOperatorActs(r.token, false)[i], r.token) {
+	for _, commands := range [][]string{{"retry --fresh-session"}, {"stop", "retry"}} {
+		acts = append(acts, heldAct{name: "the operator's " + strings.Join(commands, ", then "), take: func(r *heldActRig) {
+			for _, command := range commands {
 				r.runsTheOperatorsCommand(command)
 			}
 		}})
@@ -162,9 +137,6 @@ func TestEachActAHeldRefreshsTellingNamesEndsTheHoldByItsOwnResult(t *testing.T)
 			t.Run(state.name+"/"+act.name, func(t *testing.T) {
 				t.Parallel()
 				r := newHeldActRig(t, state.inTurn)
-				if got := r.acts(); got != offered {
-					t.Fatalf("the telling offers %q, want %q", got, offered)
-				}
 				if got := r.posts.of(r.token); len(got) > 1 {
 					t.Fatalf("the held role's machine took StalePlugin events %v before the act, want at most the one that held its turn", got)
 				}
@@ -183,22 +155,6 @@ func (r *heldActRig) leavesFor(status string) {
 	r.wantHoldEnded(0)
 }
 
-func operatorRouteCommands(t *testing.T, act string, held claim.Token) []string {
-	t.Helper()
-	var commands []string
-	for _, named := range operatorCommands(act) {
-		command, claimed, ok := strings.Cut(strings.TrimPrefix(named, "legion claims "), " --claim ")
-		if !ok || claim.Token(claimed) != held {
-			t.Fatalf("the operator's act %q names `%s`, want a command on the held claim %s", act, named, held)
-		}
-		commands = append(commands, command)
-	}
-	if len(commands) == 0 {
-		t.Fatalf("the operator's act %q names no `legion claims` command", act)
-	}
-	return commands
-}
-
 func (r *heldActRig) runsTheOperatorsCommand(command string) {
 	switch command {
 	case "retry --fresh-session":
@@ -213,8 +169,8 @@ func (r *heldActRig) runsTheOperatorsCommand(command string) {
 			if status != http.StatusConflict {
 				r.t.Fatalf("`legion claims retry --fresh-session` in a turn answered %d %s, want 409", status, body)
 			}
-			if hold, _ := r.published(claim.RoleImplementer); hold != supervise.HoldTurn {
-				r.t.Fatalf("the refused fresh session left the hold %q, want the turn's hold standing", hold)
+			if c := r.claimOf(claim.RoleImplementer); c.State != supervise.StateWorking || c.Generation != 1 {
+				r.t.Fatalf("the refused fresh session left the role %s at launch %d, want it working at launch 1", c.State, c.Generation)
 			}
 			return
 		}
@@ -243,7 +199,7 @@ func (r *heldActRig) runsTheOperatorsCommand(command string) {
 		}
 		r.wantHoldEnded(0)
 	default:
-		r.t.Fatalf("the telling names `legion claims %s`, which this row does not run", command)
+		r.t.Fatalf("unsupported operator command %q", command)
 	}
 }
 

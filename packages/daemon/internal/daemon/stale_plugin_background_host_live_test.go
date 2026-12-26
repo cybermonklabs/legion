@@ -1,8 +1,5 @@
 //go:build e2e
 
-// The host part's driver side of stale_plugin_background_live_test.go:
-// scripts/e2e/stale-plugin-background-host.ts started with H's launch environment, and the JSON
-// lines the driver speaks with it.
 package daemon
 
 import (
@@ -10,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,14 +48,16 @@ func (r *staleBackgroundLive) paneEnvironment(h *staleWorker, row staleRow) ([]s
 }
 
 type staleHost struct {
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	lines      chan map[string]any
-	exited     chan struct{}
-	err        error
-	next       int
-	requestLog string
-	h2         *staleChild
+	cmd               *exec.Cmd
+	stdin             io.WriteCloser
+	lines             chan map[string]any
+	exited            chan struct{}
+	err               error
+	next              int
+	requestLog        string
+	refusedTask       string
+	refusedTaskMarker string
+	h2                *staleChild
 }
 
 func (r *staleBackgroundLive) startHost(env []string, workspace string, h api.OperatorClaim) *staleHost {
@@ -73,6 +73,9 @@ func (r *staleBackgroundLive) startHost(env []string, workspace string, h api.Op
 	host.cmd.Dir = workspace
 	host.cmd.Env = append(env,
 		staleHostBundlesEnv+"="+bundles,
+		"STALE_PLUGIN_OLD_READER="+os.Getenv("STALE_PLUGIN_OLD_READER"),
+		staleOldContractEnv+"="+strconv.Itoa(r.oldContract),
+		staleFixedContractEnv+"="+strconv.Itoa(r.fixedContract),
 		"STALE_PLUGIN_HOST_REQUEST_LOG="+host.requestLog,
 		"STALE_PLUGIN_HOST_SESSION_ID="+h.Session,
 		"STALE_PLUGIN_HOST_SESSION_FILE="+h.SessionFile)
@@ -144,6 +147,7 @@ func (h *staleHost) call(r *staleBackgroundLive, request map[string]any) map[str
 				r.fail("the host failed %v: %v", request["op"], answer["error"])
 			}
 			r.note("host %v: %v", request["op"], answer)
+			r.appendEvidence("host-results.jsonl", map[string]any{"at": time.Now(), "op": request["op"], "result": answer})
 			return answer
 		case <-h.exited:
 			r.fail("the host exited during %v: %v; see host.log in %s", request["op"], h.err, r.evidence)
@@ -192,4 +196,99 @@ func statusOf(answer map[string]any, key string) int {
 	}
 	status, _ := from["status"].(float64)
 	return int(status)
+}
+
+func (r *staleBackgroundLive) requireNormalReader(value any, accepted bool) {
+	result, ok := value.(map[string]any)
+	if !ok || result["completed"] != true || result["accepted"] != accepted {
+		r.fail("normal-old-reader-result: got %+v, want completed decode accepted=%t", value, accepted)
+	}
+}
+
+func (r *staleBackgroundLive) hostReaderControls() {
+	answer := r.host.call(r, map[string]any{"op": "reader-controls"})
+	for _, route := range []string{"register", "ready", "activity"} {
+		r.requireNormalReader(answer[route], false)
+		result := answer[route].(map[string]any)
+		if result["name"] != "LegionDaemonContractError" {
+			r.fail("normal-old-reader-control: %s rejected at %v, not its normal contract decoder", route, result["name"])
+		}
+	}
+	r.pass("unchanged source-bound old normal registration/ready/activity readers rejected protocol-valid HTTP 200 body {}; actual positive replay results are in host-results.jsonl")
+}
+
+func (r *staleBackgroundLive) hostTaskRefused() {
+	h := r.byName["H"]
+	marker := "STALE-H-REFUSED-TASK-" + randomSuffix(r.t)
+	r.deliver(h.token, "Keep this task owed while the old plugin drains. "+marker)
+	pending := r.claim(h.token).Pending
+	if pending == nil || pending.ConfirmedAt != nil || !strings.Contains(pending.Task, marker) {
+		r.fail("H has no unconfirmed waiting task: %+v", pending)
+	}
+	direct := r.host.call(r, map[string]any{"op": "task-read"})
+	r.requireNormalReader(direct["normalReader"], false)
+	for _, answer := range []map[string]any{direct, r.host.call(r, map[string]any{"op": "reminder-task"})} {
+		requests, ok := answer["requests"].([]any)
+		if !ok {
+			r.fail("old task reader made no observable requests: %v", answer)
+		}
+		refused := false
+		for _, request := range requests {
+			wire, ok := request.(map[string]any)
+			if ok && wire["route"] == "/legion/v1/claims/task" {
+				if statusOf(wire, "") != http.StatusConflict || wire["code"] != staleRefusalCode {
+					r.fail("old claims/task reader got %v, want 409 %s", wire, staleRefusalCode)
+				}
+				refused = true
+			}
+		}
+		if !refused {
+			r.fail("old task reader never reached claims/task: %v", answer)
+		}
+		if uninjected, ok := answer["uninjectedOwed"].(map[string]any); ok {
+			uninjectedReqs, ok := uninjected["requests"].([]any)
+			if !ok {
+				r.fail("uninjected reminder made no owed request: %v", uninjected)
+			}
+			owedRefused := false
+			for _, request := range uninjectedReqs {
+				wire, ok := request.(map[string]any)
+				if ok && wire["route"] == "/legion/v1/claims/owed" && statusOf(wire, "") == http.StatusConflict && wire["code"] == staleRefusalCode {
+					owedRefused = true
+				}
+				if ok && wire["route"] == "/legion/v1/claims/task" {
+					r.fail("uninjected reminder reached claims/task after stale owed refusal: %v", uninjectedReqs)
+				}
+			}
+			if !owedRefused {
+				r.fail("uninjected reminder did not observe real stale owed 409: %v", uninjectedReqs)
+			}
+		}
+		if answer["taskRead"] == true {
+			messages, ok := answer["sentMessages"].([]any)
+			if !ok {
+				r.fail("old reminder provided no sendMessage/sendUserMessage capture: %v", answer)
+			}
+			if len(messages) != 0 {
+				r.fail("owes:false task prerequisite produced an unexpected reminder: %v", messages)
+			}
+		}
+	}
+	select {
+	case <-r.host.exited:
+		r.fail("the old host exited after its stale task refusal: %v", r.host.err)
+	case <-time.After(staleHostAliveFor):
+	}
+	if alive := r.host.call(r, map[string]any{"op": "alive"}); alive["alive"] != true {
+		r.fail("the old host is not alive after task refusal: %v", alive)
+	}
+	after := r.claim(h.token)
+	if after.Pending == nil || after.Pending.ID != pending.ID || after.Pending.ConfirmedAt != nil || after.Pending.DeliveredAt != nil ||
+		len(r.workers.promptsCarrying(marker)) != 0 || !r.childRunning(h.child) || !r.childRunning(r.host.h2) {
+		r.fail("stale task refusal lost custody or executed/ended protected work: pending=%+v", after.Pending)
+	}
+	r.host.refusedTask = pending.ID
+	r.host.refusedTaskMarker = marker
+	r.pass("old normal task reader and running bundle reminder got real stale409; only owed prerequisite response injected; no task-bearing reminder/execution, task %s remains unconfirmed, old host and children alive %s later",
+		pending.ID, staleHostAliveFor)
 }

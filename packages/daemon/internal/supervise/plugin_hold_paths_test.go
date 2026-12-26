@@ -9,20 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// Every automatic replacement path reads the hold, one row for each cell of the plan's entry
-// point and case cross table that names this test: the boot pass and the sweep (refreshPlugin,
-// posted with a credit, which a hold gives back), the turn-end retry (afterTurn), a stale
-// re-registration (reregister, staleRegistration), the activity trigger (RequestActivity, and the
-// uncredited StalePlugin internal/daemon's raiseStaleRefresh posts after it, in a turn or not) and
-// the turn of a parked wake (runWake). Each row reads the outcome of the decision table: a hold
-// replaces nothing and names itself once (wantHeld), a turn's hold keeps its own line
-// (wantTurnHeld), and a replacement the rule lets through parks the wake the lane always parked
-// (wantRelaunchedAtItsWake). A held re-registration is accepted: no refusal, which an old plugin
-// exits on, no relaunch and no charge. Beside the cells: a current claim, repeated passes and
-// registrations, the project controller, the contracts around the daemon's own, the operator's
-// stop and suspension of a held claim, a re-registration over a parked wake, the one line a hold
-// writes for each change of what holds it, and the line a hold writes again once it comes back
-// after the rule let the replacement through.
 func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -268,12 +254,12 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			if lines := r.records.of(turnHoldLine); len(lines) != r.turnLines {
 				t.Errorf("the report alone logged %d lines that the relaunch waits for the turn, want none: recording a report raises nothing", len(lines)-r.turnLines)
 			}
-			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
-			r.wantTurnHeld("activity")
+			r.must(StalePlugin{Claim: r.token, Trigger: "sweep"})
+			r.wantTurnHeld("sweep")
 			r.must(StreamTurnEnd{Claim: r.token})
 			r.wantRelaunchedAtItsWake(WakePluginRefresh)
-			if lines := r.logs.lines("relaunching it onto the current plugin", "trigger=activity"); len(lines) != 1 {
-				t.Errorf("logged %v, want one relaunch raised by the activity trigger", lines)
+			if lines := r.logs.lines("relaunching it onto the current plugin", "trigger=sweep"); len(lines) != 1 {
+				t.Errorf("logged %v, want one relaunch raised by the sweep after activity was stored", lines)
 			}
 		}},
 		row{"activity/settled", func(t *testing.T) {
@@ -283,8 +269,8 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
 			}
 			r.wantStoredReport(ActivityReport{At: r.clock.Now()})
-			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
-			r.gate.wantAsks(t, "the activity trigger's post, which carries no credit", refreshAsks{asked: 1, granted: 1})
+			r.must(StalePlugin{Claim: r.token, Trigger: "sweep"})
+			r.gate.wantAsks(t, "the sweep's post, which carries no credit", refreshAsks{asked: 1, granted: 1})
 			r.wantRelaunchedAtItsWake(WakePluginRefresh)
 		}},
 		row{"activity/read-failed", func(t *testing.T) {
@@ -296,9 +282,9 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantStoredReport(ActivityReport{At: r.clock.Now()})
 			r.store.fail("ClaimActivity", errActivityRead)
 			r.mark()
-			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
-			r.wantHeld(HoldReadFailed, "activity", ActivityReport{}, errActivityRead)
-			r.gate.wantAsks(t, "the held activity post", refreshAsks{})
+			r.must(StalePlugin{Claim: r.token, Trigger: "sweep"})
+			r.wantHeld(HoldReadFailed, "sweep", ActivityReport{}, errActivityRead)
+			r.gate.wantAsks(t, "the sweep held after the activity report", refreshAsks{})
 		}},
 		row{"activity/repeated", func(t *testing.T) {
 			r := newHoldRig(t, StateIdle)
@@ -307,10 +293,10 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 				if err := r.reportsThroughTheMachine(); err != nil {
 					t.Errorf("settled report %d of a stale claim = %v, want it recorded", i+1, err)
 				}
-				r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
+				r.must(StalePlugin{Claim: r.token, Trigger: "sweep"})
 			}
 			r.wantStoredReport(ActivityReport{At: r.clock.Now()})
-			r.gate.wantAsks(t, "three activity posts over one refresh", refreshAsks{asked: 1, granted: 1})
+			r.gate.wantAsks(t, "three sweeps after stored activity over one refresh", refreshAsks{asked: 1, granted: 1})
 			r.wantRelaunchedAtItsWake(WakePluginRefresh)
 			r.wantWakeLine(r.token, "kind=plugin-refresh")
 		}},
@@ -324,8 +310,8 @@ func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
 			r.wantStoredReport(ActivityReport{At: reported})
 			r.ownTurn()
 			r.mark()
-			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
-			r.wantHeld(HoldUnreported, "activity", ActivityReport{At: reported}, nil)
+			r.must(StalePlugin{Claim: r.token, Trigger: "sweep"})
+			r.wantHeld(HoldUnreported, "sweep", ActivityReport{At: reported}, nil)
 		}},
 
 		row{"wake/turn", func(t *testing.T) {

@@ -13,8 +13,8 @@ a registered claim whose recorded contract differs from the daemon's own, or is 
 The lane asks its worker nothing and opens no round (`refreshPlugin` in `packages/daemon/internal/supervise/plugin.go`).
 A stale claim costs one paced wake, the relaunch itself, which keeps a worker's issue pod and its disk.
 A worker keeps its turn and the background work its process reported, since its relaunch waits for both to end (below).
-Until this release the daemon asked first — a claim whose plugin had `ready_for_update` was given an update round of its own, `plugin:<daemon contract>`, and kept running until its worker had pushed and answered — and that ask cost a second paced wake and a model turn for every live session, which took INFRA's wake queue 6 h 23 min to drain at the boot of 2026-11-10 (dispatch://INFRA-2712).
-Nothing opens such a round now, and a boot takes every claim an earlier daemon left in one out of it (`endPluginRounds` in `packages/daemon/internal/daemon/daemon_reconciliation.go`), which releases the task that round was holding back.
+The daemon opens no plugin-only update round.
+A boot ends any such round left on a claim (`endPluginRounds` in `packages/daemon/internal/daemon/daemon_reconciliation.go`), releasing the task that round held.
 The [pod update round](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) still asks each role it waits for to push its work before the daemon replaces the pod.
 
 When a deployment sets a positive wake rate, the number of relaunches in the pacing at once is bounded because the lane shares one queue with every wake that starts or continues a tree's work.
@@ -45,7 +45,7 @@ Each relaunch is made once, uncharged, through the moved-address relaunch path (
 the task of a turn in flight goes back to waiting and is delivered again, while a turn that was waited out has already retired its own finished task;
 a claim still launching is left to its registration, which decides it the moment it arrives).
 The runtime's `Resume` only waits out the process it replaces and never stops it, so a stale-plugin replacement stops the old process first (`stopFirst`): a start over a process still running fails, is charged a launch failure and moves the claim two generations.
-Each relaunch logs one line, exactly `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, naming `claim`, `incarnation`, `pluginContract` (0 when the claim recorded none), `daemonApiVersion` (the daemon's own number, the first line of its `legion version --contracts`) and `trigger` (`boot`, `registration`, `activity`, or `sweep`:
+Each relaunch logs one line, exactly `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, naming `claim`, `incarnation`, `pluginContract` (0 when the claim recorded none), `daemonApiVersion` (the daemon's own number, the first line of its `legion version --contracts`) and `trigger` (`boot`, `registration`, or `sweep`:
 a relaunch the tree lifecycle or the store refuses leaves the claim live and stale, so the orphan sweep
 — the one periodic pass that already reads every claim — posts it again until one attempt starts).
 
@@ -63,59 +63,44 @@ A launch over a claim that records no process lets no process go, so no report h
 A hold keeps the process, its child processes and its task, parks no wake, holds no credit of the refresh gate, charges nothing and writes nothing of the claim.
 The claim stays stale, which is the refresh still owed: it stays in the lane's stale set and in `claimsToRefresh` until its relaunch runs, and each sweep posts it again.
 Its next task is held too, since a stale claim is handed no task (below), so a hold for running work holds that task for as long as the work runs, with no bound of its own.
-Past `worker_background_hours` the hold's owner is told, and the hold goes on (below).
+A held refresh produces no dedicated notice, issue message, alert or telling log.
+`worker_background_hours` controls only the controller tick's listing of long-running background work, not a refresh deadline.
 
 The hold logs `supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported` at Info, once for each change of hold or generation rather than at every sweep.
 The line names `claim`, `hold`, `generation`, `reportedAt` (the time of the report it read, zero for none), `lastTurnStart`, `kinds` (the kinds of work the report names: `async-job`, `subagent`, `claude-background-task`), `trigger` and, for a read that failed, `error`.
 `hold` is `background` for a report of running work, `unreported` for no report at this generation or one dated before the last turn's start, and `read-failed` for a read the store did not answer.
-`trigger` names what found the claim: `boot`, `sweep`, `registration`, `activity` (a report of the process) or `wake` (the admitted wake's re-read, above).
+`trigger` names what found the claim: `boot`, `sweep`, `registration` or `wake` (the admitted wake's re-read, above).
 The pass reads the same rule over the report the store holds, and posts a claim it holds with no credit, as it posts a claim in a turn.
 Each pass that posts at least one claim logs `daemon: the stale-plugin pass posted its claims` at Info, naming `trigger`, `posted`, `credited` and `uncredited`.
 A pass at every sweep with `credited` 0, while no line says the refresh gate is full, says that every claim it posted waits on a turn or on its process's report.
 
-The process reports again when its work ends, and that report raises the refresh itself, as do the turn's end, the next sweep and the next boot.
-The latest of those is the sweep, once a minute, so the relaunch starts within one sweep and the pacing's own wait after the report that names no running work.
-A report sent in a turn raises the refresh at that turn's end.
-After a daemon restart over a task whose confirmation is in doubt, the turn's end first waits out that doubt about which turn ran the task, one `worker_rpc_timeout_seconds`, so the refresh comes that long after the turn's end.
+The process reports again when its work ends.
+The daemon stores that report without posting an eager refresh.
+A fresh matching zero-work report removes the background hold when no turn runs.
+The pending refresh follows the existing boot, sweep or task path, including refresh of eligible idle claims with no task owed.
+The minute sweep and pacing determine when an eligible relaunch proceeds.
+A report sent during a turn does not remove the foreground hold.
+The turn's end retries a refresh already waiting for that turn, reading the current activity again.
+After a daemon restart, a task whose earlier confirmation remains in doubt can delay that retry by one `worker_rpc_timeout_seconds`.
 A turn in progress is never taken for a phase task that no agent received.
-The report raises the refresh only of a claim the pass would post.
+For a restored open turn, a matching-generation shim hello can end the foreground turn.
+That hello does not establish that background work ended.
+Missing or running-work activity still holds replacement, and settled activity permits one eligible paced relaunch.
 While the refresh is held, the old plugin can still report: its ready, its activity reports and its re-registration are served, and every other `legion` call keeps its stale refusal (below).
 The project controller is never held: it keeps its immediate relaunch, also mid-turn (above).
-
-A hold is a wait that the daemon dates and tells.
-The hold of one launch (claim and generation) begins when the daemon first holds that launch's refresh, for a turn or for any `hold`, as the daemon's clock reads it, and the store keeps that time in a table of its own, `stale_refresh_holds`, never in the claim's row.
-So a turn, a change of `hold`, a report that lets the refresh through followed by another hold at the same launch, and a daemon restart all leave it as it was, and a relaunch begins a new hold.
-The supervisor hands each of its hold decisions to the daemon's teller (`Deps.RefreshHeld` in `packages/daemon/internal/supervise/machine.go`, `refreshHeld` in `packages/daemon/internal/daemon/refresh_hold.go`), and publishes the hold it last decided on the claim's view (`ClaimView.RefreshHold`) while that hold stands.
-The supervisor calls `Deps.RefreshHeld` inside the machine's decision, under the machine's lock, so the teller reads nothing of the machine: the claim and the hold it is handed are all it has.
-The minute sweep has a teller of its own beside the stale-plugin pass, never inside it (`tellHeldRefreshes`), that reads the published hold rather than the report the store holds, so a held claim the pass posts to no machine is told too: a `read-failed` hold whose report reads settled while the refresh gate is full, or an idle claim nothing else reaches.
-The sweep's teller tells no claim the lane would not take: one with no session, no process or no capability, nor, until its round ends, one in a pod update round, which has its own bound and its own telling.
-
-Past `worker_background_hours` (4 hours by default; at exactly the limit nothing is told), the daemon queues one `refresh-held` notice on the held role's issue, for the architect the notice routing names from that issue, so a held architect is told itself.
-It queues it once for each launch, with the told time written to `stale_refresh_holds` in the same transaction, so a later sweep or a restart tells nobody twice.
-A task that waits for the refresh, has waited past the limit itself and was named by no telling is told once more, by name; the telling marks each task it names, in the same transaction, so a restart tells it no second time.
-The notice's reason names the held role and its issue, when the hold began, the limit, the hold's class, the last report of the process, the waiting task or that none waits, and the acts that end the hold for that kind of role: the work's end in the role's own session; a stop (never offered for a tree's root architect) or a fresh session (only outside a turn), each asked of the controller; and a move of the issue to `backlog` or `icebox` by an actor whose move ends the role.
-Where only the controller's move ends the role, such as parking a root's production-check worker in verification, the notice offers only asking the controller for that move.
-The telling changes no credit, no pacing, no task and no session, and the hold goes on.
-Where the notice's delivery to that architect ends undelivered, the daemon writes the telling on the held role's issue as a Dispatch message and queues one `refresh-held-alert`, which the alert route delivers ([Alerts](../site/src/content/docs/legion/running-legion.md#alerts)).
-The project's controller gets no copy.
-The message and the alert hold the notice's words, why the architect did not take it, and the operator's commands that end the hold: `legion claims retry --fresh-session` outside a turn, and `legion claims stop` then `legion claims retry`, which they do not name for a tree's root architect.
-In a deployment with no alert topic, the alert line in the daemon's log is the alert, and the message is still written.
-A role held on an issue of another project gets the alert alone, queued under the daemon's own project key.
-A daemon without the workflow (no `dispatch_url`) writes each telling once as a line of its log, with the operator's commands as the acts that end the hold.
-A store read or write that fails tells nothing and writes one Warn line, and the next decision or sweep tries again.
 
 Four limits follow from what the rule reads:
 
 - A contract relaunch still ends a project controller's own long background job, because the controller reports no activity.
 
 - A worker whose process reports background work running waits on its old contract, with its next task, for as long as that work runs.
-  A job that never ends, such as a forgotten dev server or a hung subagent, holds both until an operator starts a fresh session outside a turn, or stops and retries a claim other than a tree's root architect, which brings a process on the current plugin.
+  A job that never ends, such as a forgotten dev server or a hung subagent, holds both until an operator ends it.
+  Outside a turn, `legion claims retry --claim <claim> --fresh-session` starts a fresh session.
+  `legion claims stop --claim <claim>` ends the process, and `legion claims retry --claim <claim>` starts it again on the current plugin.
   The fresh session or stop ends the old process and the job it runs.
-  Past `worker_background_hours` the architect that owns the issue is told of the hold, with the task that waits and the acts that end it (above).
 
-- A worker that has sent no activity report in its launch, such as a Claude Code role under tmux that has run no turn, waits on its old contract until it reports, or until an operator starts a fresh session outside a turn, or stops and retries a claim other than a tree's root architect.
+- A worker that has sent no activity report in its launch, such as a Claude Code role under tmux that has run no turn, waits on its old contract until it reports or an operator replaces the process as above.
   A worker whose every report the daemon refuses waits on its old contract too: a stale named claim, such as `implementer-2`, whose process runs a plugin from before the plugins reported under their own registered claim, sends each report under its role's claim token, and the daemon refuses each one at authentication (`api: refused a session activity report`).
-  Past `worker_background_hours` the architect that owns the issue is told of the hold, in either case, and the telling names a refusal of each report as one possible cause.
 
 - A background job that a turn starts after the turn's last report of no running work, and that no report names before the turn's end, is not acknowledged work: the turn's end decides from that last report and can replace the job.
 
@@ -179,6 +164,12 @@ Its other calls but the three below get the same sentence — a claim route answ
 the operator's own controller instead gets `…: run legion controller start with legion and legiond from this daemon's release`, since there is no pod for the daemon to relaunch it in.
 Three calls of a stale worker are served, so that its old plugin can report while its relaunch is held: its `claims/ready`, its `claims/activity`, and, while the hold stands, a re-registration of its recorded session, which is answered with a new secret.
 Its activity report reaches the store through the claim's own machine, which checks the generation the request's secret authenticated and then the session, as it checks a ready: a report of a generation the claim has left or of another session is refused 403.
+Held re-registration returns the existing 200 registration body and secret, without a new drain field.
+Readiness and accepted activity return exactly empty 204 responses, without JSON.
+The normal deployed plugin readers need no bundle update, and this drain changes no request shape or `DaemonAPIFloor`.
+Other routes retain their stale-contract checks, and a refused task read must neither execute the task on the old plugin nor end that client.
+Rollback decoding compatibility does not establish work protection on an earlier daemon.
+Keep the protecting daemon while acknowledged work runs unless an authorized action ends that work.
 The claim is still handed no task while it is stale (`staleRefusesClaim` in `internal/supervise/plugin.go`), so its next task goes to the process its relaunch starts on this daemon's contract.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod is next made, such as by the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.

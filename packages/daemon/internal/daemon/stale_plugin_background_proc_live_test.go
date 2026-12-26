@@ -1,8 +1,5 @@
 //go:build e2e
 
-// The /proc reads of stale_plugin_background_live_test.go: a process's state, parent and start
-// ticks, whether the process started at those ticks still runs, and the Oh My Pi process under a
-// pane. Every live proof that drives real panes runs on Linux alone.
 package daemon
 
 import (

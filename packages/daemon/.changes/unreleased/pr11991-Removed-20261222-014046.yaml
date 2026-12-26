@@ -8,8 +8,7 @@ body: |-
   (`POST /legion/v1/claims/task`) when the agent sits between turns with no task, and not while a
   wait the agent declared stands. `worker_silence_minutes` now bounds only the controller tick's
   `silent` list, the stalled-tree measure and the backstop of a released acceptance owner, and
-  `worker_background_hours` only the tick's list and the telling of a held stale-plugin refresh, and
-  no longer has to exceed it.
+  `worker_background_hours` only the tick's list, and no longer has to exceed it.
 time: 2026-12-22T01:40:46Z
 custom:
   Issue: pr11991

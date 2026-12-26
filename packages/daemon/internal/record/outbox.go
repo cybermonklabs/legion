@@ -210,7 +210,7 @@ var CatchUpHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, claim.RoleArchitect}
 
 var validNoticeKinds = []NoticeKind{
-	"phase-finished", "worker-died", "worker-stalled", RefreshHeldNotice, "held",
+	"phase-finished", "worker-died", "worker-stalled", "held",
 	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened", DesignGateOverdueNotice,
 	"basis-ended", "basis-changes-requested",
@@ -265,7 +265,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"session-store-fault":          ClassAlert,
 	"worker-stalled":               ClassAlert,
 	StallStoppedNotice:             ClassAlert,
-	RefreshHeldAlertNotice:         ClassAlert,
 	CoreObligationAlertNotice:      ClassAlert,
 }
 

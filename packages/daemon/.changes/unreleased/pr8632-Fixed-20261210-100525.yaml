@@ -1,14 +1,20 @@
 kind: Fixed
 body: |-
-    An automatic plugin-contract refresh no longer ends the background work a worker's process
-    reported, such as an async job or a subagent: the relaunch waits until the process reports
-    that no such work runs, and the old plugin's ready, activity reports and re-registration are
-    served while it waits. The project controller keeps its immediate refresh.
-    A named claim, such as `implementer-2`, whose process runs a plugin from before the plugins
-    reported under their own registered claim has each report refused, since that plugin sends it
-    under the role's claim token: its relaunch waits until an operator suspends and resumes the
-    claim, and its telling past `worker_background_hours` names a refusal of each report as one
-    possible cause.
+    An automatic plugin-contract refresh preserves a worker's foreground turn and acknowledged
+    background work, such as an async job or a subagent. Missing, stale or unreadable activity
+    also holds replacement, including the final read at a paced wake. The old plugin can
+    re-register with the normal 200 response and send readiness and activity reports with
+    exactly empty 204 responses while the refresh waits. Authentication, session, body and
+    authenticated-generation checks remain in place. The project controller keeps its immediate refresh.
+    A fresh matching zero-work report removes the background hold when no turn runs. It posts no
+    eager refresh: the pending refresh follows the existing boot, sweep or task path and pacing,
+    or retries when a turn it awaited ends. Eligible idle claims refresh too. Held tasks remain
+    owed for the current plugin.
+    Held refreshes produce no dedicated notice, fallback issue message, alert or telling log.
+    `worker_background_hours` controls only the controller tick's listing of long-running background work.
+    A named claim, such as `implementer-2`, whose old plugin reports under its role's claim token
+    has those reports refused and stays unreported. An operator can end its work, stop and retry
+    the claim, or start a fresh session outside a turn to replace that process.
 time: 2026-12-10T10:05:25Z
 custom:
     Issue: pr8632

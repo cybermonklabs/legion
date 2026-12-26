@@ -305,11 +305,11 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		e.logOnCommit(ctx, "workflow: a move out of todo ends the merge read a request waited for", "issue", issue.Key,
 			"status", fact.Status, "requester", pending.Read.Requester)
 	}
-	if fact.Status == record.DoneStatus {
+	if !record.ClosedHistory(issue, pending) || fact.Status == record.DoneStatus {
 		return false, nil
 	}
-	history, unproven, err := e.closedUnproven(ctx, tx, issue, pending)
-	if err != nil || !unproven {
+	history, err := e.store.MergeHistoryOf(ctx, tx, issue.Key)
+	if err != nil || history.Class == record.MergeHistoryAnswered && !unconfirmedMerge(history, pending) {
 		return false, err
 	}
 	if person := fact.DispatchUser(); person != "" && fact.Status == "backlog" {
@@ -332,16 +332,6 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		return true, err
 	}
 	return true, e.tellKeptTurns(ctx, tx, issue, fact.Status, movedBy(fact), retro, "", "")
-}
-
-func (e *Engine) closedUnproven(ctx context.Context, tx pgx.Tx, issue record.Issue, pending *record.PendingMergeRead) (history record.MergeHistoryRow, unproven bool, err error) {
-	if !record.ClosedHistory(issue, pending) {
-		return record.MergeHistoryRow{}, false, nil
-	}
-	if history, err = e.store.MergeHistoryOf(ctx, tx, issue.Key); err != nil {
-		return record.MergeHistoryRow{}, false, err
-	}
-	return history, history.Class != record.MergeHistoryAnswered || unconfirmedMerge(history, pending), nil
 }
 
 func (e *Engine) PersonsMoveDecides(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {

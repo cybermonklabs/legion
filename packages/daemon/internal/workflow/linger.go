@@ -162,12 +162,28 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 	}
-	if status != "done" {
-		if checking, err = e.parkCheckWorker(ctx, tx, issue, pr); err != nil {
-			return err
+	if status != "done" && e.checkRole() != "" {
+		merged := pr != nil && pr.State == record.PullRequestMerged
+		if !merged {
+			set, err := e.pullRequestSet(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			merged = slices.ContainsFunc(set, func(row record.PullRequest) bool { return row.State == record.PullRequestMerged })
 		}
-		if checking != "" {
-			podFree = false
+		if merged {
+			open, err := e.store.NewestOpenProductionCheck(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if open != nil {
+				if checking, err = checkWorker(ctx, e.store, tx, issue, *open); err != nil {
+					return err
+				}
+				if checking != "" {
+					podFree = false
+				}
+			}
 		}
 	}
 	spared := spareClaim(slices.Clone(retro), checking)
@@ -393,87 +409,6 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 		return err
 	}
 	return e.leaveCutting(ctx, tx, root, root.Status, "Legion's admission", !root.HandedOver)
-}
-
-// LeaveKeeps reports whether the actor's move to backlog or icebox keeps token's claim running.
-// byController selects the controller's set_status rather than a person's move.
-// A person's backlog that confirms a closed issue never merged is excluded.
-// Tokens of no issue's agent are refused.
-func (e *Engine) LeaveKeeps(ctx context.Context, tx pgx.Tx, token claim.Token, byController bool) (bool, error) {
-	key, ok := token.IssueKey()
-	if !ok {
-		return false, fmt.Errorf("the claim %s is no claim of an issue's agent", token)
-	}
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil {
-		return false, err
-	}
-	if issue == nil {
-		return true, nil
-	}
-	if byController && issue.Phase == phase.Verifying {
-		return false, nil
-	}
-	if issue.Phase == phase.Done {
-		pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
-		if err != nil {
-			return false, err
-		}
-		if _, unproven, err := e.closedUnproven(ctx, tx, *issue, pending); err != nil || unproven {
-			return unproven, err
-		}
-	}
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if issue.Lingers() {
-			return true, nil
-		}
-		held, err := record.OperatorHoldsTree(ctx, e.store, tx, *issue)
-		if err != nil || held {
-			return held, err
-		}
-		retros, err := e.lingerRetroAgents(ctx, tx, *issue, retroClosePlan{})
-		if err != nil {
-			return false, err
-		}
-		spared, err := e.lingerCheckWorkers(ctx, tx, *issue, retros[issue.Key])
-		return slices.Contains(spared, token), err
-	}
-	spared, err := e.keptRetroAgents(ctx, tx, *issue, retroClosePlan{})
-	if err != nil {
-		return false, err
-	}
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
-	}
-	checking, err := e.parkCheckWorker(ctx, tx, *issue, pr)
-	return slices.Contains(spareClaim(spared, checking), token), err
-}
-
-func (e *Engine) parkCheckWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (claim.Token, error) {
-	if e.checkRole() == "" {
-		return "", nil
-	}
-	merged := pr != nil && pr.State == record.PullRequestMerged
-	if !merged {
-		set, err := e.pullRequestSet(ctx, tx, issue.Key)
-		if err != nil {
-			return "", err
-		}
-		merged = slices.ContainsFunc(set, func(row record.PullRequest) bool { return row.State == record.PullRequestMerged })
-	}
-	if !merged {
-		return "", nil
-	}
-	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return "", err
-	}
-	checks = slices.DeleteFunc(checks, func(check record.ProductionCheck) bool { return ranAgain(issue, check) })
-	if len(checks) == 0 {
-		return "", nil
-	}
-	return checkWorker(ctx, e.store, tx, issue, checks[len(checks)-1])
 }
 
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
@@ -868,9 +803,16 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err != nil {
 		return err
 	}
-	spared, err := e.lingerRetroAgents(ctx, tx, root, plan)
+	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
 	if err != nil {
 		return err
+	}
+	spared := map[string][]claim.Token{}
+	for _, retro := range open {
+		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
+	}
+	if plan.kind != retroCloseNone {
+		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
 	rootRetros := slices.Clone(spared[root.Key])
 	root.LingerUntil = &until
@@ -878,8 +820,21 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	for _, member := range members {
-		if spared[member.Key], err = e.lingerCheckWorkers(ctx, tx, member, spared[member.Key]); err != nil {
-			return err
+		if !record.RunsAgain(member) {
+			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+			if err != nil {
+				return err
+			}
+			for _, check := range checks {
+				if ranAgain(member, check) {
+					continue
+				}
+				worker, err := checkWorker(ctx, e.store, tx, member, check)
+				if err != nil {
+					return err
+				}
+				spared[member.Key] = spareClaim(spared[member.Key], worker)
+			}
 		}
 		if err := e.everyClaim(ctx, tx, member, "end_session", cutsTurn, fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
@@ -909,42 +864,6 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	e.logOnCommit(ctx, "workflow: tree lingers", "tree", root.Key, "generation", root.Generation, "until", until)
 	return nil
-}
-
-func (e *Engine) lingerRetroAgents(ctx context.Context, tx pgx.Tx, root record.Issue, plan retroClosePlan) (map[string][]claim.Token, error) {
-	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
-	if err != nil {
-		return nil, err
-	}
-	spared := map[string][]claim.Token{}
-	for _, retro := range open {
-		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
-	}
-	if plan.kind != retroCloseNone {
-		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
-	}
-	return spared, nil
-}
-
-func (e *Engine) lingerCheckWorkers(ctx context.Context, tx pgx.Tx, member record.Issue, spared []claim.Token) ([]claim.Token, error) {
-	if record.RunsAgain(member) {
-		return spared, nil
-	}
-	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
-	if err != nil {
-		return nil, err
-	}
-	for _, check := range checks {
-		if ranAgain(member, check) {
-			continue
-		}
-		worker, err := checkWorker(ctx, e.store, tx, member, check)
-		if err != nil {
-			return nil, err
-		}
-		spared = spareClaim(spared, worker)
-	}
-	return spared, nil
 }
 
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
