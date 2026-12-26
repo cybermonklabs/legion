@@ -13,15 +13,11 @@ type stagingPush struct {
 	repo, ref, base string
 }
 
-// stagingPushRuns is GitHub's push trigger for a staging rig: the nth push the worker sent starts
-// run n*100 on its branch, which ends as its jobs in reads do, unless the test sets the run's end:
-// ended for one run, or completed and conclusion for every run. foreign lists, beside each, a run
-// of another bot branch at the same commit, which is never the staging's.
 type stagingPushRuns struct {
 	calls      []stagingPush
 	conclusion string
 	completed  bool
-	ended      map[int64]string // a run's own conclusion, which ends it whatever completed says
+	ended      map[int64]string
 	foreign    bool
 }
 

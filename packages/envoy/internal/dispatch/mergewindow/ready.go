@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// QueuePlaceUnread is whether pr's queue place was not read at Head: it may be in the merge queue
-// though no read says so. The loader marks UnreadQueue while a queued row's queue_head differs
-// from Head; a QueueHead that is not "" and differs from Head is unread on its own too, so a
-// snapshot that carries it without that mark is still unread.
 func QueuePlaceUnread(pr PullRequest) bool {
 	return slices.Contains(pr.Unread, UnreadQueue) || pr.QueueHead != "" && pr.QueueHead != pr.Head
 }
@@ -22,49 +18,10 @@ func queuedAndRead(pr PullRequest) bool {
 	return pr.Queued && !QueuePlaceUnread(pr)
 }
 
-// Ready applies the spec's rule of a ready pull request with required, the repository's required
-// checks, and approval, the deployment's approval check, which with required decides the
-// repository's mode (ApprovalCheck.CheckMode). A queued pull request is ready on the "queued"
-// basis whatever else is known, its checks and its approval included, in both modes, since queued
-// work lands, but only while its queue place was read: a queue place that was not read is never
-// that basis. Otherwise a draft is not ready, and a state fact that was not read at the head
-// answers Unread rather than a verdict. A pull request GitHub answered CONFLICTING at its head and
-// base (MergeableConflicting) is then not ready, whatever its approval, so it holds nothing.
-//
-// In review mode a reviews fact that was not read then answers Unread. Each standing approval
-// counts, at the commit it approved and at every later head, whatever commits follow it, as GitHub
-// counts an approval it has not dismissed under rules that neither dismiss an approval on a push
-// nor require an approval of the last push. The base's review rules (PullRequest.ReviewRules)
-// decide how many such approvals, by distinct reviewers, it needs, one at least, and each set of
-// owners of its change at Head (PullRequest.CodeOwners) needs one by a member, or, for a set that
-// names a team, GitHub's review decision APPROVED at Head; no writer's request for changes may
-// stand (reviewApproval). The pull request is ready since the last of those needs came to hold, by
-// the standing approvals that a record dates (Approval.At). Review rules no complete read of this
-// release recorded, and a parameter of the base's pull_request rules that Ready does not enforce,
-// in either mode, answer Unread (unenforcedRule).
-//
-// In check mode approval is only the approval check's run by its App at Head, concluded success
-// (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews
-// supply nothing, and an unread reviews fact holds nothing, while an unread approval check answers
-// Unread. No approval check carries across a merge of the base: the check's writer posts the
-// check at the resulting head.
-//
-// With an approval, in either mode, a checks fact must have been read at Head, since a view of an
-// older head says nothing of it, and every required check except merge-window, Legion merge order,
-// merge-bot unless the rules take it from an App other than the bot's own, and, in check mode, the
-// approval check must have passed there (requiredChecksRefusal). Review rules or code
-// owners not read do not hide those checks: a check
-// not read or not passed answers before them, so a pull request whose check failed holds nothing
-// as not ready rather than as not judged. A pull request
-// not ready by its approval, a draft and a conflicting one included, answers Unread while its
-// queue place was not read, since it may be queued. Ready judges rules that pin no check to an
-// App; ReadyWithChecks takes the rules' pins, by which a pinned check passes only by its App's run.
 func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
 	return ReadyWithChecks(pr, required, required, nil, approval)
 }
 
-// ReadyWithChecks uses the ruleset to select the approval source and checks for head readiness,
-// with apps, the Apps the rules take each required check from alone (BranchRules.CheckApps).
 func ReadyWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
@@ -87,15 +44,10 @@ func (pr PullRequest) stateUnread() bool {
 	return pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState)
 }
 
-// ApprovalReadiness is Ready's rule without its queued basis, which the merge bot also uses:
-// the head's state and GitHub's conflict answer, the approval of the repository's mode, then
-// the checks at Head, each check that apps (BranchRules.CheckApps) pins to an App from that App's
-// run alone. Fact identifies an unread fact and Failed a required check that did not pass.
 func ApprovalReadiness(pr PullRequest, required []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	return ApprovalReadinessWithChecks(pr, required, required, apps, approval)
 }
 
-// ApprovalReadinessWithChecks keeps approval-source selection tied to the ruleset.
 func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.stateUnread() {

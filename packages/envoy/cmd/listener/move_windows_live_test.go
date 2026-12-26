@@ -86,19 +86,6 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 	}
 }
 
-// W1, the live, unseen relay (Verification's l-v-move-windows). A relays a session; B, of A's
-// machine id, starts with its bind held. With A's health probe held, A's run pauses on an
-// unanswered setup frame and sends it again as its probe; the session's received to the probe
-// takes A's run to the full restart, which recreates the consumer after B's start, and A is held
-// before it pulls: the test's own read of the consumer finds it created after a server time read
-// after B started, with nothing delivered. The test deletes A's machine durable, so B's bind finds
-// no holder; B binds, keeps the consumer and is held before it pulls, each start having reported
-// its boundary. A pulls again and the setup frame is completed. U, stored above both boundaries, is
-// framed by A and answered received, never done; A's next request is held and its standing request
-// expires; B pulls, and after U's acknowledgement wait the server sends U to B, which the session
-// answers received. Before A's health probe goes on: U counts once as delivered at each listener,
-// and B counts no binding move. The docs list every window of the estimate. Every step waits at a
-// barrier or on an event.
 func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)

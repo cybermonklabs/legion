@@ -10,35 +10,25 @@ import (
 	"strings"
 )
 
-// The sources the wrong builds change, under packages/envoy.
 const (
 	migrationSource = "internal/dispatch/store/migrations/20261224022140_embeddings_write_counts.up.sql"
 	sweepSource     = "internal/dispatch/store/embeddings_write_counts.go"
 	triggersSource  = "internal/dispatch/store/embeddings_write_counts_triggers.go"
 )
 
-// change replaces one text of a source, which must hold it exactly once. A change whose old is
-// empty and whose between is set replaces the text from between[0] to the end of between[1].
 type change struct {
 	source, old, new string
 	between          [2]string
 }
 
-// wrongBuild is one compiled wrong build of the write counts: what it changes, the case it runs,
-// the predicates that case must fail, and the predicates it may also fail. The check requires
-// every one of fails, no failure outside fails and mayFail, and no error.
 type wrongBuild struct {
 	name, kills    string
 	fails, mayFail []string
 	changes        []change
 }
 
-// keptByToastValue is the trigger function's test of a kept TOAST value, as the migration writes it.
 const keptByToastValue = "pg_catalog.pg_column_toast_chunk_id(o.embedding) = pg_catalog.pg_column_toast_chunk_id(n.embedding)"
 
-// elsewhere makes every row the trigger function appends go through dblink, a connection and a
-// transaction of their own back to the server, through its own socket and port, which commit
-// whatever the writing transaction does.
 const elsewhere = `
 create extension if not exists dblink;
 create function public.embeddings_write_counts_elsewhere() returns trigger
@@ -59,8 +49,6 @@ create trigger embeddings_write_counts_elsewhere before insert on public.embeddi
   for each row execute function public.embeddings_write_counts_elsewhere();
 `
 
-// hotFlag counts the statement's HOT updates, which this transaction's statistics hold, as the
-// updates that keep the vector and every other update as one that changes it.
 const hotFlag = `  else
     declare
       v_hot bigint := pg_catalog.pg_stat_get_xact_tuples_hot_updated(tg_relid)
@@ -73,15 +61,11 @@ const hotFlag = `  else
     end;
   end if;`
 
-// The read-time wrong build keeps no time of the write: each row is written at 'infinity', which no
-// retention delete and no fold reaches, and the server stamps it with the moment its sweep reads
-// it, before the sweep's own statements.
 const readTimeStamp = `if _, err := pool.Exec(ctx, "update embeddings_write_counts set at = now() where at = 'infinity'"); err != nil {
 		return 0, 0, err
 	}
 	tag, err := pool.Exec(ctx, sweepExpiredWriteCounts,`
 
-// inMigration is the three triggers created by the migration itself, as the counts first shipped.
 const inMigration = `
 end;
 $$;
@@ -93,13 +77,11 @@ create trigger embeddings_write_counts_update after update on public.embeddings
 create trigger embeddings_write_counts_delete after delete on public.embeddings
   referencing old table as o for each statement execute function public.embeddings_write_counts_append();`
 
-// createLoop is the install's creation of the missing triggers, in its one transaction.
 const createLoop = `		if _, err := tx.Exec(ctx, trigger.create); err != nil {
 			return time.Time{}, false, fmt.Errorf("create the write counts' trigger %s: %w", trigger.name, err)
 		}
 `
 
-// ownTransactions commits each trigger the install creates in a transaction of its own.
 const ownTransactions = createLoop + `		if err := tx.Commit(ctx); err != nil {
 			return time.Time{}, false, err
 		}
@@ -111,18 +93,14 @@ const ownTransactions = createLoop + `		if err := tx.Commit(ctx); err != nil {
 		}
 `
 
-// recheck is the install's read of pg_trigger inside its transaction, under its lock.
 const recheck = `	present, start, err := writeCountsTriggers(ctx, tx)
 	if err != nil || complete(present, start) {
 		return start, false, err
 	}
 `
 
-// installSignature is the install attempt's declaration line.
 const installSignature = "func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (coverageStart time.Time, created bool, err error) {\n"
 
-// retriedInstall wraps the install attempt in a retry of a duplicate_object, which hides the
-// duplicate from the attempt's caller.
 const retriedInstall = `func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (time.Time, bool, error) {
 	at, created, err := installOnce(ctx, pool)
 	var pgErr *pgconn.PgError
@@ -135,11 +113,9 @@ const retriedInstall = `func InstallEmbeddingsWriteCountsTriggers(ctx context.Co
 func installOnce(ctx context.Context, pool *Pool) (coverageStart time.Time, created bool, err error) {
 `
 
-// insertTrigger is the INSERT trigger's entry in the install's set of triggers.
 const insertTrigger = "\t{\"embeddings_write_counts_insert\", `create trigger embeddings_write_counts_insert after insert on public.embeddings\n" +
 	"  referencing new table as n\n  for each statement execute function public.embeddings_write_counts_append()`},\n"
 
-// wrongBuilds are the wrong builds of the check.
 var wrongBuilds = []wrongBuild{
 	{"in-migration", "i", []string{"i/serves_behind_holder"}, nil, []change{{
 		source: migrationSource, old: "\nend;\n$$;", new: inMigration,
@@ -195,11 +171,6 @@ var wrongBuilds = []wrongBuild{
 	}}},
 }
 
-// writeMutants writes each wrong build's changed sources and its go build -overlay file under
-// output/<name>/, and output/wrong-builds.tsv, one line for each: its name, its case, the
-// predicates it must fail and those it may also fail (each comma-separated, - for none), its
-// overlay and the SHA-256 of its changed sources. It checks every change before it writes
-// anything, and refuses a directory that is already there rather than overwrite it.
 func writeMutants(root, output string) error {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -220,7 +191,7 @@ func writeMutants(root, output string) error {
 	}
 	type written struct {
 		build   wrongBuild
-		changed map[string]string // absolute source path to its changed text
+		changed map[string]string
 	}
 	var builds []written
 	for _, build := range wrongBuilds {
@@ -280,7 +251,6 @@ func writeMutants(root, output string) error {
 	return os.WriteFile(filepath.Join(output, "wrong-builds.tsv"), []byte(table.String()), 0o600)
 }
 
-// list is predicates comma-separated, or - for none, so that no field of the table is empty.
 func list(predicates []string) string {
 	if len(predicates) == 0 {
 		return "-"
@@ -288,8 +258,6 @@ func list(predicates []string) string {
 	return strings.Join(predicates, ",")
 }
 
-// replaceBetween replaces the text from the start of first to the end of last, each of which the
-// text must hold exactly once, first before last, with replacement.
 func replaceBetween(text, first, last, replacement string) (string, error) {
 	if strings.Count(text, first) != 1 || strings.Count(text, last) != 1 {
 		return "", fmt.Errorf("the source holds %q %d times and %q %d times, want each once", first, strings.Count(text, first), last, strings.Count(text, last))

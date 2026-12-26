@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// A run, full or --statuses-only, starts only more than 10 minutes after the CI lane's latest
-// activation by the database's clock (INFRA-7179 spec v26): before any activation, while the lane
-// is suspended, and within 10 minutes of an activation it exits 2, names why and reads nothing; 11
-// minutes after the activation it runs.
-// Mutants: the wait not checked; a suspended lane admitted; no activation admitted.
 func TestTheBackfillStartsOnlyMoreThanTenMinutesAfterTheActivation(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)

@@ -43,9 +43,6 @@ func requireClosedWithTheDeletedCode(t *testing.T, connection *gws.Conn) {
 	}
 }
 
-// A page with the document-delete capability is admitted at the document's count of deletes, and
-// at a higher one: a page that read the document after its delete and restore carries the count
-// they raised. A page below the count is closed with the deleted code (TestTheDeleteCheck).
 func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -81,9 +78,6 @@ func TestADocumentSocketIsHeldToTheDocumentsCountOfDeletes(t *testing.T) {
 	}
 }
 
-// A deleted document's socket of a page with the document-delete capability is refused 404
-// whatever count it carries: the row reads as one that has gone until the restore, so the count is
-// never judged. An earlier page's is refused 409 (TestTheDeleteCheck).
 func TestADeletedDocumentsSocketIsRefusedWhateverCountItCarries(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

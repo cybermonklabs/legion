@@ -15,39 +15,16 @@ import (
 )
 
 const (
-	// LockWaitRoleDefault is the role's default a lock-wait test gives its database
-	// (RequireLockWaitsPastTheRolesDefault): short enough that a wait it cut would fail at once,
-	// and long against the few-millisecond statements around the wait.
-	LockWaitRoleDefault = 200 * time.Millisecond
-	// LockWaitPastTheDefault is how long the holder keeps the lock once the waiter has queued
-	// behind it: past LockWaitRoleDefault, so a wait that default bounded ends first.
+	LockWaitRoleDefault    = 200 * time.Millisecond
 	LockWaitPastTheDefault = 500 * time.Millisecond
 	lockWaitSpanWhy        = "no state shows whether the role's default statement_timeout will cut a wait that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
 )
 
-// LockWait is one lock a writer waits for, as a lock-wait test drives it: Wait takes the lock in
-// tx as the writer takes it, and Hold takes a lock Wait waits behind in a transaction of the
-// test's own. Each also runs once before the timed run, with no lock held, in a transaction that
-// rolls back (lockWaitConnection), and sends the same statements there as in the timed run.
 type LockWait struct {
 	Name       string
 	Hold, Wait func(ctx context.Context, tx pgx.Tx) error
 }
 
-// RequireLockWaitsPastTheRolesDefault holds each of waits, in a subtest of its own, to waiting for
-// its lock past the role's default statement_timeout and giving its transaction back the bound in
-// force before. It gives the role of the test's login a default of LockWaitRoleDefault in
-// database's own database (SetRoleDefault), on a store whose pool opens every connection after,
-// so each starts at that default. Each subtest holds the lock with Hold in one transaction, runs
-// Wait in another, and lets the lock go LockWaitPastTheDefault after Wait's backend queued behind
-// it (WaitForQueuedBehind). Wait must then answer nil, and its transaction read
-// LockWaitRoleDefault again. The subtests run one at a time, and the caller runs no other test in
-// parallel with this one: every statement of a subtest runs under 200 ms, a wall-clock bound the
-// parallel tests' load could push a statement around the wait past.
-//
-// Each side's transaction runs on a connection that has already run each of its statements once
-// (lockWaitConnection, testdb.Warm), so no prepare round runs under 200 ms: a cut prepare would
-// fail the hold, or end a wait that never queued.
 func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, waits []LockWait) {
 	t.Helper()
 	ctx := context.Background()
@@ -117,9 +94,6 @@ func lockWaitConnection(t *testing.T, slow *store.Store, statements func(context
 	return connection
 }
 
-// SetRoleDefault gives the role of the test's login a default statement_timeout of d in
-// database's own database (testdb.WithRoleStatementTimeout), which every session of the role
-// opened there from now on starts with.
 func SetRoleDefault(t testing.TB, database *store.Store, d time.Duration) {
 	t.Helper()
 	ctx := context.Background()
@@ -132,8 +106,6 @@ func SetRoleDefault(t testing.TB, database *store.Store, d time.Duration) {
 	}
 }
 
-// HoldPastTheDefault keeps the caller, which holds a lock a waiter has queued behind, for
-// LockWaitPastTheDefault, so a wait the role's default bounded ends before the caller lets go.
 func HoldPastTheDefault(t testing.TB) {
 	t.Helper()
 	testwait.Span(t, LockWaitPastTheDefault, lockWaitSpanWhy)

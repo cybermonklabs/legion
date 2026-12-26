@@ -622,22 +622,12 @@ func (n *Names) settleRetired(ctx context.Context, logical string, record Record
 	return record
 }
 
-// Deletion is what Delete did to a logical name's current.
 type Deletion struct {
 	Floor   uint64
 	Deleted bool
 	Info    *jetstream.ConsumerInfo
 }
 
-// Delete deletes logical's current consumer: it reserves the delete, reads the consumer's floor
-// (from listed when that is the current's info), records it (Config.RecordFloor) and writes the
-// start after it, deletes the consumer, and clears the current. The record and its start stay.
-// A floor that cannot be read stops the call, and is never taken as 0. It answers the floor it
-// recorded, whether the server deleted the current, and the current's info the floor was read
-// from (Deletion). An earlier call's open delete that this call's Step 0 finishes (settleDelete)
-// is answered as this call's own: the floor that delete recorded, the server's delete Step 0 sent,
-// and the info Step 0 read before it. A round the record's conflict sends back after the server
-// deleted the current finds no current to delete, so the call answers the round that deleted it.
 func (n *Names) Delete(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (Deletion, error) {
 	var deleted Deletion
 	for conflicts := 0; ; {

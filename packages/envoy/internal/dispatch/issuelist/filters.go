@@ -7,7 +7,6 @@ import (
 
 const MaxBoardQueryRunes = 200
 
-// BoardFilters narrow a status or lane before the list cuts its page.
 type BoardFilters struct {
 	Q        string `query:"q"`
 	OpenAsks bool   `query:"open_asks"`

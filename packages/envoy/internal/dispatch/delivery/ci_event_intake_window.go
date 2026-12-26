@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// CIWindow is what the CI intake records the merge window's view of a head by, after each batch
-// it commits (RecordHead): the window's repositories (DISPATCH_MERGE_WINDOW_REPOS), each as the
-// setting spells it, empty for none; the deployment's approval check, Name "" for none; and the
-// verdict App's id (DISPATCH_VERDICT_APP_ID).
 type CIWindow struct {
 	Repos         []string
 	ApprovalCheck mergewindow.ApprovalCheck
@@ -49,14 +45,6 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) 
 	}
 }
 
-// RecordHead records the window's view of sha, a head of repo, a repository of w.Repos as w spells
-// it, for each open pull request whose current head sha is (pull_request_heads): the view of the
-// record reader holds of the head (readWindowView's), each in its own transaction from pool
-// (recordWindowObservation), and the journal's rows of its check runs (journalWindowCheckRuns).
-// Where w's approval check is configured and the view's newest run of its name is not the one the
-// held view holds, by id, status and conclusion, or the held view holds none, the write also asks
-// one direct read of the pull request (askWindowApprovalCheckRead), whose own guards ask at most
-// once for each run id. A head the record holds no row of records nothing.
 func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string) error {
 	rows, err := pool.Query(ctx, `
 		select number from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open' order by number`, repo, sha)

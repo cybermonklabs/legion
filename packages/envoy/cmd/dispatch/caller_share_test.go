@@ -20,18 +20,6 @@ import (
 
 const projectListFragment = `coalesce(open_asks.total, 0), p.gated_steps`
 
-// TestTheServedProcessChargesEachCaller holds production's wiring: the built binary gives its
-// router and its API one ledger on the registry /metrics serves (cmd/dispatch's main). A person's
-// request and the shared token's with no session each charge their line's db_ms to their kind, so
-// a scrape of /metrics shows the person counter and the address counter each at the sum of the
-// db_ms on that kind's lines, above 0.
-//
-// A line's db_ms is whole milliseconds, rounded down, and a fast runner answers the list's one
-// statement in under 1 ms, so each request is made to spend at least 2 ms in the database: the
-// test holds delivery_rank_project_revisions, a table the statement reads, in access exclusive
-// mode, and lets it go once the database's own clock shows the statement's backend waiting behind
-// it for 2 ms (heldListRequest). With the ledger's charge removed the counters stay at 0 while the
-// lines carry that time, and the test fails.
 func TestTheServedProcessChargesEachCaller(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// DISPATCH_MERGE_WINDOW_CI_GATE as the boot reads it: unset or blank, no repository is gated; each
-// entry names a repository of DISPATCH_MERGE_WINDOW_REPOS, its name trimmed and compared without
-// regard to case, once, and anything else stops startup, naming the setting and the entry.
 func TestMergeWindowCIGateSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

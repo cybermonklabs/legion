@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// rawOf is msg as the stream holds it, as ApplyBatch takes it.
 func rawOf(t *testing.T, msg Message) Raw {
 	t.Helper()
 	data, err := json.Marshal(msg.Envelope)
@@ -22,13 +21,6 @@ func rawOf(t *testing.T, msg Message) Raw {
 	return Raw{Subject: msg.Subject, Data: data, StreamEpoch: msg.StreamEpoch, StreamSeq: msg.StreamSeq, PublishedAt: msg.PublishedAt}
 }
 
-// Two batches that apply the same two check runs in opposite orders, in two transactions at once,
-// never deadlock: the check_run handler's Lock takes both runs' rows in check_run_id order before
-// either batch's first savepoint (plan W2-E1 Step 3). Each batch's handler waits after its first
-// message until the other batch has applied its own first message, or three seconds, so without
-// the lock each transaction holds one run and waits for the other's: the control, with the lock
-// left out, ends one of them with Postgres's deadlock (SQLSTATE 40P01). Mutant: no Lock (the
-// first case deadlocks; fails).
 func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

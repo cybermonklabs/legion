@@ -147,13 +147,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 	}
 }
 
-// TestPollsSeedReadsBackWhatALandedWriteMade: a reply chain's comment, an ask or a message that
-// landed with no answer to give (a 409 KEY_COMMITTED, or a replayed 2xx reading ANSWER_NOT_KEPT)
-// made its object, as every other keyed write of the seed takes it, so the seed reads it back
-// from its route's own list by its body or question and records the id it has there, and the
-// chain's reply names the root read back. The fake lists another object first, so only the
-// object's own text gives the right id. A refusal still stops the seed, and so does a landed write
-// whose list holds nothing of it.
 func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 	issue := seedIssue{Key: "LGA-1"}
 	question := "Polls unanchored ask 001 on LGA-1: confirm rollout window?"

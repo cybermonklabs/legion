@@ -132,15 +132,6 @@ func missedHead(n int) head {
 	return head{"example-org", "example-repo", fmt.Sprint(60 + n), fmt.Sprintf("%040x", 0xa60+n)}
 }
 
-// A head whose check runs all finished settles only once each suite that can hold it is whole: the
-// record holds the suite every run names, and a completed suite holds as many check runs of its
-// newest attempt as GitHub counted in it (latest_check_runs_count), counting runs the verdict rule
-// dropped and, past attempt 1, only runs placed in that attempt, by a workflow_job delivery or by a
-// listing's repair answer. A completion older than the newest attempt's start is held as running,
-// and at an equal second counts only where it was folded after that attempt's first fact and no run
-// placed in the attempt began or ended after it. Dispatch's repair and backfill answers, folded onto
-// the records the store holds, make such a head whole, and a head with no record takes none of them.
-// Each row runs the summarizer's own pass with verify off on a fake clock.
 func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 	t.Run("a a suite completed short of a run, then the listing's answers", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(1)
@@ -399,9 +390,6 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 	})
 }
 
-// A repair answer moves no quiet period of its own beyond what its run or suite changes, and a job's
-// or a dropped run's note changes no snapshot: the notes hold a head back or let it go, and move
-// nothing the settlement names.
 func TestANoteMovesNoSnapshot(t *testing.T) {
 	r, h := newMissedRig(t), missedHead(20)
 	rerunNote(r, h)
@@ -426,11 +414,6 @@ func rerunNote(r *missedRig, h head) {
 	r.attempt(h, "20001", 2, "2026-11-19T16:00:00Z")
 }
 
-// A head whose GitHub Actions suite GitHub never completes stays held: its run names a suite the
-// record never holds, since GitHub sends a suite's completion alone to every App. The hold lasts
-// until the bucket's MaxAge expires the record, and then ends: the copy drops the row, so no pass
-// holds, logs or settles the head (the bound the record's lifetime sets). The store's MaxAge is set to a
-// millisecond once the head is held, as the expiry sweep sets it from the bucket's status.
 func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) {
 	r, h := newMissedRig(t), missedHead(30)
 	r.record(actionsRun(h, "build", 3001, "30001", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"))
@@ -450,10 +433,6 @@ func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) 
 	}
 }
 
-// When the verdict App is GitHub Actions (WithVerdictApp), the webhook route records none of its
-// suites (contracts.VerdictAppsOwnSuite), so the whole-suite rule skips its runs: a head whose
-// Actions run names a suite the record lacks settles. With Legion's own verdict App, the same head
-// is held as "run's suite missing", as without the option.
 func TestTheVerdictAppsRunsNeedNoSuite(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

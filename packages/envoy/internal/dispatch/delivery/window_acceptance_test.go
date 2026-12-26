@@ -88,8 +88,6 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	}
 }
 
-// A record's running and queued checks are no failed checks, nor passed ones: they still run, so
-// a pull request that requires one is not ready until it passes.
 func TestARecordsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

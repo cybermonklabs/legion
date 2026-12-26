@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// InFlightMembers is each member of repo's stagings that have not ended, at the head the staging
-// took (mergebot.ViewStore), in number order.
 func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow.HeadRef, error) {
 	rows, err := s.pool.Query(ctx, `select distinct (m->>'number')::int, coalesce(m->>'head','')
 		from merge_bot_stagings st, jsonb_array_elements(st.members) m
@@ -27,23 +25,6 @@ func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow
 	return members, rows.Err()
 }
 
-// IssueRevisions is, by issue key, "<newest event seq>/<newest design-gate change id>/<newest
-// acceptance tuple seq>/<placement>" of each issue Dispatch holds (mergebot.ViewStore): every write
-// of an issue's results, documents, plans, links or check states appends one of its events, every
-// change of its design gate a design_gate_changes row, and every write of its plan or of a run of
-// one of its acceptance steps, which append no event (workflowstore.NoEvent) and decide its
-// acceptance (api.GateReader.ResultsAt), a workflow_tuples row of that node, so the three move
-// whenever what the bot reads of the issue may have. A step's first pull request tuple can also
-// change which acceptance and design gate the bot reads, so the acceptance tuple part counts it.
-// The event part leaves out the event types of conversation, delivery and people's state
-// (revisionQuietEvents), the most frequent of an issue's events, none of which the bot's reads
-// take: each one counted would have the window judge the repository again for nothing. A type not
-// named there counts, so a new type moves the revision until it is named. The placement part is a
-// digest of the open heads of repo that the gate places for the issue (merge_bot_claimed_heads, for
-// no requested pull request, with the open heads whose row names the issue as the broader
-// attribution's): each head's number, head, the branch the gate answers, whether it is in the
-// repository, its current claim or none, and whether its claim is unread. A claim that names or
-// stops naming the issue, goes stale or is read again, writes no event, and still moves it.
 func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error) {
 	revisions := make(map[string]string, len(issues))
 	if len(issues) == 0 {
@@ -76,10 +57,6 @@ func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string
 	return revisions, rows.Err()
 }
 
-// revisionQuietEvents is the event types, as LIKE patterns, that IssueRevisions does not count:
-// asks, comments, messages, threads, subscriptions, people's own state, handoffs, claims, role
-// holders and deliveries of a role. None changes an issue's results, documents, plans, links,
-// check states or design gate.
 var revisionQuietEvents = []string{
 	"ask.%", "comment.%", "message.%", "thread.%", "subscription.%", "user\\_%", "handoff.%",
 	"decision.kept", "issue.claimed", "issue.released", "issue.role_holders_changed", "role.undelivered",

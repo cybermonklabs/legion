@@ -35,8 +35,6 @@ func rewriteMarkers(t *testing.T, answer Answer, instructions string) ([]userPar
 	return userParts(t, requests[0].Body), p.system
 }
 
-// The reader's instructions are in the second part once, after the reader's words, and the first
-// part, which the prompt cache holds, is the same bytes as a call's without them.
 func TestAMarkerInstructionAppearsOnceInTheSecondPart(t *testing.T) {
 	with, _ := rewriteMarkers(t, Answer{}, markInstruction)
 	without, _ := rewriteMarkers(t, Answer{}, "")
@@ -55,9 +53,6 @@ func TestAMarkerInstructionAppearsOnceInTheSecondPart(t *testing.T) {
 	}
 }
 
-// A call with no instructions sends no block of them, and its system prompt is the one without
-// the instructions' section; a call with them has a system prompt of its own that does not hold
-// their words, which stay in the user message.
 func TestNoInstructionSendsNoBlock(t *testing.T) {
 	without, system := rewriteMarkers(t, Answer{}, "")
 	joined := without[0].text
@@ -83,8 +78,6 @@ func TestNoInstructionSendsNoBlock(t *testing.T) {
 	}
 }
 
-// The refine of a run with instructions carries them beside the writer's answer, both in the
-// second part.
 func TestTheRefineOfARunWithInstructionsCarriesThem(t *testing.T) {
 	parts, _ := rewriteMarkers(t, Answer{Question: "What do you mean?", Text: "MARK-ANSWER"}, markInstruction)
 	if len(parts) != 2 {
@@ -103,11 +96,6 @@ func keptReply(t *testing.T, kept []string) string {
 	return asJSON(t, map[string]any{"body": text.Body, "options": text.Options, "multiple": text.Multiple, "kept": kept})
 }
 
-// A rewrite with instructions names the rules that an instruction asked it to break and it kept,
-// in keptRules' order: the rules of what a rewrite keeps of its text's kind, then the rule that it
-// adds no fact the record does not hold, which no check weighs; its reply schema asks for them,
-// and holds them to those names. keptOf drops a name of no such rule and a repeat. A rewrite with
-// no instructions has the reply schema of the text alone and names no rule.
 func TestARewriteNamesTheRulesItKeptAgainstAnInstruction(t *testing.T) {
 	named := []string{"record_facts", "no_such_rule", "comment_first_line", "first_line", "option_labels", "first_line"}
 	if got, want := keptOf(KindAsk, named), []Keep{KeepOptionLabels, KeepFirstLine, KeepRecordFacts}; !slices.Equal(got, want) {

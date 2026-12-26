@@ -344,10 +344,6 @@ func TestAnUnidentifiedClaimFencesItsGenerationOnlyHolder(t *testing.T) {
 	}
 }
 
-// A head record that expires or is deleted while its verify request stays in the bucket restarts
-// at Generation 0 when a later observation recreates it. A listener claiming that recreated record
-// must not reuse the earlier incarnation's request or publish on an answer whose GitHub read began
-// before the recreated record existed.
 func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testing.T) {
 	h := claimThatRunsOut(t)
 	oldReq := h.request
@@ -388,10 +384,6 @@ func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testi
 	}
 }
 
-// Two incarnations can have the same generation, snapshot and holder timestamp. The earlier
-// holder must not publish or mutate the later claim, even when an older writer drops its ID.
-// Its late wait cleanup must also leave the new wait and request in place. Only the new claim's
-// own answer may publish the head.
 func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) {
 	for _, droppedID := range []bool{false, true} {
 		name := "another ID"

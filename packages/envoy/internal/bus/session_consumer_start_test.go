@@ -180,33 +180,6 @@ func requireConsumerCreated(t *testing.T, consumers *SessionConsumers, session s
 	}
 }
 
-// Every path that starts a session's consumer reports the stream's last sequence as the read that
-// settled the start read it (LastSeq), the consumer it found, as that consumer's info reported
-// it before the call kept, updated or created it again (PriorDelivered, PriorCreated, PriorSent),
-// and the consumer it left standing (CreatedAt), as that consumer's info reports it after
-// the call: the one it found where it kept or updated it, and a consumer created at another time
-// where it created one again.
-// The paths are a restart that recreates a consumer with a delivery awaiting an ack
-// (RestartAtFloor's create after its delete), a restart that keeps it (keepAtFloor), the relay's
-// keep of a listed consumer (KeepListed), an Ensure that creates a missing consumer and a restart
-// that creates one at the start a failed restart left pending (create, with no consumer before
-// it), and an Ensure that updates the consumer it finds (ensure).
-//
-// Each start a relay runs from checks LastSeq against a stream info the stream's owner reads
-// itself, after the call and with nothing stored between. The prior fields come from the info
-// the case reads just before the call, which nothing changes before the call reads its own: every
-// pull has stopped, every delivery the case makes is in it, and the consumers' ack wait is past
-// the test binary's deadline (pastTheDeadline), so nothing is delivered again. Each case also
-// requires the delivery counts its own deliveries give. A call that found no consumer reports zero
-// in every prior field. The Ensure that updates a consumer in place reads no stream: it reports a
-// LastSeq of 0, and a watcher of the stream's info subject counts no stream read from its
-// connection during the call (streamReadsUnder).
-//
-// With -capture the recreation case also writes bindingFixtureFile: the recreated consumer's
-// CONSUMER.INFO answers before its first delivery, after it and just before the restart, then,
-// on a push durable of the stream created as the listener creates its own (DeliverSubject an
-// inbox, deliver policy new, explicit acks), its answer while a subscription holds its deliver
-// subject, its answer once it is deleted, which carries no "ts", and the stream's info read after.
 func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *testing.T) {
 	t.Parallel()
 

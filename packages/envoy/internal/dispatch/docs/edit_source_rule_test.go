@@ -10,26 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The edit source an update leaves on the document's row is decided by one rule, whichever writer
-// stores the update first: the room's own append, or a settlement whose read met the update before
-// that append landed. An update whose credit names an author or a sender names its sender, and
-// any other update leaves the row's edit source as it stands. The table below makes each kind of
-// update in each order, on the settlement's first read and on the stamp's read of a document whose
-// first read lacks block ids, on a closed issue and on an open one, and requires the same editor of
-// each in both orders.
-
-// editSourceUpdate is the kind of the update under test.
 type editSourceUpdate int
 
 const (
-	// emptyCredit is a content change the room takes with no connection at all, whose credit
-	// names no author and no sender (connectedCreditLocked).
 	emptyCredit editSourceUpdate = iota
-	// credited is bob's content change with bob the room's only connection, so its credit pins
-	// the edit on him (soleConnectedActor).
 	credited
-	// uncredited is bob's retype of a run as it was, which the room renders as no change, so it
-	// carries no credit while no live write is open (unchangedCredit).
 	uncredited
 )
 
@@ -37,14 +22,10 @@ func (update editSourceUpdate) String() string {
 	return [...]string{"empty credit", "credited", "uncredited"}[update]
 }
 
-// editSourcePath is the read of the room the settlement reconciles and versions.
 type editSourcePath int
 
 const (
-	// firstRead is the settlement's first read: the document holds every block id.
 	firstRead editSourcePath = iota
-	// stampRead is the stamp's read: the document holds a block with no id, so the settlement
-	// stamps one and reads the room again inside the stamp's transaction (applyStamp).
 	stampRead
 )
 
@@ -52,14 +33,10 @@ func (path editSourcePath) String() string {
 	return [...]string{"first read", "stamp"}[path]
 }
 
-// editSourceOrder is which writer stores the update under test first.
 type editSourceOrder int
 
 const (
-	// roomFirst is the room's own append, landed before the settlement runs.
 	roomFirst editSourceOrder = iota
-	// settlementFirst is the settlement: the update's observer is held, which keeps the room's
-	// persistence observer, run after it, from storing the update, and the settlement stores it.
 	settlementFirst
 )
 
@@ -67,10 +44,6 @@ func (order editSourceOrder) String() string {
 	return [...]string{"room first", "settlement first"}[order]
 }
 
-// editSourceWho is an actor a row wants, named by its part in the fixture: alice, whose edit the
-// row's pending row or kept editor names before the update under test, bob, the update's sole
-// connected peer, and SettlementActor. noVersion is a closed issue's settlement that writes no
-// version.
 type editSourceWho int
 
 const (
@@ -84,12 +57,6 @@ func (who editSourceWho) String() string {
 	return [...]string{"alice", "bob", "SettlementActor", "no version"}[who]
 }
 
-// editSourceRow is one row of the table. On a closed issue it wants kept, the editor the
-// settlement keeps (doc_closed_edit_sources), in whose name the reopen then moves the approval
-// request, and version, the actor of the new version's artifact.version event. On an open issue it
-// wants editor, the actor of the new version's artifact.version event, of the settlement's
-// ask.edited for the indexed ask, of its check block's refusal (actor and disturbed_by) and of
-// the approval request's move.
 type editSourceRow struct {
 	update  editSourceUpdate
 	path    editSourcePath
@@ -151,35 +118,15 @@ func TestTheEditSourceAnUpdateLeavesIsOneRuleOnEveryPath(t *testing.T) {
 	}
 }
 
-// editSourceFixture is a row's document, with what its values are read against.
 type editSourceFixture struct {
 	service    *Service
 	artifactID string
 	alice, bob model.Actor
-	// approval is the approval request a settlement or the reopen moves; ask is the open issue's
-	// indexed ask.
-	approval string
-	ask      string
-	// run is the paragraph's text the update under test changes or retypes.
-	run string
+	approval   string
+	ask        string
+	run        string
 }
 
-// newEditSourceFixture is a row's document before the update under test, with no peer connected.
-//
-// A closed issue's is settleEditWhileClosed's: its settlement keeps alice, and it owes nothing. An
-// approval request is opened over the version before the closed issue's, so the reopen moves it
-// (FollowClosedIssueVersions).
-//
-// An open issue's is aliceEditFixture's, with aboveBoundAsk indexed: after alice's committed write,
-// alice's browser, alone connected, changes the ask's question and adds a check block carrying
-// ci_check with no negative_control, which the room lands, so the pending row names alice and the
-// settlement reconciles both blocks; a committed write refuses such a check block itself
-// (refuseCICheckText). An approval request is opened over the latest version, which the
-// settlement's version moves.
-//
-// On the stamp path the room then lands a paragraph with no block id, typed with no peer connected,
-// whose credit names no one, so the row's edit source stands. On the first-read path the room
-// holds every block id, so the settlement stamps nothing and reconciles its first read.
 func newEditSourceFixture(t *testing.T, row editSourceRow) *editSourceFixture {
 	t.Helper()
 	fixture := &editSourceFixture{}
@@ -220,26 +167,11 @@ func newEditSourceFixture(t *testing.T, row editSourceRow) *editSourceFixture {
 	return fixture
 }
 
-// editSourceBefore is where the document stood before the settlement of the update under test.
 type editSourceBefore struct {
 	version int
 	event   int64
 }
 
-// settleTheUpdate makes the update under test in row's order and settles the document once. Room
-// first, the room lands the update before the settlement: its own append must move the stored head,
-// and the settlement must take the document's pending row, since a closed issue's row that wants no
-// version and the kept editor reads the same with no settlement at all. Settlement first on the
-// first read, the update's observer is held before it runs (beforeObserveUpdate), so the
-// settlement's read delivers and credits it. Settlement first on the stamp path, the update is made
-// once the settlement has read the room and before its stamp (afterSettleRead): a content change's
-// observer is held once it has credited the change (afterCreditUpdate), and a retype, whose drain
-// answers no change, so that hook never runs, is held before its observer runs and delivered by an
-// exact read of the room the test makes (atPoint), whose drain arms no settlement for an entry
-// through its own position, where the stamp's own observer would arm one and supersede the
-// settlement. Settlement first, the settlement must have stored the update in its own transaction:
-// the stored head moves by the update (and the stamp, on the stamp path), and once the held
-// observer goes, the room's own append stores nothing more.
 func (f *editSourceFixture) settleTheUpdate(t *testing.T, row editSourceRow) editSourceBefore {
 	t.Helper()
 	service, artifactID := f.service, f.artifactID
@@ -328,7 +260,6 @@ func (f *editSourceFixture) settleTheUpdate(t *testing.T, row editSourceRow) edi
 	return before
 }
 
-// who is the actor want names in f's document.
 func (f *editSourceFixture) who(want editSourceWho) model.Actor {
 	switch want {
 	case whoAlice:
@@ -340,8 +271,6 @@ func (f *editSourceFixture) who(want editSourceWho) model.Actor {
 	}
 }
 
-// requireClosedIssueValues requires row's version, kept editor and the reopen's move of the
-// approval request.
 func (f *editSourceFixture) requireClosedIssueValues(t *testing.T, row editSourceRow, before editSourceBefore) {
 	t.Helper()
 	service, artifactID := f.service, f.artifactID
@@ -367,8 +296,6 @@ func (f *editSourceFixture) requireClosedIssueValues(t *testing.T, row editSourc
 	}
 }
 
-// requireOpenIssueValues requires row's editor on the settlement's version, its ask.edited, its
-// check block's refusal and its move of the approval request.
 func (f *editSourceFixture) requireOpenIssueValues(t *testing.T, row editSourceRow, before editSourceBefore) {
 	t.Helper()
 	service, artifactID := f.service, f.artifactID

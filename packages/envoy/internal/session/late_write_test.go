@@ -136,10 +136,6 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	}
 }
 
-// OnChange runs inside the successful write's return path. Its callback writes a later entry
-// before the first PutWithin can return. The first call must return its own Update revision, not
-// the later revision a cache lookup would find; a subsequent delete must report its marker's
-// revision even though GetRevision finds no entry.
 func TestPutWithinReturnsItsOwnRevisionWhenALaterWriteOvertakesItsReturn(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)

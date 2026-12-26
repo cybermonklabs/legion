@@ -22,9 +22,6 @@ func (c *moveWaitContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// A held move applies its queued cache records when the latest run returns, even if that
-// run's context remains live. Replacing the run while the hold waits transfers that wait to
-// the replacement, rather than applying the records at the old run's return.
 func TestAHeldObservationMoveEndsWhenItsLatestRunReturns(t *testing.T) {
 	t.Parallel()
 	for _, replace := range []bool{false, true} {

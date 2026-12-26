@@ -15,7 +15,6 @@ import (
 
 const offerContinue = "continue"
 
-// End is the worker's terminal result and the budget it spent under its lease.
 type End struct {
 	State, Reason string
 	Offers        []string
@@ -29,7 +28,6 @@ type recordLog struct {
 	build  string
 }
 
-// WithRecordLogger supplies the Dispatch server's logger and build for terminal run records.
 func WithRecordLogger(ctx context.Context, logger *slog.Logger, build string) context.Context {
 	return context.WithValue(ctx, recordKey{}, recordLog{logger, build})
 }
@@ -43,8 +41,6 @@ func logRecord(ctx context.Context, record modelrun.Record) {
 	modelrun.Log(log.logger, record)
 }
 
-// Stop ends the owner's run. An already terminal run stays unchanged, with no second frame or
-// record. Wrong-owner, missing, and expired runs all return pgx.ErrNoRows.
 func Stop(ctx context.Context, pool *store.Pool, id, login, reason string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -61,7 +57,6 @@ func Stop(ctx context.Context, pool *store.Pool, id, login, reason string) error
 	return commitEnd(ctx, tx, id, End{State: "stopped", Reason: reason})
 }
 
-// Finish persists the worker's terminal state and end frame, but only under its live lease.
 func Finish(ctx context.Context, pool *store.Pool, id, token string, end End) error {
 	if !Ended(end.State) {
 		return fmt.Errorf("invalid terminal state %q", end.State)
@@ -94,7 +89,6 @@ func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End) error {
 	return nil
 }
 
-// endRun requires the run row lock. The caller logs the returned record only after commit.
 func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record, error) {
 	record := modelrun.Record{Aid: "bar-run", Outcome: end.State}
 	var firstText *time.Time
@@ -139,8 +133,6 @@ func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record
 	return record, nil
 }
 
-// Recover stops abandoned working runs whose remaining work time has elapsed since lease expiry.
-// Expired leases still within that budget remain available for Claim.
 func Recover(ctx context.Context, pool *store.Pool) error {
 	const reapBatch = 32
 	tx, err := pool.Begin(ctx)

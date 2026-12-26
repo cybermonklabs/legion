@@ -16,15 +16,6 @@ import (
 
 const callersStatementTimeout = 7 * time.Second
 
-// Each statement of a tuple append runs under appendStatementTimeout, not the role's default nor
-// the caller's own bound, and the append gives the caller's transaction back the bound it had
-// after its last statement, so the write's other statements keep theirs. The append is cut at 4
-// rows (cutAppendsAt), so a write of 3 nodes and 3 relations is two statements, both between one
-// setting of the bound and one giving back. A statement-level trigger on graph_tuples records the
-// statement_timeout in force inside each statement that appends; each writer runs in a caller's
-// transaction that set a bound of its own, which the transaction reads again once the write has
-// run.
-//
 //nolint:paralleltest // it sets the package variable appendCut, which every append of this package reads (cutAppendsAt).
 func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	cutAppendsAt(t, 4)

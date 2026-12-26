@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each row lock the backfill's batches take waits for its holder past the role's default
-// statement_timeout and gives its transaction back the bound in force before
-// (store.ExecLockWait): a block-index pass or a settlement of the document ahead holds its
-// document_block_versions row, and an answer of the ask ahead its asks row, through its whole
-// transaction (storetest.RequireLockWaitsPastTheRolesDefault). The document is one of an issue at
-// version 1, which gives it its document_block_versions row, and the asks are two open asks that
-// name no node.
-//
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheBackfillsRowLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)

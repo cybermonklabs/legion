@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-// TestADailySweepCutShortGoesOnFromItsOwnPosition: a sweep the cap cuts short, or one a failed read
-// leaves a run unread in, keeps its own resume position at the oldest run it did not finish, which
-// is older than the watermark's floor, CIResultsRetention ago. The next pass, a day before the next
-// sweep is due, goes on with the sweep from that position rather than from the watermark, reads the
-// runs it left, and finishes it: the pass after that lists from the watermark and reads nothing.
-// Every run is recorded.
 func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -86,12 +80,6 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 
 const skippedLine = "dispatch: CI-results repair skips a CI-results run GitHub left queued for more than a day"
 
-// TestASweepPassesARunGitHubLeftQueuedWithNoJob: GitHub can leave a run queued with no job for
-// good, and a run not completed holds a sweep's position at its creation, so such a run created 8
-// days ago, before the watermark's floor, would keep every sweep from finishing. A process's first
-// pass reads the run's jobs, finds none, and moves past the run unread: its sweep finishes, and
-// the pass after it lists from the watermark's floor, not from the run. The next day's sweep lists
-// the run again and moves past it with no read of its jobs, and the process names the run once.
 func TestASweepPassesARunGitHubLeftQueuedWithNoJob(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -140,10 +128,6 @@ func TestASweepPassesARunGitHubLeftQueuedWithNoJob(t *testing.T) {
 	}
 }
 
-// TestARunQueuedLessThanADayStillHoldsTheListing: GitHub can still give a run it has held queued
-// for less than a day its jobs, so a run queued 2 hours, of which GitHub lists no job yet, holds the
-// watermark at its creation, as any run not completed does: the next pass lists from it. No pass
-// asks GitHub for its jobs.
 func TestARunQueuedLessThanADayStillHoldsTheListing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -168,11 +152,6 @@ func TestARunQueuedLessThanADayStillHoldsTheListing(t *testing.T) {
 	}
 }
 
-// TestAnOldRunGitHubDidNotAbandonStillHoldsTheListing: a run created 8 days ago that GitHub may
-// still run holds the sweep's position at its creation, as any run not completed does, and the next
-// pass lists from it: one queued that GitHub lists a job of, whose jobs the first pass lists once,
-// and one in progress with no job listed, whose jobs no pass asks for, since only a queued run can
-// be abandoned.
 func TestAnOldRunGitHubDidNotAbandonStillHoldsTheListing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -215,12 +194,6 @@ func TestAnOldRunGitHubDidNotAbandonStillHoldsTheListing(t *testing.T) {
 	}
 }
 
-// TestTheWatermarkPassesAnAbandonedRunInsideTheRetention: a run queued with no job since 3 days ago
-// is inside the watermark's floor, so the listing from the watermark, not only a sweep, would stop
-// at it. Fifteen runs created since then make the first pass walk windows of a page past it, and
-// once it moves past the run unread the watermark goes on to its newest window: the next pass lists
-// from after the run. The control is the same run with a job, which holds the watermark at its
-// creation, so the next pass lists from it.
 func TestTheWatermarkPassesAnAbandonedRunInsideTheRetention(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -261,11 +234,6 @@ func TestTheWatermarkPassesAnAbandonedRunInsideTheRetention(t *testing.T) {
 	}
 }
 
-// TestAnAbandonedRunThatCompletesIsReadByTheNextSweep: a process remembers that GitHub left a run
-// queued with no job, but the run can still be given its jobs and complete. A run the first pass
-// moved past that GitHub then completes is read by the next day's sweep, which lists it again, and
-// its results are recorded. The control is the same run left queued: the next day's sweep moves past
-// it again, unread.
 func TestAnAbandonedRunThatCompletesIsReadByTheNextSweep(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -311,11 +279,6 @@ func TestAnAbandonedRunThatCompletesIsReadByTheNextSweep(t *testing.T) {
 	}
 }
 
-// TestAStopAtTheJobsListingLeavesTheRunHolding: a rate limit GitHub answers the listing of the jobs
-// of a run queued since 8 days ago with ends the pass there. The run counts as neither abandoned nor
-// failed, the sweep stays where it was, and the next pass lists the run's jobs again and moves past
-// it. The control is no limit: the first pass moves past the run, and the next pass lists from the
-// watermark's floor and lists its jobs no more.
 func TestAStopAtTheJobsListingLeavesTheRunHolding(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -367,11 +330,6 @@ func TestAStopAtTheJobsListingLeavesTheRunHolding(t *testing.T) {
 	}
 }
 
-// TestThePassBoundAtTheJobsListingLeavesTheRunHolding: the pass's bound ends while GitHub holds back
-// its answer to the listing of the jobs of a run queued since 8 days ago, and the pass ends there,
-// as it ends at a read of a run its bound cut short. The run counts as neither abandoned nor failed
-// and is named at no WARN, no answer about it is kept, and the sweep stays where it was: the next
-// pass lists from CIResultsSweepReach ago again and lists the run's jobs again.
 func TestThePassBoundAtTheJobsListingLeavesTheRunHolding(t *testing.T) {
 	t.Parallel()
 	const unlisted = "dispatch: CI-results repair did not list the jobs of a CI-results run GitHub holds queued; the next pass lists them again"
@@ -406,11 +364,6 @@ func TestThePassBoundAtTheJobsListingLeavesTheRunHolding(t *testing.T) {
 	}
 }
 
-// TestAReRunIsQueuedFromItsOwnStart: a re-run keeps its run's creation time and starts its own
-// queue time, run_started_at. A run created 8 days ago whose second attempt GitHub has held queued
-// with no job for 2 hours holds the sweep's position at the run's creation, and no pass lists the
-// attempt's jobs. The control is the same attempt queued for 2 days: the first pass lists its jobs
-// once and moves past it, and the next pass lists from the watermark's floor.
 func TestAReRunIsQueuedFromItsOwnStart(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -453,12 +406,6 @@ func TestAReRunIsQueuedFromItsOwnStart(t *testing.T) {
 	}
 }
 
-// TestARunLeftQueuedThatGitHubNoLongerHoldsHoldsNothing: GitHub answers 404 for the jobs of a run
-// deleted since a listing named it. A run listed queued since 8 days ago whose jobs GitHub answers
-// so holds neither the sweep nor the watermark, counts as not found and not failed, is named with
-// that reason, and the next day's sweep, which lists it again, asks GitHub for its jobs no more.
-// GitHub's 500 to that read is the control: the run holds the listing at its creation, as a run
-// whose read failed does, the read counts as failed, and each pass that lists the run asks again.
 func TestARunLeftQueuedThatGitHubNoLongerHoldsHoldsNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

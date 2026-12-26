@@ -21,26 +21,6 @@ const statusEffect = "ci_status"
 
 func init() { Register(StatusHandler()) }
 
-// StatusHandler is the handler of status messages, version 1, effect ci_status: a GitHub delivery of
-// a commit status (the listener copies one only from its App's webhook, plan D17), a marker standing
-// for one whose body the lane left out, or a repair or backfill answer of one context, whose body is
-// statuses of it from its commit's status list (contracts.StatusListAnswer). It keeps one
-// ci_commit_statuses row a context at a commit, keyed by (lower(repo), head_sha, context), the
-// context's newest status (plan D5, D17):
-//
-//   - Every state is kept, pending included. A newer status by cievidence.CompareStatus (created_at,
-//     then GitHub's status id) replaces the row whole. The backfill's answer carries the REST list's ids, so it is ordered as a delivery
-//     is. The marker repair's answer is GitHub's GraphQL read, which gives no id: at the held
-//     status's created_at, one begun at or after the held position replaces it and keeps its id.
-//   - The record keeps no creator: neither a delivery's sender nor the status list's creator
-//     (INFRA-7179's spec v29 dropped it, since nothing reads it).
-//   - A marker stores the context body_omitted: a context with no status held yet gets a row with no
-//     status; a held one keeps its status. A later delivery of the context, or an answer that holds
-//     a status of it from a read begun at or after the marker, clears the mark; a failed read, or an
-//     answer with no status of the context, leaves it.
-//   - Every message of the context writes its facts: first_stored_at on insert, last_message_at
-//     (which D5's rule for a status older than a lane gap reads), a delivery's last delivery time,
-//     and an answer's read time, status and phase.
 func StatusHandler() Handler {
 	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses}
 }

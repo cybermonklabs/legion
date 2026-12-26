@@ -725,10 +725,6 @@ func TestDeleteRecordsTheFloorBeforeItDeletesAndKeepsTheStart(t *testing.T) {
 	})
 }
 
-// Delete answers no deletion and no info for a current the server no longer holds. Neither a round
-// the record's conflict sends back after the server deleted the current, which finds no current to
-// delete, nor Step 0's finish of an earlier call's open delete hides the delete that took the
-// consumer: the call answers that delete's floor, its deletion and the info read before it.
 func TestDeleteAnswersTheRoundThatDeletedTheCurrent(t *testing.T) {
 	t.Run("a current the server no longer holds", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -823,9 +819,6 @@ func TestDeleteAnswersTheRoundThatDeletedTheCurrent(t *testing.T) {
 	})
 }
 
-// A Step 0 delete can succeed before the selection record's clear loses a conflict. Every
-// later error must still answer that performed delete, including a failed read and the last
-// allowed conflict. The retry sees an absent consumer and must not claim another deletion.
 func TestASettledDeleteSurvivesAReadFailureOrExhaustedClearConflicts(t *testing.T) {
 	for _, row := range []struct {
 		name     string

@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TradeBroker is a stub of the secrets broker's token endpoint: it mints tok-N for each trade,
-// bound to the key the trade's DPoP proof embeds, for the session the trade names, and Introspect
-// reads that binding back, as the NATS auth service's introspection does. It also serves the
-// broker's introspection route (POST ciphertoken.IntrospectPath), as a listener process that takes
-// broker tokens asks it, with the same binding, and keeps each answer it gave there (Presented).
-// Each binding expires an hour past the present of the clock it stamps on.
 type TradeBroker struct {
 	Server *httptest.Server
 
@@ -37,7 +31,6 @@ type TradeBroker struct {
 	now       clock.Clock
 }
 
-// NewTradeBroker serves the stub until the test ends, stamping each binding on now.
 func NewTradeBroker(t testing.TB, now clock.Clock) *TradeBroker {
 	t.Helper()
 	b := &TradeBroker{bound: map[string]ciphertoken.Introspection{}, now: now}
@@ -67,8 +60,6 @@ func (b *TradeBroker) introspect(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
-// Presented is every answer the introspection route gave, in the order it gave them, as a copy:
-// the bindings of the tokens a listener was presented and asked about.
 func (b *TradeBroker) Presented() []ciphertoken.Introspection {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -111,8 +102,6 @@ func (b *TradeBroker) trade(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": token, "token_type": "DPoP", "expires_in": 3600})
 }
 
-// Introspect is the binding of token the broker minted, or an inactive answer for a token it never
-// minted.
 func (b *TradeBroker) Introspect(_ context.Context, token string) (ciphertoken.Introspection, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

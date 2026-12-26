@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A head the Writer writes whole reads back from the record whole, with each run as given, and a
-// run written alone, its suite never written, leaves the head holding a gap of that suite: the
-// Writer's rows are the handlers' own, which the reader reads, on the lane New activated long
-// before them, each delivery carrying its suite's created_at. Mutants: Head writes no suite (the
-// first head reads not whole; fails); New records no activation (the head reads lane_not_active;
-// fails); neither a run's delivery nor its suite's carries created_at (the head reads
-// before_activation; fails).
 func TestAHeadTheWriterWritesWholeReadsBackWhole(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -56,10 +49,6 @@ func TestAHeadTheWriterWritesWholeReadsBackWhole(t *testing.T) {
 	}
 }
 
-// New records the lane's activation once, and only in a database that holds no control of the
-// lane: two Writers of one database write one activation, and a lane a test suspended stays
-// suspended, its heads reading the lane's gap. Mutant: New's insert without its where clause (the
-// suspended lane's database gets a third control row; fails).
 func TestNewActivatesOnlyALaneNoControlNames(t *testing.T) {
 	t.Parallel()
 	controls := func(t *testing.T, pool *store.Pool) []string {

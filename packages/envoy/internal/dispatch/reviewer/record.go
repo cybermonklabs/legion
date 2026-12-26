@@ -192,8 +192,6 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 	return record, nil
 }
 
-// AskDocumentIDSQL is the document an ask's model record reads, with the ask
-// relation named a. A decision block takes precedence over an anchor.
 const AskDocumentIDSQL = `(case when a.block_id <> '' and a.block_artifact_id is not null
 	then a.block_artifact_id::text else coalesce(nullif(a.anchor->>'artifact_id', ''), a.artifact_id::text) end)`
 

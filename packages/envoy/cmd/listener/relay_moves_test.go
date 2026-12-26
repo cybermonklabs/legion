@@ -66,13 +66,6 @@ func (r *relayHeldAtRegistered) registered(sessionID string, epochChanged bool, 
 	r.sessionRelay.registered(sessionID, epochChanged, heard, floor)
 }
 
-// A registration whose previous entry names consumer delivery on another machine id sets the
-// session's machine mark before its entry write, and the run the cache's watch starts from that
-// write takes it at its relay's first consumer start, before the handler tells the relay of the
-// registration: the move counts once, of kind machine, while the handler is held there. A later
-// registration of a new epoch, whose previous entry the rig's cache reads as another machine's
-// again while the loop is held, sets a mark too, but the run it starts is a new run of the same
-// relay, which judges no move again: the count stays at one.
 func TestAMoveMarkSetBeforeTheEntryWriteReachesARunTheWatchStarted(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
@@ -117,19 +110,6 @@ func TestAMoveMarkSetBeforeTheEntryWriteReachesARunTheWatchStarted(t *testing.T)
 	requireCounts(t, rig.met, outcomeCounts{moveSeries(moveMachine): 1, moveSeries(moveBinding): 0})
 }
 
-// A registration whose previous entry names consumer delivery on another machine id sets a pending
-// machine mark before its entry write, and an answer other than 200 clears that mark of its own.
-//
-// Where the write did not land - the bucket refused it, and the registration answered the 503 of a
-// session registry it could not write - no mark stands after the answer.
-//
-// Where the write landed and the answer was refused after it - the 503 of a registration whose own
-// known-session record another write beat - this listener's session cache applied that write, a
-// change from the other machine's entry to this one's, which set a mark of its own, stamped at once
-// with the relay set's bind epoch, still its first, 0; it replaced the registration's pending mark,
-// so the refusal leaves it standing (relayMoveMarks). The entry the write left moved the session
-// here, and the relay that the binding's gain starts for it afterwards, under a bind that read no
-// other holder, takes that mark and counts one machine move.
 func TestARefusedRegistrationClearsItsOwnMoveMark(t *testing.T) {
 	t.Parallel()
 	t.Run("a write that did not land", func(t *testing.T) {

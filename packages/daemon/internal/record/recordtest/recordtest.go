@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// SeedLegacyJoinWait plants a start held for branch preparation by an older release.
 func SeedLegacyJoinWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
 	var attempt int
 	err := tx.QueryRow(ctx, `update plan_tasks set step_wait = 'join', step_wait_since = $4, join_attempt = join_attempt + 1

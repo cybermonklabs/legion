@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// DispatchPayloadSummary is the one-line summary in an outbox envelope. A listener uses the
-// projected detail when the original event text is not visible to its recipient.
 func DispatchPayloadSummary(owner, kind, detail string) string {
 	summary := owner + " " + strings.ReplaceAll(kind, ".", " ")
 	if detail != "" {
@@ -30,8 +28,6 @@ func isDispatchResultEvent(kind string) bool {
 	return kind == "result.recorded" || kind == "result.retracted"
 }
 
-// DispatchEventProjection selects the redactor for a Dispatch event. The zero value does not
-// project; the caller can forward its payload without decoding it.
 type DispatchEventProjection string
 
 func ProjectableDispatchEvent(kind string) DispatchEventProjection {
@@ -44,8 +40,6 @@ func ProjectableDispatchEvent(kind string) DispatchEventProjection {
 
 func (projection DispatchEventProjection) Needed() bool { return projection != "" }
 
-// Apply returns a replacement only when the event has details outside the reader's projects.
-// It may change the decoded fields, not the stored JSON.
 func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
 	if !projection.Needed() {
 		return nil, nil

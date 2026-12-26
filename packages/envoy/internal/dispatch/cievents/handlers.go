@@ -18,18 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Message is one CI-lane message as the intake read it: a GitHub delivery, or a repair or backfill
-// answer (Repair != nil). Kind is the kind its handlers are registered under: the subject's last
-// token for a delivery, the payload's kind for a repair. ID is its claim in applied_deliveries: a
-// delivery's X-GitHub-Delivery, a repair's message id. StreamEpoch and StreamSeq are the pair every
-// row the message writes keeps, epoch first (D6); PublishedAt is its publish time.
-//
-// A replay (contracts.RepairReplay) reaches a handler as the delivery it stands for: Repair nil, the
-// original body in Envelope.Payload, ID the original delivery, and StreamEpoch, StreamSeq and
-// PublishedAt the parked message's own, with Replayed true.
-//
-// A message the intake read from a parked row has no JetStream message behind it: CanHold answers
-// false, and AfterCommit is nil.
 type Message struct {
 	Subject     string
 	Kind        string
@@ -60,8 +48,6 @@ type Applied struct {
 // EvidenceChanged includes record writes that can change window coverage without changing a check's state.
 func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged }
 
-// Handler applies one kind; several may register on a kind, each under its own effect name, the
-// claim of a message's apply in applied_deliveries (delivery_id, effect).
 type Handler struct {
 	Kind, Effect string
 	Version      int
@@ -90,28 +76,16 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 	return nil
 }
 
-// ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison
-// with the error text.
 var ErrPoison = errors.New("cievents: a CI-lane message no retry can apply")
 
-// ErrNoHandler names a message whose kind this build has no handler for: the intake parks it as
-// no_handler, payload kept, and the kind's first handler replays it.
 var ErrNoHandler = errors.New("cievents: no handler for the message's kind in this build")
 
-// Held leaves the message's acknowledgement to the work the handler registered with AfterCommit (D6).
 var Held = errors.New("cievents: the handler holds the message")
 
-// RetryLater, returned before any write when CanHold is false, hands the message back with a
-// 1-minute delay; for a replayed row it leaves the row parked until its backoff passes. A handler
-// may wrap it to say why.
 var RetryLater = errors.New("cievents: hold the message later")
 
-// NeedsMessage is a handler's answer for a replayed row whose work needs a hold: the intake publishes
-// the row again as a replay message (contracts.RepairReplay), which reaches the handler as a live
-// message it can hold.
 var NeedsMessage = errors.New("cievents: the handler needs a live message to hold")
 
-// HeldMessage is the handle of a held message, which its holder acknowledges once its work is done.
 type HeldMessage struct {
 	Ack          func() error
 	NakWithDelay func(time.Duration) error
@@ -120,17 +94,13 @@ type HeldMessage struct {
 	StreamTime   time.Time
 }
 
-// MaxHeld is how many messages may be held at once (D6); past it CanHold answers false.
 const MaxHeld = 500
 
-// Registry holds the handlers of each kind. The intake applies a message with every handler of its
-// kind, in the order they registered.
 type Registry struct {
 	mu       sync.RWMutex
 	handlers map[string][]Handler
 }
 
-// NewRegistry is a registry holding handlers.
 func NewRegistry(handlers ...Handler) *Registry {
 	r := &Registry{handlers: map[string][]Handler{}}
 	for _, h := range handlers {
@@ -139,21 +109,18 @@ func NewRegistry(handlers ...Handler) *Registry {
 	return r
 }
 
-// Register adds h to its kind's handlers.
 func (r *Registry) Register(h Handler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.handlers[h.Kind] = append(r.handlers[h.Kind], h)
 }
 
-// Handlers are kind's handlers, none where this build has no handler for it.
 func (r *Registry) Handlers(kind string) []Handler {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return slices.Clone(r.handlers[kind])
 }
 
-// Kinds are the kinds the registry holds a handler for, sorted.
 func (r *Registry) Kinds() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -167,18 +134,12 @@ func (r *Registry) Kinds() []string {
 
 var defaultRegistry = NewRegistry()
 
-// Register adds h to the build's registry (Default), which the server's intake applies by.
 func Register(h Handler) { defaultRegistry.Register(h) }
 
-// Default is the build's registry: every handler a package of this build registered.
 func Default() *Registry { return defaultRegistry }
 
-// ReplayBatchSize is how many parked rows one replay transaction takes (D6): one parked batch runs
-// between two fetched batches until none remains.
 const ReplayBatchSize = 100
 
-// MaxReplayAttempts is how many RetryLater answers a parked row waits through before it is parked
-// poison with the last one's error (D6, ledger row 22).
 const MaxReplayAttempts = 24
 
 func replayBackoff(attempts int) time.Duration {
@@ -188,15 +149,6 @@ func replayBackoff(attempts int) time.Duration {
 	return min(time.Minute<<attempts, time.Hour)
 }
 
-// Replayer replays the parked no_handler rows of the kinds its registry handles (D6, "Projection
-// versions, and replay at every bind"), whatever version parked them: in (stream_epoch,
-// stream_seq) order, a batch of ReplayBatchSize rows a transaction, each row under its own
-// savepoint with its claims. A replayed row has no JetStream message behind it, so it cannot be
-// held: a handler finishes it inline and the row is deleted, or answers RetryLater, which leaves
-// it parked with attempts + 1 and not_before its backoff on, or NeedsMessage, which publishes the
-// row again as a replay message (contracts.RepairReplay) and deletes it once the stream
-// acknowledged that. Its gauge of attempts per kind (Attempts) is set by each due check (Due), from
-// the same index-only read, never by a periodic query.
 type Replayer struct {
 	registry *Registry
 	publish  func(ctx context.Context, item contracts.Envelope) error
@@ -210,17 +162,10 @@ type parkedKey struct {
 	seq   uint64
 }
 
-// NewReplayer is a replayer of registry's kinds that publishes a replay message through publish,
-// which returns once the stream acknowledged it (a duplicate the stream holds already included).
 func NewReplayer(registry *Registry, publish func(ctx context.Context, item contracts.Envelope) error) *Replayer {
 	return &Replayer{registry: registry, publish: publish, attempts: map[string]int{}}
 }
 
-// Due reports whether a no_handler row of a kind the registry handles is parked and due at now, and
-// sets the gauge of attempts (Attempts) to the most attempts of a retried row of each such kind. It
-// is one statement of two index-only probes per kind, each reading one index entry whatever the
-// backlog: the kind's earliest not_before from ci_event_parked_due (kind, not_before, ...), and its
-// most attempts from ci_event_parked_retried (kind, attempts) where attempts > 0.
 func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (bool, error) {
 	kinds := r.registry.Kinds()
 	most := map[string]int{}
@@ -258,16 +203,12 @@ func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (boo
 	return due, nil
 }
 
-// Attempts is the gauge envoy_dispatch_ci_parked_retry_attempts{kind} as the last due check (Due)
-// read it: for each handled kind with a row that waits after a RetryLater, the most attempts of any.
 func (r *Replayer) Attempts() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return maps.Clone(r.attempts)
 }
 
-// ReplayOutcome is what one replay batch did: the rows it took, the rows applied and deleted by
-// kind, and the rows left to wait, parked poison, and published again.
 type ReplayOutcome struct {
 	Rows        int
 	Applied     map[string]int
@@ -412,11 +353,6 @@ func deleteParked(ctx context.Context, tx pgx.Tx, key parkedKey) error {
 	return err
 }
 
-// ReplayEnvelope is the replay message (D19's repair.replay form) of a parked delivery, from what its
-// ci_event_parked row holds: its subject, its whole stored envelope, its pair and its publish time.
-// It is what the replay publishes for a row whose handler answers NeedsMessage, built with no bus
-// and no database. A row that is a repair answer, or whose envelope does not decode, is an error: a
-// replay message stands for a delivery alone.
 func ReplayEnvelope(subject string, envelope []byte, epoch int64, seq uint64, publishedAt time.Time) (contracts.Envelope, error) {
 	msg, err := Decode(Raw{Stream: parkedStream(subject), Subject: subject, Data: envelope, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: publishedAt})
 	if err != nil {
@@ -464,9 +400,6 @@ func deliveryRepo(msg Message) string {
 	return ""
 }
 
-// Rederive runs, for each kind of registry, the Rederive of each handler whose version is above the
-// version ci_event_projections records for the kind, once, and then records the kind's highest
-// version (D6: the version gates only Rederive; replay never depends on it).
 func Rederive(ctx context.Context, pool *store.Pool, registry *Registry) error {
 	recorded := map[string]int{}
 	rows, err := pool.Query(ctx, `select kind, version from ci_event_projections`)

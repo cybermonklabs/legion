@@ -317,80 +317,6 @@ func settleApprovalRun(t *testing.T, r *WindowReconcile, head string, run, app i
 	answerCommittedRecord(t, ctx, r, head)
 }
 
-// In a repository whose rules require the approval check, the window takes approval from GitHub's
-// check run of the configured App at the pull request's head, which the reconcile reads in the
-// fields of the pull request's reviews, stores with its other facts, and the evaluator's snapshot
-// loads. #7 carries alice's approving review in every row, which in check mode is no approval.
-// The fake GitHub answers each read's filters as GitHub does (windowApprovalCheckAnswered): it
-// selects suites by their App and by GitHub's own name of the suite, which is not the check's, and
-// runs by their name. The runs of the check's name reach the head's checks as the CI intake writes
-// them: a check_run delivery on the CI lane applied to Dispatch's CI record, and the window's view
-// of the committed record (deliverApprovalRun, CIWindow.RecordHead), which asks the direct reads.
-//
-//   - The selection: with no approval check configured the reconcile asks the plain selection
-//     alone (windowPullSelection), and with one the runs' filter names the check as a GraphQL
-//     string, however it is spelled.
-//   - The trusted App's success at the head counts, and #7 is ready on it; a run of another name
-//     in the same suite, with a greater id, is no run of the check.
-//   - A run of another name in the trusted App's suite with a greater id, the window's own
-//     merge-window, which GitHub answers although the read's run filter names the check, counts
-//     for nothing: #7 has no run of the approval check.
-//   - A run of the same name by another App, which GitHub answers although the read's filter names
-//     the trusted App, counts for nothing: #7 has no run of the approval check.
-//   - A run whose commit is an older head counts for nothing either.
-//   - A pull request whose only approval is the check, #8, which the list of open pull requests
-//     does not record, since no review approves it, is read because its head's checks name a run
-//     of the check, and the snapshot holds it, ready.
-//   - Another App's run that the head's checks named before the first complete read, when no
-//     delivery asks a read, is unread only until one read: the read raises the ids answered past
-//     it, and #7 is ready on the trusted App's run.
-//   - The event: a delivery that says run 701 completed, where the stored read holds it still
-//     running, leaves the check unread until the direct read the intake asks for, which makes #7
-//     ready at that refresh; the same run delivered again asks none; a newer run id, another App's
-//     that the filtered read never returns, asks one; and that one delivered again asks none.
-//   - A run two reads stored running: while Dispatch's CI record holds the trusted App's run 701
-//     in progress, two complete passes store it running, and the second finds the head's checks
-//     naming it before it began; the delivery of 701's completion still asks a read, and the
-//     refresh reads #7 directly once and makes it ready on 701.
-//   - A newer run: after a read stored run 701's success, the trusted App's run 702 fails at the
-//     same head. Its delivery leaves #7's check unread, not ready on 701, before any read; a
-//     refresh whose direct read GitHub refuses ends the ask and leaves the check unread, and a
-//     second refresh reads nothing; the complete pass's read of run 702 makes #7 not ready on its
-//     failure.
-//   - A changed conclusion: after a read stored run 801's success for #8, whose only approval is
-//     the check, the trusted App changes run 801 to failure at the same head, as GitHub lets the
-//     App that made a run change its conclusion. Once the CI record's read of the run settles the
-//     failure, #8 is not ready, before any read of the window, and the complete pass reads run
-//     801's failure.
-//   - Another App's newer run of the check's name: after a read stored run 701's success, another
-//     App's run 705 of that name is delivered at the same head, and the read it asks answers it.
-//     The trusted App then changes run 701 to failure, which the head's checks, keeping the newest
-//     run id of each name (cievents.WindowChecks.Runs), do not show: its delivery asks no read, a
-//     refresh reads nothing and #7 stays ready on 701's success, and the next complete pass reads
-//     the failure. The bound is that one complete pass.
-//   - The same where the check is the only approval: #8, which has no approving review, so the
-//     list of open pull requests does not read it, keeps run 801's success through another App's
-//     run 805 and through a refresh after the trusted App changes 801 to failure, and the next
-//     complete pass reads it for the run of the check's name the stored read does not hold
-//     (readRetained) and reads the failure. The bound holds there too.
-//   - Review mode: once the rules no longer require the check, the snapshot holds every pull
-//     request as with no approval check configured, a mark of an unread approval check included,
-//     and the window gives every head the same verdict.
-//
-// Negative control: a loader that takes the run's App from the setting rather than from GitHub's
-// answer makes #7 ready on the other App's run, and one that takes the run's head from headRefOid
-// rather than from the run's commit makes it ready on the run at the older head. A selection that
-// filters the suites by the check's name, which GitHub reads as the suite's own name, finds no
-// run of the check at all: #7 is not ready on the trusted App's success, and #8 is no subject. A
-// read that takes a run of any name makes #7 ready on merge-window's run. A loader that takes the
-// stored read whatever the head's checks name makes #7 ready on run 701 after run 702's delivery,
-// and still running after the delivery that says run 701 completed; a refresh that ends the ask
-// of a failed read without the unread mark leaves #7 ready on run 701; a read that leaves the mark
-// keeps #7 unread after the read of run 702; a read that raises no answered id leaves #7 unread
-// on the other App's run; a read that raises approval_check_asked, the asks' id, rather than
-// approval_check_answered stops the ask of run 701's completion after two passes read it running:
-// the refresh does not read #7; and a complete pass that skips another App's run a read has
-// answered leaves #8 ready on run 801's success after the trusted App changed it to failure.
 func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 	t.Parallel()
 	check := windowTestApprovalCheck
@@ -814,13 +740,6 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 	})
 }
 
-// The trusted App's run of the approval check held Unresolved reads unread, never the pass a read
-// stored: after a complete pass stored run 801's success at #8's head, the App's delivery of 801 as
-// a failure leaves the record two completed states of the run that differ (cievidence.CompareRun),
-// so the window reads the approval check as unread and does not admit #8; once a read of the run
-// settles it as a success, the stored success counts again. #8's only approval is the check, so
-// no read of the window comes between. Mutant: the run's last stored conclusion read as the
-// approval, the unread rule of windowApprovalCheck removed (#8 admitted on the success; fails).
 func TestAnUnresolvedApprovalCheckRunReadsUnread(t *testing.T) {
 	t.Parallel()
 	check := windowTestApprovalCheck

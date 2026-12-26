@@ -96,7 +96,6 @@ func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *s
 	return &awarenessLimitConn{Conn: conn, room: room, end: end, logger: logger, live: make(map[uint64]struct{}), src: bufio.NewReader(source)}
 }
 
-// CloseWrite shuts the connection's write side alone (closeWrite).
 func (c *awarenessLimitConn) CloseWrite() error { return closeWrite(c.Conn) }
 
 func (c *awarenessLimitConn) Read(p []byte) (int, error) {

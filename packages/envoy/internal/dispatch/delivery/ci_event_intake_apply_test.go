@@ -385,15 +385,6 @@ func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 	}
 }
 
-// The CI intake marks owed the check states of the issue that holds an open pull request at a head
-// (check_states_owed) in the batch that changed what the record serves of that head, so the settler
-// reads the head again: a first check_run delivery of a run at the head marks the issue once; a
-// second delivery of the same run with the same content, under a delivery id of its own, changes
-// nothing the record serves and marks nothing; a delivery of a run at another head marks nothing
-// for the issue. The marks are cleared once the intake has bound, so a mark its bind made is not
-// read as the first delivery's.
-//
-// Mutant: CIIntake.commit does not call cievents.MarkOwed (the first delivery marks nothing; fails).
 func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
@@ -436,13 +427,6 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 	}
 }
 
-// The CI intake marks owed the check states of every issue that holds an open pull request when it
-// takes the hold, before it reads one message: the build before it writes the record from the CI
-// lane with no mark, and holds this durable until this process takes it over, so without the mark
-// the settler never reads those heads again (cievents.MarkOpenHeadsOwed, as the delivery intake's take-over
-// makes it).
-//
-// Mutant: tryBind makes no mark (the issue is unmarked once the intake has bound; fails).
 func TestTheIntakeTakingTheHoldMarksEveryOpenHeadOwed(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
@@ -471,13 +455,6 @@ func TestTheIntakeTakingTheHoldMarksEveryOpenHeadOwed(t *testing.T) {
 	}
 }
 
-// A bind that takes the hold and then cannot bind the durable marks nothing: while NATS cannot
-// answer for the stream, the intake retries its bind every bindEvery, and a mark at each try would
-// write a row and a notification for every issue with an open head each time, and settle each of
-// them again, for as long as the outage lasts. The mark comes once the durable is bound.
-//
-// Mutant: the mark made right after the hold is taken (the issue is marked at each failed try;
-// fails).
 func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})

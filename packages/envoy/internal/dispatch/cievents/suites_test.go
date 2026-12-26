@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A suite's workflow facts come from its workflow_run deliveries (plan D4): the workflow file, cut to
-// 1,000 bytes on a UTF-8 boundary, the event and the run id of the newest attempt, and each attempt
-// whose own check_suite_id is the suite's, with the first start any delivery gave it: a later
-// delivery of the same attempt with another start keeps the first, and a delivery with no start
-// records the attempt with none until one gives it. The repository's default branch marks a run of
-// the default branch; a message that lacks the default branch keeps the mark, and an explicit null
-// clears a stored conclusion. Mutant: the first start overwritten (attempt 1's start moves; fails).
 func TestASuiteKeepsItsWorkflowFileEventRunAndAttemptsWithFirstStarts(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -93,11 +86,6 @@ func TestASuiteKeepsItsWorkflowFileEventRunAndAttemptsWithFirstStarts(t *testing
 	}
 }
 
-// Attempts are rows of their own: a delivery of an older attempt that arrives after a newer one
-// changes nothing a reader serves (the suite's newest attempt stays), and a new attempt makes a
-// suite completed by the attempt before it read as running again: GitHub tells only the owning App
-// that a suite runs again, so the record still holds the earlier completion. Mutant: attempt order
-// ignored, the newest attempt taken from the last delivery (the stale attempt is the newest; fails).
 func TestAStaleAttemptChangesNothingAndANewAttemptQueuesTheSuiteAgain(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -134,8 +122,6 @@ func TestAStaleAttemptChangesNothingAndANewAttemptQueuesTheSuiteAgain(t *testing
 	}
 }
 
-// A run keeps its newest 100 attempts: the 101st drops the first, and an attempt older than the 100
-// held is not stored. Mutant: no bound (101 attempts held; fails).
 func TestAttemptsKeepTheNewestHundred(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -161,9 +147,6 @@ func TestAttemptsKeepTheNewestHundred(t *testing.T) {
 	}
 }
 
-// A suite's repair answer and its delivery end as GitHub's updated_at orders them, in either order
-// (plan D3): the later state wins and the earlier changes nothing, whichever arrives first; an equal
-// answer records its read and keeps the state. Mutant: arrival order (the later arrival wins; fails).
 func TestASuiteRepairAndASuiteDeliveryEndByUpdatedAtInEitherOrder(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -207,8 +190,6 @@ func TestASuiteRepairAndASuiteDeliveryEndByUpdatedAtInEitherOrder(t *testing.T) 
 	}
 }
 
-// A marker of a suite stores it body_omitted, a gap touching its names; a read answer begun after
-// the marker clears it. A 404 to the suite's own read marks it gone, a gap too; a delivery clears it.
 func TestASuiteMarkerAndAGoneSuiteAreGapsUntilRead(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)

@@ -1,16 +1,3 @@
-// Command fixturebuckets provisions a test's or dev rig's NATS server with the buckets a
-// listener copies and marks it as a fixture (bustest.Provision).
-//
-//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects] [-ci-evidence]
-//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects] [-ci-evidence]
-//
-// A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
-// every user of the machine reads a process's arguments, and only its owner its environment.
-// Set FIXTUREBUCKETS_NKEY_SEED_FILE to provision a fixture server that requires an NKey.
-//
-// It is a test fixture, not a product: it refuses a server that is not on this machine's loopback,
-// and nothing deployed runs it. The operator creates a deployment's buckets with `envoy-infra
-// buckets create`, which makes only an absent bucket and needs no writer stopped.
 package main
 
 import (

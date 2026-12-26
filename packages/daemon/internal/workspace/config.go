@@ -37,10 +37,6 @@ const CloneTimeout = 30 * time.Minute
 
 const CheckoutTimeout = time.Hour
 
-// ProvisionBound is the longest workspace-init's provision of an issue may take: its fetch's
-// clocked budget (FetchBudget), its Jujutsu setup (CloneTimeout) and its checkout
-// (CheckoutTimeout). The daemon counts it in a launch's bound (sandbox.Runtime.ProvisionBound), and
-// a warm pod's launcher stops the provision it runs at adoption once it is spent.
 const ProvisionBound = FetchBudget + CloneTimeout + CheckoutTimeout
 
 type Command struct {

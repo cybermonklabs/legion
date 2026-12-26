@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.Main.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
@@ -44,11 +42,6 @@ func seedVersions(t *testing.T, database *store.Store) {
 	}
 }
 
-// Each repository asked for that has a head row reads the version its head row names, keyed by its
-// lower-cased owner/name whatever case the caller wrote, with the Apps, the rename entries in the
-// file's order, the workflows and the status creator the row holds; a repository with versions and
-// no head row, one whose head row names no version, and one with neither, are absent. A transaction
-// reads the same.
 func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -124,8 +117,6 @@ func (q scriptedQuerier) Query(context.Context, string, ...any) (pgx.Rows, error
 	return q.rows, nil
 }
 
-// A read whose statement, scan, decode of a stored map or rows fail answers that failure and no
-// map, and a row that holds only one of a status creator's login and id names no status creator.
 func TestReadHeadsAnswersEachFailureOfItsRead(t *testing.T) {
 	t.Parallel()
 	failed := errors.New("the database failed")
@@ -156,8 +147,6 @@ func TestReadHeadsAnswersEachFailureOfItsRead(t *testing.T) {
 	}
 }
 
-// Stored columns that are empty decode as the empty map, and a column whose JSON is no object of
-// its kind is an error naming the column.
 func TestDecodeReadsEmptyColumnsAsEmptyAndRefusesOnesThatDoNotDecode(t *testing.T) {
 	t.Parallel()
 	got, err := Decode(nil, nil, nil, nil)
@@ -185,7 +174,6 @@ func (q refusingQuerier) Query(context.Context, string, ...any) (pgx.Rows, error
 	return nil, errors.New("refused")
 }
 
-// A read of no repository answers an empty map and sends the database no statement.
 func TestReadHeadsOfNoRepositorySendsNoStatement(t *testing.T) {
 	t.Parallel()
 	got, err := ReadHeads(context.Background(), refusingQuerier{t: t}, nil)

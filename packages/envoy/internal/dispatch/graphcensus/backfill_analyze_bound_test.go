@@ -12,19 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The census backfill's analyze of the columns its walks read their rows by (analyzeWalkedColumns)
-// runs under walkedColumnsAnalysisTimeout, the migration runner's bound, rather than the role's
-// default statement_timeout, and leaves its session at that default. The role's sessions start at
-// storetest.LockWaitRoleDefault, and a transaction of the test's own holds comments, the last
-// table the analyze reads, in share update exclusive mode, which the analyze's own lock waits
-// behind, until storetest.LockWaitPastTheDefault after the analyze's backend queued. The control
-// sends walkedColumnsAnalysis on the same session with no bound of its own while the same hold
-// stands: it must end with SQLSTATE 57014, so the role's default ends an analyze with no bound of
-// its own here. Its 57014 counts whether or not the test saw its backend queue first, since the
-// default can end it before the test's poll of the queue runs on a loaded runner.
-// analyzeWalkedColumns must queue behind the hold and then answer no error, and its session read
-// the role's default again; with no bound of its own it fails either way, early or after the wait.
-//
 //nolint:paralleltest // every statement around the wait runs under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()

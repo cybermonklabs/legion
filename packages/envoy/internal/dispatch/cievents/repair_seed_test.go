@@ -191,7 +191,6 @@ func (w *world) due(cutoff time.Time) []string {
 	return reads
 }
 
-// String names the read of n.
 func (n owed) String() string {
 	name := fmt.Sprintf("%s %d", n.object.Kind, n.object.ID)
 	if n.object.Attempt > 0 {

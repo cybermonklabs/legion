@@ -19,15 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// workflowFeedMark is the key the workflow feed's checks notify on workflowstore.PlansChannel
-// after a plan or run write commits (delivered). It names no issue, so a pass that takes it
-// computes nothing for it.
 const workflowFeedMark = "NO-ISSUE-0"
 
-// workflowFeed is the consumer's Deps.Workflow as the server wires it: ListenForWorkflow on a
-// listener hub of its own over the history's database (pglisten.Hub), once its LISTEN holds, and
-// stop, which takes the hub's connection away for good, as a process whose listener is down has
-// none.
 func workflowFeed(t *testing.T, c *consumer) (*WorkflowSignals, func()) {
 	t.Helper()
 	hub := &pglisten.Hub{Owner: "legionfacts workflow feed test", Dial: c.database.Pool.Listener}
@@ -49,13 +42,6 @@ func workflowFeed(t *testing.T, c *consumer) (*WorkflowSignals, func()) {
 	return feed, stop
 }
 
-// delivered notifies workflowFeedMark on workflowstore.PlansChannel and waits until the feed
-// holds it, and answers the keys the feed holds then. Postgres delivers the notifications of
-// different transactions in the order the transactions committed, whatever their channels, so
-// every notification of a plan or run write that committed before the mark has reached the feed
-// by then: a key it lacks is one no notification it listens for carried. The mark goes on the
-// plans' channel whichever channel the write signalled, so a feed that does not listen on the
-// runs' channel lacks the key of a run write rather than waiting for a mark it never hears.
 func delivered(t *testing.T, c *consumer, feed *WorkflowSignals) map[string]bool {
 	t.Helper()
 	c.exec(t, "notify the mark on the plans' channel", `select pg_notify($1, $2)`, workflowstore.PlansChannel, workflowFeedMark)
@@ -67,8 +53,6 @@ func delivered(t *testing.T, c *consumer, feed *WorkflowSignals) map[string]bool
 	})
 }
 
-// requireSignalled requires the feed to hold the issue's key once the write that came before it
-// committed, and the loop's wake to be set.
 func requireSignalled(t *testing.T, c *consumer, feed *WorkflowSignals, issue, when string) {
 	t.Helper()
 	if held := delivered(t, c, feed); !held[issue] {
@@ -81,17 +65,12 @@ func requireSignalled(t *testing.T, c *consumer, feed *WorkflowSignals, issue, w
 	}
 }
 
-// owesCompare is whether the feed owes the next pass the compare of every stored row's
-// plan_tuples and run_tuples with their counts now.
 func owesCompare(feed *WorkflowSignals) bool {
 	feed.mu.Lock()
 	defer feed.mu.Unlock()
 	return feed.compare
 }
 
-// storedComputation is the issue's stored row, which it requires to equal the computation of the
-// issue at the consumer's clock, every field of it, and to count the tuples its plans and its runs
-// hold now.
 func storedComputation(t *testing.T, c *consumer, issue, when string) Row {
 	t.Helper()
 	row, has := c.rows(t)[issue]
@@ -116,8 +95,6 @@ func storedComputation(t *testing.T, c *consumer, issue, when string) Row {
 	return row
 }
 
-// ownerPlan is the plan of the issue's run of generation as the Legion daemon writes it when the
-// issue's owner gave one: the owner's plan, version 1 of its document, with one task of steps.
 func ownerPlan(c *consumer, issue string, generation int64, steps ...string) workflowstore.PlanWrite {
 	return workflowstore.PlanWrite{
 		ID: uuid.NewString(), Issue: issue, Project: &c.fixture.Project, Generation: new(generation),
@@ -127,8 +104,6 @@ func ownerPlan(c *consumer, issue string, generation int64, steps ...string) wor
 	}
 }
 
-// writePlan writes the plan as the Legion daemon writes it (workflowstore.PutPlan), at the moment
-// given, in a transaction of its own.
 func writePlan(t *testing.T, c *consumer, write workflowstore.PlanWrite, at time.Time) {
 	t.Helper()
 	daemon := model.Actor{Kind: "session", ID: "legion-daemon:" + c.fixture.Project}
@@ -140,10 +115,6 @@ func writePlan(t *testing.T, c *consumer, write workflowstore.PlanWrite, at time
 	}
 }
 
-// planStep is the identity of a new run of the step at place of the task `work` of ownerPlan's
-// run of generation 1 of the issue, a step of role, as the Legion daemon names it in each write
-// of the run: its id, its issue and project, and the task, place, kind, role and generation that
-// the first write of a run names.
 func planStep(c *consumer, issue string, place int, role string) workflowstore.StepWrite {
 	return workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: issue, Project: &c.fixture.Project, Task: new("work"), Place: new(place),
@@ -151,8 +122,6 @@ func planStep(c *consumer, issue string, place int, role string) workflowstore.S
 	}
 }
 
-// writeRun writes the run as the Legion daemon writes it (workflowstore.PutStep), at the moment
-// given, in a transaction of its own.
 func writeRun(t *testing.T, c *consumer, write workflowstore.StepWrite, at time.Time) {
 	t.Helper()
 	daemon := model.Actor{Kind: "session", ID: "legion-daemon:" + c.fixture.Project}
@@ -164,9 +133,6 @@ func writeRun(t *testing.T, c *consumer, write workflowstore.StepWrite, at time.
 	}
 }
 
-// heldTuples is how many tuples the issue's nodes of kind hold, plans or runs, every value tuple
-// and relation from a node of that kind that is part of the issue, read with a statement of this
-// test's own.
 func heldTuples(t *testing.T, c *consumer, kind, issue string) int64 {
 	t.Helper()
 	var count int64
@@ -180,30 +146,6 @@ func heldTuples(t *testing.T, c *consumer, kind, issue string) int64 {
 	return count
 }
 
-// TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater: a plan write moves the stored
-// row of its issue by its signal alone, with no event and no observation of it, as a store write
-// with no route around it, or a Dispatch of the release before, makes it, and a plan write whose
-// signal no listener heard is found when the consumer starts again (check k36).
-//
-// The issue is one the sampler never saw, closed six hours after its implementer's first event,
-// with that implementer's `implement` handoff at hour 2 and a `needs_review` at hour 4. With no
-// plan it reads the default steps: the handoff starts testing, and the status names reviewing. Its
-// first plan, of the steps `implementer reviewer acceptance:owner`, is written at hour 3 through
-// the store alone (workflowstore.PutPlan), as a Dispatch of the release before writes it, so no
-// event follows: the handoff, which falls before every plan, reads that first run's plan and
-// starts reviewing. The consumer's listener hears the write's signal, and its next pass computes
-// the issue again, so its row's hours by phase follow the plan, and its plan_tuples counts the
-// plan's tuples.
-//
-// The listener then goes down, and a second run's plan, of the steps `implementer
-// acceptance:owner`, is written at hour 3.5: `needs_review` at hour 4 reads it and names
-// accepting. Its signal reaches no one. When the consumer starts again its first pass compares
-// each stored row's plan_tuples with the count now, finds the issue, and computes it, so the row
-// follows the second plan. Version 2 of the second plan's document, written at hour 3.75 with the
-// same steps, moves no hour and still raises the count: the pass its signal wakes writes the row's
-// count alone. A pass after that finds no issue whose count differs, and writes nothing. Each
-// stored row is compared with the computation of the issue at that moment, and the run logs the
-// row's hours by phase before and after each write.
 func TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 1)
@@ -222,8 +164,6 @@ func TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T
 	`, issue, legiontest.SessionActor("implementer", issue), hour(2))
 	run.writeEventAs(t, issue, `{"kind":"user","id":"alice"}`, "issue.updated", `{"status":"needs_review"}`, hour(4))
 
-	// recomputed requires a pass to have changed the issue's row, and its hours by phase to have
-	// moved from before's where moves says so and to stand where they stood otherwise.
 	recomputed := func(when string, changed []string, before, after Row, moves bool) {
 		t.Helper()
 		if !slices.Contains(changed, issue) {
@@ -306,32 +246,6 @@ func TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T
 	t.Logf("the compare finds the stored rows %v of %s whose count differs, and a pass that compares changes %v", moved, project, changed)
 }
 
-// TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater: a run write moves the stored row
-// of its issue by its signal alone, with no event and no observation of it, as a store write with
-// no route around it, or a Dispatch of the release before, makes it, and a run write whose signal
-// no listener heard is found when the consumer starts again (check k37).
-//
-// The issue is one the sampler never saw, closed six hours after its implementer's first event,
-// with a `needs_review` at hour 4. Its plan, of the steps `implementer checker reviewer
-// acceptance:owner`, written through the store at hour 1, before the consumer's first pass,
-// holds a step of `checker`, a role the issue's plan defines, which the step's run starts (metrics'
-// fallbackMarks): with no run, the implementer's phase runs to the status, which names reviewing.
-// The checker's run starts at hour 2, written through the store alone (workflowstore.PutStep), as a
-// Dispatch of the release before writes it, so no event follows: the run starts the step, which
-// takes the hours from hour 2 to the status onto the checker's bar. The consumer's listener hears
-// the write's signal on workflowstore.RunsChannel, and its next pass computes the issue again, so
-// its row holds the step, and its run_tuples counts the run's tuples.
-//
-// The listener then goes down, and the run's end is written: it failed at hour 3 and returned the
-// task to the implementer's step, which sends the issue back to implementing (sent_back). Its
-// signal reaches no one, and the compare finds the issue's stored run_tuples below the count now.
-// When the consumer starts again its first pass makes that compare and computes the issue, so the
-// row is sent back. The implementer's step then runs again from hour 3: that run moves no fact,
-// since the computation reads the runs of the steps of the plans' roles alone, and still
-// raises the count, so the pass its signal wakes writes the row's count alone. A pass after that
-// finds no issue whose count differs, and writes nothing. Each stored row is compared with the
-// computation of the issue at that moment, and the run logs the row's facts before and after each
-// write.
 func TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 1)
@@ -347,12 +261,10 @@ func TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T)
 	run.writeEventAs(t, issue, `{"kind":"user","id":"alice"}`, "issue.updated", `{"status":"needs_review"}`, hour(4))
 	writePlan(t, run, ownerPlan(run, issue, 1, "implementer", "checker", "reviewer", "acceptance:owner"), hour(1))
 
-	// facts is what the run logs of a row: the facts its runs move, and its count of their tuples.
 	facts := func(row Row) string {
 		return fmt.Sprintf("hours by phase %v, bars %v, sent_back %t (run_tuples %d)",
 			row.PhaseHours, slices.Sorted(maps.Keys(row.Bars)), row.SentBack, row.RunTuples)
 	}
-	// rewrote requires a pass to have changed the issue's row.
 	rewrote := func(when string, changed []string) {
 		t.Helper()
 		if !slices.Contains(changed, issue) {

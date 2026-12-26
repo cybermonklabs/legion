@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The normal build at the merge base is supplied by the person running the comparison; the test
-// builds both head children through cmdtest. It skips in CI, which supplies no merge-base binary.
-// Two main runs first establish a stable baseline. Both the ordinary lifecycle and its rebind
-// window count every message, including new messages, over the union of message names. The
-// separate ownership row compares tagged head's coalesced loss and gain with unmodified main's
-// ordered loss: a per-link gate holds main's first durable re-creation on its original socket
-// until both empty-pull hand-overs finish. Head's rebind is never gated and finishes with its loop
-// held. Neither build may fail or retry the rebuild, merge whole and failed hand-over lines, or
-// write a relay log record with the setting off.
 func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 	// Not parallel: each window counts every line inside one minute of the legacy-subjects
 	mainBinary := os.Getenv("ENVOY_LOG_VOLUME_MAIN_LISTENER")

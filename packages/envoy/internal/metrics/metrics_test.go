@@ -263,13 +263,6 @@ func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
 	}
 }
 
-// The registry's read lists each metric it serves, in the order its scrape writes them: its name,
-// its type, and its labels in the order its samples write them. A fixed-label metric gives each
-// label's list, Other among its values once, before any count; so does a histogram's maximum
-// gauge, the histogram's lists. A metric that can carry no label is fixed with none. A metric
-// whose labels are whatever its callers pass is not fixed, and its label names are those its
-// samples carry at the read, none for one with no sample yet. The read is a copy: what a reader
-// does to it changes nothing the next read lists.
 func TestTheRegistryListsEachSeriesWithItsLabelValues(t *testing.T) {
 	t.Parallel()
 	r := New()

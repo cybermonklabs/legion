@@ -9,25 +9,12 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// The bounds of the outcome step (recordOutcomes).
 const (
-	// OutcomeReach is how far back a process's first step reads a repository's queue reads: a
-	// head that ended before it, while no process's bot read the queue, gets no outcome.
-	OutcomeReach = 24 * time.Hour
-	// queueReadsPerStep is the most queue reads one step walks; the next step walks on from the
-	// last of them.
+	OutcomeReach      = 24 * time.Hour
 	queueReadsPerStep = 500
-	// endsPerStep bounds decisions as well as GitHub reads. Waiting heads rotate
-	// behind unvisited heads so one slow cause cannot starve another.
-	endsPerStep = 20
+	endsPerStep       = 20
 )
 
-// outcomeState is what one repository's outcome step has walked: the last queue read (read, its
-// ReadAt the moment the next walk goes on from), whether it has walked one yet (walked), the heads
-// that left or could have left the queue whose outcome is not decided yet (ended),
-// and each recorded head with when it was recorded (decided). An incomplete read
-// never proves absence. An unobserved end past the recovery reach records no
-// outcome and cannot suppress a later observed end at that head.
 type outcomeState struct {
 	read       QueueRead
 	walked     bool
@@ -58,10 +45,6 @@ type groupRunRead struct {
 	listed bool
 }
 
-// endedHead is a named head missing from a later queue read, with its last known
-// tested membership. An incomplete read sets unobserved: gone is then only when
-// uncertainty began. A complete read proves absence and replaces gone with its
-// read time; independent merge evidence can also decide the pending head.
 type endedHead struct {
 	entry      QueueEntry
 	group      string
@@ -71,8 +54,6 @@ type endedHead struct {
 	decision   *departureDecision
 }
 
-// The decision retains removal evidence; associated freezes the run choice
-// (including no association). Once ready, its exact outcome is retried as-is.
 type departureDecision struct {
 	event      RemovalEvent
 	associated bool
@@ -81,11 +62,6 @@ type departureDecision struct {
 	ready      bool
 }
 
-// recordOutcomes walks repo's queue reads since the last one its state walked, at most
-// queueReadsPerStep, keeping each head that left the queue, and then decides the oldest
-// endsPerStep of those not decided (decideEnd) and records each outcome decided. A process's first
-// step walks from OutcomeReach before now, and takes each head already recorded in that reach as
-// decided. A head back in the queue at the same head before its outcome was decided has not ended.
 func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 	log := b.log().With("repo", repo)
 	state := b.outcomes[repo]
@@ -141,12 +117,9 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 		}
 		state.read, state.walked = next, true
 	}
-	// decided and their heads, one for one; a failed record puts the heads back to wait.
 	var decided []Outcome
 	var heads []endedHead
 	runs := map[string]groupRunRead{}
-	// Alternate first access to the budget so neither a long ended-head queue
-	// nor many watched groups can starve the other class of work.
 	watchFirst := state.watchFirst
 	state.watchFirst = !state.watchFirst
 	if watchFirst {
@@ -197,9 +170,6 @@ func (b *Bot) recordOutcomes(ctx context.Context, repo string, now time.Time) {
 	}
 }
 
-// walk keeps named heads no longer identified by the next read. Only a read that
-// names every entry proves absence; exact presence still proves a return even
-// in an otherwise incomplete read.
 func (s *outcomeState) walk(next QueueRead) {
 	held := map[headKey]bool{}
 	complete := true
@@ -225,8 +195,6 @@ func (s *outcomeState) walk(next QueueRead) {
 	}
 	var cumulative [][]QueueEntry
 	for i, g := range s.read.Groups {
-		// Unknown entries cannot get their own outcome, but their unread changes
-		// remain part of every named head's tested group and prevent false blame.
 		var ahead []QueueEntry
 		for _, e := range g.Entries {
 			key := headKey{e.Number, e.Head}
@@ -255,10 +223,6 @@ const (
 	endRecordsNone
 )
 
-// decideEnd binds a departure only to an exact-group failed_checks removal and
-// its unique prior failed required-CI attempt. Association and final outcome
-// stay fixed across cause-read and persistence retries. Other proved removals
-// are left_other at gone-at without an invented cause.
 func (b *Bot) decideEnd(ctx context.Context, repo string, h *endedHead, state *outcomeState, reads map[string]groupRunRead) (Outcome, endVerdict, error) {
 	if h.decision != nil && h.decision.ready {
 		return h.decision.outcome, endRecords, nil
@@ -270,8 +234,6 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h *endedHead, state *o
 		})
 		if h.unobserved {
 			if err == nil && pr.Merged && pr.Head == h.entry.Head {
-				// The merge is proved, but no queue read identifies the group or run
-				// it ended in. Do not attach the last observed group's evidence.
 				outcome.Kind, outcome.GroupSHA = OutcomeLanded, ""
 				outcome.At = pr.MergedAt.UTC()
 				if pr.MergedAt.IsZero() {
@@ -317,8 +279,6 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h *endedHead, state *o
 	return outcome, endRecords, nil
 }
 
-// groupRuns reads a group once per step, records every failed attempt before any
-// outcome that uses it, and reuses exactly those causes to decide ended heads.
 func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []QueueEntry, state *outcomeState, reads map[string]groupRunRead) ([]GroupRun, error) {
 	if group == "" {
 		return nil, nil
@@ -327,8 +287,6 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 	if !read.listed {
 		return read.runs, read.err
 	}
-	// A prior phase may have completed the metadata but exhausted its budget.
-	// Retry cause work with the successful per-run/member reads still cached.
 	read.err = nil
 	for _, run := range read.runs {
 		if !run.Completed || !FailedConclusion(run.Conclusion) {
@@ -347,7 +305,6 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 	return read.runs, read.err
 }
 
-// An unexplained job can never establish why a member left the queue.
 func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []QueueEntry, state *outcomeState) (Cause, error) {
 	key := runKey{run.ID, max(run.Attempt, 1)}
 	failures, held := state.failures[key]
@@ -388,21 +345,14 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 	return cause, err
 }
 
-// FailedConclusion is whether a run's conclusion is a failure that removes its merge group's pull
-// requests from the queue: a conclusion of the fail class of the one table of conclusion classes
-// (cievidence.Conclusion.Class). A run still going, cancelled, skipped, neutral or passed did not
-// fail. The bot's outcomes and the shadow route's comparison read a run's failure by it alone.
 func FailedConclusion(conclusion string) bool {
 	return cievidence.Conclusion(conclusion).Class() == cievidence.ClassFail
 }
 
-// namingTest is the label of the first failed target of cause that number's change alone reaches.
 func namingTest(cause Cause, number int) string {
 	return namingTarget(cause, number).Label
 }
 
-// namingTarget is the first failed target of cause that number's change alone reaches, the zero
-// CauseTarget for none.
 func namingTarget(cause Cause, number int) CauseTarget {
 	for _, t := range cause.Targets {
 		if len(t.Members) == 1 && t.Members[0] == number {

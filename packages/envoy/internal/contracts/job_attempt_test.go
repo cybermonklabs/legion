@@ -2,10 +2,6 @@ package contracts
 
 import "testing"
 
-// A workflow_job delivery says which attempt of its workflow run its job ran in, at every action:
-// each recorded delivery, queued to completed, maps to its job's id and attempt, and the completed
-// one to its head commit and repository too. A delivery of another event, or one that names no job
-// id, no attempt or no head, maps to nothing.
 func TestAWorkflowJobDeliveryPlacesItsJobInItsAttempt(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"queued", "waiting", "in_progress", "completed"} {

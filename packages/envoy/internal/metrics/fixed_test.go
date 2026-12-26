@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// A fixed-label counter writes the series of every value of its lists, Other among them, at 0
-// from its registration on, so a reader's rate over any value starts at the listener's start and
-// never at the value's first count. Every combination of its labels' values is a series, written
-// in the order of its label text; a counter with no label writes its one series at 0.
 func TestAFixedLabelCounterWritesEveryValueAtZeroBeforeAnyCount(t *testing.T) {
 	t.Parallel()
 	r := New()
@@ -36,10 +32,6 @@ func TestAFixedLabelCounterWritesEveryValueAtZeroBeforeAnyCount(t *testing.T) {
 	}
 }
 
-// A value outside a label's list counts in that label's Other series, and so does a value the
-// call leaves out; a value on the list counts in its own series, and Other itself is a value of
-// every list, written once whether the list named it or not. A count of 0 or less counts nothing,
-// and a nil counter takes a count and stores nothing, as a nil Counter does.
 func TestAFixedLabelCounterCountsAValueOutsideItsListAsOther(t *testing.T) {
 	t.Parallel()
 	r := New()
@@ -78,10 +70,6 @@ func TestAFixedLabelCounterCountsAValueOutsideItsListAsOther(t *testing.T) {
 	}
 }
 
-// A fixed-label gauge serves every value of its lists from its registration on, at 0 until set,
-// and a value outside a list sets that label's Other series; its value is a float, for the
-// seconds and timestamps it holds. A gauge function over a fixed list is asked, at each scrape,
-// for each value of the list, Other among them, and serves what it answers.
 func TestAFixedLabelGaugeServesEachValueOfItsList(t *testing.T) {
 	t.Parallel()
 	r := New()

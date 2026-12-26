@@ -21,30 +21,6 @@ const checkSuiteEffect = "ci_check_suite"
 
 func init() { Register(CheckSuiteHandler()) }
 
-// CheckSuiteHandler is the handler of check_suite messages, version 2, effect ci_check_suite: a
-// GitHub delivery of a check suite, a marker standing for one whose body the lane left out, or a
-// repair or backfill answer of one suite (GET /repos/{o}/{r}/check-suites/{id}). It keeps one
-// ci_check_suites row a suite, keyed by GitHub's check-suite id (plan D3, D4, D5, D7):
-//
-//   - The suite's state (the fields check_suite owns: its App, status, conclusion, head branch,
-//     latest_check_runs_count, whether it lists a pull request, and updated_at) moves only where
-//     the incoming state is newer by GitHub's updated_at, then status rank (compareUpdates), a
-//     repair answer included; arrival orders nothing.
-//   - A payload's explicit null clears a stored value; a member it does not carry keeps it.
-//   - completed_attempt is the newest workflow-run attempt of the suite (ci_workflow_runs whose
-//     check_suite_id is the suite's) that the record held when the intake stored the suite's
-//     completed state, or saw it again; null while the suite is not stored completed. At an equal
-//     second or a null start, it is how lane order decides whether a completion is current (D5).
-//   - A marker stores the suite body_omitted; a read answer with a body begun after the marker
-//     clears it. GitHub's 404 or 410 to the suite's own read marks it gone; a delivery or a 200
-//     answer clears it.
-//   - Every message writes the suite's facts by facts.go's rules (laneFacts, rowFacts), as every
-//     kind's handler does.
-//   - A read answer with no body about a suite the record lacks leaves a stub row of its read
-//     facts, so the repair waits before it reads the suite again; a delivery, a marker or an answer
-//     with a body replaces a stub whole, with no order against it.
-//
-// Version 2 adds the stub rows, which it derives from no stored row.
 func CheckSuiteHandler() Handler {
 	return Handler{Kind: contracts.GithubCheckSuite, Effect: checkSuiteEffect, Version: 2, Apply: applyCheckSuite, Lock: lockCheckSuites}
 }

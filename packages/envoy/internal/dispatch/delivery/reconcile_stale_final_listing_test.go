@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An older attempt's jobs response can return after another writer stored the
-// next attempt's final jobs. It must not replace those jobs while retaining
-// the next attempt's proof, which would make later passes skip the bad rows.
 func TestAnOlderAttemptListingCannotReplaceANewerFinalListing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

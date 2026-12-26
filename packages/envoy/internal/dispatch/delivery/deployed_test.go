@@ -170,9 +170,6 @@ func TestDeployedEventWaitsForAShippingRun(t *testing.T) {
 	pass("a failed deploy created after the merge")
 }
 
-// TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository: a pull request row keeps GitHub's
-// spelling of its repository, Acme/Widgets, and the settings hold acme/widgets: the waiting line,
-// a deploy's earlier pull requests and the issue.deployed pass all read it.
 func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -195,12 +192,6 @@ func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) 
 	}
 }
 
-// TestDeployedEventIsWrittenOncePerPullRequest: a pull request attributed to the deploy of a run
-// created after the merge whose production job succeeded writes one issue.deployed on its issue,
-// with the payload the daemon decodes, and sets the marker to the database's now(), not the
-// calling process's clock (here two hours ahead of the database's); a second pass writes none and
-// leaves the marker; a pull request outside the deploy repository, merged before that run, writes
-// none.
 func TestDeployedEventIsWrittenOncePerPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

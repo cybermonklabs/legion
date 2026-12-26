@@ -42,13 +42,11 @@ func resultFormsOwed(t *testing.T, q store.Queryer) []string {
 	return queuedRows(t, q, RefsResultFormsOwed)
 }
 
-// oneSourceOwed is formsOwed of the one source queue.
 func oneSourceOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsOneSourceOwed)
 }
 
-// oneSourceSeedOwed is formsOwed of the one source queue's bootstrap half.
 func oneSourceSeedOwed(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	return queuedRows(t, q, RefsOneSourceSeedOwed)
@@ -393,9 +391,6 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	}
 }
 
-// A forms drain must index a present ask's parts regardless of whether its document holds its
-// block. An unheld ask indexes the option and the answer; a held ask indexes only the answer.
-// Treating the block-held result as the row-exists result skips the unheld ask's parts.
 func TestFormsDrainIndexesPartsOfBothHeldAndUnheldAsks(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -708,9 +703,6 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	`, comment, gone); err != nil {
 		t.Fatalf("write a stale edge and an orphan: %v", err)
 	}
-	// The rows an older build relayed to the result, store, one source and decisions forms queues
-	// before its sources went, and the seeds' for a source removed since, are settled by the sweep
-	// too, and the comment's, whose source stands, are not.
 	for _, queue := range []string{"refs_store_forms_owed", "refs_result_forms_owed", "refs_one_source_owed", "refs_one_source_seed_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
 		if _, err := database.Pool.Exec(ctx, `
 			insert into `+queue+` (kind, id) values ('comment', $1::uuid), ('comment', $2::uuid)

@@ -22,8 +22,6 @@ import (
 
 var lifeRows = []traceCase{
 	{"all-pages-read", func(t *testing.T, r *rig) {
-		// No run's delivery reached Dispatch, so each event lists the runs at its asking run's last
-		// look, three minutes after its receipt.
 		r.loseWebhooks()
 		for i := range 23 {
 			run := groupRun(int64(2000+i), 100+i, 1, 2000+i, t0.Add(-30*time.Minute+time.Duration(i)*time.Minute))
@@ -189,9 +187,6 @@ var lifeRows = []traceCase{
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
 	{"two-live-workers-one-event", func(t *testing.T, r *rig) {
-		// The started event of pull request 7's group, beside a group of it queued after the
-		// asking group, then the destroyed event of pull request 9's, whose first and second
-		// snapshots are a pass each.
 		started := func(r *rig) int64 {
 			_, b := r.olderAndAsking(3101, 3102)
 			r.gh.add(groupRun(3105, 7, 3, 3105, ago(1)))
@@ -234,9 +229,6 @@ var lifeRows = []traceCase{
 			t.Fatalf("decided events sent %v", r.gh.sent()[sent:])
 		}
 		r.requirePosts(3101, 3103, 3104)
-		// The runs' listings and reads, the ref and base reads, the compare and the force-cancels
-		// are one worker's, whichever worker took each pass; the destroyed event's second pass may
-		// fall to the worker that holds no token yet, which mints its own once.
 		work := func(reqs []request) map[string]int {
 			return kinds(slices.DeleteFunc(reqs, func(req request) bool { return req.Auth == "jwt" }))
 		}
@@ -256,10 +248,6 @@ var lifeRows = []traceCase{
 		r.requireOutcome(destroyedID, "guid-removed", cancel.OutcomeCancelled)
 	}},
 	{"healthy-owner-keeps-its-event", func(t *testing.T, r *rig) {
-		// Worker one's checks_requested event waits for the asking run, whose delivery reaches
-		// Dispatch at 30 s, across two deferred passes. Worker two, alive beside it, passes first at
-		// each due time and claims and sends nothing, and worker one takes its event back at each due
-		// time under the token of its first claim, no takeover.
 		a, b := r.olderAndAsking(3301, 3302)
 		b.ListedFrom = t0.Add(30 * time.Second)
 		id := r.record(startedOf("guid-b", b))
@@ -309,10 +297,6 @@ var lifeRows = []traceCase{
 		}
 	}},
 	{"stalled-owner-taken-over-after-its-hold", func(t *testing.T, r *rig) {
-		// Worker one takes the destroyed group's first snapshot, leaves the event waiting for the
-		// second at 10 s, and never passes again, as a process stopped with no release does.
-		// Worker two claims nothing before worker one's hold, a minute past that due time, has
-		// passed, then takes the event over and resumes from the persisted snapshot.
 		a := r.removal(3501)
 		id := r.record(destroyedOf("guid-a", a, "dequeued"))
 		one, two := r.worker("one", r.db.Pool), r.worker("two", r.otherPool())
@@ -355,10 +339,6 @@ var lifeRows = []traceCase{
 		}
 	}},
 	{"stopping-worker-releases-its-waiting-event", func(t *testing.T, r *rig) {
-		// Worker one runs, takes the destroyed group's first snapshot and leaves the event waiting
-		// for the second at 10 s; its process stops before then, and the worker releases the event
-		// as it stops, so worker two takes it at its due time rather than once worker one's hold
-		// has passed.
 		a := r.removal(3502)
 		id := r.record(destroyedOf("guid-a", a, "dequeued"))
 		one := r.worker("one", r.db.Pool)
@@ -451,8 +431,6 @@ var lifeRows = []traceCase{
 		if reads := slices.DeleteFunc(lapsedSent, func(req request) bool { return req.Kind != "run" }); len(reads) != 1 || reads[0].Run != b.ID {
 			t.Fatalf("the lapsed worker read %v, want the one read of the asking run its expired claim ended", reads)
 		}
-		// The read the claim's request deadline cut has no answer, so its line names its answer and
-		// every rate header unknown.
 		cut, ok := logtest.LineWhere(r.lines(requestLine, "guid-b"), func(line map[string]any) bool {
 			return line["worker"] == "lapsed" && line["call"] == "stored_run_read"
 		})
@@ -474,8 +452,6 @@ var lifeRows = []traceCase{
 		}
 	}},
 	{"shutdown-releases-event", func(t *testing.T, r *rig) {
-		// Worker one takes the destroyed group's first snapshot in a pass of its own; its next pass
-		// takes the second, and its process stops while the fake holds the read of the group's run.
 		a := r.removal(3901)
 		id := r.record(destroyedOf("guid-a", a, "dequeued"))
 		one := r.worker("one", r.db.Pool)
@@ -505,8 +481,6 @@ var lifeRows = []traceCase{
 		}
 	}},
 	{"shutdown-mid-force-cancel", func(t *testing.T, r *rig) {
-		// Worker one force-cancels the first of the two older groups' runs, and its process stops
-		// while the fake holds the POST of the second, so no answer to it is read.
 		a := groupRun(4001, 7, 1, 4001, ago(10))
 		c := groupRun(4002, 7, 3, 4002, ago(8))
 		b := groupRun(4003, 7, 2, 4003, ago(5))
@@ -537,9 +511,6 @@ var lifeRows = []traceCase{
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
 	{"takeover-mark-failure-lapses", func(t *testing.T, r *rig) {
-		// A worker stops after GitHub took its force-cancel of run a and before Postgres recorded
-		// the answer, as the unknown-attempt rows' worker does; the worker that takes the event
-		// over cannot mark that row unknown, so it leaves its own claim to lapse.
 		a, b := r.olderAndAsking(4101, 4102)
 		crashing := r.otherPool()
 		var crashed sync.Once
@@ -586,8 +557,6 @@ var lifeRows = []traceCase{
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
 	{"unrecorded-cut-answer-lapses", func(t *testing.T, r *rig) {
-		// Worker one's process stops while the fake holds its force-cancel of run a, and the store
-		// refuses the record of that call unknown, so the row stays attempting under its token.
 		a, b := r.olderAndAsking(4201, 4202)
 		id := r.record(startedOf("guid-b", b))
 		r.clock.Set(t0.Add(5 * time.Second))
@@ -612,11 +581,6 @@ var lifeRows = []traceCase{
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
 	{"unrecorded-202-lapses", func(t *testing.T, r *rig) {
-		// GitHub takes worker one's force-cancel of run a, and the store refuses the record of
-		// its 202, so the row stays attempting under worker one's token; the run has completed by
-		// the time the next worker reads it, and the runs' recorded deliveries are gone, so the
-		// next worker lists the runs, as they list a still unfinished, and judges the earlier
-		// result by its read of the run.
 		a, b := r.olderAndAsking(4301, 4302)
 		id := r.record(startedOf("guid-b", b))
 		failing := &failingDB{DB: r.db.Pool, fail: recordAnswerSQL}
@@ -704,9 +668,6 @@ var lifeRows = []traceCase{
 	}},
 }
 
-// restartRow is the row of a force-cancel GitHub answered status (202 or 409) and Postgres
-// recorded, while the run still lists as unfinished: a worker started afresh makes no new
-// force-cancel of it, neither for a repeated delivery nor for a later event that names it.
 func restartRow(status int) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
 		a, b := r.olderAndAsking(3201, 3202)
@@ -717,8 +678,6 @@ func restartRow(status int) func(t *testing.T, r *rig) {
 		eventB := r.record(startedOf("guid-b", b))
 		r.drain(before)
 		r.requirePosts(a.ID)
-		// A worker started afresh, with a memory of its own: a repeated delivery of B, then the
-		// event of a later group C that names run a again, make no new force-cancel of it.
 		after := r.worker("after", r.db.Pool)
 		r.clock.Advance(time.Minute)
 		repeated := record(t, r.db.Pool, startedOf("guid-b", b), r.clock.Now())
@@ -742,12 +701,6 @@ func restartRow(status int) func(t *testing.T, r *rig) {
 	}
 }
 
-// unknownRow is the row of a worker that stops after GitHub took its force-cancel and before
-// Postgres recorded the answer: the worker that takes the event over reads the run, and makes the
-// force-cancel again only while the run is unfinished. Where the run has completed since GitHub
-// took the force-cancel, the next worker's read of it as a recorded run finds it completed, and its
-// decision keeps it; where it is still unfinished, the decision cancels it, and the run is read
-// once more to judge the earlier result before it is asked again.
 func unknownRow(completed bool) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
 		a, b := r.olderAndAsking(3401, 3402)

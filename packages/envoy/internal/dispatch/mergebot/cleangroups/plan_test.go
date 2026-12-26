@@ -154,7 +154,6 @@ func (f *fakeGit) Contains(_ context.Context, commit, ancestor string) (bool, er
 	return !slices.Contains(f.missingAncestors[commit], ancestor), nil
 }
 
-// Edited finds no edit, so a tangled file stays tangled.
 func (f *fakeGit) Edited(context.Context, string, []string, string) (bool, error) {
 	return false, nil
 }

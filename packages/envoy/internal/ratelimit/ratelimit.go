@@ -7,15 +7,11 @@ import (
 )
 
 type Limit struct {
-	Every time.Duration
-	Burst int
-	// perSecond preserves PerSecond's exact rate. Every remains its rounded-down interval
-	// for callers that report a refusal's wait.
+	Every     time.Duration
+	Burst     int
 	perSecond int
 }
 
-// PerSecond allows requests refills per second and burst requests at once.
-// A nonpositive rate is unlimited, as an Every of zero is.
 func PerSecond(requests, burst int) Limit {
 	if requests <= 0 {
 		return Limit{Burst: burst}
@@ -182,9 +178,6 @@ func (b *tokenBucket) tokensAt(now time.Time) float64 {
 	return min(b.tokens+now.Sub(last).Seconds()*b.rate, float64(b.burst))
 }
 
-// A take stamped before b's last update spends its request at that update's time: b already
-// holds the refill up to last, so last stays where it is, since moving it back to now would
-// refill the time from now to last a second time at the next call.
 func (b *tokenBucket) allowAt(now time.Time) bool {
 	if b.rate == noLimit {
 		return true
@@ -200,8 +193,6 @@ func (b *tokenBucket) allowAt(now time.Time) bool {
 	return true
 }
 
-// A change stamped before last leaves last where it is, as allowAt does, so it refills no time
-// twice.
 func (b *tokenBucket) setRateAt(now time.Time, rate float64) {
 	b.tokens, b.rate = b.tokensAt(now), rate
 	if now.After(b.last) {

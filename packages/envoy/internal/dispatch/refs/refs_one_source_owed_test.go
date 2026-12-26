@@ -11,9 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// settleOneSourceAsTheReleaseBeforeDoes runs the release before's two settlement statements: it
-// deletes the whole grammar's and the forms row, then clears the Decisions, store forms and result
-// forms rows that delete relays. It knows nothing of the one source queue.
 func settleOneSourceAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
 	execAll(t, tx, []any{kind, id}, `
@@ -30,17 +27,6 @@ func settleOneSourceAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id str
 	}
 }
 
-// The release before edits a comment and indexes it by its own rule: the key the comment writes
-// bare in a code span is an edge of the comment and of the block holding it, beside the address it
-// writes in prose. Its edit owes the forms queue the comment, and its settle clears every forms
-// queue it knows. Only the one source queue keeps the comment owed, through the relay of the
-// forms queue's delete. A write of this build and that queue's drain
-// each index the comment again by this build's rule (text.Indexed), which deletes the code key's
-// edge and its block's, keeps the address's, and leaves every queue empty.
-//
-// The control takes the relay away, as a database that never ran its migration has it: the
-// release before's settle then leaves the comment owed nowhere, so nothing this build runs on its
-// own reads it, and the code key's edges stay.
 func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -141,17 +127,11 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 	}
 }
 
-// edgeTo reports whether a block edge, "<block> <kind> <id>" (blockEdgesOf), points at target,
-// "<kind> <id>", whatever its block.
 func edgeTo(edge, target string) bool {
 	_, to, found := strings.Cut(edge, " ")
 	return found && to == target
 }
 
-// A removal clears the removed document's rows of both queues of the one source rule
-// (ForgetDocument), and its delete from the forms queue, which relays the document into the live
-// one while the document's row still stands, comes before the statement that clears it. The rows
-// of another document stay.
 func TestForgetDocumentClearsTheOneSourceQueues(t *testing.T) {
 	t.Parallel()
 	tx := formsOwedFixture(t)

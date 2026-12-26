@@ -52,10 +52,6 @@ func docsRefusalCauses(t *testing.T, doc string) map[registrationRefusal]bool {
 	return listed
 }
 
-// The list docs/architecture.md's "Registration refusals" holds between its markers is the
-// causes the code names (registrationRefusalCauses), each marked fault-only exactly where the code
-// marks it (faultOnlyRefusals): a cause on one side alone, or one whose marks differ, fails,
-// naming it.
 func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(architectureDoc)
@@ -84,9 +80,6 @@ func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 	}
 }
 
-// A refusal of another route, by the startup gate or the auth middleware that serve every /v1
-// route, counts nothing: the writers count the registration route's refusals alone, and the route
-// of a path an escaped slash splits differently is another route.
 func TestOnlyTheRegistrationRoutesRefusalsAreCounted(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
@@ -102,10 +95,6 @@ func TestOnlyTheRegistrationRoutesRefusalsAreCounted(t *testing.T) {
 	}
 }
 
-// The repair that follows a registration's entry makes the session's consumer again where the
-// stream lost it after the registration's own consumer call: a restart of reason repair. The
-// consumer goes the moment the repair has planned, as a delete on another listener takes it, and
-// nothing else of the registration counts a restart.
 func TestARepairedConsumerIsCountedARepairRestart(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -136,13 +125,6 @@ func TestARepairedConsumerIsCountedARepairRestart(t *testing.T) {
 	}
 }
 
-// A registration's create of a missing consumer that meets the consumer another call created
-// first (jetstream.ErrConsumerExists, which runCreate settles by reading the consumer back) made
-// no recreation of its own: a session whose relay found its consumer missing leaves that mark,
-// and no lost restart counts, as none counts for a registration that found the consumer standing.
-// That holds for a create that ends within the registration's grace (sendCreate) and for one that
-// lands after the registration answered (land), and for a create whose answer did not come back
-// where the read finds the consumer at another start than the create's.
 func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.T) {
 	t.Parallel()
 	lostSeries := consumerRestartsMetric + `{reason="` + consumerRestartLost + `"}`

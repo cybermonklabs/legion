@@ -10,9 +10,6 @@ import (
 	"unicode/utf8"
 )
 
-// Project returns the JSON fields the decoder for event reads, or an empty string for an
-// unsupported event. The caller supplies a validated webhook object. Keep JSON values as sent:
-// decoding and re-encoding them could round numbers or change the bytes read as json.RawMessage.
 func Project(event string, raw []byte) (string, error) {
 	shape, ok := bodyProjections[event]
 	if !ok {

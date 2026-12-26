@@ -9,12 +9,8 @@ import (
 	"testing"
 )
 
-// heldRuleJSON is a rule a release may carry, as ENVOY_TEST_HUB_RULE gives it: catch-up and fan-out
-// held on one patched build.
 const heldRuleJSON = `{"Hold":["catch-up","fan-out"],"Patched":[{"Version":"2.15.4-envoy.1","GitCommit":"abc1234"}]}`
 
-// A build with the tag hubruletest runs under the hub rule ENVOY_TEST_HUB_RULE names, and says so
-// in its log at its start.
 func TestATestBuildTakesTheHubRuleItsEnvironmentNames(t *testing.T) {
 	t.Parallel()
 	output, ran, err := hubRuleOfAChild(t, heldRuleJSON)
@@ -31,9 +27,6 @@ func TestATestBuildTakesTheHubRuleItsEnvironmentNames(t *testing.T) {
 	}
 }
 
-// A test build stops at its start on a value that is no HubRule, that names a field HubRule does
-// not have, that holds anything after the rule, or that is a rule no release may carry, rather than
-// run under a rule its test did not mean.
 func TestATestBuildStopsOnAHubRuleItCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{

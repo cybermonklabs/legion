@@ -52,20 +52,6 @@ func manyWindow() mergewindow.Snapshot {
 	return window(append(queuedPulls(numbers1To(200)...), pull(1001, issueAt("ACME", 1)), pull(1002, issueAt("ACME", 2)))...)
 }
 
-// The budget follows why a pass stopped, as the pass itself records it (ask), not only what the
-// worker replied: it changes only where the pass's own deadline stopped it. With a budget of 128, a
-// ready #53 of 96 questions and a ready #60 of 33, the pass sends every request at once to a worker
-// that answers some of them at once and holds the others with no reply; each case first checks
-// that the requests it expects reached the worker:
-//   - a request the pass's context ends, while the worker never replies, as a worker that ignores
-//     the deadline, one whose clock runs more than 5 s behind, or a reply delayed past the 5 s
-//     margin does: the budget falls to the usable verdicts the pass received.
-//   - every request sent, the pass's clock runs out, 64 clean replies: the budget falls to 64.
-//   - a token that could not be minted, so the pass sends nothing: the budget stays 128.
-//   - the parent context cancelled before the pass's deadline, every request sent: 128.
-//   - a request's own HTTP timeout while the pass's context is live: 128.
-//   - seven requests, four held, and the fifth send waiting for a slot when the pass's clock runs
-//     out: the budget falls to 1, and the stop is recorded without a data race (run it with -race).
 func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 	t.Parallel()
 	s := budgetWindow()
@@ -206,16 +192,6 @@ func (u *unwinding) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, r.Context().Err()
 }
 
-// A parent's deadline is not the pass's, however late the requests it ended return: the budget
-// follows why each request ended, as the pass saw it when it ended, never the clock at a later
-// look. On a fake clock, with a budget of 128 and a worker that answers the pass's first request,
-// 64 questions, at once and holds the others:
-//   - a parent's deadline 5 ms before the pass's deadline ends the held requests. The budget
-//     stays 128 whether those requests return immediately or after the pass's deadline.
-//   - the same parent deadline on the window of 401 questions, whose four held requests return
-//     once the clock has crossed by while the fifth send waits for a slot: 128.
-//   - a request that fails fast, with the worker's 503, but which the pass sees only once its own
-//     deadline has passed: no cut either, 128.
 func TestAParentDeadlineKeepsTheBudgetHoweverLateItsRequestsReturn(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

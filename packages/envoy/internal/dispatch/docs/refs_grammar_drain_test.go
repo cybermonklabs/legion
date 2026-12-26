@@ -172,10 +172,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "message", message, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "ask", standing, "issue", "CORE-2", refsGrammarWritten)
-	// The ask q1 settles writes its question's edge as well: the spec's block index, as a build
-	// with no block index left it, holds no block q1 (refs.AskBlockHeld), and the spec's text does
-	// not write CORE-2, so the ask is the key's one source. The rule that read any block id as held
-	// left CORE-2 with no source at all here.
 	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
 	for _, ref := range refsFrom(t, database, "artifact", spec) {
 		if ref.ToKind == "issue" && ref.ToID == "CORE-2" {

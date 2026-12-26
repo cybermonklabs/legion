@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// indexOwedAsk drains the ask's row of the forms queue as the forms duty does (ReindexOwed),
-// requiring that the queue owes the ask and nothing else.
 func indexOwedAsk(t *testing.T, tx pgx.Tx, askID string) {
 	t.Helper()
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + askID}) {
@@ -20,17 +18,6 @@ func indexOwedAsk(t *testing.T, tx pgx.Tx, askID string) {
 	drainOwedFrom(t, tx, RefsFormsOwed, "ask", askID)
 }
 
-// The document's block index decides whether a block holds an ask (AskBlockHeld): an ask whose
-// block the index holds writes no edge for its question, the document's index owning it, and one
-// whose block the index dropped writes its question's edge again. A change of the index owes the
-// ask a new index: the delete of the block's row owes it, and so does
-// the insert that puts the row back, and the forms drain then writes the edges the rule gives. The
-// ask's row keeps its block_id throughout; only the index moves. The rebuild's read of the ask's
-// text (sourceRead) reads the same rule.
-//
-// The control takes the trigger away: the block's row goes and nothing owes the ask, so it keeps
-// writing no edge for a question no document holds any more, which is the mention with no source
-// the rule exists to prevent.
 func TestTheDocumentsBlockIndexDecidesWhetherABlockHoldsTheAsk(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -112,12 +99,6 @@ func TestTheDocumentsBlockIndexDecidesWhetherABlockHoldsTheAsk(t *testing.T) {
 	}
 }
 
-// A block of another type carrying the ask's block id does not hold the ask: the rule reads the
-// index for an ask block (AskBlockType), in Go (AskBlockHeld), in SQL (AskBlockHeldSQL)
-// and in the trigger, so the ask writes its question's edge while its
-// own block is gone, whatever block took its id, and the trigger owes the ask nothing for that
-// block's write. The control is the rule that reads the index by id alone: it leaves the ask
-// writing no edge for a question no ask block holds.
 func TestABlockOfAnotherTypeWithTheAsksBlockIDDoesNotHoldIt(t *testing.T) {
 	t.Parallel()
 	tx := formsOwedFixture(t)
@@ -131,9 +112,6 @@ func TestABlockOfAnotherTypeWithTheAsksBlockIDDoesNotHoldIt(t *testing.T) {
 		t.Fatalf("write the block ask: %v", err)
 	}
 	settleFormsQueue(t, tx)
-	// A paragraph of the same document carrying the ask's block id, which no writer of this
-	// build makes: the index records a block's type with its row, and only an ask block's holds
-	// an ask's question.
 	execAll(t, tx, []any{document, refKey + "#q1"}, `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 		values ($1::uuid, 'q1', $2, 'paragraph', '', 'Which way for CORE-2?', 1, now())`)

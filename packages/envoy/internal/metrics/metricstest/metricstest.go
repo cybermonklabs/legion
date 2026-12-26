@@ -1,8 +1,3 @@
-// Package metricstest checks the series a registry serves against an inventory a test writes:
-// the metrics the test selects by name, with the labels it keeps whole for each, and the
-// histograms whose maximum gauges it requires. It reads the registry only through
-// Registry.Series, so it checks what the registry declares and its samples carry, and nothing a
-// test lists in their place. It checks no series the test does not select.
 package metricstest
 
 import (
@@ -13,23 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// Row selects one metric by name and opts its labels into whole-value collection instead of a
-// finite list. Only plugin, plugin_version, event and hook may be kept whole, and only by opt-in
-// on that metric's row. Every other label takes its values from a finite list.
 type Row struct {
 	Name  string
 	Whole []string
 }
 
-// CheckLabels is an error naming each way the metrics rows select break the rows, or nil.
-//
-// Each row's metric is one the registry serves once, and one no other row selects. Each label
-// with a list holds metrics.Other, so a value outside the list is counted rather than dropped.
-// Each label with no list is one its row keeps whole, and each label a row keeps whole is one its
-// metric carries with no list. A metric that is not fixed writes whatever labels its callers
-// pass, and Registry.Series names only the labels its samples carry at the read, so none of its
-// labels is bounded: its row must keep a label whole, and a sample must carry each one, so that a
-// metric counted nowhere yet cannot pass.
 func CheckLabels(r *metrics.Registry, rows ...Row) error {
 	index := indexSeries(r.Series())
 	var errs []error
@@ -65,10 +48,6 @@ func CheckLabels(r *metrics.Registry, rows ...Row) error {
 	return errors.Join(errs...)
 }
 
-// CheckMaxGauges reports an error for each selected histogram that lacks a matching maximum
-// gauge, or nil. Each histogram must be registered and selected once, beside one gauge
-// <name>_max. Their fixed/dynamic schemas, label names and finite value sets must match,
-// regardless of declaration order.
 func CheckMaxGauges(r *metrics.Registry, histograms ...string) error {
 	index := indexSeries(r.Series())
 	var errs []error

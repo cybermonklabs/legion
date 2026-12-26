@@ -32,15 +32,12 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// stagedAhead leaves a row live for the whole test, until the test makes it due.
 const stagedAhead = 24 * time.Hour
 
-// bareOutbox runs a synchronous fallback pass with the supplied dependencies and real hold clock.
 func bareOutbox(deps Deps, instance uuid.UUID) *Outbox {
 	return &Outbox{deps: deps, instance: instance}
 }
 
-// stagePublisherHold keeps the database row live while the holder's clock stands still.
 func stagePublisherHold(t *testing.T, database *store.Store, holder uuid.UUID) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `
@@ -51,9 +48,6 @@ func stagePublisherHold(t *testing.T, database *store.Store, holder uuid.UUID) {
 	}
 }
 
-// standbyWaits counts waits reached after the LISTEN catch-up wake has drained. Read it
-// before moving a lapse timer: an earlier wait can be canceled and its timer re-armed
-// relative to the new fake time instead of firing at the deadline the test read.
 func standbyWaits(o *Outbox) func() int64 {
 	var mu sync.Mutex
 	var listening bool
@@ -63,8 +57,6 @@ func standbyWaits(o *Outbox) func() int64 {
 		defer mu.Unlock()
 		if !listening {
 			listening = true
-			// OnConnected may have sent its wake and the standby consumed it before
-			// this callback. Ensure it enters another wait after listening is recorded.
 			o.signalStandby()
 		}
 	}
@@ -87,8 +79,6 @@ func requireHoldLive(t *testing.T, hold *duty.Hold, what string) {
 	}
 }
 
-// advanceRenewal moves one tick, on the database first, and waits for confirmation
-// before the caller can move the fake again.
 func advanceRenewal(t *testing.T, fake *clocktest.Fake, move func(time.Time), hold *duty.Hold, check func()) {
 	t.Helper()
 	next := fake.Now().Add(publisherHoldOptions.Renew)
@@ -102,7 +92,6 @@ func advanceRenewal(t *testing.T, fake *clocktest.Fake, move func(time.Time), ho
 	})
 }
 
-// recordAttemptMoment records the same database transaction moment that the back-off uses.
 func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -135,14 +124,6 @@ func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 	}
 }
 
-// startRetryTest holds the retry until the caller has repaired the failed destination: the retry
-// timer, which the outbox arms on timers, and the event's back-off, which falls due on the
-// database's clock (next_attempt_at against now()). That clock is frozen (frozenDatabaseClock), so
-// the event falls due only when plantRetry makes it due. On the moving clock a back-off of a second
-// (retry.Delay(1)) passed before the caller read it on a loaded runner, and a batch any wake of the
-// outbox started then attempted the event against the repaired destination and published it: in
-// #9943's merge group (run 49992374042) TestRunRetriesEventWhenRequiredAuthorRouteFails then read
-// the published event's next_attempt_at as NULL.
 func startRetryTest(t *testing.T, outbox *Outbox) (stop func(), retryNow func(id int64)) {
 	t.Helper()
 	outbox.deps.Store, _ = frozenDatabaseClock(t, outbox.deps.Store)
@@ -158,8 +139,6 @@ func startRetryTest(t *testing.T, outbox *Outbox) (stop func(), retryNow func(id
 	}
 }
 
-// plantRetry makes the failed event and any rows it blocked due on the database, then fires the
-// retry timer that the resting holder already armed. Updating an event does not wake the holder.
 func plantRetry(t *testing.T, database *store.Store, timers *clocktest.Fake, ids ...int64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() where id = any($1)`, ids); err != nil {
@@ -170,7 +149,6 @@ func plantRetry(t *testing.T, database *store.Store, timers *clocktest.Fake, ids
 	})
 }
 
-// fireNext moves to precisely the earliest pending deadline, if there is one.
 func fireNext(timers *clocktest.Fake) bool {
 	_, moved := timers.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		if len(armed) == 0 {
@@ -181,8 +159,6 @@ func fireNext(timers *clocktest.Fake) bool {
 	return moved
 }
 
-// process is one envoy-dispatch process's outbox under test: its own pool, its own events broker
-// and its own NATS client, which counts every envelope it sends.
 type process struct {
 	name    string
 	outbox  *Outbox
@@ -192,7 +168,6 @@ type process struct {
 	stop    func()
 }
 
-// sendCounter counts the envelopes every process of a test sends, by event and subject.
 type sendCounter struct {
 	mu    sync.Mutex
 	sends map[string]int
@@ -207,7 +182,6 @@ func (c *sendCounter) add(item contracts.Envelope) {
 	c.sends[item.SourceEventID+" "+item.Topic]++
 }
 
-// of is how many envelopes of event were sent, and the most sent to any one subject.
 func (c *sendCounter) of(event int64) (total, most int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -226,7 +200,6 @@ func (c *sendCounter) forSubject(event int64, subject string) int {
 	return c.sends[fmt.Sprint(event)+" "+subject]
 }
 
-// countingClient is a bus client whose windows count every envelope they send.
 type countingClient struct {
 	*bus.Client
 	counter *sendCounter
@@ -251,16 +224,11 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts bu
 	return s.Sender.Request(subject, item, opts)
 }
 
-// startProcess runs an outbox on database's own outbox pool, publishing through a client of its own
-// connected to url, until the test ends or stop is called.
 func startProcess(t *testing.T, name string, database *store.Store, url string, counter *sendCounter) *process {
 	t.Helper()
 	return startProcessWith(t, name, database, url, counter, nil, nil)
 }
 
-// startProcessWith connects to an already provisioned bus with options, lets with amend the
-// process's Deps, and calls set on the constructed outbox before starting Run. Either callback
-// can be nil.
 func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*bus.Client, *Deps), set func(*Outbox), options ...bus.ConnectOption) *process {
 	t.Helper()
 	client, err := bus.Connect([]string{url}, options...)
@@ -289,11 +257,6 @@ func startProcessWith(t *testing.T, name string, database *store.Store, url stri
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { p.outbox.Run(ctx); close(done) }()
-	// The stop runs once, through sync.Once.Do and not sync.OnceFunc: a give-up inside the stop
-	// ends its goroutine (runtime.Goexit, from testwait's t.Fatalf), which sync.OnceFunc turns into
-	// a panic with a nil argument that ends the whole test binary. Once.Do marks the stop done as
-	// the goroutine exits, so the cleanup's second call returns at once and the row fails once,
-	// by name.
 	var once sync.Once
 	p.stop = func() {
 		once.Do(func() {
@@ -305,7 +268,6 @@ func startProcessWith(t *testing.T, name string, database *store.Store, url stri
 	return p
 }
 
-// publishing is the processes that publish now.
 func publishing(processes ...*process) []string {
 	var names []string
 	for _, p := range processes {
@@ -316,8 +278,6 @@ func publishing(processes ...*process) []string {
 	return names
 }
 
-// writeMessage commits one message event on issue T-1 through p's store and broker, as a request to
-// p would, and returns it.
 func writeMessage(t *testing.T, p *process, body string) model.Event {
 	t.Helper()
 	event := appendEvent(t, p.store, p.broker, model.Event{
@@ -328,7 +288,6 @@ func writeMessage(t *testing.T, p *process, body string) model.Event {
 	return event
 }
 
-// waitForPublished waits until event is marked published and was sent to every subject once.
 func waitForPublished(t *testing.T, database *store.Store, counter *sendCounter, event model.Event) {
 	t.Helper()
 	waitFor(t, fmt.Sprintf("event %d published", event.ID), func() bool {
@@ -339,28 +298,6 @@ func waitForPublished(t *testing.T, database *store.Store, counter *sendCounter,
 	}
 }
 
-// restReading installs the hooks that let a test read when outbox rests, and returns atRest, which
-// waits for the holder to be waiting with nothing pending and nothing scanned since, a wait it
-// entered with the LISTEN connection already up: every catch-up scan - the hold's take and that
-// connection's - has run, and only a new event or a timer can wake the outbox again. Call it before
-// Run starts, so nothing races the hooks. A wait is a rest only while the outbox's NATS connection
-// is up (afterServeWait), so a test whose publisher reads disconnected cannot use it.
-//
-// restingAt is the claims the outbox had made when the holder last entered its wait with nothing
-// pending and the LISTEN connection already up, and -1 until it enters one. A wait entered with a
-// wake pending records nothing, because the scan that wake causes is still to come; a wait entered
-// before that connection is up records nothing either, because the connection's own catch-up scan
-// is still to come. The holder stores this before it waits and scans only after, so while
-// restingAt equals the claims made the holder is waiting and nothing has scanned since - a state
-// that holds for as long as the outbox has nothing to do, rather than an edge a reader can arrive
-// too late to see.
-//
-// Both hooks take restMu, and the wait's own queue is read under it rather than handed in, because
-// the two facts have to be read together: the holder could otherwise record a rest in the gap
-// between the flag going up and the wake that follows it, and the scan that wake causes would then
-// land after the reading. Under one lock a wait that runs before the connection is reported is
-// refused by the flag, and one that runs while that wake is still queued is refused by the queue.
-// A wait after the wake's own scan finds the queue empty and records a rest.
 func restReading(t *testing.T, outbox *Outbox) func(what string) {
 	var restMu sync.Mutex
 	listening := false
@@ -370,9 +307,6 @@ func restReading(t *testing.T, outbox *Outbox) func(what string) {
 		restMu.Lock()
 		defer restMu.Unlock()
 		listening = true
-		// One wake more, so the holder is certain to enter a wait after the flag is set.
-		// OnConnected signals before it reports, so the holder may have taken that connection's
-		// own wake, scanned and parked again while the flag was still false.
 		outbox.signal()
 	}
 	outbox.afterServeWait = func() {
@@ -384,18 +318,10 @@ func restReading(t *testing.T, outbox *Outbox) func(what string) {
 	}
 	return func(what string) {
 		t.Helper()
-		// restingAt is read first, so the claims it is compared with are never older than it: an
-		// equal pair is a wait no scan has followed, never a scan this read straddled.
 		waitFor(t, what, func() bool { return restingAt.Load() == outbox.claims.Load() })
 	}
 }
 
-// An idle outbox scans nothing: no claim runs while no event is written and no retry falls due.
-// An event another process commits - which reaches this one only through the database, not its
-// broker - is claimed at once by the LISTEN on dispatch_events, and a back-off is claimed when it
-// falls due, by the one timer armed to it, with nothing else waking the outbox in between. Every
-// step is read from what the outbox and the database recorded - the waits armed, the claims made,
-// the moment the database marked the event published - and never from how long a step took.
 func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -423,7 +349,6 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 		defer armedMu.Unlock()
 		armed = append(armed, armedWait{wait: wait, claims: outbox.claims.Load()})
 	}
-	// armedWaits copies what has been armed so far, so nothing reads the slice unlocked.
 	armedWaits := func() []armedWait {
 		armedMu.Lock()
 		defer armedMu.Unlock()
@@ -434,8 +359,6 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 
 	waitFor(t, "the outbox taking the publisher hold", outbox.Publishing)
 	stagePublisherHold(t, database, outbox.instance)
-	// The first scan and the LISTEN connection's catch-up run as the hold is taken; the row reads
-	// that they are over rather than allowing them a span of time.
 	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
 	idleFrom := outbox.claims.Load()
 	testwait.Span(t, 12*time.Second, "a periodic scan could use a wall-clock timer that no outbox state exposes; there is no later action whose effect proves it did not run")
@@ -446,27 +369,17 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 		t.Fatalf("the idle outbox armed timers for %v, want none", armed)
 	}
 
-	// Committed on another process's pool, and published to no broker this outbox hears.
 	fresh := appendEvent(t, other, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "fresh", IssueKey: new("T-1"), Body: "fresh"},
 	})
-	// The 12 s window above showed this outbox scans on nothing periodic, so a claim at all after
-	// this commit is the notification's.
 	waitFor(t, "the event another process committed claimed", func() bool {
 		return outbox.claims.Load() != idleFrom
 	})
-	// The claim above is this event's own scan, so a wait that never ends here is a publication
-	// that never happens at all.
 	waitFor(t, "the other process's event published", func() bool { return publishedAt(t, database, fresh.ID) != nil })
-	// The sequence below starts from an outbox at rest: the wait above returns as soon as the
-	// other process's event is marked published, while the batch that published it has still to
-	// start the batch that follows it and the scan has still to arm whatever comes of that.
 	atRest("the outbox resting after the other process's event")
 
-	// The other process's insert wakes the holder, which arms its retry to the back-off's due time.
 	armedBefore := len(armedWaits())
-	// The waits this back-off's own scan armed, read afresh each time: the slice only grows.
 	waitsSince := func() []armedWait { return armedWaits()[armedBefore:] }
 	backedOff, _ := appendBackedOffEvent(t, other, stagedAhead)
 	waitFor(t, "the retry timer armed for the inserted back-off", func() bool { return len(waitsSince()) > 0 })
@@ -508,20 +421,12 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	if got := len(waitsSince()); got != 1 {
 		t.Fatalf("the outbox armed %d waits between the back-off's insert and its publish, want 1", got)
 	}
-	// Exact where a margin was a guess: the publication time and the moment the back-off fell due
-	// are both the database's own values, so no clock is compared with another and no load can
-	// move either. A publication before that moment would be the outbox publishing a back-off that
-	// was not yet due.
 	if published.Before(due) {
 		t.Fatalf("the back-off was published at %s, %s before the %s the database made it due, want no sooner than due",
 			published, due.Sub(*published).Round(time.Millisecond), due)
 	}
 }
 
-// appendBackedOffEvent commits an event on database whose next attempt is due after wait on the
-// database's clock, as a back-off leaves it. It returns the event and the next_attempt_at the
-// database computed: the moment it falls due, which only the database's own clock can be read
-// against.
 func appendBackedOffEvent(t *testing.T, database *store.Store, wait time.Duration) (model.Event, time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -548,10 +453,6 @@ func appendBackedOffEvent(t *testing.T, database *store.Store, wait time.Duratio
 	return event, due
 }
 
-// backOffState reads whether the event has been published and whether its back-off is still
-// ahead, both on the database's own clock and in one statement: next_attempt_at is a value the
-// database computed, so only the database can say whether it has passed. A published event has no
-// next_attempt_at left (the publisher clears it), and nothing ahead of the clock either.
 func backOffState(t *testing.T, database *store.Store, eventID int64) (published *time.Time, beforeDue bool) {
 	t.Helper()
 	var ahead *bool
@@ -562,8 +463,6 @@ func backOffState(t *testing.T, database *store.Store, eventID int64) (published
 	return published, ahead != nil && *ahead
 }
 
-// Two processes' outboxes on one database: exactly one publishes at every moment, and every event
-// either process writes is sent once, by whichever holds the publisher hold.
 func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -632,9 +531,6 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	}
 }
 
-// A process that stops gracefully releases the publisher hold, and the other takes it over at once
-// rather than when the hold would have lapsed.
-//
 //nolint:paralleltest // neither process's timer clock moves; only a wake can let the standby try before its lapse timer.
 func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	_, url := testnats.Start(t)
@@ -653,7 +549,6 @@ func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 		waits = standbyWaits(o)
 	})
 	waitFor(t, "the standby resting after the LISTEN catch-up", func() bool { return waits() > 0 })
-	// The lapse timer is pending before release; the release wake stops it, not a clock move.
 	start, armed := timers.Now(), timers.Armed()
 	if len(armed) != 1 || !armed[0].After(start) || !first.outbox.Publishing() || standby.outbox.Publishing() {
 		t.Fatalf("before release: standby timers %v, publishers %v; want a pending lapse and only first publishing", armed, publishing(first, standby))
@@ -668,10 +563,6 @@ func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	waitForPublished(t, database, counter, event)
 }
 
-// holdEndOf is why p's turn as the publisher hold's holder ended, as the line that ends the turn
-// says it (Outbox.publish): the reason of the first "released the publisher hold" line, or lost
-// for a "lost the publisher hold" line, that names p's instance, read from recorder, the default
-// logger the row installed before it started p; false while no such line was written.
 func holdEndOf(recorder *logtest.Recorder, p *process) (holdEnd, bool) {
 	instance := p.outbox.instance.String()
 	for _, record := range recorder.Records() {
@@ -698,8 +589,6 @@ func holdEndOf(recorder *logtest.Recorder, p *process) (holdEnd, bool) {
 	return "", false
 }
 
-// requireReleasedForNATSLost waits for the line that ends lost's turn as the holder and requires it
-// to name NATS lost (natsLost) as the reason.
 func requireReleasedForNATSLost(t *testing.T, recorder *logtest.Recorder, lost *process) {
 	t.Helper()
 	var end holdEnd
@@ -713,10 +602,6 @@ func requireReleasedForNATSLost(t *testing.T, recorder *logtest.Recorder, lost *
 	}
 }
 
-// requireTakenOverAfterCut is what a row checks once the holder it cut from NATS let the publisher
-// hold go, within the row's own bound: cut gave the hold up for NATS lost, event - written through
-// working after the cut - is published with each of its subjects sent once, and working alone
-// publishes. recorder is the default logger the row installed before it started either process.
 func requireTakenOverAfterCut(t *testing.T, recorder *logtest.Recorder, cut, working *process, event model.Event) {
 	t.Helper()
 	requireReleasedForNATSLost(t, recorder, cut)
@@ -726,14 +611,9 @@ func requireTakenOverAfterCut(t *testing.T, recorder *logtest.Recorder, cut, wor
 	}
 }
 
-// probeClock distinguishes an unpinned window's flush from its preceding connection wait.
-// Both arm probeTimeout; advancing on the first alone can strand the flush on a later deadline.
-// Its waits run on fake. Its Now is the hold clock of the outbox setOutboxWithHoldClock gave it,
-// the clock that outbox's hold deadline is on, and fake's moment before that.
 type probeClock struct {
 	clock.Clock
-	fake *clocktest.Fake
-	// holder is set once, before its outbox runs, and read by the client's window goroutines.
+	fake   *clocktest.Fake
 	holder atomic.Pointer[Outbox]
 
 	mu          sync.Mutex
@@ -771,8 +651,6 @@ func (c *probeClock) WithTimeout(ctx context.Context, d time.Duration) (context.
 	return timed, cancel
 }
 
-// awaitConfirmedReadFlush waits for the read to enter the bus's confirmed flush, which
-// derives its timeout from the read's context instead of starting at context.Background.
 func (c *probeClock) awaitConfirmedReadFlush(t *testing.T) {
 	t.Helper()
 	at := c.fake.Now()
@@ -792,22 +670,17 @@ func (c *probeClock) flushingSince(at time.Time) bool {
 func (c *probeClock) setOutbox(o *Outbox) {
 	o.clock = c.fake
 	o.afterStandbyWait = func() {
-		// Keep the retry armed even if a queued release notification would cancel it.
 		if retry := c.retry.Load(); retry != nil && c.fake.Now().Equal(retry.at) {
 			<-retry.checked
 		}
 	}
 }
 
-// setOutboxWithHoldClock keeps probe waits on the fake but compares window deadlines on the
-// outbox's hold clock. startProcessWith calls it before starting the outbox.
 func (c *probeClock) setOutboxWithHoldClock(o *Outbox) {
 	c.holder.Store(o)
 	c.setOutbox(o)
 }
 
-// requireNoTakeBackWhileSilent follows the standby's failed probe after working stops. Until
-// then the working process's live database row could prevent a take even without a probe.
 func requireNoTakeBackWhileSilent(t *testing.T, recorder *logtest.Recorder, silent, working *process, probes *probeClock) {
 	t.Helper()
 	requireReleasedForNATSLost(t, recorder, silent)
@@ -839,10 +712,6 @@ func requireSilentStandby(t *testing.T, silent, working *process) {
 	}
 }
 
-// A holder whose NATS connection is cut releases the publisher hold once it has been without NATS
-// for natsLossGrace, and the other process, whose NATS works, takes the hold and publishes what is
-// written after the cut.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	recorder := &logtest.Recorder{}
@@ -881,14 +750,6 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	requireTakenOverAfterCut(t, recorder, cut, working, event)
 }
 
-// A holder whose NATS connection goes silent - still connected, nothing answering - finds out when
-// a batch's sends go unanswered and a probe of their connection fails, and gives the publisher hold
-// up for NATS lost. It does not take the hold back while its connection stays silent, although the
-// connection still reports itself connected, also once the other process, whose NATS works, has
-// taken the hold, published the event and stopped. How soon the other process publishes is
-// TestAPublisherCutFromNATSHandsOverWithin10Seconds's subject (cmd/dispatch/multiprocess_test.go),
-// which bounds it at 10 s across two processes.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	recorder := &logtest.Recorder{}
@@ -930,8 +791,6 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	requireNoTakeBackWhileSilent(t, recorder, silent, working, probes)
 }
 
-// A killed holder cannot notify the standby. The standby must arm its own timer
-// to the lapse it reads and try again when that timer fires.
 func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *testing.T) {
 	t.Parallel()
 	database, frozen := frozenDatabaseClock(t, storetest.Open(t))
@@ -961,7 +820,6 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 		}
 		return waits() > 0
 	})
-	// Change only the row. An UPDATE does not send the hold-release notification.
 	if _, err := database.Pool.Exec(ctx, `
 		update duty_holds set expires_at = now() where name = $1 and holder = $2
 	`, publisherHold, killed); err != nil {
@@ -979,8 +837,6 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	}
 }
 
-// A standby waits for the hold to be released or to lapse, or for its NATS connection
-// to change. With those wakes excluded, 100 commits must cause no take or expiry read.
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -1027,8 +883,6 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	}
 }
 
-// fenceAfterFirstSend is a publisher hold whose deadline passes as the batch's first envelope is
-// sent, as a process that froze mid-batch past its deadline finds when it resumes.
 type fenceAfterFirstSend struct {
 	recordingPublisher
 	passed atomic.Bool
@@ -1050,11 +904,6 @@ func (p *fenceAfterFirstSend) Deadline() time.Time {
 	return openDeadline
 }
 
-// A batch checks the publisher hold's deadline before every send: once a send has met it the
-// batch sends nothing more, counts no attempt, writes nothing, and reports the hold lost. The
-// record is not checked against the in-process clock a second time - a batch whose sends all
-// went out under the hold records what they came to - and whether its back-offs may still be
-// scheduled is the record's own check, on the database's clock (recordBatch).
 func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1092,9 +941,6 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 	}
 }
 
-// reconnectedQuietly is a publisher whose client reads connected again without its connection
-// change ever being reported, as a reconnect whose event waits in nats.go's callback queue behind
-// a slow callback finds it: ConnectionChanged never closes, and nothing wakes the holder.
 type reconnectedQuietly struct {
 	recordingPublisher
 	connected atomic.Bool
@@ -1106,9 +952,6 @@ func (p *reconnectedQuietly) WindowUntil(deadline func() time.Time) bus.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
-// A holder whose client reads connected again when natsLossGrace runs out serves on, though no
-// connection event came: it reads the client's status as the grace ends, keeps the hold and scans,
-// rather than giving the hold up for a loss that is over.
 func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1143,7 +986,6 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 		}
 		publisher.connected.Store(true)
 	})
-	// Wait for what the holder does at the grace deadline, without another clock move.
 	var stopped *holdEnd
 	waitFor(t, "the holder scanning or ending its serve once the grace ends", func() bool {
 		select {
@@ -1163,16 +1005,6 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	}
 }
 
-// A record that finds the publisher hold another's ends the holder as one that lost the hold,
-// with the hold's loss deadline still ahead. The holder stops that hold's renewal there and then:
-// its Lost is closed, it sends no renewal across the first tick that follows, and the other's row
-// is left alone. This is also the one path that touches the hold not at all, so its deadline says
-// nothing about when the process stopped publishing: the line that ends the turn has to date the
-// stop at serve's return rather than at a deadline still seconds ahead. That makes it the one
-// path in this package's rows where the line's two bounds, stopped and stopped_by, are not both
-// that deadline but bracket the store that turned Publishing() false, so this is the row that
-// holds their order.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	recorder := &logtest.Recorder{}
@@ -1183,7 +1015,6 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	tracer := &statementTracer{}
-	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
@@ -1229,19 +1060,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	if !ok {
 		t.Fatalf("no record of the log says %q; it says %q", "lost the publisher hold", loggedMessages(recorder))
 	}
-	// timeIn has already found that record, and it fails the row itself when a key it is asked
-	// for is missing, so there is nothing left for a second !ok to catch.
 	stoppedBy, _ := timeIn(t, recorder, "lost the publisher hold", "stopped_by")
-	// On the stepping clock, began < stopped < stopped_by < returned, and stopped_by
-	// is short of the hold's deadline. A wrong order cannot hide in equal timestamps.
-	//
-	// What no comparison here can catch is which side of o.hold.Store(nil) each clock was read
-	// on. Moving the second read above the store, and leaving it after the first, keeps the two
-	// in order and every bound below holding; the line is written after both reads and after the
-	// store, so nothing it carries says where the store fell between them. No row holds that
-	// placement: publish's doc comment records it, and the one reader that compares /healthz with
-	// stopped_by, the two-process row, sees only turns that end at the hold's deadline, where
-	// stopped_by is the deadline wherever the read sits.
 	if !began.Before(stopped) {
 		t.Errorf("the line dates the stop at %s, before publish was called at %s",
 			stopped.Format(time.RFC3339Nano), began.Format(time.RFC3339Nano))
@@ -1264,7 +1083,6 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	}
 }
 
-// steppingClock makes successive time reads distinguishable without reaching a renewal.
 type steppingClock struct{ *clocktest.Fake }
 
 func (c steppingClock) Now() time.Time {
@@ -1272,11 +1090,6 @@ func (c steppingClock) Now() time.Time {
 	return c.Fake.Now()
 }
 
-// heldRelease is a pgx tracer that holds the hold's release statement until the test lets it go,
-// so a row can read the log while the release is still running. Every other statement passes.
-// A row defers let: without it a t.Fatalf in the middle would leave the statement blocked, and
-// the pool's own close - a cleanup, which runs after every defer - would wait on it until the
-// package's timeout instead of the row failing.
 type heldRelease struct {
 	started   chan struct{}
 	goAhead   chan struct{}
@@ -1288,7 +1101,6 @@ func newHeldRelease() *heldRelease {
 	return &heldRelease{started: make(chan struct{}), goAhead: make(chan struct{})}
 }
 
-// let lets the release run, whether or not it has reached the tracer yet.
 func (h *heldRelease) let() { h.onceGo.Do(func() { close(h.goAhead) }) }
 
 func (h *heldRelease) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -1301,17 +1113,6 @@ func (h *heldRelease) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 
 func (h *heldRelease) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// timeIn is the key attribute, read as the RFC3339Nano string the code logs, of the first record
-// the recorder kept whose message holds message, and false when no record says it yet, so a row
-// can both wait for the line and read a moment it carries. It reads the records the code wrote
-// rather than a rendering of them: slog's text handler truncates a record's own time to the
-// millisecond and quotes what it writes, so a row that cut its output on "stopped=" and trimmed
-// the quotes off asserted on a layer that is not the code under test.
-//
-// It takes the attribute's name because the lost and released lines carry two bounds on the
-// moment the process stopped publishing, stopped and stopped_by, and a row that reads only the
-// first leaves their order, their place inside the turn and their distance from the deadline
-// unheld.
 func timeIn(t *testing.T, recorder *logtest.Recorder, message, key string) (time.Time, bool) {
 	t.Helper()
 	for _, record := range recorder.Records() {
@@ -1338,8 +1139,6 @@ func timeIn(t *testing.T, recorder *logtest.Recorder, message, key string) (time
 	return time.Time{}, false
 }
 
-// loggedMessages are the messages of every record the recorder kept so far, for a row's failure
-// to say what was logged instead of what it waited for.
 func loggedMessages(recorder *logtest.Recorder) []string {
 	records := recorder.Records()
 	messages := make([]string, 0, len(records))
@@ -1349,13 +1148,6 @@ func loggedMessages(recorder *logtest.Recorder) []string {
 	return messages
 }
 
-// A holder whose row is taken from under it loses the hold at once: the deadline is pulled back
-// to that moment, and the line that ends the turn says so. The line is written before the
-// release, which is a database round trip the job this came from took a second over, so it is
-// already in the log while the release's own statement is still running, and its stopped
-// attribute names the moment the process stopped publishing rather than the moment it was
-// written.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	recorder := &logtest.Recorder{}
@@ -1376,7 +1168,6 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	ended := make(chan holdEnd, 1)
 	go func() { ended <- outbox.publish(ctx, hold) }()
 
-	// The row goes, so the next renewal affects no row and the hold is lost there and then.
 	if _, err := database.Pool.Exec(ctx, `delete from duty_holds where name = $1`, publisherHold); err != nil {
 		t.Fatalf("take the hold's row away: %v", err)
 	}
@@ -1405,10 +1196,6 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	}
 }
 
-// seedFallbackBacklog seeds one comment on issue T-1, whose comment.created event the outbox has
-// published already, and count copies of it held as comment_fallback_copies rows, each on an
-// agent subject of its own and none of them claimed yet (next_attempt_at null, the state a row
-// the batch just held back is in). It returns the comment's id.
 func seedFallbackBacklog(t *testing.T, database *store.Store, broker *events.Broker, count int) string {
 	t.Helper()
 	const body = "a comment the outbox held copies of"
@@ -1432,7 +1219,6 @@ func seedFallbackBacklog(t *testing.T, database *store.Store, broker *events.Bro
 	return commentID
 }
 
-// publishedCopies is how many of commentID's held copies a pass has published.
 func publishedCopies(t *testing.T, database *store.Store, commentID string) int {
 	t.Helper()
 	var count int
@@ -1445,11 +1231,6 @@ func publishedCopies(t *testing.T, database *store.Store, commentID string) int 
 	return count
 }
 
-// A pass whose claim filled its batch leaves the holder due again. A row held back by a batch has
-// no next_attempt_at, so no retry timer is armed to it (Outbox.nextRetry): were the pass to report
-// nothing, the rows past the first batchSize its claim took would wait for an unrelated event's
-// insert to wake the holder. The holder scans and passes again instead, as it does after a full
-// batch, until nothing is left.
 func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
@@ -1477,10 +1258,6 @@ func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	}
 }
 
-// failEveryFallbackClaim makes every update of comment_fallback_copies in database raise, which
-// fails the fallback pass's claim and nothing else: the claim is that one update ... returning
-// (claimFallbackCopies), while every read of the table still answers, Outbox.nextRetry's among
-// them.
 func failEveryFallbackClaim(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1501,8 +1278,6 @@ func failEveryFallbackClaim(t *testing.T, database *store.Store) {
 	}
 }
 
-// failedClaims is how many fallback claims the log says failed: the pass logs one Error line for
-// each of them (publishFallbackCopies).
 func failedClaims(logged *lockedBuffer) int {
 	var count int
 	for line := range strings.SplitSeq(logged.String(), "\n") {
@@ -1513,19 +1288,6 @@ func failedClaims(logged *lockedBuffer) int {
 	return count
 }
 
-// The holder passes again retry.BaseDelay after a pass whose claim failed, rather than waiting
-// for a wake that never comes. A row the claim never reached keeps the next_attempt_at it had -
-// none at all, for a row a batch has just held back - so no retry timer is armed to it
-// (Outbox.nextRetry), and nothing in this test inserts an event or changes a connection: a serve
-// that read the failed claim as an idle pass would leave the held copy unpublished until some
-// unrelated event woke it. The pass writes one Error line for every claim that fails, so a
-// second such line is the second pass and one line alone is a holder that armed nothing.
-//
-// The claim fails on a trigger of this test's own database rather than on a table nothing can
-// read at all, because nextRetry reads comment_fallback_copies too: a read of it that fails arms
-// the timer by itself, its error path answering retry.BaseDelay, whatever serve made of the
-// pass's failure.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	var logged lockedBuffer

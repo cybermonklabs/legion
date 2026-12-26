@@ -7,15 +7,8 @@ import (
 	"testing"
 )
 
-// workspaceTask is a plan task that asks for a working copy of its own.
 const workspaceTask = ":::plan_task{#build steps=\"implementer\" workspace=\"worktree\"}\nBuild the parser.\n:::\n"
 
-// plan_task's workspace, where the task works, is read from version 22 and created from 24, the
-// provisional version of the writer raise that lands with its reader. Builds of 22 and 23 read a
-// stored task that names one, edit beside it, and refuse a write that puts one into a document
-// that holds none; a build of 24 writes one; a build of 21 does not know it (ErrUnknownElement,
-// answered 409 DOC_NEWER_CONTENT).
-//
 //nolint:paralleltest // it installs the process-wide manifest at each version from 21 to 24.
 func TestTheTaskWorkspaceIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 	const since, creates = 22, 24
@@ -23,11 +16,6 @@ func TestTheTaskWorkspaceIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 		workspaceTask, strings.ReplaceAll(workspaceTask, "#build", "#review"))
 }
 
-// This build reads a task's workspace, one of issue, worktree and pod with no default, and refuses
-// a write that puts one into a document that holds none: no build may create it before every Legion
-// daemon that reads plans from this Dispatch places a task by it. A test process told to create
-// what the manifest stages (CreateStagedForTest, DISPATCH_TEST_CREATE_STAGED=1) takes that write.
-//
 //nolint:paralleltest // it makes this process create the staged elements for a while.
 func TestThisBuildReadsATasksWorkspaceAndRefusesToCreateIt(t *testing.T) {
 	refusal := `this Dispatch build reads attribute "workspace" of typed block "plan_task" but cannot write it yet`

@@ -9,29 +9,14 @@ import (
 	"time"
 )
 
-// daemonAPIFixture is the path of name in packages/contracts/fixtures/daemon-api, which the Legion
-// daemon's own tests write: internal/daemon's state_fixtures_test.go builds the daemon's state
-// source over a seeded database and writes state.json from what the state route serves from it
-// (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), and internal/api's goldens write
-// their views of it, so its bytes are the daemon's wire shape rather than a reading of it.
-// dispatch://INFRA-1077's acceptance A4 asks for a test on this side that reads such a document,
-// because a Dispatch-side decoder held only to hand-written literals cannot tell when the
-// daemon's own shape moves.
 func daemonAPIFixture(name string) string {
 	return filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "daemon-api", name)
 }
 
-// narrowedStatePath is the state the Legion daemon serves a caller at contract 199, below the P0
-// start's entry: `packages/daemon/internal/api/state_golden_test.go`'s
-// TestStateNarrowedRepositoriesGolden asks the daemon's own route for it and writes it here, so
-// these bytes are what the daemon's shaping leaves out for such a caller rather than a reading of
-// it.
 func narrowedStatePath() string {
 	return daemonAPIFixture("state-narrowed-repositories.json")
 }
 
-// goldenAdmission is the admission block of a state document, key by key as the daemon wrote it,
-// so a test reads what the golden carries without going through the decode it is testing.
 func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 	t.Helper()
 	var document struct {
@@ -46,26 +31,6 @@ func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 	return document.Admission
 }
 
-// TestTheDecodeReadsTheStateDocumentTheDaemonWrote: a whole read's decode reads the daemon's own
-// goldens of its state document: state.json, the whole state, which
-// `packages/daemon/internal/daemon`'s TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds
-// composes over a seeded database and which a daemon of an earlier build serves to a whole read,
-// and observed-state.json, the observed view (`?view=observed`) a whole read asks for
-// (stateView), which `packages/daemon/internal/api`'s TestObservedStateGolden writes from
-// state.json. dispatch://INFRA-1077's acceptance A4 asks for a test
-// on this side that reads such a document, because a Dispatch-side decoder held only to
-// hand-written literals cannot tell when the daemon's own shape moves. Of each golden, every field
-// the Legion board and the four metrics take from a read survives the decode — the settings the
-// board carries, the admission block its header and queue are drawn from, the number of P0
-// holders its header copies, and each issue's phase and claims — and so does every field a whole
-// read needs to be a good read: daemon.project, which must name the setting's project,
-// daemon.stateSeq, the cursor's starting point, and the dispatch_url of the settings
-// (fetchWhole); so does daemon.stateRun, which a good read takes as the cursor's run
-// (recordWhole). Of the pull request the decode keeps nothing, though state.json carries one:
-// cybermonklabs/legion#2539 (main's contract 86) took the CI verdict out of the daemon's state
-// and deleted the record its required-check mark was read from, so metric 2's CI-wait segment is
-// not measured, a board card carries no CI verdict, and no reader is left for the pull request's
-// state.
 func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 	t.Parallel()
 	for _, golden := range []string{"state.json", "observed-state.json"} {
@@ -90,8 +55,6 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			if state.Admission.Cap == nil || *state.Admission.Cap == 0 {
 				t.Errorf("admission.cap = 0: the board's header counts the slots in use against it")
 			}
-			// The daemon's number of P0 holders, which the board's header gives beside the cap
-			// (dispatch://INFRA-5636): the decode keeps the golden's own value.
 			raw, carried := goldenAdmission(t, body)["p0Holders"]
 			if !carried {
 				t.Fatal("the golden's admission carries no p0Holders, so the P0 holders' decode proves nothing")
@@ -107,7 +70,6 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 				t.Fatalf("the golden carries no issue, so this test proves nothing")
 			}
 
-			// The daemon block a whole read judges: the project it names and the state sequence it serves.
 			if state.Daemon == nil || state.Daemon.Project == "" {
 				t.Fatalf("daemon = %+v, want the project the daemon serves: a whole read of a state that names none is a failed read", state.Daemon)
 			}
@@ -124,8 +86,6 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 					state.Daemon.StateRun, orNone(read.stateRun))
 			}
 
-			// The observations a read of this document writes: the two project rows the board's header
-			// and its settings are read from, a phase for each issue, and nothing of the pull request.
 			fields := map[string]int{}
 			for _, observation := range state.Observations() {
 				fields[observation.Field]++
@@ -148,10 +108,6 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 				}
 			}
 
-			// The role of the running step of an issue at step, a role the issue's plan defines, which
-			// metric 2 puts that step's hours on: each golden's LEGION-240 stands at the checker's
-			// step, and LEGION-241 is held from it, its step's role kept. An issue at no such step
-			// observes none.
 			roles := map[string]string{}
 			for _, observation := range state.Observations() {
 				if observation.Field == FieldStepRole {
@@ -168,11 +124,6 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 	}
 }
 
-// TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders: the daemon's own body for a caller below the
-// P0 start's entry carries no `admission.p0Holders`, as no state of a daemon before that entry
-// does, and the decode reads it, and the read records it, as no number rather than 0, so the
-// board's header gives null for it (dispatch://INFRA-5636). The rest of the block still decodes,
-// so what is absent is the number alone.
 func TestTheDecodeOfADaemonBelowTheEntryHasNoP0Holders(t *testing.T) {
 	t.Parallel()
 	body, err := os.ReadFile(narrowedStatePath())

@@ -159,8 +159,6 @@ func rewriteApprovalAsk(
 		return err
 	}
 	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, origins)
-	// A request is on no block, so no document block holds it and its own refs rows index its
-	// whole question (refs.AskIndexedText).
 	indexed := refs.AskIndexedText(*ask, false)
 	changes, index, err := planEditedAskReferences(ctx, tx, reader, *ask, indexed, previous.Question)
 	if err != nil {

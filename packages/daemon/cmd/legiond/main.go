@@ -1,4 +1,3 @@
-// legiond runs the Legion daemon.
 package main
 
 import (

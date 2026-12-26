@@ -44,7 +44,6 @@ func runCut(args []string, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case flags.NArg() > 0:
-		// The arguments are not printed: a URL given without its flag would be one of them.
 		_, _ = fmt.Fprintf(stderr, "cut: it takes no argument but its flags, and was given %d\n", flags.NArg())
 		return exitNoAnswer
 	case *server == "" || *repo == "" || *from == "" || *release == "" || *cut <= 0 || *version <= 0:
@@ -91,9 +90,6 @@ func writeNewFile(path, text string) error {
 	return nil
 }
 
-// The replay is one deterministic run, the literals stand in for every value that varies, and the
-// rewrite fixes each keyed table's row order, so identical inputs, with the same pg_dump and server
-// major versions, give identical bytes.
 func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, error) {
 	from, err := commitOfMain(ctx, in.repo, "--from", in.from)
 	if err != nil {
@@ -210,7 +206,6 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	for _, c := range covers {
 		text.WriteString(c.Line() + "\n")
 	}
-	// LANGUAGE sql bodies are checked at creation, but pg_dump puts functions before tables.
 	text.WriteString("SET LOCAL check_function_bodies = false;\n")
 	text.WriteString(sections[0])
 	for _, statement := range guarded {
@@ -319,9 +314,6 @@ func replay(ctx context.Context, databaseURL string, files fs.FS) error {
 	return nil
 }
 
-// freezeVarying sets each varying cell of the database databaseURL names to its kind's fixed
-// literal, in one transaction in which no trigger fires: a trigger on such a table writes rows of
-// its own, as graph_nodes' and graph_tuples' write revision rows, which the dump would then carry.
 func freezeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]varyingKind) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -350,9 +342,6 @@ func freezeVarying(ctx context.Context, databaseURL string, varying map[column][
 	})
 }
 
-// recomputeVarying is the baseline's UPDATE of each varying column, read off the database
-// databaseURL names: it sets each varying cell to its kind's expression, so the load's transaction
-// computes it again. dumpPostData says where the baseline runs them.
 func recomputeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]varyingKind) ([]string, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -375,12 +364,6 @@ func recomputeVarying(ctx context.Context, databaseURL string, varying map[colum
 	return updates, nil
 }
 
-// clusterInKeyOrder rewrites each table of the database databaseURL names that has a primary key,
-// each partition among them and never a partitioned parent, in its key's order, and clears the
-// mark that leaves on its index, which pg_dump would write as CLUSTER ON and no replay holds:
-// pg_dump writes a table's rows in its heap's order, which a replay's updates leave in no fixed
-// order, and Postgres refuses to clear a mark on a partitioned parent. It refuses a database in
-// which any index is still marked clustered.
 func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -427,8 +410,6 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	return nil
 }
 
-// publicSchema is what a cut reads of schema public, which the dump writes nothing of unless it
-// changed: its owner, its privileges and its comment.
 type publicSchema struct {
 	owner, privileges, comment string
 }
@@ -447,30 +428,16 @@ func readPublicSchema(ctx context.Context, databaseURL string) (publicSchema, er
 	return public, nil
 }
 
-// madeObjects is the condition, over the object of the catalog class, an oid expression, and the
-// oid object, in the schema schema names, that picks an object the replay made and pg_dump writes:
-// an oid of at least 16384 (FirstNormalObjectId: the built-in objects, schema public among them,
-// carry their own comments and privileges), outside information_schema and every schema named
-// pg_*, which only Postgres makes (the temporary schemas among them), and no extension's member,
-// whose comments and privileges its extension's script writes.
 func madeObjects(class, object, schema string) string {
 	return object + " >= 16384 and " + schema + " <> 'information_schema' and " + schema + " !~ '^pg_' " +
 		"and not exists (select from pg_depend e where e.classid = " + class + " and e.objid = " + object + " and e.deptype = 'e')"
 }
 
-// privilegesDiffer is the condition that acl, a non-null ACL, is not acldefault(kind, owner) as a
-// set of items, as pg_dump compares them to decide whether to write a grant; kind is an expression
-// of type "char".
 func privilegesDiffer(acl, kind, owner string) string {
 	return acl + " is not null and array(select a::text from unnest(" + acl + ") a order by 1) <> " +
 		"array(select a::text from unnest(acldefault(" + kind + ", " + owner + ")) a order by 1)"
 }
 
-// whatTheDumpDrops reads each object the replay made that the dump's flags (dumpFlags) would drop
-// a part of, with no finding in the proof, whose round trip takes the same flags: a comment,
-// privileges other than the object's default, a default privilege, and an owner other than the
-// replay's login. They read relations, columns, functions, types and schemas, the kinds of object
-// a set makes.
 var whatTheDumpDrops = []string{
 	`select 'comment on ' || pg_describe_object(d.classoid, d.objoid, d.objsubid)
 		from pg_description d cross join lateral pg_identify_object(d.classoid, d.objoid, d.objsubid) i
@@ -541,10 +508,6 @@ func refuseWhatTheDumpDrops(ctx context.Context, databaseURL string, before publ
 	return nil
 }
 
-// sessionLine matches, a whole line, each line pg_dump writes that names a session's setting, its
-// restrict key or the servers' versions: the settings are the runner's, the key is no SQL, and the
-// versions would make two cuts on two minor versions differ. A function's SET clause is indented,
-// so it stays.
 var sessionLine = regexp.MustCompile(`^(?:SET (?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|transaction_timeout|client_encoding|standard_conforming_strings|check_function_bodies|xmloption|client_min_messages|row_security|default_tablespace|default_table_access_method) = .*;|SELECT pg_catalog\.set_config\('search_path', '', false\);|\\(?:restrict|unrestrict) ` + restrictKey + `|-- Dumped (?:from database|by pg_dump) version .*)$`)
 
 func dumpSection(ctx context.Context, databaseURL, section string) (string, error) {
@@ -565,21 +528,6 @@ func withoutSessionLines(dump string) string {
 	return kept.String()
 }
 
-// dumpPostData is the post-data section of the database databaseURL names, as dumpSection writes
-// it but with each index, and each constraint that builds one, in the order of the indexes' OIDs:
-// the order the replayed files built them in. pg_dump writes them by name, and the planner reads a
-// table's indexes in OID order and keeps the first of two plans of equal cost, so a database the
-// baseline built would plan some queries otherwise than every database the files migrated. The
-// section goes through an archive, whose list (pg_restore --list) names each entry by its catalog
-// row, and comes back as text in the list's new order (pg_restore --use-list).
-//
-// It holds recompute, the baseline's UPDATE statements (recomputeVarying), after the last of those
-// indexes and before every entry after them, the triggers and foreign keys among them
-// (afterTheIndexes). Before its indexes exist, an UPDATE of a table can be HOT, and an index built
-// later in the same transaction over a row it updated so gets indcheckxmin: the planner leaves that
-// index out of a statement's plans while a transaction that holds a transaction ID older than the
-// index's pg_index row runs, in any database of the server. After the indexes, no index is built
-// over a row the load updated; before the triggers, no trigger fires on the UPDATEs.
 func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (string, error) {
 	scratch, err := os.MkdirTemp("", "baseline-post-data-*")
 	if err != nil {
@@ -587,7 +535,6 @@ func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	archive, listFile := filepath.Join(scratch, "post-data.dump"), filepath.Join(scratch, "post-data.list")
-	// pg_dump takes a restrict key for a plain dump alone; pg_restore writes the text with it.
 	flags := slices.DeleteFunc(slices.Clone(dumpFlags), func(flag string) bool { return strings.HasPrefix(flag, "--restrict-key=") })
 	if _, err := postgresClient(ctx, "pg_dump", "--section=post-data --format=custom of the database",
 		append(flags, "--section=post-data", "--format=custom", "--file="+archive, "--dbname="+databaseURL)...); err != nil {
@@ -616,19 +563,10 @@ func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (
 	return afterTheIndexes(withoutSessionLines(dump), indexes, recompute)
 }
 
-// entryHeader matches the comment pg_restore writes above each entry of a text dump, and holds the
-// entry's type, such as INDEX, CONSTRAINT, CHECK CONSTRAINT or TRIGGER.
 var entryHeader = regexp.MustCompile(`(?m)^--\n-- Name: .*; Type: ([A-Z ]+); Schema: .*\n--\n`)
 
-// dumpComplete is the comment pg_restore writes at the end of a text dump.
 const dumpComplete = "--\n-- PostgreSQL database dump complete\n--\n"
 
-// afterTheIndexes is post, the text of a post-data list whose indexes and the constraints that
-// build one stand in one run of indexes entries (inIndexOrder), with statements after the run:
-// before the next entry's header, or before the dump's closing comment where no entry follows.
-// With no index, they come before the first entry. It refuses a text whose entries of type INDEX
-// or CONSTRAINT are not one run of indexes entries, since a statement could then come before an
-// index, and one that holds a trigger or a rule before the statements, which would fire on them.
 func afterTheIndexes(post string, indexes int, statements []string) (string, error) {
 	if len(statements) == 0 {
 		return post, nil
@@ -669,12 +607,8 @@ func afterTheIndexes(post string, indexes int, statements []string) (string, err
 	return text.String(), nil
 }
 
-// catalogRow names a row of a system catalog as pg_restore --list does: the catalog's OID and the
-// row's.
 type catalogRow struct{ catalog, row uint32 }
 
-// indexesBuilt maps each index of the database databaseURL names, and each primary key, unique and
-// exclusion constraint, which builds one, to the OID of its index.
 func indexesBuilt(ctx context.Context, databaseURL string) (map[catalogRow]uint32, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -699,11 +633,6 @@ func indexesBuilt(ctx context.Context, databaseURL string) (map[catalogRow]uint3
 	return built, nil
 }
 
-// inIndexOrder is list, a pg_restore --list, with each entry whose catalog row built maps moved to
-// where the first of them stands, in the order of the OIDs built maps them to, and the number of
-// such entries. Every other entry keeps its order: before them where it stood before the first,
-// after them where it stood after. Nothing an index needs comes after the first index of the list,
-// and whatever needs an index (a foreign key, an attachment) already comes after the last.
 func inIndexOrder(list string, built map[catalogRow]uint32) (string, int, error) {
 	type entry struct {
 		line  string

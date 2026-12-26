@@ -15,21 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// An upload over a document whose live state the items of its earlier versions took to the decode
-// cap is taken, and the document's history is rebuilt from the upload alone. Before, the 127th
-// whole version of a 12 KB document of 4,096 paragraphs was refused with CAP_EXCEEDED ("this change
-// would leave the document's live state past the 1048576 items ygo decodes in one update"), though
-// the same text as a new document holds 1.6% of that cap: the live state keeps every item each
-// version deleted. Here the stored history stands just under the cap, as those versions leave it,
-// with an open comment anchored to the paragraph every version keeps; the upload is written as the
-// upload route writes it (WriteDocumentText). While another process does not answer whether it
-// holds a room of the document, the upload is refused through the record (recordLiveOperation),
-// and the stored history stays as it was.
-// Then it is taken: the rebuilt history is one update of the upload's own items, the comment keeps
-// its anchor mark and its margin record, the kept paragraph keeps its block id, every version stays,
-// the upload's version stands at the rebuilt head, and the replaced history's client is stored as
-// retired, outside the document.
-//
 //nolint:paralleltest // it holds a history of a million items, and run with the other tests of upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under the race detector (a build Job).
 func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	service, artifactID := newTestService(t)

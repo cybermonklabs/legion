@@ -124,7 +124,6 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh:\nstored %s\n  live %s", stored, live)
 	}
 
-	// Add unrelated scan input only after checking the real refreshes and TL's stored rows.
 	noiseStarted := time.Now()
 	fillTimelineVolume(t, admin, timelineReadNoise...)
 	t.Logf("inserting the read controls' extra rows took %s", time.Since(noiseStarted))
@@ -149,7 +148,6 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	prunedTL1 := map[string]read{}
 	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
 		for _, view := range views {
-			// Only TL-1's ratios and the stored timeline latency use measurements.
 			if issue != "TL-1" && view != "issue_timeline" {
 				checkIssueRead(view, issue)
 				continue
@@ -190,11 +188,6 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		t.Errorf("events.stage_stats over TL read %d bytes, the live view's %d: want under a tenth", stored.bytes, live.bytes)
 	}
 
-	// Only this control compares a compact pull-request read with the raw
-	// deliveries. Seed its unrelated deliveries after the other comparisons:
-	// issue_events joins the delivery store even when it reads one issue.
-	// A wide part allocates a compression buffer per column. Bound those
-	// buffers for the raw fixture writes without changing what gets read.
 	if err := admin.Exec(t.Context(), "ALTER TABLE events.github_deliveries MODIFY SETTING max_compress_block_size = 65536"); err != nil {
 		t.Fatalf("bound the delivery fixture's write buffers: %v", err)
 	}
@@ -392,10 +385,8 @@ const (
 	volumeLongIssueEvents  = 4000
 	volumeP1ZNComments     = (volumeRootIssues + volumeZNCommentIssues) * volumeCommentsPerIssue
 	volumeTLComments       = volumeTLCommentIssues * volumeCommentsPerIssue
-	// Issue-less Dispatch rows make the whole-input control read past its
-	// bound without adding work to the refresh's 2,001 changed issues.
-	volumeProjectEvents = 16_384
-	volumeDispatchRows  = volumeRootIssues + volumeP1ZNComments + volumeTLComments + volumeLongIssueEvents + volumeProjectEvents
+	volumeProjectEvents    = 16_384
+	volumeDispatchRows     = volumeRootIssues + volumeP1ZNComments + volumeTLComments + volumeLongIssueEvents + volumeProjectEvents
 )
 
 var timelineProjectNoise = fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
@@ -403,15 +394,12 @@ SELECT 1000000 + number, 'project.updated', 'BULK', '', '', 'session', 'legion-d
     toDateTime64('2026-11-01 00:00:00', 3, 'UTC'), '{"key":"BULK","name":"Volume controls"}', '', 'BULK', '', [], now64(3)
 FROM numbers(%d)`, volumeProjectEvents)
 
-// Give the bulk issues varied Dispatch histories. The named controls keep
-// their fixed histories, including the 4,000 Dispatch events on TL-9000.
 var volumeLoadKeys = fmt.Sprintf(`(
     SELECT number AS issue_no, multiIf(number < %[1]d, 'P1', number < %[2]d, 'ZN', 'TL') AS p,
         concat(p, '-', toString(1000 + multiIf(p = 'P1', 2 * number, p = 'ZN', number - %[1]d, number - %[2]d))) AS k
     FROM numbers(%[3]d)
 )`, volumeRootIssues, volumeRootIssues+volumeZNCommentIssues, volumeRootIssues+volumeZNCommentIssues+volumeTLCommentIssues)
 
-// Every changed issue also carries claim changes, worker events, and PR credit.
 const volumeChangedKeys = `(
     SELECT p, k, row_number() OVER (ORDER BY p, k) - 1 AS issue_no
     FROM (SELECT DISTINCT toString(project) AS p, issue_key AS k FROM events.timeline_changes)
@@ -462,7 +450,6 @@ SELECT 5000000 + number, 'comment.created', if(i < %[1]d, 'P1', 'ZN') AS p,
     toDateTime64('2026-11-01 00:01:00', 3, 'UTC') + toIntervalMillisecond(number),
     concat('{"id":"', toString(number), '","body":"A note."}'), '', p, '', [], now64(3)
 FROM (SELECT number, intDiv(number, %[2]d) AS i FROM numbers(%[3]d))`, volumeRootIssues, volumeCommentsPerIssue, volumeP1ZNComments),
-	// The live TL project query reads these note bodies, but they add no stage visits.
 	fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 SELECT 7000000 + number, 'comment.created', 'TL', concat('TL-', toString(1000 + intDiv(number, %d))), '', 'user', 'farm@example.com',
     toDateTime64('2026-11-20 00:00:00', 3, 'UTC') + toIntervalMillisecond(number),

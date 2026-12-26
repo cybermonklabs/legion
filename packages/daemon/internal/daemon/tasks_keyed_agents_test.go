@@ -25,7 +25,6 @@ var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",
 		"x": "implementer:k reviewer", "y": "implementer:k reviewer", "e": "implementer input-check"}}
 
-// x's implementer runs, y waits for its agent; when y starts, x's implementer has passed.
 func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan runs with its keyed agents", func(t *testing.T) {

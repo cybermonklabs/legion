@@ -12,7 +12,6 @@ import (
 
 var errTransportFailure = errors.New("web push transport failed")
 
-// Send posts to an endpoint that the caller has already checked against its allowlist.
 func Send(ctx context.Context, client *http.Client, endpoint string, body []byte, auth, topic string) (int, error) {
 	if !validTopic(topic) {
 		return 0, errors.New("web push topic must contain 1 to 32 base64url characters")

@@ -10,13 +10,8 @@ import (
 	"strconv"
 )
 
-// ErrLabelAbsent is RemoveIssueLabel's answer where GitHub says the issue or pull request does not
-// hold the label (404).
 var ErrLabelAbsent = errors.New("the issue holds no such label")
 
-// AddIssueLabel adds label to issue or pull request number of owner/repo with token, a token whose
-// grant may write the repository's pull requests, and answers the label names GitHub says it holds
-// after.
 func (c *Client) AddIssueLabel(ctx context.Context, token, owner, repo string, number int, label string) ([]string, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -31,8 +26,6 @@ func (c *Client) AddIssueLabel(ctx context.Context, token, owner, repo string, n
 	return labelNames(answer)
 }
 
-// RemoveIssueLabel removes label from issue or pull request number of owner/repo with token and
-// answers the label names GitHub says it holds after; ErrLabelAbsent where it held no such label.
 func (c *Client) RemoveIssueLabel(ctx context.Context, token, owner, repo string, number int, label string) ([]string, error) {
 	if c == nil {
 		return nil, ErrNoAppKey

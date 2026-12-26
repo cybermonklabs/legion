@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// A single issue's head and CI reads must stay within the dispatch reader's
-// limits at volume. The control removes the production view's indexed IN
-// filter; a direct indexed IN read provides a second comparison. One noise job and run in 50
-// lies in the target repository on other heads, so only the head SHA can select the target job.
 func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = volumeClickHouseMemory
@@ -124,8 +120,6 @@ func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
 	}
 }
 
-// removeCIJobIndexFilter recreates the production view without only its
-// indexed IN clause, so the control takes the same join over the whole table.
 func removeCIJobIndexFilter(t *testing.T, store *telemetrytest.Store) func() {
 	t.Helper()
 	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_ci_jobs_of\n")

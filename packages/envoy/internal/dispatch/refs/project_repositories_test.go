@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A project's repositories are the repositories its issues resolve to, each by IssueRepository's
-// rule, every status alike: WID-1's own acme/gadgets, which WID-2 under it inherits and WID-6
-// names as ACME/Gadgets; WID-3's project default acme/widgets; WID-4's other/thing, written in
-// another case on a closed issue; and WID-7's and WID-8's acme/web-ui and acme/webapp, which a
-// byte-wise sort orders the other way round from a collation that skips the hyphen. WID-5 sits
-// under OTH-1, which names other/elsewhere, and takes its own project's default; OTH-1's
-// repository is no repository of WID's. Each is answered once, in lower case, sorted byte by
-// byte.
 func TestProjectRepositoriesAreTheRepositoriesItsIssuesResolveTo(t *testing.T) {
 	t.Parallel()
 	database := newProjectRepositoriesGround(t, `
@@ -43,14 +35,6 @@ func TestProjectRepositoriesAreTheRepositoriesItsIssuesResolveTo(t *testing.T) {
 	}
 }
 
-// A project's repositories hold the repositories of its issues' pull requests too, so a role's
-// pull requests in another repository than its issue's are inside them: a stored pull request
-// attributed to an issue of the project, in any state (pull_request_heads' Acme/Heads, closed,
-// and delivery_pull_requests' acme/merged), and a pull request an issue of the project links
-// (https://GitHub.com/Acme/Linked/pull/7), each in lower case. The control adds nothing: a pull
-// request attributed to, or linked from, an issue of another project (other/heads, other/merged,
-// other/linked); a pull request attributed to no issue (nobody/heads); a link naming an issue,
-// one naming another host, and one naming the repository `..`.
 func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *testing.T) {
 	t.Parallel()
 	database := newProjectRepositoriesGround(t,
@@ -81,13 +65,6 @@ func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *test
 	}
 }
 
-// A pull request of a fork's parent, which Dispatch keeps under the parent's own repository and
-// reads through the fork (read_via), adds no repository to the project of the issue it is
-// attributed to: the App is installed on the parent nowhere, and the broker holds a credential's
-// repositories to this list, so listing the parent would let a role ask for a token of a
-// repository its project does not own. The issue's own repository, the fork, is listed as before.
-// The control is the same row with no read_via, a pull request of a repository its issue's project
-// holds a row of, which is listed.
 func TestProjectRepositoriesLeaveOutAParentsPullRequestReadThroughAFork(t *testing.T) {
 	t.Parallel()
 	database := newProjectRepositoriesGround(t,
@@ -107,10 +84,6 @@ func TestProjectRepositoriesLeaveOutAParentsPullRequestReadThroughAFork(t *testi
 	}
 }
 
-// A project none of whose issues resolves to a repository answers an empty list, never nil: one
-// with no issues, one whose issues name none and whose project has no default, and a key no
-// project has, which holds no issue either (whether Dispatch holds the project is its caller's
-// question).
 func TestProjectRepositoriesOfAProjectWhoseIssuesResolveToNoneAreEmpty(t *testing.T) {
 	t.Parallel()
 	database := newProjectRepositoriesGround(t,
@@ -128,9 +101,6 @@ func TestProjectRepositoriesOfAProjectWhoseIssuesResolveToNoneAreEmpty(t *testin
 	}
 }
 
-// One issue whose parent chain the walk cannot finish makes the whole read an error, never a
-// shorter list: a chain one link past the cap, and a loop. The chain at the cap still answers the
-// project's default, so the refusal is the cap's.
 func TestProjectRepositoriesRefuseAProjectWithAChainTheWalkCannotFinish(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -158,8 +128,6 @@ func TestProjectRepositoriesRefuseAProjectWithAChainTheWalkCannotFinish(t *testi
 	}
 }
 
-// newProjectRepositoriesGround is a database holding the projects WID, whose default repository
-// is acme/widgets, and OTH, with none, and what each of statements writes besides.
 func newProjectRepositoriesGround(t *testing.T, statements ...string) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)

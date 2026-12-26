@@ -89,19 +89,6 @@ var (
 	startingStarts    = "TL-38\t12-18 10:00\nTL-39\t12-18 12:00"
 )
 
-// TestAStatusFirstSeenOnALaterWriteIsNoMove: an issue's first status, where the event that carries
-// it is not its issue.created, is its starting state and no move. TL-31, whose first stored event
-// is a write of its priority on 12-19 with the whole issue done, has as done_at its closed_at
-// (11-05), done_count 0, and is no finish in events.issues_finished or
-// events.issue_type_summaries, on 12-19 or on 11-05; its stored timeline ends at its close. The
-// controls count their moves as before: TL-32 filed and done in the window, TL-33 done twice, TL-34
-// first seen open and done in the window, TL-35 first seen done, opened again and done in the
-// window (one move to done, not two). TL-36, a done starting state with no closed_at, has no
-// done_at, and stays done: its timeline ends at its first event, and its open stage visit is of a
-// done issue. An in_progress starting state is no start: TL-37, first seen in_progress by such a
-// write, and TL-40, first seen in_progress by a claim and moved back into in_progress later, have no
-// first start in events.first_starts, while TL-38, created in the store, and TL-39, first seen
-// open, keep their move into in_progress as their first start.
 func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
@@ -124,16 +111,6 @@ func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
 	}
 }
 
-// TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates: on a store of the release before the
-// migration, the refresh stored TL-31's and TL-36's done as a move on 12-19, so
-// events.issues_finished counted six issues that day, and the tree facts' refresh stored TL-37's and
-// TL-40's in_progress starting states as first starts. The migration marks the issues whose status
-// is a done starting state changed, and one refresh stores them again: four finished on 12-19, and
-// TL-31's stored timeline ends at its close. It stores a tree facts snapshot with the refresh's new
-// query, the same text, so events.first_starts leaves TL-37 and TL-40 out before any refresh.
-// Control: the migration's statements but the mark and the snapshot leave the stored rows as they
-// were after a timeline refresh, and the first starts as the old snapshot gave them, though the live
-// view gives the new done_at.
 func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)

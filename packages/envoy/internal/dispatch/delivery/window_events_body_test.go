@@ -70,18 +70,6 @@ func windowFactsCounts(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	return line
 }
 
-// Each of GitHub's events the window reads moves the window's state from the body it carries, with
-// no read of GitHub at all: a synchronize moves #7's head and records the counts its files are keyed
-// by, an approval records the reviewer's opinion (unconfirmed until a writers-only read answers it),
-// and a push to the base moves the base and owes the CODEOWNERS file a read, since it touched it.
-// Each envelope carries its body alone, as a listener whose capped payload has gone publishes it.
-// Each event's write is claimed for its delivery (applied_deliveries, effect merge_window) in its
-// transaction, so the same deliveries again write nothing more: the facts, the opinion, the journal
-// and the claims stand as they were. A marker, the stand-in for a body too large for one message,
-// builds no fact and owes one read of the pull request it names.
-//
-// Fails at the base: route drops an envelope with no payload before the window sees it, so #7 stays
-// at head-7, no opinion or base moves, and no column holds the counts.
 func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -165,13 +153,6 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-// A body that names its repository and pull request but whose view does not decode (labels as a
-// string, where GitHub sends objects) is malformed: no delivery of it can apply it, so it is parked
-// as a gap of the repository its subject names, which owes acme/widgets a cold start, and its
-// delivery's merge_window claim is recorded with it; route answers no error, so the envelope is
-// acknowledged only once the park has committed.
-//
-// Fails where the view's failure loses the source's repository: the park records nothing.
 func TestAMalformedBodyIsParkedAsAGapOfItsRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -197,13 +178,6 @@ func TestAMalformedBodyIsParkedAsAGapOfItsRepository(t *testing.T) {
 	}
 }
 
-// An event whose window write failed in every delivery allowed is parked on a context of its own
-// (parkPastCap), so a write that failed because the message's context ended, as one whose handler
-// used the whole deadline does, still has its pull request owe one read, with the delivery's claim;
-// deliver then acknowledges the envelope rather than hand it back to hold one of the durable's few
-// in-flight places again (windowNotRecorded).
-//
-// Fails where the park runs on the message's ended context: no debt and no claim.
 func TestAnEventPastItsDeliveriesIsParkedOnAContextOfItsOwn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

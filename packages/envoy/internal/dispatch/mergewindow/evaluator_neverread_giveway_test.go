@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// A repository never read whole takes its give-way moment from its stored watched_at, never from a
-// zero time, also when the read of its posted verdicts fails after the snapshot loaded. Here that
-// read fails two seconds before the bound and the database recovers: the next pass comes no later
-// than just past the bound, never before now, and posts the give-way there. Negative controls: a
-// one-minute retry that ignores watched_at answers the next pass 58 seconds past the bound, and a
-// moment computed from the zero time answers one in year 1; either fails the test.
 func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRead(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

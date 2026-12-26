@@ -23,40 +23,6 @@ const checkRunEffect = "ci_check_run"
 
 func init() { Register(CheckRunHandler()) }
 
-// CheckRunHandler is the handler of check_run messages, version 2, effect ci_check_run: a GitHub
-// delivery of a check run, a marker standing for one whose body the lane left out, or a repair or
-// backfill answer of one run. It keeps one ci_check_runs row a run, keyed by GitHub's check-run id
-// (plan D3, D4, D6, D7, D8):
-//
-//   - The run's state (GitHub's fields of it) moves only where cievidence.CompareRun says the
-//     incoming state is newer, computed in Go on the row read for update; a repair answer is
-//     ordered as a read answer with its boundary, the stream's (epoch, sequence) when its read
-//     began, and settles the run only where no delivery published after that boundary holds the
-//     state it differs from (D19). Two completed deliveries that differ leave the run unresolved
-//     from the second message's publish time; a read answer that settles it takes its state.
-//   - A payload's explicit null clears a stored value; a member it does not carry keeps it. The
-//     output's title and summary are cut together to 2,000 characters (cievidence.CutOutput),
-//     and every string loses its U+0000 bytes before it is written. A byte that is not UTF-8
-//     reaches the handler already written as U+FFFD by Go's JSON decoding, and is stored so.
-//   - A marker stores the run body_omitted; a read answer begun after the marker clears it.
-//   - Every message writes the run's facts: first_stored_at on insert, last_message_at, a GitHub
-//     delivery's first and last delivery times, and a repair answer's read time, status and phase.
-//     GitHub's 404 or 410 to the run's own read marks it gone; a delivery or a 200 answer clears it.
-//   - A read answer with no body (a failed read, or one past the hub's payload) about a run the
-//     record lacks leaves a stub row of its read facts, so the repair waits before it reads the run
-//     again; a delivery, a marker or an answer with a body replaces a stub whole, with no order
-//     against it. A suite's runs listing writes the attempt it listed (listed_attempt), which
-//     places the run in that attempt for the suite's count.
-//
-// The row's stream position (stream_epoch, stream_seq) is where the run's state was last observed:
-// the newest delivery that gave or confirmed it (a replay keeps the parked message's own position,
-// Message.Replayed), or the boundary of the read answer it was taken from; while the run is
-// body_omitted, never before the marker's. delivery is the claim of the message that set it. The
-// read point (read_boundary, read_boundary_epoch, read_boundary_at) is the newest read answer that
-// took the state or found it equal.
-//
-// Version 2 adds the stub rows and the listing's attempt, which it derives from no stored row: the
-// repair reads the rows stored before it through ci_repair_needs as they stand.
 func CheckRunHandler() Handler {
 	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2, Apply: applyCheckRun, Lock: lockCheckRuns}
 }

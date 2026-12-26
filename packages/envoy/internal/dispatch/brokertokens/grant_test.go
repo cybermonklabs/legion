@@ -37,10 +37,6 @@ func (r *registrations) SeeInstallation(app, installation int64, account string)
 	r.seen = append(r.seen, fmt.Sprintf("%d/%d/%s", app, installation, account))
 }
 
-// Call takes the profile's grant, registers its placeholder as a token of the writer App's
-// installation until the grant ends, tells the rate counter of that installation on the write's
-// owner, and answers a context that carries the grant; a refused grant registers nothing and
-// tells nothing.
 func TestCallRegistersThePlaceholderAndCarriesTheGrant(t *testing.T) {
 	t.Parallel()
 	ends := time.Date(2026, 12, 20, 13, 0, 0, 0, time.UTC)
@@ -69,9 +65,6 @@ func TestCallRegistersThePlaceholderAndCarriesTheGrant(t *testing.T) {
 	}
 }
 
-// Redact takes each credential of a grant out of a message: the placeholder, the proxy password
-// and the Basic credential a call sends the proxy. It also takes out the start of one that a cut of
-// GitHub's text left right before the cut's `…`, which a plain replace would leave.
 func TestGrantRedactTakesOutEachCredentialAndTheStartACutLeft(t *testing.T) {
 	t.Parallel()
 	const password = "proxy-password-0123456789"

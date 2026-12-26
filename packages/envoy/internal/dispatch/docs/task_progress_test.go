@@ -412,12 +412,6 @@ func awaitRest(t *testing.T, waits <-chan loopWait, what string) loopWait {
 	}
 }
 
-// An issue whose count already names its spec's latest version is counted again where no stamp
-// vouches for that count by this build's rule: the count an earlier build took of a heading that
-// opens with a box, with no stamp, and a count stamped by an earlier rule. The pass writes no
-// version: the versions of every issue keep their count and their latest number, and each version
-// its number and its bytes, by their length and digest in order. The control, an ordinary task
-// list counted and stamped by this build, is not written at all.
 func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -474,11 +468,6 @@ func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 	}
 }
 
-// A count an earlier build writes late - of the latest version, which it wrote with no count, after
-// this build had counted and stamped the version before it - leaves the stamp on that earlier
-// version, so the count is drift although it names the latest version. The version's commit owed
-// the issue, and the earlier build's count leaves it owed: the loop, at rest until it is woken,
-// counts it again on its wake and deletes the owed row.
 func TestTaskProgressCountsALateOldCountOnItsWake(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -504,10 +493,6 @@ func TestTaskProgressCountsALateOldCountOnItsWake(t *testing.T) {
 	requireTaskOwed(t, database, "after the round the wake ran,")
 }
 
-// The reconciliation counts on boot. Drift written after that must survive both a ten-minute
-// jump on the injected clock and the first minute of Go time: the old worker used a real
-// time.NewTicker and would recount both issues. Run the worker inside synctest so that ticker
-// would still fire, without waiting a minute on the wall clock.
 func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -575,13 +560,6 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	})
 }
 
-// Every production writer of a count writes its stamp in the same statement, so the version, the
-// count and the stamp commit together, and a transaction that rolls back commits none of them: an
-// upload's or a create's write of a document's text, queued after its version (WriteDocumentText,
-// RecordTaskProgress of the tree it stored); a settlement's version (writeVersionTx,
-// RecordTaskProgress); and the count a caller records in a transaction of its own after inserting
-// the version row itself (RecordTaskProgress of that version's tree, as the seed hook records it).
-// A document that is no issue's primary records nothing.
 func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -725,11 +703,6 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	}
 }
 
-// An owed issue whose owner lock a writer holds through the boot round - its pass's own retries
-// included - stays owed, and the round ends with drift left and a due time. The writer then lets
-// go and writes nothing, which no notification announces: the pass at that due time counts the
-// issue and deletes its owed row, with no wake. The loop then rests and runs on: it returns only
-// when its context ends, since it runs for the life of the service.
 func TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -777,10 +750,6 @@ func stepPassRetries(t *testing.T, fake *clocktest.Fake) {
 	}
 }
 
-// A batch's count phase holds nothing: while it counts - parked there, as a parse that takes long
-// would hold it - its backends hold no transaction and no advisory lock. A version written in the
-// meanwhile makes the count it took stale, and the publish discards it: the issue's count stays
-// drift, and the pass counts the new version.
 func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -829,9 +798,6 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	requireCounted(t, database, kept, 2, 3, 1)
 }
 
-// A count the snapshot took is discarded where, by the publish, the issue's version moved under
-// a writer that counted it or another writer counted the version the snapshot read: the publish
-// writes neither issue, and leaves each count and stamp as its writer wrote it.
 func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -910,9 +876,6 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	}
 }
 
-// Every wait of the loop ends with its context, and none of them holds a transaction or an owner
-// lock: the wait for the retry of an issue a writer held - an hour here, past any bound of the
-// test - and the rest after a round that left nothing owed.
 func TestTaskProgressCancellationReleasesItsWait(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

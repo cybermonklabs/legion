@@ -16,25 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// HeldLabel is the label the window keeps on a pull request of a repository of the CI gate while
-// its verdict is held: ci.yaml's gate job tests nothing while it stands (spec R13).
 const HeldLabel = "merge-window:held"
 
-// LabelWrites writes HeldLabel of a pull request through Dispatch's grant of
-// GITHUB_MERGE_WINDOW_LABEL. Each write answers the labels GitHub says the pull request holds
-// after it. RemoveHeld answers ErrHeldLabelAbsent where the pull request held no such label. An
-// error that wraps ErrHeldLabelNotWritten is a write that certainly changed nothing; any other
-// error leaves open whether GitHub made the write.
 type LabelWrites interface {
 	AddHeld(ctx context.Context, repo string, number int) ([]string, error)
 	RemoveHeld(ctx context.Context, repo string, number int) ([]string, error)
 }
 
-// ErrHeldLabelAbsent is RemoveHeld's answer where the pull request held no HeldLabel.
 var ErrHeldLabelAbsent = errors.New("the pull request holds no " + HeldLabel + " label")
 
-// ErrHeldLabelNotWritten is wrapped by a write's error where the write certainly changed nothing:
-// GitHub refused it, or it was never sent.
 var ErrHeldLabelNotWritten = errors.New("the write of the " + HeldLabel + " label was not made")
 
 const (
@@ -63,16 +53,10 @@ func countedLabelWrite(alias string) string {
 		alias, labelWritten, labelAbsent, labelUnknown)
 }
 
-// ParseCIGate reads the CI gate's setting, raw: comma-separated repositories, each trimmed and
-// lowercased as repos, the window's repository list, names it, one of repos and named once. A
-// blank raw gates no repository. Any other entry is refused, naming it.
 func ParseCIGate(raw string, repos []string) ([]string, error) {
 	return parseCIGate(raw, repos, true)
 }
 
-// CheckCIGate checks the CI gate's setting, raw, while the window's repository list is refused:
-// each entry, trimmed and lowercased, a GitHub owner/name named once, and a blank raw taken. It
-// holds no entry to a list.
 func CheckCIGate(raw string) error {
 	_, err := parseCIGate(raw, nil, false)
 	return err

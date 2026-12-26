@@ -55,14 +55,6 @@ func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 	}
 }
 
-// AnswerAttributeSpans gives the byte range of the `selected` and `answer` value of every ask
-// opener the same block scan opens, in byte order, so a reader of the markdown can drop each
-// mention written in one of them (refs.DocumentIndexed). A value of no bytes writes no range, no
-// mention falling in one; a block of another type writes none whatever it carries; and an opener a
-// fence or indented code swallows is no opener at all. An id the document declares twice writes a
-// range for each of its openers, where QuestionBlocks keeps the first alone. A leading byte order
-// mark, which the scan reads past, still counts in the ranges, which index the markdown as given.
-// The cases are cybermonklabs/legion#6887's, with the byte order mark's added.
 func TestAnswerAttributeSpansGiveTheAnswersWordsOfEveryAskOpener(t *testing.T) {
 	for _, test := range []struct {
 		name, markdown string

@@ -656,24 +656,15 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 	return outage
 }
 
-// quotingError is a failure of a trade whose text quotes the broker's answer as the address lets
-// it print (cipheraddr.Address.Words), and unquoted the same failure with no text the broker chose,
-// as AirlockPlaceholder answers it (unquotedAnswer).
 type quotingError struct{ text, unquoted string }
 
 func (e *quotingError) Error() string { return e.text }
 
-// notJSON is the failure of an answer the decoder could not read: err, the decoder's error, quotes
-// the value it could not read, which is the answer's own text.
 func (c *Client) notJSON(shown string, err error) *quotingError {
 	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
 	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
 }
 
-// withCode is sentence followed by code, the error member of the broker's answer, where it is a
-// registered one (redact.RegisteredCode), which is the specification's constant and no text the
-// broker chose; sentence saying the member is not printed where it is any other; and sentence
-// alone where the answer named none.
 func withCode(sentence, code string) string {
 	switch {
 	case code == "":
@@ -712,11 +703,6 @@ func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) 
 	})
 }
 
-// unquotedAnswer is err, a failure of AirlockPlaceholder's trade, with no text the broker chose in
-// its own: a refusal (RefusedError) names the identity, the status and a registered error code
-// (withCode), and it, an outage (UnavailableError) and every other failure that quotes the answer
-// (quotingError) say what they leave out. Any other failure quotes no answer, and is err itself.
-// It unwraps to err, so errors.As still reads a RefusedError or an UnavailableError beneath.
 func unquotedAnswer(err error) error {
 	var refused *RefusedError
 	var outage *UnavailableError
@@ -736,7 +722,6 @@ func unquotedAnswer(err error) error {
 	return err
 }
 
-// unquotedError is err printed as text, which quotes none of the broker's answer that err quotes.
 type unquotedError struct {
 	text string
 	err  error

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// One acquisition keeps its first qualifying read across later holder, unbound and missing
-// answers. Publishing the next bind cannot mutate a judgment already committed by an older gain.
 func TestABindKeepsItsFirstHolderReadUntilItSucceeds(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -74,9 +72,6 @@ func TestABindKeepsItsFirstHolderReadUntilItSucceeds(t *testing.T) {
 	}
 }
 
-// The acquisition's first holder read precedes the mark in both rows. Completing the bind must
-// leave that later mark valid; a further holder read after the mark must invalidate it even though
-// the acquisition already kept its first holder as evidence.
 func TestAMoveMarkUsesHolderReadsAfterItNotBindCompletion(t *testing.T) {
 	t.Parallel()
 	for _, anotherRead := range []bool{false, true} {

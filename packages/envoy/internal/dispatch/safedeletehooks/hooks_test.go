@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Production holds no switches (a nil *Switches), and every check of the safe delete runs there
-// with no delay. A test's switches read the same until the test turns a check off, and read each
-// setting it sends, which a setting that leaves a member out turns back on.
 func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 	t.Parallel()
 	read := func(switches *Switches) Settings {
@@ -53,10 +50,6 @@ func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 	}
 }
 
-// fail_next_append fails the next append of the one document it names, once: another document's
-// appends run and leave it set, the named document's appends after it run, and of appends of the
-// named document that ask at once exactly one fails. Production's nil, and a setting that names
-// none, fail no append.
 func TestFailNextAppendFailsTheNamedDocumentsNextAppend(t *testing.T) {
 	t.Parallel()
 	const named, other = "0193b4c2-7d1e-7a00-8000-000000000001", "0193b4c2-7d1e-7a00-8000-000000000002"
@@ -99,8 +92,6 @@ func TestFailNextAppendFailsTheNamedDocumentsNextAppend(t *testing.T) {
 	}
 }
 
-// hold_off_artifact turns the hold off for the one document it names, and every other document
-// keeps it; production's nil, and a setting that names none, hold every document.
 func TestHoldOffArtifactTurnsTheHoldOffForThatDocumentAlone(t *testing.T) {
 	t.Parallel()
 	const named, other = "0193b4c2-7d1e-7a00-8000-000000000001", "0193b4c2-7d1e-7a00-8000-000000000002"
@@ -125,10 +116,6 @@ func TestHoldOffArtifactTurnsTheHoldOffForThatDocumentAlone(t *testing.T) {
 	}
 }
 
-// settlement_commit_pause holds the named document's settlement, and parked_append_pause its
-// room's appender of parked bytes, until a setting no longer names it: another document's, one
-// under production's nil and one under a setting that names none pass at once, a document one
-// pause names passes the other, and a held one also ends with its context.
 func TestEachPauseHoldsTheNamedDocumentUntilASettingLetsItGo(t *testing.T) {
 	t.Parallel()
 	const named, other = "0193b4c2-7d1e-7a00-8000-000000000001", "0193b4c2-7d1e-7a00-8000-000000000002"

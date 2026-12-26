@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-// TestAPassRecordsACIResultsRunNoEventBrought: a pass lists the completed CI-results runs of a
-// project's default repository and reads the one whose latest attempt no read is recorded of: it
-// records its result, as an event's read would. It reads nothing of a run whose read is recorded
-// already, nor of a run that is not completed, and its line counts the runs it listed, read and
-// recorded. The pass after it lists from the run not completed, the newest, so it lists no
-// completed run and reads none.
 func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -62,10 +56,6 @@ func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 	}
 }
 
-// TestARateLimitEndsAPassAtTheCIResultsRuns: a rate limit GitHub answers the listing of
-// ci-results-push.yaml's runs with ends the pass there, so it lists no run of ci-results.yaml; one
-// it answers the read of a listed run with ends the pass at that run, which stays unread. Either
-// way the line says the pass was rate limited.
 func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 	t.Parallel()
 	pushListing := "/repos/" + rowRepository + "/actions/workflows/" + contracts.CIResultsPushPath + "/runs"
@@ -102,8 +92,6 @@ func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 	}
 }
 
-// TestAPassWithNoReaderListsNoCIResultsRun: a repair with no reader of CI-results runs, a
-// test's that is not about them, lists no run.
 func TestAPassWithNoReaderListsNoCIResultsRun(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -116,11 +104,6 @@ func TestAPassWithNoReaderListsNoCIResultsRun(t *testing.T) {
 	}
 }
 
-// TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure: GitHub answers the listing of a
-// workflow file the repository does not hold 404, which every repository a project defaults to but
-// one whose CI runs the two workflows answers. The pass reads that as no run, names nothing at WARN,
-// and lists the other workflow's runs. GitHub's 500 to the listing is the control: a failure the
-// pass names at WARN, after which it still lists the other workflow's runs.
 func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 	t.Parallel()
 	pushListing := "/repos/" + rowRepository + "/actions/workflows/" + contracts.CIResultsPushPath + "/runs"
@@ -160,11 +143,6 @@ func (h *harness) clearLimits() {
 	}
 }
 
-// TestASecondPassListsCIResultsRunsFromTheWatermark: a process's first pass lists the hour before
-// it (readRecentRuns), then, a sweep, the runs of the last CIResultsSweepReach, in windows of a page
-// that it walks oldest first, and reads every one. The pass after it asks GitHub for the runs
-// created from the start of the first pass's newest window alone, the end of the window before
-// it, so it lists that window again and no older run, and costs fewer pages.
 func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -203,9 +181,6 @@ func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 	}
 }
 
-// TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass: a run the first pass saw and did not
-// finish, one not completed or one whose read failed, holds the watermark at its creation time, so
-// the pass after it lists from that run, lists no older run, and reads it.
 func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -266,11 +241,6 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 	}
 }
 
-// TestAPassCutShortGoesOnFromWhereItStopped: a rate limit ends a process's first pass in the middle
-// of its listing, at the read of run 8030. The pass after it lists from the last window the first
-// finished, not from CIResultsSweepReach ago, where the first pass's sweep began and which that
-// sweep, holding no run older than the watermark's floor, finished, and from no later than that
-// run, and reads the runs the first did not: every run is read once.
 func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -314,11 +284,6 @@ func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 	}
 }
 
-// TestTheCIResultsListingNeverReachesPastItsFloors: a process's first pass, a sweep, lists from
-// CIResultsSweepReach ago, so a run created before that is never listed, and it reads a run created
-// more than CIResultsRerunLimit ago, whose re-run may have completed since. A run not completed
-// holds the watermark at its creation, and once that is more than CIResultsRetention ago, two
-// hours on, before the next sweep, the pass lists from CIResultsRetention ago, not from the run.
 func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -353,10 +318,6 @@ func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 	}
 }
 
-// TestAResumedSweepNeverReachesPastCIResultsSweepReach: a run not completed, created an hour after
-// CIResultsSweepReach ago, holds the position of a process's first sweep at its creation. Two hours
-// on, the sweep goes on from CIResultsSweepReach before that pass, not from the run, which GitHub
-// would have ended, and whose report would have expired, long before.
 func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -381,12 +342,6 @@ func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
 	}
 }
 
-// TestAPassReadsAtMostCIResultsReadsPerPassRuns: of 105 runs no read is recorded of, a process's
-// first pass reads the one created in the hour before it, by the hour's listing (readRecentRuns),
-// and then the oldest CIResultsReadsPerPass less that one, so the hour's read counts among them;
-// it says on its line that the cap left runs unread, and lists no window past the one it reached
-// the cap in. The pass after it lists from the oldest run the cap left, the 6th newest, and reads
-// the 5 left, finding the newest recorded; every run is read once.
 func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -429,14 +384,6 @@ func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 	}
 }
 
-// TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark: a re-run of a run keeps the run's
-// creation time, so its second attempt, whose event was lost, is older than the watermark. A pass
-// before the day is out lists from the watermark and does not read it; the sweep a day after the
-// process's first pass lists from CIResultsSweepReach ago and reads the second attempt. Where the
-// sweep's read of it fails once, the sweep keeps its own position at the run: the next pass, with
-// no new event and before the next day, lists from the run's creation and stores the attempt with
-// one read, which finishes the sweep, so the pass after it lists from the watermark and reads
-// nothing.
 func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -529,12 +476,6 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 	}
 }
 
-// TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo: GitHub lets a run be re-run up to
-// CIResultsRerunLimit after its creation, and the re-run uploads a fresh report, kept
-// CIResultsRetention from then. A run created 10 days ago is re-run after its first attempt's read,
-// with no event: the listing from the watermark, which reaches no further back than
-// CIResultsRetention, does not list it, and the next day's sweep lists from CIResultsSweepReach ago
-// and records the second attempt's read.
 func TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -585,16 +526,6 @@ func (h *harness) restart() {
 	}
 }
 
-// TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit: GitHub lets a run be re-run up to
-// CIResultsRerunLimit after its creation, and the attempt runs on past that limit, so its fresh
-// report comes after it. A run's second attempt starts half an hour before the limit, and no
-// workflow_run event of it reaches Dispatch. The day's sweep, an hour past the limit, lists the run
-// in progress, more than CIResultsRerunLimit old, and reads nothing of it. The attempt completes,
-// and with no event and no read of the intake the next pass, the sweep going on from its position
-// at the run, reads the second attempt once and records it. A process restarted after that sweep
-// knows nothing of its position: its first pass, past the limit too, sweeps from
-// CIResultsSweepReach ago and reads the second attempt once. The pass after either reads the run
-// no more.
 func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -676,11 +607,6 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 	}
 }
 
-// TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead: the GitHub intake hands the event
-// of a completed run to its reader of CI-results runs, and acknowledges the envelope with no read
-// stored where that read failed, GitHub answering it 502, or was pending, GitHub naming the run in
-// progress still. With no new event, the next pass lists the run from the watermark and stores the
-// attempt's read with one read of it, and the pass after it reads it no more.
 func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -746,10 +672,6 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 	}
 }
 
-// TestTheDeliveryReconcileRunsTheCIResultsRepairWithNoDeliverySettings: with no delivery settings
-// saved, one leased pass of the delivery reconcile still runs its CI-results repair, which lists
-// the run an event missed and records its read; the pass then stops at the settings gate, which
-// leaves the settings unsaved.
 func TestTheDeliveryReconcileRunsTheCIResultsRepairWithNoDeliverySettings(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -771,10 +693,6 @@ func TestTheDeliveryReconcileRunsTheCIResultsRepairWithNoDeliverySettings(t *tes
 	}
 }
 
-// TestTheCIResultsRepairsShareEndsAFifthOfThePassBoundAfterThePassBegan: the CI-results repair's
-// bound (Reconcile.ciResultsUntil) is CIResultsShare's part of the pass's bound after the pass
-// began, not after the repair began: of the reconcile's tick interval where PassTimeout is zero,
-// and of PassTimeout where it is set. A test's PassDeadline replaces it: its moment, or no end.
 func TestTheCIResultsRepairsShareEndsAFifthOfThePassBoundAfterThePassBegan(t *testing.T) {
 	t.Parallel()
 	began := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
@@ -802,10 +720,6 @@ func TestTheCIResultsRepairsShareEndsAFifthOfThePassBoundAfterThePassBegan(t *te
 	}
 }
 
-// A project's default repository the App is installed on nowhere is named at WARN, with the other
-// such repositories in one line, and at most once an hour: a pass inside the hour checks nothing,
-// and the pass an hour on names it again. A repository the App is on, spelled in another case, is
-// not named. The control is a check at every pass, which names it at the second pass too.
 func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -833,9 +747,6 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	}
 }
 
-// A suspended installation is skipped without a mint and cannot cover a project
-// default. A live installation whose mint fails is instead unreadable, and its
-// failure does not prevent the pass from checking other accounts.
 func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

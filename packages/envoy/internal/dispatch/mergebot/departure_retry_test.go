@@ -56,11 +56,6 @@ func (g *finalReviewReads) Changes(context.Context, string, int, string) (Member
 	return MemberChange{Number: 1, Files: []string{"a/a.go"}}, nil
 }
 
-// The two phases establish ordering by actual calls, not by comparing clocks:
-// a complete queue history proves removal and the first full GitHub listing has
-// no run. Only after that observation does the fixture create a failed run.
-// Failure of the outcome write must not let that later-created run cause the
-// already observed removal. The control commits the same original observation.
 func TestFinalRecheckLaterRunCannotBecomeTheCauseAfterARecordRetry(t *testing.T) {
 	t.Parallel()
 	for _, retry := range []bool{false, true} {
@@ -82,7 +77,6 @@ func TestFinalRecheckLaterRunCannotBecomeTheCauseAfterARecordRetry(t *testing.T)
 			if len(s.attempted) != 1 || s.attempted[0].Kind != OutcomeLeftOther || s.attempted[0].Run != 0 || !s.attempted[0].At.Equal(gone) {
 				t.Fatalf("control did not observe an unbound removal before any run: %+v", s.attempted)
 			}
-			// This is a genuinely later-created run, not merely a skewed timestamp.
 			gh.runs = []GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: now}}
 			b.recordOutcomes(t.Context(), "acme/widgets", now)
 			if len(s.outcomes) != 1 || s.outcomes[0].Kind != OutcomeLeftOther || s.outcomes[0].Run != 0 || s.outcomes[0].Test != "" || !s.outcomes[0].At.Equal(gone) {

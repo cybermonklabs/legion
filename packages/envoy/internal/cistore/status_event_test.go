@@ -109,18 +109,6 @@ func requireStatus(t *testing.T, what string, record cistore.State, want cistore
 	}
 }
 
-// GitHub's `status` event names a commit and no pull request. Signed `status` deliveries of the
-// App's webhook through the real webhook handler, wired to a listener's CI store on a NATS server
-// of the test's own, are each answered 200. Before any pull request names the head, the listener
-// keeps nothing of them: a status goes only onto the records the store already holds of its commit
-// (Store.RecordStatusHeld), so the CI bucket holds no pull request's record, and no read request,
-// since a status alone asks Dispatch for no read of GitHub.
-//
-// A check run that names pull request 7 then makes that pull request's record, which holds no
-// status of the earlier deliveries. The next status of the App's webhook goes onto that record:
-// the context's newest terminal status, the success, with GitHub's id of it. A newer pending
-// status, an older failure, the success delivered again, and a newer failure through another App's
-// webhook change nothing.
 func TestAStatusEventGoesOnlyOntoARecordThatAlreadyNamesItsHead(t *testing.T) {
 	r := newStatusRig(t)
 	r.post(t, "status", "d-success", statusApp, statusDelivery(4020, "success", "2026-11-17T05:00:00+00:00", atTheHead))
@@ -155,11 +143,6 @@ func TestAStatusEventGoesOnlyOntoARecordThatAlreadyNamesItsHead(t *testing.T) {
 	}
 }
 
-// A `status` delivery that lists the branches containing its commit, none of them at it
-// (contracts.StatusObservation.NoBranchHead), says that no pull request from a branch of the
-// repository was at the commit when GitHub made the status: it writes no pull request's record,
-// though the store holds pull request 7's record of that commit. A delivery whose list has a branch
-// at the commit goes onto that record.
 func TestAStatusOnACommitNoBranchHeadsWritesNoPullRequestRecord(t *testing.T) {
 	r := newStatusRig(t)
 	r.openSeven(t)

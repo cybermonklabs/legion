@@ -56,13 +56,8 @@ func runInventory(args []string, stdout, stderr io.Writer) int {
 	return exitDone
 }
 
-// copyNull is how COPY's text writes a null field.
 const copyNull = `\N`
 
-// readRecordedCopy reads the rows of a version table from text, COPY's text of its version, name,
-// checksum and applied_checksum: a line to a row, its fields apart by tabs, copyNull for a null.
-// It refuses a line of another number of fields, a version that is no number, and any other
-// backslash escape, which no version, name or checksum the runners write holds.
 func readRecordedCopy(text string) ([]pgmigrate.Recorded, error) {
 	if text == "" {
 		return nil, nil
@@ -101,11 +96,6 @@ func readRecordedCopy(text string) ([]pgmigrate.Recorded, error) {
 	return recorded, nil
 }
 
-// writeInventory writes what the runner's next boot does with recorded, the rows of a version
-// table, against set, each line beginning `inventory <label>:`, and answers whether the database
-// is eligible: its runner refuses no row, and, where it records any version, it records every
-// version each baseline of set covers, so the baseline is recorded and never run there. A table
-// that records nothing is eligible: its next boot runs the newest baseline.
 func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, recorded []pgmigrate.Recorded) bool {
 	line := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(w, "inventory %s: %s\n", label, fmt.Sprintf(format, args...))
@@ -166,8 +156,6 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	return eligible
 }
 
-// writeNextBoot writes what the runner's next boot applies and records over versions, a table it
-// refuses no row of: pgmigrate.PlanRun's plan, the runner's own.
 func writeNextBoot(line func(string, ...any), set []pgmigrate.Migration, versions map[int]bool, baselines []pgmigrate.Migration) {
 	plan := pgmigrate.PlanRun(set, versions, pgmigrate.Through(math.MaxInt))
 	var applied []string

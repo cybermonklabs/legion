@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The barriers of the listener's observation build, as a hold names them (cmd/listener's
-// observation_barriers.go says where each is and which context each waits on).
 const (
 	BarrierRelayBeforeRestart                    = "relay-before-restart"
 	BarrierRelayAfterRestartBeforePull           = "relay-after-restart-before-pull"
@@ -30,7 +28,6 @@ const (
 	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 )
 
-// Barriers is every barrier, in the order cmd/listener lists them.
 var Barriers = []string{
 	BarrierRelayBeforeRestart,
 	BarrierRelayAfterRestartBeforePull,
@@ -43,33 +40,18 @@ var Barriers = []string{
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
 }
 
-// The kinds of the control stream's events (Event.Kind).
 const (
-	// EventReached: a reach of a barrier a hold caught; it waits.
-	EventReached = "reached"
-	// EventReleased: a caught reach went on at its hold's release, or the listener's stop. The
-	// released event of listener-before-ownership-drain is the relay loop's release.
-	EventReleased = "released"
-	// EventCanceled: a caught reach went on because the context it waited on ended.
-	EventCanceled = "canceled"
-	// EventLoopPass: the relay loop finished the work of one wake (Owned is its ownership then).
-	EventLoopPass = "loop-pass"
-	// EventStopAll: the relay loop cancelled every relay (Reason).
-	EventStopAll = "stop-all"
-	// EventGainStart: the relay loop, holding the binding newly, starts the relays of Sessions
-	// sessions.
-	EventGainStart = "gain-start"
-	// EventPullRequest: a relay's pull published a request, or tried to (Request).
-	EventPullRequest = "pull-request"
-	// EventRunExit: a run finished its relay accounting and exit bookkeeping (Reason).
-	EventRunExit = "run-exit"
-	// EventBindHolderRead: an acquisition read found another process holding the binding.
+	EventReached        = "reached"
+	EventReleased       = "released"
+	EventCanceled       = "canceled"
+	EventLoopPass       = "loop-pass"
+	EventStopAll        = "stop-all"
+	EventGainStart      = "gain-start"
+	EventPullRequest    = "pull-request"
+	EventRunExit        = "run-exit"
 	EventBindHolderRead = "bind-holder-read"
 )
 
-// Point is what a barrier is reached for, and Selector what a hold catches reaches by: each field a
-// selector sets must equal the reach's, and a selector that sets none holds the barrier
-// process-wide.
 type Point struct {
 	SessionID   string `json:"session_id,omitempty"`
 	RelayID     string `json:"relay_id,omitempty"`
@@ -78,11 +60,8 @@ type Point struct {
 	Acquisition uint64 `json:"acquisition,omitempty"`
 }
 
-// Selector picks the reaches a hold catches (Point).
 type Selector = Point
 
-// Hold is a hold armed on the listener: it catches every reach of Barrier its Selector selects until
-// it is released, and Reached is every reach it held when it was read.
 type Hold struct {
 	ID       string   `json:"id"`
 	Barrier  string   `json:"barrier"`
@@ -90,9 +69,6 @@ type Hold struct {
 	Reached  []Point  `json:"reached"`
 }
 
-// Boundary is what a relay's consumer start read, as relay-after-restart-before-pull's events
-// report it. LastSeq is the stream's last sequence the start read, the reading the relay's
-// boundary takes.
 type Boundary struct {
 	LastSeq  uint64 `json:"last_seq"`
 	StartSeq uint64 `json:"start_seq"`
@@ -102,9 +78,6 @@ type Boundary struct {
 	StreamID string `json:"stream_id,omitempty"`
 }
 
-// PullRequest is one pull request a relay's pull sent or was about to send: its consumer, the inbox
-// the server answers it on, its ordinal among the pull's requests from 1, its kind ("first" or
-// "renewal"), and the error of its publish, "" for none.
 type PullRequest struct {
 	Consumer string `json:"consumer"`
 	Inbox    string `json:"inbox"`
@@ -113,8 +86,6 @@ type PullRequest struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// Event is one event of the listener's control stream, numbered by Seq in the one order of the
-// whole process.
 type Event struct {
 	Seq     uint64 `json:"seq"`
 	Kind    string `json:"kind"`
@@ -128,28 +99,22 @@ type Event struct {
 	Sessions *int         `json:"sessions,omitempty"`
 }
 
-// Clock is the listener's controlled clock as the control server reads it: its present, and the
-// deadline of every timer pending on it.
 type Clock struct {
 	Now   time.Time   `json:"now"`
 	Armed []time.Time `json:"armed"`
 }
 
-// Control is a client of a listener's observation control server.
 type Control struct {
 	base   string
 	client *http.Client
 }
 
-// NewControl is a client of the control server at addr, a host and port, on a transport of its own
-// whose idle connections close when the test ends.
 func NewControl(t testing.TB, addr string) *Control {
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
 	return &Control{base: "http://" + addr, client: &http.Client{Transport: transport}}
 }
 
-// Arm arms a hold of barrier for selector and returns it.
 func (c *Control) Arm(t testing.TB, barrier string, selector Selector) Hold {
 	t.Helper()
 	body, err := json.Marshal(struct {
@@ -164,7 +129,6 @@ func (c *Control) Arm(t testing.TB, barrier string, selector Selector) Hold {
 	return hold
 }
 
-// Holds is every hold armed, in the order they were armed, with the reaches each holds now.
 func (c *Control) Holds(t testing.TB) []Hold {
 	t.Helper()
 	var answer struct {
@@ -174,20 +138,16 @@ func (c *Control) Holds(t testing.TB) []Hold {
 	return answer.Holds
 }
 
-// Release releases the hold id: every reach it holds goes on.
 func (c *Control) Release(t testing.TB, id string) {
 	t.Helper()
 	c.call(t, http.MethodPost, "/test/holds/"+url.PathEscape(id)+"/release", nil, http.StatusNoContent, nil)
 }
 
-// Events is every event numbered after after, as the listener holds them now.
 func (c *Control) Events(t testing.TB, after uint64) []Event {
 	t.Helper()
 	return c.events(t, testwait.Context(t), after, 0)
 }
 
-// Seq is the number of the last event the listener recorded, 0 for none: a test reads it before an
-// action and awaits the action's events after it.
 func (c *Control) Seq(t testing.TB) uint64 {
 	t.Helper()
 	var seq uint64
@@ -200,9 +160,6 @@ func (c *Control) Seq(t testing.TB) uint64 {
 	}
 }
 
-// Await is the first event numbered after after that match accepts, waiting for the listener to
-// record it through the shared wait, and failing the test by what at its give-up with every event
-// the wait read.
 func (c *Control) Await(t testing.TB, after uint64, what string, match func(Event) bool) Event {
 	t.Helper()
 	event, found := c.AwaitWithin(t, testwait.Context(t), after, what, match)
@@ -212,9 +169,6 @@ func (c *Control) Await(t testing.TB, after uint64, what string, match func(Even
 	return event
 }
 
-// AwaitWithin is Await under ctx, returning false instead of failing the test when ctx ends.
-// It logs the events it read on a timeout, so a test can collect several missing observations
-// without losing the evidence of an earlier wait.
 func (c *Control) AwaitWithin(t testing.TB, ctx context.Context, after uint64, what string, match func(Event) bool) (Event, bool) {
 	t.Helper()
 	var seen []string
@@ -234,7 +188,6 @@ func (c *Control) AwaitWithin(t testing.TB, ctx context.Context, after uint64, w
 	}
 }
 
-// AwaitReached is the reached event of the hold, the first after after, waited for as Await does.
 func (c *Control) AwaitReached(t testing.TB, after uint64, hold Hold) Event {
 	t.Helper()
 	return c.Await(t, after, fmt.Sprintf("a reach of %s caught by hold %s (%+v)", hold.Barrier, hold.ID, hold.Selector), func(event Event) bool {
@@ -257,7 +210,6 @@ func (c *Control) events(t testing.TB, ctx context.Context, after uint64, wait t
 	return answer.Events
 }
 
-// Clock reads the listener's controlled clock.
 func (c *Control) Clock(t testing.TB) Clock {
 	t.Helper()
 	var clock Clock
@@ -265,14 +217,11 @@ func (c *Control) Clock(t testing.TB) Clock {
 	return clock
 }
 
-// Advance moves the listener's controlled clock d forward, firing every timer due by then, and
-// reads it.
 func (c *Control) Advance(t testing.TB, d time.Duration) Clock {
 	t.Helper()
 	return c.moveClock(t, map[string]any{"advance": d.String()})
 }
 
-// SetClock moves the listener's controlled clock to at, and reads it.
 func (c *Control) SetClock(t testing.TB, at time.Time) Clock {
 	t.Helper()
 	return c.moveClock(t, map[string]any{"set": at})

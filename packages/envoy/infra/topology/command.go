@@ -60,8 +60,6 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
 
 const admissionInterval = 10 * time.Second
 
-// Command runs `envoy-infra topology` with args, the words after "topology", and returns its
-// exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return commandWithClock(ctx, args, stdout, stderr, clock.Real())
 }

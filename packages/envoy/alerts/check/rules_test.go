@@ -1,8 +1,3 @@
-// Package check holds the alert rules' expression tests. Each parses every rule of a fresh render
-// of packages/envoy/alerts/delivery.rules.yaml with Prometheus's own PromQL parser, of the release
-// whose promtool runs the rule tests. packages/envoy/alerts/README.md, "The check module", says why
-// they are a module of their own, and packages/envoy/alerts/test-rules.sh runs the four of them by
-// name with GOWORK=off.
 package check
 
 import (
@@ -117,8 +112,6 @@ func metricName(vs *parser.VectorSelector) string {
 	return ""
 }
 
-// Each series a rule's expression names is one the listener or the probe serves, and each rule's
-// thresholds are its parameters, each compared at its production value.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -147,8 +140,6 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 	}
 }
 
-// Each rule's expression aggregates away the scrape's target labels: no result of it carries pod
-// or instance, as far as targetLabelsKept can show from the expression's syntax.
 func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	t.Parallel()
 	_, rules := freshRender(t)
@@ -163,12 +154,6 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	}
 }
 
-// The rule tests name the committed render and evaluate every 30 s, each group gives the listener's
-// series every 60 s or the probe's every 10 s, and each rule has a group whose input passes its
-// production threshold, where its alert fires after an empty alert list at every evaluation
-// before, and a group whose input stands at that threshold, where its alert list is empty. A
-// group shows where its input stands by a promql_expr_test of the expression the rule compares
-// with its threshold, at the evaluation its alert_rule_test names.
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -246,9 +231,6 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	}
 }
 
-// The PromQL parser this module links is the release of the promtool the promtool row of
-// .github/ci-tools.yaml installs: Prometheus tags its library v0.<minor+300>.<patch> for the
-// release v3.<minor>.<patch>, so the tests parse as the rule tests' promtool evaluates.
 func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
 	t.Parallel()
 	row := promtoolVersion(t)

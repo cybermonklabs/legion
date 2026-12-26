@@ -73,10 +73,6 @@ func Answered(status int, body []byte) string {
 	return text
 }
 
-// RegisteredCode reports whether code is one of the error codes a refusal may print
-// (answerCodes). Such a code is a constant of the specification that registers it, the same
-// whichever server answers it, so a caller that prints it prints no text the server chose; any
-// other code is the server's own text.
 func RegisteredCode(code string) bool { return answerCodes[code] }
 
 var answerCodes = map[string]bool{

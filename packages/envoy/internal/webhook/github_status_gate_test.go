@@ -30,12 +30,6 @@ func postStatus(t *testing.T, handler http.Handler, logged *capturedLog, body []
 	return response, logged.String()
 }
 
-// A signed `status` delivery is recorded only where the webhook of the App the listener serves
-// delivered it: the hook target type integration, with that App's id as the target id. Through a
-// repository's webhook whose id is the App's, through another App's webhook, or to a listener that
-// names no App, it is answered 200 `ok`, its outcome is logged ignored, and nothing records it. No
-// delivery publishes anything. Each row that records nothing fails a gate that leaves out one of
-// its terms: the target type, the target id, or an App named at all.
 func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 	body, err := json.Marshal(githubFixture(t, "status-example"))
 	if err != nil {
@@ -91,11 +85,6 @@ func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 	}
 }
 
-// A status of the App's webhook that the store fails to write is answered 503 with a `github ci
-// status record` failure line and no outcome, so GitHub's redelivery sweep asks for it again. One
-// that a record past its bounds refuses (bus.ErrTooLarge) would meet the same refusal again: the
-// refusal is logged on the line the webhook-refused alarm counts, and the delivery is answered 200
-// with the records the store wrote before it.
 func TestAStatusTheStoreCannotWriteIsAnsweredByItsError(t *testing.T) {
 	body, err := json.Marshal(githubFixture(t, "status-example"))
 	if err != nil {

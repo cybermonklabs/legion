@@ -43,24 +43,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The rig of dispatch://INFRA-7343's outbox tests of the delivery intents (plan v9, W1, "In
-// outbox"). Each test runs an API server of its own on its database (relayAPI), as cmd/dispatch
-// runs one beside the outbox: its writes commit their delivery intents, and its relay
-// (api.Background.RelayIntent) is the outbox's Deps.Intents, as cmd/dispatch hands it over. The
-// server reaches a stand-in Envoy listener (standInListener), which
-// stores each send on its session's agent subject under the listener's rule, one copy per
-// agent.<session>.<idempotency key> and a repeat answered duplicate. The outbox publishes through
-// a publisher (lanePublisher) whose copies to an agent subject land on those same subjects
-// (agentLanes), so a test reads one session's subject in the order its copies arrived, whichever
-// of the two ways each came.
-
-// relayIssue is the issue every post of the rig is written on (seedIssue's project TT).
 const relayIssue = "T-1"
 
-// relayAPI is a Dispatch API server of its own on database and broker, as cmd/dispatch runs one
-// beside the outbox, reaching the Envoy listener at listener, and the Background it registered.
-// Each of options sets what a test needs on the server's inputs before they are built: an
-// AgentPublisher, a listener take-over window.
 func relayAPI(
 	t *testing.T, database *store.Store, broker *events.Broker, listener string,
 	options ...func(*api.DepsInput),
@@ -99,9 +83,6 @@ func relayAPI(
 	return mux, background
 }
 
-// relayRig is one test's database and broker with issue T-1 seeded, the API server written
-// through and its relay, the stand-in listener that server reaches, and the publisher an outbox
-// of the rig publishes through.
 type relayRig struct {
 	database  *store.Store
 	broker    *events.Broker
@@ -111,8 +92,6 @@ type relayRig struct {
 	published *lanePublisher
 }
 
-// newRelayRig is a rig on a database of its own, whose API server reaches listener and runs with
-// options (relayAPI). No outbox runs until the test runs one (runRelay).
 func newRelayRig(t *testing.T, listener *standInListener, options ...func(*api.DepsInput)) *relayRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -125,7 +104,6 @@ func newRelayRig(t *testing.T, listener *standInListener, options ...func(*api.D
 	}
 }
 
-// requireRelay fails t unless the API server has a relay to hand the outbox.
 func (rig *relayRig) requireRelay(t *testing.T) {
 	t.Helper()
 	if rig.relay == nil {
@@ -134,9 +112,6 @@ func (rig *relayRig) requireRelay(t *testing.T) {
 	}
 }
 
-// deps is the outbox's Deps as cmd/dispatch wires them beside the rig's API server: the rig's
-// store, broker and LISTEN connection, its publisher, the API's relay as Deps.Intents, and role
-// claims read from the stand-in listener's holders (standInRoles).
 func (rig *relayRig) deps(t *testing.T) Deps {
 	t.Helper()
 	rig.requireRelay(t)
@@ -147,16 +122,11 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	}
 }
 
-// runRelay runs the rig's outbox until the test ends, its timers on timers where it is set (the
-// real clock otherwise), and answers it and its rest reading (restReading), installed before Run
-// starts.
 func (rig *relayRig) runRelay(t *testing.T, timers *clocktest.Fake) (*Outbox, func(what string)) {
 	t.Helper()
 	return rig.runRelayOn(t, rig.deps(t), timers)
 }
 
-// runRelayOn is runRelay on deps, for a test that hands the outbox a Deps of its own: one with a
-// publish-failure counter it reads (countingRefusals).
 func (rig *relayRig) runRelayOn(t *testing.T, deps Deps, timers *clocktest.Fake) (*Outbox, func(what string)) {
 	t.Helper()
 	outbox := New(deps)
@@ -168,8 +138,6 @@ func (rig *relayRig) runRelayOn(t *testing.T, deps Deps, timers *clocktest.Fake)
 	return outbox, atRest
 }
 
-// mention posts alice's comment of body on T-1 mentioning each of targets, with input's other
-// members (an ask_id), and answers the comment's id.
 func (rig *relayRig) mention(t *testing.T, body string, input map[string]any, targets ...string) string {
 	t.Helper()
 	mentions := []map[string]any{}
@@ -181,16 +149,12 @@ func (rig *relayRig) mention(t *testing.T, body string, input map[string]any, ta
 	return createdID(t, "the comment "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments", sent))
 }
 
-// directMessage posts alice's direct message of body to session, delivered steer, and answers
-// the message's id.
 func (rig *relayRig) directMessage(t *testing.T, session, body string) string {
 	t.Helper()
 	return createdID(t, "the message "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/messages",
 		map[string]any{"body": body, "delivery": "steer"}))
 }
 
-// requireSentInOrder fails t unless each of intents settled sent and session's subject holds
-// their listener sends in the order of intents, each once (sendsOnLane).
 func (rig *relayRig) requireSentInOrder(t *testing.T, session string, intents []model.DeliveryIntent) {
 	t.Helper()
 	want := make([]string, len(intents))
@@ -206,8 +170,6 @@ func (rig *relayRig) requireSentInOrder(t *testing.T, session string, intents []
 	}
 }
 
-// dispatchAs serves alice's request of method on path with body as JSON through handler, as a
-// person's browser sends it, and answers the response.
 func dispatchAs(t *testing.T, handler http.Handler, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -222,7 +184,6 @@ func dispatchAs(t *testing.T, handler http.Handler, method, path string, body an
 	return response
 }
 
-// createdID is the id of what a 201 answer created, which fails t for any other answer.
 func createdID(t *testing.T, what string, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -237,7 +198,6 @@ func createdID(t *testing.T, what string, response *httptest.ResponseRecorder) s
 	return created.ID
 }
 
-// createdAttempt is the attempt number a 201 answer to a Retry names.
 func createdAttempt(t *testing.T, what string, response *httptest.ResponseRecorder) int {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -252,14 +212,10 @@ func createdAttempt(t *testing.T, what string, response *httptest.ResponseRecord
 	return created.Attempt
 }
 
-// envelopeKey is the event_id an envelope of event carries: what each lane entry of an event's
-// copy names.
 func envelopeKey(event int64) string {
 	return fmt.Sprintf("dispatch-%d", event)
 }
 
-// eventOfPost is the first event of eventType whose payload names post as its id: a comment's
-// comment.created, a message's message.created.
 func eventOfPost(t *testing.T, database *store.Store, eventType, post string) int64 {
 	t.Helper()
 	var id int64
@@ -271,10 +227,6 @@ func eventOfPost(t *testing.T, database *store.Store, eventType, post string) in
 	return id
 }
 
-// readDeliveryIntents is every delivery intent the pool holds committed under where (SQL over
-// delivery_intents, with args), oldest first. It reads them with the package's own select list
-// and scanner, so a column the product adds is read here too - first_tried_at, which a reader
-// of its own left out, reading every intent as never tried.
 func readDeliveryIntents(ctx context.Context, database *store.Store, where string, args ...any) ([]model.DeliveryIntent, error) {
 	rows, err := database.Pool.Query(ctx,
 		`select `+intentSelectColumns+` from delivery_intents d where `+where+` order by created_at, id`, args...)
@@ -284,8 +236,6 @@ func readDeliveryIntents(ctx context.Context, database *store.Store, where strin
 	return pgx.CollectRows(rows, scanIntentRow)
 }
 
-// intentsOfPost is every delivery intent of post, oldest first. A read that fails fails t, naming
-// the steps that add the table and its writers.
 func intentsOfPost(t *testing.T, database *store.Store, post string) []model.DeliveryIntent {
 	t.Helper()
 	intents, err := readDeliveryIntents(context.Background(), database, `post_id = $1`, post)
@@ -295,8 +245,6 @@ func intentsOfPost(t *testing.T, database *store.Store, post string) []model.Del
 	return intents
 }
 
-// requireCommittedIntents fails t unless post's write committed count delivery intents, each
-// pending, and answers them, oldest first.
 func requireCommittedIntents(t *testing.T, database *store.Store, post string, count int) []model.DeliveryIntent {
 	t.Helper()
 	intents := intentsOfPost(t, database, post)
@@ -312,7 +260,6 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 	return intents
 }
 
-// intentByID is the delivery intent id as the database holds it now.
 func intentByID(t *testing.T, database *store.Store, id string) model.DeliveryIntent {
 	t.Helper()
 	intents, err := readDeliveryIntents(context.Background(), database, `id = $1`, id)
@@ -322,8 +269,6 @@ func intentByID(t *testing.T, database *store.Store, id string) model.DeliveryIn
 	return intents[0]
 }
 
-// awaitIntent waits until the delivery intent id is as done says, and answers it. Its one bound
-// is the test binary's deadline.
 func awaitIntent(t *testing.T, database *store.Store, id, what string, done func(model.DeliveryIntent) bool) model.DeliveryIntent {
 	t.Helper()
 	return testwait.Until(t, "the delivery intent "+id+" "+what, func() (model.DeliveryIntent, bool) {
@@ -332,7 +277,6 @@ func awaitIntent(t *testing.T, database *store.Store, id, what string, done func
 	})
 }
 
-// awaitIntentSettled waits until the relay has settled the delivery intent id, and answers it.
 func awaitIntentSettled(t *testing.T, database *store.Store, id string) model.DeliveryIntent {
 	t.Helper()
 	return awaitIntent(t, database, id, "to settle", func(intent model.DeliveryIntent) bool {
@@ -340,9 +284,6 @@ func awaitIntentSettled(t *testing.T, database *store.Store, id string) model.De
 	})
 }
 
-// awaitFailedTry waits until the relay has tried the delivery intent id at least tries times and
-// each try failed in a way it tries again after (the intent still pending, its last error and its
-// next try recorded), and answers it.
 func awaitFailedTry(t *testing.T, database *store.Store, id string, tries int) model.DeliveryIntent {
 	t.Helper()
 	return awaitIntent(t, database, id, fmt.Sprintf("to be tried %d times and backed off", tries), func(intent model.DeliveryIntent) bool {
@@ -353,9 +294,6 @@ func awaitFailedTry(t *testing.T, database *store.Store, id string, tries int) m
 	})
 }
 
-// dueIntent makes the delivery intent id due on the database's clock, as its back-off running out
-// would, and so the event it is a destination of, where that event is still to be published: an
-// intent of its event's own write is sent by its event's batch, which its event's back-off holds.
 func dueIntent(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -366,8 +304,6 @@ func dueIntent(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-// fireArmed moves timers past every deadline armed on it now, the resting holder's one retry
-// timer among them, and reports whether one was armed.
 func fireArmed(timers *clocktest.Fake) bool {
 	_, moved := timers.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		if len(armed) == 0 {
@@ -378,9 +314,6 @@ func fireArmed(timers *clocktest.Fake) bool {
 	return moved
 }
 
-// awaitFiring waits until done holds, moving timers past every timer the outbox armed before each
-// reading, so that a back-off the test made due is tried whichever of the holder's timers it waits
-// on.
 func awaitFiring(t *testing.T, timers *clocktest.Fake, what string, done func() bool) {
 	t.Helper()
 	waitFor(t, what, func() bool {
@@ -389,7 +322,6 @@ func awaitFiring(t *testing.T, timers *clocktest.Fake, what string, done func() 
 	})
 }
 
-// deliveryAttempt is one attempt row of a delivery, as the delivery tables hold it.
 type deliveryAttempt struct {
 	state     string
 	sessionID *string
@@ -398,7 +330,6 @@ type deliveryAttempt struct {
 	claimedAt *time.Time
 }
 
-// commentAttempt is attempt of comment's mention of target.
 func commentAttempt(t *testing.T, database *store.Store, comment, target string, attempt int) deliveryAttempt {
 	t.Helper()
 	var row deliveryAttempt
@@ -411,7 +342,6 @@ func commentAttempt(t *testing.T, database *store.Store, comment, target string,
 	return row
 }
 
-// messageAttempt is attempt of message.
 func messageAttempt(t *testing.T, database *store.Store, message string, attempt int) deliveryAttempt {
 	t.Helper()
 	var row deliveryAttempt
@@ -425,8 +355,6 @@ func messageAttempt(t *testing.T, database *store.Store, message string, attempt
 	return row
 }
 
-// commentReceipts is how many comment.delivery receipts the log holds of attempt of comment's
-// mention of target.
 func commentReceipts(t *testing.T, database *store.Store, comment, target string, attempt int) int {
 	t.Helper()
 	var count int
@@ -440,13 +368,11 @@ func commentReceipts(t *testing.T, database *store.Store, comment, target string
 	return count
 }
 
-// diedOfSIGKILL reports whether the process exit names ended on SIGKILL.
 func diedOfSIGKILL(exit *exec.ExitError) bool {
 	status, ok := exit.Sys().(syscall.WaitStatus)
 	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
-// markedLine is the rest of the first line of output that starts with prefix, and whether one does.
 func markedLine(output, prefix string) (string, bool) {
 	for line := range strings.Lines(output) {
 		if rest, ok := strings.CutPrefix(line, prefix); ok {
@@ -456,19 +382,12 @@ func markedLine(output, prefix string) (string, bool) {
 	return "", false
 }
 
-// agentLanes are the agent subjects of the stand-in's stream: every copy stored on a session's
-// subject, in the order it was stored, one per dedupe key (agent.<session>.<idempotency key> for a
-// listener's send, the envelope's own dedupe key for the outbox's publish), as the stream's
-// duplicate window keeps one.
 type agentLanes struct {
 	mu     sync.Mutex
 	stored map[string]struct{}
 	copies map[string][]subjectCopy
 }
 
-// subjectCopy is one copy stored on a session's subject: the dedupe key it was stored under, what it
-// is (the envelope's event_id for an event's copy, "send <idempotency key>" for a send), and the
-// note its publisher wrote beside it as it stored it (lanePublisher.note).
 type subjectCopy struct {
 	key, what, note string
 }
@@ -477,8 +396,6 @@ func newAgentLanes() *agentLanes {
 	return &agentLanes{stored: map[string]struct{}{}, copies: map[string][]subjectCopy{}}
 }
 
-// store stores the copy what on session's subject under key, and reports that the subject held
-// one under key already, which stores nothing.
 func (l *agentLanes) store(session, key, what, note string) (duplicate bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -490,24 +407,20 @@ func (l *agentLanes) store(session, key, what, note string) (duplicate bool) {
 	return false
 }
 
-// of is every copy session's subject holds, in the order each was stored.
 func (l *agentLanes) of(session string) []subjectCopy {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.copies[session])
 }
 
-// sendOf is what a lane holds of a send under idempotencyKey.
 func sendOf(idempotencyKey string) string {
 	return "send " + idempotencyKey
 }
 
-// indexOf is the place of the first copy of lane that is what, or -1.
 func indexOf(lane []subjectCopy, what string) int {
 	return slices.IndexFunc(lane, func(c subjectCopy) bool { return c.what == what })
 }
 
-// countOfCopies is how many copies of lane are what.
 func countOfCopies(lane []subjectCopy, what string) int {
 	count := 0
 	for _, c := range lane {
@@ -518,8 +431,6 @@ func countOfCopies(lane []subjectCopy, what string) int {
 	return count
 }
 
-// sendsOnLane is what lane holds of the listener's sends (sendOf), in the order they were stored,
-// leaving out every event copy the outbox published there.
 func sendsOnLane(lane []subjectCopy) []string {
 	var sends []string
 	for _, stored := range lane {
@@ -530,11 +441,6 @@ func sendsOnLane(lane []subjectCopy) []string {
 	return sends
 }
 
-// lanePublisher is the outbox's NATS client as a stream that captures what NATS's does and
-// acknowledges each publish at once: a copy to an agent subject is stored on agentLanes under its
-// dedupe key, so it lands among the listener's sends to the same session. refuse, where set,
-// answers a publish with its error instead; note, where set, is written beside each copy to an
-// agent subject as it is stored, so a test reads what stood when the copy left.
 type lanePublisher struct {
 	publishOnly
 	lanes *agentLanes
@@ -549,7 +455,6 @@ func (p *lanePublisher) WindowUntil(deadline func() time.Time) bus.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
-// PublishAsync answers a topic the stream does not capture as a window does (bus.ErrNotCaptured).
 func (p *lanePublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	if !bus.StreamCaptures(item.Topic) {
 		return answered(fmt.Errorf("%w: %q", bus.ErrNotCaptured, item.Topic))
@@ -575,21 +480,18 @@ func (p *lanePublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(nil)
 }
 
-// setRefuse sets refuse (lanePublisher), nil to take every publish again.
 func (p *lanePublisher) setRefuse(refuse func(item contracts.Envelope) error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.refuse = refuse
 }
 
-// setNote sets note (lanePublisher).
 func (p *lanePublisher) setNote(note func(session string, item contracts.Envelope) string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.note = note
 }
 
-// tookOn reports whether a copy of event was published to topic.
 func (p *lanePublisher) tookOn(topic string, event int64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -598,30 +500,14 @@ func (p *lanePublisher) tookOn(topic string, event int64) bool {
 	})
 }
 
-// How the stand-in listener answers a send to a session (standInListener.answers).
 const (
-	// answersStored is 200, the session connected, the message stored on its subject once per
-	// agent.<session>.<idempotency key> and a repeat answered duplicate.
-	answersStored = ""
-	// answersModeRefused is 403, the session not advertising the send's mode, as the listener
-	// words it.
+	answersStored      = ""
 	answersModeRefused = "mode refused"
-	// answersOutage is 503 "service starting", a listener that is not up: a transport failure.
-	answersOutage = "outage"
+	answersOutage      = "outage"
 )
 
-// standInLastSeen is the last registration the stand-in listener names for every session.
 const standInLastSeen = 1762000000000
 
-// standInListener is a stand-in Envoy listener, answering as the real one words its answers
-// (cmd/listener/api.go): each session it knows is live and advertises every mode, each role's
-// holder is whom holders names, and each send is answered as the session is set to answer
-// (answers). A send stores its message on the session's agent subject (agentLanes) under
-// agent.<session>.<idempotency key>, a repeat answered duplicate. A send marked with a role whose
-// claim names another session is kept on the role's lane, which hands it to that holder, and
-// answered 202 (listenerwire.SendRequest.Role). Every send is recorded, in arrival order. A send
-// under a key the test holds (hold) is recorded as it arrives and answered once the hold is
-// released.
 type standInListener struct {
 	url   string
 	lanes *agentLanes
@@ -630,38 +516,30 @@ type standInListener struct {
 	answers     map[string]string
 	holders     map[string]string
 	roleOutages map[string]bool
-	// held is the gate of each idempotency key whose sends the stand-in holds (hold), closed
-	// when the test releases it.
-	held      map[string]chan struct{}
-	sends     []standInSend
-	envelopes int
+	held        map[string]chan struct{}
+	sends       []standInSend
+	envelopes   int
 }
 
-// standInSend is one send the stand-in took: the session and the role it named, its idempotency
-// key, the attempt its frame names, and what the stand-in did with it.
 type standInSend struct {
 	session, role, key string
 	attempt            int
 	answered           string
 }
 
-// The words standInSend.answered takes.
 const (
 	sendStored      = "stored"
 	sendDuplicate   = "duplicate"
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
 	sendKeptPrefix  = "kept for "
-	// sendHeld is a send that arrived under a key the test holds (hold) and is not answered yet.
-	sendHeld = "held"
+	sendHeld        = "held"
 )
 
 func (s standInSend) String() string {
 	return fmt.Sprintf("send to %q (role %q) under %q, attempt %d: %s", s.session, s.role, s.key, s.attempt, s.answered)
 }
 
-// newStandInListener is a stand-in listener that knows the sessions answers names, each answering
-// as answers says, and the roles holders names, each held by its session.
 func newStandInListener(t *testing.T, answers, holders map[string]string) *standInListener {
 	t.Helper()
 	l := &standInListener{
@@ -698,8 +576,6 @@ func newStandInListener(t *testing.T, answers, holders map[string]string) *stand
 	return l
 }
 
-// standInSessionRow is a running session's registry entry, as GET /v1/sessions and GET
-// /v1/registry/<id> answer it.
 func standInSessionRow(id string) map[string]any {
 	return map[string]any{
 		"session_id": id, "title": id, "machine_id": "m1", "host": "m1",
@@ -708,8 +584,6 @@ func standInSessionRow(id string) map[string]any {
 	}
 }
 
-// writeRegistry answers GET /v1/registry/<id>: a known session's entry, and the listener's 404
-// for any other.
 func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
 	l.mu.Lock()
 	_, known := l.answers[id]
@@ -722,9 +596,6 @@ func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
 	_ = json.NewEncoder(w).Encode(standInSessionRow(id))
 }
 
-// writeRole answers GET /v1/roles/<role> with the role's holder, the listener's 404 for a role no
-// session claims, and 503 "service starting" for one failRoleLookup set down - a listener that is
-// not up, which is a transport failure the relay retries, leaving the attempt named by no session.
 func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
 	l.mu.Lock()
 	holder, held := l.holders[role]
@@ -746,18 +617,12 @@ func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
 	})
 }
 
-// failRoleLookup leaves the stand-in answering every read of role's holder with an outage, so the
-// relay cannot name the holder while the outbox's claim store still can.
 func (l *standInListener) failRoleLookup(role string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.roleOutages[role] = true
 }
 
-// writeSend answers POST /v1/messages/send as its target session is set to answer. A send under a
-// key the test holds is recorded as it arrives, waits until the hold is released or its request
-// ends, and is then answered as any other, its answer taking the place of its arrival in the
-// record.
 func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var send listenerwire.SendRequest
 	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
@@ -829,11 +694,6 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 	_ = json.NewEncoder(w).Encode(reply)
 }
 
-// writePublish answers POST /v1/messages/publish, the publish of a mention kept for a role no
-// session holds (publishForRole in internal/dispatch/api), as the listener answers a role publish
-// no live holder takes: 202, the message kept on the role's lane for its next holder. It records
-// the publish as a send to no session, marked with the topic's role and answered sendKeptPrefix
-// and the topic.
 func (l *standInListener) writePublish(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var publish listenerwire.PublishRequest
 	if err := json.NewDecoder(r.Body).Decode(&publish); err != nil {
@@ -861,7 +721,6 @@ func (l *standInListener) record(send standInSend) {
 	l.sends = append(l.sends, send)
 }
 
-// arrive records send as held (sendHeld), and answers its place in the record.
 func (l *standInListener) arrive(send standInSend) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -870,17 +729,12 @@ func (l *standInListener) arrive(send standInSend) int {
 	return len(l.sends) - 1
 }
 
-// recordAt records send in the place arrive gave its arrival.
 func (l *standInListener) recordAt(index int, send standInSend) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sends[index] = send
 }
 
-// hold holds every send under idempotencyKey from now on: each is recorded as it arrives
-// (allSends shows it, answered sendHeld) and answered only once release is called or its request
-// ends. release ends the hold; it is safe to call more than once, and t's cleanup calls it, so no
-// held send outlives the test.
 func (l *standInListener) hold(t *testing.T, idempotencyKey string) (release func()) {
 	t.Helper()
 	gate := make(chan struct{})
@@ -900,35 +754,30 @@ func (l *standInListener) hold(t *testing.T, idempotencyKey string) (release fun
 	return release
 }
 
-// gateOf is the gate of the hold on idempotencyKey, nil where the test holds no send under it.
 func (l *standInListener) gateOf(idempotencyKey string) <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.held[idempotencyKey]
 }
 
-// answer sets how the stand-in answers every send to session from now on.
 func (l *standInListener) answer(session, answer string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.answers[session] = answer
 }
 
-// moveRole moves role's claim to holder.
 func (l *standInListener) moveRole(role, holder string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders[role] = holder
 }
 
-// holderOf is the session role's claim names, "" for a role nobody claims.
 func (l *standInListener) holderOf(role string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.holders[role]
 }
 
-// sendsUnder is every send the stand-in took under idempotencyKey, in arrival order.
 func (l *standInListener) sendsUnder(idempotencyKey string) []standInSend {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -941,25 +790,16 @@ func (l *standInListener) sendsUnder(idempotencyKey string) []standInSend {
 	return sends
 }
 
-// allSends is every send the stand-in took, in arrival order.
 func (l *standInListener) allSends() []standInSend {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.sends)
 }
 
-// sendsAnsweredOtherThan is the sends of sends the stand-in answered as something other than
-// answered, in arrival order: the sends it took, where answered is the refusal under which it
-// took none.
 func sendsAnsweredOtherThan(sends []standInSend, answered string) []standInSend {
 	return slices.DeleteFunc(slices.Clone(sends), func(send standInSend) bool { return send.answered == answered })
 }
 
-// standInRoles is the outbox's role claims and session reader beside the stand-in listener: a
-// role is claimed by the session the stand-in names its holder now, a live self-subscribed
-// session, so the outbox's resolution of a role (resolveRoleHolders) names the holder the relay's
-// resolution through the listener names. It judges that session on the package's own windows, as
-// heldRoles does.
 type standInRoles struct {
 	roles.Windows
 	listener *standInListener
@@ -975,6 +815,4 @@ func (r standInRoles) Holder(context.Context, string) (session.SessionEntry, err
 
 func (standInRoles) LastSeen(string) int64 { return 0 }
 
-// errHeldBack is the failure a test's publisher answers a copy it holds back with: a send that
-// failed, which backs its event off and holds its key's later events.
 var errHeldBack = errors.New("test publisher: this copy is held back")

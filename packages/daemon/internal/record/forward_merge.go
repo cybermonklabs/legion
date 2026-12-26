@@ -8,8 +8,6 @@ type ForwardRead struct {
 	Clean  bool                         `json:"clean,omitempty"`
 }
 
-// ReviewForward fences the observation to this base and head. Attestation reads can retry errors;
-// only the one-shot observation may defer a stale-approval notice while its answer is pending.
 func (pr *PullRequest) ReviewForward() (cleanFrom, pendingFrom string) {
 	read := pr.ForwardRead
 	if read == nil || pr.Base == "" || read.BaseBranch != pr.Base || read.Head != pr.HeadSHA ||

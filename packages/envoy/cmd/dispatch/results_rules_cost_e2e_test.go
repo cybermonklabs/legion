@@ -102,12 +102,8 @@ func costCheckBlock(id, name string) string {
 	return rulesCheckBlock(id, fmt.Sprintf("ci_check=%q when=\"before_merge\" ", name), "The job passes at the head.")
 }
 
-// Each fixture head reads activation coverage, runs, suites, attempts, run
-// placement and source time, statuses, abandoned repairs, and uncovered receipts.
 const costRecordReadStatements = 9
 
-// The event path reads the CI checks map once for all heads. Both modes read
-// the serving switch, so that statement does not add to the event budget.
 const costEventMapStatements = 1
 
 const (
@@ -462,15 +458,6 @@ func requireRan(t *testing.T, builds ...*costBuild) {
 	}
 }
 
-// The check c-read-cost-surface on this build, whose results read and check states settler read
-// CI evidence from Dispatch's CI record alone: each marked read of this build sends GitHub no
-// request, for CI or anything else, and stays within the base's statement count
-// after replacing the legacy rate checks with the map and evidence reads. Neither
-// the settler nor CI delivery intake asks GitHub anything. Each answer carries
-// its checks' verdicts at both builds; a head whose
-// record lacks a workflow run reads unread (read_failed), naming it, until its webhook arrives,
-// and a merged pull request's final head reads unread while its record holds no row and decides
-// once its webhooks are stored; and the architecture import makes the base's requests.
 func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Parallel()
 	baseDispatch, baseListener := rulesBaseBinaries(t)
@@ -493,8 +480,6 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 			step                    string
 			heads, legacyRateChecks int
 		}{
-			// The legacy read checks the rate limit for each listing. The first
-			// marked read also checks it when minting the installation token.
 			{costStepProved, len(costProvedHeads), len(costProvedHeads) + 1},
 			{costStepProvedAt, len(costProvedHeads), len(costProvedHeads)},
 			{costStepSetting, len(costSettingHeads), len(costSettingHeads)},

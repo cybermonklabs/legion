@@ -11,13 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// A statement a product path sends on the store's pool past the role's default statement_timeout
-// ends with SQLSTATE 57014, and the same statement in a fixture's write through
-// WithoutStatementTimeout runs to its end; after the fixture's transaction the pool's next
-// statement is cut at the default again. A test's database gives its fixtures their own bound so
-// a large seed or an index build on a loaded runner is not cut, while every product statement
-// keeps the role's default and fails as it would fail its caller.
-//
 //nolint:paralleltest // it gives its database's role a 200 ms default statement_timeout (SetRoleDefault with LockWaitRoleDefault), a wall-clock bound parallel tests' load could push the fixture's own short statements past.
 func TestAFixtureWritePassesTheRolesDefaultAndAProductStatementDoesNot(t *testing.T) {
 	database := Open(t)

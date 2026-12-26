@@ -658,9 +658,6 @@ func (s *Service) reconcileAskBlocks(
 			}
 			reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
 			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
-			// The tree this settles holds the new ask's block, which the version's block index
-			// may write after this, so the ask's own block_id is what that index will record
-			// (refs.AskIndexedText).
 			indexed := refs.AskIndexedText(ask, ask.BlockID != nil)
 			changes, index, err := planAskReferences(ctx, tx, reader, ask, indexed)
 			if err != nil {

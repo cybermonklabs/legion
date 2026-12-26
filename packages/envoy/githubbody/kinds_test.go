@@ -52,10 +52,6 @@ func text(t *testing.T, v any) string {
 	return string(encoded)
 }
 
-// PullRequestOf reads every field a reader of a pull request stores, from octokit's synchronize and
-// closed examples, as the body names them: the pushed heads, the head and base, the state, the
-// counts the merge window keys a head's files by, the labels by name and the times. Mutant: labels
-// decoded as strings, which fails on the examples' label objects.
 func TestPullRequestOfReadsEveryFieldDispatchStores(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"pull_request-synchronize.json", "pull_request-closed.json"} {
@@ -135,9 +131,6 @@ func nilEmpty(s string) any {
 	return s
 }
 
-// ReviewOf reads a review's identity, state, commit, time and author and the pull request it names,
-// from octokit's submitted example. Mutant: the commit taken from the pull request's head, which the
-// head-moved row (review.commit_id is not the head) fails.
 func TestReviewOfReadsTheReviewAndItsPullRequest(t *testing.T) {
 	t.Parallel()
 	raw, fields := recordedBody(t, "pull_request_review-submitted.json")
@@ -192,10 +185,6 @@ func recordedBodyOf(t *testing.T, raw []byte) ([]byte, map[string]any) {
 	return raw, fields
 }
 
-// PushOf reads a push to a branch: its ref, the heads it moved between, whether it was forced, the
-// repository's default branch and its commits whole, as the merge window reads them for the base
-// and its CODEOWNERS file. The body is octokit's push example made a branch push with two commits.
-// Mutant: before read from head_commit.id, which this body names apart.
 func TestPushOfReadsABranchPush(t *testing.T) {
 	t.Parallel()
 	_, fields := recordedBody(t, "push.json")
@@ -238,8 +227,6 @@ func TestPushOfReadsABranchPush(t *testing.T) {
 	}
 }
 
-// Each view answers ErrOmitted for a marker, which names the object and no fact of it, and refuses
-// a body of another event.
 func TestAViewOfAMarkerIsOmittedAndOfAnotherEventRefused(t *testing.T) {
 	t.Parallel()
 	marker := &listenerwire.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", Event: "pull_request", Delivery: "d", Repository: "acme/widgets"}

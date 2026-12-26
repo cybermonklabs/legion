@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// WithCICopies enables the dedicated CI copy and receipt streams. epoch reads a
-// cached stream identity; refresh is called when the copy publish fails.
 func WithCICopies(on bool, epoch func() int64, refresh func(context.Context)) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciCopyEpoch, o.refreshCICopyEpoch = nil, nil
@@ -26,8 +24,6 @@ func WithCICopies(on bool, epoch func() int64, refresh func(context.Context)) Gi
 	}
 }
 
-// WithStatusApp names the App whose webhook may record and copy commit statuses.
-// An empty App ID disables both paths for statuses.
 func WithStatusApp(appID string) GitHubOption {
 	return func(o *githubOptions) { o.statusApp = appID }
 }
@@ -77,9 +73,6 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		}
 	}
 	sizes := o.ciCopySizes[input.Event]
-	// The acknowledgement only carries a stream name and sequence. Read the
-	// epoch before publishing: a concurrent refresh after the acknowledgement
-	// must not give this sequence the identity of a replacement stream.
 	epoch := o.ciCopyEpoch()
 	if epoch <= 0 && o.refreshCICopyEpoch != nil {
 		o.refreshCICopyEpoch(ctx)

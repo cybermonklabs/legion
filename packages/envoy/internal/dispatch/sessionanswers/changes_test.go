@@ -17,19 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The tests of an after read (Changes) hold it to the full read (List): each item an after read
-// names as changed is the item a full read of the session renders for it at the same moment, and
-// an item it names as removed is one the session reached that a full read no longer renders. Each
-// test reads the answers fixture's reader from a cursor taken once the fixture is written, writes
-// what it holds to, and reads again from that cursor.
-
-// settlement is the actor of what a document's settlement writes on its own (docs.SettlementActor).
 var settlement = model.Actor{Kind: "system", ID: "document-settlement"}
 
-// afterReadFixture is the answers fixture with every event settled as the outbox settles it: the
-// fixture writes an event with no owner (a direct message's) with no published_at, which the
-// outbox sets once it has published it, and an after read takes an event whose publication is not
-// settled for one whose destinations may still grow (PositionAt).
 func afterReadFixture(t *testing.T) *answersFixture {
 	t.Helper()
 	f := newAnswersFixture(t)
@@ -38,8 +27,6 @@ func afterReadFixture(t *testing.T) *answersFixture {
 	return f
 }
 
-// newest is the id of the newest event the fixture's database holds: the horizon of a read, since
-// nothing else writes the database while a test runs.
 func (f *answersFixture) newest(t *testing.T) int64 {
 	t.Helper()
 	var newest int64
@@ -49,7 +36,6 @@ func (f *answersFixture) newest(t *testing.T) int64 {
 	return newest
 }
 
-// position is the reader's position at the newest event, as a full read leaves it.
 func (f *answersFixture) position(t *testing.T) Position {
 	t.Helper()
 	position, err := PositionAt(context.Background(), f.database.Pool, f.newest(t))
@@ -59,8 +45,6 @@ func (f *answersFixture) position(t *testing.T) Position {
 	return position
 }
 
-// changesSince is session's after read from after up to the newest event, over the week an after
-// read renders.
 func (f *answersFixture) changesSince(t *testing.T, session string, after Position) Change {
 	t.Helper()
 	change, err := Changes(context.Background(), f.database.Pool, *model.ServerViewer, session, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
@@ -70,8 +54,6 @@ func (f *answersFixture) changesSince(t *testing.T, session string, after Positi
 	return change
 }
 
-// rendered is each item of session's full read over the week an after read renders, by kind and
-// id: what an after read must name an item it touched as.
 func (f *answersFixture) rendered(t *testing.T, session string) map[model.SessionAnswerRef]model.SessionAnswer {
 	t.Helper()
 	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, session, time.Now().Add(-7*24*time.Hour), false)
@@ -85,8 +67,6 @@ func (f *answersFixture) rendered(t *testing.T, session string) map[model.Sessio
 	return byRef
 }
 
-// requireChanged fails unless changed holds exactly the items wanted, each as session's full read
-// renders it now.
 func (f *answersFixture) requireChanged(t *testing.T, session string, changed []model.SessionAnswer, wanted ...model.SessionAnswerRef) {
 	t.Helper()
 	full := f.rendered(t, session)
@@ -105,7 +85,6 @@ func (f *answersFixture) requireChanged(t *testing.T, session string, changed []
 	}
 }
 
-// askNamed is the fixture's ask whose question is question.
 func (f *answersFixture) askNamed(t *testing.T, question string) *fixtureAsk {
 	t.Helper()
 	ask := &fixtureAsk{}
@@ -119,10 +98,6 @@ func (f *answersFixture) askNamed(t *testing.T, question string) *fixtureAsk {
 	return ask
 }
 
-// retract writes a retraction of ask's answer as a document's settlement left one before it
-// retracted only an open ask: the row resolved with no answer, as the asks table holds a resolved
-// row (asks_answer_state_check), and an ask.resolved event in settlement's name delivered to
-// topics, the ask's followers as the follower route reaches them.
 func (f *answersFixture) retract(ask *fixtureAsk, at time.Time, topics ...string) {
 	ask.State, ask.Answer = "resolved", nil
 	ask.Resolution = &model.AskResolution{Kind: "retracted", Reason: "removed from the document in version 3", Actor: settlement, At: at}
@@ -130,12 +105,6 @@ func (f *answersFixture) retract(ask *fixtureAsk, at time.Time, topics ...string
 	f.event(ask.owner, "ask.resolved", settlement, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
 
-// An answer an after read touched that the full read no longer renders is named removed, and only
-// it: the reader's own answered ask, whose retraction reached it by the follower route, and the
-// answer of the asker's ask on the issue the reader claims, whose retraction reached the asker
-// alone, since only a person's event takes the claimant route. The reader reached that answer by
-// the claimant route all the same, so its list holds it until the retraction, and the after read
-// names it removed whatever topics the retraction itself reached.
 func TestAnAfterReadNamesARetractedAnswerRemoved(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -164,10 +133,6 @@ func TestAnAfterReadNamesARetractedAnswerRemoved(t *testing.T) {
 	}
 }
 
-// An edit of a comment the reader's list held before the cursor is touched by the comment.edited
-// event, whatever topics it reached: the comment on the issue routed to the reader, whose edit
-// reached the reader's topic, and the comment a mention delivered to the reader, whose edit
-// reached the role's topic alone. The after read names both at their new words.
 func TestAnAfterReadCarriesAnEditOfACommentOlderThanTheCursor(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -192,8 +157,6 @@ func TestAnAfterReadCarriesAnEditOfACommentOlderThanTheCursor(t *testing.T) {
 	}
 }
 
-// An after read from the newest position, with nothing written since, names nothing and answers
-// the same position.
 func TestAnAfterReadWithNothingNewReadsNoItem(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -210,9 +173,6 @@ func TestAnAfterReadWithNothingNewReadsNoItem(t *testing.T) {
 	}
 }
 
-// What a person writes for another session after the cursor - an answer, a comment and an edit
-// of it, each delivered to another session's topic - is in no list of the reader's, and the
-// reader's after read names none of it, though its events are in the range it reads.
 func TestAChangeForAnotherSessionIsNotTouched(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -236,11 +196,6 @@ func TestAChangeForAnotherSessionIsNotTouched(t *testing.T) {
 	}
 }
 
-// A person's event the outbox has not settled when a read takes its position may reach the
-// reader's topic after it: its destinations grow until the outbox settles it. The position keeps
-// the time of the oldest such event (Position.Unsettled), and the next after read reads the
-// reader's events from that time again, so a comment whose publication reached the reader after
-// the cursor, below the cursor's event, is named changed.
 func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -273,10 +228,6 @@ func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
 	}
 }
 
-// A person's event the outbox has not settled for longer than Window holds a position's Unsettled
-// at its time, but an after read re-reads late publications from no earlier than Window before
-// its cursor's event: a comment published to the reader before then, which the full read over the
-// oldest window renders (the control), is not named changed.
 func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -285,7 +236,6 @@ func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
 	f.exec(`update events set published_at = null where type = 'comment.created' and payload->>'id' = $1`, stuck.ID)
 	older := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Shard 2 is back.", at: time.Now().Add(-Window - 4*time.Hour)})
 	f.commentCreated(older, agentTopic(answersReader))
-	// The newest event, so the cursor's event is of now.
 	f.exec(`
 		insert into events (seq, type, actor, payload, notify, published_at)
 		values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now())
@@ -308,9 +258,6 @@ func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
 	}
 }
 
-// A mention delivered after the cursor brings into the reader's list a comment whose own event is
-// below the cursor: its comment.delivery receipt, appended where the delivery is settled, names
-// the comment and the session it reached in its payload, whoever settled it.
 func TestAnAfterReadCarriesAMentionDeliveredAfterTheCursor(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -333,10 +280,6 @@ func TestAnAfterReadCarriesAMentionDeliveredAfterTheCursor(t *testing.T) {
 	}
 }
 
-// What an agent writes can reach the reader through a delivery source and still be in no list of
-// the reader's, since a full read renders a person's words alone: an agent's comment that mentions
-// the reader and an agent's message aimed at the reader, each written and delivered after the
-// cursor, are named neither changed nor removed by the after read, as no full read renders them.
 func TestAnAfterReadNamesNoAgentsWordsRemoved(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -363,12 +306,6 @@ func TestAnAfterReadNamesNoAgentsWordsRemoved(t *testing.T) {
 	}
 }
 
-// A session's reply to a mention brings the mentioned comment into its list: the reply route pins
-// the mention's attempt to the session and marks it sent (api's answerCommentDelivery), and the
-// reply's comment.answered event names the reply, the mentioned comment only as its answers. A
-// person's comment that mentions the reviewer role, its attempt kept for the role with no session
-// before the cursor, is in no list of the reader's; once the reader answers it, the full read
-// renders it (the control), and the after read names it changed as the full read renders it.
 func TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -401,12 +338,6 @@ func TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn(t *testing.T
 	f.requireChanged(t, answersReader, change.Changed, ref)
 }
 
-// A session that renews another session's open approval request hands it back (ask.handed_back)
-// and follows it (asks.PlanFollowAuthor) with no ask.follower_added. The hand-back's payload names
-// the ask, not its thread: a person's reply in the thread, which the reader's list holds by the
-// issue's route and not as an owner's (the control), is replied_on_your_ask once the reader
-// follows the ask, and the after read names it and the ask's answer changed as the full read then
-// renders them.
 func TestAnAfterReadCarriesTheThreadOfAnAskTheSessionRenewed(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -432,8 +363,6 @@ func TestAnAfterReadCarriesTheThreadOfAnAskTheSessionRenewed(t *testing.T) {
 	f.requireChanged(t, answersReader, change.Changed, answer, comment)
 }
 
-// A cursor round-trips: the cursor a position writes parses back to that position, with and
-// without an unsettled publication, and a text no position writes is refused.
 func TestACursorParsesBackToItsPosition(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 20, 3, 4, 5, 678901000, time.UTC)
@@ -454,23 +383,14 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 	}
 }
 
-// touchedItemIndexes are the indexes an after read's render may read events through: each kind's
-// index of its events' payload ids (touchedEvents), the asks' own for answer_events too, and the
-// session's failed receipts (failed_receipt_ids). The comment arm's type matches
-// events_comment_state's predicate as well as events_comment_created_id's, so it may take either.
 var touchedItemIndexes = []string{
 	askPayloadIndex, "events_comment_created_id", "events_comment_state", "events_message_state",
 	"events_session_failed_message_deliveries",
 }
 
-// readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
-// events only by the ids of the touched items (touchedItemIndexes), never the session's window
-// through its topic, and every relation under an index condition. Each failure names subject and
-// prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
-		// A Bitmap Index Scan names its index and no relation; each index of events is named events_.
 		onEvents := node.Relation == "events" || strings.HasPrefix(node.Index, "events_")
 		if node.Index == "" || !onEvents {
 			continue
@@ -483,13 +403,6 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 	requireKeyedAnswersPlan(t, plan, subject)
 }
 
-// An after read renders the items it touched by their ids, so its cost follows what changed
-// rather than the session's window: under the generic plan a prepared statement settles on and
-// under the plan made for its values, both run, the render and the reach read events only through
-// the indexes of the touched items' payload ids (readsTheTouchedItemsByID), over the answers
-// fixture, whose window holds 4,000 events delivered to other sessions and the reader's own
-// deliveries of a week. The control is the full read (query), which reads the session's window
-// through its topic: the same check must fail on it.
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -540,11 +453,6 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 }
 
-// An after read runs its render and its reach under their generic plans from a connection's first
-// read, so the connection plans each once, which a read of a few touched items would otherwise pay
-// several times its run for on each of a connection's first five reads: two after reads that touch
-// a comment, on a pool of one connection, leave each of the two statements with two generic plans
-// and no custom one (pg_prepared_statements, the connection's own prepared statements).
 func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -574,18 +482,12 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 	}
 }
 
-// An after read walks at most maxAfterEvents events past its cursor, however many ids they span:
-// with that many events after the cursor, a hundred ids apart as production's are, it reads, and
-// with one more it refuses the cursor as stale, so the caller reads the whole list rather than the
-// log since the cursor.
 func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	cursor := f.position(t)
 	since := time.Now().Add(-7 * 24 * time.Hour)
-	// The events after the cursor, each a hundred ids past the one before, of a type no arm of
-	// touchedQuery reads, owned by nothing.
 	sparse := func(first, count int64) {
 		f.exec(`
 			insert into events (id, seq, type, actor, payload, notify, published_at)

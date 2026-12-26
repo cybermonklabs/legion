@@ -39,9 +39,6 @@ func validateAskBlocks(tree *pmdoc.Node, content func(*pmdoc.Node) error) error 
 	return refusal
 }
 
-// AskWordingUnits is how much of its bound an ask's wording spends: its question and every
-// option's label and description, in UTF-16 units, each part's own text with nothing counted
-// between them. The routes and document ask blocks use it for the same combined bound.
 func AskWordingUnits(question string, options []model.AskOption) int {
 	units := text.Units16(question)
 	for _, option := range options {

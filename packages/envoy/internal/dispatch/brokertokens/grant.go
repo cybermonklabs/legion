@@ -47,10 +47,6 @@ func (g Grant) Credentials() []string {
 	return slices.Compact(credentials)
 }
 
-// PlaceholderExpires is when a registration of g's placeholder as an installation token ends: g's
-// own end, or an hour from now for a grant that names none. Each write registers its placeholder
-// again, so the registration need only outlast one call, and an hour is the life GitHub gives the
-// installation token the proxy swaps in.
 func (g Grant) PlaceholderExpires() time.Time {
 	if g.ExpiresAt.IsZero() {
 		return time.Now().Add(time.Hour)
@@ -60,8 +56,6 @@ func (g Grant) PlaceholderExpires() time.Time {
 
 const redacted = "[redacted]"
 
-// Redact is text with each of g's credentials taken out, and with the start of one that a cut of
-// GitHub's text left right before the cut's `…` (githubapp.ShownBody) taken out too.
 func (g Grant) Redact(text string) string {
 	credentials := g.Credentials()
 	for _, credential := range credentials {

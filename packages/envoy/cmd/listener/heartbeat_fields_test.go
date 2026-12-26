@@ -212,18 +212,6 @@ func readPresenceOnce(t *testing.T, rig *causeRig) heldStreamFront {
 	return *held
 }
 
-// TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence registers a session whose
-// resume point names the stream, so that its full registration judges the point and finds no gap,
-// and then purges the stream's start until its first sequence is above the point plus 1. Every
-// heartbeat after the full registration takes the unchanged path by registerBody's two oracles.
-// The heartbeat before the listener's next read of the stream is answered no gap: the listener
-// still holds the first sequence it read before the purge. A presence cycle then reads the stream,
-// with no registration; the heartbeat after it is answered gap true, records the point as told on
-// the session's entry and counts one gap notice, and the heartbeat after that, with the same point,
-// is answered no gap, counts none and keeps the told point. Last, the listener holds a remade
-// stream's identity, whose first sequence lies above the resume point a second session sends on
-// the older stream, a point no answer has told: that heartbeat is answered no gap, since the held
-// first sequence judges only a point of its own stream.
 func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *testing.T) {
 	t.Parallel()
 	c := newCauseCase(t, causeRigConfig{})
@@ -309,15 +297,6 @@ func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *tes
 	}
 }
 
-// TestAnUnchangedHeartbeatWhoseFenceFailsTellsItsGapOnTheFullPath holds a heartbeat whose unchanged
-// path tells a resume point's gap from the held first sequence and records the point as told, and
-// whose last leader read of the session's known-session record, the fence, then answers no
-// confirmation, as one that did not answer within its bound does: the heartbeat runs the full path
-// in the same request. The row requires the unchanged write to have recorded the point before the
-// fence, as the hook after its unlock reads the entry, and both paths to have counted the
-// heartbeat. The full path tells the gap the unchanged write recorded, which no answer has told
-// yet (registrationGap.recordedHere): it is answered gap true, counts one gap notice in all, and
-// leaves the point recorded as told.
 func TestAnUnchangedHeartbeatWhoseFenceFailsTellsItsGapOnTheFullPath(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -398,14 +377,6 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsTellsItsGapOnTheFullPath(t *testing.
 	}
 }
 
-// TestAnUnchangedHeartbeatWhoseWriteLostToTheTellerOfItsGapCountsNone holds a heartbeat whose
-// unchanged path tells a resume point's gap from the held first sequence, and whose one entry
-// write loses its compare-and-swap to another write that records the same point as told, as a
-// registration of the session on another listener that told the gap would: the unchanged pass
-// withdraws its gap (registrationGap.withdrawn) and the full path answers in the same request.
-// That full path reads the point as told already, so it answers gap false, the heartbeat counts no
-// gap notice, and the entry still records the point. A withdrawn gap the 200 does not carry
-// counts nothing (gap_notice.go, "pending, a 200 with no gap after a pass withdrew its gap").
 func TestAnUnchangedHeartbeatWhoseWriteLostToTheTellerOfItsGapCountsNone(t *testing.T) {
 	t.Parallel()
 	entries := &bucketWriteProbe{}
@@ -505,18 +476,6 @@ func TestAnUnchangedHeartbeatWhoseWriteLostToTheTellerOfItsGapCountsNone(t *test
 	}
 }
 
-// TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone holds a heartbeat
-// whose unchanged path tells a resume point's gap from a held first sequence that is ahead of the
-// stream's own, as a held read can be once the stream is restored under the same identity, and
-// whose fence then fails, so the full path answers in the same request from its own read of the
-// stream, which holds the point: the unchanged pass's gap is withdrawn, the answer carries no gap,
-// and the heartbeat counts no gap notice and leaves no mark for the session's next frame. No answer
-// told the point the unchanged write recorded, so the full path's write sets the entry's told point
-// back to the one before that write, none here (registrationGap.toldToRestore). Once the stream's
-// first sequence then passes the point plus 1 and a presence read shows it, the heartbeat after
-// that, with the same point, is answered gap true and counts one gap notice. Control: a full path
-// whose write keeps the point the unchanged write recorded leaves the entry recording it, and the
-// later heartbeat is answered no gap and counts none.
 func TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)

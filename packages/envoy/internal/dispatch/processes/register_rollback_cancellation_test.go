@@ -13,20 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback ends Register's context at the
-// entry of the rollback of an admission a live peer refused (tryRegister), before pgx sends it
-// (storetest.StatementGate), with the admission's transaction open and holding the registry's
-// lock. Register opens the registry's pool from the configuration of the pool it is handed, so the
-// row hands it a store whose connections the link carries (storetest.LinkedStore), and runs with
-// the link frozen at the rollback, as a database that stops answering while a deploy stops the
-// process, and with it carrying bytes. Register's wait runs on a fake clock the test never moves
-// (Instance.Clock), so only its context's end can end it, and cmd/dispatch reads a Register that
-// answers that context's cancellation as a clean stop. A rollback on a context the stop cannot end
-// waits at the freeze until the test ends, so the frozen row fails at the shared wait for Register,
-// and the carrying row fails on how the rollback ended: the database answers it, where the
-// cancellation must end it unsent. Its row is its own rather than storetest.CancelAtRollback's: a
-// refused admission has written nothing, so what it holds at its rollback is the registry's lock,
-// not a transaction id, and what Register answers is its context's end, not the refusal.
 func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.T) {
 	t.Parallel()
 	storetest.LinkRows(t, func(t *testing.T, frozen bool) {
@@ -38,8 +24,6 @@ func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.
 		instance := instanceHolding(t, "c2", "K0", clocktest.New(time.Date(2026, time.December, 9, 9, 0, 0, 0, time.UTC)))
 		caller, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		// Written on Register's goroutine at the rollback, before Register answers, and read once
-		// it has.
 		var atRollback registryRollback
 		gate.Arm(storetest.IsRollback, func(_ context.Context, conn *pgx.Conn) {
 			atRollback = readRegistryRollback(database, conn)
@@ -54,9 +38,6 @@ func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.
 			registration, err := Register(caller, through.Pool, instance, nil)
 			answered <- registered{registration, err}
 		}()
-		// Before the pools close (cleanups run last registered first): the restore lets a
-		// rollback still waiting at the freeze reach the database, so a Register that never
-		// answered returns.
 		t.Cleanup(func() {
 			link.Restore()
 			testwait.Receive(t, "Register's goroutine to return once the link was restored", done)
@@ -64,8 +45,6 @@ func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.
 
 		got := testwait.Receive(t, "Register to answer once its context ended at its refused admission's rollback", answered)
 		if got.err == nil {
-			// An admission beside the refusing peer, which the row fails below; its registration
-			// ends with the row.
 			t.Cleanup(func() { _ = got.registration.Deregister(context.Background()) })
 		}
 		if atRollback.conn == nil {

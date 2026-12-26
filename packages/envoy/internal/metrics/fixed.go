@@ -9,15 +9,8 @@ import (
 	"sync/atomic"
 )
 
-// Other is the value a fixed-label metric writes for a label value outside the label's list, and
-// for one a call leaves out. Every fixed list holds it, so a value the code did not foresee is
-// counted and seen rather than dropped, and the series a metric writes stay the ones its lists
-// name, however many values its callers pass.
 const Other = "other"
 
-// Label is a label whose values come from a fixed list. A fixed-label metric takes its labels at
-// registration, and writes the series of every combination of their values from then on. Its
-// list gains Other at its end where it does not name it.
 type Label struct {
 	Name   string
 	Values []string
@@ -91,9 +84,6 @@ func (s *labelSet) series(name, typ string) Series {
 	return Series{Name: name, Type: typ, Labels: s.labels, Fixed: true}
 }
 
-// FixedCounter is a counter whose labels take their values from fixed lists. Every series of its
-// lists is written from its registration on, at 0 until counted, so a rate over any value of
-// them starts when the program does rather than at the value's first count.
 type FixedCounter struct {
 	name   string
 	help   string
@@ -101,8 +91,6 @@ type FixedCounter struct {
 	counts []atomic.Int64
 }
 
-// NewFixedCounter creates, registers, and returns a counter over labels, each with its fixed list.
-// A counter with no label writes its one series at 0 until counted.
 func (r *Registry) NewFixedCounter(name, help string, labels ...Label) *FixedCounter {
 	c := &FixedCounter{name: name, help: help, set: newLabelSet(name, labels)}
 	c.counts = make([]atomic.Int64, len(c.set.formatted))
@@ -110,14 +98,10 @@ func (r *Registry) NewFixedCounter(name, help string, labels ...Label) *FixedCou
 	return c
 }
 
-// Inc increments by 1 the series values name, each the value of the label in its place; a value
-// outside its label's list, or one left out, counts as that label's Other.
 func (c *FixedCounter) Inc(values ...string) {
 	c.Add(1, values...)
 }
 
-// Add advances by delta the series values name, as Inc names it. A delta of 0 or less counts
-// nothing, as Counter.Add drops it, and a nil counter counts nothing, as a nil Counter does.
 func (c *FixedCounter) Add(delta int64, values ...string) {
 	if c == nil || delta <= 0 {
 		return
@@ -134,9 +118,6 @@ func (c *FixedCounter) write(w *bytes.Buffer) {
 	}
 }
 
-// FixedGauge is a gauge whose labels take their values from fixed lists, every series of them
-// written from its registration on, at 0 until set. Its values are floats, so it holds seconds and
-// timestamps as well as counts.
 type FixedGauge struct {
 	name string
 	help string
@@ -144,7 +125,6 @@ type FixedGauge struct {
 	bits []atomic.Uint64
 }
 
-// NewFixedGauge creates, registers, and returns a gauge over labels, each with its fixed list.
 func (r *Registry) NewFixedGauge(name, help string, labels ...Label) *FixedGauge {
 	g := &FixedGauge{name: name, help: help, set: newLabelSet(name, labels)}
 	g.bits = make([]atomic.Uint64, len(g.set.formatted))
@@ -152,9 +132,6 @@ func (r *Registry) NewFixedGauge(name, help string, labels ...Label) *FixedGauge
 	return g
 }
 
-// Set stores v as the value of the series values name, each the value of the label in its place;
-// a value outside its label's list, or one left out, sets that label's Other. A nil gauge stores
-// nothing, as a nil Gauge does.
 func (g *FixedGauge) Set(v float64, values ...string) {
 	if g == nil {
 		return
@@ -162,10 +139,8 @@ func (g *FixedGauge) Set(v float64, values ...string) {
 	g.bits[g.set.at(values)].Store(math.Float64bits(v))
 }
 
-// Inc adds 1 to the series values name, as Set names it.
 func (g *FixedGauge) Inc(values ...string) { g.add(1, values) }
 
-// Dec subtracts 1 from the series values name, as Set names it.
 func (g *FixedGauge) Dec(values ...string) { g.add(-1, values) }
 
 func (g *FixedGauge) add(delta float64, values []string) {
@@ -191,10 +166,6 @@ type fixedGaugeFunc struct {
 	fn   func(values ...string) float64
 }
 
-// NewFixedGaugeFunc registers a gauge over labels, each with its fixed list, whose series are
-// computed on each scrape: fn is asked for each combination of the lists' values, Other among
-// them, given the values in the labels' order, and the series reads what it answers. So every
-// series of the lists is written at every scrape, and fn is never asked for a value outside them.
 func (r *Registry) NewFixedGaugeFunc(name, help string, fn func(values ...string) float64, labels ...Label) {
 	r.register(&fixedGaugeFunc{name: name, help: help, set: newLabelSet(name, labels), fn: fn})
 }
@@ -208,9 +179,6 @@ func (g *fixedGaugeFunc) write(w *bytes.Buffer) {
 	}
 }
 
-// FixedHistogram is a histogram whose labels take their values from fixed lists, every series of
-// them written from its registration on, with nothing observed until it is. One that
-// NewFixedHistogramWithMax registers carries the gauge of its largest recent observation too.
 type FixedHistogram struct {
 	name    string
 	help    string
@@ -220,8 +188,6 @@ type FixedHistogram struct {
 	max     *maxGauge
 }
 
-// NewFixedHistogram creates, registers, and returns a histogram with buckets over labels, each with
-// its fixed list.
 func (r *Registry) NewFixedHistogram(name, help string, buckets []float64, labels ...Label) *FixedHistogram {
 	h := newFixedHistogram(name, help, buckets, labels)
 	r.register(h)
@@ -237,9 +203,6 @@ func newFixedHistogram(name, help string, buckets []float64, labels []Label) *Fi
 	return h
 }
 
-// Observe records value in the series values name, each the value of the label in its place; a
-// value outside its label's list, or one left out, records in that label's Other. A nil histogram
-// records nothing, as a nil Counter counts nothing.
 func (h *FixedHistogram) Observe(value float64, values ...string) {
 	if h == nil {
 		return

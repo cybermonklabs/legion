@@ -42,15 +42,6 @@ func cadenceClock() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
 }
 
-// A row written during a tick, after the tick read it, is read by the next tick, which starts
-// within one interval of the write: the next tick starts one interval after the last one started,
-// not one interval after it ended.
-//
-// The first tick reads the shared value at its start and works for 600 ms of a 1 s interval; the
-// test writes the value 300 ms after that start, and the first tick holds until the write is
-// made, so the write lands during it and after its read. The next tick reads the write and starts
-// about 700 ms after it, where a wait of one interval after each tick ended would start it about
-// 1300 ms after.
 func TestRunEveryReadsAWriteMadeDuringATickWithinOneIntervalOfIt(t *testing.T) {
 	t.Parallel()
 	const interval, work, writeAt = time.Second, 600 * time.Millisecond, 300 * time.Millisecond
@@ -91,11 +82,6 @@ func TestRunEveryReadsAWriteMadeDuringATickWithinOneIntervalOfIt(t *testing.T) {
 	}
 }
 
-// A tick that runs longer than the interval is followed at once: the next tick is already due one
-// interval after the long tick started, so runEvery waits for nothing once it returns.
-//
-// The first tick works for 600 ms of a 300 ms interval; the second starts at its end, where a
-// wait of one interval after each tick ended would start it 300 ms after or later.
 func TestRunEveryStartsTheNextTickAtOnceAfterATickLongerThanTheInterval(t *testing.T) {
 	t.Parallel()
 	const interval, work = 300 * time.Millisecond, 600 * time.Millisecond
@@ -127,11 +113,6 @@ func TestRunEveryStartsTheNextTickAtOnceAfterATickLongerThanTheInterval(t *testi
 	}
 }
 
-// runEvery returns once its context ends, while it waits for the next tick, and calls no tick
-// after that.
-//
-// The interval is an hour, so once the first tick has returned runEvery waits for the next one;
-// the context ends during that wait, and runEvery returns having called its tick once.
 func TestRunEveryReturnsOnceItsContextEndsAndTicksNoMore(t *testing.T) {
 	t.Parallel()
 	fake := cadenceClock()

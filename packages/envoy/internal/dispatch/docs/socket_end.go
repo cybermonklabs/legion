@@ -142,13 +142,11 @@ func (c *socketEndConn) Write(p []byte) (int, error) {
 	return written, err
 }
 
-// Close closes the connection: the socket sends the page nothing more from here.
 func (c *socketEndConn) Close() error {
 	defer c.end.finish()
 	return c.Conn.Close()
 }
 
-// CloseWrite shuts the connection's write side alone (closeWrite).
 func (c *socketEndConn) CloseWrite() error { return closeWrite(c.Conn) }
 
 func closeWrite(conn net.Conn) error {

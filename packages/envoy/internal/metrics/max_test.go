@@ -20,12 +20,6 @@ func sampleOf(body, series string) (string, bool) {
 	return "", false
 }
 
-// A histogram's maximum gauge, <name>_max, holds the largest observation of the last two minutes
-// for each of its label sets, exactly: an observation at 0 s is the maximum at 119 s and gone at
-// 121 s, where a smaller one made at 60 s is then the maximum; a window that has emptied reads 0,
-// as one with no observation yet does; and a smaller observation made after the larger left is
-// the maximum at once. A label set nothing observed reads 0 throughout, and the histogram's own
-// series count every observation, whatever has left the window.
 func TestAMaxGaugeHoldsTheLargestObservationOfTheLastTwoMinutes(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
@@ -77,10 +71,6 @@ func TestAMaxGaugeHoldsTheLargestObservationOfTheLastTwoMinutes(t *testing.T) {
 	}
 }
 
-// The maximum's window runs on the clock its histogram was registered with, for its observations
-// and its reads both: on a fake standing 25 years behind the wall, an observation is the maximum
-// until the fake, not the wall, has moved past the window, and leaves at that move with no wall
-// time gone by. A histogram registered with no clock runs its window on the real clock.
 func TestTheMaximumUsesTheCallersClock(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -119,9 +109,6 @@ func refusalOf(value string) (window time.Duration, refusal string) {
 	return parseMaxWindow(value), ""
 }
 
-// A window the build sets to a value that is not a positive duration is refused loudly, naming
-// the variable and its value, at its first use, the registration of a maximum gauge; a positive
-// duration is the window, and the package's own value is two minutes.
 func TestAMaxWindowThatIsNoPositiveDurationIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"two minutes", "0s", "-2m", ""} {

@@ -18,13 +18,6 @@ func wholeSuite(t *testing.T, pool *store.Pool, seq *sequence, id, run int64, sh
 		newTestSuite(id, sha, 1, stamp(40)).delivery(t, seq.take()))
 }
 
-// A gap touches the names of its own suite and every name the record does not hold at the head,
-// never a name of another suite (plan D5): (a) a run of suite S with no S stored; (b) a GitHub
-// Actions suite with no workflow run; (c) attempts 1 and 3 with no 2; (d) all held, whole; with S
-// not stored, (e) its newest attempt running reads suite_running and (f) its newest attempt
-// completed reads suite_missing (D15's running count). Mutants: a gap touching every name of the
-// head (lint, of a whole suite, is touched; fails); any completed attempt read as the newest (fails
-// (e)).
 func TestAGapTouchesOnlyTheNamesOfItsSuite(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -86,12 +79,6 @@ func TestAGapTouchesOnlyTheNamesOfItsSuite(t *testing.T) {
 	}
 }
 
-// GitHub makes a suite on every push for each App that may write checks, queued until that App adds
-// a run. A `requested` delivery of App 5341305's suite (queued, count 0, no run) at a head whose
-// Actions suite is whole leaves the head whole; once a check run of that suite is stored, the suite
-// reads suite_running. An Actions suite held queued with no run reads suite_running. Mutant: every
-// held suite that is not current a gap (the other App's queued suite makes the head not whole;
-// fails).
 func TestAQueuedSuiteThatNoRunNamesIsNoGap(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -122,10 +109,6 @@ func TestAQueuedSuiteThatNoRunNamesIsNoGap(t *testing.T) {
 	}
 }
 
-// A held suite completed by attempt 1 reads suite_running while attempt 2 runs, and suite_missing
-// once attempt 2's workflow run is stored completed: its completion is then owed, not running
-// (plan D15: the backfill's gate counts suite_running heads apart). Mutant: the reason fixed at
-// suite_running (fails once attempt 2 completed).
 func TestAHeldSuiteRunsWhileItsReRunRunsAndIsMissingOnceTheReRunCompleted(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -147,16 +130,6 @@ func TestAHeldSuiteRunsWhileItsReRunRunsAndIsMissingOnceTheReRunCompleted(t *tes
 	}
 }
 
-// A completed suite is short while the record holds fewer check runs of its newest attempt than its
-// latest_check_runs_count, counted by check-run id (plan D5, decision 5). (a) Count 48, 47 runs of
-// attempt 1: short; the 48th: whole. From GitHub's answers (the fixtures): (b) the full re-run
-// 136214116973, every run of its three attempts held, attempt 3's 38 placed by job rows: whole; the
-// same less one attempt-3 run whose name an earlier attempt also used: short; the same with no job
-// rows: short. (c) The partial re-run 136193127280: attempt 2's 20 held and placed: whole; of
-// attempt 2 only the one job that ran again held and placed: short. (d) 136221886086, its 6
-// cancelled and 3 skipped runs held: whole; less one skipped: short. (e) The jj matrix suite, 8
-// legs: whole. Mutants: the count rule dropped (fails (a)); names counted (the run of a name attempt
-// 1 also used is not missed; fails (b)).
 func TestASuiteShortOfItsLatestRunsCountLeavesItsNamesTouched(t *testing.T) {
 	t.Parallel()
 	t.Run("(a) count 48, 47 held", func(t *testing.T) {
@@ -260,12 +233,6 @@ func TestASuiteShortOfItsLatestRunsCountLeavesItsNamesTouched(t *testing.T) {
 	}
 }
 
-// A re-run suite counts only the check runs placed in its newest attempt (decision 5): (a) an
-// attempt-1 suite counts every held run; (b) an attempt-2 suite (136210303757) with every run of
-// both attempts held and none placed: short; (c) the same with listed_attempt 2 on the 9 runs its
-// filter=latest listing names: whole; (d) with job rows placing them instead: whole; (e) a run
-// placed in attempt 2 by its job row but not held: short. Mutants: every held run counted (fails
-// (b)); the listing's placement ignored (fails (c)).
 func TestARerunSuiteCountsOnlyTheRunsPlacedInItsNewestAttempt(t *testing.T) {
 	t.Parallel()
 	failed := loadSuiteFixture(t, "suite-failed-rerun-136210303757.json")
@@ -323,10 +290,6 @@ func placedRuns(t *testing.T, pool *store.Pool, seq *sequence, suite, run, first
 	}
 }
 
-// A suite completed by an older attempt reads as running (red team round 4, R4-1): attempt 1's
-// completion (count 46, updated_at before attempt 2's run_started_at) held, attempt 2's 45 runs
-// placed: not current, Short false and no short gap; attempt 2's completion (count 45, updated_at
-// after its start) stored: whole. Mutant: the old completion counted (short against 46; fails).
 func TestASuiteCompletedByAnOlderAttemptReadsAsRunning(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -348,11 +311,6 @@ func TestASuiteCompletedByAnOlderAttemptReadsAsRunning(t *testing.T) {
 	}
 }
 
-// A completion in the second the re-run started is ordered by the lane (red team round 5, V7-5 (a)):
-// attempt 1's completion stored at updated_at S, then attempt 2's workflow_run with run_started_at
-// S: the suite reads as running; a need-2 answer then stored with updated_at S is current
-// (completed_attempt 2) and counted. Mutant: updated_at at or after run_started_at alone (the earlier
-// completion reads current; fails).
 func TestACompletionInTheSecondTheReRunStartedIsOrderedByTheLane(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -375,10 +333,6 @@ func TestACompletionInTheSecondTheReRunStartedIsOrderedByTheLane(t *testing.T) {
 	}
 }
 
-// A null run start is ordered by the lane (V7-5 (b)): attempt 1's completion (count 45) stored, then
-// attempt 2 with no run_started_at, 45 of its 46 jobs placed and completed: the suite reads as
-// running, never whole against 45; attempt 2's completion (count 46) stored after: short until the
-// 46th run. Mutant: a null start counted as current (whole with a run missing; fails).
 func TestANullRunStartIsOrderedByTheLane(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -410,11 +364,6 @@ func TestANullRunStartIsOrderedByTheLane(t *testing.T) {
 	}
 }
 
-// An ordinary reorder within one second is not a current completion (red team round 6): attempt 2's
-// workflow_run (run_started_at S) is delivered before attempt 1's check_suite completed (updated_at
-// S), so completed_attempt is 2, but attempt 2's runs, placed, start at S+1: the completion is not
-// current and the suite reads as running; attempt 2's completion (updated_at S+40) then is current.
-// Mutant: lane order alone (counted against attempt 1's count; fails).
 func TestAnOrdinaryReorderInOneSecondIsNotACurrentCompletion(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -437,12 +386,6 @@ func TestAnOrdinaryReorderInOneSecondIsNotACurrentCompletion(t *testing.T) {
 	}
 }
 
-// Attempts join their suite by their own check_suite_id (V7-5 (c)): workflow run 9's attempt 1
-// names suite A and its attempt 2 suite B: A's newest attempt is 1 and its completion current; B's
-// is 2, and B, whose attempt 1 the record holds under A, reads whole. Attempt 2 alone under a suite
-// C whose attempt 1 the record holds nowhere still reads attempt_missing (plan D5). GitHub giving an
-// attempt a suite of its own is unobserved. Mutants: attempts joined by run id (A's newest is 2 and
-// A reads as running; fails); the cross-suite check removed (B reads attempt_missing; fails).
 func TestAttemptsJoinTheirSuiteByTheirOwnSuiteID(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -475,9 +418,6 @@ func TestAttemptsJoinTheirSuiteByTheirOwnSuiteID(t *testing.T) {
 	}
 }
 
-// A repair answer of a suite or a workflow run the intake parked counts as a read of it (plan D6,
-// D7): RecordParkedRead writes the suite's read_at with read_status 0, and the attempt's the answer
-// names, or the run's newest attempt where it names none.
 func TestAParkedRepairAnswerIsRecordedAsAReadOfItsSuiteOrAttempt(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)

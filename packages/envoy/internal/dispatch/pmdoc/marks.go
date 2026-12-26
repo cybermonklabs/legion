@@ -574,7 +574,6 @@ func containsSameMark(marks []Mark, mark Mark) bool {
 	return false
 }
 
-// The ranks renderMarkRank gives, outermost first, and markRanks, how many there are.
 const (
 	linkRank = iota
 	strongRank

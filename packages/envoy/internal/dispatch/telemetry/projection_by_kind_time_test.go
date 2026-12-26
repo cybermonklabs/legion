@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// closedPullRequestRead is INFRA-9398's read of the pull requests merged in a window, through the
-// view legion_reader reads GitHub's lane by: each closed pull request delivered since the window's
-// start, with its latest merged_at inside the window, from the payload alone in the aggregate.
 const closedPullRequestRead = `WITH toDateTime64('2026-11-22 00:00:00', 3, 'UTC') AS since,
     toDateTime64('2026-12-22 00:00:00', 3, 'UTC') AS until,
     parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'merged_at'), 3, 'UTC') AS mt
@@ -25,13 +22,6 @@ GROUP BY repository, number
 HAVING isNotNull(merged_at)
 ORDER BY repository, number`
 
-// kindTimeDeliveries fills events.github_deliveries with 160,000 deliveries, as INFRA-9398's
-// measure held: 32,000 received in the read's window (from 2026-11-22) and 128,000 before it, a
-// third of each of a private project's repository (acme/private) and the rest of a public
-// project's (acme/public). The kinds take turns (pr, review, comment, checks, push), a pull
-// request's action takes turns among opened, closed, synchronize and labeled, every other closed
-// pull request is merged at the time it was received, and each payload carries a body of 1,000
-// bytes, as a pull request's does.
 const kindTimeDeliveries = `INSERT INTO events.github_deliveries
     (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
 SELECT concat('github.d', toString(n)), concat('d', toString(n)), concat('e', toString(n)), repository, kind, action, pull_number,
@@ -53,12 +43,6 @@ FROM (
     FROM (SELECT number AS n FROM numbers(160000))
 )`
 
-// projectionRead is a read of query as login, with the projections on or off
-// (optimize_use_projections): its answer, the rows and bytes system.query_log says it read, and,
-// from its plan (EXPLAIN indexes = 1, projections = 1), the step that reads the table (its name
-// says the projection it reads, if any) and the granules that step reads of those it holds.
-// system.query_log's projections, and force_optimize_projection_name, name no projection a read
-// through a view uses on ClickHouse 26.8, so the plan says which it reads.
 type projectionRead struct {
 	answer             string
 	rows, bytes        int
@@ -104,16 +88,6 @@ func readWithProjections(t *testing.T, store *telemetrytest.Store, login telemet
 	return read
 }
 
-// INFRA-9398's read of the pull requests merged in a window reads its rows from
-// events.github_deliveries' projection by_kind_time, which holds them ordered by (repository, kind,
-// received_at): through events.github_deliveries_public it reads fewer granules, rows and bytes than
-// the same read of the table's own order, with the same answer, and legion_reader reads it the
-// same way and none of the private repository's rows. Control: the same read with the projections
-// off (optimize_use_projections = 0) reads the table in its own order. The store holds
-// kindTimeDeliveries, inserted in one block, so its part has the projection from its insert. The
-// migration's statements run again over what they made. The store runs on 2 GiB
-// (volumeClickHouseMemory): the insert of one block went past the 819 MiB cap of a 1 GiB server in
-// CI (runs 51085437231 and 51155846925).
 func TestAClosedPullRequestReadReadsTheKindTimeProjection(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = volumeClickHouseMemory
@@ -158,8 +132,6 @@ func TestAClosedPullRequestReadReadsTheKindTimeProjection(t *testing.T) {
 	}
 	t.Logf("legion_reader's plan:\n%s", reader.explained)
 
-	// The window's merged pull requests are the deliveries n = 40i + 5 for i from 0 to 799, of 100
-	// numbers ((n mod 4000) + 1), each number of both repositories.
 	merged := strings.Count(control.answer, "\n") + 1
 	if control.answer == "" || merged != 100 {
 		t.Fatalf("control: the read without the projection answers %d merged pull requests, want 100, the public repository's merged in the window", merged)

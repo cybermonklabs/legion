@@ -146,9 +146,6 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 
 var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
 
-// persistence only what a commit integrated, and the room's appender stores the parked bytes on
-// their own (parked_appender.go); the store hold keeps the frame's SyncStatus back until they are
-// stored (send_hold.go, "The receipt"). StoreUpdateStored reads, in this order, since a
 func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room string, update []byte) (stored bool, err error) {
 	if a.service.roomFailed(room) {
 		a.dropUpdate(room, update)
