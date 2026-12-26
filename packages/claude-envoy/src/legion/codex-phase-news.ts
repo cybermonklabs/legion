@@ -421,23 +421,32 @@ function readPublishedWait(
   return wait?.retired ? null : wait
 }
 
-export async function retireCodexWait(
-  source: PhaseSource, waitId: string, observed?: { publication: number; sequence: number },
-): Promise<void> {
+export async function readCodexWaitBeforeOwed(source: PhaseSource) {
   const database = await openPhaseNews(source)
   try {
-    database.transaction(() => {
-      if (observed !== undefined) {
-        const publication = readPublishedWaitSequence(waitDeclarationFence(source))
-        if (publication !== observed.publication) return
-        const current = readPublishedWait(database, source, publication)
-        if (current?.sequence !== observed.sequence || current.id !== waitId) return
+    return database.transaction(() => {
+      const publication = readPublishedWaitSequence(waitDeclarationFence(source))
+      const wait = readPublishedWait(database, source, publication)
+      // An unresolved submission remains the input target while its predecessor may still stand.
+      let confirmed = wait
+      while (confirmed !== null && confirmed.id === null) {
+        confirmed = readPublishedPredecessor(database, source, confirmed.sequence) ?? null
       }
-      database.run(
-        "INSERT INTO retired_wait (claim_token, wait_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-        [source.claimToken, waitId],
-      )
-    }).immediate()
+      return { publication, wait, confirmedId: confirmed?.retired ? null : confirmed?.id ?? null }
+    })()
+  } finally {
+    database.close()
+  }
+}
+
+export async function retireCodexWait(source: PhaseSource, waitId: string, signal?: AbortSignal): Promise<void> {
+  const database = await openPhaseNews(source)
+  try {
+    if (signal?.aborted) return
+    database.run(
+      "INSERT INTO retired_wait (claim_token, wait_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+      [source.claimToken, waitId],
+    )
   } finally {
     database.close()
   }

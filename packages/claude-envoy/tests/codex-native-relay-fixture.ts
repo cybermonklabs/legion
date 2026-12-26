@@ -213,6 +213,11 @@ export type ManagedCase =
   | "ordinary native input accepted after A settled binds the later wait at consumption"
   | "ordinary native input stamped with retired A never selects B during cold recovery"
   | "ordinary native input accepted after A expiry is learned from owed binds the later wait"
+  | "ordinary native input respects A absence despite refusal publishing during owed"
+  | "ordinary native input respects A absence before a pending successor is refused"
+  | "ordinary native input respects A absence learned by historical receipt reconciliation"
+  | "ordinary native input respects A absence with a pending successor before owed"
+  | "ordinary native input keeps A after an empty terminal owed reply"
   | "ordinary native input follows the published predecessor after definitive refusal"
   | "ordinary native input sees the replacement after exact owed reconciliation"
   | "ordinary native input reports a replacement confirmed before its delivery"
@@ -286,10 +291,24 @@ async function checkManagedLifecycle(
   const pausedReplacement = variant === "ordinary native input keeps a submitted replacement uncertain until exact confirmation"
   const unpublishedReplacement = variant === "ordinary native input keeps the confirmed wait when a replacement dies before fence publication"
   const confirmedReplacement = variant === "ordinary native input reports a replacement confirmed before its delivery"
-  const acceptanceCrossing = variant === "ordinary native input keeps its accepted wait when the native fence advances"
+  const terminalOwed = variant === "ordinary native input keeps A after an empty terminal owed reply"
+  const acceptanceCrossing = terminalOwed || variant === "ordinary native input keeps its accepted wait when the native fence advances"
   const consumesRetiredFence = variant === "ordinary native input stamped with retired A never selects B during cold recovery"
   const acceptedAfterSettlement = variant === "ordinary native input accepted after A settled binds the later wait at consumption" || consumesRetiredFence
-  const acceptedAfterExpiry = variant === "ordinary native input accepted after A expiry is learned from owed binds the later wait"
+  const shiftsDuringOwed = variant === "ordinary native input respects A absence despite refusal publishing during owed"
+  const pendingBeforeOwed = variant === "ordinary native input respects A absence with a pending successor before owed"
+  const refusesAfterOwed = pendingBeforeOwed || variant === "ordinary native input respects A absence before a pending successor is refused"
+  const historicalOwed = variant === "ordinary native input respects A absence learned by historical receipt reconciliation"
+  const owedRace = shiftsDuringOwed || refusesAfterOwed
+  const acceptedAfterExpiry = owedRace || historicalOwed || variant === "ordinary native input accepted after A expiry is learned from owed binds the later wait"
+  const olderUnresolved = "the earlier unresolved declaration"
+  const owedRequested = Promise.withResolvers<void>()
+  const releaseOwed = Promise.withResolvers<void>()
+  const excessiveWaitRequested = Promise.withResolvers<void>()
+  const releaseExcessiveWait = Promise.withResolvers<void>()
+  let pauseNextOwed = false
+  let replyAsTerminal = false
+  let terminalReplies = 0
   const pauseBeforeAdd = !consumesRetiredFence && (acceptanceCrossing || acceptedAfterSettlement || acceptedAfterExpiry)
   const refusedAfterOrphan = variant === "ordinary native input follows the published predecessor after definitive refusal"
   const reconcileReplacement = variant === "ordinary native input sees the replacement after exact owed reconciliation"
@@ -374,6 +393,16 @@ async function checkManagedLifecycle(
           if (variant === "pending after pre-commit 500") {
             return Response.json({ code: "FACT_APPLY_FAILED", error: "fixture refused before committing" }, { status: 500 })
           }
+          if (historicalOwed && body.waitingOn === olderUnresolved) {
+            return Response.json({ code: "FACT_APPLY_FAILED", error: "fixture could not prove submission" }, { status: 500 })
+          }
+          if (owedRace && Date.parse(body.wakeAt) - Date.now() > 24 * 60 * 60 * 1000) {
+            excessiveWaitRequested.resolve()
+            if (refusesAfterOwed) await releaseExcessiveWait.promise
+            return Response.json({
+              code: "WAIT_TOO_FAR", error: "wakeAt must be at most 24 hours after the declaration; nothing was recorded",
+            }, { status: 400 })
+          }
           if (body.waitingOn === refusedWaitingOn) {
             return Response.json({ code: "WAIT_NOT_OPEN_PHASE", error: "fixture refused the later wait" }, { status: 409 })
           }
@@ -395,10 +424,20 @@ async function checkManagedLifecycle(
               claimToken, sessionId: threadId, secret: activeSecret,
             })
           }
-          if (zeroRecovery || observedHook || acceptedAfterExpiry) {
+          if (zeroRecovery || observedHook || acceptedAfterExpiry || terminalOwed) {
             expect(LegionOwedRequest.parse(await request.json())).toEqual({
               claimToken, sessionId: threadId, secret: activeSecret,
             })
+            if (replyAsTerminal) {
+              replyAsTerminal = false
+              terminalReplies += 1
+              return Response.json({ owes: false, work: "" })
+            }
+            if (pauseNextOwed) {
+              pauseNextOwed = false
+              owedRequested.resolve()
+              await releaseOwed.promise
+            }
             if (staleZero && generation === 2) {
               zeroOwed.push({ generation, waitId: undefined, status: 503 })
               return Response.json({ code: "OWED_READ_FAILED", error: "fixture refused the current owed read" }, { status: 503 })
@@ -801,12 +840,38 @@ async function checkManagedLifecycle(
     ) {
       const receipts = codexPhaseNewsDirectory(home, threadId)
       const source = () => ({ home, sessionID: threadId, claimToken, generation })
+      let historicalClientId: string | undefined
+      let historicalSequence: number | undefined
+      if (historicalOwed) {
+        await expect(declareWait(olderUnresolved)).rejects.toThrow("fixture could not prove submission")
+        const prior = (await readCodexPhaseNews(source(), false)).wait
+        if (prior === null || prior.id !== null || prior.refused !== 0) {
+          throw new Error("the old wait does not have an unresolved published declaration")
+        }
+        historicalSequence = prior.sequence
+        const publication = Number(await readFile(join(receipts, "wait-declaration-sequence"), "utf8"))
+        expect(publication).toBe(historicalSequence)
+        const earlierNews = "An earlier native input is pinned to the unresolved declaration."
+        await queueCodexRelayDelivery(native.remote, home, threadId, earlierNews, undefined, AbortSignal.timeout(5_000))
+        const consumed = await until("the pinned native parent to consume the earlier input", () => {
+          native.check()
+          return managedUserItems(native.frames).find(({ threadId: owner, item }) =>
+            owner === threadId && item.content.some(({ text }) => text === earlierNews),
+          )
+        })
+        historicalClientId = consumed.item.clientId ?? undefined
+        if (historicalClientId === undefined) throw new Error("the older parent input has no client ID")
+        await writeFile(join(receipts, `${historicalClientId}.consumed.json`), JSON.stringify({
+          threadId, clientId: historicalClientId, declarationSequence: publication,
+        }), { mode: 0o600, flag: "wx" })
+        await completed(consumed.turnId)
+      }
       const first = await declareWait("the original check")
       expect(first.content).toEqual([{ type: "text", text: expect.stringContaining(firstWait) }])
-      await role.send({ event: "probe" })
+      await role.send(historicalOwed ? { event: "turn-started" } : { event: "probe" })
       const firstDeclaration = (await readCodexPhaseNews(source(), false)).wait
       if (firstDeclaration?.id !== firstWait) throw new Error("the original wait is not durably confirmed")
-      const confirmedWire = await readFile(
+      const confirmedWire = historicalOwed ? String(firstDeclaration.sequence) : await readFile(
         new URL("../../contracts/fixtures/codex-phase/wait-declaration-sequence", import.meta.url), "utf8",
       )
       expect(await readFile(join(receipts, "wait-declaration-sequence"), "utf8")).toBe(confirmedWire)
@@ -827,20 +892,75 @@ async function checkManagedLifecycle(
         expect(accepted).toEqual([])
       }
 
-      if (acceptedAfterExpiry) {
-        const finishWaitingTurn = async (prompt: string) => {
-          const id = await startTurn(prompt)
-          await role.send({ event: "turn-started" })
-          await completed(id)
-          await role.send({ event: "turn-ended", turnId: id, lastAssistantText: "Waiting for CI." })
-        }
-        await finishWaitingTurn("Observe the outstanding check without delivering any news.")
+      const finishWaitingTurn = async (prompt: string) => {
+        const id = await startTurn(prompt)
+        await role.send({ event: "turn-started" })
+        await completed(id)
+        await role.send({ event: "turn-ended", turnId: id, lastAssistantText: "Waiting for CI." })
+      }
+      if (terminalOwed) {
+        await finishWaitingTurn("Observe the active wait before an empty reply.")
         expect(zeroOwed).toContainEqual({ generation, waitId: firstWait, status: 200 })
+        replyAsTerminal = true
+        await finishWaitingTurn("Check the retained session's empty owed reply.")
+        expect(terminalReplies).toBe(1)
+        expect(waiting?.id).toBe(firstWait)
+        expect(reports).toEqual([])
+      }
+      if (acceptedAfterExpiry) {
+        if (!historicalOwed) {
+          await finishWaitingTurn("Observe the outstanding check without delivering any news.")
+          expect(zeroOwed).toContainEqual({ generation, waitId: firstWait, status: 200 })
+        }
         expect(reports).toEqual([])
         const observationsBeforeExpiry = zeroOwed.length
-        // The fixture daemon's wait timer ended A. The lifecycle sees only the next authenticated owed answer.
+        // The fixture daemon's wait timer ended A. Only the authenticated owed answer conveys that absence.
         waiting = undefined
-        await finishWaitingTurn("Refresh the outstanding check after the daemon's timer fires.")
+        if (historicalOwed) {
+          await role.send({ event: "probe" })
+          if (historicalClientId === undefined) throw new Error("the historical receipt is missing")
+          expect(await readCodexRelayDelivery(home, threadId, historicalClientId)).toMatchObject({
+            consumed: true, binding: { target: { kind: "declaration", sequence: historicalSequence } },
+          })
+        } else if (owedRace) {
+          function declareExcessiveWait() {
+            const promise = declareWait(
+              "a check past the daemon's limit", undefined, undefined,
+              new Date(Date.now() + 25 * 60 * 60 * 1000).toISOString(),
+            )
+            void promise.then(undefined, () => undefined)
+            return promise
+          }
+          try {
+            const earlyDeclaration = pendingBeforeOwed ? declareExcessiveWait() : undefined
+            if (earlyDeclaration !== undefined) {
+              await settled("the successor to publish before the reminder starts owed", excessiveWaitRequested.promise)
+              expect((await readCodexPhaseNews(source(), false)).wait).toMatchObject({ id: null, refused: 0 })
+            }
+            pauseNextOwed = true
+            const refresh = finishWaitingTurn("Hold the authenticated expiry read while a successor can refuse.")
+            void refresh.catch(() => undefined)
+            await settled("the phase reminder to start its authoritative owed read", owedRequested.promise)
+            const declaration = earlyDeclaration ?? declareExcessiveWait()
+            await settled("the too-far wait to reach the authenticated POST", excessiveWaitRequested.promise)
+            const introduced = Number(await readFile(join(receipts, "wait-declaration-sequence"), "utf8"))
+            expect(introduced).toBeGreaterThan(firstDeclaration.sequence)
+            if (!refusesAfterOwed) await expect(declaration).rejects.toThrow("at most 24 hours")
+            expect(await readCodexWait(source(), introduced)).toMatchObject({
+              id: null, refused: refusesAfterOwed ? 0 : 1,
+            })
+            releaseOwed.resolve()
+            await refresh
+            releaseExcessiveWait.resolve()
+            if (refusesAfterOwed) await expect(declaration).rejects.toThrow("at most 24 hours")
+            expect(await readCodexWait(source(), introduced)).toMatchObject({ id: null, refused: 1 })
+          } finally {
+            releaseOwed.resolve()
+            releaseExcessiveWait.resolve()
+          }
+        } else {
+          await finishWaitingTurn("Refresh the outstanding check after the daemon's timer fires.")
+        }
         expect(zeroOwed.slice(observationsBeforeExpiry)).toContainEqual({
           generation, waitId: undefined, status: 200,
         })
@@ -1138,7 +1258,8 @@ Ws.prototype.send = function (data, ...args) {
         if (acceptedAfterSettlement || acceptedAfterExpiry) expect(receipt?.prepared).toBeUndefined()
         expect(sequence).toBe(expectedSequence)
         if (unpublishedReplacement) expect(publicationAtConsumption).toBe(confirmedWire)
-        expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([])
+        const remaining = await readRecoverableCodexRelayDeliveries(home, threadId)
+        expect(remaining.map(({ clientId }) => clientId)).toEqual(historicalClientId === undefined ? [] : [historicalClientId])
         await role.send({ event: "probe" })
         expect(reports).toEqual(expectedReports)
         return

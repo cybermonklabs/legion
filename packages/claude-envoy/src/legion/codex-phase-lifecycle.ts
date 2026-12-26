@@ -36,6 +36,7 @@ import {
   readCodexPhaseNews,
   readPriorCodexWait,
   readCodexWait,
+  readCodexWaitBeforeOwed,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
   retireCodexWait,
@@ -170,8 +171,25 @@ export async function runCodexPhaseLifecycle(deps: {
     await writing
     if (stateWriteFailed) throw new Error("The Codex phase state was not saved")
   }
-  const readOwed = (request: OwedInput, signal: AbortSignal) =>
-    daemon.owed(request, { signal: AbortSignal.any([stopping.signal, signal]) })
+  const readOwed = async (request: OwedInput, signal: AbortSignal, reconcilePublished = false) => {
+    const { publication, wait, confirmedId } = await readCodexWaitBeforeOwed(phaseSource)
+    const bound = AbortSignal.any([stopping.signal, signal])
+    const answer = await daemon.owed(request, { signal: bound })
+    if (bound.aborted) return answer
+
+    // An empty reply for a retained terminal session does not inspect the wait record.
+    const live = answer.owes || answer.architect !== undefined || answer.wait !== undefined
+    if (live && confirmedId !== null && answer.wait?.id !== confirmedId) {
+      await retireCodexWait(phaseSource, confirmedId, bound)
+    }
+    if (reconcilePublished && wait?.id === null && !wait.refused && !bound.aborted) {
+      const current = await readCodexPhaseNews(phaseSource, false)
+      if (current.publication === publication && current.wait?.sequence === wait.sequence && !bound.aborted) {
+        await confirmObservedDeclaration(wait, answer.wait)
+      }
+    }
+    return answer
+  }
   const observeOwedWait = (waitId: string | undefined): void => {
     if (owedWaitId === waitId || stopping.signal.aborted) return
     writeCodexObservedWait(phaseSource, waitId)
@@ -196,21 +214,7 @@ export async function runCodexPhaseLifecycle(deps: {
     },
     saveEntry,
     claim: () => (stopping.signal.aborted ? undefined : claim),
-    async readOwed(request, signal) {
-      const { publication, wait } = await readCodexPhaseNews(phaseSource, false)
-      const answer = await readOwed(request, signal)
-      if (wait !== null && !wait.refused && !signal.aborted) {
-        if (wait.id === null) {
-          const current = await readCodexPhaseNews(phaseSource, false)
-          if (current.publication === publication && current.wait?.sequence === wait.sequence) {
-            await confirmObservedDeclaration(wait, answer.wait)
-          }
-        } else if (publication !== undefined && answer.wait?.id !== wait.id) {
-          await retireCodexWait(phaseSource, wait.id, { publication, sequence: wait.sequence })
-        }
-      }
-      return answer
-    },
+    readOwed: (request, signal) => readOwed(request, signal, true),
     observeOwedWait,
     clearObservedOwedWait(waitId) {
       if (waitId === owedWaitId) observeOwedWait(undefined)
