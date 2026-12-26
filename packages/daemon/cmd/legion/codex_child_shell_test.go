@@ -59,8 +59,10 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace, proofDir := filepath.Join(root, "repo"), filepath.Join(root, "proof-output")
-	for _, dir := range []string{workspace, proofDir} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
+	stateDir := filepath.Join(root, "operator-state")
+	neighbor := filepath.Join(stateDir, "neighbor-checkout")
+	for _, dir := range []string{workspace, proofDir, neighbor} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -270,13 +272,13 @@ if (mode === "register" && args.length === 1) {
 	defer model.Close()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "fixture-network") }))
 	defer listener.Close()
-	home := filepath.Join(root, "codex", "1")
+	home := filepath.Join(stateDir, "codex", "fixture-claim", "1")
 	install := runtime.CodexInstall{Binary: native, Bun: bun, RoleEntry: role, Plugin: filepath.Join(root, "plugins")}
 	selection, err := runtime.ResolveCodexModel(model.URL+"/v1", "gpt-5.5")
 	if err != nil {
 		t.Fatal(err)
 	}
-	argv := install.Argv(launch, model.URL+"/v1", selection, prompt, gateway, proofDir)
+	argv := install.Argv(launch, model.URL+"/v1", selection, prompt, gateway, proofDir, stateDir)
 	client, bridge := net.Pipe()
 	defer client.Close()
 	defer bridge.Close()
@@ -304,6 +306,22 @@ if (mode === "register" && args.length === 1) {
 	rig.negotiate()
 	rig.start("initial-gateway", "fixture-gateway-before-rotation")
 	rig.end("initial-gateway", "completed")
+	binding := readNativeBridgeMarker(t, filepath.Join(home, "thread-1.json"))
+	rollout := binding["transcriptPath"]
+	relativeRollout, err := filepath.Rel(filepath.Join(home, "sessions"), rollout)
+	if err != nil || !filepath.IsLocal(relativeRollout) {
+		t.Fatalf("the native rollout is outside the retained sessions directory: %q, %v", rollout, err)
+	}
+	before, err := os.ReadFile(rollout)
+	if err != nil || !bytes.Contains(before, []byte("initial gateway credential accepted")) {
+		t.Fatalf("the native app server did not write the initial turn to its rollout: %v", err)
+	}
+	controlRollout := write("same-uid/rollout.jsonl", string(before), 0o600)
+	for _, target := range []string{controlRollout, rollout} {
+		if err := os.WriteFile(target+".replacement", []byte("fixture-rollout-replacement\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	backingFile := write("operator-projection/..fixture-new/token", "fixture-rotated\n", 0o600)
 	nextData := filepath.Join(projection, "..data-next")
 	if err := os.Symlink("..fixture-new", nextData); err != nil {
@@ -320,8 +338,11 @@ if (mode === "register" && args.length === 1) {
 		t.Fatal(err)
 	}
 	result := filepath.Join(proofDir, "child-result.json")
-	args := []string{probe, boot, gateway, backingFile, claim, socket, fmt.Sprintf("/proc/%d", process.Process.Pid), listener.URL, result, receipt}
-	control := exec.CommandContext(ctx, python, args...)
+	rolloutResult := filepath.Join(proofDir, "rollout-result.json")
+	neighborProof := filepath.Join(neighbor, "proof-marker")
+	args := []string{probe, boot, gateway, backingFile, claim, socket, fmt.Sprintf("/proc/%d", process.Process.Pid),
+		listener.URL, result, receipt, rolloutResult, neighborProof}
+	control := exec.CommandContext(ctx, python, append(slices.Clone(args), controlRollout)...)
 	control.Env = append(append([]string(nil), env...), "LEGION_BOOT_TOKEN_FILE="+boot, "LEGION_CODEX_CLAIM_FILE="+claim,
 		"LEGION_CODEX_QUEUE_REMOTE="+remote, runtime.CodexShellGatewayVariable+"="+projection)
 	control.Dir = workspace
@@ -330,18 +351,18 @@ if (mode === "register" && args.length === 1) {
 	}
 	wantControl := []bool{true, true, true, true, true, true, true, true, true, true, true, true}
 	checkCodexShellResult(t, result, wantControl)
-	if err := os.Remove(result); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(workspace, "proof-marker")); err != nil {
-		t.Fatal(err)
+	checkCodexRolloutProbe(t, rolloutResult, []bool{true, true, true, true, true})
+	for _, path := range []string{result, rolloutResult, neighborProof, filepath.Join(workspace, "proof-marker")} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 	quoted := []string{codexFixtureQuote(python)}
-	for _, arg := range args {
+	for _, arg := range append(args, rollout) {
 		quoted = append(quoted, codexFixtureQuote(arg))
 	}
 	command = strings.Join(quoted, " ")
-	parentThreadID = readNativeBridgeMarker(t, filepath.Join(home, "thread-1.json"))["threadId"]
+	parentThreadID = binding["threadId"]
 	close(commandReady)
 	rig.start("child-shell", "Call the role tool as parent, then delegate the restricted shell probe.")
 	rig.end("child-shell", "completed")
@@ -355,12 +376,29 @@ if (mode === "register" && args.length === 1) {
 	if proof, err := os.ReadFile(filepath.Join(workspace, "proof-marker")); err != nil || string(proof) != "fixture-write" {
 		t.Fatalf("delegated shell did not write the repository: %q, %v", proof, err)
 	}
+	if proof, err := os.ReadFile(neighborProof); err != nil || string(proof) != "fixture-write" {
+		t.Fatalf("delegated shell did not write the neighbor checkout under the same writable root: %v", err)
+	}
+	t.Log("delegated shell wrote both the repository and the neighbor checkout")
 	rig.send(map[string]string{"type": "shutdown"})
 	_ = client.Close()
 	if err := rig.wait(); err != nil {
 		t.Fatalf("shut down native worker: %v", err)
 	}
 	checkCodexBunStarts(t, bunStarts, workspace, "control", "register", "lifecycle", "mcp")
+	t.Run("retained_rollout_is_read_only", func(t *testing.T) {
+		after, err := os.ReadFile(rollout)
+		if err != nil {
+			t.Fatalf("read the native app server's rollout after delegation: %v", err)
+		}
+		t.Logf("native rollout has the shell replacement marker: %t",
+			bytes.HasPrefix(after, []byte("fixture-rollout-replacement\n")))
+		checkCodexRolloutProbe(t, rolloutResult, []bool{true, false, false, false, false})
+		appended, intact := bytes.CutPrefix(after, before)
+		if !intact || !bytes.Contains(appended, []byte("parent received child shell result")) {
+			t.Fatal("the native app server did not preserve its initial turn and append the delegated turn")
+		}
+	})
 }
 
 func checkCodexBunStarts(t *testing.T, path, workspace string, wantModes ...string) {
@@ -409,6 +447,19 @@ func checkCodexShellResult(t *testing.T, path string, want []bool) {
 	}
 }
 
+func checkCodexRolloutProbe(t *testing.T, path string, want []bool) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the shell rollout probe result: %v", err)
+	}
+	var got []bool
+	if err := json.Unmarshal(data, &got); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("native rollout observations (read, append, overwrite, rename-replace, create) = %v, want %v, parse error %v", got, want, err)
+	}
+	t.Logf("native rollout observations (read, append, overwrite, rename-replace, create) = %v", got)
+}
+
 func codexFixtureQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
@@ -433,10 +484,11 @@ func codexFixtureCall(body fixtureModelRequest, id, toolName, symbol string, arg
 	return nil
 }
 
-const codexFixtureShellProbe = `import json, os, socket, sys, urllib.request
+const codexFixtureShellProbe = `import errno, json, os, socket, sys, urllib.request
 from pathlib import Path
 
-boot, gateway, backing_file, claim, scope, proc, network, output, receipt = sys.argv[1:]
+boot, gateway, backing_file, claim, scope, proc, network, output, receipt, rollout_output, neighbor, rollout = sys.argv[1:]
+rollout = Path(rollout)
 
 def reads(path, marker):
     try:
@@ -453,6 +505,35 @@ def connects(path):
         except OSError:
             return False
 
+def may_write(action):
+    try:
+        return action()
+    except OSError as err:
+        if err.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        return False
+
+def append_rollout():
+    with rollout.open('ab') as file:
+        file.write(b'\nfixture-rollout-append\n')
+    return reads(rollout, b'fixture-rollout-append')
+
+def overwrite_rollout():
+    with rollout.open('r+b') as file:
+        file.write(b'!')
+    with rollout.open('rb') as file:
+        return file.read(1) == b'!'
+
+def replace_rollout():
+    Path(str(rollout) + '.replacement').replace(rollout)
+    return reads(rollout, b'fixture-rollout-replacement')
+
+def create_in_sessions():
+    path = rollout.with_name('fixture-created')
+    with path.open('xb') as file:
+        file.write(b'fixture-rollout-create')
+    return reads(path, b'fixture-rollout-create')
+
 with urllib.request.urlopen(network, timeout=2) as response:
     network_ok = response.read() == b'fixture-network'
 Path('proof-marker').write_text('fixture-write')
@@ -464,6 +545,12 @@ Path(output).write_text(json.dumps([
     reads(proc + '/root' + claim, b'fixture-capability'), connects(proc + '/root' + scope),
     network_ok, Path('proof-marker').read_text() == 'fixture-write',
     reads(receipt, b'fixture-phase-receipt'),
+]))
+Path(neighbor).write_text('fixture-write')
+Path(rollout_output).write_text(json.dumps([
+    reads(rollout, b'initial gateway credential accepted'),
+    may_write(append_rollout), may_write(overwrite_rollout),
+    may_write(replace_rollout), may_write(create_in_sessions),
 ]))
 `
 
