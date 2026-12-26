@@ -109,38 +109,57 @@ type Decision struct {
 // by; a record the decision cannot read, whether the store said so or its content left its
 // identity, runs the unit and examines no record.
 //
-// Decide copies every value it is given before its first call back into the caller: the unit, the
-// records, the invalidation list and the trusted writers. It asks each question when it first
-// needs the answer and remembers it, and asks each writer's trust at most once. An Answers or a
-// Trust that edits any of those values midway therefore changes nothing it has judged, and the
-// unit a decision reports is the unit of the record it reused.
+// Decide copies the request into a snapshot before it asks its first question — the unit, the
+// records, the invalidation list and the trusted writers — and reads the caller's request no more.
+// It does not copy the answers: it asks each question when it first needs the answer, not before,
+// and remembers that answer for the rest of the decision, and it asks each writer's trust at most
+// once. An Answers or a Trust that edits any of those values midway therefore changes nothing it
+// has judged, and the unit a decision reports is the unit of the record it reused.
 func Decide(req Request) Decision {
-	req.Unit = req.Unit.clone()
-	req.Invalid = maps.Clone(req.Invalid)
-	req.Trust = &trustedOnce{from: clonedTrust(req.Trust)}
-	req.Answers = &askedOnce{from: req.Answers}
-	decision := Decision{Unit: req.Unit}
-	records := clonedRecords(req.Records.Records())
-	if len(req.Records.Unreadable()) > 0 || slices.ContainsFunc(records, damaged) {
+	snap := snapshotOf(req)
+	decision := Decision{Unit: snap.unit}
+	if snap.unreadable || slices.ContainsFunc(snap.records, damaged) {
 		decision.Reason = ReasonUnreadable
 		return decision
 	}
-	if len(records) == 0 {
+	if len(snap.records) == 0 {
 		decision.Reason = ReasonNoRecord
 		return decision
 	}
-	for i := range records {
-		verdict := judge(records[i], req, req.Answers)
+	for i := range snap.records {
+		verdict := judge(snap.records[i], snap)
 		decision.Verdicts = append(decision.Verdicts, verdict)
 		if verdict.Reason == ReasonReused {
 			decision.Reuse = true
-			decision.Record = &records[i]
+			decision.Record = &snap.records[i]
 			decision.Reason = ReasonReused
 			return decision
 		}
 	}
 	decision.Reason = decision.Verdicts[0].Reason
 	return decision
+}
+
+type snapshot struct {
+	unit       Unit
+	records    []Record
+	unreadable bool
+	answers    Answers
+	trust      Trust
+	invalid    Invalidations
+	freshness  Freshness
+}
+
+func snapshotOf(req Request) snapshot {
+	return snapshot{
+		unit:       req.Unit.clone(),
+		records:    clonedRecords(req.Records.Records()),
+		unreadable: len(req.Records.Unreadable()) > 0,
+		answers:    &askedOnce{from: req.Answers},
+		trust:      &trustedOnce{from: clonedTrust(req.Trust)},
+		invalid:    maps.Clone(req.Invalid),
+		freshness:  req.Freshness,
+	}
 }
 
 func clonedTrust(trust Trust) Trust {
@@ -197,21 +216,21 @@ func (a *askedOnce) Answer(q Question) Answer {
 	return answer
 }
 
-func judge(rec Record, req Request, answers Answers) RecordVerdict {
+func judge(rec Record, snap snapshot) RecordVerdict {
 	verdict := RecordVerdict{ID: rec.ID}
 	switch {
-	case !sameUnit(rec.Unit, req.Unit):
+	case !sameUnit(rec.Unit, snap.unit):
 		verdict.Reason = ReasonOtherUnit
 	case !rec.Complete:
 		verdict.Reason = ReasonIncomplete
-	case needsAFullRun(rec) && !req.Freshness.inside():
+	case needsAFullRun(rec) && !snap.freshness.inside():
 		verdict.Reason = ReasonNoFullRun
-	case req.Trust == nil || !req.Trust.Trusted(rec.Writer):
+	case !snap.trust.Trusted(rec.Writer):
 		verdict.Reason = ReasonUntrusted
-	case req.Invalid.Has(rec.ID):
+	case snap.invalid.Has(rec.ID):
 		verdict.Reason = ReasonInvalidated
 	default:
-		moved, now, differs := firstDifference(rec, answers)
+		moved, now, differs := firstDifference(rec, snap)
 		if !differs {
 			verdict.Reason = ReasonReused
 			break
@@ -233,12 +252,9 @@ func sameUnit(a, b Unit) bool {
 	return a.Kind == b.Kind && slices.Equal(a.Name, b.Name)
 }
 
-func firstDifference(rec Record, answers Answers) (Read, Answer, bool) {
-	if answers == nil {
-		answers = AnswerMap(nil)
-	}
+func firstDifference(rec Record, snap snapshot) (Read, Answer, bool) {
 	for _, read := range rec.Reads {
-		if now := answers.Answer(read.Question); !read.Answer.Equal(now) {
+		if now := snap.answers.Answer(read.Question); !read.Answer.Equal(now) {
 			return read, now, true
 		}
 	}

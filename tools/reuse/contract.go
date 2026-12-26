@@ -11,11 +11,11 @@ import (
 // write a record of one unit at the same time both land. It keeps the invalidation list apart from
 // the records, by record identity, so a reader that starts afresh sees it.
 //
-// A store copies every value a caller hands it — the unit, the records and the cause — before its
-// first call back into the caller, and answers each operation from those copies alone, without
-// exception. It asks each question when it first needs the answer and remembers it, so an Answers
-// that edits those values, or the records a lookup returned, changes nothing the operation has
-// read, and no question is asked twice.
+// A store copies the values a caller hands it — the unit, the records and the cause — before its
+// first call back into the caller, and reads them from those copies alone. It does not copy the
+// answers: it asks each question when it first needs the answer, not before, and remembers that
+// answer for the rest of the operation, so an Answers that edits what it was given, or the records
+// a lookup returned, changes nothing the operation has read, and no question is asked twice.
 //
 // Invalidate withdraws every record that holds at the given answers and existed when it started,
 // and any later one it happens to see while re-reading; a record added after it began may survive,

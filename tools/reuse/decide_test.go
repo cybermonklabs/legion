@@ -2,9 +2,11 @@ package reuse
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 var (
@@ -310,36 +312,6 @@ func (m *movingAnswers) Answer(q Question) Answer {
 	return answer
 }
 
-func TestDecideKeepsTheRecordItJudgedWhenAnAnswerEditsTheSet(t *testing.T) {
-	t.Parallel()
-	rec := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "f1"}}, {Question: qDecl, Answer: Answer{Hash: "d1"}}}, "full-suite", true, "r1")
-	req := baseRequest(rec)
-	held := RecordSetOf(rec)
-	req.Records = held
-	req.Answers = &editingAnswers{answers: AnswerMap{qFile: {Hash: "f1"}, qDecl: {Hash: "d1"}}, records: held.Records()}
-	dec := Decide(req)
-	if !dec.Reuse {
-		t.Fatalf("a decision whose answers edit the caller's records runs for %q", dec.Reason)
-	}
-	if dec.Record == nil || dec.Record.Valid() != nil {
-		t.Fatalf("Decide returned %+v, whose content is not that of its identity", dec.Record)
-	}
-}
-
-type editingAnswers struct {
-	answers AnswerMap
-	records []Record
-}
-
-func (e *editingAnswers) Answer(q Question) Answer {
-	for i := range e.records {
-		for j := range e.records[i].Reads {
-			e.records[i].Reads[j].Answer = Answer{Hash: "edited"}
-		}
-	}
-	return e.answers.Answer(q)
-}
-
 type editingRequest struct {
 	answers AnswerMap
 	unit    Unit
@@ -476,32 +448,262 @@ func TestDecideTreatsNilAnswersAsAbsent(t *testing.T) {
 	}
 }
 
-type writerEditingAnswers struct {
-	answers AnswerMap
-	writers TrustedWriters
+var requestType = reflect.TypeOf(Request{})
+
+func copyFixture() (Request, Record) {
+	differing := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "gone"}}}, "weekly", true, "r-stale")
+	invalidated := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "f1"}}}, "weekly", true, "r-invalidated")
+	holding := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "f1"}}}, "full-suite", true, "r-holding")
+	req := baseRequest(differing, invalidated, holding)
+	req.Trust = TrustedWriters{"weekly", "full-suite"}
+	req.Invalid = Invalidations{invalidated.ID: {Run: "weekly-9", Reason: "withdrawn under the decision"}}
+	return req, holding
 }
 
-func (w *writerEditingAnswers) Answer(q Question) Answer {
-	w.writers[len(w.writers)-1] = "nobody"
-	return w.answers.Answer(q)
-}
-
-func TestDecideKeepsTheTrustedWritersItWasGiven(t *testing.T) {
+func TestEveryCallerValueIsCopied(t *testing.T) {
 	t.Parallel()
-	stale := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "gone"}}}, "weekly", true, "r-stale")
-	rec := passRecord(holdingReads(), "full-suite", true, "r1")
-	writers := TrustedWriters{"weekly", "full-suite"}
-	req := baseRequest(stale, rec)
-	req.Trust = writers
-	req.Answers = &writerEditingAnswers{answers: AnswerMap{qFile: {Hash: "f1"}, qDecl: {Hash: "d1"}}, writers: writers}
-	dec := Decide(req)
-	if !dec.Reuse || dec.Record == nil || dec.Record.ID != rec.ID {
-		t.Fatalf("a decision whose answers edit the trusted writers gives reuse=%t for %q, want the holding record", dec.Reuse, dec.Reason)
+	fixture, holding := copyFixture()
+	want := Decide(fixture)
+	if !want.Reuse || want.Record == nil || want.Record.ID != holding.ID {
+		t.Fatalf("the fixture decides %s, want it to reuse the holding record %s", decisionText(want), holding.ID)
 	}
-	if got := writers[len(writers)-1]; got != "nobody" {
-		t.Fatalf("the caller's own list of writers reads %q, want the edit its answers made", got)
+	if len(want.Verdicts) != 3 || want.Verdicts[0].Reason != ReasonAnswerDiffers ||
+		want.Verdicts[1].Reason != ReasonInvalidated || want.Verdicts[2].Reason != ReasonReused {
+		t.Fatalf("the fixture decides %s, want a differing record, an invalidated one and the reuse", decisionText(want))
 	}
-	if len(dec.Verdicts) != 2 || dec.Verdicts[0].Reason != ReasonAnswerDiffers || dec.Verdicts[1].Reason != ReasonReused {
-		t.Fatalf("the verdicts are %v, want the stale record refused for a differing answer and the second reused", dec.Verdicts)
+	for i := range requestType.NumField() {
+		field := requestType.Field(i)
+		var passedBy []reflect.Type
+		if !holdsAReference(field.Type, map[reflect.Type]bool{}, &passedBy) {
+			t.Logf("%s holds no reference a caller can change once the decision has it, passing by %v", field.Name, passedBy)
+			continue
+		}
+		t.Run(field.Name, func(t *testing.T) {
+			t.Parallel()
+			early, _ := copyFixture()
+			walk := changeBehind(heldField(&early, i), field.Name)
+			if len(walk.blocked) > 0 {
+				t.Fatalf("the walk cannot change %v, so this subtest cannot show that the decision copies %s", walk.blocked, field.Name)
+			}
+			if walk.changed == 0 {
+				t.Fatalf("nothing behind %s could be changed, so this subtest exercises nothing", field.Name)
+			}
+			for _, path := range walk.empty {
+				t.Logf("the fixture holds nothing behind %s, so this subtest changes nothing there", path)
+			}
+			if blind := Decide(early); reflect.DeepEqual(blind, want) {
+				t.Fatalf("%s changed before the decision still decides %s, so a decision that read the caller's value could not fail this subtest", field.Name, decisionText(blind))
+			}
+			req, _ := copyFixture()
+			midway := &mutatingAnswers{from: req.Answers, target: heldField(&req, i)}
+			req.Answers = midway
+			got := Decide(req)
+			if !midway.mutated {
+				t.Fatalf("the decision asked no question, so nothing changed %s while it ran", field.Name)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("a decision whose answers changed %s while it ran decides %s, want %s, the decision of the request it was given", field.Name, decisionText(got), decisionText(want))
+			}
+		})
 	}
+}
+
+type mutatingAnswers struct {
+	from    Answers
+	target  reflect.Value
+	mutated bool
+}
+
+func (m *mutatingAnswers) Answer(q Question) Answer {
+	answer := m.from.Answer(q)
+	if !m.mutated {
+		m.mutated = true
+		changeBehind(m.target, "")
+	}
+	return answer
+}
+
+func decisionText(dec Decision) string {
+	reused := RecordID("none")
+	if dec.Record != nil {
+		reused = dec.Record.ID
+	}
+	reasons := make([]Reason, 0, len(dec.Verdicts))
+	for _, verdict := range dec.Verdicts {
+		reasons = append(reasons, verdict.Reason)
+	}
+	return fmt.Sprintf("reuse=%t for %q, the record %s and the verdicts %v", dec.Reuse, dec.Reason, reused, reasons)
+}
+
+func heldField(req *Request, i int) reflect.Value {
+	field := open(reflect.ValueOf(req).Elem().Field(i))
+	held := reflect.New(field.Type()).Elem()
+	held.Set(field)
+	return held
+}
+
+var unchangeableOnceMade = map[reflect.Type]bool{reflect.TypeFor[time.Location](): true}
+
+func holdsAReference(t reflect.Type, seen map[reflect.Type]bool, passedBy *[]reflect.Type) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch t.Kind() {
+	case reflect.Pointer:
+		if unchangeableOnceMade[t.Elem()] {
+			*passedBy = append(*passedBy, t)
+			return false
+		}
+		return true
+	case reflect.Slice, reflect.Map, reflect.Interface, reflect.Func, reflect.Chan, reflect.UnsafePointer:
+		return true
+	case reflect.Array:
+		return holdsAReference(t.Elem(), seen, passedBy)
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if holdsAReference(t.Field(i).Type, seen, passedBy) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type changeWalk struct {
+	changed int
+	empty   []string
+	blocked []string
+	seen    map[walked]bool
+}
+
+type walked struct {
+	at  unsafe.Pointer
+	typ reflect.Type
+}
+
+func changeBehind(v reflect.Value, path string) *changeWalk {
+	w := &changeWalk{seen: map[walked]bool{}}
+	w.through(v, path)
+	return w
+}
+
+func (w *changeWalk) first(v reflect.Value) bool {
+	key := walked{at: v.UnsafePointer(), typ: v.Type()}
+	if w.seen[key] {
+		return false
+	}
+	w.seen[key] = true
+	return true
+}
+
+func (w *changeWalk) through(v reflect.Value, path string) {
+	v = open(v)
+	switch v.Kind() {
+	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
+		w.blocked = append(w.blocked, path)
+	case reflect.Interface:
+		if v.IsNil() {
+			w.empty = append(w.empty, path)
+			return
+		}
+		w.through(v.Elem(), path)
+	case reflect.Pointer:
+		if v.IsNil() {
+			w.empty = append(w.empty, path)
+			return
+		}
+		if !unchangeableOnceMade[v.Type().Elem()] && w.first(v) {
+			w.behind(v.Elem(), "*"+path)
+		}
+	case reflect.Slice:
+		if v.Len() == 0 {
+			w.empty = append(w.empty, path)
+			return
+		}
+		if !w.first(v) {
+			return
+		}
+		for i := range v.Len() {
+			w.behind(v.Index(i), fmt.Sprintf("%s[%d]", path, i))
+		}
+	case reflect.Map:
+		if v.Len() == 0 {
+			w.empty = append(w.empty, path)
+			return
+		}
+		if !v.CanInterface() {
+			w.blocked = append(w.blocked, path)
+			return
+		}
+		if !w.first(v) {
+			return
+		}
+		keys := v.MapKeys()
+		for _, key := range keys {
+			w.through(key, fmt.Sprintf("%s key %v", path, key))
+			w.through(v.MapIndex(key), fmt.Sprintf("%s[%v]", path, key))
+		}
+		for _, key := range keys {
+			v.SetMapIndex(key, reflect.Value{})
+			w.changed++
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			w.through(v.Field(i), path+"."+v.Type().Field(i).Name)
+		}
+	case reflect.Array:
+		for i := range v.Len() {
+			w.through(v.Index(i), fmt.Sprintf("%s[%d]", path, i))
+		}
+	}
+}
+
+func (w *changeWalk) behind(v reflect.Value, path string) {
+	v = open(v)
+	switch v.Kind() {
+	case reflect.Struct:
+		for i := range v.NumField() {
+			w.behind(v.Field(i), path+"."+v.Type().Field(i).Name)
+		}
+	case reflect.Array:
+		for i := range v.Len() {
+			w.behind(v.Index(i), fmt.Sprintf("%s[%d]", path, i))
+		}
+	case reflect.Bool, reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
+		if !v.CanSet() {
+			w.blocked = append(w.blocked, path)
+			return
+		}
+		change(v)
+		w.changed++
+	default:
+		w.through(v, path)
+	}
+}
+
+func change(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Bool:
+		v.SetBool(!v.Bool())
+	case reflect.String:
+		v.SetString(v.String() + "~")
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(v.Int() ^ 1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		v.SetUint(v.Uint() ^ 1)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(v.Float() + 1)
+	case reflect.Complex64, reflect.Complex128:
+		v.SetComplex(v.Complex() + 1)
+	}
+}
+
+func open(v reflect.Value) reflect.Value {
+	if v.CanInterface() || !v.CanAddr() {
+		return v
+	}
+	return reflect.NewAt(v.Type(), v.Addr().UnsafePointer()).Elem()
 }
