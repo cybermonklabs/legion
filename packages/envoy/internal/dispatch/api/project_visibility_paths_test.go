@@ -297,10 +297,6 @@ func aRepairPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 	what := "B's " + request.Method + " " + request.URL.String() + ", with B's floor for PRIV a minute past the database clock"
 	sent := testwait.Now()
 	answered := startResultRequest(b, request)
-	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 2: B's raise of PRIV's row", answered); ok {
-		t.Fatalf("step 2: %s answered %d (%.400s) before its raise waited on PRIV's owner lock, which the test holds",
-			what, early.Code, early.Body.String())
-	}
 	f.wantRefusedPastTheWait(t, answered, sent, deploymentRepairStatement, what, "the test holds PRIV's owner lock", rows)
 	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
 		t.Errorf("step 2: PRIV's state row is %+v after %s, want %+v: a refused read raises nothing", after, what, state)
@@ -320,7 +316,7 @@ func aRepairLeavesALaterWriteItsLockWait(t *testing.T) {
 	})
 	floor := f.floorAboveTheClock(t, served, "PRIV")
 	read := visibilityAnswerPathNamed(t, "access")
-	if answer, ok := f.answerAlone(t, "step 2: B's read on its one connection, with B's floor for PRIV a minute past the database clock", b, read, "PRIV"); ok {
+	if answer, ok := f.answerSentAgain(t, b, read, "step 2: B's read on its one connection, with B's floor for PRIV a minute past the database clock", "PRIV's owner lock is free"); ok {
 		wantAbove(t, "step 2", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
 	}
 

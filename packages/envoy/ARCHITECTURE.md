@@ -41,12 +41,14 @@ The three share one module, which pins their dependency versions, and one image;
 - A project's visibility revision, kept with its closing mark in `access`'s table `project_visibility_states`, one row for each project, only rises, also across a restore of the database.
   The database's triggers raise it at every write of a visibility or a closing mark, whoever writes it; each process raises every project's at its start, before it answers any; and no process answers one below the highest it answered for that project before the request's read.
   The start raise's waiting window is one second for the process, counted from when the raise begins; after it, each request is refused at once until the raise succeeds.
-  A read repairing a restored row bounds its owner-lock statement and state-update statement to 500 milliseconds each with PostgreSQL's `statement_timeout`, restores the prior timeout, and reads the answer in that same transaction.
-  These added waits must end before Cipher's shortest membership read, 1.5 seconds, or Cipher would treat its own timeout as an outage and serve an older kept answer.
-  A Cipher read over several projects held at once can still accumulate these waits; a timeout caused by other Dispatch work keeps Cipher's existing outage policy.
-  Every new inability to serve a visibility revision is 503 `VISIBILITY_NOT_READY`: an unfinished or stopped start raise, a missing state row, or any failure of the read's repair transaction other than a missing project or the request's own end.
+  A visibility read takes a repair deadline one second after it begins, before its start-raise wait; the first database read runs without that deadline so ordinary database failures keep Cipher's outage policy.
+  A read repairing a restored row uses the remaining time from acquiring its connection through commit, bounds its owner-lock statement and state-update statement to 500 milliseconds each with PostgreSQL's `statement_timeout`, restores the prior timeout, and reads the answer in that same transaction.
+  The repair must end before Cipher's shortest membership read, 1.5 seconds, or Cipher would treat its own timeout as an outage and serve an older kept answer.
+  A Cipher read over several projects held at once can still accumulate these waits; a timeout caused by other Dispatch work keeps Cipher's outage policy.
+  An unfinished or stopped start raise, a missing state row on a read or an access write that does not set visibility, and any failure of the read's repair transaction other than a missing project or the request's own end are 503 `VISIBILITY_NOT_READY`.
   Cipher serves no kept membership answer for that refusal.
-  The read before a repair keeps ordinary database failures under the existing outage policy; faults other than an expired wait are logged with the project.
+  A visibility write restores a missing state row with closing false.
+  Repair faults other than an expired wait are logged with the project.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

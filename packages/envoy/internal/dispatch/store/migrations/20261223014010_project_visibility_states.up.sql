@@ -31,14 +31,12 @@ create function projects_visibility_written() returns trigger language plpgsql a
 declare
   closing_after boolean;
 begin
-  update project_visibility_states
-  set visibility_revision = next_visibility_revision(visibility_revision, 0),
-    closing = closing and new.visibility <> 'public'
-  where project_key = new.key
-  returning closing into closing_after;
-  if not found then
-    raise exception 'project % has no visibility state row', new.key;
-  end if;
+  insert into project_visibility_states as state (project_key, visibility_revision)
+  values (new.key, next_visibility_revision(0, 0))
+  on conflict (project_key) do update
+  set visibility_revision = next_visibility_revision(state.visibility_revision, 0),
+    closing = state.closing and new.visibility <> 'public'
+  returning state.closing into closing_after;
   if closing_after and new.visibility = 'private' then
     raise exception 'project % is closing, so it stays public until its closing ends', new.key
       using errcode = 'check_violation', constraint = 'project_visibility_states_closing_public';

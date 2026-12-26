@@ -38,6 +38,8 @@ func TestProjectVisibilityFields(t *testing.T) {
 		{"answers_carry_the_revision_and_the_stored_closing_mark", answersCarryTheRevisionAndTheStoredClosingMark},
 		{"every_visibility_write_raises_the_revision", everyVisibilityWriteRaisesTheRevision},
 		{"a_write_of_public_ends_the_closing", aWriteOfPublicEndsTheClosing},
+		{"a_write_of_public_restores_a_missing_state_row", aWriteOfPublicRestoresAMissingStateRow},
+		{"a_plain_visibility_write_restores_a_missing_state_row", aPlainVisibilityWriteRestoresAMissingStateRow},
 		{"restore_before_a_write_of_public", restoreBeforeAWriteOfPublic},
 		{"restore_before_a_write_of_private", restoreBeforeAWriteOfPrivate},
 		{"restore_of_a_closing_project", restoreOfAClosingProject},
@@ -94,6 +96,7 @@ func answersCarryTheRevisionAndTheStoredClosingMark(t *testing.T) {
 func everyVisibilityWriteRaisesTheRevision(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "PUB")
+	setVisibilityRevision(t, f.database, "PUB", storetest.ClockMicros(t, f.database)+60_000_000)
 	highest := map[string]int64{"PUB": highestOf(0, f.answersOf(t, f.handler, "PUB")...)}
 	for _, write := range []struct {
 		name  string
@@ -136,6 +139,10 @@ func everyVisibilityWriteRaisesTheRevision(t *testing.T) {
 	} {
 		before := highest[write.key]
 		clock := write.write(write.name)
+		if state := storetest.VisibilityStateOf(t, f.database, write.key); state.Revision <= max(clock, before) {
+			t.Errorf("%s: the stored revision is %d, want above the prior revision %d and database clock %d",
+				write.name, state.Revision, before, clock)
+		}
 		answers := f.answersOf(t, f.handler, write.key)
 		wantAbove(t, write.name, answers, clock, "the database clock read before the write")
 		wantAbove(t, write.name, answers, before, "the highest revision "+write.key+" answered before the write")
@@ -155,6 +162,92 @@ func aWriteOfPublicEndsTheClosing(t *testing.T) {
 	wantAbove(t, "after the write of public", answers, before, "the highest revision CLOSE answered before the write")
 	if state := storetest.VisibilityStateOf(t, f.database, "CLOSE"); state.ClosingSince != nil {
 		t.Errorf("CLOSE's state row after the write of public holds %s, want closing_since null", state)
+	}
+}
+
+func aWriteOfPublicRestoresAMissingStateRow(t *testing.T) {
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(strings.TrimPrefix(version, "/api/"), func(t *testing.T) {
+			f := newPathFixture(t)
+			setVisibilityRevision(t, f.database, "PRIV", storetest.ClockMicros(t, f.database)+60_000_000)
+			floor := highestOf(0, f.answersOf(t, f.handler, "PRIV")...)
+			f.dropStateRow(t, "PRIV")
+			before := f.accessRowsAndChanges(t, "PRIV")
+			target := version + "/projects/PRIV/access"
+			requests := []*http.Request{
+				newDispatchRequest(t, http.MethodGet, target, nil, accessOwner),
+				newDispatchRequest(t, http.MethodPut, target+"/persons/"+accessFull, nil, accessOwner),
+				newDispatchRequest(t, http.MethodDelete, target+"/persons/"+accessRestricted, nil, accessOwner),
+				newDispatchRequest(t, http.MethodPut, target, map[string]any{"owner": accessFull}, accessOwner),
+			}
+			for _, query := range []string{"?person=" + accessFull, ""} {
+				requests = append(requests, f.accountRequest(version+"/projects/PRIV/membership"+query))
+			}
+			for _, request := range requests {
+				response := httptest.NewRecorder()
+				f.handler.ServeHTTP(response, request)
+				wantAccess(t, request.Method+" "+request.URL.String()+" with no state row", response,
+					http.StatusServiceUnavailable, apicode.VisibilityNotReady)
+			}
+			if after := f.accessRowsAndChanges(t, "PRIV"); after != before {
+				t.Errorf("the refused requests left %s, want %s", after, before)
+			}
+			if after := f.served.revisions.Floor("PRIV"); after != floor {
+				t.Errorf("the refused requests left the served floor at %d, want %d", after, floor)
+			}
+			var owner string
+			var stated bool
+			if err := f.database.Pool.QueryRow(context.Background(), `
+				select coalesce(owner, ''), exists (select 1 from project_visibility_states where project_key = $1)
+				from projects where key = $1
+			`, "PRIV").Scan(&owner, &stated); err != nil {
+				t.Fatalf("read PRIV after the refused requests: %v", err)
+			}
+			if owner != accessOwner || stated {
+				t.Fatalf("the refused requests left owner %q and state row present %t, want owner %q and no state row",
+					owner, stated, accessOwner)
+			}
+
+			answer, ok := visibilityAnswerOf(t, "PUT "+target+" public with no state row",
+				f.send(t, http.MethodPut, target, map[string]any{"visibility": model.ProjectPublic}, accessOwner))
+			if !ok {
+				return
+			}
+			answers := []visibilityFieldsAnswer{answer}
+			wantAbove(t, "the write of public", answers, floor, "the revision served before the state row was deleted")
+			wantVisibility(t, "the write of public", answers, model.ProjectPublic)
+			wantClosing(t, "the write of public", answers, false)
+			state := storetest.VisibilityStateOf(t, f.database, "PRIV")
+			if state.Closing || state.ClosingSince != nil || state.Revision != answer.VisibilityRevision {
+				t.Errorf("the restored state row holds %s, want not closing, closing_since null and the answered revision %d",
+					state, answer.VisibilityRevision)
+			}
+		})
+	}
+}
+
+func aPlainVisibilityWriteRestoresAMissingStateRow(t *testing.T) {
+	for _, visibility := range []string{model.ProjectPublic, model.ProjectPrivate} {
+		t.Run(visibility, func(t *testing.T) {
+			f := newVisibilityFieldsFixture(t)
+			f.project(t, "PUB")
+			markClosing(t, f.database, "PUB")
+			f.dropStateRow(t, "PUB")
+			clock := storetest.ClockMicros(t, f.database)
+			tag, err := f.database.Pool.Exec(context.Background(), `update projects set visibility = $2 where key = $1`, "PUB", visibility)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("write %s with plain SQL and no state row: %d rows (%v), want one", visibility, tag.RowsAffected(), err)
+			}
+			state := storetest.VisibilityStateOf(t, f.database, "PUB")
+			if state.Closing || state.ClosingSince != nil || state.Revision <= clock {
+				t.Errorf("the restored state row holds %s, want not closing, closing_since null and revision above %d",
+					state, clock)
+			}
+			answers := f.answersOf(t, f.handler, "PUB")
+			wantStored(t, "after the plain SQL write", f.database, "PUB", answers)
+			wantVisibility(t, "after the plain SQL write", answers, visibility)
+			wantClosing(t, "after the plain SQL write", answers, false)
+		})
 	}
 }
 
@@ -342,9 +435,17 @@ func aRefusedOrRolledBackVisibilityWriteChangesNothing(t *testing.T) {
 		for _, answer := range f.answersOf(t, f.handler, "CLOSE") {
 			answersBefore[answer.what] = answer
 		}
+		changesBefore := f.accessRowsAndChanges(t, "CLOSE")
+		floorBefore := f.served.revisions.Floor("CLOSE")
 		step.act(step.name)
 		if stateAfter := storetest.VisibilityStateOf(t, f.database, "CLOSE"); !stateAfter.Equal(stateBefore) {
 			t.Errorf("%s: CLOSE's state row holds %s, want it as it was: %s", step.name, stateAfter, stateBefore)
+		}
+		if after := f.accessRowsAndChanges(t, "CLOSE"); after != changesBefore {
+			t.Errorf("%s: CLOSE's list and access changes are %s, want %s", step.name, after, changesBefore)
+		}
+		if after := f.served.revisions.Floor("CLOSE"); after != floorBefore {
+			t.Errorf("%s: CLOSE's served floor is %d, want %d", step.name, after, floorBefore)
 		}
 		for _, answer := range f.answersOf(t, f.handler, "CLOSE") {
 			if was, ok := answersBefore[answer.what]; ok && (answer.Closing != was.Closing || answer.VisibilityRevision != was.VisibilityRevision) {
@@ -801,6 +902,23 @@ func wantStored(t *testing.T, step string, database *store.Store, key string, an
 			t.Errorf("%s: %s answered closing %t, revision %d; %s's state row holds %s", step, answer.what,
 				answer.Closing, answer.VisibilityRevision, key, state)
 		}
+	}
+}
+
+func (f visibilityFieldsFixture) dropStateRow(t *testing.T, key string) {
+	t.Helper()
+	ctx := context.Background()
+	var deleted int64
+	err := pgx.BeginFunc(ctx, f.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `delete from project_visibility_states where project_key = $1`, key)
+		deleted = tag.RowsAffected()
+		return err
+	})
+	if err != nil || deleted != 1 {
+		t.Fatalf("delete %s's state row: %d rows (%v), want one", key, deleted, err)
 	}
 }
 

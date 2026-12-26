@@ -45,7 +45,7 @@ func (s *server) startServedRevisions() {
 			if s.lifetime.Err() != nil {
 				return
 			}
-			s.log().Error("dispatch: the start raise of every project's visibility revision failed; until it succeeds, requests that answer a project's visibility revision are refused 503 VISIBILITY_NOT_READY after startup_wait from the process's start",
+			s.log().Error("dispatch: the start raise of every project's visibility revision failed; until it succeeds, requests that answer a project's visibility revision are refused 503 VISIBILITY_NOT_READY after startup_wait from the raise's start",
 				"retry_in", startRaiseRetry, "startup_wait", wait, "error", err)
 			if polls.Sleep(s.lifetime, startRaiseRetry) != nil {
 				return

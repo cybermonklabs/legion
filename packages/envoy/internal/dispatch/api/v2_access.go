@@ -27,9 +27,12 @@ var (
 )
 
 var visibilityNotReadyNote = fmt.Sprintf("While this process's start raise is unfinished, requests wait only until %s after that raise began; "+
-	"later requests are refused at once. A read that repairs a restored visibility revision bounds its owner-lock and state-update "+
-	"statements to half that window each, and reads its answer in the same transaction. An unfinished start raise, a missing visibility "+
-	"state row, or a failed repair is 503 VISIBILITY_NOT_READY with Retry-After: %d; a refused write writes nothing.", secondsDescription(startRaiseWait), startRaiseRetryAfter)
+	"later requests are refused at once. A read takes a repair deadline %s after it begins, but its first database read runs without that "+
+	"deadline. A repair uses the remaining time from acquiring its connection through commit, bounds its owner-lock and state-update "+
+	"statements to half that window each, and reads its answer in the same transaction. An unfinished or stopped start raise, a missing "+
+	"visibility-state row on a read or an access write that does not set visibility, or a failed repair is 503 VISIBILITY_NOT_READY with "+
+	"Retry-After: %d; a refused write writes nothing. A visibility write restores a missing state row.", secondsDescription(startRaiseWait),
+	secondsDescription(startRaiseWait), startRaiseRetryAfter)
 
 func projectAccessWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, accessNotOwnedRefusal, accessInputRefusal, visibilityNotReadyRefusal}, more...)

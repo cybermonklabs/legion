@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const visibilityCipherGroup = "approvers@example.com"
@@ -131,9 +132,24 @@ func TestCipherKeepsNoVisibleAnswerForDispatchVisibilityRefusals(t *testing.T) {
 				f.wantFaultLogged(t)
 			}
 			release()
-			answer, err := f.client.Access(projectaccess.Fresh(t.Context()), privateTestProject, contractOther)
-			if err != nil || answer.Visible || answer.Visibility != "private" {
-				t.Errorf("membership once Dispatch can answer = %+v, %v; want the removed person hidden from the private project", answer, err)
+			answer := testwait.Until(t, "Dispatch answers membership after the visibility fault is released", func() (projectaccess.Answer, bool) {
+				before := f.reads.count()
+				answer, err := f.client.Access(projectaccess.Fresh(t.Context()), privateTestProject, contractOther)
+				if err == nil {
+					return answer, true
+				}
+				reads := f.reads.since(before)
+				if len(reads) != 0 {
+					last := reads[len(reads)-1]
+					if last.status == http.StatusServiceUnavailable && last.code == "VISIBILITY_NOT_READY" {
+						return projectaccess.Answer{}, false
+					}
+				}
+				t.Fatalf("membership once Dispatch can answer = %v, want an answer or a retryable visibility refusal", err)
+				return projectaccess.Answer{}, true
+			})
+			if answer.Visible || answer.Visibility != "private" {
+				t.Errorf("membership once Dispatch can answer = %+v; want the removed person hidden from the private project", answer)
 			}
 		})
 	}
@@ -394,7 +410,7 @@ type visibilityCipherReads struct {
 }
 
 func (p *visibilityCipherReads) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !strings.HasSuffix(r.URL.Path, "/membership") || r.URL.Query().Get("person") != contractOther {
+	if !strings.HasSuffix(r.URL.Path, "/membership") {
 		return p.RoundTripper.RoundTrip(r)
 	}
 	deadline, _ := r.Context().Deadline()
