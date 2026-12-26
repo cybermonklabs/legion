@@ -30,8 +30,6 @@ const (
 	startupKey = "a-startup"
 )
 
-// decl is one declaration of a fixture package: the hash of its own syntax, which the running
-// binary writes in its package line, and the content key the answers of the commit give it.
 type decl struct{ name, syntax, answer string }
 
 var (
@@ -41,8 +39,6 @@ var (
 	setup   = decl{runPath + ".init#run.go#0", "h-init", "a-init"}
 )
 
-// read is the read a run that had the answers of its commit makes of the declaration, and
-// syntaxRead the one a run given no answers file makes.
 func (d decl) read() reuse.Read {
 	return reuse.Read{Question: reuse.Question{Kind: answers.DeclKind, Name: d.name}, Answer: reuse.Answer{Hash: d.answer}}
 }
@@ -51,8 +47,6 @@ func (d decl) syntaxRead() reuse.Read {
 	return reuse.Read{Question: reuse.Question{Kind: SyntaxKind, Name: d.name}, Answer: reuse.Answer{Hash: d.syntax}}
 }
 
-// answered are the reads of a record of a run that had the answers of its commit: one for each
-// declaration its test marked, and then the two that every test of the binary makes.
 func answered(decls ...decl) []reuse.Read {
 	reads := make([]reuse.Read, 0, len(decls)+2)
 	for _, d := range decls {
@@ -63,7 +57,6 @@ func answered(decls ...decl) []reuse.Read {
 		reuse.Read{Question: reuse.Question{Kind: answers.StartupKind, Name: target}, Answer: reuse.Answer{Hash: startupKey}})
 }
 
-// answersOfCommit is the file testkeys writes for the commit, answering those declarations.
 func answersOfCommit(decls ...decl) *answers.File {
 	file := &answers.File{
 		Format: answers.Format, Commit: commit, Target: target, Binary: binaryName,
@@ -93,7 +86,6 @@ func pkgJSON(t *testing.T, base int, path string, decls ...decl) string {
 	return rawJSON(t, pkgFields(base, path, decls))
 }
 
-// holesJSON is the line of a package some of whose declarations carry no mark.
 func holesJSON(t *testing.T, base int, path string, skipped int, decls ...decl) string {
 	t.Helper()
 	fields := pkgFields(base, path, decls)
@@ -118,7 +110,6 @@ func testJSONOf(t *testing.T, pkg, name, result string, ids ...uint64) string {
 	return partsJSON(t, pkg, parts, result, ids...)
 }
 
-// partsJSON is a test line that names its test by its parts, as a run writes it.
 func partsJSON(t *testing.T, pkg string, parts []string, result string, ids ...uint64) string {
 	t.Helper()
 	return rawJSON(t, map[string]any{"kind": "test", "parts": parts, "package": pkg, "result": result, "ids": encodeIDs(ids...)})
@@ -169,8 +160,6 @@ func convertWith(t *testing.T, opts Options, missing []string, paths ...string) 
 	return store, notes.String(), err
 }
 
-// converted is a run that had the answers of its commit and whose converter has no question class
-// left open, which is where a complete record is possible.
 func converted(t *testing.T, wantNotes string, paths ...string) reuse.Store {
 	t.Helper()
 	store, notes, err := convertWith(t, options(), nil, paths...)
@@ -292,8 +281,6 @@ func TestAFaultOfOneTestLineLeavesItsRecordAloneIncomplete(t *testing.T) {
 		"a mark that does not rise":    {falling, pkgPath, "holds marks that do not decode (mark 2 does not rise from 0)", []decl{combine, readAll}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// Every real run has marks that no record held, so the fixture has them too: a guard
-			// over the test's own marks and the file's together could not fail without them.
 			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), tc.line, testJSON(t, "TestBar", "pass", 2), unattributedJSON(t, 1))
 			store := converted(t, path+": TestFoo "+tc.cause+", so its record is incomplete\n", path)
 			wantRecord(t, store, unitIn(tc.pkg, "TestFoo"), false, answered(tc.reads...)...)
@@ -512,7 +499,6 @@ func TestARawFileOfADirectoryThatCannotBeReadIsNamed(t *testing.T) {
 	}
 }
 
-// refusing is a store that takes no record of one unit.
 type refusing struct {
 	reuse.Store
 	unit reuse.Unit

@@ -12,11 +12,15 @@ go_library(
 go_test(
     name = "recordfixture_test",
     size = "small",
-    srcs = ["fixture_test.go"],
+    srcs = [
+        "embedding_test.go",
+        "fixture_test.go",
+    ],
     deadline = 60,  # keep
     embed = [":recordfixture"],
     record = True,  # keep
     shards = 2,  # keep
+    deps = ["//tools/recordfixture/embedding"],
 )
 
 go_test_part(

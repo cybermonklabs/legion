@@ -11,11 +11,8 @@ import (
 	"time"
 )
 
-// herePath is the path the runtime names the functions of this file under.
 const herePath = "github.com/sjawhar/legion/tools/reusego/rechook"
 
-// here registers the functions of this file that a goroutine of a test below runs, as the
-// rewritten form of this file would, but for unnamed, which stands for code no table names.
 func here(t *testing.T) *Pkg {
 	t.Helper()
 	decls := []string{
@@ -43,13 +40,10 @@ func here(t *testing.T) *Pkg {
 	return p
 }
 
-// markHere marks a declaration of this file by its name.
 func markHere(p *Pkg, name string) {
 	p.F(slices.Index(p.decls, herePath+"."+name))
 }
 
-// shared are the names of p's declarations that count for every test of the file, but for TestMain,
-// which the main goroutine waits in while any test runs.
 func shared(t *testing.T, p *Pkg, lines []map[string]any) []string {
 	t.Helper()
 	var names []string
@@ -67,7 +61,6 @@ func shared(t *testing.T, p *Pkg, lines []map[string]any) []string {
 	return names
 }
 
-// worker is a goroutine that a test started. It says when it runs its loop, and leaves on stop.
 type worker struct {
 	p       *Pkg
 	running chan struct{}
@@ -112,8 +105,6 @@ func literal(w *worker) {
 	}()
 }
 
-// dropLabel loses the label of its test and stays, as a goroutine that calls pprof.Do with another
-// context does, so that nothing of the goroutine says which test started it.
 func dropLabel(w *worker) {
 	markHere(w.p, "dropLabel")
 	pprof.SetGoroutineLabels(context.Background())
@@ -121,7 +112,6 @@ func dropLabel(w *worker) {
 	<-w.stop
 }
 
-// unnamed is code of a package variable, which no table names.
 var unnamed = func(w *worker) {
 	close(w.running)
 	<-w.stop
@@ -157,7 +147,6 @@ func TestWhatAWorkerStillRunsAsItsTestEndsCountsForEveryTest(t *testing.T) {
 	}
 }
 
-// runs runs a goroutine that enters a declaration and leaves it, and returns once it has.
 func runs(p *Pkg) {
 	left := make(chan struct{})
 	go func() {

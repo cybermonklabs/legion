@@ -7,6 +7,10 @@
 // becomes one record: its unit is the test, each question names a declaration the test marked, and
 // each answer is the hash the package line gives that declaration.
 //
+// A unit is named by the target, the package the test belongs to, and one part for each test above
+// it with its own last. The parts come from the run, which knows where each subtest sits, so a
+// subtest whose own name holds a slash is not the test a nesting of that name would be.
+//
 // The answers of a run come from one of two places. A run given no answers file is answered by
 // the binary itself, which can hash only each declaration's own syntax: that hash stays as it is
 // when a constant, a type or a struct field the declaration refers to moves, so no such record
@@ -18,8 +22,13 @@
 // Missing names what a Go test can use and no answer of this converter yet covers, and holds a
 // record incomplete while it names anything. A record that misses something of its own is
 // incomplete too: where its raw file was not read whole, a mark names no declaration of a package
-// line, the test line names no package, or the run holds two test lines of the test. The notes
-// name each such cause; they do not repeat what every record of the run misses alike.
+// line, the test line names no package, the test marked no declaration of its own, or the run holds
+// two test lines of the test. The notes name each such cause; they do not repeat what every record of
+// the run misses alike, and they quote nothing a raw file holds but the names of tests and
+// declarations, because they go to the log of a public run.
+//
+// A test that skipped itself ended as neither a pass, because its body did not run to its end, nor
+// a failure, and the core has no kind for it. Its record holds the value skip and is incomplete.
 //
 // A result is only as good as the end of the run that gave it. A test line's result is what
 // t.Failed() says as the test's record closes, and a body that panics or calls runtime.Goexit is
@@ -66,23 +75,21 @@ const SyntaxKind = "go-decl-syntax"
 // a wrong skip through. The trace of a run closes these four.
 var Missing = []string{"file", "env", "service", "process"}
 
-// Options say which run wrote the raw files, and who writes the records.
+// Options say which run wrote the raw files, and who writes the records. Target is the Bazel label
+// of the test target, the first part of every unit name. Run names the run, and Commit is the
+// commit it was made at. Writer names what writes the records, which a decision trusts or does not.
+// Shard is the shard of the target that ran, counted from 1, and 0 where it has none: the run of a
+// record names it and its unit never does, because a test moves between shards. Exit is the exit
+// status of the test binary, and anything but 0 leaves every record incomplete.
+// Answers are the answers of the run's commit, or nil where the run was given none: they answer each
+// declaration a test marked, and say what the binary ran before any test.
 type Options struct {
-	// Target is the Bazel label of the test target, the first part of every unit name.
-	Target string
-	// Run names the run.
-	Run string
-	// Commit is the commit the run was made at.
-	Commit string
-	// Writer names what writes the records, which a decision trusts or does not.
-	Writer string
-	// Shard is the shard of the target that ran, counted from 1, and 0 where it has none. A shard
-	// is named in the run of the record, never in its unit, because a test moves between shards.
-	Shard int
-	// Exit is the exit status of the test binary. Anything but 0 leaves every record incomplete.
-	Exit int
-	// Answers are the answers of the run's commit, or nil where the run was given none. They
-	// answer each declaration a test marked, and say what the binary ran before any test.
+	Target  string
+	Run     string
+	Commit  string
+	Writer  string
+	Shard   int
+	Exit    int
 	Answers *answers.File
 }
 
@@ -191,10 +198,6 @@ func expand(paths []string) ([]string, []error) {
 	return expanded, failures
 }
 
-// unitOf is the unit of a test line: the target, the package the test belongs to, and one part for
-// each test above it with its own last. The parts come from the run, which knows where each
-// subtest sits, so a subtest whose own name holds a slash is not the test a nesting of that name
-// would be.
 func unitOf(target string, line testLine) reuse.Unit {
 	return reuse.Unit{Kind: reuse.UnitTest, Name: append([]string{target, line.test.pkg}, line.parts...)}
 }
