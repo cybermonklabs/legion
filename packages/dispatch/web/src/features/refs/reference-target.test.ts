@@ -1067,13 +1067,14 @@ test("a mounted target follows issue, document, agent artifact and message route
     id === "m-2" ? oldMessage.promise : Promise.resolve(message)
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const initialProps: { route: DispatchReferenceRoute | undefined } = { route: undefined };
   const hook = renderHook(
     ({ route }: { route: DispatchReferenceRoute | undefined }) => ({
       href: useReferenceHref(route),
       target: useReferenceTarget(route, { text: false }),
     }),
     {
-      initialProps: { route: undefined },
+      initialProps,
       wrapper: ({ children }: { children: ReactNode }) =>
         createElement(QueryClientProvider, { client }, children),
     }
