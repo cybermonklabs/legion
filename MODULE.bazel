@@ -157,6 +157,11 @@ go_deps.gazelle_override(
 )
 go_deps.module_override(
     patch_strip = 1,
+    patches = ["//patches:onepassword-sdk-go-linux-cgo-linkopts.patch"],
+    path = "github.com/1password/onepassword-sdk-go",
+)
+go_deps.module_override(
+    patch_strip = 1,
     patches = ["//patches:pg_query_go-parser-headers.patch"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
