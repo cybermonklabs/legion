@@ -11,6 +11,7 @@ import { readFailedLine, useFileBytes } from "./useFileBytes";
 import { artifactVersionUrl } from "./version-address";
 
 const FileText = lazy(() => import("./FileText").then((module) => ({ default: module.FileText })));
+const PdfView = lazy(() => import("./PdfView").then((module) => ({ default: module.PdfView })));
 
 const PICTURE_TYPE: ReadonlyMap<string, string> = new Map([
   ["bmp", "image/bmp"],
@@ -87,6 +88,12 @@ export function FileView({
         />
       ) : (
         <TypedPicture artifact={artifact} version={version} />
+      );
+    case "pdf":
+      return (
+        <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
+          <PdfView key={`${artifact.id}:${version.number}`} artifact={artifact} version={version} />
+        </Suspense>
       );
     case "text":
     case "json":

@@ -1,6 +1,10 @@
 /** @stack real: synthetic PDF pages render with a selectable text layer. */
-import { createIssue, createProject } from "./api";
+import { readFile } from "node:fs/promises";
+import type { ArtifactUploadResponse } from "../web/src/api/types";
+import { setLiveSessions } from "./agents";
+import { createIssue, createProject, dashboardOrigin, uploadAgentFile } from "./api";
 import { filePage, uploadFixture } from "./file-kinds";
+import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
@@ -57,5 +61,42 @@ test("a truncated PDF shows the read error without a page @firefox @webkit", asy
       view.getByText("Dispatch could not read this PDF.", { exact: true })
     ).toBeVisible();
     await expect(view.locator("[data-pdf-page]")).toHaveCount(0);
+  });
+});
+
+// Each engine loads PDF versions on all three file-page surfaces.
+// SLOW(>=2s): uploads and opens the file on issue, project and agent pages.
+test("PDF pages follow the surface and selected version @firefox @webkit", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "PDF surfaces" });
+  const file = await uploadFixture(issue.key, "report.pdf");
+  await uploadFixture(issue.key, "truncated.pdf", {}, "report.pdf");
+  const session = sessionIds.planner;
+  await setLiveSessions([{ session_id: session, title: "Planner" }]);
+  const bytes = await readFile(new URL("./fixtures/file-kinds/report.pdf", import.meta.url));
+  const agent = await uploadAgentFile(session, {
+    name: "report.pdf",
+    contentType: "application/pdf",
+    bytes: new Uint8Array(bytes),
+  });
+  await withAlice(browser, async (page) => {
+    await page.goto(filePage(issue.key, file.slug));
+    await expect(page.getByText("Dispatch could not read this PDF.", { exact: true })).toBeVisible();
+    await page.getByLabel("Version", { exact: true }).click();
+    await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+    await expect(page.locator(".textLayer").getByText("first page marker", { exact: true })).toBeVisible();
+    const project = await page.request.post("/api/v1/projects/CORE/artifacts", {
+      headers: { Origin: dashboardOrigin },
+      multipart: {
+        name: "report.pdf",
+        file: { name: "report.pdf", mimeType: "application/pdf", buffer: bytes },
+      },
+    });
+    expect(project.status()).toBe(201);
+    const projectFile = ((await project.json()) as ArtifactUploadResponse).artifact;
+    await page.goto(`/projects/CORE/documents/${projectFile.slug}`);
+    await expect(page.locator(".textLayer").getByText("first page marker", { exact: true })).toBeVisible();
+    await page.goto(`/agents/${session}/artifacts/${agent.artifact.slug}`);
+    await expect(page.locator(".textLayer").getByText("first page marker", { exact: true })).toBeVisible();
   });
 });

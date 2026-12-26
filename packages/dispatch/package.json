@@ -90,6 +90,7 @@
     "micromark-extension-gfm-task-list-item": "2.1.0",
     "micromark-util-classify-character": "^2.0.1",
     "micromark-util-symbol": "^2.0.1",
+    "pdfjs-dist": "6.5.438",
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-router-dom": "^6",

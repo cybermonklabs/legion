@@ -201,6 +201,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    layers: ["scan"],
+    name: "issue-file-pdf",
+    path: (seed) => `/issues/${seed.issue}/artifacts/report-pdf`,
+    pattern: "/issues/:key/*",
+    ready: (page) => [page.locator(".textLayer").getByText("first page marker", { exact: true })],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "issue-activity",
     path: (seed) => `/issues/${seed.issue}/activity`,
