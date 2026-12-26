@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+timeout_ledger() {
+  case ${TEST_TARGET:-} in
+    *//packages/dispatch:e2e_multiprocess_dashboard_5 | *//packages/dispatch:e2e_multiprocess_two_builds_3) ;;
+    *) return 0 ;;
+  esac
+  local up rest line
+  read -r up rest </proc/uptime || return 0
+  printf -v line '{"up":"%s","wall":"%s","pid":%s,"phase":"multiprocess-run","event":"%s"}' \
+    "$up" "${EPOCHREALTIME:-}" "$$" "$1"
+  printf 'timeout-ledger %s\n' "$line" >&2 || :
+  [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] ||
+    printf '%s\n' "$line" >>"$TEST_UNDECLARED_OUTPUTS_DIR/timeout-ledger.jsonl" || :
+}
+
 if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
   if [[ -z "${PGBIN:-}" ]]; then
     echo "e2e/multiprocess-run.sh: set DISPATCH_E2E_PG_IMAGE or DISPATCH_E2E_PG_BIN, or run with the Bazel tool (PGBIN)" >&2
@@ -25,6 +39,7 @@ case "${1:-}" in
     [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
     export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
     export DISPATCH_E2E_DASHBOARD_SHARD=1
+    timeout_ledger playwright-exec
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;
@@ -49,10 +64,13 @@ case "${1:-}" in
     previous="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE"
     [[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
       { echo "multiprocess-run: $previous holds no web directory beside a COMMIT file" >&2; exit 2; }
+    timeout_ledger retention-start
     bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:?}" --b "$previous/web" \
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
+    timeout_ledger retention-end
     export DISPATCH_E2E_WEB_DIST_B="$previous/web"
     export DISPATCH_E2E_MODELS=fake
+    timeout_ledger playwright-exec
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
     ;;
