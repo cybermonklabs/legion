@@ -205,27 +205,31 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 	if problems := singleJobInventoryProblems(t, text, RequiredChecks); len(problems) != 0 {
 		t.Fatalf("current ci.yaml and RequiredChecks disagree:\n%s", strings.Join(problems, "\n"))
 	}
+	const oomCheck = "name: Check for runner out-of-memory kills"
 	for _, row := range []struct {
-		name, text string
-		want       []string
+		name, old, replacement string
+		want                   []string
 	}{
-		{"wait for a different step", strings.Replace(text, "- wait: free-disk", "- wait: never-started", 1), []string{
+		{"wait for a different step", "wait: free-disk", "wait: never-started", []string{
 			`ci: step "wait never-started" has no RequiredChecks entry`,
 			`ci: RequiredChecks entry setup names absent step "wait free-disk"`,
 		}},
-		{"nameless command", text + "      - run: ./unreviewed.sh\n", []string{
+		{"nameless command", "wait: free-disk", "wait: free-disk\n      - run: ./unreviewed.sh", []string{
 			`ci: step "run ./unreviewed.sh" has no RequiredChecks entry`,
 		}},
-		{"nameless unknown control", text + "      - unknown-control: free-disk\n", []string{
+		{"nameless unknown control", "wait: free-disk", "wait: free-disk\n      - unknown-control: free-disk", []string{
 			`ci: step "run " has no RequiredChecks entry`,
 		}},
-		{"ignore a runner OOM", strings.Replace(text, "name: Check for runner out-of-memory kills",
-			"name: Check for runner out-of-memory kills\n        continue-on-error: true", 1), []string{
-			`ci: RequiredChecks entry evidence fails the group but step "Check for runner out-of-memory kills" continues on error`,
+		{"ignore a runner OOM", oomCheck, oomCheck + "\n        continue-on-error: true", []string{
+			`ci: RequiredChecks entry oom fails the group but step "Check for runner out-of-memory kills" continues on error`,
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if problems := singleJobInventoryProblems(t, row.text, RequiredChecks); !slices.Equal(problems, row.want) {
+			changed := strings.Replace(text, row.old, row.replacement, 1)
+			if changed == text {
+				t.Fatalf("control could not find %q in the current workflow", row.old)
+			}
+			if problems := singleJobInventoryProblems(t, changed, RequiredChecks); !slices.Equal(problems, row.want) {
 				t.Fatalf("inventory problems %q, want %q", problems, row.want)
 			}
 		})
