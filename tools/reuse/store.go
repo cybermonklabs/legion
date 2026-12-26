@@ -17,6 +17,23 @@ import (
 
 const invalidationRescans = 4
 
+type stepHook func(string)
+
+func (h stepHook) at(name string) {
+	if h != nil {
+		h(name)
+	}
+}
+
+const (
+	stepScan     = "scan"
+	stepListed   = "listed"
+	stepRead     = "read"
+	stepAnswered = "answered"
+	stepWithdraw = "withdraw"
+	stepReturn   = "return"
+)
+
 func (s RecordSet) unreadableError() error {
 	if len(s.unreadable) == 0 {
 		return nil
@@ -40,13 +57,15 @@ type addedRecord struct {
 	added  time.Time
 }
 
+func newestFirst(a, b addedRecord) int {
+	if order := b.added.Compare(a.added); order != 0 {
+		return order
+	}
+	return strings.Compare(string(a.record.ID), string(b.record.ID))
+}
+
 func sortRecords(records []addedRecord) []Record {
-	slices.SortFunc(records, func(a, b addedRecord) int {
-		if order := b.added.Compare(a.added); order != 0 {
-			return order
-		}
-		return strings.Compare(string(a.record.ID), string(b.record.ID))
-	})
+	slices.SortFunc(records, newestFirst)
 	sorted := make([]Record, len(records))
 	for i, rec := range records {
 		sorted[i] = rec.record
@@ -56,6 +75,7 @@ func sortRecords(records []addedRecord) []Record {
 
 type memory struct {
 	now     func() time.Time
+	step    stepHook
 	mu      sync.Mutex
 	records map[string]map[RecordID]addedRecord
 	invalid map[string]Invalidations
@@ -79,13 +99,25 @@ func (m *memory) Records(_ context.Context, unit Unit) (RecordSet, error) {
 		return RecordSet{}, err
 	}
 	unit = unit.clone()
+	held := m.held(unit.String())
+	m.step.at(stepListed)
+	slices.SortFunc(held, newestFirst)
+	records := make([]Record, len(held))
+	for i, rec := range held {
+		m.step.at(stepRead)
+		records[i] = rec.record.clone()
+	}
+	return RecordSet{records: records}, nil
+}
+
+func (m *memory) held(name string) []addedRecord {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	held := make([]addedRecord, 0, len(m.records[unit.String()]))
-	for _, rec := range m.records[unit.String()] {
-		held = append(held, addedRecord{record: rec.record.clone(), added: rec.added})
+	held := make([]addedRecord, 0, len(m.records[name]))
+	for _, rec := range m.records[name] {
+		held = append(held, rec)
 	}
-	return RecordSet{records: sortRecords(held)}, nil
+	return held
 }
 
 func (m *memory) Add(_ context.Context, rec Record) error {
@@ -106,6 +138,7 @@ func (m *memory) Add(_ context.Context, rec Record) error {
 }
 
 func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cause Cause) ([]RecordID, error) {
+	defer m.step.at(stepReturn)
 	if err := unit.Valid(); err != nil {
 		return nil, err
 	}
@@ -122,34 +155,43 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 		if err := ctx.Err(); err != nil {
 			return marked, err
 		}
+		m.step.at(stepScan)
 		set, err := m.Records(ctx, unit)
 		if err != nil {
 			return marked, err
 		}
-		holding, fresh := holdingRecords(ctx, set, answers, seen)
+		holding, fresh := holdingRecords(ctx, set, answers, seen, m.step)
 		if err := ctx.Err(); err != nil {
 			return marked, err
 		}
 		if !fresh {
 			return marked, set.unreadableError()
 		}
-		m.mu.Lock()
-		if m.invalid[name] == nil {
-			m.invalid[name] = Invalidations{}
-		}
 		for _, rec := range holding {
-			if _, held := m.invalid[name][rec.ID]; !held {
-				m.invalid[name][rec.ID] = cause
+			m.step.at(stepWithdraw)
+			if err := ctx.Err(); err != nil {
+				return marked, err
 			}
+			m.withdraw(name, rec.ID, cause)
 			marked = append(marked, rec.ID)
 		}
-		m.mu.Unlock()
 		unreadable = set.unreadableError()
 	}
 	return marked, errors.Join(ctx.Err(), unreadable)
 }
 
-func holdingRecords(ctx context.Context, set RecordSet, answers Answers, seen map[RecordID]bool) ([]Record, bool) {
+func (m *memory) withdraw(name string, id RecordID, cause Cause) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.invalid[name] == nil {
+		m.invalid[name] = Invalidations{}
+	}
+	if _, held := m.invalid[name][id]; !held {
+		m.invalid[name][id] = cause
+	}
+}
+
+func holdingRecords(ctx context.Context, set RecordSet, answers Answers, seen map[RecordID]bool, step stepHook) ([]Record, bool) {
 	holding := []Record{}
 	fresh := false
 	for _, rec := range set.Records() {
@@ -161,7 +203,9 @@ func holdingRecords(ctx context.Context, set RecordSet, answers Answers, seen ma
 		}
 		seen[rec.ID] = true
 		fresh = true
-		if _, _, differs := firstDifference(rec, answers); differs {
+		_, _, differs := firstDifference(rec, answers)
+		step.at(stepAnswered)
+		if differs {
 			continue
 		}
 		holding = append(holding, rec)
@@ -185,6 +229,7 @@ func (m *memory) Invalidations(_ context.Context, unit Unit) (Invalidations, err
 type dir struct {
 	root string
 	now  func() time.Time
+	step stepHook
 }
 
 // Dir returns a store that keeps each unit's records in a directory of its own under root, one
@@ -238,12 +283,14 @@ func (d dir) Records(_ context.Context, unit Unit) (RecordSet, error) {
 	if err != nil {
 		return RecordSet{}, err
 	}
+	d.step.at(stepListed)
 	set := RecordSet{}
 	held := []addedRecord{}
 	for _, entry := range entries {
 		if skipped(entry) {
 			continue
 		}
+		d.step.at(stepRead)
 		rec, added, err := readRecordFile(filepath.Join(path, entry.Name()), unit, entry.Name())
 		if err != nil {
 			set.unreadable = append(set.unreadable, filepath.Join(path, entry.Name()))
@@ -317,6 +364,7 @@ func writeThen(path string, data []byte, land func(from, to string) error) error
 }
 
 func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause Cause) ([]RecordID, error) {
+	defer d.step.at(stepReturn)
 	if err := unit.Valid(); err != nil {
 		return nil, err
 	}
@@ -332,11 +380,12 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 		if err := ctx.Err(); err != nil {
 			return marked, err
 		}
+		d.step.at(stepScan)
 		set, err := d.Records(ctx, unit)
 		if err != nil {
 			return marked, err
 		}
-		holding, fresh := holdingRecords(ctx, set, answers, seen)
+		holding, fresh := holdingRecords(ctx, set, answers, seen, d.step)
 		if err := ctx.Err(); err != nil {
 			return marked, err
 		}
@@ -344,6 +393,7 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 			return marked, set.unreadableError()
 		}
 		for _, rec := range holding {
+			d.step.at(stepWithdraw)
 			if err := ctx.Err(); err != nil {
 				return marked, err
 			}

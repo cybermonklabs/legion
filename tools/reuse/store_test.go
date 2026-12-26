@@ -3,13 +3,13 @@ package reuse
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -492,28 +492,6 @@ func (a *answersThen) Answer(q Question) Answer {
 	return a.answers.Answer(q)
 }
 
-func TestInvalidateWithdrawsARecordAddedWhileItRuns(t *testing.T) {
-	t.Parallel()
-	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
-		first, late := recordOf("run-1", "h"), recordOf("run-2", "h")
-		mustAdd(t, store, first)
-		answers := &answersThen{
-			answers: AnswerMap{fileQ: {Hash: "h"}},
-			then:    func() { mustAdd(t, store, late) },
-		}
-		marked, err := store.Invalidate(t.Context(), testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
-		if err != nil {
-			t.Fatalf("Invalidate: %v", err)
-		}
-		if !slices.Contains(marked, first.ID) || !slices.Contains(marked, late.ID) {
-			t.Fatalf("Invalidate marked %v, want both %v and the record added while it ran %v", marked, first.ID, late.ID)
-		}
-		if dec := decideFrom(t, store, "h"); dec.Reuse {
-			t.Fatalf("after the invalidation the unit reuses a record for %q, want every holding record withdrawn", dec.Reason)
-		}
-	})
-}
-
 func TestInvalidateAnswersThroughTheSameStore(t *testing.T) {
 	t.Parallel()
 	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
@@ -640,120 +618,6 @@ func TestADirectoryWhereARecordBelongsMakesTheUnitRun(t *testing.T) {
 	if dec := decideFrom(t, store, "h"); dec.Reuse || dec.Reason != ReasonUnreadable {
 		t.Fatalf("with a directory where a record belongs the decision is reuse=%t for %q, want a run for %q", dec.Reuse, dec.Reason, ReasonUnreadable)
 	}
-}
-
-type addingAnswers struct {
-	cancel context.CancelFunc
-	calls  atomic.Int64
-}
-
-func (a *addingAnswers) Answer(q Question) Answer {
-	a.calls.Add(1)
-	if a.cancel != nil {
-		a.cancel()
-	}
-	return AnswerMap{fileQ: {Hash: "h"}}.Answer(q)
-}
-
-func TestInvalidateStopsWhenItsContextIsCancelled(t *testing.T) {
-	t.Parallel()
-	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
-		rec := recordOf("run-1", "h")
-		mustAdd(t, store, rec, recordOf("run-2", "h"))
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		answers := &addingAnswers{cancel: cancel}
-		marked, err := store.Invalidate(ctx, testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Invalidate under a cancelled context gave the error %v, want %v", err, context.Canceled)
-		}
-		if len(marked) != 0 {
-			t.Fatalf("Invalidate named %d records after its context was cancelled, want none", len(marked))
-		}
-		if held := mustInvalidations(t, store); len(held) != 0 {
-			t.Fatalf("Invalidate withdrew %d records after its context was cancelled, want none", len(held))
-		}
-		if calls := answers.calls.Load(); calls > 1 {
-			t.Fatalf("Invalidate asked %d times after its context was cancelled on the first, want no more", calls)
-		}
-	})
-}
-
-type addingOnEachQuestion struct {
-	t     *testing.T
-	store Store
-	limit int64
-	asked atomic.Int64
-}
-
-func (a *addingOnEachQuestion) Answer(Question) Answer {
-	n := a.asked.Add(1)
-	if a.limit == 0 || n <= a.limit {
-		run := "run-added-" + strconv.FormatInt(n, 10)
-		if err := a.store.Add(context.Background(), recordReading(int(n), run)); err != nil {
-			a.t.Errorf("Add of %s while the invalidation ran: %v", run, err)
-		}
-	}
-	return Answer{Hash: "h"}
-}
-
-func recordReading(question int, run string) Record {
-	asked := Question{Kind: "file", Name: "data-" + strconv.Itoa(question) + ".json"}
-	reads := []Read{{Question: asked, Answer: Answer{Hash: "h"}}}
-	return NewRecord(testUnit(), Result{Kind: ResultPass}, run, "commit-"+run, "full-suite", reads, true)
-}
-
-func TestInvalidateKeepsAnUnreadableRecordWhenTheRescanRunsOut(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	store := Dir(root)
-	mustAdd(t, store, recordReading(0, "run-0"))
-	writeRecordFile(t, root, "damaged.json", "{not json")
-	answers := &addingOnEachQuestion{t: t, store: store, limit: invalidationRescans + 2}
-	marked, err := store.Invalidate(t.Context(), testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
-	if err == nil || !strings.Contains(err.Error(), "damaged.json") {
-		t.Fatalf("Invalidate gave the error %v after a record arrived between each of its scans, want one naming damaged.json", err)
-	}
-	if len(marked) != invalidationRescans+1 {
-		t.Fatalf("Invalidate marked %d records over %d questions, want one for each of its %d scans", len(marked), answers.asked.Load(), invalidationRescans+1)
-	}
-}
-
-func TestInvalidateStopsAtItsRescanBoundWhileRecordsKeepArriving(t *testing.T) {
-	t.Parallel()
-	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
-		mustAdd(t, store, recordReading(0, "run-0"))
-		answers := &addingOnEachQuestion{t: t, store: store}
-		done := make(chan []RecordID, 1)
-		go func() {
-			marked, err := store.Invalidate(t.Context(), testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
-			if err != nil {
-				t.Errorf("Invalidate: %v", err)
-			}
-			done <- marked
-		}()
-		select {
-		case marked := <-done:
-			if len(marked) != invalidationRescans+1 {
-				t.Fatalf("Invalidate marked %d records while one arrived between every scan, want one for each of its %d scans", len(marked), invalidationRescans+1)
-			}
-			held := mustInvalidations(t, store)
-			if len(held) != len(marked) {
-				t.Fatalf("Invalidate withdrew %d records and named %d", len(held), len(marked))
-			}
-			for _, id := range marked {
-				if !held.Has(id) {
-					t.Fatalf("Invalidate named %v, which it did not withdraw", id)
-				}
-			}
-			set := mustRecords(t, store)
-			if len(set.Records()) != len(marked)+1 {
-				t.Fatalf("the store holds %d records, want the %d withdrawn and the one that arrived during the last scan", len(set.Records()), len(marked))
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("Invalidate did not return while a record arrived between every scan; it had asked %d questions", answers.asked.Load())
-		}
-	})
 }
 
 type unitEditingAnswers struct {
@@ -898,5 +762,392 @@ func TestRecordSetOfKeepsItsOwnCopyOfTheRecordsItWasGiven(t *testing.T) {
 	})
 	if !dec.Reuse || dec.Record == nil || dec.Record.ID != rec.ID {
 		t.Fatalf("the set's record gives reuse=%t for %q, want it reused", dec.Reuse, dec.Reason)
+	}
+}
+
+const (
+	scheduleStepBudget   = 400
+	maxSchedulePositions = 64
+	minSchedulePositions = 8
+	damagedRecordName    = "damaged.json"
+)
+
+var stepBoundaries = []string{stepScan, stepListed, stepRead, stepAnswered, stepWithdraw, stepReturn}
+
+var (
+	firstScheduleCause  = Cause{Run: "weekly-1", Commit: "c1", Reason: "the test failed"}
+	secondScheduleCause = Cause{Run: "weekly-2", Commit: "c2", Reason: "the test failed again"}
+)
+
+type stepper struct {
+	armed    bool
+	at       int
+	every    bool
+	boundary string
+	trace    []string
+	fired    int
+	over     bool
+	act      func(step int)
+	onBudget func()
+}
+
+func (s *stepper) step(name string) {
+	if !s.armed || s.over {
+		return
+	}
+	at := len(s.trace)
+	s.trace = append(s.trace, name)
+	if len(s.trace) >= scheduleStepBudget {
+		s.over = true
+		s.onBudget()
+		return
+	}
+	fires := at == s.at || (s.every && at > s.at && name == s.boundary)
+	if !fires {
+		return
+	}
+	s.boundary = name
+	s.fired++
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.act(at)
+	}()
+	<-done
+}
+
+type scheduleFixture struct {
+	store  Store
+	damage func()
+}
+
+type scheduleStore struct {
+	name       string
+	unreadable bool
+	open       func(t *testing.T, root string, step stepHook) scheduleFixture
+}
+
+var scheduleStores = []scheduleStore{
+	{
+		name: "memory",
+		open: func(_ *testing.T, _ string, step stepHook) scheduleFixture {
+			held := newMemory(startClock().read)
+			held.step = step
+			return scheduleFixture{store: held}
+		},
+	},
+	{
+		name:       "directory",
+		unreadable: true,
+		open: func(t *testing.T, root string, step stepHook) scheduleFixture {
+			return scheduleFixture{
+				store:  dir{root: root, now: startClock().read, step: step},
+				damage: func() { writeRecordFile(t, root, damagedRecordName, "{not json") },
+			}
+		},
+	},
+}
+
+type scheduleWorld struct {
+	name    string
+	holding int
+	other   int
+	prior   bool
+	damaged bool
+}
+
+var scheduleWorlds = []scheduleWorld{
+	{name: "one record that holds", holding: 1},
+	{name: "two records that hold and one that does not", holding: 2, other: 1},
+	{name: "two records an earlier cause withdrew", holding: 2, prior: true},
+	{name: "two records and a file the store cannot read", holding: 2, damaged: true},
+}
+
+type scheduleVariant struct {
+	name   string
+	cancel bool
+	every  bool
+	hash   string
+}
+
+var scheduleVariants = []scheduleVariant{
+	{name: "a record that holds arrives", hash: "h"},
+	{name: "a record that does not hold arrives", hash: "x"},
+	{name: "the context is cancelled and a record that holds arrives", cancel: true, hash: "h"},
+	{name: "a record that holds arrives at every later step of that boundary", every: true, hash: "h"},
+}
+
+type scheduleResult struct {
+	fired      int
+	boundary   string
+	trace      []string
+	violations []string
+}
+
+func traceFacts(trace []string) (scans, lastPassAnswered, lastListed int) {
+	lastListed = -1
+	for at, name := range trace {
+		switch name {
+		case stepScan:
+			scans++
+			lastPassAnswered = 0
+		case stepAnswered:
+			lastPassAnswered++
+		case stepListed:
+			lastListed = at
+		}
+	}
+	return scans, lastPassAnswered, lastListed
+}
+
+func heldRecord(set RecordSet, id RecordID) bool {
+	return slices.ContainsFunc(set.Records(), func(held Record) bool { return held.ID == id })
+}
+
+func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant scheduleVariant, at int, root string) scheduleResult {
+	t.Helper()
+	run := &stepper{at: at, every: variant.every}
+	res := scheduleResult{}
+	fail := func(form string, args ...any) {
+		res.violations = append(res.violations, fmt.Sprintf("%s: %s, %s, blocked at step %d of %q: %s",
+			kind.name, world.name, variant.name, at, run.boundary, fmt.Sprintf(form, args...)))
+	}
+	fix := kind.open(t, root, run.step)
+	existing := []Record{}
+	for i := range world.holding {
+		existing = append(existing, recordOf("held-"+strconv.Itoa(i), "h"))
+	}
+	for i := range world.other {
+		existing = append(existing, recordOf("other-"+strconv.Itoa(i), "x"))
+	}
+	mustAdd(t, fix.store, existing...)
+	unreadable := 0
+	if world.damaged {
+		fix.damage()
+		unreadable = 1
+	}
+	before := Invalidations{}
+	if world.prior {
+		if _, err := fix.store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, firstScheduleCause); err != nil {
+			t.Fatalf("the earlier invalidation: %v", err)
+		}
+		before = mustInvalidations(t, fix.store)
+	}
+	writing := t.Context()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cancelled := -1
+	atCancel := Invalidations{}
+	added := []Record{}
+	addedAt := []int{}
+	run.onBudget = cancel
+	run.act = func(step int) {
+		if variant.cancel && cancelled < 0 {
+			cancel()
+			cancelled = step
+			held, err := fix.store.Invalidations(writing, testUnit())
+			if err != nil {
+				fail("Invalidations at the cancellation: %v", err)
+				return
+			}
+			atCancel = held
+		}
+		rec := recordOf("late-"+strconv.Itoa(len(added)), variant.hash)
+		if err := fix.store.Add(writing, rec); err != nil {
+			fail("the record that arrives at that step: %v", err)
+			return
+		}
+		added = append(added, rec)
+		addedAt = append(addedAt, step)
+	}
+	run.armed = true
+	answers := &movingAnswers{answers: AnswerMap{fileQ: {Hash: "h"}}}
+	marked, err := fix.store.Invalidate(ctx, testUnit(), answers, secondScheduleCause)
+	run.armed = false
+	res.fired, res.boundary, res.trace = run.fired, run.boundary, run.trace
+	if run.fired == 0 {
+		return res
+	}
+	inv := mustInvalidations(t, fix.store)
+	set := mustRecords(t, fix.store)
+	holds := map[RecordID]bool{}
+	for _, rec := range slices.Concat(existing, added) {
+		if _, _, differs := firstDifference(rec, AnswerMap{fileQ: {Hash: "h"}}); !differs {
+			holds[rec.ID] = true
+		}
+	}
+	scans, lastPassAnswered, lastListed := traceFacts(run.trace)
+	stopped := errors.Is(err, context.Canceled)
+	finished := !run.over && !stopped
+	if run.over {
+		fail("it passed %d steps without returning, so a writer that keeps adding records holds it for ever", scheduleStepBudget)
+	}
+	if scans > invalidationRescans+1 {
+		fail("it scanned %d times, want at most %d", scans, invalidationRescans+1)
+	}
+	if finished && scans < invalidationRescans+1 && lastPassAnswered > 0 {
+		fail("it returned after %d scans whose last read %d records it had not seen, want a scan for each one", scans, lastPassAnswered)
+	}
+	if finished {
+		for _, rec := range existing {
+			if !holds[rec.ID] {
+				continue
+			}
+			if !inv.Has(rec.ID) {
+				fail("the record of %s existed when it began and holds at the answers, and it did not withdraw it", rec.Run)
+			}
+			if !slices.Contains(marked, rec.ID) {
+				fail("it did not name the record of %s, which existed when it began and holds at the answers", rec.Run)
+			}
+		}
+		for i, rec := range added {
+			if holds[rec.ID] && addedAt[i] < lastListed && !inv.Has(rec.ID) {
+				fail("the record of %s arrived at step %d, before the listing of step %d read it, and it did not withdraw it", rec.Run, addedAt[i], lastListed)
+			}
+		}
+	}
+	if cancelled >= 0 {
+		for id := range inv {
+			if !atCancel.Has(id) {
+				fail("it withdrew the record %s after its context was cancelled at step %d", id, cancelled)
+			}
+		}
+		for step, name := range run.trace {
+			if name == stepScan && step > cancelled {
+				fail("it scanned at step %d, after its context was cancelled at step %d", step, cancelled)
+			}
+		}
+		if !stopped && !withdrewEveryHolding(atCancel, existing, holds) {
+			fail("it returned the error %v after a cancellation that left records it had not withdrawn", err)
+		}
+	}
+	for id, cause := range inv {
+		if !holds[id] {
+			fail("it withdrew the record %s, which does not hold at the answers", id)
+		}
+		want := secondScheduleCause
+		if first, held := before.Cause(id); held {
+			want = first
+		}
+		if cause != want {
+			fail("the cause of the record %s is %+v, want %+v", id, cause, want)
+		}
+	}
+	for _, id := range marked {
+		if !inv.Has(id) {
+			fail("it named the record %s, which it did not withdraw", id)
+		}
+	}
+	named := slices.Clone(marked)
+	slices.Sort(named)
+	if len(slices.Compact(named)) != len(marked) {
+		fail("it named %v, which holds one record twice", marked)
+	}
+	if finished {
+		switch {
+		case unreadable > 0 && (err == nil || !strings.Contains(err.Error(), damagedRecordName)):
+			fail("it returned the error %v while it could not read a record of the unit, want one naming %s", err, damagedRecordName)
+		case unreadable == 0 && err != nil:
+			fail("it returned the error %v, want none", err)
+		}
+	}
+	if got := len(set.Unreadable()); got != unreadable {
+		fail("the unit holds %d records the store cannot read, want %d", got, unreadable)
+	}
+	for _, rec := range slices.Concat(existing, added) {
+		if !heldRecord(set, rec.ID) {
+			fail("the store no longer holds the record of %s", rec.Run)
+		}
+	}
+	if asked := answers.asked[fileQ]; asked > 1 || (finished && asked != 1) {
+		fail("it asked the question of the records %d times, want once", asked)
+	}
+	return res
+}
+
+func withdrewEveryHolding(held Invalidations, records []Record, holds map[RecordID]bool) bool {
+	for _, rec := range records {
+		if holds[rec.ID] && !held.Has(rec.ID) {
+			return false
+		}
+	}
+	return true
+}
+
+func TestInvalidateUnderEverySchedule(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	schedules := map[string]int{}
+	blocked := map[string]map[string]bool{}
+	seen := map[string]bool{}
+	violations := []string{}
+	total, damaged := 0, 0
+	for _, kind := range scheduleStores {
+		blocked[kind.name] = map[string]bool{}
+		for _, world := range scheduleWorlds {
+			if world.damaged && !kind.unreadable {
+				continue
+			}
+			for _, variant := range scheduleVariants {
+				positions := 0
+				var last []string
+				for at := range maxSchedulePositions {
+					total++
+					root := filepath.Join(base, strconv.Itoa(total))
+					res := runSchedule(t, kind, world, variant, at, root)
+					if err := os.RemoveAll(root); err != nil {
+						t.Fatalf("RemoveAll of the schedule's own directory: %v", err)
+					}
+					violations = append(violations, res.violations...)
+					for _, name := range res.trace {
+						seen[name] = true
+					}
+					if res.fired == 0 {
+						break
+					}
+					if at > 0 && !slices.Equal(last[:at], res.trace[:at]) {
+						violations = append(violations, fmt.Sprintf("%s: %s, %s: the steps before %d are %v, and the schedule before it saw %v",
+							kind.name, world.name, variant.name, at, res.trace[:at], last[:at]))
+					}
+					last = res.trace
+					positions++
+					schedules[kind.name]++
+					blocked[kind.name][res.boundary] = true
+					if world.damaged {
+						damaged++
+					}
+				}
+				if positions == maxSchedulePositions {
+					violations = append(violations, fmt.Sprintf("%s: %s, %s: the walk stopped at its cap of %d positions, so it enumerated no boundary past that",
+						kind.name, world.name, variant.name, maxSchedulePositions))
+				}
+				if positions < minSchedulePositions {
+					violations = append(violations, fmt.Sprintf("%s: %s, %s: the walk enumerated %d schedules, want at least %d",
+						kind.name, world.name, variant.name, positions, minSchedulePositions))
+				}
+			}
+		}
+	}
+	for _, kind := range scheduleStores {
+		for _, name := range stepBoundaries {
+			if !blocked[kind.name][name] {
+				violations = append(violations, fmt.Sprintf("%s: no schedule blocked the invalidation at the %q boundary", kind.name, name))
+			}
+		}
+	}
+	for name := range seen {
+		if !slices.Contains(stepBoundaries, name) {
+			violations = append(violations, fmt.Sprintf("the stores step at the %q boundary, which the walk does not enumerate", name))
+		}
+	}
+	if damaged == 0 {
+		violations = append(violations, "no store ran the schedules of a world holding a file it cannot read")
+	}
+	t.Logf("memory: %d schedules, directory: %d schedules, %d violations", schedules["memory"], schedules["directory"], len(violations))
+	for _, violation := range violations[:min(len(violations), 20)] {
+		t.Error(violation)
+	}
+	if len(violations) > 20 {
+		t.Errorf("and %d violations more", len(violations)-20)
 	}
 }
