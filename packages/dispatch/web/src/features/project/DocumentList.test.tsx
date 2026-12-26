@@ -15,10 +15,11 @@ import {
   documentCursorOf,
   PROJECT_DOCUMENT_PAGE_ROWS,
   projectDocumentsKey,
+  refreshProjectDocuments,
 } from "../../api/project-documents";
 import { refreshQueries } from "../../api/query-refresh";
 import type { Artifact, ArtifactUploadResponse } from "../../api/types";
-import { refreshOwnerArtifacts } from "../artifacts/ArtifactUpload";
+import { refreshOwnerArtifacts, refreshOwnerArtifacts } from "../artifacts/ArtifactUpload";
 import { CreateDocument } from "../artifacts/CreateDocument";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DocumentList } from "./DocumentList";
@@ -569,3 +570,37 @@ test("the review's case: a lookup from a cancelled press never releases a later 
     uploadArtifact.mockRestore();
   }
 });
+
+// The upload is told twice: by the event stream, which can arrive before the upload's own answer,
+// and by that answer. Each order must read the list's first page once for the one change.
+for (const [order, first, second] of [
+  ["the event before the upload's answer", "event", "upload"],
+  ["the upload's answer before the event", "upload", "event"],
+] as const) {
+  test(`the review's case: ${order} reads page one once`, async () => {
+    const { listProjectArtifacts, queryClient } = renderList([document()]);
+    await screen.findByRole("link", { name: /Design/ });
+    const pageOneReads = () =>
+      listProjectArtifacts.mock.calls.filter(
+        (call) =>
+          call[0] === "/api/v2/projects/{key}/artifacts" &&
+          (call[2] as PageQuery | undefined)?.after === undefined &&
+          (call[2] as PageQuery | undefined)?.limit !== 1
+      ).length;
+    const before = pageOneReads();
+    const ask = (which: "event" | "upload") =>
+      which === "event"
+        ? refreshProjectDocuments(queryClient, "CORE")
+        : refreshOwnerArtifacts(queryClient, { project: "CORE" });
+    await act(async () => {
+      const started = ask(first);
+      const joined = ask(second);
+      await Promise.all([started, joined]);
+      await afterFrameAndTasks();
+    });
+    expect(
+      pageOneReads() - before,
+      `${order}: the one change read the list's first page more than once`
+    ).toBe(1);
+  });
+}

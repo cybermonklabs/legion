@@ -40,16 +40,34 @@ export function projectDocumentsQuery(project: string) {
   });
 }
 
+// A document's upload is told twice: by the event stream, which can arrive before the upload's
+// own answer, and by that answer. Both ask for the list's first page, so without this the reader
+// pays for two reads of the same change. A refresh already in flight is the same refresh: the
+// second caller waits for it instead of starting another. A refresh asked for after that one
+// settled is a later change, and reads again.
+const refreshesInFlight = new WeakMap<QueryClient, Map<string, Promise<void>>>();
+
 export function refreshProjectDocuments(queryClient: QueryClient, project: string): Promise<void> {
+  let held = refreshesInFlight.get(queryClient);
+  if (held === undefined) {
+    held = new Map();
+    refreshesInFlight.set(queryClient, held);
+  }
+  const running = held.get(project);
+  if (running !== undefined) return running;
   const key = projectDocumentsKey(project);
   queryClient.setQueryData(
     key,
-    (held: { pages: readonly unknown[]; pageParams: readonly unknown[] } | undefined) =>
-      held === undefined
-        ? held
-        : { pageParams: held.pageParams.slice(0, 1), pages: held.pages.slice(0, 1) }
+    (kept: { pages: readonly unknown[]; pageParams: readonly unknown[] } | undefined) =>
+      kept === undefined
+        ? kept
+        : { pageParams: kept.pageParams.slice(0, 1), pages: kept.pages.slice(0, 1) }
   );
-  return queryClient.invalidateQueries({ queryKey: key });
+  const done = queryClient.invalidateQueries({ queryKey: key }).finally(() => {
+    held.delete(project);
+  });
+  held.set(project, done);
+  return done;
 }
 
 export async function projectArtifactHolding(
