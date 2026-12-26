@@ -42,22 +42,42 @@ func TestABucketTheProvisioningStepMadeRefusesAPutAtItsByteLimitAndKeepsEveryKey
 	}
 	const mib = 1 << 20
 	limit := int64((20*row.Measured.Bytes + mib - 1) / mib * mib)
-	stored := 0
+	full := func(err error) bool {
+		var answer *nats.APIError
+		return errors.As(err, &answer) && answer.ErrorCode == 10077 && answer.Description == "maximum bytes exceeded"
+	}
+	stored, last, nextRecordBytes := 0, uint64(0), int64(0)
 	var refusal error
 	for n := 1; n <= int(limit/fullBucketValueBytes)+1; n++ {
-		if _, err := kv.Put(fmt.Sprintf("session-%d", n), fullBucketValue(n)); err != nil {
-			refusal = err
+		key := fmt.Sprintf("session-%d", n)
+		value := fullBucketValue(n)
+		nextRecordBytes = int64(topology.StoredRecordBytes(len(testnats.KVSubject(bucket, key)), 0, fullBucketValueBytes))
+		refusal = testwait.Until(t, fmt.Sprintf("%s stored, or bucket %s too full to store it", key, bucket), func() (error, bool) {
+			revision, err := kv.Put(key, value)
+			if err == nil {
+				last = revision
+			}
+			if !full(err) {
+				return err, true
+			}
+			info, readErr := h.admin.StreamInfo(row.Name())
+			if readErr != nil {
+				t.Fatalf("read stream %s after a refused put: %v", row.Name(), readErr)
+			}
+			return err, info.Config.MaxBytes-int64(info.State.Bytes) < nextRecordBytes
+		})
+		if refusal != nil {
 			break
 		}
 		stored = n
 	}
-	var answer *nats.APIError
-	if !errors.As(refusal, &answer) || answer.ErrorCode != 10077 || answer.Description != "maximum bytes exceeded" {
+	if !full(refusal) {
 		t.Fatalf("after %d stored keys of %d B under the expected byte limit of %d B the put answered %v, want nats-server's full-store refusal (10077, maximum bytes exceeded)", stored, fullBucketValueBytes, limit, refusal)
 	}
 	if stored == 0 {
 		t.Fatal("the bucket refused the first key")
 	}
+	h.cluster.AwaitStreamStored(t, "$G", row.Name(), 3, last)
 	info, err := h.admin.StreamInfo(row.Name())
 	if err != nil {
 		t.Fatalf("read stream %s: %v", row.Name(), err)
@@ -65,8 +85,7 @@ func TestABucketTheProvisioningStepMadeRefusesAPutAtItsByteLimitAndKeepsEveryKey
 	if info.Config.MaxBytes != limit {
 		t.Fatalf("stream %s has a byte limit of %d B, want %d B from twice its tenfold measured stock rounded up to a MiB", row.Name(), info.Config.MaxBytes, limit)
 	}
-	nextRecordBytes := uint64(topology.StoredRecordBytes(len(testnats.KVSubject(bucket, fmt.Sprintf("session-%d", stored+1))), 0, fullBucketValueBytes))
-	if info.State.Bytes > uint64(limit) || uint64(limit)-info.State.Bytes >= nextRecordBytes {
+	if room := limit - int64(info.State.Bytes); room < 0 || room >= nextRecordBytes {
 		t.Fatalf("the full bucket holds %d B under its byte limit of %d B, want less than one more %d B record of room", info.State.Bytes, limit, nextRecordBytes)
 	}
 	if info.State.Msgs != uint64(stored) {

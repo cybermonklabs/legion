@@ -319,13 +319,6 @@ type Number struct {
 	Owed        string
 }
 
-func recordBytes(subject, header, value int) int {
-	if header == 0 {
-		return 22 + subject + value + 8
-	}
-	return 22 + subject + 4 + header + value + 8
-}
-
 const kvUpdateHeader = len("NATS/1.0\r\n") + len("Nats-Expected-Last-Subject-Sequence: ") + 20 + len("\r\n\r\n")
 
 const floorMaxBytes = 64 << 20
@@ -338,7 +331,7 @@ func holdBarrier(bucket string) Term {
 	return Term{
 		What: "the hold barrier",
 		Size: Number{
-			Value:  strconv.Itoa(recordBytes(len("$KV."+bucket+".hold.barrier"), 0, 22)),
+			Value:  strconv.Itoa(StoredRecordBytes(len("$KV."+bucket+".hold.barrier"), 0, 22)),
 			Source: "the writer hold's barrier (cybermonklabs/legion#6707, internal/holdrecord Barrier): a plain put on $KV.<bucket>.hold.barrier of a 22-character nuid hold id, in nats-server 2.15.3's file store record (server/filestore.go fileStoreMsgSizeRaw)",
 		},
 		Count:   &Number{Value: "1", Source: "the writer hold writes the one key hold.barrier in each bucket for every hold (cybermonklabs/legion#6707, internal/holdrecord Barrier)"},

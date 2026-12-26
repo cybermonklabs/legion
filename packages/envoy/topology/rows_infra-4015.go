@@ -14,9 +14,9 @@ const (
 	sessionRecordTTLHeader  = len("Nats-TTL: ") + len("720h0m0s") + len("\r\n")
 )
 
-var sessionRecordBytes = recordBytes(len("$KV."+SessionConsumersBucket+".")+sessionRecordKeyBytes, kvUpdateHeader+sessionRecordTTLHeader, sessionRecordValueBytes)
+var sessionRecordBytes = StoredRecordBytes(len("$KV."+SessionConsumersBucket+".")+sessionRecordKeyBytes, kvUpdateHeader+sessionRecordTTLHeader, sessionRecordValueBytes)
 
-var sessionSentinelBytes = recordBytes(len("$KV."+SessionConsumersBucket+".envoy.bucket"), kvUpdateHeader, 1<<20)
+var sessionSentinelBytes = StoredRecordBytes(len("$KV."+SessionConsumersBucket+".envoy.bucket"), kvUpdateHeader, 1<<20)
 
 func sessionConsumersSizing() *Sizing {
 	return &Sizing{

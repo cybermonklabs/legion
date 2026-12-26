@@ -75,11 +75,11 @@ const (
 )
 
 func fanoutMailboxRecordBytes() int {
-	return recordBytes(fanoutMailboxSubjectBytes, fanoutCopyHeaderBytes, 0)
+	return StoredRecordBytes(fanoutMailboxSubjectBytes, fanoutCopyHeaderBytes, 0)
 }
 
 func fanoutMailboxRecordSource() string {
-	return fmt.Sprintf("its subject `notifications.envoy.mailbox.session.<sid>.<ctx>`, at most %d B; a header block of %d B, native.CopyHeaderMaxBytes(%d) at %s, the larger of native.FanoutCopyHeaderMaxBytes(%d), 4,778 + 26 + 65 × %d − 1, and native.RoleCopyHeaderMaxBytes, 4,496, for %s; and nats-server 2.15.3's file-store framing (recordBytes), as fixed_infra-8633.go's fanoutMailboxMarkerStoredMaxBytes(cap) counts them",
+	return fmt.Sprintf("its subject `notifications.envoy.mailbox.session.<sid>.<ctx>`, at most %d B; a header block of %d B, native.CopyHeaderMaxBytes(%d) at %s, the larger of native.FanoutCopyHeaderMaxBytes(%d), 4,778 + 26 + 65 × %d − 1, and native.RoleCopyHeaderMaxBytes, 4,496, for %s; and nats-server 2.15.3's file-store framing (StoredRecordBytes), as fixed_infra-8633.go's fanoutMailboxMarkerStoredMaxBytes(cap) counts them",
 		fanoutMailboxSubjectBytes, fanoutCopyHeaderBytes, fanoutContextCap, fanoutLeadCommit, fanoutContextCap, fanoutContextCap, fanoutContextCapSource)
 }
 
@@ -140,14 +140,14 @@ func fanoutRecord(subject string, subjectBytes int, header []string, value fanou
 		names[i], _, _ = strings.Cut(line, ":")
 	}
 	headerBytes := fanoutHeaderBytes(header)
-	n := Number{Value: strconv.Itoa(recordBytes(subjectBytes, headerBytes, value.bytes))}
+	n := Number{Value: strconv.Itoa(StoredRecordBytes(subjectBytes, headerBytes, value.bytes))}
 	source := value.source
 	if value.test != "" {
 		source += " at " + fanoutLeadCommit
 		n.Query = "go -C packages/envoy test -count=1 -tags natslive -v -run '^" + value.test + "$' ./listenerwire/"
 		n.EvaluatedAt = fanoutSizesReadAt
 	}
-	n.Source = fmt.Sprintf("one record in nats-server 2.15.3's file store (recordBytes): the subject `%s`, at most %d B; a header block of %d B (%s); and a value of %d B, %s",
+	n.Source = fmt.Sprintf("one record in nats-server 2.15.3's file store (StoredRecordBytes): the subject `%s`, at most %d B; a header block of %d B (%s); and a value of %d B, %s",
 		subject, subjectBytes, headerBytes, strings.Join(names, ", "), value.bytes, source)
 	return n
 }
@@ -429,7 +429,7 @@ func fanoutTerms() []fanoutTerm {
 			What: "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`",
 			Size: Number{
 				Value:       strconv.Itoa(fanoutMailboxRecordBytes()),
-				Source:      "one record in nats-server 2.15.3's file store (recordBytes) with no body, since a marker has none: " + fanoutMailboxRecordSource() + "; TestEveryPersistedFanoutKindHasACapacityTerm (topology/fixed_infra-8633_live_test.go) holds fanoutMailboxMarkerStoredMaxBytes(8) equal to 6,843 + 65 × 8 at " + fanoutLeadCommit + "; the test passes and prints nothing",
+				Source:      "one record in nats-server 2.15.3's file store (StoredRecordBytes) with no body, since a marker has none: " + fanoutMailboxRecordSource() + "; TestEveryPersistedFanoutKindHasACapacityTerm (topology/fixed_infra-8633_live_test.go) holds fanoutMailboxMarkerStoredMaxBytes(8) equal to 6,843 + 65 × 8 at " + fanoutLeadCommit + "; the test passes and prints nothing",
 				Query:       "go -C packages/envoy test -count=1 -tags natslive -v -run '^TestEveryPersistedFanoutKindHasACapacityTerm$' ./topology/",
 				EvaluatedAt: fanoutSizesReadAt,
 			},

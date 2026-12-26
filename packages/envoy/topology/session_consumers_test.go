@@ -55,7 +55,7 @@ func TestTheSessionConsumersRowTakesAThirtyDayKeyTTL(t *testing.T) {
 	}
 	key := len("durable.") + len("listener-") + 3*223
 	header := len("NATS/1.0\r\n") + len("Nats-Expected-Last-Subject-Sequence: ") + 20 + len("\r\n") + len("Nats-TTL: "+keyTTL.String()+"\r\n") + len("\r\n")
-	want := strconv.Itoa(topology.RecordBytes(len("$KV."+topology.SessionConsumersBucket+".")+key, header, 8<<10))
+	want := strconv.Itoa(topology.StoredRecordBytes(len("$KV."+topology.SessionConsumersBucket+".")+key, header, 8<<10))
 	if got := topology.SessionConsumersInput().Sizing.Terms[0].Size.Value; got != want {
 		t.Errorf("the session consumers' record is %s B, want %s B with a Nats-TTL of %s", got, want, keyTTL)
 	}

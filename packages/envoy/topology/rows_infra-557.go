@@ -24,7 +24,7 @@ const lastSeenMaxAge = 4*time.Hour + 15*time.Minute
 
 const maxSessionToken = 128
 
-var lastSeenRecordBytes = recordBytes(len("$KV."+LastSeenBucket+".seen.")+maxSessionToken, 0, len(`{"at":`)+20+len(`}`))
+var lastSeenRecordBytes = StoredRecordBytes(len("$KV."+LastSeenBucket+".seen.")+maxSessionToken, 0, len(`{"at":`)+20+len(`}`))
 
 func listenerStateSizing() *Sizing {
 	const none = "no code of this build writes the bucket: no listener opens it yet (internal/bus ListenerStateBucket), so it holds no lease, delivery-ledger key or hand-back mark until " + partFBranch + " merges, which brings their bound (" + listenerStateNoWriterDecision + ")"

@@ -1,5 +1,6 @@
 kind: Fixed
 body: |-
   The topology full-bucket test keeps its three file replicas on the test temporary filesystem instead of the shared-memory filesystem, so it can reach the declared byte limit on test actions with a 64 MiB shared-memory mount.
+  The full-bucket proof retries a transient in-flight refusal while the live stream has room and waits for every replica to store the last accepted revision before checking its counts.
 custom:
   Issue: INFRA-7052

@@ -17,8 +17,8 @@ var dispatchProjectsReadAt = time.Date(2026, 12, 10, 12, 9, 41, 685_038_000, tim
 
 func privateProjectsSizing() *Sizing {
 	subject := len("$KV."+PrivateProjectsBucket+".") + privateProjectKeyBytes
-	put := recordBytes(subject, 0, len("private"))
-	marker := recordBytes(subject, privateProjectDeleteHeader, 0)
+	put := StoredRecordBytes(subject, 0, len("private"))
+	marker := StoredRecordBytes(subject, privateProjectDeleteHeader, 0)
 	return &Sizing{
 		Terms: []Term{
 			{
@@ -38,7 +38,7 @@ func privateProjectsSizing() *Sizing {
 			{
 				What: "the synced key",
 				Size: Number{
-					Value:  strconv.Itoa(recordBytes(len("$KV."+PrivateProjectsBucket+".synced"), 0, len("2006-01-02T15:04:05.999999999Z"))),
+					Value:  strconv.Itoa(StoredRecordBytes(len("$KV."+PrivateProjectsBucket+".synced"), 0, len("2006-01-02T15:04:05.999999999Z"))),
 					Source: privateProjectsWriter + ": a plain put of the pass's time, RFC 3339 with nanoseconds in UTC, at most 30 bytes, on bus.PrivateProjectsSyncedKey; in nats-server 2.15.3's file store record (server/filestore.go fileStoreMsgSizeRaw)",
 				},
 				Count:   &Number{Value: "1", Source: privateProjectsWriter + ": the one key bus.PrivateProjectsSyncedKey"},

@@ -138,7 +138,7 @@ func knownSessionSizing() *Sizing {
 			{
 				What: "absence census records",
 				Size: Number{
-					Value:  strconv.Itoa(recordBytes(len("$KV."+KnownSessionBucket+".census.s.")+64, stateHeader, 100)),
+					Value:  strconv.Itoa(StoredRecordBytes(len("$KV."+KnownSessionBucket+".census.s.")+64, stateHeader, 100)),
 					Source: "INFRA-8633's census (internal/census/records.go sessionKey: census.s. and the 64-hex SHA-256 of the session id; store.go put, with Nats-Expected-Stream and the last sequence of census.clock; TestCensusEncodedBounds: a state value of at most 100 bytes), in nats-server 2.15.3's file store record (server/filestore.go fileStoreMsgSizeRaw)",
 				},
 				Count: &Number{
@@ -150,7 +150,7 @@ func knownSessionSizing() *Sizing {
 			{
 				What: "the census clock",
 				Size: Number{
-					Value:  strconv.Itoa(recordBytes(len(clockSubject), kvUpdateHeader, 213)),
+					Value:  strconv.Itoa(StoredRecordBytes(len(clockSubject), kvUpdateHeader, 213)),
 					Source: "INFRA-8633's census (internal/census/store.go writeClock through the bucket's update; TestCensusEncodedBounds: a clock value of at most 213 bytes), in nats-server 2.15.3's file store record (server/filestore.go fileStoreMsgSizeRaw)",
 				},
 				Count:   &Number{Value: "1", Source: "internal/census/records.go: the one key census.clock"},

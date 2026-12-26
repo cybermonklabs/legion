@@ -184,8 +184,8 @@ func streamHoldBarriers(stream, subject string, header []string) Term {
 	return Term{
 		What: "the hold barriers " + subject,
 		Size: Number{
-			Value:  strconv.Itoa(recordBytes(len(subject), headerBytes, 22)),
-			Source: "the writer hold's barrier on " + stream + " (dispatch://INFRA-7052/spec, \"What each decision rests on\", the floor rule; internal/holdrecord Barrier): a put on " + subject + " of the 22-character nuid hold id" + headerText + ", in nats-server 2.15.3's file store record (recordBytes)",
+			Value:  strconv.Itoa(StoredRecordBytes(len(subject), headerBytes, 22)),
+			Source: "the writer hold's barrier on " + stream + " (dispatch://INFRA-7052/spec, \"What each decision rests on\", the floor rule; internal/holdrecord Barrier): a put on " + subject + " of the 22-character nuid hold id" + headerText + ", in nats-server 2.15.3's file store record (StoredRecordBytes)",
 		},
 		Count: &Number{
 			Value:  strconv.Itoa(2 * holdsIn72Hours),
