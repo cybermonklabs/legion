@@ -46,6 +46,7 @@ type childRun struct {
 	Backends              []int32
 	Error                 string
 	CompletionError       string
+	ObservationError      string
 	Output                string
 }
 
@@ -84,7 +85,7 @@ const (
 
 func (c childRun) exhaustedAttempts(name string) bool {
 	attempts := c.migrationAttempts(name)
-	if c.Exit <= 0 || c.Interrupted != "" || c.CompletionError != "" || len(attempts) < 3 || len(c.Attempts) == 0 {
+	if c.Exit <= 0 || c.Interrupted != "" || c.CompletionError != "" || c.ObservationError != "" || len(attempts) < 3 || len(c.Attempts) == 0 {
 		return false
 	}
 	last := c.Attempts[len(c.Attempts)-1]
@@ -162,6 +163,8 @@ type child struct {
 	run         childRun
 	output      *childOutput
 	logSize     int
+	ledger      *os.File
+	ledgerPath  string
 }
 
 type childOutput struct {
@@ -210,6 +213,7 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 	ch := &child{done: make(chan struct{}), output: output, run: childRun{Label: label, Application: application,
 		IndexBuildTimeout: o.IndexBuildTimeout, RetryBudget: o.RetryBudget, LockingTimeoutForTest: o.LockingTimeoutForTest}}
 	var completed *os.File
+	var ledgerWriter *os.File
 	if o.watchCompletion {
 		var notify *os.File
 		var err error
@@ -225,15 +229,38 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 		}
 		defer acknowledged.Close()
 		ch.completed, ch.acknowledge = make(chan error, 1), acknowledge
-		cmd.Args = append(cmd.Args, "--watch-completion")
-		cmd.ExtraFiles = []*os.File{notify, acknowledged}
+		ch.ledger, err = os.CreateTemp(c.scratch, "ownership-")
+		if err != nil {
+			_ = completed.Close()
+			_ = acknowledge.Close()
+			return nil, fmt.Errorf("create the apply child's ownership ledger: %w", err)
+		}
+		ch.ledgerPath = ch.ledger.Name()
+		ledgerWriter, err = os.OpenFile(ch.ledgerPath, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			_ = completed.Close()
+			_ = acknowledge.Close()
+			_ = ch.ledger.Close()
+			_ = os.Remove(ch.ledgerPath)
+			return nil, fmt.Errorf("open the apply child's append-only ownership writer: %w", err)
+		}
+		cmd.Args = append(cmd.Args, "--watch-completion", "--ownership-run", label, "--ownership-child", application)
+		cmd.ExtraFiles = []*os.File{notify, acknowledged, ledgerWriter}
 	}
 	if err := cmd.Start(); err != nil {
 		if completed != nil {
 			_ = completed.Close()
 			_ = ch.acknowledge.Close()
 		}
+		if ledgerWriter != nil {
+			_ = ledgerWriter.Close()
+			_ = ch.ledger.Close()
+			_ = os.Remove(ch.ledgerPath)
+		}
 		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
+	}
+	if ledgerWriter != nil {
+		_ = ledgerWriter.Close()
 	}
 	started := time.Now()
 	if completed != nil {
@@ -259,7 +286,8 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 		}
 		ch.run.Output = output.String()
 		ch.run.Attempts, ch.run.Error, ch.run.CompletionError = readChildLog(ch.run.Output)
-		if ch.run.Exit != 0 && ch.run.Error == "" {
+		ch.run.ObservationError = readChildObservationError(ch.run.Output)
+		if ch.run.Exit != 0 && ch.run.Error == "" && ch.run.ObservationError == "" {
 			ch.run.Error = fmt.Sprintf("the child exited %d (%v) and logged no error", ch.run.Exit, err)
 		}
 		close(ch.done)
@@ -325,4 +353,29 @@ func readChildLog(output string) ([]childAttempt, string, string) {
 		return attempts, "", completionError
 	}
 	return attempts, final, completionError
+}
+
+func readChildObservationError(output string) string {
+	scanner := bufio.NewScanner(strings.NewReader(output))
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	var observationError string
+	for scanner.Scan() {
+		var line struct {
+			Message string `json:"msg"`
+			Error   string `json:"error"`
+		}
+		err := json.Unmarshal(scanner.Bytes(), &line)
+		if observationError != "" {
+			continue
+		}
+		if err == nil && line.Message == ownershipFailed {
+			observationError = cmp.Or(line.Error, ownershipFailed)
+		} else if err != nil && bytes.Contains(scanner.Bytes(), []byte(ownershipFailed)) {
+			observationError = "malformed connection ownership observation log: " + err.Error()
+		}
+	}
+	if scanner.Err() != nil && observationError == "" {
+		observationError = "read connection ownership observation log: " + scanner.Err().Error()
+	}
+	return observationError
 }

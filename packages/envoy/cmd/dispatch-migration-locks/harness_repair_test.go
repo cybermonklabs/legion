@@ -149,18 +149,27 @@ func TestReaderProbeUsesOnlyConflictingRequestBounds(t *testing.T) {
 	if got := readerProbeTimeout(statements, "things", 5*time.Second); got != 1600*time.Millisecond {
 		t.Errorf("reader timeout=%s, want 1.6s for the only request that conflicts with reads", got)
 	}
+	at := time.Now()
 	child := childRun{Attempts: []childAttempt{
-		{Key: "migration", Name: "bounds.up.sql", Attempt: 1, Phase: phaseSQL, LockTimeout: "5000ms"},
-		{Key: "migration", Name: "bounds.up.sql", Attempt: 2, Phase: phaseSQL, LockTimeout: "5000ms"},
+		{At: at.Add(time.Second), Key: "migration", Name: "bounds.up.sql", Attempt: 1, Phase: phaseSQL, LockTimeout: "5000ms"},
+		{At: at.Add(2 * time.Second), Key: "migration", Name: "bounds.up.sql", Attempt: 2, Phase: phaseSQL, LockTimeout: "5000ms"},
 	}}
-	target := &target{Migration: pgmigrate.Migration{Name: "bounds.up.sql"}, Statements: statements}
-	proof := runOptions{Relation: relationInfo{Name: "things"}, Holders: []string{holdRead}}
+	relation := relationInfo{OID: 17000, Name: "things", Schema: "public", Relname: "things", Kind: "r"}
+	target := &target{Migration: pgmigrate.Migration{Name: "bounds.up.sql"}, Statements: statements,
+		Catalog: catalog{byOID: map[uint32]relationInfo{relation.OID: relation}, byName: map[string]relationInfo{relation.Name: relation}}}
+	proof := runOptions{Relation: relation, Holders: []string{holdRead}}
+	waits := []retryContention{
+		{At: at.Add(time.Millisecond), End: at.Add(2 * time.Millisecond), PID: 70, Transaction: "7/1", Holder: 80, Relation: relation.OID, LockType: "relation", Mode: "AccessExclusiveLock"},
+		{At: at.Add(time.Second + time.Millisecond), End: at.Add(time.Second + 2*time.Millisecond), PID: 71, Transaction: "7/2", Holder: 80, Relation: relation.OID, LockType: "relation", Mode: "AccessExclusiveLock"},
+	}
 	retry := readRetry(target, proof, child)
+	retry.attachContention(target, waits, []uint32{80})
 	if len(retry.Bounds) != 2 || slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool { return !b.Known || b.Bound != 100*time.Millisecond }) {
 		t.Fatalf("per-attempt bounds=%+v, want only the conflicting 100ms request on each attempt", retry.Bounds)
 	}
 	target.Statements = append(target.Statements, statementOf("lock table things in access exclusive mode", "things", "AccessExclusiveLock", 300*time.Millisecond))
 	retry = readRetry(target, proof, child)
+	retry.attachContention(target, waits, []uint32{80})
 	if len(retry.Bounds) != 2 || slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool {
 		return b.Known || !strings.Contains(b.Source, "unresolved request attribution")
 	}) {
@@ -336,7 +345,7 @@ func TestObserverRefusesMissingBackendCoverage(t *testing.T) {
 					t.Fatalf("missing backend coverage failed for another reason: %+v", run)
 				}
 			case "unrelated_backend":
-				if !unrelated || len(child.Backends) == 0 || slices.Contains(child.Backends, committedPID) || len(run.Failures) == 0 {
+				if !unrelated || len(child.Backends) != 0 || len(run.Failures) == 0 {
 					t.Fatalf("an unrelated backend substituted for the committing backend: unrelated=%t run=%+v", unrelated, run)
 				}
 				if !strings.Contains(strings.Join(run.Failures, "; "), "backend coverage") {

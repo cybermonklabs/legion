@@ -13,14 +13,6 @@ import (
 
 const probeTable = "create table control_probe (id bigint primary key, kind text);\ninsert into control_probe (id) select generate_series(1, 10);\n"
 
-// The probes' lifecycle, against the transactions of the real runner: queued probes start only
-// once the observer sees a request of the migration's transaction waiting, one reader and one
-// writer for that transaction, each waiting behind the queued request; once that transaction is
-// granted a lock that blocks a release's reads or writes, reader and writer probes run back to
-// back, each started as the one before returns, until it ends, by its commit or by the rollback
-// of a failed attempt; and a writer probe gives up at its 500 ms, while a reader probe keeps a
-// deadline of its own, its request's bound plus 1.5 s. TestTheHoldBracket covers the lock-state
-// changes used to time grants and holds.
 func TestProbeLifecycle(t *testing.T) {
 	t.Parallel()
 	ctx := judgingContext(t)

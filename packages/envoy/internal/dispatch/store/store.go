@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -64,10 +65,11 @@ const DSNSetting = "DATABASE_URL"
 type OpenOption func(*openOptions)
 
 type openOptions struct {
-	budget             int
-	hasBudget          bool
-	maxConnIdleTime    time.Duration
-	hasMaxConnIdleTime bool
+	budget                int
+	hasBudget             bool
+	maxConnIdleTime       time.Duration
+	hasMaxConnIdleTime    bool
+	connectionObservation ConnectionObservationForTest
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -82,6 +84,15 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
 	}
+}
+
+type ConnectionObservationForTest struct {
+	WrapAfterConnect func(pgconn.AfterConnectFunc) pgconn.AfterConnectFunc
+	WatchDialForTest pgmigrate.WatchDialForTest
+}
+
+func WithConnectionObservationForTest(hooks ConnectionObservationForTest) OpenOption {
+	return func(options *openOptions) { options.connectionObservation = hooks }
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
@@ -102,10 +113,10 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.connectionObservation)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, observation ConnectionObservationForTest) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -128,6 +139,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	if observation.WrapAfterConnect != nil {
+		config.ConnConfig.AfterConnect = observation.WrapAfterConnect(config.ConnConfig.AfterConnect)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -136,7 +150,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	return &Store{Pool: &Pool{pool: pool, sizes: sizes}, locking: pgmigrate.Locking{WatchDialForTest: observation.WatchDialForTest}}, nil
 }
 
 var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}

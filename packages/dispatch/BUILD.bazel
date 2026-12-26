@@ -173,6 +173,21 @@ bun_test(
 )
 
 bun_test(
+    name = "every_page_tables_selection_test",
+    size = "small",
+    srcs = ["e2e/every-page-tables-selection.test.ts"],
+    bun_args = ["e2e/every-page-tables-selection.test.ts"],
+    data = _LANE_DATA + [
+        "//packages/contracts:dist",
+        "//packages/contracts:reads_dispatch_harness",
+        "//packages/envoy/cmd/dispatch-migration-locks:every_page_tables.json",
+    ],
+    overlay = API_GENERATED,
+    script = "test:harness",
+    tools = ["node"],
+)
+
+bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],

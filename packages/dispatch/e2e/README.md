@@ -109,7 +109,7 @@ Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2
 starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
 them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
 Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
-bus, stub or nesting-layout project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
+bus, stub, nesting-layout or every-page-tables project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
 alone builds no broker. The runner decides once, from its own command line, and hands the answer
 to its workers and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start
 with no `playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`,
@@ -264,8 +264,10 @@ The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copy
 `//packages/dispatch:e2e_every_page_tables` runs `e2e/every-page-tables.e2e.ts` alone, small so that CI runs it on each pull request that reaches it; no shard holds that file.
 The target uses this tree's `//packages/dispatch:web_dist` and prebuilt Dispatch server with an isolated PostgreSQL 18 database copied from `:layout_postgres_template`, which that same server migrates at build time.
 The harness still resets the database and the row seeds it before discovery.
-It runs one Chromium worker with no retries or `requires-userns` tag.
-It selects the server's stored-roster path with `DISPATCH_E2E_ROSTER_UNCACHED=0`; the rest of the suite keeps the uncached listener default.
+It selects the non-default `chromium-every-page-tables` project, which runs only this spec with one Chromium worker and no retries; the target has no `requires-userns` tag.
+The ordinary local `bun run e2e` and deployed `bun run e2e:deployed` selections leave this spec out, including when they name `--project=chromium`.
+`e2e/every-page-tables-selection.test.ts` lists this fixture and an ordinary smoke row through Playwright for each local/deployed default and explicit-project selection, without starting a browser or server.
+The target selects the server's stored-roster path with `DISPATCH_E2E_ROSTER_UNCACHED=0`; the rest of the local suite and the deployed acceptance server keep the uncached listener default.
 The pinned issue has a route, and its captured pinned-issues replay must read `route_roster`.
 The row discovers the requests shared by two pages at desktop and compact widths, checks them against a shell-only page, and replays each through `POST /api/v1/statements/_test/read`.
 The replay uses the discovering browser context's cookie, the dashboard origin, and the captured `Dispatch-Trees` and `Dispatch-Web-Build` headers.
@@ -280,6 +282,16 @@ Run this target alone from the repository root:
 ```bash
 bazel test --config=ci //packages/dispatch:e2e_every_page_tables --nocache_test_results --test_output=streamed
 ```
+
+Outside Bazel, after building the contracts and test web app and preparing the isolated PostgreSQL provider, select the same fixture explicitly from `packages/dispatch`:
+
+```bash
+DISPATCH_E2E_ROSTER_UNCACHED=0 bunx playwright test --config e2e/playwright.config.ts \
+  --project=chromium-every-page-tables --workers=1 --retries=0 e2e/every-page-tables.e2e.ts
+```
+
+For a server you started yourself, configure its stored-roster path before starting it; the Playwright command cannot change a deployed server's roster mode.
+The ordinary acceptance Compose server uses `DISPATCH_TEST_ROSTER_UNCACHED=1` and is not this standalone fixture.
 
 Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
 writable files in its own test directory and holds its loopback ports until its services stop.
@@ -1076,7 +1088,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
+In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, every-page-tables, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
 The push specs select full Chromium in the `chromium` project because Chromium's headless shell cannot display persistent notifications.
@@ -1151,7 +1163,7 @@ above the composer can trigger native scroll anchoring at the narrow layout.
 Both send timings run: after the sending state renders, and before that render.
 These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
 
-`bun run e2e:deployed` leaves out the recorded-response projects and the non-default clock and bus projects. To select the clock projects against the same deployed base URL, run:
+`bun run e2e:deployed` leaves out the recorded-response projects and the non-default clock, bus and every-page-tables projects. To select the clock projects against the same deployed base URL, run:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
 no use for. `bunx` and not a bare `playwright`, which is on no PATH here (`command -v
@@ -2107,6 +2119,13 @@ from a second attempt, because a threshold that a regression misses half the tim
 the first attempt, pass the retry, be reported `flaky`, and leave the run green where it
 should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) sets the same value on a different argument.
 
+`everyPageTablesProject`:
+The non-default `chromium-every-page-tables` project selects only `e2e/every-page-tables.e2e.ts`.
+The general Chromium, phone, WebKit and Firefox projects ignore that file in both local and deployed runs.
+Its stored-roster fixture needs a server started with `DISPATCH_E2E_ROSTER_UNCACHED=0` through the local harness, or `DISPATCH_TEST_ROSTER_UNCACHED=0` when configuring the test server directly.
+The dedicated target's launcher sets the local variable; neither project selection nor the spec changes a server's cache mode.
+One worker and no retries keep one fixture and its first result.
+
 `busProjects`:
 The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
 claim is a delivery Dispatch's outbox makes, which runs only where the server has NATS.
@@ -2245,7 +2264,7 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, `chromium-layout`, the two `visual` projects, the two stubbed projects and the multiprocess project each set
+none of its own: the three `-alone` projects, `chromium-bus`, `chromium-every-page-tables`, `chromium-layout`, the two `visual` projects, the two stubbed projects and the multiprocess project each set
 `retries: 0`, each for a reason its own paragraph gives.
 
 `reporter`:

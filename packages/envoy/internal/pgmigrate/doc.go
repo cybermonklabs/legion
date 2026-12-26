@@ -421,4 +421,17 @@
 // fails is closed instead of reused. Dispatch's path that applies a non-transactional migration
 // closes its owned connection without returning it to the pool, so that path needs no session
 // reset; Dispatch's vacuum after a baseline gives its connection back through this reset.
+//
+// # Reading possible relation effects
+//
+// [StatementLocks] and [RelationsRead] inspect catalogs without executing the supplied SQL,
+// its stored bodies or DDL. Catalog operators and types resolve in pg_catalog; migration
+// names retain the caller's resolution. Returned public-schema names are bare identifiers;
+// every other schema remains qualified, independently of search_path and identifier-printing
+// settings. Stored definitions and inactive foreign-key paths retain dependency inventory
+// without changing executable row evidence or timeout state.
+//
+// TimeoutChanges records explicit value assignments separately from RESET, DEFAULT and
+// DISCARD. A literal set_config value can be known there while the effective request bound
+// stays unknown. A later known SET restores request bounds without erasing earlier changes.
 package pgmigrate

@@ -154,12 +154,13 @@ func TestStatementLocksKeepsUnresolvedBodyAndRowTypesConservative(t *testing.T) 
 	}
 	for _, tc := range []struct {
 		name, sql, reason string
+		writes            []string
 	}{
-		{"whole_row", `select s operator(public.===) 1 from source s`, "ambiguous executable operator public.==="},
-		{"typed_column", `select s.id operator(public.===) 1 from source s`, ""},
-		{"local_variable", `select local_compare()`, "ambiguous executable operator public.==="},
-		{"declared_parameter", `select declared_compare(1)`, ""},
-		{"composite_field", `select (h.value).number operator(public.====) 1 from holder h`, "ambiguous executable operator public.===="},
+		{"whole_row", `select s operator(public.===) 1 from source s`, "ambiguous executable operator public.===", nil},
+		{"typed_column", `select s.id operator(public.===) 1 from source s`, "", nil},
+		{"local_variable", `select local_compare()`, "", []string{"sink"}},
+		{"declared_parameter", `select declared_compare(1)`, "", nil},
+		{"composite_field", `select (h.value).number operator(public.====) 1 from holder h`, "ambiguous executable operator public.====", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)
@@ -171,8 +172,8 @@ func TestStatementLocksKeepsUnresolvedBodyAndRowTypesConservative(t *testing.T) 
 				if !slices.Contains(last.Reasons, tc.reason) || !slices.Contains(last.RowEffects.Writes, "sink") {
 					t.Errorf("unresolved type lost fallback or sink coverage: %+v", last)
 				}
-			} else if len(last.Reasons) != 0 || len(last.RowEffects.Writes) != 0 {
-				t.Errorf("typed safe path acquired effects or fallback: %+v", last)
+			} else if len(last.Reasons) != 0 || !slices.Equal(last.RowEffects.Writes, tc.writes) {
+				t.Errorf("typed path effects=%+v reasons=%v, want writes=%v without fallback", last.RowEffects, last.Reasons, tc.writes)
 			}
 		})
 	}

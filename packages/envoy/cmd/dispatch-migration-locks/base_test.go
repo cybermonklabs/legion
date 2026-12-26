@@ -47,9 +47,6 @@ var twoAddedMigrations = []map[string]string{
 	),
 }
 
-// A fresh database reaches the base's schema through the base's own files: its baseline, then each
-// file the baseline does not cover, 9 before 10, one that the head deletes included and none that
-// the head adds.
 func TestTheBaseSchemaIsTheBasesFilesInTheRunnersOrder(t *testing.T) {
 	t.Parallel()
 	ctx := judgingContext(t)
@@ -112,9 +109,6 @@ func TestTheBaseSchemaIsTheBasesFilesInTheRunnersOrder(t *testing.T) {
 	}
 }
 
-// Setup applies each added migration to make the schema of the later ones, which is no verdict:
-// each is judged under all five verdicts, on the schema that the base and the ones before it make.
-// The base's own ACCESS EXCLUSIVE on messages, a table every page reads, fails nothing.
 func TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs(t *testing.T) {
 	var out logtest.Buffer
 	c := testChecker(t, &out)
@@ -181,8 +175,6 @@ func TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs(t *testing.T) {
 	}
 }
 
-// An added migration that fails for another reason than a lock wait fails the check with
-// PostgreSQL's own error, and one after it, whose schema it was to make, is not judged.
 func TestAnAddedMigrationThatFailsStopsTheOnesAfterIt(t *testing.T) {
 	t.Parallel()
 	const bad, after = "20261207110000_bad_column.up.sql", "20261207120000_after.up.sql"

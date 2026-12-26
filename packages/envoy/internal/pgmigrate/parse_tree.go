@@ -89,11 +89,15 @@ func statementsOf(sql string, tree *pg_query.ParseResult) ([]*pg_query.Node, boo
 }
 
 type statement struct {
-	node    string
-	tree    *pg_query.Node
-	text    string
-	names   treeNames
-	namesOK bool
+	node               string
+	tree               *pg_query.Node
+	text               string
+	names              treeNames
+	namesOK            bool
+	locals             map[string]string
+	assignment         bool
+	target             string
+	expressionRelation string
 }
 
 func parsedStatementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bool) {

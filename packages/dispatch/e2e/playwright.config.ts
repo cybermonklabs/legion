@@ -8,6 +8,8 @@ import {
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
+  everyPageTablesProjectName,
+  everyPageTablesSpecs,
   multiprocessSpecs,
   nestingLayoutProjectName,
   nestingLayoutSpecs,
@@ -151,6 +153,7 @@ const parallelProjects = [
       visualSpecs,
       stubSpecs,
       nestingLayoutSpecs,
+      everyPageTablesSpecs,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
@@ -166,6 +169,7 @@ const parallelProjects = [
       visualSpecs,
       stubSpecs,
       nestingLayoutSpecs,
+      everyPageTablesSpecs,
     ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
@@ -181,6 +185,7 @@ const parallelProjects = [
       visualSpecs,
       stubSpecs,
       nestingLayoutSpecs,
+      everyPageTablesSpecs,
     ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
@@ -205,6 +210,7 @@ const parallelProjects = [
       visualSpecs,
       stubSpecs,
       nestingLayoutSpecs,
+      everyPageTablesSpecs,
     ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
@@ -282,6 +288,15 @@ const busProjects = [
   },
 ] satisfies Project[];
 
+const everyPageTablesProject = {
+  name: everyPageTablesProjectName,
+  default: false,
+  testMatch: everyPageTablesSpecs,
+  use: { ...devices["Desktop Chrome"] },
+  workers: 1,
+  retries: 0,
+} satisfies Project;
+
 const visualRuntime = process.env.DISPATCH_E2E_VISUAL_RUNTIME;
 const VISUAL_CAPTURE = {
   args: ["--disable-partial-raster"],
@@ -330,8 +345,6 @@ const visualProjects = [
   },
 ] satisfies Project[];
 
-/** A stub project's `use`: the device and engine `stubProjects` gives it (e2e/configurations.ts),
- *  at the stub origin, or at the harness's while the run records. */
 function stubUse(name: string) {
   const project = stubProjects[name];
   if (project === undefined) throw new Error(`e2e/configurations.ts's stubProjects has no ${name}`);
@@ -474,6 +487,7 @@ export default defineConfig({
           nestingLayoutProject,
           ...aloneProjects,
           ...busProjects,
+          everyPageTablesProject,
           ...visualProjects,
           ...(stub.declared ? stubLayerProjects : []),
         ]

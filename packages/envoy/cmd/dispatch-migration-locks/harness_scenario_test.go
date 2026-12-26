@@ -4,17 +4,20 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const lockNotAvailable = "55P03"
+const lockNotAvailable = pgerrcode.LockNotAvailable
 
 type proofSlots chan struct{}
 
@@ -78,6 +81,7 @@ type runOptions struct {
 	ObserveForTest        func(context.Context, *pgx.Conn, observerScope, []int32, uint32) (observation, error)
 	ControlForTest        func(*pgx.Conn)
 	CompletedForTest      func()
+	ProbeConnectForTest   func(context.Context, *pgx.Conn) error
 	watchCompletion       bool
 }
 
@@ -101,6 +105,7 @@ type runResult struct {
 	Database     string
 	Children     []childRun
 	Polls        int
+	Reads        []qualifiedRead
 	Stages       []string
 	Transactions []observedTransaction
 	Audit        []auditRow
@@ -138,24 +143,114 @@ func (t *target) absentDropWithoutEffects() bool {
 }
 
 type watched struct {
-	child      childRun
-	polls      []observation
-	probes     []probeResult
-	notes      []string
-	waitAt     time.Time
-	watchdog   bool
-	observe    error
-	contention []retryContention
+	child           childRun
+	polls           []observation
+	reads           []qualifiedRead
+	contentionReads []qualifiedContention
+	probes          []probeResult
+	notes           []string
+	waitAt          time.Time
+	watchdog        bool
+	observe         error
+	contention      []retryContention
 }
 
-func (c *checker) watch(ctx context.Context, t *target, database, label string, p *probes, h *holders, o runOptions) watched {
-	var w watched
-	observer, err := c.server.trustedConnect(ctx, database, "application_name="+c.server.prefix+"_observer")
+func (c *checker) watch(ctx context.Context, t *target, database, label string, p *probes, h *holders, o runOptions) (w watched) {
+	childCtx, cancel := context.WithCancel(ctx)
+	var observer *pgx.Conn
+	var ch *child
+	var reader *ownershipReader
+	var collector *ownershipCollector
+	loops := map[applyingTxKey]chan struct{}{}
+	endLoops := func() {
+		for key, ended := range loops {
+			if ended != nil {
+				close(ended)
+				loops[key] = nil
+			}
+		}
+	}
+	defer func() {
+		endLoops()
+		abort := w.observe != nil || ctx.Err() != nil
+		if abort {
+			cancel()
+		}
+		if p != nil {
+			w.observe = errors.Join(w.observe, p.finish(abort))
+			w.probes = p.qualifiedResults(w.reads)
+			censusWait, connectTime := p.timings()
+			if !connectTime[0].IsZero() {
+				w.notes = append(w.notes,
+					fmt.Sprintf("%s: probe's longest census lock wait %s from %s to %s", label,
+						censusWait[1].Sub(censusWait[0]), censusWait[0].UTC().Format(runTime), censusWait[1].UTC().Format(runTime)),
+					fmt.Sprintf("%s: probe's longest connection %s from %s to %s", label,
+						connectTime[1].Sub(connectTime[0]), connectTime[0].UTC().Format(runTime), connectTime[1].UTC().Format(runTime)))
+			}
+		}
+		if ch != nil {
+			<-ch.done
+			w.child = ch.run
+			if ch.run.ObservationError != "" {
+				w.observe = errors.Join(w.observe, fmt.Errorf("the apply child's ownership observation failed: %s", ch.run.ObservationError))
+			}
+			if ch.run.CompletionError != "" {
+				w.observe = errors.Join(w.observe, fmt.Errorf("the apply child's completion census failed: %s", ch.run.CompletionError))
+			}
+			if reader != nil {
+				if _, err := reader.boundary(true); err != nil {
+					w.observe = errors.Join(w.observe, err)
+				}
+			}
+			if collector != nil {
+				for _, obligation := range collector.unresolvedObligations() {
+					w.observe = errors.Join(w.observe, errors.New(obligation))
+				}
+			}
+			if ch.ledger != nil {
+				path, err := c.captureOwnership(database, ch, w)
+				if err != nil {
+					w.observe = errors.Join(w.observe, err)
+				} else {
+					w.notes = append(w.notes, label+": live ownership evidence "+path)
+				}
+			}
+			if ch.ledger != nil {
+				w.observe = errors.Join(w.observe, ch.ledger.Close(), os.Remove(ch.ledgerPath))
+			}
+			for incarnation := range sampledApplyingIncarnations(w.reads) {
+				if !slices.Contains(w.child.Backends, incarnation.PID) {
+					w.child.Backends = append(w.child.Backends, incarnation.PID)
+				}
+			}
+			if len(w.child.Backends) == 0 && ch.run.Exit == 0 {
+				w.observe = errors.Join(w.observe, fmt.Errorf("missing backend coverage: no independently reconciled census identified an applying backend during %s", ch.run.Elapsed))
+			}
+		}
+		if observer != nil {
+			cleanup, stop := runCleanupContext(ctx)
+			w.observe = errors.Join(w.observe, observer.Close(cleanup))
+			stop()
+		}
+		cancel()
+	}()
+	if _, ok := ctx.Deadline(); !ok {
+		w.observe = fmt.Errorf("the watched child has no absolute run deadline")
+		return w
+	}
+	if p != nil {
+		if err := p.ensureLifecycle(ctx); err != nil {
+			w.observe = err
+			return w
+		}
+		p.connectForTest = o.ProbeConnectForTest
+	}
+	var err error
+	observer, err = c.server.trustedConnect(ctx, database, "application_name="+c.server.prefix+"_observer")
 	if err != nil {
 		w.observe = err
 		return w
 	}
-	defer observer.Close(context.WithoutCancel(ctx))
 	rows, err := observer.Query(ctx, `select pid from pg_stat_activity
 		where datname = current_database() and backend_type = 'client backend'`)
 	if err != nil {
@@ -169,15 +264,15 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	}
 	scope := observerScope{Excluded: excluded}
 	application := c.server.nextName("a")
-	childCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	started := time.Now()
 	o.watchCompletion = true
-	ch, err := c.startChild(childCtx, label, database, application, t.Set, o)
+	ch, err = c.startChild(childCtx, label, database, application, t.Set, o)
 	if err != nil {
 		w.observe = err
 		return w
 	}
+	reader = newOwnershipReader(ch.ledger, label, application)
+	collector = newOwnershipCollector(reader, label, application)
 	patience := holderPatience(t.Statements, c.runnerTimeout, o)
 	interval := pollInterval
 	if o.ExpectRetries {
@@ -185,29 +280,23 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	queuedFor := map[transactionKey]bool{}
-	loops := map[transactionKey]chan struct{}{}
-	endLoops := func() {
-		for key, ended := range loops {
-			if ended != nil {
-				close(ended)
-				loops[key] = nil
-			}
-		}
-	}
-	defer endLoops()
-	identities := transactionIdentities{}
+	queuedFor := map[applyingTxKey]bool{}
 	readObservation := observe
 	if o.ObserveForTest != nil {
 		readObservation = o.ObserveForTest
 	}
+	probeIdentities := func() []backendIdentity {
+		if p == nil {
+			return nil
+		}
+		return p.identities()
+	}
 	var previousPoll time.Time
 	var longestPollGap, longestRead time.Duration
-	var longestCensusWait, longestContentionRead [2]time.Time
-	covered := false
+	var longestContentionRead [2]time.Time
 	completion := ch.completed
+	migrationEnded, acknowledged := false, false
 	for exited := false; !exited; {
-		migrationEnded := false
 		select {
 		case <-ch.done:
 			exited = true
@@ -227,7 +316,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 				}
 				exitBound.Stop()
 				w.observe = fmt.Errorf("read the apply child's completion notification: %w; child exited %d: %s", err, ch.run.Exit, ch.run.Error)
-				break
+				return w
 			}
 			migrationEnded = true
 			if o.CompletedForTest != nil {
@@ -236,112 +325,96 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			endLoops()
 		case <-ticker.C:
 		case <-ctx.Done():
-			cancel()
-			<-ch.done
-			w.child = ch.run
 			w.observe = ctx.Err()
 			return w
 		}
 		if ctx.Err() != nil {
-			cancel()
-			<-ch.done
-			w.child = ch.run
 			w.observe = ctx.Err()
 			return w
 		}
-		if w.observe != nil {
-			break
+		qualified, err := collector.read(ctx, observer, scope, probeIdentities(), t.Dropped.OID, readObservation)
+		if err != nil {
+			w.observe = err
+			return w
 		}
-		var pids []int32
-		if p != nil {
-			waitStarted := time.Now()
-			p.census.Lock()
-			waitEnded := time.Now()
-			if waitEnded.Sub(waitStarted) > longestCensusWait[1].Sub(longestCensusWait[0]) {
-				longestCensusWait = [2]time.Time{waitStarted, waitEnded}
-			}
-			pids = p.pidsLocked()
-		}
-		poll, err := readObservation(ctx, observer, scope, pids, t.Dropped.OID)
-		if err == nil && h != nil && o.keepsHolders() {
-			var contention []retryContention
+		samples := []qualifiedRead{qualified}
+		if h != nil && o.keepsHolders() {
 			contentionStarted := time.Now()
-			contention, err = observeContention(ctx, observer, scope, pids, h.pids())
+			contention, readErr := collector.contention(ctx, observer, scope, probeIdentities(), h.pids())
 			contentionEnded := time.Now()
 			if contentionEnded.Sub(contentionStarted) > longestContentionRead[1].Sub(longestContentionRead[0]) {
 				longestContentionRead = [2]time.Time{contentionStarted, contentionEnded}
 			}
-			w.contention = append(w.contention, contention...)
-		}
-		samples := [2]observation{poll}
-		count := 1
-		if err == nil && unconfirmedDropHold(poll, t.Dropped.OID) {
-			samples[1], err = readObservation(ctx, observer, scope, pids, t.Dropped.OID)
-			if err != nil {
-				w.polls = append(w.polls, poll)
+			w.contentionReads = append(w.contentionReads, contention)
+			if readErr != nil {
+				w.reads = append(w.reads, qualified)
+				w.polls = append(w.polls, qualified.raw)
+				w.observe = readErr
+				return w
 			}
-			count++
+			w.contention = append(w.contention, contention.applyingRows()...)
 		}
-		if p != nil {
-			p.census.Unlock()
+		if unconfirmedDropHold(qualified.raw, t.Dropped.OID) {
+			second, readErr := collector.read(ctx, observer, scope, probeIdentities(), t.Dropped.OID, readObservation)
+			if readErr != nil {
+				w.reads = append(w.reads, qualified)
+				w.polls = append(w.polls, qualified.raw)
+				w.observe = readErr
+				return w
+			}
+			samples = append(samples, second)
 		}
-		if err != nil {
-			w.observe = err
-			cancel()
-			<-ch.done
-			break
-		}
-		for _, sample := range samples[:count] {
-			covered = covered || len(sample.Backends) != 0
+		for _, sample := range samples {
+			poll := sample.raw
 			if !previousPoll.IsZero() {
-				longestPollGap = max(longestPollGap, sample.Start.Sub(previousPoll))
+				longestPollGap = max(longestPollGap, poll.Start.Sub(previousPoll))
 			}
-			previousPoll = sample.Start
-			longestRead = max(longestRead, sample.End.Sub(sample.Start))
-			w.polls = append(w.polls, sample)
-			waits := slices.ContainsFunc(sample.Locks, func(row lockRow) bool { return !row.Granted })
-			if waits && w.waitAt.IsZero() {
-				w.waitAt = time.Now()
-			}
-			if p == nil || migrationEnded {
-				continue
-			}
-			present := map[transactionKey]bool{}
-			txIDs := sample.transactionIDs()
-			aliases := identities.readResolved(sample, txIDs)
-			for i, row := range sample.Locks {
-				key := resolvedTransactionKey(row, txIDs[i], aliases, i)
-				present[key] = true
-				identified := !clearedTransaction(key.transaction)
+			previousPoll = poll.Start
+			longestRead = max(longestRead, poll.End.Sub(poll.Start))
+			w.polls = append(w.polls, poll)
+			w.reads = append(w.reads, sample)
+			for _, identified := range sample.applyingRows() {
+				row, key := identified.Row, identified.Key
+				if !row.Granted && w.waitAt.IsZero() {
+					w.waitAt = time.Now()
+				}
+				if p == nil || migrationEnded {
+					continue
+				}
 				if !row.Granted {
-					if identified && !queuedFor[key] {
+					if !clearedTransaction(key.transaction) && !queuedFor[key] {
 						queuedFor[key] = true
-						p.startQueued(key)
+						if err := p.startQueuedFor(key); err != nil {
+							w.observe = err
+							return w
+						}
 					}
 					continue
 				}
-				if !identified || row.LockType != "relation" || !shareOrStronger(row.Mode) || loops[key] != nil {
+				if clearedTransaction(key.transaction) || row.LockType != "relation" || !shareOrStronger(row.Mode) || loops[key] != nil {
 					continue
 				}
 				if owner, ok := t.Catalog.owner(row.Relation); ok && owner.Name == p.relation.Name {
 					loops[key] = make(chan struct{})
-					p.startLoops(key, loops[key])
+					if err := p.startLoopsFor(key, loops[key]); err != nil {
+						w.observe = err
+						return w
+					}
 				}
 			}
 			for key, ended := range loops {
-				if !present[key] && ended != nil {
+				if ended != nil && stateForTransaction(sample, key).state == resolvedAbsent {
 					close(ended)
 					loops[key] = nil
 				}
 			}
 		}
-		if migrationEnded && !exited {
+		if migrationEnded && !exited && !acknowledged {
 			if _, err := ch.acknowledge.Write([]byte{1}); err != nil {
 				w.observe = fmt.Errorf("acknowledge the apply child's completion census: %w", err)
-				cancel()
-				<-ch.done
-				break
+				return w
 			}
+			acknowledged = true
 		}
 		if h != nil && !h.released {
 			attemptOver := exited || migrationEnded || o.Policy == releaseAfterAttempt && ch.completedAttempt(t.Migration.Name)
@@ -362,57 +435,13 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			}
 		}
 	}
-	endLoops()
-	w.child = ch.run
-	if w.observe == nil && completion != nil {
+	if completion != nil {
 		w.observe = fmt.Errorf("the apply child exited %d without completing its census handshake: %s", ch.run.Exit, ch.run.Error)
-	}
-	if w.observe == nil && ch.run.CompletionError != "" {
-		w.observe = fmt.Errorf("the apply child's completion census failed: %s", ch.run.CompletionError)
-	}
-	for _, poll := range w.polls {
-		for _, backend := range poll.Backends {
-			if !slices.Contains(w.child.Backends, backend.PID) {
-				w.child.Backends = append(w.child.Backends, backend.PID)
-			}
-		}
-	}
-	if !covered && w.observe == nil && ch.run.Exit == 0 {
-		w.observe = fmt.Errorf("missing backend coverage: no isolated-database census sample identified an applying backend during %s", ch.run.Elapsed)
-	}
-	if p != nil {
-		w.probes = p.results(w.polls)
-		w.notes = append(w.notes, fmt.Sprintf("%s: observer's longest probe census lock wait %s from %s to %s", label,
-			longestCensusWait[1].Sub(longestCensusWait[0]), longestCensusWait[0].UTC().Format(runTime), longestCensusWait[1].UTC().Format(runTime)))
-		if !p.connectTime[0].IsZero() {
-			w.notes = append(w.notes,
-				fmt.Sprintf("%s: probe's longest census lock wait %s from %s to %s", label,
-					p.censusWait[1].Sub(p.censusWait[0]), p.censusWait[0].UTC().Format(runTime), p.censusWait[1].UTC().Format(runTime)),
-				fmt.Sprintf("%s: probe's longest connection %s from %s to %s", label,
-					p.connectTime[1].Sub(p.connectTime[0]), p.connectTime[0].UTC().Format(runTime), p.connectTime[1].UTC().Format(runTime)))
-		}
 	}
 	w.notes = append(w.notes, fmt.Sprintf("%s: observer's longest database sample gap %s, longest database read %s", label, longestPollGap, longestRead))
 	if !longestContentionRead[0].IsZero() {
 		w.notes = append(w.notes, fmt.Sprintf("%s: observer's longest contention read %s from %s to %s", label,
 			longestContentionRead[1].Sub(longestContentionRead[0]), longestContentionRead[0].UTC().Format(runTime), longestContentionRead[1].UTC().Format(runTime)))
-	}
-	for _, kind := range []string{holdRead, holdWrite} {
-		var first, last time.Time
-		for _, probe := range w.probes {
-			if probe.Kind != kind || probe.Started.IsZero() {
-				continue
-			}
-			if first.IsZero() || probe.Started.Before(first) {
-				first = probe.Started
-			}
-			if probe.Ended.After(last) {
-				last = probe.Ended
-			}
-		}
-		if !first.IsZero() {
-			w.notes = append(w.notes, fmt.Sprintf("%s: %s probes from %s to %s", label, kind, first.UTC().Format(runTime), last.UTC().Format(runTime)))
-		}
 	}
 	return w
 }
@@ -425,10 +454,22 @@ func holderPatience(statements []pgmigrate.StatementLock, runner time.Duration, 
 	return o.budget() + bound + 10*time.Second
 }
 
+func runCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	}
+	cleanup, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	cancel()
+	return cleanup, cancel
+}
+
 func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runResult) {
 	result = runResult{Options: o, Started: time.Now()}
 	defer func() {
 		result.Ended = time.Now()
+		if len(result.Failures) != 0 {
+			result.Retried = false
+		}
 		if o.ExpectRetries {
 			c.say("retry proof ended %s at %s", o.label(), result.Ended.UTC().Format(runTime))
 		}
@@ -453,6 +494,10 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	fail := func(format string, args ...any) {
 		result.Failures = append(result.Failures, label+": "+fmt.Sprintf(format, args...))
 	}
+	if _, ok := ctx.Deadline(); !ok {
+		fail("the run has no absolute deadline")
+		return result
+	}
 	database := c.server.nextName("c")
 	result.Database = database
 	if err := c.server.create(ctx, database, t.Template); err != nil {
@@ -462,8 +507,10 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	stage("FILE_COPY")
 	defer func() {
 		stage("holder and control cleanup")
-		if err := c.server.drop(context.WithoutCancel(ctx), database); err != nil {
-			result.Notes = append(result.Notes, label+": "+err.Error())
+		cleanup, stop := runCleanupContext(ctx)
+		defer stop()
+		if err := c.server.drop(cleanup, database); err != nil {
+			fail("remove the run's database: %v", err)
 		}
 		stage("drop")
 	}()
@@ -472,7 +519,13 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		fail("%v", err)
 		return result
 	}
-	defer control.Close(context.WithoutCancel(ctx))
+	defer func() {
+		cleanup, stop := runCleanupContext(ctx)
+		defer stop()
+		if err := control.Close(cleanup); err != nil {
+			fail("close the run's control connection: %v", err)
+		}
+	}()
 	if o.ControlForTest != nil {
 		o.ControlForTest(control)
 	}
@@ -500,7 +553,12 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 			fail("%v", err)
 			return result
 		}
-		defer h.release()
+		defer func() {
+			h.release()
+			if err := h.cleanupErr; err != nil {
+				fail("release the run's holders: %v", err)
+			}
+		}()
 		held := make([]string, len(h.kinds))
 		for i, kind := range h.kinds {
 			held[i] = kind + " (as role " + h.roles[i] + ")"
@@ -511,22 +569,29 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	var p *probes
 	if o.Probes {
 		p = &probes{ctx: ctx, server: c.server, database: database, relation: o.Relation, run: label,
-			reader: readerProbeTimeout(t.Statements, o.Relation.Name, c.runnerTimeout)}
+			reader: readerProbeTimeout(t.Statements, o.Relation.Name, c.runnerTimeout), completion: t.relationCompletion(o.Relation)}
 	}
 	var polls []observation
 	first := c.watch(ctx, t, database, label, p, h, o)
 	stage("child and observation")
 	polls = append(polls, first.polls...)
+	result.Reads = append(result.Reads, first.reads...)
 	result.Children = append(result.Children, first.child)
 	result.Probes = append(result.Probes, first.probes...)
 	result.Notes = append(result.Notes, first.notes...)
+	if first.observe != nil {
+		fail("%v", first.observe)
+		result.Polls = len(polls)
+		if audit, err := readAudit(ctx, control); err != nil {
+			fail("retain the failed observation's independent audit: %v", err)
+		} else {
+			result.Audit = audit
+		}
+		return result
+	}
 	if first.child.Application != "" && first.child.Exit == 0 && first.child.Interrupted == "" && !first.watchdog && o.ExpectRetries {
 		fail("migration %s: the holders (%s on %s) did not block the migration: the child applied it, but no blocking request on %s was established in this proof, so the required retry proof cannot be made; remedy: if the table is referenced only by a branch that never runs, delete that branch",
 			t.Migration.Name, strings.Join(o.Holders, ", "), o.Relation.Name, o.Relation.Name)
-	}
-	if first.observe != nil {
-		fail("%v", first.observe)
-		return result
 	}
 	name := t.Migration.Name
 	if attempts := slices.DeleteFunc(slices.Clone(first.child.Attempts), func(a childAttempt) bool { return a.Key != "table" }); len(attempts) > 0 {
@@ -545,7 +610,10 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		fail("the migration failed without a proven terminal retry-budget refusal under the holders: %s", first.child.Error)
 	case first.child.Exit != 0:
 		retry := readRetry(t, o, first.child)
-		retry.Contention = contentionAttempts(retry.Distinct, first.contention, h.pids())
+		retry.attachContention(t, first.contention, h.pids())
+		if !retry.boundsKnown() {
+			fail("unresolved effective per-attempt lock_timeout: %s", retry.note(label))
+		}
 		if len(retry.Contention) != retry.Attempts {
 			fail("missing holder-induced contention: observed %d of %d distinct attempts waiting behind holder pids %v on %s; a runner error and budget refusal alone do not prove a holder blocked the migration",
 				len(retry.Contention), retry.Attempts, h.pids(), o.Relation.Name)
@@ -581,22 +649,16 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	}
 	completed := result.Children[len(result.Children)-1]
 	if completed.Exit == 0 {
-		committed := false
-		covered := false
+		var committed []auditRow
 		for _, row := range audit {
 			if row.Version == int64(t.Migration.Version) && row.LockType == "relation" && row.PID != 0 {
-				committed = true
-				covered = covered || slices.Contains(completed.Backends, row.PID)
+				committed = append(committed, row)
 			}
 		}
-		switch {
-		case !committed:
+		if len(committed) == 0 {
 			fail("missing backend coverage: the completed child left no version commit audit for %d", t.Migration.Version)
-		case !covered:
-			fail("missing backend coverage: no independent census of the completed child identified version %d's committing backend", t.Migration.Version)
-		}
-		if !covered {
-			result.Retried = false
+		} else if err := matchingAuditCoverage(result.Reads, committed, completed.Label, completed.Application); err != nil {
+			fail("missing backend coverage for version %d: %v", t.Migration.Version, err)
 		}
 	}
 	if result.Retried {
@@ -624,20 +686,28 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	}
 	result.Audit = audit
 	result.Polls = len(polls)
-	reduced := reduceTimeline(polls, audit, t.Migration.SQL)
+	reduced := reduceTimeline(result.Reads, audit, t.Migration.SQL)
 	result.Transactions = nameTransactions(label, reduced, t.Catalog, auditOIDs, t.VersionModes, t.Dropped.OID)
+	for _, tx := range result.Transactions {
+		for _, lock := range tx.Locks {
+			if lock.Granted && shareOrStronger(lock.Mode) && lock.Unresolved {
+				fail("unresolved hold evidence for child %s pid %d transaction %s on %s: reads %v, observed through %s, no qualifying endpoint",
+					tx.Incarnation.Child, tx.PID, tx.Transaction, lock.Relation, tx.UnresolvedReads, clockText(tx.ObservedThrough))
+			}
+		}
+	}
 	if !o.ExpectRetries {
-		result.retainLongHoldObservations(t.Migration.Name, polls, reduced)
+		result.retainLongHoldObservations(t.Migration.Name, polls)
 	}
 	stage("verification and reduction")
 	return result
 }
 
-func (r *runResult) retainLongHoldObservations(migration string, polls []observation, reduced []reducedTransaction) {
+func (r *runResult) retainLongHoldObservations(migration string, polls []observation) {
 	for _, tx := range r.Transactions {
 		var from time.Time
 		for _, lock := range tx.Locks {
-			if lock.Granted && shareOrStronger(lock.Mode) && lock.Hold > holdBound &&
+			if lock.Granted && !lock.Unresolved && shareOrStronger(lock.Mode) && lock.Hold > holdBound &&
 				(from.IsZero() || lock.GrantAfter.Before(from)) {
 				from = lock.GrantAfter
 			}
@@ -654,16 +724,10 @@ func (r *runResult) retainLongHoldObservations(migration string, polls []observa
 			continue
 		}
 		first = max(0, first-1)
-		endObserved := false
-		for _, original := range reduced {
-			if original.PID == tx.PID && original.Transaction == tx.Transaction {
-				endObserved = original.EndObserved
-				break
-			}
-		}
+		endObserved := tx.EndObserved
 		var children []string
 		for _, child := range r.Children {
-			if slices.Contains(child.Backends, tx.PID) {
+			if child.Application == tx.Incarnation.Child {
 				children = append(children, child.Application)
 			}
 		}
@@ -709,6 +773,7 @@ type retryEvidence struct {
 	RunnerLogged []string
 	Exit         int
 	Contention   []attemptContention
+	heldRelation relationInfo
 }
 
 type phaseBound struct {
@@ -729,18 +794,12 @@ func (b phaseBound) String() string {
 
 func readRetry(t *target, o runOptions, child childRun) retryEvidence {
 	attempts := child.migrationAttempts(t.Migration.Name)
-	e := retryEvidence{Migration: t.Migration.Name, Relation: o.Relation.Name, Holders: o.Holders, Attempts: len(attempts), Exhausted: child.exhaustedAttempts(t.Migration.Name), Distinct: attempts, Phases: attemptPhases(attempts), Exit: child.Exit, Elapsed: child.Elapsed}
+	e := retryEvidence{Migration: t.Migration.Name, Relation: o.Relation.Name, Holders: o.Holders, heldRelation: o.Relation, Attempts: len(attempts), Exhausted: child.exhaustedAttempts(t.Migration.Name), Distinct: attempts, Phases: attemptPhases(attempts), Exit: child.Exit, Elapsed: child.Elapsed}
 	if len(child.Attempts) > 0 {
 		e.Terminal = child.Attempts[len(child.Attempts)-1]
 	}
 	for _, a := range attempts {
 		e.RunnerLogged = append(e.RunnerLogged, a.LockTimeout)
-	}
-	table := o.Relation.Name
-	if o.Relation.Kind != "S" {
-		if owner, ok := t.Catalog.owner(o.Relation.OID); ok {
-			table = owner.Name
-		}
 	}
 	for _, attempt := range attempts {
 		phase := attempt.Phase
@@ -755,36 +814,81 @@ func readRetry(t *target, o runOptions, child childRun) retryEvidence {
 			e.Bounds = append(e.Bounds, phaseBound{Attempt: attempt.Attempt, Phase: phase, Known: err == nil, Bound: bound, Source: source})
 			continue
 		}
-		b := phaseBound{Attempt: attempt.Attempt, Phase: phase}
+		e.Bounds = append(e.Bounds, phaseBound{Attempt: attempt.Attempt, Phase: phase,
+			Source: "unresolved request attribution: no independently observed holder-induced contention for this attempt"})
+	}
+	return e
+}
+
+func (e *retryEvidence) resolveBounds(t *target) {
+	for i := range e.Bounds {
+		b := &e.Bounds[i]
+		if b.Phase != phaseSQL {
+			continue
+		}
+		b.Known, b.Bound = false, 0
+		at := slices.IndexFunc(e.Contention, func(wait attemptContention) bool { return wait.Attempt == b.Attempt })
+		if at < 0 {
+			b.Source = "unresolved request attribution: no independently observed holder-induced contention for this attempt"
+			continue
+		}
+		wait := e.Contention[at]
+		relation, ok := t.Catalog.byOID[wait.Relation]
+		catalogRow := slices.Equal(e.Holders, []string{holdCatalogRow}) &&
+			(wait.LockType == "transactionid" || wait.LockType == "tuple")
+		if catalogRow {
+			relation, ok = t.Catalog.owner(e.heldRelation.OID)
+			catalogRow = ok && e.heldRelation.Kind == "i"
+		}
+		if !catalogRow && (wait.LockType != "relation" || !ok) {
+			b.Source = fmt.Sprintf("unresolved request attribution: observed %s %s on relation oid %d has no typed relation request", wait.LockType, wait.Mode, wait.Relation)
+			continue
+		}
 		var candidates []string
 		ambiguous := false
 		for _, statement := range t.Statements {
+			if catalogRow && !t.renamesIndex(statement, e.heldRelation.OID) {
+				continue
+			}
 			for _, request := range statement.Requests {
-				if request.Relation != table || !requestConflictsWithHolders(request.Mode, o.Holders) {
+				requested, found := t.Catalog.relation(request.Relation)
+				if !found || requested.OID != relation.OID || request.Mode != wait.Mode && !catalogRow || request.Created || request.Inactive {
 					continue
 				}
-				candidate := fmt.Sprintf("%s on %s under %s in %q", modeName(request.Mode), table, request.Timeout.Duration, firstLineOf(statement.Text))
+				bound := request.Timeout.Duration.String()
 				if !request.Timeout.Known {
-					candidate = fmt.Sprintf("%s on %s under unknown lock_timeout (%s) in %q", modeName(request.Mode), table, request.Timeout.Reason, firstLineOf(statement.Text))
+					bound = "unknown (" + request.Timeout.Reason + ")"
 				}
-				candidates = append(candidates, candidate)
+				candidates = append(candidates, fmt.Sprintf("%s on %s under %s in %q", modeName(request.Mode), relation.Name, bound, firstLineOf(statement.Text)))
 				if !request.Timeout.Known || request.Timeout.Duration <= 0 || b.Known && b.Bound != request.Timeout.Duration {
 					ambiguous = true
 				}
 				b.Known, b.Bound = request.Timeout.Known, request.Timeout.Duration
 			}
 		}
-		if len(candidates) == 0 {
-			b.Source = "unresolved request attribution: no request of the typed reader conflicts with these holders on " + table
-		} else if ambiguous {
-			b.Source = "unresolved request attribution: possible conflicting requests are " + strings.Join(candidates, "; ")
-		} else {
-			b.Source = "the unique effective bound of the conflicting requests: " + strings.Join(candidates, "; ")
+		switch {
+		case len(candidates) == 0:
+			b.Source = "unresolved request attribution: no typed request explains the observed " + modeName(wait.Mode) + " on " + relation.Name
+		case ambiguous:
+			b.Source = "unresolved request attribution: indistinguishable observed-mode requests are " + strings.Join(candidates, "; ")
+		default:
+			b.Source = "the effective bound of the independently observed relation and mode: " + strings.Join(candidates, "; ")
+			if catalogRow {
+				b.Source = "the exact index catalog-row holder and typed rename target, with observed " + wait.LockType + " contention: " + strings.Join(candidates, "; ")
+			}
 		}
-		b.Known = b.Known && !ambiguous && len(candidates) != 0
-		e.Bounds = append(e.Bounds, b)
+		b.Known = b.Known && !ambiguous && len(candidates) > 0
 	}
-	return e
+}
+
+func (e retryEvidence) boundsKnown() bool {
+	return len(e.Bounds) == e.Attempts && e.Attempts > 0 &&
+		!slices.ContainsFunc(e.Bounds, func(bound phaseBound) bool { return !bound.Known || bound.Bound <= 0 })
+}
+
+func (e *retryEvidence) attachContention(t *target, waits []retryContention, holders []uint32) {
+	e.Contention = contentionAttempts(e.Distinct, waits, holders)
+	e.resolveBounds(t)
 }
 
 func requestConflictsWithHolders(mode string, holders []string) bool {
@@ -892,6 +996,8 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 	h.release()
 	restarted := c.watch(ctx, t, result.Database, label+" restart", nil, nil, runOptions{})
 	*polls = append(*polls, restarted.polls...)
+	result.Reads = append(result.Reads, restarted.reads...)
+	result.Notes = append(result.Notes, restarted.notes...)
 	result.Children = append(result.Children, restarted.child)
 	if restarted.observe != nil {
 		fail("%v", restarted.observe)

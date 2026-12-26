@@ -123,15 +123,6 @@ func readCaptured(t *testing.T, name string) observation {
 	return o
 }
 
-// The hold timer's bracket is read from observations every 10 ms and the commit audit. The lower
-// end is the last observation that did not see the lock granted, or the file's send, never the
-// request's start or the first observation that saw it granted; the upper end is the transaction's
-// observed end, commit or rollback; a lock granted and released
-// between two observations is read from the commit audit, and so is the grant of a request the
-// observations saw only waiting; a timed-out wait is reported as a wait, with no hold; a new
-// attempt on a reused connection is its own transaction. The captured rows decode real answers of
-// the job's observer statement (testdata/observations/provenance.md names the statement and the
-// command that captured them).
 func TestTheHoldBracket(t *testing.T) {
 	t.Parallel()
 	const pid = 7
@@ -148,13 +139,13 @@ func TestTheHoldBracket(t *testing.T) {
 			syntheticPoll(20, 21),
 		}
 		polls[0].Backends = sent(-5, -6)
-		lock := lockOf(t, reduceTimeline(polls, nil, file), "3/1", thingsOID, "AccessExclusiveLock")
+		lock := lockOf(t, reduceTimeline(fixtureObservations(polls), nil, file), "3/1", thingsOID, "AccessExclusiveLock")
 		if !lock.GrantAfter.Equal(at(0)) || !lock.GrantBy.Equal(at(11)) || lock.Hold != 21*time.Millisecond {
 			t.Errorf("bracket [%v, %v] hold %v; want the latest earlier observation that saw it absent (0 ms) to the first that saw it granted (11 ms), held 21 ms to the end", lock.GrantAfter.Sub(syntheticBase), lock.GrantBy.Sub(syntheticBase), lock.Hold)
 		}
 		first := []observation{syntheticPoll(10, 11, open(pid, "3/2"), relationRow(pid, "3/2", thingsOID, "AccessExclusiveLock", true)), syntheticPoll(20, 21)}
 		first[0].Backends = sent(3, 1)
-		lock = lockOf(t, reduceTimeline(first, nil, file), "3/2", thingsOID, "AccessExclusiveLock")
+		lock = lockOf(t, reduceTimeline(fixtureObservations(first), nil, file), "3/2", thingsOID, "AccessExclusiveLock")
 		if !lock.GrantAfter.Equal(at(3)) || lock.Hold != 18*time.Millisecond {
 			t.Errorf("with no earlier observation the bracket starts %v, hold %v; want the file's send at 3 ms, held 18 ms", lock.GrantAfter.Sub(syntheticBase), lock.Hold)
 		}
@@ -168,7 +159,7 @@ func TestTheHoldBracket(t *testing.T) {
 			syntheticPoll(20, 21, open(pid, "3/1"), relationRow(pid, "3/1", thingsOID, "AccessExclusiveLock", true)),
 			syntheticPoll(30, 31),
 		}
-		lock := lockOf(t, reduceTimeline(polls, nil, file), "3/1", thingsOID, "AccessExclusiveLock")
+		lock := lockOf(t, reduceTimeline(fixtureObservations(polls), nil, file), "3/1", thingsOID, "AccessExclusiveLock")
 		if !lock.GrantAfter.Equal(at(10)) || lock.Hold != 21*time.Millisecond {
 			t.Errorf("bracket starts %v, hold %v; want the last observation that saw it waiting (10 ms), not the request's start, held 21 ms", lock.GrantAfter.Sub(syntheticBase), lock.Hold)
 		}
@@ -185,7 +176,7 @@ func TestTheHoldBracket(t *testing.T) {
 			syntheticPoll(20, 21),
 		}
 		audit := []auditRow{{At: at(15), PID: pid, Transaction: "3/1", Relation: thingsOID, Mode: "ShareRowExclusiveLock", Granted: true, LockType: "relation", Version: 1}}
-		tx := transactionOf(t, reduceTimeline(polls, audit, file), "3/1")
+		tx := transactionOf(t, reduceTimeline(fixtureObservations(polls), audit, file), "3/1")
 		lock := lockOf(t, []reducedTransaction{tx}, "3/1", thingsOID, "ShareRowExclusiveLock")
 		if !tx.Committed || !tx.EndObserved || !tx.End.Equal(at(21)) || !lock.GrantAfter.Equal(at(0)) || !lock.GrantBy.Equal(at(11)) {
 			t.Errorf("committed %t, end %v (observed %t), bracket [%v, %v]; want a commit ending by 21 ms with both ends of the bracket, 0 and 11 ms",
@@ -204,7 +195,7 @@ func TestTheHoldBracket(t *testing.T) {
 			}
 			return nil
 		})
-		reduced := reduceTimeline(polls, nil, file)
+		reduced := reduceTimeline(fixtureObservations(polls), nil, file)
 		tx := transactionOf(t, reduced, "3/1")
 		lock := lockOf(t, reduced, "3/1", thingsOID, "AccessExclusiveLock")
 		if tx.Committed || lock.Hold != 701*time.Millisecond {
@@ -223,7 +214,7 @@ func TestTheHoldBracket(t *testing.T) {
 			syntheticPoll(10, 11, open(pid, "3/1"), relationRow(pid, "3/1", 16973, "ShareLock", true), waitingRow(pid, "3/1", thingsOID, "AccessExclusiveLock", -2)),
 			syntheticPoll(20, 21),
 		}
-		lock := lockOf(t, reduceTimeline(polls, nil, file), "3/1", thingsOID, "AccessExclusiveLock")
+		lock := lockOf(t, reduceTimeline(fixtureObservations(polls), nil, file), "3/1", thingsOID, "AccessExclusiveLock")
 		if lock.Granted || lock.Hold != 0 || lock.WaitStart == nil || lock.WaitSeenEnd == nil || !lock.WaitSeenEnd.Equal(at(21)) {
 			t.Errorf("granted %t, hold %v, wait %v seen ending %v; want the acquisition wait alone, seen ending by 21 ms, and no hold", lock.Granted, lock.Hold, lock.WaitStart, lock.WaitSeenEnd)
 		}
@@ -233,13 +224,13 @@ func TestTheHoldBracket(t *testing.T) {
 		t.Parallel()
 		polls := []observation{syntheticPoll(0, 1, open(pid, "3/1")), syntheticPoll(10, 11)}
 		audit := []auditRow{{At: at(5), PID: pid, Transaction: "3/1", XactStart: atPointer(-1), Relation: thingsOID, Mode: "AccessExclusiveLock", Granted: true, LockType: "relation", Version: 1}}
-		lock := lockOf(t, reduceTimeline(polls, audit, file), "3/1", thingsOID, "AccessExclusiveLock")
+		lock := lockOf(t, reduceTimeline(fixtureObservations(polls), audit, file), "3/1", thingsOID, "AccessExclusiveLock")
 		if lock.Source != "commit audit" || !lock.GrantAfter.Equal(at(0)) || !lock.GrantBy.Equal(at(5)) || lock.Hold != 11*time.Millisecond {
 			t.Errorf("%s: bracket [%v, %v] hold %v; want the commit audit's lock, after the observation at 0 ms, by its read at 5 ms, held 11 ms to the end", lock.Source, lock.GrantAfter.Sub(syntheticBase), lock.GrantBy.Sub(syntheticBase), lock.Hold)
 		}
 		unseen := []observation{syntheticPoll(0, 1), syntheticPoll(10, 11)}
 		audit[0].Transaction, audit[0].XactStart = "3/2", atPointer(2)
-		lock = lockOf(t, reduceTimeline(unseen, audit, file), "3/2", thingsOID, "AccessExclusiveLock")
+		lock = lockOf(t, reduceTimeline(fixtureObservations(unseen), audit, file), "3/2", thingsOID, "AccessExclusiveLock")
 		if !lock.GrantAfter.Equal(at(2)) || lock.Hold != 9*time.Millisecond {
 			t.Errorf("an unobserved transaction's bracket starts %v, hold %v; want its start at 2 ms, held 9 ms", lock.GrantAfter.Sub(syntheticBase), lock.Hold)
 		}
@@ -253,7 +244,7 @@ func TestTheHoldBracket(t *testing.T) {
 			syntheticPoll(600, 601),
 		}
 		audit := []auditRow{{At: at(15), PID: pid, Transaction: "3/1", XactStart: atPointer(-6), Relation: thingsOID, Mode: "AccessExclusiveLock", Granted: true, LockType: "relation", Version: 1}}
-		reduced := reduceTimeline(polls, audit, file)
+		reduced := reduceTimeline(fixtureObservations(polls), audit, file)
 		tx := transactionOf(t, reduced, "3/1")
 		lock := lockOf(t, reduced, "3/1", thingsOID, "AccessExclusiveLock")
 		if !lock.Granted || !lock.GrantAfter.Equal(at(10)) || !lock.GrantBy.Equal(at(15)) || lock.Hold != 591*time.Millisecond || !tx.Committed || !tx.End.Equal(at(601)) {
@@ -278,7 +269,7 @@ func TestTheHoldBracket(t *testing.T) {
 			return []lockRow{open(pid, "3/1"), relationRow(pid, "3/1", thingsOID, "AccessExclusiveLock", true)}
 		})...)
 		polls = append(polls, syntheticPoll(506, 507))
-		reduced := reduceTimeline(polls, nil, file)
+		reduced := reduceTimeline(fixtureObservations(polls), nil, file)
 		lock := lockOf(t, reduced, "3/1", thingsOID, "AccessExclusiveLock")
 		if lock.Hold <= holdBound || lock.Hold != 509*time.Millisecond {
 			t.Errorf("hold %v; want the upper bound from -2 ms to 507 ms, 509 ms, past %v", lock.Hold, holdBound)
@@ -302,7 +293,7 @@ func TestTheHoldBracket(t *testing.T) {
 			}
 			return nil
 		})
-		reduced := reduceTimeline(polls, nil, file)
+		reduced := reduceTimeline(fixtureObservations(polls), nil, file)
 		lock := lockOf(t, reduced, "3/1", thingsOID, "AccessExclusiveLock")
 		if !lock.GrantAfter.Equal(at(400)) || lock.Hold != 211*time.Millisecond {
 			t.Errorf("bracket starts %v, hold %v; want 400 ms and an upper bound of 211 ms", lock.GrantAfter.Sub(syntheticBase), lock.Hold)
@@ -328,7 +319,7 @@ func TestTheHoldBracket(t *testing.T) {
 			syntheticPoll(40, 41),
 		}
 		polls[3].Backends = []backendState{{PID: pid, XactStart: atPointer(25), State: "active"}}
-		reduced := reduceTimeline(polls, nil, file)
+		reduced := reduceTimeline(fixtureObservations(polls), nil, file)
 		first, second := lockOf(t, reduced, "3/1", thingsOID, "AccessExclusiveLock"), lockOf(t, reduced, "3/2", thingsOID, "AccessExclusiveLock")
 		if len(reduced) != 2 || first.Granted || first.Hold != 0 || !second.GrantAfter.Equal(at(25)) || second.Hold != 16*time.Millisecond {
 			t.Errorf("%d transactions; first granted %t hold %v; second from %v hold %v; want two, the first a wait alone and the second timed from its own start, 25 ms, to 41 ms",
@@ -339,7 +330,7 @@ func TestTheHoldBracket(t *testing.T) {
 	t.Run("captured_waiting_granted_released", func(t *testing.T) {
 		t.Parallel()
 		waiting, granted, released := readCaptured(t, "waiting.txt"), readCaptured(t, "granted.txt"), readCaptured(t, "released.txt")
-		reduced := reduceTimeline([]observation{released, granted, waiting}, nil, "")
+		reduced := reduceTimeline(fixtureObservations([]observation{released, granted, waiting}), nil, "")
 		if len(reduced) != 1 {
 			t.Fatalf("the captured run holds %d transactions, want one: %+v", len(reduced), reduced)
 		}
@@ -360,7 +351,7 @@ func TestTheHoldBracket(t *testing.T) {
 	t.Run("captured_aborting_aborted", func(t *testing.T) {
 		t.Parallel()
 		aborting, aborted := readCaptured(t, "aborting.txt"), readCaptured(t, "aborted.txt")
-		reduced := reduceTimeline([]observation{aborting, aborted}, nil, "")
+		reduced := reduceTimeline(fixtureObservations([]observation{aborting, aborted}), nil, "")
 		if len(reduced) != 1 {
 			t.Fatalf("the captured attempt holds %d transactions, want one: %+v", len(reduced), reduced)
 		}
@@ -380,7 +371,7 @@ func TestTheHoldBracket(t *testing.T) {
 	t.Run("captured_concurrent_index", func(t *testing.T) {
 		t.Parallel()
 		observed := readCaptured(t, "concurrent_index.txt")
-		reduced := reduceTimeline([]observation{observed}, nil, "")
+		reduced := reduceTimeline(fixtureObservations([]observation{observed}), nil, "")
 		cat := catalog{byOID: map[uint32]relationInfo{capturedOID: {OID: capturedOID, Name: "captured", Kind: "r"}}, byName: map[string]relationInfo{}}
 		named := nameTransactions("holder captured", reduced, cat, nil, nil, 0)
 		if len(named) != 1 {
@@ -515,7 +506,7 @@ func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
 				audit = []auditRow{{At: at(50), PID: 7, Transaction: "3/19",
 					Relation: droppedOID, LockType: "relation", Mode: "AccessExclusiveLock", Granted: true}}
 			}
-			reduced := reduceTimeline(polls, audit, "")
+			reduced := reduceTimeline(fixtureObservations(polls), audit, "")
 			lock := lockOf(t, reduced, "3/19", droppedOID, "AccessExclusiveLock")
 			if lock.DropHoldConfirmed != row.confirmed {
 				t.Errorf("reduced confirmed=%t for states %v, audit=%t; want %t", lock.DropHoldConfirmed, row.states, row.audit, row.confirmed)
@@ -556,7 +547,7 @@ func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
 			syntheticPoll(20, 21, open(7, "3/20"), later),
 			syntheticPoll(30, 31),
 		}
-		named := nameTransactions("two drop transactions", reduceTimeline(polls, nil, ""), cat, nil, nil, droppedOID)
+		named := nameTransactions("two drop transactions", reduceTimeline(fixtureObservations(polls), nil, ""), cat, nil, nil, droppedOID)
 		if len(named) != 2 || len(named[0].Locks) != 1 || len(named[1].Locks) != 1 {
 			t.Fatalf("two-transaction evidence = %+v, want a lock in each transaction", named)
 		}
@@ -566,25 +557,6 @@ func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
 	})
 }
 
-// The drop audit confirms exactly the hold it names, its pid's one virtual transaction's granted
-// ACCESS EXCLUSIVE on the drop's exact target, and an observation confirms only the hold it read
-// granted with the index dead or absent. want names each transaction's lock on the target as the
-// rules read it, on the index (dropped_idx) or on its table (things), its other fields unchanged.
-//
-//   - audited_hold_never_read_dead, audited_hold_read_unknown: a hold the audit names is the
-//     index's, though every observation of it read the index live or of unknown state.
-//   - earlier_live_hold_of_another_transaction: a live hold of the same backend's earlier virtual
-//     transaction, beside the audited one, stays on the table.
-//   - audit_of_another_index, audit_of_another_mode, audit_of_another_pid, audit_not_granted and
-//     version_commit_audit_alone: an audit row of another OID, mode or pid, one that was not
-//     granted, or a version commit audit row of that very lock confirms nothing.
-//   - cleared_transaction_sample, cleared_transaction_audit: an observation whose virtual
-//     transaction is empty names no audited hold, and an audit row with an empty one names none;
-//     cleared_transaction_sample_read_absent: such an observation is confirmed by itself alone,
-//     where it read the lock granted with the index absent.
-//   - granted_dead_sample, granted_absent_sample: with no audit row, an observation of the hold
-//     granted with the index dead or absent confirms it; waiting_dead_sample and
-//     waiting_only_dead: an observation of the request still waiting confirms nothing.
 func TestTheDropAuditConfirmsOnlyTheHoldItNames(t *testing.T) {
 	t.Parallel()
 	const droppedOID, otherOID = uint32(17001), uint32(17002)
@@ -670,11 +642,11 @@ func TestTheDropAuditConfirmsOnlyTheHoldItNames(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			reduced := reduceTimeline(row.polls, row.audit, "")
+			reduced := reduceTimeline(fixtureObservations(row.polls), row.audit, "")
 			if len(reduced) != len(row.want) {
 				t.Fatalf("reduced %d transactions, want %d observed transactions; witness and build rows must add none: %+v", len(reduced), len(row.want), reduced)
 			}
-			withoutAudit := reduceTimeline(row.polls, nil, "")
+			withoutAudit := reduceTimeline(fixtureObservations(row.polls), nil, "")
 			named := nameTransactions("drop audit", reduced, cat, nil, nil, droppedOID)
 			local := true
 			for tx, relation := range row.want {
@@ -728,9 +700,6 @@ func TestTheDropAuditConfirmsOnlyTheHoldItNames(t *testing.T) {
 	}
 }
 
-// An observation that reads the drop's exact target's ACCESS EXCLUSIVE with the index live or of
-// unknown state, granted or waiting, asks for one more observation at once. A reading of it dead or
-// absent, a lock on another index or in another mode, and any reading with no drop target do not.
 func TestOnlyAnUnconfirmedDropHoldReadingAsksForAnotherObservation(t *testing.T) {
 	t.Parallel()
 	const droppedOID, otherOID = uint32(17001), uint32(17002)
@@ -797,7 +766,7 @@ func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 			}
 		}
 	}
-	reduced := reduceTimeline([]observation{polls[5], polls[2], polls[0], polls[4], polls[1], polls[3]}, nil, file)
+	reduced := reduceTimeline(fixtureObservations([]observation{polls[5], polls[2], polls[0], polls[4], polls[1], polls[3]}), nil, file)
 	if len(reduced) != 3 {
 		t.Fatalf("want two real attempts and one unmatched cleanup track: %+v", reduced)
 	}
@@ -865,7 +834,7 @@ func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 				end = 31
 			}
 			polls = append(polls, syntheticPoll(end-1, end))
-			reduced := reduceTimeline(polls, nil, "")
+			reduced := reduceTimeline(fixtureObservations(polls), nil, "")
 			if len(reduced) != 1 {
 				t.Fatalf("mixed cleanup produced more than one transaction: %+v", reduced)
 			}
@@ -965,7 +934,7 @@ func TestClearedTransactionIdentityNeedsContinuousEvidence(t *testing.T) {
 			if got, aliased := aliases[0]; aliased != (row.tracks == 1) || aliased && got != (transactionKey{7, "3/19"}) {
 				t.Errorf("cleanup alias = %+v, present %t; want alias %t to 3/19", got, aliased, row.tracks == 1)
 			}
-			reduced := reduceTimeline(polls, nil, "")
+			reduced := reduceTimeline(fixtureObservations(polls), nil, "")
 			if len(reduced) != row.tracks {
 				t.Fatalf("reduced %d tracks, want %d: %+v", len(reduced), row.tracks, reduced)
 			}
@@ -987,7 +956,7 @@ func TestClearedTransactionIdentityNeedsContinuousEvidence(t *testing.T) {
 		for _, poll := range []*observation{&first, &second, &tail} {
 			poll.Backends = []backendState{{PID: 7, XactStart: atPointer(-10)}}
 		}
-		reduced := reduceTimeline([]observation{first, second, tail, syntheticPoll(30, 31)}, nil, "")
+		reduced := reduceTimeline(fixtureObservations([]observation{first, second, tail, syntheticPoll(30, 31)}), nil, "")
 		if len(reduced) != 2 || !transactionOf(t, reduced, "3/19").End.Equal(at(11)) ||
 			!transactionOf(t, reduced, "3/20").End.Equal(at(31)) {
 			t.Errorf("cleanup combined two real virtual transactions: %+v", reduced)
@@ -995,9 +964,6 @@ func TestClearedTransactionIdentityNeedsContinuousEvidence(t *testing.T) {
 	})
 }
 
-// Drop-target cleanup rows stay on their raw track even when an ordinary held lock continues
-// the identified transaction. Each cleared drop sample must confirm itself; it cannot borrow or
-// veto the identified transaction's audit or dead sample, and cannot confirm that earlier hold.
 func TestCorrelatedCleanupKeepsTheDropConfirmationBoundary(t *testing.T) {
 	t.Parallel()
 	const droppedOID = uint32(17001)
@@ -1042,7 +1008,7 @@ func TestCorrelatedCleanupKeepsTheDropConfirmationBoundary(t *testing.T) {
 				audit = []auditRow{{At: at(5), PID: 7, Transaction: "3/19", Relation: droppedOID,
 					Mode: "AccessExclusiveLock", Granted: true, LockType: dropHoldAudit}}
 			}
-			reduced := reduceTimeline([]observation{first, tail, syntheticPoll(610, 611)}, audit, "")
+			reduced := reduceTimeline(fixtureObservations([]observation{first, tail, syntheticPoll(610, 611)}), audit, "")
 			if len(reduced) != 2 {
 				t.Fatalf("want the identified transaction and a raw drop-target cleanup track: %+v", reduced)
 			}
@@ -1157,7 +1123,7 @@ func TestClearedDropTransactionResolvesFromVirtualXIDLockTag(t *testing.T) {
 		return []observation{poll0, poll1}, audit
 	}
 	judged := func(polls []observation, audit []auditRow) ([]reducedTransaction, []observedTransaction, report) {
-		reduced := reduceTimeline(polls, audit, "")
+		reduced := reduceTimeline(fixtureObservations(polls), audit, "")
 		named := nameTransactions("concurrent_index_drop", reduced, cat, nil, nil, messagesBodyOID)
 		return reduced, named, judge(judgement{
 			Migration: "concurrent_index_drop.up.sql",
@@ -1282,7 +1248,7 @@ func TestClearedDropTransactionResolvesFromVirtualXIDLockTag(t *testing.T) {
 				LockType: "virtualxid", Mode: "ExclusiveLock", Granted: true}),
 			syntheticPoll(20, 21),
 		}
-		reduced := reduceTimeline(polls, audit, "")
+		reduced := reduceTimeline(fixtureObservations(polls), audit, "")
 		tx := transactionOf(t, reduced, "766/23")
 		lock := lockOf(t, reduced, "766/23", messagesOID, "ShareUpdateExclusiveLock")
 		if len(reduced) != 1 || !tx.Committed || !tx.EndObserved || !tx.End.Equal(at(21)) ||

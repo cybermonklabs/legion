@@ -472,7 +472,7 @@ func (c *checker) readTarget(ctx context.Context, t *target) error {
 	t.VersionModes = map[string]bool{}
 	for _, s := range t.Statements {
 		for _, r := range s.Requests {
-			if r.Relation == versionTable {
+			if relation, ok := t.Catalog.relation(r.Relation); ok && relation.isVersionTable() && !r.Inactive {
 				t.VersionModes[r.Mode] = true
 			}
 		}
@@ -485,7 +485,7 @@ func proofBudget(t *target) time.Duration {
 	if !t.Migration.NonTransactional {
 		for _, s := range t.Statements {
 			for _, r := range s.Requests {
-				if r.Timeout.Known {
+				if !r.Inactive && r.Timeout.Known {
 					longest = max(longest, r.Timeout.Duration)
 				}
 			}
@@ -500,6 +500,9 @@ func refusedBound(t *target) string {
 	}
 	for _, s := range t.Statements {
 		for _, r := range s.Requests {
+			if r.Inactive {
+				continue
+			}
 			bound := fmt.Sprintf("a lock_timeout of %s", r.Timeout.Duration)
 			switch {
 			case !r.Timeout.Known:
@@ -515,6 +518,10 @@ func refusedBound(t *target) string {
 	}
 	for _, s := range t.Statements {
 		for _, timeout := range s.TimeoutChanges {
+			if !timeout.Known && timeout.Explicit {
+				return fmt.Sprintf("the statement %q explicitly sets an unknown lock_timeout (%s), so the proof cannot establish its limit of %s; remedy: a lock_timeout of %[3]s or less, set explicitly in the migration",
+					firstLineOf(s.Text), timeout.Reason, proofMaxBound)
+			}
 			if timeout.Known && (timeout.Duration == 0 || timeout.Duration > proofMaxBound) {
 				return fmt.Sprintf("the statement %q sets a lock_timeout of %s, above the proof's limit of %s; remedy: a lock_timeout of %[3]s or less",
 					firstLineOf(s.Text), timeout.Duration, proofMaxBound)
@@ -556,7 +563,7 @@ func (c *checker) proofOptions(t *target, result migrationResult) (*runOptions, 
 			proof.ExpectPhase = phaseConcurrentDrop
 		}
 		if t.PreservedBuild != nil {
-			proof.Relation, proof.Holders = t.PreservedBuild.Table, []string{holdAccessExclusive}
+			proof.Relation, proof.Holders = t.Catalog.byOID[t.PreservedBuild.Table.OID], []string{holdAccessExclusive}
 			return &proof, "", nil
 		}
 		if !drop.Absent {
@@ -615,7 +622,7 @@ func (c *checker) proofOptions(t *target, result migrationResult) (*runOptions, 
 func concurrentBuildTable(t *target) relationInfo {
 	for _, s := range t.Statements {
 		for _, r := range s.Requests {
-			if !r.Created && r.Mode == "ShareUpdateExclusiveLock" {
+			if !r.Created && !r.Inactive && r.Mode == "ShareUpdateExclusiveLock" {
 				if table, ok := t.Catalog.ownerByName(r.Relation); ok {
 					return table
 				}
@@ -630,7 +637,7 @@ func pairBlocked(t *target, result migrationResult) relationInfo {
 		return relationInfo{}
 	}
 	for _, kept := range result.Selection.Kept {
-		if _, ok := holderStatement(holdWrite, kept); !ok || kept.Name == versionTable {
+		if _, ok := holderStatement(holdWrite, kept); !ok || kept.isVersionTable() {
 			continue
 		}
 		for _, tx := range result.Runs[0].Transactions {
@@ -672,7 +679,7 @@ func retryBlocker(t *target, touched []relationInfo, requested map[string]bool) 
 	for _, statement := range t.Statements {
 		for _, request := range statement.Requests {
 			sequence, ok := t.Catalog.byName[request.Relation]
-			if !ok || request.Created || !requested[request.Relation] || sequence.Kind != "S" || sequence.Parent == 0 {
+			if !ok || request.Created || request.Inactive || !requested[request.Relation] || sequence.Kind != "S" || sequence.Parent == 0 {
 				continue
 			}
 			if !slices.ContainsFunc(touched, func(relation relationInfo) bool {
@@ -681,7 +688,7 @@ func retryBlocker(t *target, touched []relationInfo, requested map[string]bool) 
 				continue
 			}
 			owner, ok := t.Catalog.owner(sequence.OID)
-			if !ok || owner.Name == versionTable {
+			if !ok || owner.isVersionTable() {
 				continue
 			}
 			if !requested[owner.Name] {
@@ -692,7 +699,7 @@ func retryBlocker(t *target, touched []relationInfo, requested map[string]bool) 
 	direct := map[string]bool{}
 	for _, statement := range t.Statements {
 		for _, request := range statement.Requests {
-			if request.Direct && !request.Created {
+			if request.Direct && !request.Created && !request.Inactive {
 				if relation, ok := t.Catalog.ownerByName(request.Relation); ok {
 					direct[relation.Name] = true
 				}
@@ -702,7 +709,7 @@ func retryBlocker(t *target, touched []relationInfo, requested map[string]bool) 
 	for _, directOnly := range []bool{true, false} {
 		for _, kinds := range []string{"rpfv", "m", "S"} {
 			for _, relation := range touched {
-				if relation.Name != versionTable && (!directOnly || direct[relation.Name]) && strings.Contains(kinds, relation.Kind) {
+				if !relation.isVersionTable() && (!directOnly || direct[relation.Name]) && strings.Contains(kinds, relation.Kind) {
 					return relation
 				}
 			}
@@ -718,7 +725,7 @@ func renamedIndex(t *target, runs []runResult) (relationInfo, bool) {
 			continue
 		}
 		for _, r := range s.Requests {
-			if !r.Created && r.Mode == "ShareUpdateExclusiveLock" {
+			if !r.Created && !r.Inactive && r.Mode == "ShareUpdateExclusiveLock" {
 				tables[r.Relation] = true
 			}
 		}
@@ -773,6 +780,9 @@ func runLines(r runResult) []string {
 		}
 		if child.Error != "" {
 			lines = append(lines, fmt.Sprintf("run %s: child %s final error: %s", r.Options.label(), child.Label, child.Error))
+		}
+		if child.ObservationError != "" {
+			lines = append(lines, fmt.Sprintf("run %s: child %s ownership observation error: %s", r.Options.label(), child.Label, child.ObservationError))
 		}
 	}
 	lines = append(lines, fmt.Sprintf("run %s: %d observations, %d transactions, %d probes", r.Options.label(), r.Polls, len(r.Transactions), len(r.Probes)))

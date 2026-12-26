@@ -276,7 +276,7 @@ See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up
 The targets `//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test` build the schema of the change's merge base and run each added migration there, while PostgreSQL sessions hold the table locks that a release's reads and writes take.
 CI's one job, `ci`, selects them for every change that adds a file under `migrations/`, since they embed that directory, and fails where one fails.
 Each takes every fourth added migration.
-One with none to judge says so and passes before it opens a database.
+A target with no assigned added migration says so and passes before it opens a database; one assigned only an added baseline still builds the schemas and records it.
 
 Their input is the head's embedded files and the base's, which `@dispatch_migrations_base` stages for the commit that `LEGION_BASE_SHA` names (`bazel/change_base.bzl`).
 A run in CI that stages no base fails.
@@ -293,22 +293,35 @@ The four rules bind every other added migration.
 Whether a release uses a table is not asked: a release builds table names at run time, so no reading of its source can rule one out.
 The typed reader (`StatementLocks` in `internal/pgmigrate`) gives the tables, through views, called functions, triggers, column defaults, foreign keys, inheritance and owned sequences, and the locks of a first run with no session add any it missed.
 It follows the applicable replacement function body, executable defaults and triggers, and catalog operator, cast, constraint and rewrite expressions.
+Catalog inspection does not execute migration-selected operators, and relation identity keeps its schema through lookup, independent of `search_path` and identifier-printing settings.
+Stored definitions and excluded foreign-key paths remain in the holder inventory without supplying executable row effects or timeout changes.
 An ordinary view contributes its physical row targets; a materialized view reads its stored rows unless it is refreshed.
 SQL that the reader cannot resolve, such as a dynamic `execute`, touches every table and leaves its lock bound unknown, so it fails.
 A table that the migration creates gets no session.
 Each table gets two runs, each a fresh process of the runner on its own copy of the starting schema:
 in the holder run, a reader holds `ACCESS SHARE` and a writer `ROW EXCLUSIVE` on it until the first attempt is over or its wait and the probes behind it are recorded, and in the unheld run nothing holds it.
 A materialized view gets a reader holder only.
-In both runs, the job starts a reader and a writer probe on the run's table when it first observes a transaction waiting for a lock, and probes repeatedly while it observes that transaction holding `SHARE` or stronger on that table.
+In both runs, the job starts a reader probe, and a writer probe unless the table is a materialized view, when it first observes a transaction waiting for a lock, and probes repeatedly while it observes that transaction holding `SHARE` or stronger on that table.
+A probe that finds its table missing counts as answered only where the migration renames, moves or drops that table and the catalog confirms it by the table's OID; its duration and any timeout remain subject to the same bounds.
 A target makes these runs one at a time, because its verdicts time them.
 Its `cpu:16` reservation keeps other CPU-reserving tests off the same runner when that runner has at most 16 CPUs.
 All retry proofs in a target share six slots; they may overlap the timed runs, which share one whole-run mutex.
-The observer finds migration backends in each run's isolated database after excluding its own sessions and probes, so a migration cannot hide its locks by releasing advisory locks or changing its application name.
+Watched children publish each connection's exact server, database, PID and backend-start identity before it can run SQL.
+A connection borrowed for the child's lock watch becomes watch-only before watch SQL; that purpose cannot return to applying.
+The ledger establishes eligibility, not execution or coverage.
+Each lock observation, holder-contention query and optional drop-confirmation read has its own independent identity census before and after it, plus ledger boundaries on both sides.
+Only consistently identified applying rows can start wait clocks, activate probes or attribute contention; probe startup and watch rows remain in the raw evidence without supplying applying evidence.
 The observer and commit audit resolve system catalogs independently of the migration's search path.
-It logs the longest observer/probe census-mutex waits, probe connection and holder-contention query as separate intervals after collection finishes.
-Watched children keep their existing pool open after migration work until the observer takes its final census.
-A successful run also requires the census to identify the backend recorded by that migration's version-commit audit; the child's completion signal is no coverage evidence.
-That match may come from any census sample of the same child's lifetime, since a concurrent operation closes its applying connection before the final census.
+Missing or conflicting evidence remains unresolved, not absent, through live streams and hold reduction.
+Only an independently resolved absence ends a sampled transaction; a later resolved end includes the whole intervening unresolved interval in its hold bound.
+Material evidence still unresolved at completion prevents qualification and retry credit without declaring the migration unsafe.
+The job retains separate live identity/ledger captures and original observation intervals, and logs probe connection, census-lock and holder-contention query time.
+Probe connection setup and database reads run outside the short census mutex; each overlapping stream owns its connection through its successor, terminal probe and cleanup.
+Statement timing, SQLSTATE and errors survive rollback or close failure, and probe transport cleanup shares the run's original absolute deadline.
+Watched children keep their existing pool open after migration work until the observer takes its final census, then join admitted registration callbacks before pool and ledger closure.
+A registration or publication fault has its own observation error; it never replaces the migration's error or proves retry exhaustion.
+A successful run requires an independent same-child sample of each exact incarnation recorded by the version-commit audit; neither registration nor the completion signal supplies that coverage.
+That sample may precede completion, since a concurrent operation closes its applying connection before the final census.
 The reported child-process duration includes completion coordination, not only migration work; the runner's retry-spending records determine budget exhaustion.
 
 Each migration gets five verdicts for the four rules, since the read bound has two:
@@ -344,16 +357,19 @@ Every other reading stays on the table, so a compliant drop can in a rare case b
 **Each migration that touches an existing table proves its retry.**
 A holder blocks the migration through at least three attempts and every further one that the run's retry budget allows, until the runner refuses another, exits non-zero and leaves no row of the version.
 Each timed-out attempt needs an independently observed wait behind that holder; a migration-raised lock error alone is no proof.
+The attempt's lock bound is that of the request for the observed relation and mode, and the proof fails where the requests that could explain the wait have different or unknown bounds.
 If no blocking request on the selected table is established, the required retry proof fails, naming the migration and table.
 Where that table is referenced only by a branch that never runs, delete that branch.
 A transactional migration leaves its schema unchanged; a concurrent build can leave a partial index for the fresh process to repair, and a concurrent drop of an existing index keeps its original target present, possibly INVALID.
 Then the holder ends, and a fresh process under production's settings completes on that same database.
-If a concurrent `IF NOT EXISTS` build finds an existing valid index of its own name on its target table, the proof holds a conflicting lock on that table and checks that the original index identity, definition and validity survive both children.
+If a concurrent `IF NOT EXISTS` build finds an existing valid index of its own name on its target table, and that index is unique when the build requests uniqueness, the proof holds a conflicting lock on that table and checks that the original index identity, definition and validity survive both children.
 The holder is the reader and the writer where they block the migration, a lock on the index's `pg_class` row for an index rename, or a session with `ACCESS EXCLUSIVE` on another relation that it touches.
 Only the retry proof's first process uses its invocation's `MigrateOptions` to shorten the concurrent-index bound and retry budget.
 Its budget is three times the migration's longest lock bound plus 10 s, and at least 25 s, in place of the 3 min of `pgmigrate.LockTimeoutRetryBudget`; a concurrent index operation waits under 1 s in it.
 A transactional migration with a `lock_timeout` above 10 s, of 0, or that the reader cannot tell fails before the proof, since three attempts at it need not fit CI's 60 s for one test.
-The same limit applies to an explicit setting that is later replaced, including a literal `set_config` value under a transparent text cast, even if no existing table is touched.
+The same limit applies to an explicit setting that is later replaced, including a literal `set_config` value under a transparent text cast, even if no existing table is touched; an explicit value that the reader cannot compute is refused too.
+`reset lock_timeout` and `set lock_timeout to default` are not explicit assignments; their unknown bound matters where a later lock request uses it.
+`reset all` and `discard` also leave relation resolution unknown, which a later timeout setting cannot restore.
 Such a refusal starts no discovery, holder or retry run, and reports unexercised verdicts as `NOT JUDGED`.
 A cancelled run, a watchdog's end and a failed observer prove nothing.
 No target runs the proof under production's budget: `DISPATCH_MIGRATION_LOCKS_PRODUCTION_BUDGET=1` with `go test -run` does.

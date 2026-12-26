@@ -42,7 +42,7 @@ func TestDatabaseScopedCapturesKeepTransactionSemantics(t *testing.T) {
 	}
 	transaction := func(samples ...observation) ([]reducedTransaction, reducedTransaction) {
 		t.Helper()
-		reduced := reduceTimeline(samples, nil, "")
+		reduced := reduceTimeline(fixtureObservations(samples), nil, "")
 		var matches []reducedTransaction
 		for _, row := range reduced {
 			if row.PID == identities.RunnerPID {

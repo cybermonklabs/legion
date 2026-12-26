@@ -489,6 +489,8 @@ docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 
 `e2e/reset.ts` empties its database before each scenario. Always set
 `PLAYWRIGHT_DATABASE_URL` to an isolated test database when using a deployed URL.
+The default deployed selection excludes `e2e/every-page-tables.e2e.ts`, whose standalone `chromium-every-page-tables` project needs the stored-roster server setup in `e2e/README.md`.
+The acceptance server keeps `DISPATCH_TEST_ROSTER_UNCACHED=1`.
 
 ## Accessibility and visual review
 

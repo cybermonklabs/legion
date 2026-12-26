@@ -138,9 +138,14 @@ export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\
 
 export const busProjectNames: readonly string[] = ["chromium-bus"];
 
+export const everyPageTablesSpecs = /(?:^|\/)every-page-tables\.e2e\.ts$/;
+
+export const everyPageTablesProjectName = "chromium-every-page-tables";
+
 export const outOfDefaultProjectNames: readonly string[] = [
   ...clockProjectNames,
   ...busProjectNames,
+  everyPageTablesProjectName,
 ];
 
 const busSpecNames: readonly string[] = ["answer-parties.bus"];

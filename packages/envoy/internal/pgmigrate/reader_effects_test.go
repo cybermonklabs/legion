@@ -179,7 +179,7 @@ func TestStatementLocksReadsMaterializedStorageUntilRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			last := statements[len(statements)-1]
-			_, request, found := MatchStatementLock(statements, "saved", tc.mode)
+			_, request, found := matchStatementLock(statements, "saved", tc.mode)
 			if !found || request.Created || !slices.Equal(last.RowEffects.Writes, tc.want) || len(last.Reasons) != 0 {
 				t.Errorf("request = %+v found=%t, effects=%+v reasons=%v; want %v", request, found, last.RowEffects, last.Reasons, tc.want)
 			}
@@ -201,6 +201,8 @@ func TestStatementLocksReadsImplicitExecutableEdges(t *testing.T) {
 		create function supplied_note(n text default argument_effect()) returns text language sql as $$ select n $$;
 		create function accepted_note(text) returns boolean language plpgsql as $$ begin update sink set note='check'; return true; end $$;
 		create table checked_source(id int, note text check(accepted_note(note)));
+		create function accepted_integer(integer) returns boolean language sql as $$ select true $$;
+		create table checked_integer(id integer check(accepted_integer(id)));
 		create function base_effect() returns trigger language plpgsql as $$ begin update sink set note='rule trigger'; return new; end $$;
 		create trigger base_effect after update on base_target for each row execute function base_effect();
 		create table ruled_source(id int,note text);
@@ -223,6 +225,7 @@ func TestStatementLocksReadsImplicitExecutableEdges(t *testing.T) {
 		{"supplied_argument", `update source set note=supplied_note('given')`, []string{"source"}},
 		{"check_expression", `update checked_source set note='filled'`, []string{"checked_source", "sink"}},
 		{"check_not_executed_on_read", `select * from checked_source`, nil},
+		{"check_integer_opposite", `update checked_integer set id=1`, []string{"checked_integer"}},
 		{"table_rewrite_action", `update ruled_source set note='filled'`, []string{"base_target", "sink"}},
 		{"view_rewrite_action", `update ruled_view set note='filled'`, []string{"base_target", "sink"}},
 		{"nonmatching_rule_event", `insert into ruled_source values(1,'filled')`, []string{"ruled_source"}},
@@ -266,7 +269,7 @@ func TestStatementLocksUsesActualAlterColumnLockModes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, request, found := MatchStatementLock(statements, "source", tc.mode)
+			_, request, found := matchStatementLock(statements, "source", tc.mode)
 			if !found || len(statements[0].Reasons) != 0 {
 				t.Fatalf("request=%+v found=%t reasons=%v", request, found, statements[0].Reasons)
 			}

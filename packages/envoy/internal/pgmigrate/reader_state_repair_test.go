@@ -249,7 +249,7 @@ func TestStatementLocksExcludesInactiveForeignKeyTriggers(t *testing.T) {
 			if !slices.Equal(slices.Compact(rows), tc.want) || len(last.Reasons) != 0 {
 				t.Errorf("effects=%+v reasons=%v; want %v", last.RowEffects, last.Reasons, tc.want)
 			}
-			if _, _, found := MatchStatementLock(statements, "parent", "RowShareLock"); tc.sql == `update child set id=1` && !found {
+			if _, _, found := matchStatementLock(statements, "parent", "RowShareLock"); tc.sql == `update child set id=1` && !found {
 				t.Error("inactive FK lost conservative parent dependency")
 			}
 		})

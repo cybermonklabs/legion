@@ -383,9 +383,9 @@ func TestRelationsReadUsesTrustedCatalogsUnderCallerSearchPath(t *testing.T) {
 		name, sql string
 		relations []string
 	}{
-		{"caller_table", `select id=1,ctid=ctid from source`, []string{"source"}},
-		{"caller_routine", `select picked(id) from source`, []string{"sink", "source"}},
-		{"qualified_safe_routine", `select public.picked(id) from source`, []string{"source"}},
+		{"caller_table", `select id=1,ctid=ctid from source`, []string{"masking.source"}},
+		{"caller_routine", `select picked(id) from source`, []string{"masking.source", "sink"}},
+		{"qualified_safe_routine", `select public.picked(id) from source`, []string{"masking.source"}},
 		{"qualified_trigger", `update public.trigger_source set note='x'`, []string{"sink", "trigger_source"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

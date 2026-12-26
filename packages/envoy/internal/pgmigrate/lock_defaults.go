@@ -15,14 +15,6 @@ type defaultUse struct {
 	count                     int
 }
 
-func stringNodes(nodes []*pg_query.Node) []string {
-	out := make([]string, len(nodes))
-	for i, node := range nodes {
-		out[i] = node.GetString_().GetSval()
-	}
-	return out
-}
-
 func targetColumns(targets []*pg_query.Node) []string {
 	out := make([]string, 0, len(targets))
 	for _, target := range targets {
@@ -113,6 +105,22 @@ func insertDefaultUse(insert *pg_query.InsertStmt) defaultUse {
 	return out
 }
 
+func mergeInsertDefaultUse(clause *pg_query.MergeWhenClause) defaultUse {
+	use := defaultUse{known: true, insert: true, positional: len(clause.GetTargetList()) == 0, count: len(clause.GetValues())}
+	use.supplied = targetColumns(clause.GetTargetList())
+	for i, value := range clause.GetValues() {
+		if !containsDefault(value) {
+			continue
+		}
+		if use.positional {
+			use.positions = append(use.positions, i)
+		} else if i < len(use.supplied) {
+			use.explicit = append(use.explicit, use.supplied[i])
+		}
+	}
+	return use
+}
+
 func (use defaultUse) invokes(column string, position int, generated bool) bool {
 	if generated || !use.known {
 		return true
@@ -149,7 +157,7 @@ func (w *relationWalk) columnDefaults(name string, request rawRelationRequest, e
 			return w.fallback(entry, bound, "unreadable column default of "+name+"."+column.name)
 		}
 		if column.defaultExpr != nil && request.defaults.invokes(column.name, position, column.generated) {
-			if err := w.expression(column.defaultExpr, entry, bound, "column default of "+name); err != nil {
+			if err := w.columnExpression(name, column.defaultExpr, entry, bound); err != nil {
 				return err
 			}
 		}
@@ -165,4 +173,12 @@ func (w *relationWalk) expression(node *pg_query.Node, entry *StatementLock, bou
 		TargetList: []*pg_query.Node{{Node: &pg_query.Node_ResTarget{ResTarget: &pg_query.ResTarget{Val: node}}}},
 	}}}
 	return w.typedBody(query, entry, bound, source)
+}
+
+func (w *relationWalk) columnExpression(name string, expression *pg_query.Node, entry *StatementLock, bound *EffectiveLockTimeout) error {
+	query := &pg_query.Node{Node: &pg_query.Node_SelectStmt{SelectStmt: &pg_query.SelectStmt{
+		TargetList: []*pg_query.Node{{Node: &pg_query.Node_ResTarget{ResTarget: &pg_query.ResTarget{Val: w.effectiveColumnExpression(expression)}}}},
+	}}}
+	n, ok := treeNamesOf(query)
+	return w.statement(statement{node: "SelectStmt", tree: query, text: "column default of " + name, names: n, namesOK: ok, expressionRelation: name}, entry, bound, true)
 }

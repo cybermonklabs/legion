@@ -25,10 +25,20 @@ func (state relationState) clone() relationState {
 	state.triggerModeChanges = slices.Clone(state.triggerModeChanges)
 	state.droppedTriggers = cloneBoolLists(state.droppedTriggers)
 	state.columns = cloneLists(state.columns)
+	state.catalogColumns = cloneLists(state.catalogColumns)
+	state.columnReferences = maps.Clone(state.columnReferences)
 	state.expressionParameters = maps.Clone(state.expressionParameters)
 	state.expressionBindings = maps.Clone(state.expressionBindings)
 	state.keys = slices.Clone(state.keys)
 	state.priorWrites = maps.Clone(state.priorWrites)
+	state.relationNames = maps.Clone(state.relationNames)
+	state.temporary = maps.Clone(state.temporary)
+	state.casts = cloneLists(state.casts)
+	state.operators = cloneLists(state.operators)
+	state.routineConfig = cloneLists(state.routineConfig)
+	state.dropped = maps.Clone(state.dropped)
+	state.unresolvedOperators = maps.Clone(state.unresolvedOperators)
+	state.routineSecurity = maps.Clone(state.routineSecurity)
 	return state
 }
 

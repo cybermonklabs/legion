@@ -76,11 +76,12 @@ select statement_timestamp(),
 }
 
 type backendState struct {
-	PID        int32      `json:"pid"`
-	XactStart  *time.Time `json:"xact_start"`
-	QueryStart *time.Time `json:"query_start"`
-	Query      string     `json:"query"`
-	State      string     `json:"state"`
+	PID          int32      `json:"pid"`
+	BackendStart *time.Time `json:"backend_start,omitempty"`
+	XactStart    *time.Time `json:"xact_start"`
+	QueryStart   *time.Time `json:"query_start"`
+	Query        string     `json:"query"`
+	State        string     `json:"state"`
 }
 
 type dropTargetState string
@@ -154,15 +155,22 @@ const (
 
 const dropHoldAudit = "drop hold"
 
+const auditIdentityValuesSQL = `(pg_catalog.extract('epoch'::pg_catalog.text, pg_catalog.pg_postmaster_start_time()) OPERATOR(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8,
+	(select d.oid from pg_catalog.pg_database d where d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()),
+	(select (pg_catalog.extract('epoch'::pg_catalog.text, a.backend_start) OPERATOR(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8
+		from pg_catalog.pg_stat_activity a where a.pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid())`
+
 func auditSQL(index bool, droppedOID uint32) string {
 	sql := `create table public.` + auditTable + ` (at pg_catalog.timestamptz not null, pid pg_catalog.int4 not null, transaction pg_catalog.text not null,
-		xact_start pg_catalog.timestamptz, version pg_catalog.int8, relation pg_catalog.oid, mode pg_catalog.text, granted pg_catalog.bool, locktype pg_catalog.text, object pg_catalog.text);
+		xact_start pg_catalog.timestamptz, version pg_catalog.int8, relation pg_catalog.oid, mode pg_catalog.text, granted pg_catalog.bool, locktype pg_catalog.text, object pg_catalog.text,
+		server_start_microseconds pg_catalog.int8 not null, database_oid pg_catalog.oid not null, backend_start_microseconds pg_catalog.int8 not null);
 	create function public.` + auditFunction + `() returns pg_catalog.trigger language plpgsql set search_path=pg_catalog,pg_temp as $audit$
 	begin
-		insert into public.` + auditTable + ` (at, pid, transaction, xact_start, version, relation, mode, granted, locktype)
+		insert into public.` + auditTable + ` (at, pid, transaction, xact_start, version, relation, mode, granted, locktype,
+			server_start_microseconds, database_oid, backend_start_microseconds)
 		select clock_timestamp(), l.pid, l.virtualtransaction,
 			(select a.xact_start from pg_stat_activity a where a.pid = pg_backend_pid()), new.version,
-			l.relation, l.mode, l.granted, l.locktype
+			l.relation, l.mode, l.granted, l.locktype, ` + auditIdentityValuesSQL + `
 		from pg_locks l
 		where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.relation >= 16384
 			and l.database = (select oid from pg_database where datname = current_database());
@@ -175,10 +183,11 @@ func auditSQL(index bool, droppedOID uint32) string {
 		sql += `
 	create function public.` + indexAuditFunction + `() returns pg_catalog.event_trigger language plpgsql set search_path=pg_catalog,pg_temp as $audit$
 	begin
-		insert into public.` + auditTable + ` (at, pid, transaction, relation, mode, granted, locktype, object)
+		insert into public.` + auditTable + ` (at, pid, transaction, relation, mode, granted, locktype, object,
+			server_start_microseconds, database_oid, backend_start_microseconds)
 		select clock_timestamp(), pg_backend_pid(),
 			coalesce((select l.virtualtransaction from pg_locks l where l.pid = pg_backend_pid() and l.locktype = 'virtualxid' and l.granted limit 1), ''),
-			i.indrelid, 'IndexTarget', true, 'index target', regexp_replace(d.objid::regclass::text, '^public[.]', '')
+			i.indrelid, 'IndexTarget', true, 'index target', regexp_replace(d.objid::regclass::text, '^public[.]', ''), ` + auditIdentityValuesSQL + `
 		from pg_event_trigger_ddl_commands() d join pg_index i on i.indexrelid = d.objid
 		where d.classid = 'pg_class'::regclass;
 	end $audit$;
@@ -190,9 +199,10 @@ func auditSQL(index bool, droppedOID uint32) string {
 		sql += `
 	create function public.` + dropAuditFunction + `() returns pg_catalog.event_trigger language plpgsql set search_path=pg_catalog,pg_temp as $audit$
 	begin
-		insert into public.` + auditTable + ` (at, pid, transaction, relation, mode, granted, locktype, object)
+		insert into public.` + auditTable + ` (at, pid, transaction, relation, mode, granted, locktype, object,
+			server_start_microseconds, database_oid, backend_start_microseconds)
 		select clock_timestamp(), l.pid, coalesce(l.virtualtransaction, ''), l.relation, l.mode, l.granted,
-			'` + dropHoldAudit + `', d.object_identity
+			'` + dropHoldAudit + `', d.object_identity, ` + auditIdentityValuesSQL + `
 		from pg_event_trigger_dropped_objects() d
 		join pg_locks l on l.locktype = 'relation' and l.relation = d.objid
 			and l.database = (select oid from pg_database where datname = current_database())
@@ -207,28 +217,33 @@ func auditSQL(index bool, droppedOID uint32) string {
 }
 
 type auditRow struct {
-	At          time.Time  `json:"at"`
-	PID         int32      `json:"pid"`
-	Transaction string     `json:"transaction"`
-	XactStart   *time.Time `json:"xact_start"`
-	Version     int64      `json:"version"`
-	Relation    uint32     `json:"relation"`
-	Mode        string     `json:"mode"`
-	Granted     bool       `json:"granted"`
-	LockType    string     `json:"locktype"`
-	Object      string     `json:"object"`
+	At                 time.Time  `json:"at"`
+	PID                int32      `json:"pid"`
+	Transaction        string     `json:"transaction"`
+	XactStart          *time.Time `json:"xact_start"`
+	Version            int64      `json:"version"`
+	Relation           uint32     `json:"relation"`
+	Mode               string     `json:"mode"`
+	Granted            bool       `json:"granted"`
+	LockType           string     `json:"locktype"`
+	Object             string     `json:"object"`
+	ServerStartMicros  int64      `json:"server_start_microseconds,omitempty"`
+	DatabaseOID        uint32     `json:"database_oid,omitempty"`
+	BackendStartMicros int64      `json:"backend_start_microseconds,omitempty"`
 }
 
 func readAudit(ctx context.Context, conn *pgx.Conn) ([]auditRow, error) {
 	rows, err := conn.Query(ctx, `select at, pid, transaction, xact_start, coalesce(version, 0), coalesce(relation, 0),
-		coalesce(mode, ''), coalesce(granted, false), coalesce(locktype, ''), coalesce(object, '')
+		coalesce(mode, ''), coalesce(granted, false), coalesce(locktype, ''), coalesce(object, ''),
+		server_start_microseconds, database_oid, backend_start_microseconds
 		from public.`+auditTable+` order by at, pid, relation, mode`)
 	if err != nil {
 		return nil, fmt.Errorf("read the lock audit: %w", err)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (auditRow, error) {
 		var a auditRow
-		err := row.Scan(&a.At, &a.PID, &a.Transaction, &a.XactStart, &a.Version, &a.Relation, &a.Mode, &a.Granted, &a.LockType, &a.Object)
+		err := row.Scan(&a.At, &a.PID, &a.Transaction, &a.XactStart, &a.Version, &a.Relation, &a.Mode, &a.Granted, &a.LockType, &a.Object,
+			&a.ServerStartMicros, &a.DatabaseOID, &a.BackendStartMicros)
 		return a, err
 	})
 }
@@ -245,18 +260,24 @@ type reducedLock struct {
 	Hold        time.Duration
 	Source      string
 
+	Unresolved        bool
 	DropHoldConfirmed bool
 }
 
 type reducedTransaction struct {
-	PID         int32
-	Transaction string
-	FileSent    *time.Time
-	XactStart   *time.Time
-	End         time.Time
-	EndObserved bool
-	Committed   bool
-	Locks       []reducedLock
+	PID               int32
+	Transaction       string
+	FileSent          *time.Time
+	XactStart         *time.Time
+	End               time.Time
+	EndObserved       bool
+	Committed         bool
+	Locks             []reducedLock
+	Incarnation       incarnationKey
+	EndState          evidenceState
+	UnresolvedReads   []int
+	UnresolvedReasons map[int]unresolvedReason
+	ObservedThrough   time.Time
 }
 
 type transactionKey struct {
@@ -371,7 +392,7 @@ func (previous transactionIdentities) readResolved(o observation, txIDs []string
 		current[row.PID] = id
 	}
 	for pid, id := range current {
-		if last, ok := previous[pid]; ok && !id.ambiguous && id.start.Equal(last.start) &&
+		if last, ok := previous[pid]; ok && !last.ambiguous && !id.ambiguous && id.start.Equal(last.start) &&
 			(id.key.transaction == "" || id.key == last.key) {
 			id.key, id.held, id.continuous = last.key, last.held, true
 			current[pid] = id
@@ -419,42 +440,35 @@ type lockKey struct {
 	mode     string
 }
 
-func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix string) []reducedTransaction {
+func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix string) []reducedTransaction {
 	polls := slices.Clone(observations)
-	slices.SortStableFunc(polls, func(a, b observation) int { return a.Start.Compare(b.Start) })
+	slices.SortStableFunc(polls, func(a, b qualifiedRead) int { return a.raw.Start.Compare(b.raw.Start) })
+	sampled := sampledApplyingIncarnations(polls)
 	type lockTrack struct {
-		firstGranted int
-		waitStart    *time.Time
-		lastWaiting  int
-		waitSeenEnd  *time.Time
-
-		sampledDead bool
-
+		firstGranted             int
+		waitStart                *time.Time
+		lastWaiting              int
+		waitSeenEnd              *time.Time
+		sampledDead              bool
 		unconfirmedClearedSample bool
 	}
 	type txTrack struct {
-		polls     []int
-		fileSent  *time.Time
-		xactStart *time.Time
-		ended     int
-		locks     map[lockKey]*lockTrack
-		order     []lockKey
+		polls             []int
+		fileSent          *time.Time
+		xactStart         *time.Time
+		ended             int
+		unresolvedReads   []int
+		unresolvedReasons map[int]unresolvedReason
+		locks             map[lockKey]*lockTrack
+		order             []lockKey
 	}
-	tracks := map[transactionKey]*txTrack{}
-	var order []transactionKey
-	identities := transactionIdentities{}
-	txIDsByPoll := make([][]string, len(polls))
-	for i, p := range polls {
-		backends := map[int32]backendState{}
-		for _, b := range p.Backends {
-			backends[b.PID] = b
-		}
-		seen := map[transactionKey]map[lockKey]lockRow{}
-		txIDs := p.transactionIDs()
-		txIDsByPoll[i] = txIDs
-		aliases := identities.readResolved(p, txIDs)
-		for rowIndex, row := range p.Locks {
-			key := resolvedTransactionKey(row, txIDs[rowIndex], aliases, rowIndex)
+	tracks := map[applyingTxKey]*txTrack{}
+	var order []applyingTxKey
+	for i, read := range polls {
+		p := read.raw
+		seen := map[applyingTxKey]map[lockKey]lockRow{}
+		for _, qualified := range read.applyingRows() {
+			key, row := qualified.Key, qualified.Row
 			if seen[key] == nil {
 				seen[key] = map[lockKey]lockRow{}
 			}
@@ -463,19 +477,22 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			}
 			seen[key][lockKey{row.Relation, row.LockType, row.Mode}] = row
 		}
-		keys := slices.SortedFunc(maps.Keys(seen), func(a, b transactionKey) int {
-			return cmp.Or(cmp.Compare(a.pid, b.pid), strings.Compare(a.transaction, b.transaction))
+		keys := slices.SortedFunc(maps.Keys(seen), func(a, b applyingTxKey) int {
+			return cmp.Or(strings.Compare(a.incarnation.Run, b.incarnation.Run), strings.Compare(a.incarnation.Child, b.incarnation.Child),
+				cmp.Compare(a.incarnation.ServerStartMicros, b.incarnation.ServerStartMicros), cmp.Compare(a.incarnation.DatabaseOID, b.incarnation.DatabaseOID),
+				cmp.Compare(a.incarnation.PID, b.incarnation.PID), cmp.Compare(a.incarnation.BackendStartMicros, b.incarnation.BackendStartMicros),
+				strings.Compare(a.transaction, b.transaction))
 		})
 		for _, key := range keys {
 			rows := seen[key]
 			tx := tracks[key]
 			if tx == nil {
-				tx = &txTrack{ended: -1, locks: map[lockKey]*lockTrack{}}
+				tx = &txTrack{ended: -1, locks: map[lockKey]*lockTrack{}, unresolvedReasons: map[int]unresolvedReason{}}
 				tracks[key] = tx
 				order = append(order, key)
 			}
 			tx.polls = append(tx.polls, i)
-			if b, ok := backends[key.pid]; ok {
+			if b, ok := read.activity[key.incarnation]; ok {
 				if b.XactStart != nil && tx.xactStart == nil {
 					tx.xactStart = b.XactStart
 				}
@@ -508,50 +525,62 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 					}
 				}
 			}
+		}
+		for key, tx := range tracks {
+			if tx.ended >= 0 {
+				continue
+			}
+			evidence := stateForTransaction(read, key)
+			switch evidence.state {
+			case resolvedAbsent:
+				tx.ended = i
+			case unresolved:
+				tx.unresolvedReads = append(tx.unresolvedReads, read.readID)
+				tx.unresolvedReasons[read.readID] = evidence.reason
+			}
 			for lk, l := range tx.locks {
-				if _, waiting := rows[lk]; l.lastWaiting >= 0 && l.lastWaiting < i && l.waitSeenEnd == nil && (!waiting || rows[lk].Granted) {
+				if l.lastWaiting < 0 || l.lastWaiting >= i || l.waitSeenEnd != nil {
+					continue
+				}
+				lockEvidence := stateForLock(read, key, lk)
+				row, sampled := seen[key][lk]
+				if lockEvidence.state == resolvedAbsent || lockEvidence.state == resolvedPresent && sampled && row.Granted {
 					end := p.End
 					l.waitSeenEnd = &end
 				}
 			}
 		}
-		for key, tx := range tracks {
-			if _, present := seen[key]; !present && tx.ended < 0 {
-				tx.ended = i
-				for _, l := range tx.locks {
-					if l.lastWaiting >= 0 && l.waitSeenEnd == nil {
-						end := p.End
-						l.waitSeenEnd = &end
+	}
+	auditKey := func(row auditRow) applyingTxKey {
+		incarnation := incarnationKey{backendIdentity: row.identity()}
+		var candidates map[incarnationKey]bool
+		for _, read := range polls {
+			if read.fixture {
+				return applyingTxKey{incarnation: incarnationKey{backendIdentity: backendIdentity{PID: row.PID}}, transaction: row.Transaction}
+			}
+			for key := range sampled {
+				if key.backendIdentity == row.identity() {
+					if candidates == nil {
+						candidates = map[incarnationKey]bool{}
 					}
+					candidates[key] = true
 				}
 			}
 		}
-	}
-	endAfter := func(key transactionKey, at time.Time) (time.Time, bool) {
-		for i, p := range polls {
-			if !p.Start.After(at) {
-				continue
-			}
-			present := false
-			for rowIndex, row := range p.Locks {
-				if row.PID == key.pid && txIDsByPoll[i][rowIndex] == key.transaction {
-					present = true
-					break
-				}
-			}
-			if !present {
-				return p.End, true
+		if len(candidates) == 1 {
+			for key := range candidates {
+				incarnation = key
 			}
 		}
-		if len(polls) == 0 {
-			return at, false
-		}
-		return polls[len(polls)-1].End, false
+		return applyingTxKey{incarnation: incarnation, transaction: row.Transaction}
 	}
-	audited := map[transactionKey][]auditRow{}
-	witnessed := map[transactionKey][]auditRow{}
+	audited := map[applyingTxKey][]auditRow{}
+	witnessed := map[applyingTxKey][]auditRow{}
 	for _, row := range audit {
-		key := transactionKey{row.PID, row.Transaction}
+		key := auditKey(row)
+		if tx := tracks[key]; key.incarnation.Run != "" && tx != nil && tx.xactStart != nil && row.XactStart != nil && !tx.xactStart.Equal(*row.XactStart) {
+			continue
+		}
 		switch row.LockType {
 		case "relation":
 			if audited[key] == nil && tracks[key] == nil {
@@ -567,13 +596,17 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 	var result []reducedTransaction
 	for _, key := range order {
 		tx := tracks[key]
-		r := reducedTransaction{PID: key.pid, Transaction: key.transaction}
+		r := reducedTransaction{PID: key.incarnation.PID, Transaction: key.transaction, Incarnation: key.incarnation, EndState: unresolved}
+		if len(polls) > 0 {
+			r.ObservedThrough = polls[len(polls)-1].raw.End
+		}
 		if tx != nil {
 			r.FileSent, r.XactStart = tx.fileSent, tx.xactStart
+			r.UnresolvedReads, r.UnresolvedReasons = slices.Clone(tx.unresolvedReads), maps.Clone(tx.unresolvedReasons)
 			if tx.ended >= 0 {
-				r.End, r.EndObserved = polls[tx.ended].End, true
-			} else {
-				r.End = polls[len(polls)-1].End
+				r.End, r.EndObserved, r.EndState = polls[tx.ended].raw.End, true, resolvedAbsent
+			} else if len(polls) > 0 && polls[len(polls)-1].fixture {
+				r.End = polls[len(polls)-1].raw.End
 			}
 		}
 		rows := audited[key]
@@ -583,15 +616,26 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 				r.XactStart = rows[0].XactStart
 			}
 			if tx == nil {
-				r.End, r.EndObserved = endAfter(key, rows[0].At)
+				end := endAfterStarted(polls, key, rows[0].XactStart, rows[0].At)
+				r.End, r.EndState, r.EndObserved = end.At, end.State, end.State == resolvedAbsent
+				r.UnresolvedReads = end.UnresolvedReads
+				r.UnresolvedReasons = map[int]unresolvedReason{}
+				for _, read := range polls {
+					if slices.Contains(r.UnresolvedReads, read.readID) {
+						r.UnresolvedReasons[read.readID] = stateForAuditTransaction(read, key, rows[0].XactStart).reason
+					}
+				}
+				if !r.EndObserved && len(polls) > 0 && polls[len(polls)-1].fixture {
+					r.End = polls[len(polls)-1].raw.End
+				}
 			}
 		}
 		lowerBefore := func(g int, at time.Time) time.Time {
 			var lower time.Time
 			if tx != nil {
 				for _, i := range tx.polls {
-					if (g >= 0 && i < g) || (g < 0 && polls[i].Start.Before(at)) {
-						lower = polls[i].Start
+					if (g >= 0 && i < g) || (g < 0 && polls[i].raw.Start.Before(at)) {
+						lower = polls[i].raw.Start
 					}
 				}
 			}
@@ -609,22 +653,26 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 		if tx != nil {
 			for _, lk := range tx.order {
 				l := tx.locks[lk]
-				reduced := reducedLock{Relation: lk.relation, LockType: lk.locktype, Mode: lk.mode, WaitStart: l.waitStart, WaitSeenEnd: l.waitSeenEnd, Source: "observations"}
+				reduced := reducedLock{Relation: lk.relation, LockType: lk.locktype, Mode: lk.mode, WaitStart: l.waitStart, WaitSeenEnd: l.waitSeenEnd, Source: "observations", Unresolved: !r.EndObserved && !polls[0].fixture}
 				reduced.DropHoldConfirmed = (l.sampledDead && !l.unconfirmedClearedSample) || slices.ContainsFunc(witnessed[key], func(row auditRow) bool {
 					return row.Granted && lockKey{row.Relation, "relation", row.Mode} == lk
 				})
 				if l.firstGranted >= 0 {
 					reduced.Granted = true
-					reduced.GrantBy = polls[l.firstGranted].End
+					reduced.GrantBy = polls[l.firstGranted].raw.End
 					reduced.GrantAfter = lowerBefore(l.firstGranted, reduced.GrantBy)
-					reduced.Hold = r.End.Sub(reduced.GrantAfter)
+					if !r.End.IsZero() {
+						reduced.Hold = r.End.Sub(reduced.GrantAfter)
+					}
 				} else if i := slices.IndexFunc(rows, func(row auditRow) bool {
 					return row.Granted && lockKey{row.Relation, row.LockType, row.Mode} == lk
 				}); i >= 0 {
 					reduced.Granted = true
 					reduced.GrantBy = rows[i].At
 					reduced.GrantAfter = lowerBefore(-1, rows[i].At)
-					reduced.Hold = r.End.Sub(reduced.GrantAfter)
+					if !r.End.IsZero() {
+						reduced.Hold = r.End.Sub(reduced.GrantAfter)
+					}
 					reduced.Source = "observations and commit audit"
 				}
 				r.Locks = append(r.Locks, reduced)
@@ -640,10 +688,12 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			}) {
 				continue
 			}
-			reduced := reducedLock{Relation: row.Relation, LockType: row.LockType, Mode: row.Mode, Granted: row.Granted, GrantBy: row.At, Source: "commit audit"}
+			reduced := reducedLock{Relation: row.Relation, LockType: row.LockType, Mode: row.Mode, Granted: row.Granted, GrantBy: row.At, Source: "commit audit", Unresolved: !r.EndObserved && (len(polls) == 0 || !polls[0].fixture)}
 			if row.Granted {
 				reduced.GrantAfter = lowerBefore(-1, row.At)
-				reduced.Hold = r.End.Sub(reduced.GrantAfter)
+				if !r.End.IsZero() {
+					reduced.Hold = r.End.Sub(reduced.GrantAfter)
+				}
 			}
 			r.Locks = append(r.Locks, reduced)
 		}
@@ -658,10 +708,11 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 func nameTransactions(run string, reduced []reducedTransaction, cat catalog, audit map[uint32]bool, requestsVersionTable map[string]bool, droppedOID uint32) []observedTransaction {
 	var named []observedTransaction
 	for _, r := range reduced {
-		tx := observedTransaction{Run: run, PID: r.PID, Transaction: r.Transaction, End: r.End, Committed: r.Committed}
+		tx := observedTransaction{Run: run, PID: r.PID, Transaction: r.Transaction, End: r.End, Committed: r.Committed,
+			Incarnation: r.Incarnation, EndObserved: r.EndObserved, EndState: r.EndState, UnresolvedReads: r.UnresolvedReads, ObservedThrough: r.ObservedThrough}
 		for _, l := range r.Locks {
 			lock := observedLock{Mode: l.Mode, Granted: l.Granted, WaitStart: l.WaitStart, WaitSeenEnd: l.WaitSeenEnd,
-				GrantAfter: l.GrantAfter, GrantBy: l.GrantBy, Hold: l.Hold, Source: l.Source}
+				GrantAfter: l.GrantAfter, GrantBy: l.GrantBy, Hold: l.Hold, Source: l.Source, Unresolved: l.Unresolved}
 			if l.LockType != "relation" {
 				lock.Object = l.LockType + " wait"
 				if l.Granted {
@@ -681,7 +732,7 @@ func nameTransactions(run string, reduced []reducedTransaction, cat catalog, aud
 			if l.Relation == droppedOID && self.Kind == "i" && l.Mode == "AccessExclusiveLock" && l.DropHoldConfirmed {
 				owner = self
 			}
-			if owner.Name == versionTable && !requestsVersionTable[l.Mode] {
+			if owner.isVersionTable() && !requestsVersionTable[l.Mode] {
 				continue
 			}
 			lock.Relation = owner.Name

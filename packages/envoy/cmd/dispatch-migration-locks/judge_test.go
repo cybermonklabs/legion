@@ -11,8 +11,6 @@ import (
 
 var judgingShares = flag.Int("judging-shares", 1, "number of judging targets sharing the added migrations")
 
-// TestTheAddedMigrationsKeepTheirLocksInBounds is the job: it judges each forward migration that
-// the change adds to the staged base.
 func TestTheAddedMigrationsKeepTheirLocksInBounds(t *testing.T) {
 	for share := range *judgingShares {
 		t.Run(fmt.Sprintf("share_%d", share+1), func(t *testing.T) {

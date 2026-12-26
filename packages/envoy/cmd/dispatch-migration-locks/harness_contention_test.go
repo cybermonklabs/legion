@@ -17,6 +17,7 @@ type retryContention struct {
 	Relation    uint32
 	LockType    string
 	Mode        string
+	Incarnation incarnationKey
 }
 
 type attemptContention struct {
@@ -66,14 +67,19 @@ func observeContention(ctx context.Context, conn *pgx.Conn, scope observerScope,
 
 func contentionAttempts(attempts []childAttempt, waits []retryContention, holders []uint32) []attemptContention {
 	var result []attemptContention
-	used := map[transactionKey]bool{}
+	type contentionKey struct {
+		incarnation incarnationKey
+		pid         int32
+		transaction string
+	}
+	used := map[contentionKey]bool{}
 	var previous time.Time
 	for _, attempt := range attempts {
 		if attempt.At.IsZero() || !attempt.At.After(previous) {
 			continue
 		}
 		for _, wait := range waits {
-			key := transactionKey{wait.PID, wait.Transaction}
+			key := contentionKey{wait.Incarnation, wait.PID, wait.Transaction}
 			if wait.PID == 0 || clearedTransaction(wait.Transaction) || used[key] || !slices.Contains(holders, wait.Holder) ||
 				!wait.At.After(previous) || wait.End.Before(wait.At) || wait.End.After(attempt.At) {
 				continue

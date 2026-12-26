@@ -29,20 +29,6 @@ type recordedPool struct {
 	fixed bool
 }
 
-// TestEveryPoolOfTheStoreRecordsARequestsStatements holds the statement recorder to every pool the
-// store opens: each pool field of store.Pool, which the structural read below lists so a pool
-// added later fails here by name until it has a row, and the server process registry's pool,
-// which processes.Register opens from the shared pool's configuration outside store.Pool.
-//
-// Each row sends statements on its pool from three contexts at once: two that carry recorders of
-// their own, as two requests replayed side by side do, and one that carries none, as the server's
-// lifetime does. Each recorder must hold exactly what its own context sent: the row's own SQL, or,
-// for a pool whose statements are its own, exactly what one call recorded alone. Neither recorder
-// holds a statement of the other's or of the context with none.
-//
-// A batch keeps each of its queries and a copy the statement pgx sends for it, and no recorder
-// keeps an argument's value. TestAStatementWithNoRecorderAllocatesNothing holds the cost of a
-// context with no recorder.
 func TestEveryPoolOfTheStoreRecordsARequestsStatements(t *testing.T) {
 	t.Parallel()
 	database := store.OpenLatestMigratedTestStore(t)
@@ -226,9 +212,6 @@ func TestEveryPoolOfTheStoreRecordsARequestsStatements(t *testing.T) {
 	})
 }
 
-// TestAStatementWithNoRecorderAllocatesNothing holds the store's tracer to costing a context with
-// no recorder, as every request served outside a statements replay is, no allocation for a
-// statement, a batch or a copy.
 func TestAStatementWithNoRecorderAllocatesNothing(t *testing.T) {
 	// Not parallel: testing.AllocsPerRun counts the allocations of every goroutine of the process,
 	pool := store.OpenLatestMigratedTestStore(t).Pool

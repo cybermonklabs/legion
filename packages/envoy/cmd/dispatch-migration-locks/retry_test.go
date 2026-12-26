@@ -283,8 +283,6 @@ func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
 	}
 }
 
-// A fill whose own bound is 10 s, the longest that a proof takes, gets a budget for three attempts at
-// it. One whose bound is above that, none, or unknown fails with no proof.
 func TestTheProofsBudgetFollowsTheMigrationsLongestBound(t *testing.T) {
 	fill := func(bound string) string {
 		return "set local lock_timeout = '" + bound + "';\nupdate things set kind = 'filled';\n"

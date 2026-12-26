@@ -32,10 +32,6 @@ create table a (id bigint);
 create table owner_of (id bigserial);
 `
 
-// The selector keeps each existing table that a migration's statements touch, through a view, a
-// called function, a trigger, a column's default or an owned sequence, and each that its run was
-// seen to lock. SQL that it cannot resolve touches every table. A table that the migration makes is
-// never kept.
 func TestTheSelectorKeepsEveryExistingTableTheMigrationTouches(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

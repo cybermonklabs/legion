@@ -150,10 +150,6 @@ func (f *pauseAfterFirstRollback) TraceQueryEnd(ctx context.Context, conn *pgx.C
 	}
 }
 
-// A granted-lock probe stream sends one terminal probe after the observed transaction end only
-// when its latest probe timed out. That probe keeps the kind's lock_timeout and runs once.
-// Where it waits for a later transaction's lock, or fails, it counts toward the verdicts but
-// names no transaction. A grant or an end observed before the first probe sends no terminal probe.
 func TestTheProbeStreamEndsWithOneProbeAfterItsTransaction(t *testing.T) {
 	t.Parallel()
 	databaseURL := testdb.DatabaseOn(t, serverURL(t), "", "probe_stream_end")
@@ -310,9 +306,6 @@ func TestTheProbeStreamEndsWithOneProbeAfterItsTransaction(t *testing.T) {
 	})
 }
 
-// A terminal probe keeps its measurement whatever it found: a grant shows its transaction's
-// release and names that transaction, while a wait seen by an observation, a timeout or a failure
-// can be a later transaction's doing, so it names none and still fails the write bound.
 func TestATerminalProbeNamesItsTransactionOnlyForAGrantWithNoWait(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -26,6 +26,18 @@ func lockReaderCatalog(t *testing.T) *pgx.Conn {
 	return connect(t, context.Background(), testdb.DatabaseOn(t, dsn, "", "lock_readers"))
 }
 
+func matchStatementLock(statements []StatementLock, relation, mode string) (StatementLock, RelationLockRequest, bool) {
+	relation = canonicalRelationName(relation)
+	for _, statement := range statements {
+		for _, request := range statement.Requests {
+			if request.Relation == relation && request.Mode == mode {
+				return statement, request, true
+			}
+		}
+	}
+	return StatementLock{}, RelationLockRequest{Relation: relation, Mode: mode, Timeout: unknownLockTimeout("no statement explains " + relation + " " + mode)}, false
+}
+
 func TestStatementLocksBoundsEachStatementByTheLastSetBeforeIt(t *testing.T) {
 	t.Parallel()
 	conn := lockReaderCatalog(t)
@@ -62,7 +74,7 @@ func TestStatementLocksBoundsEachStatementByTheLastSetBeforeIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s, request, ok := MatchStatementLock(statements, "things", "AccessExclusiveLock")
+			s, request, ok := matchStatementLock(statements, "things", "AccessExclusiveLock")
 			if !ok {
 				t.Fatal("no things AccessExclusiveLock request")
 			}
@@ -140,7 +152,7 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s, request, ok := MatchStatementLock(statements, tc.relation, tc.mode)
+			s, request, ok := matchStatementLock(statements, tc.relation, tc.mode)
 			if !ok || !strings.Contains(s.Text, tc.text) {
 				t.Fatalf("match = %+v, %+v, %v", s, request, ok)
 			}
@@ -163,11 +175,11 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, fresh, ok := MatchStatementLock(statements, "fresh", "AccessExclusiveLock")
+		_, fresh, ok := matchStatementLock(statements, "fresh", "AccessExclusiveLock")
 		if !ok || !fresh.Created {
 			t.Fatalf("new relation = %+v, found=%v", fresh, ok)
 		}
-		_, existing, ok := MatchStatementLock(statements, "a", "AccessExclusiveLock")
+		_, existing, ok := matchStatementLock(statements, "a", "AccessExclusiveLock")
 		if !ok || existing.Created {
 			t.Fatalf("existing relation = %+v, found=%v", existing, ok)
 		}
@@ -177,7 +189,7 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, request, ok := MatchStatementLock(statements, "a", "AccessExclusiveLock")
+		_, request, ok := matchStatementLock(statements, "a", "AccessExclusiveLock")
 		if ok || request.Timeout.Known || !strings.Contains(request.Timeout.Reason, "a") {
 			t.Fatalf("unexplained request = %+v found=%v", request, ok)
 		}
@@ -231,7 +243,7 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				statement, request, ok := MatchStatementLock(statements, tc.relation, "AccessExclusiveLock")
+				statement, request, ok := matchStatementLock(statements, tc.relation, "AccessExclusiveLock")
 				if !ok || request.Created || !request.Timeout.Known || request.Timeout.Duration != 500*time.Millisecond || len(statement.Reasons) != 0 {
 					t.Errorf("existing relation = %+v, matched=%v, fallback reasons=%v", request, ok, statement.Reasons)
 				}
@@ -243,7 +255,7 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				statement, request, ok = MatchStatementLock(statements, tc.relation, "AccessExclusiveLock")
+				statement, request, ok = matchStatementLock(statements, tc.relation, "AccessExclusiveLock")
 				if !ok || request.Created || len(statement.Reasons) != 0 {
 					t.Errorf("pending index target = %+v, matched=%v, fallback reasons=%v", request, ok, statement.Reasons)
 				}
@@ -334,7 +346,7 @@ func TestStatementLocksKeepsConcurrentDropIdentityAndAbsentNoop(t *testing.T) {
 				t.Fatalf("an unresolved or wrong-kind target lost its conservative fallback: %+v", statements)
 			}
 			for _, table := range []string{"things", "others"} {
-				_, request, ok := MatchStatementLock(statements, table, "AccessExclusiveLock")
+				_, request, ok := matchStatementLock(statements, table, "AccessExclusiveLock")
 				if !ok || request.Timeout.Known {
 					t.Errorf("unresolved target's fallback for %s = %+v, found %t; want an unknown ACCESS EXCLUSIVE request", table, request, ok)
 				}
@@ -463,11 +475,11 @@ func TestStatementLocksReadsTheSequenceThatNextvalAdvances(t *testing.T) {
 				t.Errorf("no fallback reason for %s; want the fallback recorded", row.sql)
 			}
 			for _, table := range []string{"serial_owner", "seq_audit"} {
-				if _, request, ok := MatchStatementLock([]StatementLock{s}, table, "AccessExclusiveLock"); !ok || request.Timeout.Known {
+				if _, request, ok := matchStatementLock([]StatementLock{s}, table, "AccessExclusiveLock"); !ok || request.Timeout.Known {
 					t.Errorf("fallback for %s = %+v, found %t; want an unknown ACCESS EXCLUSIVE request", table, request, ok)
 				}
 			}
-			if _, request, ok := MatchStatementLock([]StatementLock{s}, "loose_seq", "RowExclusiveLock"); ok {
+			if _, request, ok := matchStatementLock([]StatementLock{s}, "loose_seq", "RowExclusiveLock"); ok {
 				t.Errorf("an unread argument was read as loose_seq: %+v", request)
 			}
 		})
@@ -1125,7 +1137,7 @@ func TestStatementLocksFoldsQuotedTimeoutSettingNames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s, request, found := MatchStatementLock(statements, "target", "AccessExclusiveLock")
+			s, request, found := matchStatementLock(statements, "target", "AccessExclusiveLock")
 			if !found || request.Timeout.Known != tc.known || request.Timeout.Duration != tc.duration {
 				t.Fatalf("target lock = %+v, found=%v; want known=%v duration=%v", request, found, tc.known, tc.duration)
 			}
@@ -1167,11 +1179,11 @@ func TestStatementLocksKeepsCTEDMLTargetsPhysical(t *testing.T) {
 				t.Errorf("writes = %v, reasons = %v; want writes %v without fallback", s.Writes, s.Reasons, tc.writes)
 			}
 			if len(tc.writes) != 0 {
-				_, request, found := MatchStatementLock(statements, "a", "RowExclusiveLock")
+				_, request, found := matchStatementLock(statements, "a", "RowExclusiveLock")
 				if !found || !request.Timeout.Known || request.Timeout.Duration != LockTimeout || request.Created {
 					t.Errorf("physical target = %+v, found=%v", request, found)
 				}
-				if _, request, found := MatchStatementLock(statements, "a", "AccessShareLock"); found {
+				if _, request, found := matchStatementLock(statements, "a", "AccessShareLock"); found {
 					t.Errorf("CTE reference became a physical read: %+v", request)
 				}
 			}
@@ -1265,7 +1277,7 @@ func TestStatementLocksRetainsUserAggregateEffects(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, table := range allTables {
-				s, request, found := MatchStatementLock(statements, table, "AccessExclusiveLock")
+				s, request, found := matchStatementLock(statements, table, "AccessExclusiveLock")
 				if !found || request.Timeout.Known || request.Timeout.Reason == "" || len(s.Reasons) == 0 {
 					t.Errorf("aggregate fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
 				}
@@ -1288,7 +1300,7 @@ func TestStatementLocksRetainsUserAggregateEffects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s, request, found := MatchStatementLock(statements, "a", "AccessShareLock")
+			s, request, found := matchStatementLock(statements, "a", "AccessShareLock")
 			if !found || !request.Timeout.Known || request.Timeout.Duration != LockTimeout || len(s.Requests) != 1 || len(s.Reasons) != 0 {
 				t.Errorf("builtin aggregate/window = %+v, found=%v, requests=%v, reasons=%v", request, found, s.Requests, s.Reasons)
 			}
@@ -1326,7 +1338,7 @@ func TestStatementLocksRetainsSQLExecutingBuiltinEffects(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, table := range allTables {
-				s, request, found := MatchStatementLock(statements, table, "AccessExclusiveLock")
+				s, request, found := matchStatementLock(statements, table, "AccessExclusiveLock")
 				if !found || request.Timeout.Known || request.Timeout.Reason == "" || len(s.Reasons) == 0 {
 					t.Errorf("SQL-text fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
 				}
@@ -1427,7 +1439,7 @@ func TestStatementLocksKeepsCommitSettingsPrecise(t *testing.T) {
 				t.Fatalf("statements = %d; want setting effect followed by SELECT", len(statements))
 			}
 			last := statements[len(statements)-1]
-			_, request, found := MatchStatementLock([]StatementLock{last}, "target", "AccessShareLock")
+			_, request, found := matchStatementLock([]StatementLock{last}, "target", "AccessShareLock")
 			if !found || len(last.Requests) != 1 {
 				t.Errorf("following SELECT request = %+v, found=%v; want only target AccessShareLock, got %+v", request, found, last.Requests)
 			}
@@ -1465,7 +1477,7 @@ func TestStatementLocksKeepsCommitSettingsPrecise(t *testing.T) {
 			}
 			last := statements[len(statements)-1]
 			for _, table := range allTables {
-				s, request, found := MatchStatementLock([]StatementLock{last}, table, "AccessExclusiveLock")
+				s, request, found := matchStatementLock([]StatementLock{last}, table, "AccessExclusiveLock")
 				if !found || request.Timeout.Known || request.Timeout.Reason == "" || request.Created || len(s.Reasons) == 0 {
 					t.Errorf("later resolution fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
 				}
@@ -1541,7 +1553,7 @@ func TestStatementLocksFallsBackAfterResolutionSettingsChange(t *testing.T) {
 			}
 			last := statements[len(statements)-1]
 			for _, table := range allTables {
-				s, request, found := MatchStatementLock([]StatementLock{last}, table, "AccessExclusiveLock")
+				s, request, found := matchStatementLock([]StatementLock{last}, table, "AccessExclusiveLock")
 				if !found || request.Timeout.Known || request.Timeout.Reason == "" || request.Created || len(s.Reasons) == 0 {
 					t.Errorf("later resolution fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
 				}
@@ -1575,7 +1587,7 @@ func TestStatementLocksFallsBackAfterResolutionSettingsChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			last := statements[len(statements)-1]
-			_, request, found := MatchStatementLock([]StatementLock{last}, "a", "RowExclusiveLock")
+			_, request, found := matchStatementLock([]StatementLock{last}, "a", "RowExclusiveLock")
 			if !found || !request.Timeout.Known || request.Timeout.Duration != 500*time.Millisecond || len(last.Requests) != 1 || len(last.Reasons) != 0 {
 				t.Errorf("timeout restoration without a resolution change = %+v, found=%v, statement=%+v", request, found, last)
 			}
@@ -1647,7 +1659,7 @@ func TestStatementLocksFollowsSubqueryRowLockAliases(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, table := range []string{"a", "b", "untouched"} {
-			s, request, found := MatchStatementLock(statements, table, "AccessExclusiveLock")
+			s, request, found := matchStatementLock(statements, table, "AccessExclusiveLock")
 			if !found || request.Timeout.Known || request.Timeout.Reason == "" || len(s.Reasons) == 0 {
 				t.Errorf("unsupported FROM fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
 			}
@@ -1768,7 +1780,7 @@ func TestStatementLocksSeparatesForeignKeyRowEffects(t *testing.T) {
 				t.Errorf("potential row locks %v lost root", last.RowLocks)
 			}
 			if tc.name == "function_changes_key_before_root" {
-				_, request, found := MatchStatementLock(statements, "branch", "RowExclusiveLock")
+				_, request, found := matchStatementLock(statements, "branch", "RowExclusiveLock")
 				if !found || !request.Direct {
 					t.Errorf("called write hid the later top-level SQL target: %+v, found %t", request, found)
 				}
@@ -1777,8 +1789,6 @@ func TestStatementLocksSeparatesForeignKeyRowEffects(t *testing.T) {
 	}
 }
 
-// A fallback first reached through an inactive cascade must still supply row evidence when a
-// later direct call reaches it, and again in each following statement of the same transaction.
 func TestStatementLocksKeepsActiveFallbackAfterAnInactiveForeignKeyPath(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1872,7 +1882,7 @@ func TestStatementLocksAttributesViewRowsToBaseRelations(t *testing.T) {
 			if !slices.Equal(potential, tc.potential) {
 				t.Errorf("potential row relations = %v, want %v", potential, tc.potential)
 			}
-			_, request, found := MatchStatementLock(statements, tc.view, tc.mode)
+			_, request, found := matchStatementLock(statements, tc.view, tc.mode)
 			if !found || request.Created || !request.Direct || !request.Timeout.Known || request.Timeout.Duration != LockTimeout {
 				t.Errorf("view request = %+v, found %t; want its direct existing-relation request with the runner's bound", request, found)
 			}

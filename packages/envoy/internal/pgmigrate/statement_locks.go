@@ -16,10 +16,12 @@ import (
 
 // EffectiveLockTimeout distinguishes an unknown setting from a known zero (no bound).
 // Reason identifies the statement or called code that made a setting unknown.
+// Explicit is true for a value assignment, not RESET, DEFAULT or DISCARD.
 type EffectiveLockTimeout struct {
 	Known    bool
 	Duration time.Duration
 	Reason   string
+	Explicit bool
 }
 
 // RelationLockRequest is a possible request, not a claim that a branch ran or a row existed.
@@ -30,6 +32,7 @@ type RelationLockRequest struct {
 	Timeout  EffectiveLockTimeout
 	Created  bool
 	Through  string
+	Inactive bool
 	Direct   bool
 }
 
@@ -68,20 +71,6 @@ type StatementLock struct {
 	ConcurrentDrop   ConcurrentIndexDrop
 }
 
-// MatchStatementLock attributes an observed relation AND mode to its first possible request.
-// An unexplained request is explicitly unknown; callers must not borrow another mode's bound.
-func MatchStatementLock(statements []StatementLock, relation, mode string) (StatementLock, RelationLockRequest, bool) {
-	relation = strings.TrimPrefix(relation, "public.")
-	for _, statement := range statements {
-		for _, request := range statement.Requests {
-			if request.Relation == relation && request.Mode == mode {
-				return statement, request, true
-			}
-		}
-	}
-	return StatementLock{}, RelationLockRequest{Relation: relation, Mode: mode, Timeout: unknownLockTimeout("no statement explains " + relation + " " + mode)}, false
-}
-
 func unknownLockTimeout(reason string) EffectiveLockTimeout {
 	return EffectiveLockTimeout{Reason: reason}
 }
@@ -101,7 +90,7 @@ func StatementLocks(ctx context.Context, q Querier, sql string, runnerTimeout ti
 	}
 	state := newRelationWalk(q, ctx)
 	if q != nil {
-		if err := q.QueryRow(ctx, "select pg_catalog.current_setting('session_replication_role')").Scan(&state.replicationRole); err != nil {
+		if err := state.q.QueryRow(ctx, `select pg_catalog.current_setting('session_replication_role'),coalesce(pg_catalog.current_schema(),''),(select oid from pg_catalog.pg_roles where rolname OPERATOR(pg_catalog.=) current_user),pg_catalog.current_schemas(true)::pg_catalog.text[]`).Scan(&state.replicationRole, &state.defaultSchema, &state.principal, &state.searchPath); err != nil {
 			return nil, fmt.Errorf("read trigger session mode: %w", err)
 		}
 	}
@@ -122,6 +111,18 @@ func StatementLocks(ctx context.Context, q Querier, sql string, runnerTimeout ti
 }
 
 func normalizeStatementLock(s *StatementLock) {
+	for _, list := range []*[]string{&s.Reads, &s.Writes, &s.RowLocks, &s.RowEffects.Writes, &s.RowEffects.RowLocks, &s.CreatedRelations} {
+		for i := range *list {
+			(*list)[i] = canonicalRelationName((*list)[i])
+		}
+	}
+	for i := range s.Requests {
+		s.Requests[i].Relation = canonicalRelationName(s.Requests[i].Relation)
+		if s.Requests[i].Through != "" {
+			s.Requests[i].Through = canonicalRelationName(s.Requests[i].Through)
+		}
+	}
+	s.ConcurrentDrop.Name = canonicalRelationName(s.ConcurrentDrop.Name)
 	for _, list := range []*[]string{&s.Reads, &s.Writes, &s.RowLocks, &s.RowEffects.Writes, &s.RowEffects.RowLocks, &s.Functions, &s.CreatedRelations, &s.Reasons} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
@@ -140,7 +141,10 @@ func normalizeStatementLock(s *StatementLock) {
 		}
 		last := &out[len(out)-1]
 		last.Direct = last.Direct || request.Direct
-		if !request.Timeout.Known || (last.Timeout.Known && last.Timeout.Duration != 0 && (request.Timeout.Duration == 0 || request.Timeout.Duration > last.Timeout.Duration)) {
+		if last.Inactive && !request.Inactive {
+			last.Inactive = false
+			last.Timeout = request.Timeout
+		} else if last.Inactive == request.Inactive && (!request.Timeout.Known || (last.Timeout.Known && last.Timeout.Duration != 0 && (request.Timeout.Duration == 0 || request.Timeout.Duration > last.Timeout.Duration))) {
 			last.Timeout = request.Timeout
 		}
 	}
@@ -175,6 +179,7 @@ type rawRelationRequest struct {
 	updatedColumns       []string
 	triggerColumns       []string
 	defaults             defaultUse
+	definition           bool
 	selectPolicy         bool
 	refresh              bool
 	bypassPolicies       bool
@@ -203,9 +208,6 @@ func relationName(v *pg_query.RangeVar) string {
 }
 
 func identifierName(parts pgx.Identifier) string {
-	if len(parts) == 2 && parts[0] == "public" {
-		parts = parts[1:]
-	}
 	rendered := make([]string, len(parts))
 	for i, part := range parts {
 		bare := len(part) > 0 && (part[0] >= 'a' && part[0] <= 'z' || part[0] == '_') &&
@@ -345,7 +347,9 @@ func rawStatementLocks(s statement) rawLockEffects {
 			}
 		}
 	}
-	definition := s.tree.GetRuleStmt() != nil
+	definition := s.tree.GetRuleStmt() != nil || s.tree.GetViewStmt() != nil || s.tree.GetCreateTrigStmt() != nil ||
+		s.tree.GetCreateStmt() != nil || (s.tree.GetCreateTableAsStmt() != nil && s.tree.GetCreateTableAsStmt().GetInto().GetSkipData()) ||
+		(s.tree.GetExplainStmt() != nil && !explainExecutes(s.tree.GetExplainStmt()))
 	walk(root, func(m protoreflect.Message) {
 		switch n := m.Interface().(type) {
 		case *pg_query.InsertStmt:
@@ -368,35 +372,41 @@ func rawStatementLocks(s statement) rawLockEffects {
 			add(n.GetRelation(), "RowExclusiveLock", deletesRows, false, false, false, allChildren)
 			out.requests[len(out.requests)-1].selectPolicy = readsTargetColumns(nil, n.GetWhereClause(), n.GetReturningList())
 		case *pg_query.MergeStmt:
-			var events rowOps
-			var updated []string
-			knownColumns := true
+			first := len(out.requests)
 			for _, action := range n.GetMergeWhenClauses() {
 				clause := action.GetMergeWhenClause()
+				var event rowOps
+				use := defaultUse{known: true}
 				switch clause.GetCommandType() {
 				case pg_query.CmdType_CMD_INSERT:
-					events |= insertsRows
+					event = insertsRows
+					use = mergeInsertDefaultUse(clause)
 				case pg_query.CmdType_CMD_UPDATE:
-					events |= updatesRows
-					columns := targetColumns(clause.GetTargetList())
-					knownColumns = knownColumns && len(columns) != 0
-					updated = append(updated, columns...)
+					event = updatesRows
+					use = updateDefaultUse(clause.GetTargetList())
 				case pg_query.CmdType_CMD_DELETE:
-					events |= deletesRows
+					event = deletesRows
+				default:
+					continue
 				}
+				add(n.GetRelation(), "RowExclusiveLock", event, false, false, false, allChildren)
+				request := &out.requests[len(out.requests)-1]
+				request.defaults = use
+				if event == updatesRows {
+					request.triggerColumns = targetColumns(clause.GetTargetList())
+				}
+				request.selectPolicy = true
 			}
-			add(n.GetRelation(), "RowExclusiveLock", events, false, false, false, allChildren)
-			if knownColumns && events == updatesRows {
-				out.requests[len(out.requests)-1].triggerColumns = updated
+			if len(out.requests) == first {
+				add(n.GetRelation(), "RowExclusiveLock", 0, false, false, false, allChildren)
 			}
-			out.requests[len(out.requests)-1].selectPolicy = true
 		case *pg_query.CopyStmt:
 			if n.GetRelation() == nil {
 				break
 			}
 			if n.GetIsFrom() {
 				add(n.GetRelation(), "RowExclusiveLock", insertsRows, false, false, false, partitionChildren)
-				out.requests[len(out.requests)-1].defaults = defaultUse{known: true, insert: true, supplied: stringNodes(n.GetAttlist())}
+				out.requests[len(out.requests)-1].defaults = defaultUse{known: true, insert: true, supplied: []string(names(n.GetAttlist()))}
 			}
 		case *pg_query.SelectStmt:
 			if n.GetIntoClause() != nil {
@@ -574,8 +584,12 @@ func rawStatementLocks(s statement) rawLockEffects {
 	})
 	if definition {
 		for i := range out.requests {
-			out.requests[i].inactive = true
-			out.requests[i].write, out.requests[i].rowLock, out.requests[i].read = 0, false, true
+			if out.requests[i].mode != "AccessExclusiveLock" && out.requests[i].mode != "ShareRowExclusiveLock" {
+				out.requests[i].definition = true
+			}
+			if s.tree.GetRuleStmt() != nil {
+				out.requests[i].write, out.requests[i].rowLock, out.requests[i].read = 0, false, true
+			}
 		}
 	}
 	return out
@@ -727,13 +741,13 @@ func timeoutChange(s statement) (EffectiveLockTimeout, bool) {
 	case *pg_query.A_Const_Fval:
 		value = n.Fval.GetFval()
 	default:
-		return unknownLockTimeout(firstLine(s.text)), true
+		return EffectiveLockTimeout{Reason: firstLine(s.text), Explicit: true}, true
 	}
 	duration, err := parseLockDuration(value)
 	if err != nil {
-		return unknownLockTimeout(firstLine(s.text) + ": " + err.Error()), true
+		return EffectiveLockTimeout{Reason: firstLine(s.text) + ": " + err.Error(), Explicit: true}, true
 	}
-	return EffectiveLockTimeout{Known: true, Duration: duration}, true
+	return EffectiveLockTimeout{Known: true, Duration: duration, Explicit: true}, true
 }
 
 func parseLockDuration(value string) (time.Duration, error) {

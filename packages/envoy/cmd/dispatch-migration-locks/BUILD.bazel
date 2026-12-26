@@ -2,10 +2,17 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 
 go_library(
     name = "dispatch-migration-locks_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "ownership.go",
+    ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-migration-locks",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/dispatch/store"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )
 
 go_binary(
@@ -19,10 +26,13 @@ ALONE = {
     "controls_test": [
         "TestCommitAuditSurvivesReplicaMode",
         "TestEarlierMigrationCannotMaskWholeChangeObserver",
+        "TestEarlierRoleDefaultCannotHideLaterProtectedLock",
         "TestEachTouchedTableGetsAHolderRunAndAnUnheldRun",
         "TestLateObservationKeepsTheStaticWriteBound",
         "TestMixedInsertUpdateTriggerGetsWholeJudgement",
         "TestObserverRefusesMissingBackendCoverage",
+        "TestCollectorProgressesWhileProbeStartupIsBlocked",
+        "TestProbeStartupDoesNotDelayLiveHolderRelease",
         "TestReaderProbeRejectsUnresolvedRequestBounds",
         "TestRetryBlockerPrefersExecutedDependencies",
         "TestRetryProofHoldsTheActualSequence",
@@ -55,6 +65,7 @@ ALONE = {
         "TestConcurrentDropUsesTheExactQualifiedTarget",
         "TestProbeLifecycle",
         "TestRetryProofRequiresObservedHolderContention",
+        "TestRetryProofUsesObservedModeWithDifferentTypedBounds",
         "TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes",
     ],
 }
@@ -106,9 +117,11 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
     ],
 )

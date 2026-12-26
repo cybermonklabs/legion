@@ -99,6 +99,20 @@ const lockNotAvailable = "55P03"
 
 const queryCanceled = "57014"
 
+type WatchDialForTest func(watchCtx, dialCtx context.Context, direct bool, dial func(context.Context) (*pgx.Conn, func(), error)) (*pgx.Conn, func(), error)
+
+type watchDialObservation struct {
+	hook   WatchDialForTest
+	direct bool
+}
+
+func (o watchDialObservation) connect(watchCtx, dialCtx context.Context, dial func(context.Context) (*pgx.Conn, func(), error)) (*pgx.Conn, func(), error) {
+	if o.hook != nil {
+		return o.hook(watchCtx, dialCtx, o.direct, dial)
+	}
+	return dial(dialCtx)
+}
+
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -106,6 +120,7 @@ type Locking struct {
 	Deadline          clock.Deadline
 	Clock             clock.Clock
 	WatchConn         func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
+	WatchDialForTest  WatchDialForTest
 	run               *runBudget
 	cuttingBound      watchOption
 }
@@ -637,6 +652,10 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	if l.cuttingBound != nil {
 		opts = append(slices.Clip(opts), l.cuttingBound)
 	}
+	observation := watchDialObservation{hook: l.WatchDialForTest, direct: l.WatchConn == nil}
+	if observation.hook != nil {
+		opts = append(slices.Clip(opts), func(w *watch) { w.dialObservation = observation })
+	}
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop(err)
@@ -657,6 +676,9 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		timedOut.diagnose = func(ctx context.Context) []string {
 			if outlives {
 				ctx = context.WithoutCancel(ctx)
+			}
+			if observation.hook != nil {
+				return diagnoseHolders(ctx, c, d, dial, holders, observation)
 			}
 			return diagnoseHolders(ctx, c, d, dial, holders)
 		}
@@ -681,13 +703,18 @@ func DiagnoseLockTimeout(ctx context.Context, err error) {
 
 const notCollected = " not collected: "
 
-func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), holders []Session) []string {
+func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), holders []Session, observations ...watchDialObservation) []string {
 	if len(holders) == 0 {
 		return nil
 	}
+	lifetime := ctx
 	ctx, cancel := d.WithTimeout(c, ctx, LockTimeout)
 	defer cancel()
-	conn, release, err := dial(ctx)
+	var observation watchDialObservation
+	if len(observations) != 0 {
+		observation = observations[0]
+	}
+	conn, release, err := observation.connect(lifetime, ctx, dial)
 	if err != nil {
 		return []string{"diagnosis" + notCollected + err.Error()}
 	}
@@ -1005,6 +1032,7 @@ type watch struct {
 	cuttingBound     func() time.Duration
 	stopDecided      func()
 	waitingMigration string
+	dialObservation  watchDialObservation
 }
 
 type watchOption func(*watch)
@@ -1136,7 +1164,7 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		if conn != nil {
 			return true
 		}
-		dialed, given, err := dial(dialCtx)
+		dialed, given, err := w.dialObservation.connect(ctx, dialCtx, dial)
 		if err != nil {
 			if ctx.Err() == nil && dialCtx.Err() == nil {
 				w.err = err

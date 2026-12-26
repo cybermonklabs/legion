@@ -14,6 +14,13 @@ body: >-
   Watched children retain their existing pool for a final census, matching the migration's commit audit to an independent sample from that child's lifetime.
   Over-bound timed holds retain a bounded raw observation window alongside the original grant and transaction-end evidence.
   Collector diagnostics separate census-mutex waits, probe connection and holder-contention query time.
+  Catalog inspection preserves schema-qualified identities and does not execute migration-selected catalog operators.
+  Stored dependencies remain in the holder inventory without becoming executable timeout or row effects.
+  Retry proofs resolve each SQL attempt's bound from its observed contention, and probes distinguish committed table renames or drops from unrelated errors.
+  The every-page browser fixture has a standalone project excluded from ordinary local and deployed suites.
+  The heads-read analyzer recognizes independently owned composed queries while rejecting aliases and indirect ownership.
+  Watched connections publish invocation-owned identities before use; independent per-query censuses exclude probe startup and lock watchers without turning unresolved evidence into absence.
+  Probe streams establish connections outside census locking and retain statement and cleanup failures within the original run deadline.
 time: 2026-12-08T00:21:50.416764035Z
 custom:
     Issue: pr7789

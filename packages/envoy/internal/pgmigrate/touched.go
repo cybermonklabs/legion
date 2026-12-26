@@ -185,6 +185,15 @@ func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 	return strings.TrimPrefix(table, "public."), nil
 }
 
+func catalogIndexTable(ctx context.Context, q Querier, index string) (string, error) {
+	var table string
+	err := q.QueryRow(ctx, `select pg_catalog.format('%I.%I',n.nspname,c.relname) from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid OPERATOR(pg_catalog.=) i.indrelid join pg_catalog.pg_namespace n on n.oid OPERATOR(pg_catalog.=) c.relnamespace where i.indexrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1)::pg_catalog.oid`, index).Scan(&table)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return canonicalRelationIdentity(table), err
+}
+
 func dropsTables(matches []touch) bool {
 	return slices.ContainsFunc(matches, func(match touch) bool { return match.writes == dropsTable })
 }

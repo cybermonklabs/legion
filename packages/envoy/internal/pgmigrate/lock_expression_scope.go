@@ -9,13 +9,19 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
+type columnIdentity struct {
+	relation string
+	number   int32
+}
+
 type expressionColumn struct {
 	name           string
+	attribute      columnIdentity
 	typeID         uint32
 	defaultExpr    *pg_query.Node
 	defaultUnknown bool
 	generated      bool
-	source         string
+	source         columnIdentity
 }
 
 type expressionRelation struct {
@@ -28,14 +34,13 @@ type expressionCatalog struct {
 	named      map[string]uint32
 	parameters map[int32]uint32
 	operators  map[*pg_query.A_Expr]uint32
-	visited    map[*pg_query.A_Expr]bool
 	candidates map[expressionOperatorKey][]expressionOperator
 	executed   map[string]bool
 	functions  map[string][]lockFunction
 	calls      map[*pg_query.FuncCall]uint32
-	callDone   map[*pg_query.FuncCall]bool
 	casts      map[expressionCastKey][]expressionCast
 	outputs    map[*pg_query.Node][]expressionColumn
+	compatible map[expressionCastKey]bool
 }
 
 type expressionType struct {
@@ -51,11 +56,11 @@ func newExpressionScope(w *relationWalk, entry *StatementLock, bound *EffectiveL
 		bindings: map[string]expressionRelation{}, ctes: map[string][]expressionColumn{},
 		catalog: &expressionCatalog{
 			types: map[uint32]expressionType{}, named: map[string]uint32{},
-			parameters: map[int32]uint32{}, operators: map[*pg_query.A_Expr]uint32{}, visited: map[*pg_query.A_Expr]bool{},
+			parameters: map[int32]uint32{}, operators: map[*pg_query.A_Expr]uint32{},
 			candidates: map[expressionOperatorKey][]expressionOperator{}, executed: map[string]bool{},
 			outputs:   map[*pg_query.Node][]expressionColumn{},
-			functions: map[string][]lockFunction{}, calls: map[*pg_query.FuncCall]uint32{}, callDone: map[*pg_query.FuncCall]bool{},
-			casts: map[expressionCastKey][]expressionCast{},
+			functions: map[string][]lockFunction{}, calls: map[*pg_query.FuncCall]uint32{},
+			casts: map[expressionCastKey][]expressionCast{}, compatible: map[expressionCastKey]bool{},
 		},
 	}
 	for number, typeID := range w.expressionParameters {
@@ -86,14 +91,14 @@ func (s *expressionScope) typeInfo(oid uint32) (expressionType, error) {
 		return expressionType{}, nil
 	}
 	var info expressionType
-	err := s.walk.q.QueryRow(s.walk.ctx, `select t.typcategory::text,t.typispreferred,t.typbasetype,t.typelem,t.typarray,
-		case when i.pronamespace='pg_catalog'::regnamespace and l.lanname='internal' then '0' else t.typinput::oid::text end,
-		case when o.pronamespace='pg_catalog'::regnamespace and ol.lanname='internal' then '0' else t.typoutput::oid::text end,
-		case when h.pronamespace='pg_catalog'::regnamespace and hl.lanname='internal' then '0' else t.typsubscript::oid::text end
-		from pg_catalog.pg_type t left join pg_catalog.pg_proc i on i.oid=t.typinput left join pg_catalog.pg_language l on l.oid=i.prolang
-		left join pg_catalog.pg_proc o on o.oid=t.typoutput left join pg_catalog.pg_language ol on ol.oid=o.prolang
-		left join pg_catalog.pg_proc h on h.oid=t.typsubscript left join pg_catalog.pg_language hl on hl.oid=h.prolang
-		where t.oid=$1`, oid).Scan(
+	err := s.walk.q.QueryRow(s.walk.ctx, `select t.typcategory::pg_catalog.text,t.typispreferred,t.typbasetype,t.typelem,t.typarray,
+		case when i.pronamespace OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid and l.lanname OPERATOR(pg_catalog.=) 'internal' then '0' else t.typinput::pg_catalog.oid::pg_catalog.text end,
+		case when o.pronamespace OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid and ol.lanname OPERATOR(pg_catalog.=) 'internal' then '0' else t.typoutput::pg_catalog.oid::pg_catalog.text end,
+		case when h.pronamespace OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid and hl.lanname OPERATOR(pg_catalog.=) 'internal' then '0' else t.typsubscript::pg_catalog.oid::pg_catalog.text end
+		from pg_catalog.pg_type t left join pg_catalog.pg_proc i on i.oid OPERATOR(pg_catalog.=) t.typinput left join pg_catalog.pg_language l on l.oid OPERATOR(pg_catalog.=) i.prolang
+		left join pg_catalog.pg_proc o on o.oid OPERATOR(pg_catalog.=) t.typoutput left join pg_catalog.pg_language ol on ol.oid OPERATOR(pg_catalog.=) o.prolang
+		left join pg_catalog.pg_proc h on h.oid OPERATOR(pg_catalog.=) t.typsubscript left join pg_catalog.pg_language hl on hl.oid OPERATOR(pg_catalog.=) h.prolang
+		where t.oid OPERATOR(pg_catalog.=) $1::pg_catalog.oid`, oid).Scan(
 		&info.category, &info.preferred, &info.base, &info.element, &info.array, &info.input, &info.output, &info.subscript)
 	if err == nil {
 		s.catalog.types[oid] = info
@@ -151,6 +156,13 @@ func (s *expressionScope) column(parts pgx.Identifier) (uint32, error) {
 		return 0, nil
 	}
 	for scope := s; scope != nil; scope = scope.parent {
+		if merged, ok := scope.bindings["\x00using"]; ok {
+			for _, candidate := range merged.columns {
+				if candidate.name == column {
+					return candidate.typeID, nil
+				}
+			}
+		}
 		var found uint32
 		matches := 0
 		for _, alias := range scope.order {
@@ -215,8 +227,25 @@ func (s *expressionScope) systemColumn(relation, column string) (uint32, error) 
 	}
 	var typeID uint32
 	err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce((select atttypid from pg_catalog.pg_attribute
-		where attrelid=pg_catalog.to_regclass($1) and attname=$2 and attnum<0 and not attisdropped),0)`, relation, column).Scan(&typeID)
+		where attrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1)::pg_catalog.oid and attname OPERATOR(pg_catalog.=) $2::pg_catalog.name and attnum OPERATOR(pg_catalog.<) 0 and not attisdropped),0)`, relation, column).Scan(&typeID)
 	return typeID, err
+}
+
+func (s *expressionScope) physicalFrom(relation *pg_query.RangeVar) error {
+	columns, err := s.relationColumns(relationName(relation))
+	if err != nil {
+		return err
+	}
+	name := relation.GetRelname()
+	if alias := relation.GetAlias(); alias != nil {
+		name = alias.GetAliasname()
+		columns = renameExpressionColumns(columns, alias.GetColnames())
+	}
+	s.bind(name, columns)
+	binding := s.bindings[name]
+	binding.source = relationName(relation)
+	s.bindings[name] = binding
+	return nil
 }
 
 func (s *expressionScope) from(node *pg_query.Node) error {
@@ -254,10 +283,15 @@ func (s *expressionScope) from(node *pg_query.Node) error {
 		s.bind(subquery.GetAlias().GetAliasname(), renameExpressionColumns(columns, subquery.GetAlias().GetColnames()))
 	case node.GetJoinExpr() != nil:
 		join := node.GetJoinExpr()
+		start := len(s.order)
 		if err := s.from(join.GetLarg()); err != nil {
 			return err
 		}
+		middle := len(s.order)
 		if err := s.from(join.GetRarg()); err != nil {
+			return err
+		}
+		if err := s.joinComparisons(join, s.order[start:middle], s.order[middle:]); err != nil {
 			return err
 		}
 		if err := s.visit(join.GetQuals()); err != nil {
@@ -537,11 +571,24 @@ func (s *expressionScope) visit(node *pg_query.Node) error {
 		if err != nil {
 			return err
 		}
-		if len(link.GetOperName()) != 0 {
-			if len(columns) != 1 {
+		operators := names(link.GetOperName())
+		if len(operators) == 0 && (link.GetSubLinkType() == pg_query.SubLinkType_ANY_SUBLINK || link.GetSubLinkType() == pg_query.SubLinkType_ALL_SUBLINK) {
+			operators = pgx.Identifier{"="}
+		}
+		if len(operators) != 0 {
+			tests := []*pg_query.Node{link.GetTestexpr()}
+			if row := link.GetTestexpr().GetRowExpr(); row != nil {
+				tests = row.GetArgs()
+			}
+			if len(columns) != len(tests) {
 				return s.walk.fallback(s.entry, s.bound, "unresolved operator subquery")
 			}
-			return s.operatorTypes(names(link.GetOperName()), link.GetTestexpr(), nil, columns[0].typeID)
+			for i, test := range tests {
+				if err := s.operatorTypes(operators, test, nil, columns[i].typeID); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		return nil
 	}
@@ -571,7 +618,7 @@ func (s *expressionScope) visit(node *pg_query.Node) error {
 		if err := s.with(update.GetWithClause()); err != nil {
 			return err
 		}
-		if err := s.from(&pg_query.Node{Node: &pg_query.Node_RangeVar{RangeVar: update.GetRelation()}}); err != nil {
+		if err := s.physicalFrom(update.GetRelation()); err != nil {
 			return err
 		}
 		for _, from := range update.GetFromClause() {
@@ -597,7 +644,7 @@ func (s *expressionScope) visit(node *pg_query.Node) error {
 		if err := s.with(delete.GetWithClause()); err != nil {
 			return err
 		}
-		if err := s.from(&pg_query.Node{Node: &pg_query.Node_RangeVar{RangeVar: delete.GetRelation()}}); err != nil {
+		if err := s.physicalFrom(delete.GetRelation()); err != nil {
 			return err
 		}
 		for _, from := range delete.GetUsingClause() {
@@ -626,7 +673,7 @@ func (s *expressionScope) merge(merge *pg_query.MergeStmt) error {
 	if err := s.with(merge.GetWithClause()); err != nil {
 		return err
 	}
-	if err := s.from(&pg_query.Node{Node: &pg_query.Node_RangeVar{RangeVar: merge.GetRelation()}}); err != nil {
+	if err := s.physicalFrom(merge.GetRelation()); err != nil {
 		return err
 	}
 	if err := s.from(merge.GetSourceRelation()); err != nil {

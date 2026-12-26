@@ -169,15 +169,21 @@ type observedLock struct {
 	GrantBy     time.Time
 	Hold        time.Duration
 	Source      string
+	Unresolved  bool
 }
 
 type observedTransaction struct {
-	Run         string
-	PID         int32
-	Transaction string
-	End         time.Time
-	Committed   bool
-	Locks       []observedLock
+	Run             string
+	PID             int32
+	Transaction     string
+	End             time.Time
+	Committed       bool
+	Locks           []observedLock
+	Incarnation     incarnationKey
+	UnresolvedReads []int
+	EndObserved     bool
+	EndState        evidenceState
+	ObservedThrough time.Time
 }
 
 func (tx observedTransaction) ending() string {
@@ -200,6 +206,13 @@ type probeResult struct {
 	TimedOut        bool
 	ObservedWaiting bool
 	Err             string
+	Completion      string
+	SQLState        string
+	StatementError  string
+	RollbackError   string
+	CloseError      string
+	Incarnation     incarnationKey
+	ProbeIdentity   backendIdentity
 }
 
 type judgement struct {
@@ -281,9 +294,14 @@ func (j judgement) oneTable() verdict {
 				rows[lock.Relation] = append(rows[lock.Relation], modeName(lock.Mode))
 			}
 		}
+		rowTables := maps.Clone(rows)
+		var staticOnly []string
 		if len(rows) > 0 {
 			for _, name := range staticRows {
-				rows[name] = append(rows[name], "rows the typed reader reads")
+				if _, observed := rowTables[name]; !observed {
+					rowTables[name] = nil
+					staticOnly = append(staticOnly, name)
+				}
 			}
 		}
 		if len(strong) > 1 {
@@ -293,11 +311,15 @@ func (j judgement) oneTable() verdict {
 				Detail:   "one transaction holds or waits for SHARE or stronger on more than one existing table: " + describeTables(strong),
 			}, tx.Run)
 		}
-		if len(rows) > 1 {
+		if len(rowTables) > 1 {
+			detail := "one transaction writes or locks rows of more than one existing table: " + describeTables(rows)
+			if len(staticOnly) > 0 {
+				detail += "; typed reader row effects on: " + strings.Join(staticOnly, ", ")
+			}
 			v.fail(diagnostic{
-				Relation: strings.Join(slices.Sorted(maps.Keys(rows)), ", "),
+				Relation: strings.Join(slices.Sorted(maps.Keys(rowTables)), ", "),
 				Mode:     strings.Join(distinctModes(rows), ", "),
-				Detail:   "one transaction writes or locks rows of more than one existing table: " + describeTables(rows),
+				Detail:   detail,
 			}, tx.Run)
 		}
 	}
@@ -332,10 +354,10 @@ func (j judgement) everyPageList() verdict {
 	v := verdict{Judged: true}
 	for _, s := range j.Statements {
 		for _, request := range s.Requests {
-			if request.Created || request.Mode != "AccessExclusiveLock" {
+			if request.Created || request.Inactive || request.Mode != "AccessExclusiveLock" {
 				continue
 			}
-			if entry, ok := j.List[request.Relation]; ok {
+			if entry, ok := j.Catalog.pageEntry(request.Relation, j.List); ok {
 				v.fail(diagnostic{
 					Relation: request.Relation,
 					Mode:     modeName(request.Mode),
@@ -349,7 +371,7 @@ func (j judgement) everyPageList() verdict {
 			if lock.Mode != "AccessExclusiveLock" {
 				continue
 			}
-			if entry, ok := j.List[lock.Relation]; ok {
+			if entry, ok := j.Catalog.pageEntry(lock.Relation, j.List); ok {
 				state := "held"
 				if !lock.Granted {
 					state = "requested"
@@ -371,7 +393,7 @@ func readerBound(statements []pgmigrate.StatementLock, relation string) (time.Du
 	unresolved := false
 	for _, statement := range statements {
 		for _, request := range statement.Requests {
-			if request.Relation != strings.TrimPrefix(relation, "public.") || request.Mode != "AccessExclusiveLock" {
+			if request.Inactive || request.Relation != strings.TrimPrefix(relation, "public.") || request.Mode != "AccessExclusiveLock" {
 				continue
 			}
 			setting := request.Timeout.Duration.String()
@@ -403,7 +425,7 @@ func largestKnownBound(statements []pgmigrate.StatementLock, relation string, ru
 	var largest time.Duration
 	for _, s := range statements {
 		for _, request := range s.Requests {
-			if request.Relation == relation && request.Timeout.Known && request.Timeout.Duration > largest {
+			if !request.Inactive && request.Relation == relation && request.Timeout.Known && request.Timeout.Duration > largest {
 				largest = request.Timeout.Duration
 			}
 		}
@@ -418,7 +440,7 @@ func readerProbeTimeout(statements []pgmigrate.StatementLock, relation string, r
 	var largest time.Duration
 	for _, statement := range statements {
 		for _, request := range statement.Requests {
-			if request.Relation == strings.TrimPrefix(relation, "public.") && request.Mode == "AccessExclusiveLock" && request.Timeout.Known {
+			if !request.Inactive && request.Relation == strings.TrimPrefix(relation, "public.") && request.Mode == "AccessExclusiveLock" && request.Timeout.Known {
 				largest = max(largest, request.Timeout.Duration)
 			}
 		}
@@ -463,7 +485,7 @@ func (j judgement) holdTimer() verdict {
 	v := verdict{Judged: true}
 	for _, tx := range j.Transactions {
 		for _, lock := range tx.Locks {
-			if !lock.Granted || !shareOrStronger(lock.Mode) || !j.Kept[lock.Relation] || lock.Hold <= holdBound {
+			if !lock.Granted || lock.Unresolved || !shareOrStronger(lock.Mode) || !j.Kept[lock.Relation] || lock.Hold <= holdBound {
 				continue
 			}
 			end := tx.ending()
@@ -483,7 +505,7 @@ func (j judgement) writeBound() verdict {
 	for _, s := range j.Statements {
 		where := fmt.Sprintf("statement %q", firstLineOf(s.Text))
 		for _, r := range s.Requests {
-			if r.Created || !j.Kept[r.Relation] || !shareOrStronger(r.Mode) {
+			if r.Created || r.Inactive || !j.Kept[r.Relation] || !shareOrStronger(r.Mode) {
 				continue
 			}
 			explained[request{r.Relation, r.Mode}] = true
@@ -548,6 +570,10 @@ func (j judgement) evidence() []string {
 			if r.Created || !j.Kept[r.Relation] {
 				continue
 			}
+			if r.Inactive {
+				lines = append(lines, fmt.Sprintf("dependency %s %s: inventory only, not an executable lock request; statement %q", r.Relation, modeName(r.Mode), firstLineOf(s.Text)))
+				continue
+			}
 			bound := "unknown (" + r.Timeout.Reason + ")"
 			if r.Timeout.Known {
 				bound = r.Timeout.Duration.String()
@@ -573,6 +599,11 @@ func (j judgement) evidence() []string {
 				lines = append(lines, fmt.Sprintf("wait %s %s (%s, transaction %s): waitstart %s, %s", object, modeName(lock.Mode), tx.Run, tx.Transaction, clockText(*lock.WaitStart), seen))
 			}
 			if lock.Granted && lockModeRank[lock.Mode] >= lockModeRank["RowShareLock"] {
+				if lock.Unresolved {
+					lines = append(lines, fmt.Sprintf("hold %s %s (%s, transaction %s, %s): grant bracket [%s, %s], end unresolved, observed through %s, unresolved reads %v",
+						object, modeName(lock.Mode), tx.Run, tx.Transaction, end, clockText(lock.GrantAfter), clockText(lock.GrantBy), clockText(tx.ObservedThrough), tx.UnresolvedReads))
+					continue
+				}
 				lines = append(lines, fmt.Sprintf("hold %s %s (%s, transaction %s, %s): grant bracket [%s, %s], transaction end by %s, hold upper bound %s",
 					object, modeName(lock.Mode), tx.Run, tx.Transaction, end, clockText(lock.GrantAfter), clockText(lock.GrantBy), clockText(tx.End), roundDuration(lock.Hold)))
 			}
@@ -587,6 +618,9 @@ func (j judgement) evidence() []string {
 	summaries := map[probeKey]*probeSummary{}
 	var order []probeKey
 	for _, p := range j.Probes {
+		if p.Completion != "" {
+			lines = append(lines, fmt.Sprintf("probe %s %s (%s): %s; statement duration %s, lock_timeout %s", p.Kind, p.Relation, p.Run, p.Completion, roundDuration(p.Took), p.LockTimeout))
+		}
 		key := probeKey{p.Run, p.Relation, p.Kind, p.Trigger}
 		s := summaries[key]
 		if s == nil {

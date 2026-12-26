@@ -111,7 +111,7 @@ func TestTheDropAuditRecordsTheCompletedDropsOwnHold(t *testing.T) {
 		return []lockRow{open(hold.PID, tx), lock}
 	}
 	polls := []observation{syntheticPoll(0, 1, live(other)...), syntheticPoll(10, 11), syntheticPoll(20, 21, live(hold.Transaction)...), syntheticPoll(30, 31)}
-	named := nameTransactions("the server's audit", reduceTimeline(polls, run.Audit, ""), cat, nil, nil, index.OID)
+	named := nameTransactions("the server's audit", reduceTimeline(fixtureObservations(polls), run.Audit, ""), cat, nil, nil, index.OID)
 	for tx, want := range map[string]string{hold.Transaction: index.Name, other: table.Name} {
 		var got []string
 		for _, n := range named {

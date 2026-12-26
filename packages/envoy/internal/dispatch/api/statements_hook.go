@@ -210,7 +210,6 @@ func (a *replayedAnswer) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-// Flush answers the layers that flush as they write (compressAnswers, the access-log line).
 func (a *replayedAnswer) Flush() {}
 
 func (a *replayedAnswer) status() int {

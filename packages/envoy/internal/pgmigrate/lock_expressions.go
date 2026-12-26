@@ -26,8 +26,33 @@ func expressionStatement(s statement) bool {
 	switch s.node {
 	case "CreateFunctionStmt", "DoStmt", "CreateTrigStmt", "CreateEventTrigStmt", "RuleStmt", "ViewStmt", "CreateStmt":
 		return false
+	case "CreateTableAsStmt":
+		return !s.tree.GetCreateTableAsStmt().GetInto().GetSkipData()
+	case "ExplainStmt":
+		return explainExecutes(s.tree.GetExplainStmt())
 	}
 	return true
+}
+
+func explainExecutes(node *pg_query.ExplainStmt) bool {
+	for _, item := range node.GetOptions() {
+		if def := item.GetDefElem(); def.GetDefname() == "analyze" {
+			if def.GetArg() == nil {
+				return true
+			}
+			if b := def.GetArg().GetBoolean(); b != nil {
+				return b.GetBoolval()
+			}
+			if s := def.GetArg().GetString_(); s != nil {
+				return !strings.EqualFold(s.GetSval(), "false") && !strings.EqualFold(s.GetSval(), "off") && s.GetSval() != "0"
+			}
+			if n := def.GetArg().GetInteger(); n != nil {
+				return n.GetIval() != 0
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func multiArrayUnnest(call *pg_query.FuncCall) bool {
@@ -46,18 +71,56 @@ func (w *relationWalk) implicitExpressions(statement statement, calls []function
 		if err != nil {
 			return err
 		}
-		scope.bind("new", columns)
+		scope.bindings["new"] = expressionRelation{columns: columns}
 		scope.bindings["old"] = expressionRelation{columns: columns}
+	}
+	if statement.expressionRelation != "" {
+		columns, err := scope.relationColumns(statement.expressionRelation)
+		if err != nil {
+			return err
+		}
+		parts, _ := relationIdentifier(statement.expressionRelation)
+		scope.bind(parts[len(parts)-1], columns)
 	}
 	if err := scope.visit(statement.tree); err != nil {
 		return err
+	}
+	if statement.assignment || statement.target != "" {
+		targets := statement.tree.GetSelectStmt().GetTargetList()
+		index := 0
+		if statement.assignment {
+			if len(targets) != 2 {
+				return w.fallback(entry, bound, "unreadable procedural assignment")
+			}
+			index = 1
+		}
+		if len(targets) <= index {
+			return w.fallback(entry, bound, "missing procedural value")
+		}
+		source, err := scope.typeOf(targets[index].GetResTarget().GetVal())
+		if err != nil {
+			return err
+		}
+		var target uint32
+		if statement.assignment {
+			target, err = scope.typeOf(targets[0].GetResTarget().GetVal())
+		} else {
+			target, err = w.bodyType(statement.target)
+		}
+		if err != nil {
+			return err
+		}
+		if err := scope.cast(source, target, false); err != nil {
+			return err
+		}
 	}
 	return scope.checkDeferredCalls(calls)
 }
 
 func (s *expressionScope) checkDeferredCalls(calls []functionCall) error {
 	for _, call := range calls {
-		if call.expression && !call.stored && !s.catalog.callDone[call.node] {
+		_, done := s.catalog.calls[call.node]
+		if call.expression && !call.stored && !done {
 			if err := s.walk.fallback(s.entry, s.bound, "unresolved expression call "+identifierName(call.name)); err != nil {
 				return err
 			}
@@ -94,7 +157,7 @@ func (s *expressionScope) insert(insert *pg_query.InsertStmt) error {
 			return err
 		}
 	}
-	if err := s.from(&pg_query.Node{Node: &pg_query.Node_RangeVar{RangeVar: insert.GetRelation()}}); err != nil {
+	if err := s.physicalFrom(insert.GetRelation()); err != nil {
 		return err
 	}
 	if conflict := insert.GetOnConflictClause(); conflict != nil {
@@ -128,7 +191,7 @@ func (s *expressionScope) namedType(node *pg_query.TypeName) (uint32, error) {
 		return 0, nil
 	}
 	var oid uint32
-	err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce(pg_catalog.to_regtype($1)::oid,0)`, name).Scan(&oid)
+	err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce(pg_catalog.to_regtype($1)::pg_catalog.oid,0)`, name).Scan(&oid)
 	if err == nil {
 		s.catalog.named[name] = oid
 	}
@@ -240,7 +303,7 @@ func (s *expressionScope) typeOf(node *pg_query.Node) (uint32, error) {
 			break
 		}
 		oid, err = s.typeOf(indirection.GetArg())
-		if err == nil && oid != 0 {
+		if err == nil && oid != 0 && !slices.ContainsFunc(indirection.GetIndirection(), func(item *pg_query.Node) bool { return item.GetAIndices().GetIsSlice() }) {
 			var info expressionType
 			info, err = s.typeInfo(oid)
 			if info.element != 0 {
@@ -310,8 +373,8 @@ func (s *expressionScope) commonTypes(types []uint32) (uint32, error) {
 }
 
 func (s *expressionScope) functionType(call *pg_query.FuncCall) (uint32, error) {
-	if s.catalog.callDone[call] {
-		return s.catalog.calls[call], nil
+	if result, done := s.catalog.calls[call]; done {
+		return result, nil
 	}
 	for _, argument := range call.GetArgs() {
 		if err := s.visit(argumentValue(argument)); err != nil {
@@ -338,7 +401,7 @@ func (s *expressionScope) functionType(call *pg_query.FuncCall) (uint32, error) 
 			result = 0
 		}
 	}
-	s.catalog.callDone[call], s.catalog.calls[call] = true, result
+	s.catalog.calls[call] = result
 	return result, nil
 }
 
@@ -358,7 +421,7 @@ func (s *expressionScope) functionResult(candidate resolvedFunction) (uint32, er
 		}
 		if len(candidate.targets) > 0 && returned == candidate.targets[0] && f.result == 2283 {
 			var subtype uint32
-			if err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce((select rngsubtype from pg_catalog.pg_range where rngtypid=$1),0)`, candidate.targets[0]).Scan(&subtype); err != nil {
+			if err := s.walk.q.QueryRow(s.walk.ctx, `select coalesce((select rngsubtype from pg_catalog.pg_range where rngtypid OPERATOR(pg_catalog.=) $1::pg_catalog.oid),0)`, candidate.targets[0]).Scan(&subtype); err != nil {
 				return 0, err
 			}
 			if subtype != 0 {
@@ -400,8 +463,8 @@ func (s *expressionScope) assignment(relation, column string, value *pg_query.No
 }
 
 func (s *expressionScope) operator(node *pg_query.A_Expr) (uint32, error) {
-	if s.catalog.visited[node] {
-		return s.catalog.operators[node], nil
+	if result, visited := s.catalog.operators[node]; visited {
+		return result, nil
 	}
 	if err := s.visit(node.GetLexpr()); err != nil {
 		return 0, err
@@ -429,7 +492,7 @@ func (s *expressionScope) operator(node *pg_query.A_Expr) (uint32, error) {
 				}
 			}
 		}
-		s.catalog.visited[node], s.catalog.operators[node] = true, 16
+		s.catalog.operators[node] = 16
 		return 16, nil
 	}
 	name := names(node.GetName())
@@ -438,7 +501,13 @@ func (s *expressionScope) operator(node *pg_query.A_Expr) (uint32, error) {
 	}
 	right := node.GetRexpr()
 	if list := right.GetList(); list != nil && len(list.GetItems()) > 0 {
-		right = list.GetItems()[0]
+		for _, item := range list.GetItems() {
+			if err := s.operatorTypes(name, node.GetLexpr(), item, 0); err != nil {
+				return 0, err
+			}
+		}
+		s.catalog.operators[node] = 16
+		return 16, nil
 	}
 	rightType, err := s.typeOf(right)
 	if err != nil {
@@ -457,7 +526,7 @@ func (s *expressionScope) operator(node *pg_query.A_Expr) (uint32, error) {
 		if node.GetKind() == pg_query.A_Expr_Kind_AEXPR_NULLIF {
 			result = leftType
 		}
-		s.catalog.visited[node], s.catalog.operators[node] = true, result
+		s.catalog.operators[node] = result
 	}
 	return result, err
 }
@@ -473,6 +542,7 @@ type expressionOperator struct {
 	builtin                       bool
 	leftCategory, rightCategory   string
 	leftPreferred, rightPreferred bool
+	schema                        string
 }
 
 type expressionOperatorKey struct {
@@ -481,7 +551,49 @@ type expressionOperatorKey struct {
 	unary       bool
 }
 
+func (s *expressionScope) modeledOperatorTargets(source uint32) ([]uint32, error) {
+	if source == 0 || source == 705 || len(s.walk.casts) == 0 {
+		return nil, nil
+	}
+	var targets []uint32
+	for key, casts := range s.walk.casts {
+		if key.source == source && key.context == 'i' && len(casts) != 0 {
+			targets = append(targets, key.target)
+		}
+	}
+	info, err := s.typeInfo(source)
+	if err != nil {
+		return nil, err
+	}
+	if info.base != 0 {
+		baseTargets, err := s.modeledOperatorTargets(info.base)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, baseTargets...)
+	}
+	if info.element != 0 {
+		elementTargets, err := s.modeledOperatorTargets(info.element)
+		if err != nil {
+			return nil, err
+		}
+		for _, target := range elementTargets {
+			targetInfo, err := s.typeInfo(target)
+			if err != nil {
+				return nil, err
+			}
+			if targetInfo.array != 0 {
+				targets = append(targets, targetInfo.array)
+			}
+		}
+	}
+	return targets, nil
+}
+
 func (s *expressionScope) resolveOperator(name pgx.Identifier, leftNode, rightNode *pg_query.Node, right uint32, leftResult *uint32) (uint32, error) {
+	if s.walk.unresolvedOperators[name[len(name)-1]] {
+		return 0, s.walk.fallback(s.entry, s.bound, "unresolved declared operator "+identifierName(name))
+	}
 	left, err := s.typeOf(leftNode)
 	if err != nil {
 		return 0, err
@@ -499,21 +611,29 @@ func (s *expressionScope) resolveOperator(name pgx.Identifier, leftNode, rightNo
 	key := expressionOperatorKey{name: strings.Join(name, "."), left: left, right: right, unary: leftNode == nil}
 	candidates, cached := s.catalog.candidates[key]
 	if !cached {
-		rows, err := s.walk.q.Query(s.walk.ctx, `select o.oprcode::oid::text,o.oprleft,o.oprright,o.oprresult,n.nspname='pg_catalog',
-			coalesce(l.typcategory::text,''),r.typcategory::text,coalesce(l.typispreferred,false),r.typispreferred
-			from pg_catalog.pg_operator o join pg_catalog.pg_namespace n on n.oid=o.oprnamespace
-			left join pg_catalog.pg_type l on l.oid=o.oprleft join pg_catalog.pg_type r on r.oid=o.oprright
-			where o.oprname=$1 and (($2::text is null and pg_catalog.pg_operator_is_visible(o.oid)) or n.nspname=$2)
-			and ((o.oprleft=0)=$3) and o.oprcode<>0
-			and ($4::oid in (0,705) or o.oprleft=$4 or l.typtype='p' or exists(select from pg_catalog.pg_cast where castsource=$4 and casttarget=o.oprleft and castcontext='i') or exists(select from pg_catalog.pg_type where oid=$4 and typbasetype=o.oprleft))
-			and ($5::oid in (0,705) or o.oprright=$5 or r.typtype='p' or exists(select from pg_catalog.pg_cast where castsource=$5 and casttarget=o.oprright and castcontext='i') or exists(select from pg_catalog.pg_type where oid=$5 and typbasetype=o.oprright))
-			order by o.oid`, name[len(name)-1], schema, leftNode == nil, left, right)
+		leftTargets, err := s.modeledOperatorTargets(left)
+		if err != nil {
+			return 0, err
+		}
+		rightTargets, err := s.modeledOperatorTargets(right)
+		if err != nil {
+			return 0, err
+		}
+		rows, err := s.walk.q.Query(s.walk.ctx, `select o.oprcode::pg_catalog.oid::pg_catalog.text,o.oprleft,o.oprright,o.oprresult,n.nspname OPERATOR(pg_catalog.=) 'pg_catalog',
+			coalesce(l.typcategory::pg_catalog.text,''),r.typcategory::pg_catalog.text,coalesce(l.typispreferred,false),r.typispreferred,n.nspname::pg_catalog.text
+			from pg_catalog.pg_operator o join pg_catalog.pg_namespace n on n.oid OPERATOR(pg_catalog.=) o.oprnamespace
+			left join pg_catalog.pg_type l on l.oid OPERATOR(pg_catalog.=) o.oprleft join pg_catalog.pg_type r on r.oid OPERATOR(pg_catalog.=) o.oprright
+			where o.oprname OPERATOR(pg_catalog.=) $1::pg_catalog.name and (($2::pg_catalog.text is null and (pg_catalog.pg_operator_is_visible(o.oid) or ($8::pg_catalog.bool and n.nspname::pg_catalog.text OPERATOR(pg_catalog.=) any($9::pg_catalog.text[])))) or n.nspname::pg_catalog.text OPERATOR(pg_catalog.=) $2)
+			and ((o.oprleft OPERATOR(pg_catalog.=) 0) OPERATOR(pg_catalog.=) $3::pg_catalog.bool) and o.oprcode OPERATOR(pg_catalog.<>) 0
+			and ($4::pg_catalog.oid OPERATOR(pg_catalog.=) any(array[0,705]::pg_catalog.oid[]) or o.oprleft OPERATOR(pg_catalog.=) $4 or o.oprleft OPERATOR(pg_catalog.=) any($6::pg_catalog.oid[]) or l.typtype OPERATOR(pg_catalog.=) 'p' or exists(select from pg_catalog.pg_cast where castsource OPERATOR(pg_catalog.=) $4 and casttarget OPERATOR(pg_catalog.=) o.oprleft and castcontext OPERATOR(pg_catalog.=) 'i') or exists(select from pg_catalog.pg_type where oid OPERATOR(pg_catalog.=) $4 and typbasetype OPERATOR(pg_catalog.=) o.oprleft))
+			and ($5::pg_catalog.oid OPERATOR(pg_catalog.=) any(array[0,705]::pg_catalog.oid[]) or o.oprright OPERATOR(pg_catalog.=) $5 or o.oprright OPERATOR(pg_catalog.=) any($7::pg_catalog.oid[]) or r.typtype OPERATOR(pg_catalog.=) 'p' or exists(select from pg_catalog.pg_cast where castsource OPERATOR(pg_catalog.=) $5 and casttarget OPERATOR(pg_catalog.=) o.oprright and castcontext OPERATOR(pg_catalog.=) 'i') or exists(select from pg_catalog.pg_type where oid OPERATOR(pg_catalog.=) $5 and typbasetype OPERATOR(pg_catalog.=) o.oprright))
+			order by o.oid`, name[len(name)-1], schema, leftNode == nil, left, right, leftTargets, rightTargets, len(s.walk.operators) != 0, s.walk.searchPath)
 		if err != nil {
 			return 0, fmt.Errorf("resolve operator %s: %w", strings.Join(name, "."), err)
 		}
 		candidates, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (expressionOperator, error) {
 			var c expressionOperator
-			err := row.Scan(&c.id, &c.left, &c.right, &c.result, &c.builtin, &c.leftCategory, &c.rightCategory, &c.leftPreferred, &c.rightPreferred)
+			err := row.Scan(&c.id, &c.left, &c.right, &c.result, &c.builtin, &c.leftCategory, &c.rightCategory, &c.leftPreferred, &c.rightPreferred, &c.schema)
 			return c, err
 		})
 		if err != nil {
@@ -522,6 +642,53 @@ func (s *expressionScope) resolveOperator(name pgx.Identifier, leftNode, rightNo
 		s.catalog.candidates[key] = candidates
 	}
 	candidates = slices.Clone(candidates)
+	namespaces := s.walk.searchPath
+	if schema != nil {
+		namespaces = []string{*schema}
+	}
+	for _, namespace := range namespaces {
+		operators := s.walk.operators[identifierName(pgx.Identifier{namespace, name[len(name)-1]})]
+		for _, operator := range operators {
+			candidates = slices.DeleteFunc(candidates, func(prior expressionOperator) bool {
+				return prior.schema == namespace && prior.left == operator.left && prior.right == operator.right
+			})
+			operator.schema = namespace
+			if operator.id != "" && (operator.left == 0) == (leftNode == nil) {
+				candidates = append(candidates, operator)
+			}
+		}
+	}
+	if schema == nil && len(s.walk.operators) != 0 {
+		visible := candidates[:0]
+		for _, candidate := range candidates {
+			prior := slices.IndexFunc(visible, func(other expressionOperator) bool {
+				return other.left == candidate.left && other.right == candidate.right
+			})
+			if prior < 0 {
+				visible = append(visible, candidate)
+			} else if slices.Index(s.walk.searchPath, candidate.schema) < slices.Index(s.walk.searchPath, visible[prior].schema) {
+				visible[prior] = candidate
+			}
+		}
+		candidates = visible
+	}
+	if len(s.walk.casts) != 0 || len(s.walk.operators) != 0 {
+		compatible := candidates[:0]
+		for _, candidate := range candidates {
+			leftOK, err := s.implicitCastable(left, candidate.left)
+			if err != nil {
+				return 0, err
+			}
+			rightOK, err := s.implicitCastable(right, candidate.right)
+			if err != nil {
+				return 0, err
+			}
+			if leftOK && rightOK {
+				compatible = append(compatible, candidate)
+			}
+		}
+		candidates = compatible
+	}
 	exactLeft, exactRight := left, right
 	if left == 705 && right != 0 && right != 705 {
 		exactLeft = right
@@ -556,6 +723,33 @@ func (s *expressionScope) resolveOperator(name pgx.Identifier, leftNode, rightNo
 			}
 			return score < best
 		})
+		if len(candidates) > 1 {
+			leftInfo, err := s.typeInfo(left)
+			if err != nil {
+				return 0, err
+			}
+			rightInfo, err := s.typeInfo(right)
+			if err != nil {
+				return 0, err
+			}
+			preferredScore := func(c expressionOperator) int {
+				score := 0
+				if left != 0 && left != 705 && (c.left == left || c.leftPreferred && c.leftCategory == leftInfo.category) {
+					score++
+				}
+				if right != 0 && right != 705 && (c.right == right || c.rightPreferred && c.rightCategory == rightInfo.category) {
+					score++
+				}
+				return score
+			}
+			best = -1
+			for _, c := range candidates {
+				best = max(best, preferredScore(c))
+			}
+			candidates = slices.DeleteFunc(candidates, func(c expressionOperator) bool {
+				return preferredScore(c) < best
+			})
+		}
 		for _, leftSide := range []bool{true, false} {
 			operand := right
 			if leftSide {
@@ -668,6 +862,15 @@ func (s *expressionScope) implicitCastable(source, target uint32) (bool, error) 
 	if s.walk.q == nil || source == 0 || source == 705 || target == 0 || source == target {
 		return true, nil
 	}
+	key := expressionCastKey{source: source, target: target, context: 'i'}
+	if compatible, ok := s.catalog.compatible[key]; ok {
+		return compatible, nil
+	}
+	if casts, ok := s.walk.casts[key]; ok {
+		compatible := len(casts) != 0
+		s.catalog.compatible[key] = compatible
+		return compatible, nil
+	}
 	sourceInfo, err := s.typeInfo(source)
 	if err != nil {
 		return false, err
@@ -676,8 +879,21 @@ func (s *expressionScope) implicitCastable(source, target uint32) (bool, error) 
 	if err != nil {
 		return false, err
 	}
+	var direct bool
+	err = s.walk.q.QueryRow(s.walk.ctx, `select exists(select from pg_catalog.pg_cast where castsource OPERATOR(pg_catalog.=) $1::pg_catalog.oid and casttarget OPERATOR(pg_catalog.=) $2::pg_catalog.oid and castcontext OPERATOR(pg_catalog.=) 'i')`, source, target).Scan(&direct)
+	if err != nil {
+		return false, err
+	}
+	if direct {
+		s.catalog.compatible[key] = true
+		return true, nil
+	}
 	if sourceInfo.element != 0 && targetInfo.element != 0 {
-		return s.implicitCastable(sourceInfo.element, targetInfo.element)
+		compatible, err := s.implicitCastable(sourceInfo.element, targetInfo.element)
+		if err == nil {
+			s.catalog.compatible[key] = compatible
+		}
+		return compatible, err
 	}
 	if sourceInfo.base != 0 {
 		return s.implicitCastable(sourceInfo.base, target)
@@ -688,9 +904,8 @@ func (s *expressionScope) implicitCastable(source, target uint32) (bool, error) 
 	if targetInfo.category == "P" {
 		return true, nil
 	}
-	var ok bool
-	err = s.walk.q.QueryRow(s.walk.ctx, `select exists(select from pg_catalog.pg_cast where castsource=$1 and casttarget=$2 and castcontext='i')`, source, target).Scan(&ok)
-	return ok, err
+	s.catalog.compatible[key] = false
+	return false, nil
 }
 
 type expressionCastKey struct {
@@ -711,6 +926,9 @@ func (s *expressionScope) cast(source, target uint32, explicit bool) error {
 }
 
 func (s *expressionScope) coerce(source, target uint32, context byte) error {
+	if (source == 0 || target == 0) && s.walk.unresolvedCasts {
+		return s.walk.fallback(s.entry, s.bound, "unresolved declared cast type")
+	}
 	if target == 0 || s.walk.q == nil {
 		return nil
 	}
@@ -725,9 +943,14 @@ func (s *expressionScope) coerce(source, target uint32, context byte) error {
 	}
 	if source == 0 {
 		var custom bool
-		if err := s.walk.q.QueryRow(s.walk.ctx, `select exists(select from pg_catalog.pg_cast c join pg_catalog.pg_proc p on p.oid=c.castfunc join pg_catalog.pg_namespace n on n.oid=p.pronamespace
-			where c.casttarget=$1 and ($2 or c.castcontext in ('a','i')) and n.nspname <> 'pg_catalog')`, target, context == 'e').Scan(&custom); err != nil {
+		if err := s.walk.q.QueryRow(s.walk.ctx, `select exists(select from pg_catalog.pg_cast c join pg_catalog.pg_proc p on p.oid OPERATOR(pg_catalog.=) c.castfunc join pg_catalog.pg_namespace n on n.oid OPERATOR(pg_catalog.=) p.pronamespace
+			where c.casttarget OPERATOR(pg_catalog.=) $1::pg_catalog.oid and ($2::pg_catalog.bool or c.castcontext OPERATOR(pg_catalog.=) any(array['a','i']::pg_catalog."char"[])) and n.nspname OPERATOR(pg_catalog.<>) 'pg_catalog')`, target, context == 'e').Scan(&custom); err != nil {
 			return err
+		}
+		for key, casts := range s.walk.casts {
+			if key.target == target && key.context == context && slices.ContainsFunc(casts, func(c expressionCast) bool { return c.method == "f" }) {
+				custom = true
+			}
 		}
 		if custom {
 			return s.walk.fallback(s.entry, s.bound, "unresolved source type for executable cast to "+strconv.FormatUint(uint64(target), 10))
@@ -742,12 +965,6 @@ func (s *expressionScope) coerce(source, target uint32, context byte) error {
 	if err != nil {
 		return err
 	}
-	if sourceInfo.element != 0 && targetInfo.element != 0 {
-		if err := s.coerce(sourceInfo.element, targetInfo.element, context); err != nil {
-			return err
-		}
-		return s.domainConstraints(target)
-	}
 	if sourceInfo.base != 0 {
 		return s.coerce(sourceInfo.base, target, context)
 	}
@@ -759,15 +976,18 @@ func (s *expressionScope) coerce(source, target uint32, context byte) error {
 	}
 	key := expressionCastKey{source: source, target: target, context: context}
 	casts, cached := s.catalog.casts[key]
+	if modeled, ok := s.walk.casts[key]; ok {
+		casts, cached = modeled, true
+	}
 	if !cached {
-		condition := "c.castcontext='i'"
+		condition := "c.castcontext OPERATOR(pg_catalog.=) 'i'"
 		if context == 'a' {
-			condition = "c.castcontext in ('a','i')"
+			condition = "c.castcontext OPERATOR(pg_catalog.=) any(array['a','i']::pg_catalog.\"char\"[])"
 		} else if context == 'e' {
 			condition = "true"
 		}
-		rows, err := s.walk.q.Query(s.walk.ctx, `select c.castfunc::oid::text,c.castmethod::text from pg_catalog.pg_cast c
-			where c.castsource=$1 and c.casttarget=$2 and `+condition, source, target)
+		rows, err := s.walk.q.Query(s.walk.ctx, `select c.castfunc::pg_catalog.oid::pg_catalog.text,c.castmethod::pg_catalog.text from pg_catalog.pg_cast c
+			where c.castsource OPERATOR(pg_catalog.=) $1::pg_catalog.oid and c.casttarget OPERATOR(pg_catalog.=) $2::pg_catalog.oid and `+condition, source, target)
 		if err != nil {
 			return err
 		}
@@ -780,6 +1000,12 @@ func (s *expressionScope) coerce(source, target uint32, context byte) error {
 			return err
 		}
 		s.catalog.casts[key] = casts
+	}
+	if len(casts) == 0 && sourceInfo.element != 0 && targetInfo.element != 0 {
+		if err := s.coerce(sourceInfo.element, targetInfo.element, context); err != nil {
+			return err
+		}
+		return s.domainConstraints(target)
 	}
 	for _, c := range casts {
 		if c.method == "f" && !s.catalog.executed[c.id] {
@@ -835,7 +1061,7 @@ func (s *expressionScope) domainConstraints(oid uint32) error {
 	if err != nil || info.base == 0 {
 		return err
 	}
-	rows, err := s.walk.q.Query(s.walk.ctx, `select pg_catalog.pg_get_expr(conbin,0) from pg_catalog.pg_constraint where contypid=$1 and contype='c'`, oid)
+	rows, err := s.walk.q.Query(s.walk.ctx, `select pg_catalog.pg_get_expr(conbin,0) from pg_catalog.pg_constraint where contypid OPERATOR(pg_catalog.=) $1::pg_catalog.oid and contype OPERATOR(pg_catalog.=) 'c'`, oid)
 	if err != nil {
 		return err
 	}

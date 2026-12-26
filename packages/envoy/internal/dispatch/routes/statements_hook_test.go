@@ -166,12 +166,6 @@ func statementWith(statements []string, text string) (string, bool) {
 	return "", false
 }
 
-// The hook replays one GET request alone, through the router that served it, and answers the SQL
-// that request sent and the relations it read: the Inbox's own tables and the session the cookie
-// is read against. Two replays served side by side, beside a request no replay serves, each hold
-// their own statements alone: each is held to what it sent when it was replayed alone. The
-// replayed answer's status and refusal are the request's own, a target that is not a GET of a path
-// on this server is refused, and an Idempotency-Key keeps none of the hook's answers.
 func TestTheStatementsHookAnswersOneRequestsRelations(t *testing.T) {
 	t.Parallel()
 	rig := newStatementsRig(t, nil)
@@ -350,10 +344,6 @@ func TestTheStatementsHookAnswersOneRequestsRelations(t *testing.T) {
 	})
 }
 
-// The hook's replay authenticates as the replayed request does, and records what that costs: a
-// session cookie's read of its session, on an API route and on GET /auth/whoami, and a personal
-// token's read of its row. The hook's own request resolved the same credential first, and a replay
-// that took the hook's resolved caller would read none of it.
 func TestTheStatementsHookIncludesAuthenticationReads(t *testing.T) {
 	t.Parallel()
 	entries := clocktest.New(time.Now())
@@ -392,12 +382,6 @@ func TestTheStatementsHookIncludesAuthenticationReads(t *testing.T) {
 	})
 }
 
-// GET /ws/live is replayed on a real socket: the upgrade through the live socket's chain, the
-// page's subscribe frame, and the subscription's own reads up to its events_start, with the
-// upgrade's reads of the caller's session and of the page's build. The event stream relay the
-// subscription joins runs on the server's lifetime, and its LISTEN is no statement of the
-// replay's. The socket is closed and its handler has returned, writing its access-log line, before
-// the hook answers. A subscription the socket refuses is the replay's refusal.
 func TestTheStatementsHookRecordsLiveSocketReplay(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logged := &logtest.Buffer{}
@@ -455,8 +439,6 @@ func TestTheStatementsHookRecordsLiveSocketReplay(t *testing.T) {
 	})
 }
 
-// An outer host fence can admit the hook but refuse the socket it replays. That refusal must
-// precede the live socket's authentication and subscription reads.
 func TestTheStatementsHookReplaysTheLiveSocketThroughTheHostFence(t *testing.T) {
 	t.Parallel()
 	rig := newStatementsRig(t, nil)
@@ -483,11 +465,6 @@ func TestTheStatementsHookReplaysTheLiveSocketThroughTheHostFence(t *testing.T) 
 	}
 }
 
-// A delivery view's subscription reads its snapshot, the body GET /api/v1/issues/{key}/legion
-// reads for a legion_issue view. The hook answers the socket's replay of that subscription with
-// every relation the route's own replay reads, or refuses the replay, as it refuses a view whose
-// first answer it cannot mark: a 101 with no refusal that leaves the snapshot's relations out
-// would let the browser suite's list of the tables every page reads miss them.
 func TestTheStatementsHookAnswersNoDeliveryViewWithoutItsReads(t *testing.T) {
 	t.Parallel()
 	rig := newStatementsRig(t, nil)
@@ -517,11 +494,6 @@ func TestTheStatementsHookAnswersNoDeliveryViewWithoutItsReads(t *testing.T) {
 	}
 }
 
-// A request's work that runs on past its answer on a context the request handed it keeps the
-// request's recorder, and the hook waits for it before it answers: a priorities list with
-// Dispatch-Trees reads a description whose display tree no row and no cache holds, reads it for
-// display and stores it on a goroutine of the server's background work, and the replay holds that
-// store's statement, its table among the relations, and the row stored by the time it answers.
 func TestTheRecorderKeepsADetachedFollowUp(t *testing.T) {
 	t.Parallel()
 	rig := newStatementsRig(t, nil)
@@ -553,11 +525,6 @@ func TestTheRecorderKeepsADetachedFollowUp(t *testing.T) {
 	}
 }
 
-// Work a request starts on the server's own context is the server's, not the request's: an issue
-// read whose route's listener answer is stale starts the one listener fetch every read of the
-// process shares on the server's lifetime, and waits for it. The replay records the read's own
-// reading of the stored answer, and none of the fetch's store of the listener's answer, which ran
-// while the replay waited.
 func TestWorkOnTheServersContextIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -593,8 +560,6 @@ func TestWorkOnTheServersContextIsNotRecorded(t *testing.T) {
 	}
 }
 
-// Without the test hooks the hook is not mounted at either of its paths, and the route index does
-// not list it; with them it is mounted at both, and refuses a body that names no request.
 func TestTheStatementsHookIsAbsentWithoutTestHooks(t *testing.T) {
 	t.Parallel()
 	for _, hooks := range []bool{false, true} {

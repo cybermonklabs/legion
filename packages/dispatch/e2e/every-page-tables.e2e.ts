@@ -60,6 +60,31 @@ function readListedRelations(): ReadonlyMap<string, string> {
 
 const listedRelations = readListedRelations();
 
+async function relationIdentities(observed: readonly string[]): Promise<{
+  readonly listed: ReadonlySet<number>;
+  readonly observed: ReadonlyMap<string, number | null>;
+}> {
+  const entries = [
+    ...[...listedRelations.keys()].map((name) => ({ name, listed: true })),
+    ...observed.map((name) => ({ name, listed: false })),
+  ];
+  const result = await sql(
+    `with entries as (select name, listed, pg_catalog.parse_ident(name) as parts ` +
+      `from pg_catalog.jsonb_to_recordset(${sqlLiteral(JSON.stringify(entries))}::pg_catalog.jsonb) ` +
+      `as entry(name pg_catalog.text, listed pg_catalog.bool)), resolved as (` +
+      `select name, listed, pg_catalog.to_regclass(case when not listed and pg_catalog.cardinality(parts)=1 ` +
+      `then pg_catalog.format('public.%I',parts[1]) else name end)::pg_catalog.oid::pg_catalog.int8 as oid from entries) ` +
+      `select pg_catalog.jsonb_build_object(` +
+      `'listed',coalesce(pg_catalog.jsonb_agg(oid) filter(where listed and oid is not null),'[]'::pg_catalog.jsonb),` +
+      `'observed',coalesce(pg_catalog.jsonb_object_agg(name,oid) filter(where not listed),'{}'::pg_catalog.jsonb)) from resolved`
+  );
+  const parsed = JSON.parse(result) as {
+    listed: number[];
+    observed: Record<string, number | null>;
+  };
+  return { listed: new Set(parsed.listed), observed: new Map(Object.entries(parsed.observed)) };
+}
+
 const NAMED_RELATIONS = [
   "messages",
   "server_processes",
@@ -388,6 +413,9 @@ test("every relation the shell's every-page requests read, at the desktop and th
     }
     if (socket !== undefined) await replayed(socket, replays, "normal", replayFrames(views));
     const normal = replays.filter(({ phase }) => phase === "normal");
+    const identities = await relationIdentities([
+      ...new Set(normal.flatMap(({ relations }) => relations)),
+    ]);
     const unresolved = normal
       .filter(({ reasons }) => reasons.length > 0)
       .map(({ request, reasons }) => ({ request, reasons }));
@@ -395,7 +423,10 @@ test("every relation the shell's every-page requests read, at the desktop and th
       .filter(({ reasons }) => reasons.length === 0)
       .flatMap(({ relations, request }) =>
         relations
-          .filter((relation) => !listedRelations.has(relation))
+          .filter((relation) => {
+            const oid = identities.observed.get(relation);
+            return oid === undefined || oid === null || !identities.listed.has(oid);
+          })
           .map((relation) => `${request} reads ${relation}`)
       );
     const subset = { unresolved, unlisted };

@@ -45,6 +45,11 @@ The three share one module, which pins their dependency versions, and one image;
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
+- The migration-lock check observes an instrumented runner, not a deployed server.
+  Its invocation-owned connection ledger establishes ownership before SQL; independently bracketed database reads establish execution, locks and version coverage.
+  Missing or conflicting identity stays unresolved through live probes and hold reduction, and cannot prove a transaction ended or a retry succeeded.
+  The hooks are opt-in and leave ordinary store connections and migration behavior unchanged.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
