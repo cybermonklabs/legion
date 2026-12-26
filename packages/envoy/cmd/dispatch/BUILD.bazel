@@ -872,9 +872,11 @@ go_tagged_test(
     timeout = "moderate",
     of = "dispatch_test",
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_multiprocess_test.tsv",
+    data = _DISPATCH_TEST_DATA + [":dispatch"],
     deadline = 300,
     env = {
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "DISPATCH_RESULTS_MISS_PRODUCTION_BIN": "$(rlocationpath :dispatch)",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
     shard_count = 16,

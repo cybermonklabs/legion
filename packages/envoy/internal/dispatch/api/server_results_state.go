@@ -71,9 +71,10 @@ func (s *server) startResultsComputation(ctx context.Context) (context.Context, 
 func (s *server) holdMisses() *delivery.CommitHoldMisses {
 	s.ownHoldMissesOnce.Do(func() {
 		pool := s.deps.Store.Pool
+		share := &delivery.SendAllowance{Pool: pool, Name: delivery.ResultsComparisonAllowance, PerHour: delivery.ResultsComparisonSendsPerHour}
 		s.ownHoldMisses = &delivery.CommitHoldMisses{
 			Pool: pool, GitHub: s.deps.resultsGitHub(),
-			Share: &delivery.SendAllowance{Pool: pool, Name: delivery.ResultsComparisonAllowance, PerHour: delivery.ResultsComparisonSendsPerHour},
+			Permit: resultsMissPermit(share.Permit),
 		}
 	})
 	return s.ownHoldMisses
