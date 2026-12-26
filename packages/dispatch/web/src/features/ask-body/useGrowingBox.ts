@@ -5,12 +5,18 @@ const LONGEST_EASE_MS = 1_600;
 const EASE_MS_PER_PX = 4;
 const SHRINK_WAIT_MS = 150;
 
+function stillness(): boolean {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
 function easeMs(from: number, to: number): number {
   return Math.min(LONGEST_EASE_MS, Math.max(EASE_MS, Math.abs(to - from) * EASE_MS_PER_PX));
 }
 
-function easeTo(box: HTMLElement, height: number, reduced: boolean): void {
-  if (!reduced) {
+function easeTo(box: HTMLElement, height: number): void {
+  if (stillness()) {
+    box.style.removeProperty("transition");
+  } else {
     box.style.transition = `height ${easeMs(box.getBoundingClientRect().height, height)}ms ease-out`;
   }
   box.style.height = `${height}px`;
@@ -20,10 +26,6 @@ function free(box: HTMLElement): void {
   box.style.removeProperty("height");
   box.style.removeProperty("overflow");
   box.style.removeProperty("transition");
-}
-
-function stillness(): boolean {
-  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
 function naturalHeight(box: HTMLElement): number {
@@ -53,7 +55,6 @@ export function useGrowingBox(
   const floor = useRef(0);
   useLayoutEffect(() => {
     if (box === null) return undefined;
-    const reduced = stillness();
     const inner = box.firstElementChild;
     const innerHeight = (): number => inner?.getBoundingClientRect().height ?? 0;
     if (!growing) {
@@ -68,7 +69,7 @@ export function useGrowingBox(
         box.style.removeProperty("height");
       } else {
         floor.current = Math.max(floor.current, height);
-        easeTo(box, floor.current, reduced);
+        easeTo(box, floor.current);
       }
     };
     follow();
@@ -78,13 +79,12 @@ export function useGrowingBox(
   }, [box, growing]);
   useLayoutEffect(() => {
     if (box === null) return undefined;
-    if (filled) {
-      if (growing && box.style.height === "") box.style.height = `${floor.current}px`;
+    if (growing) {
+      if (filled && box.style.height === "") box.style.height = `${floor.current}px`;
       return undefined;
     }
     if (box.style.height === "") return undefined;
-    const reduced = stillness();
-    if (reduced) {
+    if (stillness()) {
       free(box);
       return undefined;
     }
@@ -103,7 +103,7 @@ export function useGrowingBox(
       box.style.transition = "none";
       box.style.height = `${from}px`;
       box.getBoundingClientRect();
-      easeTo(box, to, reduced);
+      easeTo(box, to);
     };
     const watch = new ResizeObserver(() => ease());
     const follow = (): void => {
@@ -115,8 +115,18 @@ export function useGrowingBox(
     const drawn = new MutationObserver(follow);
     drawn.observe(box, { childList: true, subtree: true });
     follow();
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const stopMoving = (): void => {
+      if (!stillness()) return;
+      window.clearTimeout(pending);
+      box.style.removeProperty("transition");
+      const height = naturalHeight(box);
+      if (height > 0) box.style.height = `${height}px`;
+    };
+    motion?.addEventListener("change", stopMoving);
     return () => {
       window.clearTimeout(pending);
+      motion?.removeEventListener("change", stopMoving);
       drawn.disconnect();
       watch.disconnect();
     };

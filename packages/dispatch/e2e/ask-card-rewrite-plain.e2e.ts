@@ -257,9 +257,12 @@ function heightChanges(samples: readonly Sample[], from: number, to: number): He
 }
 
 function easesOut(steps: readonly number[]): boolean {
-  return steps.every(
-    (step, index) => index < 1 || Math.abs(step) <= Math.abs(steps[index - 1] ?? 0) + STILL_PX
-  );
+  return steps.every((step, index) => {
+    if (index < 1) return true;
+    const before = Math.abs(steps[index - 1] ?? 0);
+    const after = Math.abs(steps[index + 1] ?? 0);
+    return Math.abs(step) <= before + STILL_PX || Math.abs(step) <= after + STILL_PX;
+  });
 }
 
 function distinctLengths(samples: readonly Sample[], from: number, to: number): number {
