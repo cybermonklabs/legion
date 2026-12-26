@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A pgmigrate Locking's Deadline now also bounds each cutting reading of the lock watch, the
+  reading that cancels a wait from the run's budget cut on: the reading ends at that Deadline, read
+  on the wall clock whatever the Locking's Clock, and an unbounded Deadline leaves it no bound. A
+  zero Deadline, which every deploy runs with, keeps the reading's one-second bound. So a test that
+  sets its give-up as the Deadline, as Dispatch's store tests do, gives its cutting readings that
+  give-up, and a reading that a loaded machine answers after more than a second no longer becomes
+  the watch's error.
+time: 2026-12-24T11:52:30Z
+custom:
+  Issue: INFRA-7852
