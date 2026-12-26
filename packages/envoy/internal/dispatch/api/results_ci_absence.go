@@ -256,7 +256,8 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 		selected.Case == "" && selected.Conclusion != "" && delivery.ProofOfCheckRun(selected.Conclusion).Verdict != model.CIStateFail) {
 		return bridgeUnreadCase(check, name, at, problem, words, unreadCase), nil
 	}
-	return eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, rememberCI, words, unreadCase)
+	return eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at,
+		rememberCI && (problem == "" || selected.Conclusion != ""), words, unreadCase)
 }
 
 func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *comparisonReader) (map[ciHeadKey]checkStateHead, error) {

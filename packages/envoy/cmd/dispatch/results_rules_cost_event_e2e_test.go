@@ -570,6 +570,7 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 				if check.CI == nil || check.CI.State != "unread" || check.CI.Commit != costFallbackEvent.commit() || check.CI.Result != "" {
 					t.Errorf("the loaded marker created a verdict or failed to veto fallback: %+v", check.CI)
 				}
+				requireDetailEvent(t, check, "superseded the agent's result")
 				if state, found := rulesSubjectStateEvent(check, costFallbackEvent.commit()); !found || state.Answer != "unknown" {
 					t.Errorf("the loaded marker's subject reads %+v (found %t), want unknown", state, found)
 				}

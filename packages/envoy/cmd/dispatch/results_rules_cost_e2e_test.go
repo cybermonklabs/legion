@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -418,10 +420,34 @@ func (b *costBuild) deliver(t *testing.T) {
 	}
 	listener.postCheckSuites(t, rulesRepo, costFallback.commit(), costFallback.number, costFallback.checkRuns()...)
 	records := ciStateBucket(t, b.server.natsURL)
-	testwait.Until(t, "the skipped job's listener record to be complete and settled", func() (string, bool) {
+	testwait.Until(t, "the skipped job's listener record to hold the complete fixture runs and workflow", func() (string, bool) {
 		state, found := attemptsRecord(t, records, costFallback.number, costFallback.commit())
-		whole := found && state.RunsWhole && state.SettledHash != "" && state.SettledHash == state.Hash()
-		return fmt.Sprintf("found=%t whole=%t settled=%t", found, state.RunsWhole, state.SettledEmitted), whole
+		build, buildHeld := attemptsRecordedRun(state, costBuildJob, costFallback.namedBuild())
+		lint, lintHeld := attemptsRecordedRun(state, costLintJob, costFallback.lint())
+		suite := state.SuiteFacts[strconv.FormatInt(costFallback.namedSuite(), 10)]
+		complete := found && buildHeld && lintHeld && build.Conclusion == "skipped" && lint.Conclusion == "success" &&
+			suite.Known() && suite.Path == costNamedWorkflow && suite.Event == "pull_request" &&
+			state.SettledEmitted && state.Claim == nil
+		return fmt.Sprintf("found=%t build=%t lint=%t suite=%+v claim=%+v", found, buildHeld, lintHeld, suite, state.Claim), complete
+	})
+	key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(costFallback.number), costFallback.commit())
+	testwait.Until(t, "the complete fallback fixture record to carry its verified settlement", func() (string, bool) {
+		entry, err := records.Get(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var state cistore.State
+		if err := json.Unmarshal(entry.Value(), &state); err != nil {
+			t.Fatal(err)
+		}
+		state.RunsWhole = true
+		state.SettledHash = state.Hash()
+		body, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = records.Update(key, body, entry.Revision())
+		return fmt.Sprint(err), err == nil
 	})
 	for _, head := range costProvedHeads {
 		_, stored := head.verdict()
@@ -620,6 +646,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 				if check.CI == nil || check.CI.State != "unread" || check.CI.Commit != costFallback.commit() || check.CI.Result != "" {
 					t.Errorf("the loaded marker created a verdict or failed to veto fallback: %+v", check.CI)
 				}
+				requireDetail(t, check, "superseded the agent's result")
 				if state, found := rulesSubjectState(check, costFallback.commit()); !found || state.Answer != "unknown" {
 					t.Errorf("the loaded marker's subject reads %+v (found %t), want unknown", state, found)
 				}
