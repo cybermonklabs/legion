@@ -1,6 +1,7 @@
 package reuse
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -180,21 +181,36 @@ func TestDecideFreshnessGate(t *testing.T) {
 				if dec.Reason != ReasonNoFullRun {
 					t.Fatalf("Decide reason=%q, want %q", dec.Reason, ReasonNoFullRun)
 				}
-				if len(dec.Verdicts) != 0 {
-					t.Fatalf("the freshness gate examined %d records, want none", len(dec.Verdicts))
+				if len(dec.Verdicts) != 1 || dec.Verdicts[0].Reason != ReasonNoFullRun {
+					t.Fatalf("the verdicts are %v, want one refusing the test's pass for %q", dec.Verdicts, ReasonNoFullRun)
 				}
 			}
 		})
 	}
 }
 
-func TestDecideRunsWhenTheRecordIsOfAnotherUnit(t *testing.T) {
+func TestDecidePassesByARecordOfAnotherUnitAndReusesTheRightOne(t *testing.T) {
 	t.Parallel()
 	other := Unit{Kind: UnitTest, Name: []string{"//pkg:target", "pkg", "TestOther"}}
-	rec := NewRecord(other, Result{Kind: ResultPass, Hash: "pass-r1"}, "r1", "commit-r1", "full-suite", holdingReads(), true)
-	dec := Decide(baseRequest(rec))
-	if dec.Reuse || dec.Reason != ReasonUnusable {
-		t.Fatalf("a record of %s gives reuse=%t for %q, want a run for %q", other, dec.Reuse, dec.Reason, ReasonUnusable)
+	foreign := NewRecord(other, Result{Kind: ResultPass, Hash: "pass-foreign"}, "r-foreign", "commit-r1", "full-suite", holdingReads(), true)
+	dec := Decide(baseRequest(foreign))
+	if dec.Reuse || dec.Reason != ReasonOtherUnit {
+		t.Fatalf("a record of %s gives reuse=%t for %q, want a run for %q", other, dec.Reuse, dec.Reason, ReasonOtherUnit)
+	}
+	ours := passRecord(holdingReads(), "full-suite", true, "r-ours")
+	dec = Decide(baseRequest(foreign, ours))
+	if !dec.Reuse || dec.Record == nil || dec.Record.ID != ours.ID {
+		t.Fatalf("with a record of another unit first, Decide reused %+v, want %q", dec.Record, ours.ID)
+	}
+}
+
+func TestDecidePassesByARecordOfTheSameNameAndAnotherKind(t *testing.T) {
+	t.Parallel()
+	build := Unit{Kind: UnitModuleBuild, Name: testUnit().Name}
+	foreign := NewRecord(build, Result{Kind: ResultPass, Hash: "pass-build"}, "r-build", "commit-r1", "full-suite", holdingReads(), true)
+	dec := Decide(baseRequest(foreign))
+	if dec.Reuse || dec.Reason != ReasonOtherUnit {
+		t.Fatalf("a %s record of the same name gives reuse=%t for %q, want a run for %q", build.Kind, dec.Reuse, dec.Reason, ReasonOtherUnit)
 	}
 }
 
@@ -204,20 +220,119 @@ func TestDecideRunsWhenARecordLeftItsIdentity(t *testing.T) {
 		"its identity cleared":   func(r *Record) { r.ID = "" },
 		"another writer":         func(r *Record) { r.Writer = "pull-request" },
 		"its reads taken away":   func(r *Record) { r.Reads = nil },
-		"its completeness moved": func(r *Record) { r.Complete = true },
+		"its completeness moved": func(r *Record) { r.Complete = !r.Complete },
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := passRecord(holdingReads(), "full-suite", true, "r1")
-			if name == "its completeness moved" {
-				rec = passRecord(holdingReads(), "full-suite", false, "r1")
-			}
 			change(&rec)
-			dec := Decide(baseRequest(rec))
-			if dec.Reuse || dec.Reason != ReasonUnusable {
-				t.Fatalf("a record with %s gives reuse=%t for %q, want a run for %q", name, dec.Reuse, dec.Reason, ReasonUnusable)
+			good := passRecord(holdingReads(), "full-suite", true, "r-good")
+			dec := Decide(baseRequest(rec, good))
+			if dec.Reuse || dec.Reason != ReasonUnreadable {
+				t.Fatalf("a record with %s beside a good one gives reuse=%t for %q, want a run for %q", name, dec.Reuse, dec.Reason, ReasonUnreadable)
+			}
+			if len(dec.Verdicts) != 0 {
+				t.Fatalf("a damaged record examined %d records, want none", len(dec.Verdicts))
 			}
 		})
 	}
+}
+
+func TestDecideHoldsTheFullRunLimitOverATestPassAlone(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	stale := Freshness{Newest: now.Add(-FullRunMaxAge - time.Second), Complete: true, Now: now}
+	for name, tc := range map[string]struct {
+		unit      Unit
+		result    Result
+		wantReuse bool
+	}{
+		"a test's pass":        {testUnit(), Result{Kind: ResultPass, Hash: "p"}, false},
+		"a test's failure":     {testUnit(), Result{Kind: ResultFailure, Hash: "f"}, true},
+		"a module build":       {Unit{Kind: UnitModuleBuild, Name: []string{"//pkg:lib"}}, Result{Kind: ResultValue, Hash: "v"}, true},
+		"a pipeline stage":     {Unit{Kind: UnitPipelineStage, Name: []string{"stage"}}, Result{Kind: ResultPass, Hash: "p"}, true},
+		"an analysis step":     {Unit{Kind: UnitAnalysisStep, Name: []string{"step"}}, Result{Kind: ResultValue, Hash: "v"}, true},
+		"a test's pass, fresh": {testUnit(), Result{Kind: ResultPass, Hash: "p"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := NewRecord(tc.unit, tc.result, "r1", "commit-r1", "full-suite", holdingReads(), true)
+			req := baseRequest(rec)
+			req.Unit = tc.unit
+			if name != "a test's pass, fresh" {
+				req.Freshness = stale
+			}
+			dec := Decide(req)
+			if dec.Reuse != tc.wantReuse {
+				t.Fatalf("%s with that freshness gives reuse=%t for %q, want reuse=%t", name, dec.Reuse, dec.Reason, tc.wantReuse)
+			}
+			if !tc.wantReuse && dec.Reason != ReasonNoFullRun {
+				t.Fatalf("%s is refused for %q, want %q", name, dec.Reason, ReasonNoFullRun)
+			}
+		})
+	}
+}
+
+func TestDecideReadsOneStateOfTheWorldPerDecision(t *testing.T) {
+	t.Parallel()
+	stale := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "gone"}}}, "full-suite", true, "r-stale")
+	holding := passRecord(holdingReads(), "full-suite", true, "r-holding")
+	req := baseRequest()
+	moving := &movingAnswers{answers: AnswerMap{qFile: {Hash: "f1"}, qDecl: {Hash: "d1"}}}
+	req.Answers = moving
+	req.Records = RecordSetOf(stale, holding)
+	dec := Decide(req)
+	if !dec.Reuse || dec.Record == nil || dec.Record.ID != holding.ID {
+		t.Fatalf("with an answer set that moves after each read, Decide gives reuse=%t for %q, want the holding record", dec.Reuse, dec.Reason)
+	}
+	if moving.asked[qFile] != 1 || moving.asked[qDecl] != 1 {
+		t.Fatalf("the decision asked %v, want each question once", moving.asked)
+	}
+}
+
+type movingAnswers struct {
+	answers AnswerMap
+	asked   map[Question]int
+	moves   int
+}
+
+func (m *movingAnswers) Answer(q Question) Answer {
+	if m.asked == nil {
+		m.asked = map[Question]int{}
+	}
+	m.asked[q]++
+	answer := m.answers.Answer(q)
+	m.moves++
+	m.answers[q] = Answer{Hash: fmt.Sprintf("moved-%d", m.moves)}
+	return answer
+}
+
+func TestDecideKeepsTheRecordItJudgedWhenAnAnswerEditsTheSet(t *testing.T) {
+	t.Parallel()
+	rec := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "f1"}}, {Question: qDecl, Answer: Answer{Hash: "d1"}}}, "full-suite", true, "r1")
+	req := baseRequest(rec)
+	held := RecordSetOf(rec)
+	req.Records = held
+	req.Answers = &editingAnswers{answers: AnswerMap{qFile: {Hash: "f1"}, qDecl: {Hash: "d1"}}, records: held.Records()}
+	dec := Decide(req)
+	if !dec.Reuse {
+		t.Fatalf("a decision whose answers edit the caller's records runs for %q", dec.Reason)
+	}
+	if dec.Record == nil || dec.Record.Valid() != nil {
+		t.Fatalf("Decide returned %+v, whose content is not that of its identity", dec.Record)
+	}
+}
+
+type editingAnswers struct {
+	answers AnswerMap
+	records []Record
+}
+
+func (e *editingAnswers) Answer(q Question) Answer {
+	for i := range e.records {
+		for j := range e.records[i].Reads {
+			e.records[i].Reads[j].Answer = Answer{Hash: "edited"}
+		}
+	}
+	return e.answers.Answer(q)
 }
 
 func TestDecideReusesTheFirstHoldingRecordOfSeveral(t *testing.T) {

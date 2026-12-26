@@ -36,7 +36,8 @@ func (w TrustedWriters) Trusted(writer string) bool {
 }
 
 // FullRunMaxAge is how old the newest complete full run may be before a stored pass of a single
-// unit is refused.
+// test is refused. It bounds reuse of a test's pass alone: a module build, a pipeline stage and an
+// analysis step name what they read, so no full run stands behind them.
 const FullRunMaxAge = 8 * 24 * time.Hour
 
 // Freshness is what the full runs say when the decision is made. Newest is the newest complete full
@@ -66,7 +67,7 @@ const (
 	ReasonAnswerDiffers Reason = "an answer differs"
 	ReasonUntrusted     Reason = "the writer is not trusted"
 	ReasonInvalidated   Reason = "the record is invalidated"
-	ReasonUnusable      Reason = "the record does not belong to the request"
+	ReasonOtherUnit     Reason = "the record is of another unit"
 	ReasonUnreadable    Reason = "a record of the unit could not be read"
 	ReasonNoFullRun     Reason = "no complete full run inside the limit"
 )
@@ -102,31 +103,31 @@ type Decision struct {
 }
 
 // Decide reuses the first record of the unit that is complete, written by a trusted writer, not
-// invalidated, and whose every recorded question has the same answer now. A unit whose store holds
-// a record it could not read runs, and so does one deciding while no complete full run is inside
-// the limit: neither examines a record.
+// invalidated, and whose every recorded question has the same answer now. A stored pass of a test
+// is refused while no complete full run is inside FullRunMaxAge. A record of another unit is passed
+// by; a record the decision cannot read, whether the store said so or its content left its
+// identity, runs the unit and examines no record.
+//
+// Decide works from its own copy of the records and asks each question at most once, so an Answers
+// that changes the request's records or answers midway cannot change a record it already judged.
 func Decide(req Request) Decision {
 	decision := Decision{Unit: req.Unit}
-	if !req.Freshness.inside() {
-		decision.Reason = ReasonNoFullRun
-		return decision
-	}
-	if len(req.Records.Unreadable()) > 0 {
+	records := clonedRecords(req.Records.Records())
+	if len(req.Records.Unreadable()) > 0 || slices.ContainsFunc(records, damaged) {
 		decision.Reason = ReasonUnreadable
 		return decision
 	}
-	records := req.Records.Records()
 	if len(records) == 0 {
 		decision.Reason = ReasonNoRecord
 		return decision
 	}
-	for _, rec := range records {
-		verdict := judge(rec, req)
+	answers := &askedOnce{from: req.Answers}
+	for i := range records {
+		verdict := judge(records[i], req, answers)
 		decision.Verdicts = append(decision.Verdicts, verdict)
 		if verdict.Reason == ReasonReused {
-			reused := rec
 			decision.Reuse = true
-			decision.Record = &reused
+			decision.Record = &records[i]
 			decision.Reason = ReasonReused
 			return decision
 		}
@@ -135,19 +136,51 @@ func Decide(req Request) Decision {
 	return decision
 }
 
-func judge(rec Record, req Request) RecordVerdict {
+func clonedRecords(records []Record) []Record {
+	cloned := make([]Record, len(records))
+	for i, rec := range records {
+		cloned[i] = rec.clone()
+	}
+	return cloned
+}
+
+func damaged(rec Record) bool { return rec.Valid() != nil }
+
+type askedOnce struct {
+	from  Answers
+	asked map[Question]Answer
+}
+
+func (a *askedOnce) Answer(q Question) Answer {
+	if answer, ok := a.asked[q]; ok {
+		return answer
+	}
+	answer := Answer{Absent: true}
+	if a.from != nil {
+		answer = a.from.Answer(q)
+	}
+	if a.asked == nil {
+		a.asked = map[Question]Answer{}
+	}
+	a.asked[q] = answer
+	return answer
+}
+
+func judge(rec Record, req Request, answers Answers) RecordVerdict {
 	verdict := RecordVerdict{ID: rec.ID}
 	switch {
-	case !sameUnit(rec.Unit, req.Unit) || rec.Valid() != nil:
-		verdict.Reason = ReasonUnusable
+	case !sameUnit(rec.Unit, req.Unit):
+		verdict.Reason = ReasonOtherUnit
 	case !rec.Complete:
 		verdict.Reason = ReasonIncomplete
+	case needsAFullRun(rec) && !req.Freshness.inside():
+		verdict.Reason = ReasonNoFullRun
 	case req.Trust == nil || !req.Trust.Trusted(rec.Writer):
 		verdict.Reason = ReasonUntrusted
 	case req.Invalid.Has(rec.ID):
 		verdict.Reason = ReasonInvalidated
 	default:
-		moved, now, differs := firstDifference(rec, req.Answers)
+		moved, now, differs := firstDifference(rec, answers)
 		if !differs {
 			verdict.Reason = ReasonReused
 			break
@@ -159,6 +192,10 @@ func judge(rec Record, req Request) RecordVerdict {
 		verdict.Now = now
 	}
 	return verdict
+}
+
+func needsAFullRun(rec Record) bool {
+	return rec.Unit.Kind == UnitTest && rec.Result.Kind == ResultPass
 }
 
 func sameUnit(a, b Unit) bool {

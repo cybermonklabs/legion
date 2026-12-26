@@ -5,6 +5,19 @@
 // whose answers have not moved. The record, the store, the decision, the audit sample and the
 // report are the parts of that cycle; the decision itself is the rule the Lean proof in
 // tools/reuse/proof models.
+//
+// What this package holds itself to: it takes its own copy of every record and unit a caller hands
+// it, and answers one decision or one invalidation from the copy it took and the answers it read
+// before its first call back into the caller. An Answers that edits those values, or the records a
+// lookup returned, changes nothing the operation already judged, and each question is asked at
+// most once per operation.
+//
+// What a caller holds itself to: a record marked Complete describes a run that has ended, with its
+// final result and every read it made. Nothing here can see a producer, so nothing here can check
+// that, and the Lean proof of the decision assumes it; a caller whose run is still going writes
+// Complete false. Answers to different questions that come from one source are the caller's to
+// keep consistent with each other: this package asks each question once, and never asks what one
+// answer implies about another.
 package reuse
 
 import (
@@ -186,9 +199,21 @@ func (u Unit) Valid() error {
 		return errors.New("unit has no name")
 	}
 	for _, part := range u.Name {
-		if !utf8.ValidString(part) {
-			return fmt.Errorf("unit name part %q is not valid UTF-8", part)
+		if err := storable("unit name part", part); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func (u Unit) clone() Unit {
+	u.Name = slices.Clone(u.Name)
+	return u
+}
+
+func storable(what, s string) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("%s %q is not valid UTF-8", what, s)
 	}
 	return nil
 }
@@ -203,8 +228,8 @@ func knownResultKind(k ResultKind) bool {
 }
 
 // Valid reports what refuses a record: an invalid unit, a result of an unknown kind, no run, commit
-// or writer, an absent answer that also carries a hash, one question answered twice differently, or
-// content that is not the content of its identity.
+// or writer, a stored string that is not valid UTF-8, an absent answer that also carries a hash,
+// one question answered twice differently, or content that is not the content of its identity.
 func (r Record) Valid() error {
 	if err := r.Unit.Valid(); err != nil {
 		return err
@@ -221,8 +246,28 @@ func (r Record) Valid() error {
 	if r.Writer == "" {
 		return errors.New("record names no writer")
 	}
+	for what, text := range map[string]string{
+		"result hash":     r.Result.Hash,
+		"run name":        r.Run,
+		"commit":          r.Commit,
+		"writer":          r.Writer,
+		"record identity": string(r.ID),
+	} {
+		if err := storable(what, text); err != nil {
+			return err
+		}
+	}
 	seen := make(map[Question]Answer, len(r.Reads))
 	for _, read := range r.Reads {
+		for what, text := range map[string]string{
+			"question kind": read.Question.Kind,
+			"question name": read.Question.Name,
+			"answer hash":   read.Answer.Hash,
+		} {
+			if err := storable(what, text); err != nil {
+				return err
+			}
+		}
 		if read.Answer.Absent && read.Answer.Hash != "" {
 			return fmt.Errorf("question %+v has an absent answer that also carries a hash", read.Question)
 		}

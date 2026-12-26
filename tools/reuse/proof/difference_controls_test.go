@@ -135,7 +135,7 @@ func TestDifferenceControlsFailTheCheck(t *testing.T) {
 		t.Logf("truncation control: %s", v)
 	})
 
-	t.Run("a generator with no absent answer is incomplete", func(t *testing.T) {
+	t.Run("a generator with no absent recorded read is incomplete", func(t *testing.T) {
 		present := make([]genCase, 0, len(good))
 		for _, c := range good {
 			world := map[string]genAnswer{}
@@ -146,6 +146,19 @@ func TestDifferenceControlsFailTheCheck(t *testing.T) {
 				world[q] = a
 			}
 			c.world = world
+			records := make([]genRecord, 0, len(c.records))
+			for _, r := range c.records {
+				reads := make([]genRead, 0, len(r.reads))
+				for _, rd := range r.reads {
+					if rd.answer.absent {
+						rd.answer = genAnswer{hash: "present-" + rd.question}
+					}
+					reads = append(reads, rd)
+				}
+				r.reads = reads
+				records = append(records, r)
+			}
+			c.records = records
 			present = append(present, c)
 		}
 		v := judgeCounts(present)
@@ -154,11 +167,39 @@ func TestDifferenceControlsFailTheCheck(t *testing.T) {
 		}
 	})
 
+	t.Run("a generator that gives one unit's records one run identity is incomplete", func(t *testing.T) {
+		v := judgeCounts(sameRunCases(good))
+		if v.state != "incomplete" || !strings.Contains(v.reason, "several-records-of-one-unit") {
+			t.Fatalf("want incomplete naming several-records-of-one-unit, got %s", v)
+		}
+	})
+
+	t.Run("a generator with no record of another unit is incomplete", func(t *testing.T) {
+		ours := make([]genCase, 0, len(good))
+		for _, c := range good {
+			records := make([]genRecord, 0, len(c.records))
+			for _, r := range c.records {
+				if r.foreign == ownUnit {
+					records = append(records, r)
+				}
+			}
+			c.records = records
+			ours = append(ours, c)
+		}
+		v := judgeCounts(ours)
+		if v.state != "incomplete" || !strings.Contains(v.reason, "foreign-") {
+			t.Fatalf("want incomplete naming a foreign combination, got %s", v)
+		}
+	})
+
 	for name, decide := range map[string]func(genCase) (bool, string){
 		"a decision that reads only the first record":                firstRecordOnly,
 		"a decision that takes the last matching record":             lastMatchingRecord,
 		"a decision that reuses a record with one differing answer":  oneDifferenceAllowed,
 		"a decision that keeps the result hash but changes its kind": failureResult,
+		"a decision that ignores the unit a record belongs to":       ignoresTheUnit,
+		"a decision that compares unit names and not their kinds":    ignoresTheUnitKind,
+		"a decision that compares only the last recorded answer":     onlyTheLastAnswer,
 	} {
 		t.Run(name+" fails", func(t *testing.T) {
 			if v := compare(good, answers, decide); v.state != "fail" {
@@ -166,4 +207,53 @@ func TestDifferenceControlsFailTheCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func sameRunCases(cases []genCase) []genCase {
+	same := make([]genCase, 0, len(cases))
+	for _, c := range cases {
+		c.oneRun = true
+		same = append(same, c)
+	}
+	return same
+}
+
+func ignoresTheUnit(c genCase) (bool, string) {
+	req := c.request()
+	req.Records = reuse.RecordSetOf(withUnit(req.Records.Records(), func(reuse.Unit) reuse.Unit { return req.Unit })...)
+	return shippedResult(reuse.Decide(req))
+}
+
+func ignoresTheUnitKind(c genCase) (bool, string) {
+	req := c.request()
+	req.Records = reuse.RecordSetOf(withUnit(req.Records.Records(), func(u reuse.Unit) reuse.Unit {
+		u.Kind = req.Unit.Kind
+		return u
+	})...)
+	return shippedResult(reuse.Decide(req))
+}
+
+func withUnit(records []reuse.Record, unitOf func(reuse.Unit) reuse.Unit) []reuse.Record {
+	rebuilt := make([]reuse.Record, 0, len(records))
+	for _, rec := range records {
+		rebuilt = append(rebuilt, reuse.NewRecord(unitOf(rec.Unit), rec.Result, rec.Run, rec.Commit, rec.Writer, rec.Reads, rec.Complete))
+	}
+	return rebuilt
+}
+
+func onlyTheLastAnswer(c genCase) (bool, string) {
+	req := c.request()
+	for _, rec := range req.Records.Records() {
+		if rec.Unit.Kind != req.Unit.Kind || len(rec.Unit.Name) != len(req.Unit.Name) {
+			continue
+		}
+		if !rec.Complete || len(rec.Reads) == 0 {
+			continue
+		}
+		last := rec.Reads[len(rec.Reads)-1]
+		if last.Answer.Equal(req.Answers.Answer(last.Question)) {
+			return true, string(rec.Result.Kind) + "~" + rec.Result.Hash
+		}
+	}
+	return false, ""
 }

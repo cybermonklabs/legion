@@ -20,12 +20,24 @@ import (
 // A store adds a record under its own identity and replaces no other record, so two runs that
 // write a record of one unit at the same time both land. It keeps the invalidation list apart from
 // the records, by record identity, so a reader that starts afresh sees it.
+//
+// A store copies every record and unit a caller hands it, and answers each operation from the copy
+// it took before its first call back into the caller, so an Answers that edits those values, or the
+// records a lookup returned, changes nothing the operation already read.
+//
+// Invalidate withdraws every record that holds at the given answers and existed when it started,
+// and any later one it happens to see while re-reading; a record added after it began may survive,
+// and the caller invalidates again to withdraw that one. It stops at a cancelled context, returning
+// what it had withdrawn, and re-reads a bounded number of times, so a writer that keeps adding
+// records cannot hold it for ever.
 type Store interface {
 	Records(ctx context.Context, unit Unit) (RecordSet, error)
 	Add(ctx context.Context, rec Record) error
 	Invalidate(ctx context.Context, unit Unit, answers Answers, cause Cause) ([]RecordID, error)
 	Invalidations(ctx context.Context, unit Unit) (Invalidations, error)
 }
+
+const invalidationRescans = 4
 
 // RecordSet holds the records of one unit that a store could read, in store order, and the names of
 // the records it could not read, damaged or of an unknown format.
@@ -132,6 +144,7 @@ func (m *memory) Records(_ context.Context, unit Unit) (RecordSet, error) {
 	if err := unit.Valid(); err != nil {
 		return RecordSet{}, err
 	}
+	unit = unit.clone()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	held := make([]addedRecord, 0, len(m.records[unit.String()]))
@@ -159,13 +172,21 @@ func (m *memory) Add(_ context.Context, rec Record) error {
 }
 
 func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cause Cause) ([]RecordID, error) {
+	if err := unit.Valid(); err != nil {
+		return nil, err
+	}
+	unit = unit.clone()
 	name := unit.String()
+	answers = &askedOnce{from: answers}
 	marked := []RecordID{}
 	seen := map[RecordID]bool{}
-	for {
+	for pass := 0; pass <= invalidationRescans; pass++ {
+		if err := ctx.Err(); err != nil {
+			return marked, err
+		}
 		set, err := m.Records(ctx, unit)
 		if err != nil {
-			return nil, err
+			return marked, err
 		}
 		holding, fresh := holdingRecords(set, answers, seen)
 		if !fresh {
@@ -183,6 +204,7 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 		}
 		m.mu.Unlock()
 	}
+	return marked, ctx.Err()
 }
 
 func holdingRecords(set RecordSet, answers Answers, seen map[RecordID]bool) ([]Record, bool) {
@@ -254,14 +276,18 @@ func readDir(path string) ([]os.DirEntry, error) {
 	return entries, err
 }
 
-func kept(entry os.DirEntry) bool {
-	return !entry.IsDir() && !strings.HasPrefix(entry.Name(), writingPrefix)
+func skipped(entry os.DirEntry) bool {
+	if strings.HasPrefix(entry.Name(), writingPrefix) {
+		return true
+	}
+	return entry.IsDir() && entry.Name() == invalidDirName
 }
 
 func (d dir) Records(_ context.Context, unit Unit) (RecordSet, error) {
 	if err := unit.Valid(); err != nil {
 		return RecordSet{}, err
 	}
+	unit = unit.clone()
 	path := dirUnitPath(d.root, unit)
 	entries, err := readDir(path)
 	if err != nil {
@@ -270,7 +296,7 @@ func (d dir) Records(_ context.Context, unit Unit) (RecordSet, error) {
 	set := RecordSet{}
 	held := []addedRecord{}
 	for _, entry := range entries {
-		if !kept(entry) {
+		if skipped(entry) {
 			continue
 		}
 		rec, added, err := readRecordFile(filepath.Join(path, entry.Name()), unit, entry.Name())
@@ -342,9 +368,17 @@ func writeWhole(path string, data []byte) error {
 }
 
 func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause Cause) ([]RecordID, error) {
+	if err := unit.Valid(); err != nil {
+		return nil, err
+	}
+	unit = unit.clone()
+	answers = &askedOnce{from: answers}
 	marked := []RecordID{}
 	seen := map[RecordID]bool{}
-	for {
+	for pass := 0; pass <= invalidationRescans; pass++ {
+		if err := ctx.Err(); err != nil {
+			return marked, err
+		}
 		set, err := d.Records(ctx, unit)
 		if err != nil {
 			return marked, err
@@ -369,12 +403,14 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 			marked = append(marked, rec.ID)
 		}
 	}
+	return marked, ctx.Err()
 }
 
 func (d dir) Invalidations(_ context.Context, unit Unit) (Invalidations, error) {
 	if err := unit.Valid(); err != nil {
 		return nil, err
 	}
+	unit = unit.clone()
 	path := filepath.Join(dirUnitPath(d.root, unit), invalidDirName)
 	entries, err := readDir(path)
 	if err != nil {

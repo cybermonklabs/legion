@@ -1,12 +1,15 @@
 package reuse
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -560,6 +563,9 @@ func TestAStoreKeepsItsOwnCopyOfARecord(t *testing.T) {
 		if dec := decideFrom(t, store, "moved-again"); dec.Reuse {
 			t.Fatalf("a read changed through the records a lookup returned reused the stored pass, reason %q", dec.Reason)
 		}
+		if dec := decideFrom(t, store, "h"); !dec.Reuse || dec.Record.ID != rec.ID {
+			t.Fatalf("after a caller edited the records a lookup returned, the stored pass gives reuse=%t for %q, want it still reused", dec.Reuse, dec.Reason)
+		}
 	})
 }
 
@@ -585,6 +591,161 @@ func TestAStoreRefusesAUnitNameItCannotStoreUnchanged(t *testing.T) {
 		}
 		if len(set.Records()) != 0 || len(set.Unreadable()) != 0 {
 			t.Fatalf("a lookup of %q found %d records and %d unreadable files", replacement.Name[0], len(set.Records()), len(set.Unreadable()))
+		}
+	})
+}
+
+func TestAStoreRefusesEveryStringItCannotStoreUnchanged(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*Record){
+		"a question kind": func(r *Record) { r.Reads[0].Question.Kind = "fi\xffle" },
+		"a question name": func(r *Record) { r.Reads[0].Question.Name = "da\xffta" },
+		"an answer hash":  func(r *Record) { r.Reads[0].Answer.Hash = "h\xff" },
+		"a result hash":   func(r *Record) { r.Result.Hash = "p\xff" },
+		"the run":         func(r *Record) { r.Run = "run\xff" },
+		"the commit":      func(r *Record) { r.Commit = "c\xff" },
+		"the writer":      func(r *Record) { r.Writer = "w\xff" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+				good := recordOf("run-1", "h")
+				mustAdd(t, store, good)
+				args := recordOf("run-2", "h")
+				change(&args)
+				bad := NewRecord(args.Unit, args.Result, args.Run, args.Commit, args.Writer, args.Reads, args.Complete)
+				if err := store.Add(t.Context(), bad); err == nil {
+					t.Fatalf("Add of a record whose %s holds an invalid byte is nil", name)
+				}
+				if dec := decideFrom(t, store, "h"); !dec.Reuse || dec.Record.ID != good.ID {
+					t.Fatalf("after the refused record, the good one gives reuse=%t for %q, want it reused", dec.Reuse, dec.Reason)
+				}
+			})
+		})
+	}
+}
+
+func TestADirectoryWhereARecordBelongsMakesTheUnitRun(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := Dir(root)
+	good := recordOf("run-1", "h")
+	mustAdd(t, store, good)
+	if dec := decideFrom(t, store, "h"); !dec.Reuse {
+		t.Fatalf("before the directory is there the unit runs for %q", dec.Reason)
+	}
+	other := recordOf("run-2", "h")
+	if err := os.MkdirAll(filepath.Join(dirUnitPath(root, testUnit()), string(other.ID)+recordSuffix), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	set := mustRecords(t, store)
+	if len(set.Unreadable()) != 1 {
+		t.Fatalf("a directory where a record belongs gave %d unreadable entries, want 1", len(set.Unreadable()))
+	}
+	if dec := decideFrom(t, store, "h"); dec.Reuse || dec.Reason != ReasonUnreadable {
+		t.Fatalf("with a directory where a record belongs the decision is reuse=%t for %q, want a run for %q", dec.Reuse, dec.Reason, ReasonUnreadable)
+	}
+}
+
+type addingAnswers struct {
+	cancel context.CancelFunc
+	calls  atomic.Int64
+}
+
+func (a *addingAnswers) Answer(q Question) Answer {
+	a.calls.Add(1)
+	if a.cancel != nil {
+		a.cancel()
+	}
+	return AnswerMap{fileQ: {Hash: "h"}}.Answer(q)
+}
+
+func TestInvalidateStopsWhenItsContextIsCancelled(t *testing.T) {
+	t.Parallel()
+	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+		mustAdd(t, store, recordOf("run-1", "h"))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		answers := &addingAnswers{cancel: cancel}
+		_, err := store.Invalidate(ctx, testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Invalidate under a cancelled context gave the error %v, want %v", err, context.Canceled)
+		}
+	})
+}
+
+func TestInvalidateReturnsWhileRecordsKeepArriving(t *testing.T) {
+	t.Parallel()
+	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+		mustAdd(t, store, recordOf("run-1", "h"))
+		stop := make(chan struct{})
+		ready := make(chan struct{})
+		var added atomic.Int64
+		var writing sync.WaitGroup
+		writing.Go(func() {
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if err := store.Add(context.Background(), recordOf("run-added-"+strconv.Itoa(n), "h")); err != nil {
+					return
+				}
+				if added.Add(1) == 4 {
+					close(ready)
+				}
+			}
+		})
+		<-ready
+		done := make(chan int, 1)
+		go func() {
+			marked, err := store.Invalidate(t.Context(), testUnit(), &addingAnswers{}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+			if err != nil {
+				t.Errorf("Invalidate: %v", err)
+			}
+			done <- len(marked)
+		}()
+		select {
+		case marked := <-done:
+			close(stop)
+			writing.Wait()
+			if marked == 0 {
+				t.Fatalf("Invalidate withdrew nothing while %d records arrived", added.Load())
+			}
+		case <-time.After(20 * time.Second):
+			close(stop)
+			writing.Wait()
+			t.Fatalf("Invalidate did not return while records kept arriving; %d had arrived", added.Load())
+		}
+	})
+}
+
+type unitEditingAnswers struct {
+	answers AnswerMap
+	name    []string
+}
+
+func (u *unitEditingAnswers) Answer(q Question) Answer {
+	u.name[len(u.name)-1] = "TestOther"
+	return u.answers.Answer(q)
+}
+
+func TestInvalidateKeepsTheUnitItWasGiven(t *testing.T) {
+	t.Parallel()
+	eachStore(t, func(t *testing.T, store Store, _ *fakeClock) {
+		rec := recordOf("run-1", "h")
+		mustAdd(t, store, rec)
+		unit := Unit{Kind: testUnit().Kind, Name: slices.Clone(testUnit().Name)}
+		answers := &unitEditingAnswers{answers: AnswerMap{fileQ: {Hash: "h"}}, name: unit.Name}
+		marked, err := store.Invalidate(t.Context(), unit, answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+		if err != nil {
+			t.Fatalf("Invalidate: %v", err)
+		}
+		if !slices.Contains(marked, rec.ID) {
+			t.Fatalf("Invalidate marked %v, want %v", marked, rec.ID)
+		}
+		if dec := decideFrom(t, store, "h"); dec.Reuse {
+			t.Fatalf("after an invalidation whose answers edited the unit name, the record is reused for %q", dec.Reason)
 		}
 	})
 }

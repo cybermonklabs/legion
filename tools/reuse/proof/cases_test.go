@@ -29,11 +29,20 @@ type genRead struct {
 	answer   genAnswer
 }
 
+type genForeign int
+
+const (
+	ownUnit genForeign = iota
+	otherName
+	otherKind
+)
+
 type genRecord struct {
 	complete   bool
 	result     string
 	resultKind reuse.ResultKind
 	reads      []genRead
+	foreign    genForeign
 }
 
 func (r genRecord) resultToken() string { return string(r.resultKind) + "~" + r.result }
@@ -47,14 +56,17 @@ func (r genRecord) holds(world map[string]genAnswer) bool {
 	return true
 }
 
-func (r genRecord) differsAfterMatch(world map[string]genAnswer) bool {
+func (r genRecord) wouldWin(world map[string]genAnswer) bool {
+	return r.complete && r.holds(world)
+}
+
+func (r genRecord) mismatchAt(world map[string]genAnswer) (int, bool) {
 	for k, rd := range r.reads {
-		if rd.answer == worldAnswer(world, rd.question) {
-			continue
+		if rd.answer != worldAnswer(world, rd.question) {
+			return k, true
 		}
-		return k >= 1
 	}
-	return false
+	return 0, false
 }
 
 func worldAnswer(world map[string]genAnswer, q string) genAnswer {
@@ -70,9 +82,35 @@ type genCase struct {
 	world   map[string]genAnswer
 	order   []string
 	records []genRecord
+	oneRun  bool
+}
+
+func (c genCase) runOf(i int) string {
+	if c.oneRun {
+		return "run-" + c.id
+	}
+	return "run-" + c.id + "-" + strconv.Itoa(i)
 }
 
 func (c genCase) unit() reuse.Unit { return reuse.Unit{Kind: c.kind, Name: []string{c.id}} }
+
+func (c genCase) unitOf(r genRecord) reuse.Unit {
+	switch r.foreign {
+	case otherName:
+		return reuse.Unit{Kind: c.kind, Name: []string{c.id, "other"}}
+	case otherKind:
+		return reuse.Unit{Kind: otherKindThan(c.kind), Name: []string{c.id}}
+	default:
+		return c.unit()
+	}
+}
+
+func otherKindThan(kind reuse.UnitKind) reuse.UnitKind {
+	if kind == reuse.UnitTest {
+		return reuse.UnitModuleBuild
+	}
+	return reuse.UnitTest
+}
 
 func (c genCase) wire() string {
 	worlds := make([]string, 0, len(c.order))
@@ -86,6 +124,9 @@ func (c genCase) wire() string {
 	sort.Strings(worlds)
 	recStrs := make([]string, 0, len(c.records))
 	for _, r := range c.records {
+		if r.foreign != ownUnit {
+			continue
+		}
 		rs := make([]string, 0, len(r.reads))
 		for _, rd := range r.reads {
 			rs = append(rs, rd.question+"="+rd.answer.token())
@@ -114,7 +155,7 @@ func (c genCase) request() reuse.Request {
 			reads = append(reads, reuse.Read{Question: questionOf(rd.question), Answer: rd.answer.reuse()})
 		}
 		result := reuse.Result{Kind: r.resultKind, Hash: r.result}
-		rec := reuse.NewRecord(c.unit(), result, "run-"+c.id+"-"+strconv.Itoa(i), "commit-"+c.id, "trusted-writer", reads, r.complete)
+		rec := reuse.NewRecord(c.unitOf(r), result, c.runOf(i), "commit-"+c.id, "trusted-writer", reads, r.complete)
 		records = append(records, rec)
 	}
 	return reuse.Request{
@@ -127,9 +168,19 @@ func (c genCase) request() reuse.Request {
 	}
 }
 
+func (c genCase) own() []genRecord {
+	own := make([]genRecord, 0, len(c.records))
+	for _, r := range c.records {
+		if r.foreign == ownUnit {
+			own = append(own, r)
+		}
+	}
+	return own
+}
+
 func (c genCase) chosen() (int, bool) {
-	for i, r := range c.records {
-		if r.complete && r.holds(c.world) {
+	for i, r := range c.own() {
+		if r.wouldWin(c.world) {
 			return i, true
 		}
 	}
@@ -137,13 +188,14 @@ func (c genCase) chosen() (int, bool) {
 }
 
 func (c genCase) class() string {
-	if len(c.records) == 0 {
+	own := c.own()
+	if len(own) == 0 {
 		return "no-record"
 	}
 	if _, ok := c.chosen(); ok {
 		return "reused"
 	}
-	for _, r := range c.records {
+	for _, r := range own {
 		if r.complete {
 			return "answer-differs"
 		}
@@ -154,34 +206,63 @@ func (c genCase) class() string {
 func (c genCase) combos() []string {
 	combos := []string{}
 	add := func(s string) { combos = append(combos, s) }
-	if len(c.records) == 0 {
+	own := c.own()
+	if len(own) == 0 {
 		add("no-record")
 	}
-	if len(c.records) >= 2 {
+	if len(own) >= 2 {
 		add("several-records")
+		if c.runsOfOwnRecords() == len(own) {
+			add("several-records-of-one-unit")
+		}
 	}
-	if len(c.order) >= 2 {
-		add("several-questions")
+	for _, r := range own {
+		if len(r.reads) >= 2 {
+			add("several-recorded-reads")
+			break
+		}
 	}
-	for _, q := range c.order {
-		if c.world[q].absent {
+	for _, r := range own {
+		if recordsAnAbsence(r) {
 			add("absent-answer")
 			break
 		}
 	}
-	for _, r := range c.records {
-		if r.resultKind == reuse.ResultValue {
-			add("result-value")
-			break
+	for kind, combo := range map[reuse.ResultKind]string{reuse.ResultValue: "result-value", reuse.ResultFailure: "result-failure"} {
+		for _, r := range own {
+			if r.resultKind == kind {
+				add(combo)
+				break
+			}
 		}
 	}
-	if len(c.records) > 0 {
+	if len(own) > 0 {
 		add("kind-" + string(c.kind))
 	}
 	for _, r := range c.records {
-		if r.differsAfterMatch(c.world) {
-			add("differ-after-match")
-			break
+		switch r.foreign {
+		case otherName:
+			if r.wouldWin(c.world) {
+				add("foreign-name-would-win")
+			}
+		case otherKind:
+			if r.wouldWin(c.world) {
+				add("foreign-kind-would-win")
+			}
+		}
+	}
+	for _, r := range own {
+		at, moved := r.mismatchAt(c.world)
+		if !moved {
+			continue
+		}
+		switch {
+		case at == 0:
+			add("differ-at-the-first-read")
+		case at == len(r.reads)-1:
+			add("differ-at-the-last-read")
+		default:
+			add("differ-at-a-middle-read")
 		}
 	}
 	chosen, ok := c.chosen()
@@ -190,7 +271,7 @@ func (c genCase) combos() []string {
 	}
 	incompleteBefore, staleBefore := false, false
 	for i := range chosen {
-		if c.records[i].complete {
+		if own[i].complete {
 			staleBefore = true
 		} else {
 			incompleteBefore = true
@@ -202,24 +283,43 @@ func (c genCase) combos() []string {
 	if staleBefore {
 		add("stale-before-holds")
 	}
-	if len(c.records) >= 2 {
+	if len(own) >= 2 {
 		switch {
 		case chosen == 0:
 			add("match-first-of-several")
-		case chosen == len(c.records)-1:
+		case chosen == len(own)-1:
 			add("match-last-of-several")
 		default:
 			add("match-middle-of-several")
 		}
 	}
-	for i := chosen + 1; i < len(c.records); i++ {
-		r := c.records[i]
-		if r.complete && r.holds(c.world) && r.resultToken() != c.records[chosen].resultToken() {
+	for i := chosen + 1; i < len(own); i++ {
+		r := own[i]
+		if r.wouldWin(c.world) && r.resultToken() != own[chosen].resultToken() {
 			add("two-holding-records-differ")
 			break
 		}
 	}
 	return combos
+}
+
+func (c genCase) runsOfOwnRecords() int {
+	runs := map[string]bool{}
+	for _, rec := range c.request().Records.Records() {
+		if rec.Unit.Kind == c.kind && len(rec.Unit.Name) == 1 {
+			runs[rec.Run] = true
+		}
+	}
+	return len(runs)
+}
+
+func recordsAnAbsence(r genRecord) bool {
+	for _, rd := range r.reads {
+		if rd.answer.absent {
+			return true
+		}
+	}
+	return false
 }
 
 func questionOf(token string) reuse.Question {
@@ -238,7 +338,6 @@ func generateCases(n int) []genCase {
 	for i := range n {
 		class := classes[i%4]
 		kind := genKinds[(i/4)%4]
-		valueResult := i%7 == 0
 		c := genCase{id: fmt.Sprintf("c%d", i), kind: kind, world: map[string]genAnswer{}}
 		nq := 1 + rng.IntN(3)
 		for j := range nq {
@@ -252,8 +351,11 @@ func generateCases(n int) []genCase {
 			c.world[q] = newAnswer()
 		}
 		resultKind := reuse.ResultPass
-		if valueResult {
+		switch {
+		case i%7 == 0:
 			resultKind = reuse.ResultValue
+		case i%7 == 3:
+			resultKind = reuse.ResultFailure
 		}
 		holdReads := func() []genRead {
 			rs := make([]genRead, nq)
@@ -262,10 +364,20 @@ func generateCases(n int) []genCase {
 			}
 			return rs
 		}
-		differReads := func() []genRead {
+		differAt := func(at int) []genRead {
 			rs := holdReads()
-			rs[nq-1] = genRead{question: c.order[nq-1], answer: newAnswer()}
+			rs[at] = genRead{question: c.order[at], answer: newAnswer()}
 			return rs
+		}
+		differReads := func(where int) []genRead {
+			switch {
+			case where == 0 || nq == 1:
+				return differAt(0)
+			case where == 1 && nq >= 3:
+				return differAt(1)
+			default:
+				return differAt(nq - 1)
+			}
 		}
 		holding := func(tag string) genRecord {
 			return genRecord{complete: true, result: tag, resultKind: resultKind, reads: holdReads()}
@@ -273,34 +385,50 @@ func generateCases(n int) []genCase {
 		incomplete := func() genRecord {
 			return genRecord{complete: false, result: "lead", resultKind: reuse.ResultPass, reads: holdReads()}
 		}
-		stale := func() genRecord {
-			return genRecord{complete: true, result: "lead", resultKind: reuse.ResultPass, reads: differReads()}
+		stale := func(where int) genRecord {
+			return genRecord{complete: true, result: "lead", resultKind: reuse.ResultPass, reads: differReads(where)}
+		}
+		foreign := func(which genForeign, tag string) genRecord {
+			r := holding(tag)
+			r.foreign = which
+			return r
 		}
 		result := fmt.Sprintf("res%d", i)
+		where := (i / 4) % 3
 		switch class {
 		case "no-record":
+			switch (i / 4) % 3 {
+			case 1:
+				c.records = append(c.records, foreign(otherName, "foreign"+result))
+			case 2:
+				c.records = append(c.records, foreign(otherKind, "foreign"+result))
+			}
 		case "incomplete":
 			for range 1 + rng.IntN(2) {
 				c.records = append(c.records, incomplete())
 			}
 		case "answer-differs":
 			for range 1 + rng.IntN(2) {
-				c.records = append(c.records, stale())
+				c.records = append(c.records, stale(where))
 			}
 		case "reused":
-			switch (i / 4) % 6 {
+			switch (i / 4) % 8 {
 			case 0:
 				c.records = append(c.records, holding(result))
 			case 1:
 				c.records = append(c.records, incomplete(), holding(result))
 			case 2:
-				c.records = append(c.records, stale(), holding(result))
+				c.records = append(c.records, stale(where), holding(result))
 			case 3:
-				c.records = append(c.records, holding(result), stale())
+				c.records = append(c.records, holding(result), stale(where))
 			case 4:
 				c.records = append(c.records, holding(result), holding(result+"b"))
 			case 5:
-				c.records = append(c.records, incomplete(), holding(result), stale())
+				c.records = append(c.records, incomplete(), holding(result), stale(where))
+			case 6:
+				c.records = append(c.records, foreign(otherName, "foreign"+result), holding(result))
+			case 7:
+				c.records = append(c.records, foreign(otherKind, "foreign"+result), holding(result))
 			}
 		}
 		cases = append(cases, c)
@@ -312,19 +440,25 @@ var requiredClasses = []string{"reused", "answer-differs", "incomplete", "no-rec
 
 var requiredCombos = []string{
 	"several-records",
-	"several-questions",
+	"several-records-of-one-unit",
+	"several-recorded-reads",
 	"incomplete-before-holds",
 	"stale-before-holds",
-	"differ-after-match",
+	"differ-at-the-first-read",
+	"differ-at-a-middle-read",
+	"differ-at-the-last-read",
 	"match-first-of-several",
 	"match-middle-of-several",
 	"match-last-of-several",
 	"two-holding-records-differ",
+	"foreign-name-would-win",
+	"foreign-kind-would-win",
 	"kind-test",
 	"kind-module-build",
 	"kind-pipeline-stage",
 	"kind-analysis-step",
 	"result-value",
+	"result-failure",
 	"no-record",
 	"absent-answer",
 }
