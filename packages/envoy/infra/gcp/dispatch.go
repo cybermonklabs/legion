@@ -2484,17 +2484,19 @@ func mebibytes(bytes *big.Rat) string {
 // migrateStep every app Deployment depends on the migrate Job, so the apply first waits for the
 // Job, up to its own Create and Update timeouts, which equal its activeDeadlineSeconds
 // (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits add up: 2,795 seconds with
-// the default grace period and deadline. With replaceUnderHold true, heldReplacement gives each
-// app Deployment pulumi.com/skipAwait: the timeouts stay registered, but the apply does not wait
-// for its readiness. The margin covers scheduling, image pulls, readiness and any
-// minReadySeconds, and in a roll above one replica the pods after the first, which run no
-// migration; it does not grow with the replica count. With roles, the Deployment of the entry that
-// runs api waits for each other entry's (newDispatchKubernetes), so its wait starts once theirs
-// end, and an apply can wait two of these waits in turn, after the Job's. A consumer's job
-// deadline must budget for those waits plus its Preview, its other work and the reserves it keeps
-// after the apply. Nothing bounds the rest of an apply, so a job with a finite deadline can still
-// stop Pulumi in the middle of another operation and leave the stack's lock held. A delete of the
-// app's Deployment, and every other Deployment, keeps the provider's default timeout.
+// the default grace period and deadline. With migrateStep and roles, the merge-window, front-door
+// and listener Deployments depend on the Job too, so a Job that fails changes no Deployment of the
+// component; without roles, those three do not wait for it. With replaceUnderHold true,
+// heldReplacement gives each app Deployment pulumi.com/skipAwait: the timeouts stay registered,
+// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
+// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
+// which run no migration; it does not grow with the replica count. With roles, the Deployment of
+// the entry that runs api waits for each other entry's (newDispatchKubernetes), so its wait starts
+// once theirs end, and an apply can wait two of these waits in turn, after the Job's. A consumer's
+// job deadline must budget for those waits plus its Preview, its other work and the reserves it
+// keeps after the apply. Nothing bounds the rest of an apply, so a job with a finite deadline can
+// still stop Pulumi in the middle of another operation and leave the stack's lock held. A delete
+// of the app's Deployment, and every other Deployment, keeps the provider's default timeout.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", dispatchType, core.SeedRefusal("the component's name"))

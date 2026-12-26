@@ -801,7 +801,7 @@ template does.
 ### Migration jobs and the event store
 
 `migrateStep`, false by default, runs the image's `envoy-dispatch migrate` in a Kubernetes Job
-before updating the app Deployment, or with `roles` every entry's Deployment, and sets
+before updating the app Deployment, or with `roles` every Deployment of the component, and sets
 `DISPATCH_MIGRATE_STEP=on` on the Job and on every app workload. With `roles`, the Job runs the
 pod of the entry that runs `api` ([Dispatch role Deployments](gcp-dispatch.md#dispatch-role-deployments)).
 Set it only with an `envoyImage` that contains the migrate command.

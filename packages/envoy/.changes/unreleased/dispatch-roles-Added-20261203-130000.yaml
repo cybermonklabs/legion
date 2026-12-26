@@ -42,7 +42,10 @@ body: |-
   it rolls the `api` entry's pods; under `replaceUnderHold` each entry's Deployment keeps the
   writer hold's `Recreate` strategy and `pulumi.com/skipAwait`, so that apply still updates the
   other entries' Deployments first but waits for no pod to become ready, and the operator's check
-  of the running pods shows the replacement. It counts each entry's pods at one time by its
+  of the running pods shows the replacement. With `migrateStep`, every Deployment that the
+  component renders with `roles` waits for the migrate Job, the merge-window worker's, the front
+  door's and the listener's among them, so a Job that fails changes none of them.
+  It counts each entry's pods at one time by its
   own demand. Each entry takes an optional `maxSurge`, from 1 through 2147483647 and 1 by
   default: an entry that rolls starts that many new pods beside the old ones with no pod
   unavailable, and its count of pods at one time counts the same surge pods. A fixed replica
