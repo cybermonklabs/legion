@@ -221,6 +221,9 @@ A base branch label supplies no exact base commit.
 The launch waits for a replacement before it binds a process if its retained pod lacks either required capability.
 The update sweep uses the wait for that pod and claim generation to open the round.
 The selected task can try again with the same confirmed revision.
+An outside review records the pod that refused it on its confirmed launch reservation.
+That reservation can restore its team's pod after the update, including after an interrupted Sandbox recreation.
+The task keeps retrying while it waits for the new pod's launcher.
 An older pod can still prepare a review with the two exact SHA-1 commit IDs it supports.
 
 Pin the daemon and matching worker image together.

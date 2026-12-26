@@ -531,6 +531,11 @@ type TaskPodPlacement interface {
 	TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, PodLack, error)
 }
 
+// OutsideReviewPodRestorer restores the executing team's pod before an outside review can bind.
+type OutsideReviewPodRestorer interface {
+	RestoreOutsideReviewPod(ctx context.Context, team SpawnSpec, waitedPodUID string, allowed func(context.Context) error) error
+}
+
 type TaskGitHubRole struct {
 	App     string
 	Profile string
@@ -540,6 +545,7 @@ type SpawnSpec struct {
 	TaskRepositoryCredential *TaskGitHubRole
 	TaskPodUID               string
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
+	RecordTaskReviewPodWait  func(context.Context, Locator) error `json:"-"`
 
 	TaskScope          bool
 	Claim              claim.Token

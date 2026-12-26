@@ -177,6 +177,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 		spec.TaskScope = task.Outside
 		spec.TaskPodUID = task.PodUID
+		spec.RecordTaskReviewPodWait = task.RecordReviewPodWait
 		if task.Outside {
 			spec.DefaultBranch = task.DefaultBranch
 		}

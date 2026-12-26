@@ -11,6 +11,11 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -104,6 +109,13 @@ func TestNativeReviewsBindOnlyOnTheMatchingReplacementPod(t *testing.T) {
 			review.ReviewTask = &isReview
 			review.ReviewHead, review.ReviewBase, review.ReviewBaseRef = tc.head, tc.base, tc.baseRef
 			review.TaskScope = tc.outside
+			var waitedPods []runtime.Locator
+			if tc.outside {
+				review.RecordTaskReviewPodWait = func(_ context.Context, loc runtime.Locator) error {
+					waitedPods = append(waitedPods, loc)
+					return nil
+				}
+			}
 			if review.TaskScope {
 				review.TaskPodUID = old.Sandbox.PodUID
 			}
@@ -126,19 +138,108 @@ func TestNativeReviewsBindOnlyOnTheMatchingReplacementPod(t *testing.T) {
 			}
 			observations := adoptedAndObserved(t, g, rt, old)
 			replacedByItsRound(t, g, rt, observations, old)
-			worker := workerSpec(t)
-			worker.Generation, worker.BootToken = 2, "replacement-tester"
-			replacement, err := rt.Spawn(g.ctx, worker)
-			if err != nil || replacement.Sandbox == nil || replacement.Sandbox.PodUID == old.Sandbox.PodUID {
-				t.Fatalf("start on the replacement = %+v, %v, want a pod different from %s", replacement, err, old.Sandbox.PodUID)
+			var replacementUID string
+			if review.TaskScope {
+				if len(waitedPods) != 1 || waitedPods[0].Sandbox == nil || waitedPods[0].Sandbox.PodUID != old.Sandbox.PodUID ||
+					waitedPods[0].Sandbox.Generation != review.Generation {
+					t.Fatalf("the outside reservation recorded %+v, want the exact refused pod and generation", waitedPods)
+				}
+				restoreOptions := func(o *Options) {
+					o.Contracts = contracts
+					keptVolumes(SandboxMicroVM)(o)
+				}
+				rt = restartedUnder(t, g, restoreOptions)
+				g.launcher(rootToken)
+				team := rootSpec(t)
+				team.Generation, team.BootToken = 0, ""
+				if err := rt.RestoreOutsideReviewPod(g.ctx, team, "another-pod", func(context.Context) error {
+					return errors.New("the wrong pod must not authorize restoration")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				waitedPodUID := waitedPods[0].Sandbox.PodUID
+				if err := rt.RestoreOutsideReviewPod(g.ctx, team, waitedPodUID, func(context.Context) error { return runtime.ErrProjectReleased }); !errors.Is(err, runtime.ErrProjectReleased) {
+					t.Fatalf("restoring a stopped team's pod = %v, want the release refusal", err)
+				}
+				before := g.sandbox(old.Sandbox.Name).UID
+				if tc.baseRef != "" {
+					var refused atomic.Bool
+					g.dyn.PrependReactor("create", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+						if !refused.CompareAndSwap(false, true) {
+							return false, nil, nil
+						}
+						return true, nil, apierrors.NewForbidden(sandboxGVR.GroupResource(), old.Sandbox.Name, errors.New("test quota refusal"))
+					})
+					if err := rt.RestoreOutsideReviewPod(g.ctx, team, waitedPodUID, func(context.Context) error { return nil }); err == nil ||
+						!strings.Contains(err.Error(), "test quota refusal") || g.sandbox(old.Sandbox.Name) != nil {
+						t.Fatalf("restore with a refused replacement create = %v, want a deleted Sandbox and the create refusal", err)
+					}
+					rt = restartedUnder(t, g, restoreOptions)
+					g.launcher(rootToken)
+				}
+				checks := 0
+				stopped := func(context.Context) error {
+					checks++
+					if checks == 2 {
+						return runtime.ErrProjectReleased
+					}
+					return nil
+				}
+				if err := rt.RestoreOutsideReviewPod(g.ctx, team, waitedPodUID, stopped); !errors.Is(err, runtime.ErrProjectReleased) {
+					t.Fatalf("restoring across the volume change returned %v, want the second check's release refusal", err)
+				}
+				if s := g.sandbox(old.Sandbox.Name); checks != 2 || s == nil || s.UID == before || s.mode() != modeSuspended ||
+					s.Annotations[reviewRestoreAnnotation] != waitedPodUID {
+					t.Fatalf("late stop checked %d times and left Sandbox %+v, want a recreated suspended Sandbox", checks, s)
+				}
+				rt = restartedUnder(t, g, restoreOptions)
+				g.launcher(rootToken)
+				if err := rt.RestoreOutsideReviewPod(g.ctx, team, waitedPodUID, func(context.Context) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+				uid, lack, err := rt.TaskPodPlacement(g.ctx, review.Issue, claim.Agent(review.Role), review.Role)
+				if err != nil || lack.Any() {
+					t.Fatalf("the replacement's outside placement = %q, %+v, %v", uid, lack, err)
+				}
+				replacementUID, review.TaskPodUID = uid, uid
+				if slices.ContainsFunc(g.sent(rootToken), func(frame shimwire.Frame) bool {
+					_, started := frame.(shimwire.LauncherStart)
+					return started
+				}) || len(bound) != 0 {
+					t.Fatal("restoring the team pod started or bound an agent before the confirmed outside review")
+				}
+			} else {
+				worker := workerSpec(t)
+				worker.Generation, worker.BootToken = 2, "replacement-tester"
+				replacement, err := rt.Spawn(g.ctx, worker)
+				if err != nil || replacement.Sandbox == nil {
+					t.Fatalf("start on the replacement = %+v, %v", replacement, err)
+				}
+				replacementUID = replacement.Sandbox.PodUID
+			}
+			if replacementUID == "" || replacementUID == old.Sandbox.PodUID {
+				t.Fatalf("replacement pod = %q, want a pod different from %s", replacementUID, old.Sandbox.PodUID)
 			}
 			review.Generation, review.BootToken = 2, "replacement-review"
 			if review.TaskScope {
-				review.TaskPodUID = replacement.Sandbox.PodUID
+				podName := old.Sandbox.Name
+				ready := g.pod(podName).Status.DeepCopy()
+				g.editPod(podName, "the replacement's workspace init is still running", func(pod *corev1.Pod) {
+					pod.Status.Phase = corev1.PodPending
+					pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+						Name: initContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+					}}
+				})
+				if _, err := rt.Spawn(g.ctx, review); !errors.Is(err, runtime.ErrTaskPodHeld) || len(bound) != 0 {
+					t.Fatalf("launch while the replacement is initializing = %v, bindings = %d, want a hold and no binding", err, len(bound))
+				}
+				g.editPod(podName, "the replacement is ready to start its launchers", func(pod *corev1.Pod) {
+					pod.Status = *ready
+				})
 			}
 			loc, err := rt.Spawn(g.ctx, review)
-			if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != replacement.Sandbox.PodUID {
-				t.Fatalf("review launch = %+v, %v, want replacement pod %s", loc, err, replacement.Sandbox.PodUID)
+			if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != replacementUID {
+				t.Fatalf("review launch = %+v, %v, want replacement pod %s", loc, err, replacementUID)
 			}
 			if len(bound) != 1 || bound[0].Incarnation != loc.Incarnation || bound[0].Claim != review.Claim {
 				t.Fatalf("review bound %+v, want only %+v", bound, loc)
@@ -452,7 +553,7 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	}
 	for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
 		control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))
-		if err := r.reviewRoleAwaitsCommits(control, s, g.pod(loc.Sandbox.Name)); err != nil {
+		if err := r.reviewRoleAwaitsCommits(g.ctx, control, s, g.pod(loc.Sandbox.Name)); err != nil {
 			t.Errorf("%s above the unchanged floor waited: %v", ordinary, err)
 		}
 	}

@@ -83,6 +83,15 @@ func ClaimOwns(token claim.Token, name string, dir bool) bool {
 }
 
 func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
+	return validateSpawnSpec(spec, runtimeOwned, true)
+}
+
+// ValidateIssuePodSpec checks the inputs for provisioning a pod without starting a role.
+func ValidateIssuePodSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
+	return validateSpawnSpec(spec, runtimeOwned, false)
+}
+
+func validateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool, startsRole bool) error {
 	if spec.Claim == "" {
 		return errors.New("spawn: no claim token")
 	}
@@ -93,10 +102,10 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		if err := validateControllerShape(spec, refuse); err != nil {
 			return err
 		}
-	} else if err := validateClaimShape(spec, refuse); err != nil {
+	} else if err := validateClaimShape(spec, startsRole, refuse); err != nil {
 		return err
 	}
-	if len(spec.Prompt.RolePromptPaths) == 0 {
+	if startsRole && len(spec.Prompt.RolePromptPaths) == 0 {
 		return refuse("no role prompt")
 	}
 	for _, instruction := range spec.Prompt.VariantInstructions {
@@ -135,14 +144,17 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	return nil
 }
 
-func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error {
+func validateClaimShape(spec SpawnSpec, startsRole bool, refuse func(string, ...any) error) error {
 	for _, field := range []struct{ name, value string }{
 		{"project", spec.Project}, {"tree", spec.Tree}, {"issue", spec.Issue},
-		{"role", string(spec.Role)}, {"boot token", spec.BootToken},
+		{"role", string(spec.Role)},
 	} {
 		if field.value == "" {
 			return refuse("no %s", field.name)
 		}
+	}
+	if startsRole && spec.BootToken == "" {
+		return refuse("no boot token")
 	}
 	for _, key := range []struct{ name, value string }{{"tree", spec.Tree}, {"issue", spec.Issue}} {
 		if !claim.IsIssueKey(key.value) {

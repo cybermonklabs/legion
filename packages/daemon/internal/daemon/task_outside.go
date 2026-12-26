@@ -224,7 +224,7 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 func (w *workflowRuntime) rememberCompletedOutsideReleases(ctx context.Context, snapshot dispatch.WorkflowSnapshot, issue, teamRun string) error {
 	opened := make(map[string]dispatch.WorkflowTaskSlot)
 	for _, slot := range taskSlots(snapshot) {
-		if !slot.Cancelled && slot.ClosedAt == nil && slot.ReleaseID != "" {
+		if slot.Key != "" && !slot.Cancelled && slot.ClosedAt == nil && slot.ReleaseID != "" {
 			opened[slot.Key] = slot
 		}
 	}
@@ -233,7 +233,7 @@ func (w *workflowRuntime) rememberCompletedOutsideReleases(ctx context.Context, 
 	}
 	for _, attempt := range snapshot.Attempts {
 		slot, found := opened[attempt.TaskKey]
-		if !found || attempt.ID == "" || attempt.ID == slot.Attempt || attempt.Task != slot.ID ||
+		if !found || attempt.ID == "" || attempt.ID == slot.Attempt ||
 			attempt.TeamProject != w.dispatchProject || attempt.TeamIssue != issue || attempt.TeamRun != teamRun {
 			continue
 		}

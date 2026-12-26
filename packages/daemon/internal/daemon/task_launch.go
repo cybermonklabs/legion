@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -240,7 +241,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			found = true
 		}
-		if c.UnfinishedLaunch() {
+		if c.UnfinishedLaunch() || found && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 			s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 			if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
 				return err
@@ -395,12 +396,34 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if c.State == supervise.StateWorking {
 		return nil
 	}
+	var recoverNotice func(supervise.Claim) bool
 	if c.Pending != nil && !adoptQueued {
-		if c.Pending.TaskLaunch == nil || *c.Pending.TaskLaunch != launch.TaskLaunch {
-			return nil
-		}
-		if !reviewTask || launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
-			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
+		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
+			if !reviewTask || launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
+				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
+			}
+		} else {
+			if outsideTask || isOutsideTaskLaunch(launch) || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil || launch.Launch <= 1 ||
+				launch.EndedAt != nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
+				return nil
+			}
+			previous := launch.TaskLaunch
+			previous.Launch--
+			ended, err := w.bootStore.ReadTaskLaunch(ctx, previous, launch.TeamRun)
+			if errors.Is(err, store.ErrTaskCustodyChanged) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			recoverNotice = func(current supervise.Claim) bool {
+				return (taskRecoveryNoticeMatches(current, ended, c.Pending.ID) ||
+					taskRecoveryReplacementMatches(current, launch, ended, c.Pending.ID)) &&
+					current.Session == c.Session && current.SessionFile == c.SessionFile && current.Role == c.Role
+			}
+			if !recoverNotice(c) {
+				return nil
+			}
 		}
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
@@ -457,6 +480,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	if heldSession != "" && binding.Session != heldSession {
+		return nil
+	}
+	if recoverNotice != nil && replaceSession != "" {
 		return nil
 	}
 	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
@@ -529,6 +555,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
+	launchAllowed := func(ctx context.Context) error {
+		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
+			return errors.Join(err, runtime.ErrProjectReleased)
+		}
+		return nil
+	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
 		actual.RoleType = roleType
@@ -539,10 +571,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if current.Placement == nil || *current.Placement != *confirmed.Placement {
 			return store.ErrTaskCustodyChanged
 		}
-		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
-			return errors.Join(err, runtime.ErrProjectReleased)
-		}
-		return nil
+		return launchAllowed(ctx)
 	}
 	prepare := func(ctx context.Context, generation uint64, roleType string) error {
 		if err := confirm(ctx, roleType); err != nil {
@@ -550,13 +579,34 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		return w.bootStore.BindTaskProcess(ctx, launch, generation)
 	}
+	waitingReviewPod := podPlacement != nil && reviewTask && launch.ReviewWaitPodUID != ""
 	if podPlacement != nil {
 		slot, _ := worker.Slot()
 		uid, lack, err := podPlacement.TaskPodPlacement(ctx, issue, slot, role)
-		if err != nil || uid == "" || lack.Any() {
+		if err == nil && uid == "" && waitingReviewPod {
+			if err := w.restoreOutsideReviewPod(ctx, c, launch, launchAllowed); err != nil {
+				return err
+			}
+			uid, lack, err = podPlacement.TaskPodPlacement(ctx, issue, slot, role)
+		}
+		switch {
+		case err != nil:
 			return err
+		case uid == "" || lack.Any():
+			if waitingReviewPod {
+				return runtime.ErrTaskPodHeld
+			}
+			return nil
 		}
 		launchSpec.PodUID = uid
+		if reviewTask {
+			launchSpec.RecordReviewPodWait = func(ctx context.Context, loc runtime.Locator) error {
+				if loc.Sandbox == nil || loc.Sandbox.PodUID != uid {
+					return store.ErrTaskCustodyChanged
+				}
+				return w.bootStore.RecordTaskReviewPodWait(ctx, launch, loc)
+			}
+		}
 		launchSpec.PreparePod = func(ctx context.Context, loc runtime.Locator, roleType string) error {
 			if err := confirm(ctx, roleType); err != nil {
 				return err
@@ -574,8 +624,30 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		prepare = nil
 	}
-	err = m.StartTaskProcess(withTaskLaunch(ctx, launchSpec), prepare)
-	if errors.Is(err, runtime.ErrTaskPodHeld) {
+	if recoverNotice != nil && launch.RecoveryNotice != c.Pending.ID {
+		if err := w.bootStore.MarkTaskRecoveryNotice(ctx, launch, c.Pending.ID); err != nil {
+			if errors.Is(err, store.ErrTaskCustodyChanged) {
+				return nil
+			}
+			return err
+		}
+		launch.RecoveryNotice = c.Pending.ID
+	}
+	starting := withTaskLaunch(ctx, launchSpec)
+	if recoverNotice == nil {
+		err = m.StartTaskProcess(starting, prepare)
+	} else {
+		if prepare != nil {
+			prepare = func(ctx context.Context, generation uint64, _ string) error {
+				if err := launchAllowed(ctx); err != nil {
+					return err
+				}
+				return w.bootStore.BindTaskProcess(ctx, launch, generation)
+			}
+		}
+		err = m.StartTaskProcessWithRecoveryNotice(starting, recoverNotice, confirm, prepare)
+	}
+	if errors.Is(err, runtime.ErrTaskPodHeld) && !waitingReviewPod {
 		return nil
 	}
 	var mismatch runtime.MissingCheckout
@@ -590,6 +662,78 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
 	return err
+}
+
+func (w *workflowRuntime) restoreOutsideReviewPod(ctx context.Context, worker supervise.Claim, launch store.SavedTaskLaunch, allowed func(context.Context) error) error {
+	sup := w.outbox.supervisor
+	pods, ok := sup.deps.Runtime.(runtime.OutsideReviewPodRestorer)
+	if !ok {
+		return nil
+	}
+	owner, err := claim.NewToken(worker.Project, worker.Issue, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	team := supervise.Claim{Token: owner, Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, Role: claim.RoleArchitect}
+	spec, err := sup.deps.Specs.SpawnSpec(ctx, team)
+	if err != nil {
+		return err
+	}
+	spec.Claim, spec.Project, spec.Issue, spec.Tree, spec.Role = owner, team.Project, team.Issue, team.Tree, team.Role
+	return pods.RestoreOutsideReviewPod(ctx, spec, launch.ReviewWaitPodUID, func(ctx context.Context) error {
+		if err := allowed(ctx); err != nil {
+			return err
+		}
+		current, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if err != nil {
+			return err
+		}
+		if current.BindingID != launch.BindingID || current.Claim != launch.Claim || current.EndedAt != nil ||
+			current.ProcessGeneration != 0 || current.ProcessLocator != nil || current.ReviewWaitPodUID != launch.ReviewWaitPodUID {
+			return store.ErrTaskCustodyChanged
+		}
+		return nil
+	})
+}
+
+func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
+	if c.State != supervise.StateQueued || supervise.ClaimOver(&c) || c.ProjectReleased() || !c.EndKeptTask ||
+		c.Pending == nil || c.Pending.ID != notice || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil ||
+		c.Issue != ended.Issue || c.Token != ended.Claim || ended.EndedAt == nil || ended.ProcessGeneration == 0 ||
+		c.Generation != ended.ProcessGeneration || c.Locator == nil || c.Locator.Claim != c.Token ||
+		!reflect.DeepEqual(c.Locator, ended.ProcessLocator) {
+		return false
+	}
+	_, inTurn := c.OpenTurn()
+	death := c.ProcessEndedAt()
+	// PostgreSQL stores the end receipt at microsecond precision.
+	return !inTurn && !death.IsZero() && ended.EndedAt.UnixMicro() == death.UnixMicro()
+}
+
+// taskRecoveryReplacementMatches answers whether this exact reservation already carries the
+// standalone recovery notice the queued claim still owes. store.MarkTaskRecoveryNotice writes that
+// mark while the claim holds the predecessor's exact end, before the claim's own launch write
+// advances the generation and takes that end with it, so the mark names the reservation, its
+// attempt, team and binding, the predecessor it replaces and the notice that owned the advance. A
+// generation this claim advanced for anything else leaves the mark empty and is refused here. The
+// caller reads the reservation as unbound, which after a bind only the runtime's own search can
+// make it say, so a nil locator is never read as process absence on its own.
+func taskRecoveryReplacementMatches(c supervise.Claim, reservation, ended store.SavedTaskLaunch, notice string) bool {
+	if notice == "" || reservation.RecoveryNotice != notice || reservation.Claim != c.Token ||
+		reservation.EndedAt != nil || reservation.ProcessGeneration != 0 || reservation.ProcessLocator != nil ||
+		reservation.Session != "" || reservation.Launch != ended.Launch+1 || reservation.Issue != ended.Issue ||
+		reservation.Task != ended.Task || reservation.Attempt != ended.Attempt || reservation.TeamRun != ended.TeamRun {
+		return false
+	}
+	if c.State != supervise.StateQueued || supervise.ClaimOver(&c) || c.ProjectReleased() || !c.EndKeptTask ||
+		c.Pending == nil || c.Pending.ID != notice || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil ||
+		c.Issue != ended.Issue || c.Token != ended.Claim || ended.EndedAt == nil || ended.ProcessGeneration == 0 ||
+		ended.ProcessLocator == nil || c.Generation <= ended.ProcessGeneration ||
+		c.Locator != nil || c.ProcessEnded != (supervise.EndedProcess{}) {
+		return false
+	}
+	_, inTurn := c.OpenTurn()
+	return !inTurn
 }
 
 func (w *workflowRuntime) taskMergerGate(ctx context.Context, issue string) error {

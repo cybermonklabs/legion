@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -283,14 +284,21 @@ func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.Workflow
 
 type reviewTaskPodRuntime struct {
 	*fake.Runtime
-	podUID string
+	podUID  string
+	restore func(context.Context, runtime.SpawnSpec, string, func(context.Context) error) error
 }
 
 func (r *reviewTaskPodRuntime) TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, runtime.PodLack, error) {
-	if r.podUID == "" {
+	if r.podUID == "" && r.restore == nil {
 		return "", runtime.PodLack{}, errors.New("an in-issue task does not select an outside pod")
 	}
 	return r.podUID, runtime.PodLack{}, nil
+}
+
+func (r *reviewTaskPodRuntime) RestoreOutsideReviewPod(ctx context.Context, team runtime.SpawnSpec,
+	waitedPodUID string, allowed func(context.Context) error,
+) error {
+	return r.restore(ctx, team, waitedPodUID, allowed)
 }
 
 func TestOutsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T) {
@@ -314,6 +322,10 @@ func outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T, format string
 		f.pull.BaseCommit = ""
 	}
 	f.builder.project = r.project
+	teamRepo := ghrepo.MustParse("acme/team")
+	f.builder.repository = func(context.Context, string) (launchRepository, error) {
+		return launchRepository{Repo: teamRepo, DefaultBranch: "team-main"}, nil
+	}
 	r.sup.store, r.sup.deps.Store, r.sup.deps.Specs = st, st, f.builder
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	rt := &reviewTaskPodRuntime{Runtime: r.rt, podUID: "old-team-pod"}
@@ -342,11 +354,33 @@ func outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T, format string
 	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	client := &outsideReviewConfirmation{source: source, team: team}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+	reviewer, err := claim.NewToken(r.project, custodyTestIssue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: reviewer, Project: r.project, Issue: custodyTestIssue,
+		Tree: custodyTestIssue, Role: claim.RoleReviewer, State: supervise.StateQueued, Generation: 1,
+		ReviewLaunchGeneration: 1, ReviewLaunchHead: f.base}); err != nil {
+		t.Fatal(err)
+	}
+	rt.podUID = ""
+	rt.restore = func(context.Context, runtime.SpawnSpec, string, func(context.Context) error) error {
+		return errors.New("the current reservation never waited on a worker")
+	}
+	if err := w.runSelectedTask(ctx, client, snapshot, slot, attempt); err != nil {
+		t.Fatalf("a previous review on this slot authorized a restore without a current wait: %v", err)
+	}
+	if untouched, found, err := st.LatestTaskLaunch(ctx, source, task, custodyTestAttempt); err != nil ||
+		!found || untouched.ReviewWaitPodUID != "" || untouched.ProcessLocator != nil {
+		t.Fatalf("the prior claim's launch state reached the current reservation: %+v, found %t, %v", untouched, found, err)
+	}
+	rt.podUID = "old-team-pod"
 	locator := func(spec runtime.SpawnSpec) runtime.Locator {
 		return runtime.Locator{Claim: spec.Claim, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(spec.TaskPodUID, spec.Generation),
 			Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "team", PodUID: spec.TaskPodUID, Container: runtime.IssuePodContainer,
 				Generation: spec.Generation, TaskRepository: spec.Repository.String()}}
 	}
+	launcherReady := false
 	rt.OnSpawn = func(ctx context.Context) error {
 		calls := r.rt.CallsOf("Spawn")
 		spec := calls[len(calls)-1].Spec
@@ -356,7 +390,16 @@ func outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T, format string
 		}
 		loc := locator(spec)
 		if loc.Sandbox.PodUID == "old-team-pod" {
+			if spec.RecordTaskReviewPodWait == nil {
+				return errors.New("the launch did not supply its unbound reservation's pod wait recorder")
+			}
+			if err := spec.RecordTaskReviewPodWait(ctx, loc); err != nil {
+				return err
+			}
 			return &runtime.AwaitingPodRound{Pod: loc, Reason: "old review worker", ReviewWorker: true}
+		}
+		if !launcherReady {
+			return runtime.ErrTaskPodHeld
 		}
 		if err := spec.PrepareTaskPodStart(ctx, loc); err != nil {
 			return err
@@ -368,14 +411,47 @@ func outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T, format string
 		t.Fatalf("outside review on the old pod returned %v, want the review capability wait", err)
 	}
 	waiting, found, err := st.LatestTaskLaunch(ctx, source, task, custodyTestAttempt)
-	if err != nil || !found || waiting.ProcessGeneration != 0 || waiting.ProcessLocator != nil || waiting.EndedAt != nil {
+	if err != nil || !found || waiting.ReviewWaitPodUID != "old-team-pod" || waiting.ProcessGeneration != 0 ||
+		waiting.ProcessLocator != nil || waiting.EndedAt != nil {
 		t.Fatalf("the waiting outside task is not eligible after replacement: %+v, found %t, %v", waiting, found, err)
 	}
 	held, found, err := st.ReadClaim(ctx, waiting.Claim)
 	if err != nil || !found || held.State != supervise.StateQueued || held.Locator != nil || held.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the waiting outside claim occupied a process or charged a failure: %+v, found %t, %v", held, found, err)
 	}
+	rt.podUID = ""
+	var restores int
+	rt.restore = func(ctx context.Context, spec runtime.SpawnSpec, waitedPodUID string, allowed func(context.Context) error) error {
+		if spec.Issue != custodyTestIssue || spec.Role != claim.RoleArchitect || spec.Repository != teamRepo ||
+			spec.DefaultBranch != "team-main" || spec.TaskScope || spec.TaskPodUID != "" || spec.PrepareTaskPodStart != nil {
+			return errors.New("the pod restore did not use a team-local specification")
+		}
+		if waitedPodUID != "old-team-pod" {
+			return fmt.Errorf("the pod restore received wait %q, want the reservation's refused pod", waitedPodUID)
+		}
+		if err := allowed(ctx); err != nil {
+			return err
+		}
+		restores++
+		return nil
+	}
+	if err := w.runSelectedTask(ctx, client, snapshot, slot, attempt); !errors.Is(err, runtime.ErrTaskPodHeld) {
+		t.Errorf("a restored pod still absent from placement returned %v, want a retry", err)
+	}
 	rt.podUID = "new-team-pod"
+	if err := w.runSelectedTask(ctx, client, snapshot, slot, attempt); !errors.Is(err, runtime.ErrTaskPodHeld) {
+		t.Errorf("a replacement whose launcher is still starting returned %v, want a retry", err)
+	}
+	pending, found, err := st.LatestTaskLaunch(ctx, source, task, custodyTestAttempt)
+	if err != nil || !found || pending.BindingID != waiting.BindingID || pending.ReviewWaitPodUID != waiting.ReviewWaitPodUID ||
+		pending.ProcessGeneration != 0 || pending.ProcessLocator != nil || pending.EndedAt != nil {
+		t.Fatalf("the initializing pod changed the unbound review: %+v, found %t, %v", pending, found, err)
+	}
+	queued, found, err := st.ReadClaim(ctx, waiting.Claim)
+	if err != nil || !found || queued.State != supervise.StateQueued || queued.Budgets.LaunchFailures != held.Budgets.LaunchFailures {
+		t.Fatalf("the initializing pod consumed a launch failure: %+v, found %t, %v", queued, found, err)
+	}
+	launcherReady = true
 	for range 2 {
 		if err := w.runSelectedTask(ctx, client, snapshot, slot, attempt); err != nil {
 			t.Fatal(err)
@@ -384,8 +460,8 @@ func outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T, format string
 	launched, found, err := st.LatestTaskLaunch(ctx, source, task, custodyTestAttempt)
 	if err != nil || !found || launched.BindingID != waiting.BindingID || launched.Launch != 1 || launched.ProcessGeneration <= held.Generation ||
 		launched.ProcessLocator == nil || launched.ProcessLocator.Sandbox == nil || launched.ProcessLocator.Sandbox.PodUID != rt.podUID ||
-		launched.EndedAt != nil || len(rt.CallsOf("Spawn")) != 2 {
-		t.Fatalf("the outside task did not bind once on the selected replacement: %+v, found %t, %v", launched, found, err)
+		launched.ReviewWaitPodUID != "" || launched.EndedAt != nil || len(rt.CallsOf("Spawn")) != 3 || restores != 1 {
+		t.Fatalf("the outside task did not restore its team pod and bind once: %+v, found %t, %v, restores %d", launched, found, err, restores)
 	}
 }
 

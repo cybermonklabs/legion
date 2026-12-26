@@ -138,7 +138,7 @@ func TestOrdinaryReviewerStillRequiresItsCommitWithACustomType(t *testing.T) {
 		Definition: workflowstore.PlanTask{Role: "reviewer", Type: "production"},
 	}
 	placement := &report.Placement{Revision: taskWorkflowHead}
-	_, _, _, err := taskReportDecision(&workflowstore.TaskWorkflow{}, attempt, placement, report.Facts{Verdict: "pass"}, true)
+	_, _, _, err := taskReportDecision(&workflowstore.TaskWorkflow{}, attempt, placement, report.Facts{Verdict: "pass"}, true, true)
 	if err == nil || !strings.Contains(err.Error(), "a review task requires the commit it reviewed") {
 		t.Fatalf("ordinary reviewer report without its commit: %v", err)
 	}

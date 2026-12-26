@@ -72,11 +72,14 @@ func standing(issue record.Issue, atChecker bool) record.Issue {
 
 func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
-	t.Run("a promotion starts the checker", func(t *testing.T) {
+	t.Run("a promotion rereads the returning member", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		const atStep = planning
 		closeFinishingTree(t, pool, admission, engine)
 		standInFinishingTree(t, pool, atStep, false)
+		before := convergeStarts(t, pool, atStep)
+		var reads []string
+		admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 		reopenFinishingTree(t, pool, admission, engine)
 
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
@@ -93,9 +96,13 @@ func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 		if got.Phase != phase.Step || got.RunWorkerAt(runs, "a", phase.Step) != checker {
 			t.Fatalf("%s after the promotion = %s with runs %+v, want step with checker", atStep, got.Phase, runs)
 		}
-		starts := roleStarts(t, pool, atStep, checker)
-		if len(starts) != 1 || starts[0].Phase != phase.Step || starts[0].Task == "" {
-			t.Errorf("the promotion's starts of %s's checker = %+v, want one at step carrying its phase's work", atStep, starts)
+		if !slices.Contains(reads, atStep) {
+			t.Errorf("the promotion requested task reads for %v, want a fresh read for %s", reads, atStep)
+		}
+		for _, start := range convergeStarts(t, pool, atStep) {
+			if start.role != claim.RoleArchitect && !slices.Contains(before, start) {
+				t.Errorf("the promotion queued a positional worker start for %s: %+v", atStep, start)
+			}
 		}
 	})
 
