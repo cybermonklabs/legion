@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+# c-stored-equals-fresh (dispatch://INFRA-9656/artifact/verification-md): the check's own run.
+#
+#   tools/testkeys/check/storedfresh/run.sh <shard> <shards>
+#
+# For each test program of packages/envoy that falls in this shard, at each commit of commits.txt in
+# order, two runs of testkeys: one with a store kept across the commits, one with a store that holds
+# nothing, so the run can read no stored analysis. Both are made by the traced binary
+# (check/trace), which records every parse, type-check and open from inside the Go toolchain, so
+# what each run analysed is read from outside the tool.
+#
+# Beside them, the independent inventory of the expected names, none of it from testkeys: the test
+# binary built at the commit, the names its -test.list prints, and the names an uncached run of that
+# binary reports, with check/subtestnames as the source-side cross-check. A binary whose SHA-256
+# equals the one an earlier commit of this run already exercised inherits that commit's executed
+# run, and the file .runfrom names it.
+#
+# The unit of work is one (program, variant) over all the commits: it has its own kept store, and
+# nothing of it depends on another program. A finished one is marked in done/ and stored at once, so
+# a pod that dies costs the programs it was holding, not the run. A later run skips the finished
+# ones, and SF_PROGRAMS can name exactly the ones that are left.
+#
+# Environment: SF_OUT (default $TMPDIR/storedfresh: in a build Job /work itself is root's, and the
+# command runs as uid 1000, so the run writes under TMPDIR, which the pod sets to /work/tmp),
+# SF_COMMITS, SF_PROGRAMS, SF_JOBS,
+# SF_TEST_TIMEOUT (default 20m).
+#
+# The third argument names where the executed reference of the names comes from. `in-pod` (the
+# default) runs each test binary here. `bazel` leaves that out, because the reference comes from
+# the repository's own test targets through a --bazel Job (bazelref.sh): no --script or --go pod of
+# this repository gets PostgreSQL or NATS, so an in-pod run reaches only the programs that need
+# neither.
+set -uo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$here/../../../.." && pwd)
+shard=${1:?usage: run.sh <shard> <shards>}
+shards=${2:?usage: run.sh <shard> <shards> [in-pod|bazel]}
+reference=${3:-in-pod}
+case $reference in in-pod | bazel) ;; *) echo "the third argument is in-pod or bazel, not '$reference'" >&2; exit 64 ;; esac
+
+W=${SF_OUT:-${TMPDIR:-/tmp}/storedfresh}
+COMMITS_FILE=${SF_COMMITS:-$here/commits.txt}
+PROGRAMS_FILE=${SF_PROGRAMS:-$here/programs.tsv}
+JOBS=${SF_JOBS:-4}
+TEST_TIMEOUT=${SF_TEST_TIMEOUT:-20m}
+
+mkdir -p "$W"/{results,meta,stores,inventory,logs,trees,done,bin} ||
+	{ echo "FATAL: cannot make $W; give SF_OUT a directory this user can write" >&2; exit 70; }
+exec > >(tee -a "$W/logs/run-$shard.log") 2>&1
+
+say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+
+mapfile -t COMMITS < <(grep -v '^#' "$COMMITS_FILE" | grep -v '^$')
+((${#COMMITS[@]})) || { say "FATAL: $COMMITS_FILE names no commit"; exit 70; }
+mapfile -t ROWS < <(grep -v '^#' "$PROGRAMS_FILE" | grep -v '^$')
+((${#ROWS[@]})) || { say "FATAL: $PROGRAMS_FILE names no program"; exit 70; }
+say "commits ${#COMMITS[@]}, programs ${#ROWS[@]}, shard $shard of $shards, jobs $JOBS"
+
+# ---------------------------------------------------------------- the tools of the run
+# SF_BIN names a traced binary that is already built: the negative controls give their own.
+if [ -n "${SF_BIN:-}" ]; then
+	BIN=$SF_BIN
+else
+	if [ ! -x "$W/traced/testkeys-traced" ]; then
+		say "building the traced testkeys from $root"
+		"$root/tools/testkeys/check/trace/build-traced-testkeys.sh" "$W/traced" >"$W/logs/traced-build.out" 2>"$W/logs/traced-build.err" ||
+			{ say "FATAL: the traced build failed"; tail -n 20 "$W/logs/traced-build.err"; exit 70; }
+	fi
+	BIN=$W/traced/testkeys-traced
+	cp -f "$W/traced/traced-build-note.txt" "$W/logs/" 2>/dev/null
+fi
+[ -x "$BIN" ] || { say "FATAL: no $BIN"; exit 70; }
+if [ ! -x "$W/bin/subtestnames" ]; then
+	(cd "$root/tools" && go build -o "$W/bin/subtestnames" ./testkeys/check/subtestnames) ||
+		{ say "FATAL: cannot build check/subtestnames"; exit 70; }
+fi
+SCANNER=$W/bin/subtestnames
+say "tool under test: $BIN, from $(git -C "$root" rev-parse HEAD)"
+if [ ! -f "$W/meta/.fetched" ]; then
+	say "fetching the files of ${#COMMITS[@]} commits"
+	git -C "$root" fetch --no-tags --no-write-fetch-head -q origin "${COMMITS[@]}" >"$W/logs/fetch.out" 2>&1 ||
+		say "WARNING: the fetch of the commits failed; git will fetch each file on demand"
+	: >"$W/meta/.fetched"
+fi
+previous=""
+for c in "${COMMITS[@]}"; do
+	if [ ! -d "$W/trees/$c/.git" ] && [ ! -f "$W/trees/$c/.git" ]; then
+		# -f takes back this one path where an earlier run with the same output directory left its
+		# registration behind. `git worktree prune` would do it by dropping every stale entry of
+		# the clone, which in a shared clone is other sessions' business, not this run's.
+		git -C "$root" worktree add -f --detach -q "$W/trees/$c" "$c" ||
+			{ say "FATAL: cannot make a worktree at $c"; exit 70; }
+	fi
+	got=$(git -C "$W/trees/$c" rev-parse HEAD)
+	[ "${got#"$c"}" != "$got" ] || { say "FATAL: the worktree of $c holds $got"; exit 70; }
+	if [ ! -s "$W/meta/$c.changed-files" ]; then
+		# What the kept store has to catch up on at this commit is everything that changed since
+		# the commit it last saw, which is the one before this in the window. Those two need not be
+		# adjacent in main: the window names ten commits that change Go packages, and commits that
+		# change none may lie between them. A diff against this commit's own parent would miss what
+		# those changed, and a file of theirs that a key covers would then look like work the kept
+		# arm did outside the packages the check expects.
+		from=${previous:-$c~1}
+		echo "$from" >"$W/meta/$c.changed-from"
+		git -C "$root" diff --name-only "$from" "$c" >"$W/meta/$c.changed-files" ||
+			{ say "FATAL: cannot read the diff of $from..$c"; exit 70; }
+		# The check names the packages whose files `git diff` shows changed: the directories of
+		# the Go files of the diff, as paths from the repository's root.
+		grep '\.go$' "$W/meta/$c.changed-files" | sed 's#/[^/]*$##' | sort -u >"$W/meta/$c.changed-dirs"
+	fi
+	say "$c $(git -C "$root" log -1 --format='%h %s' "$c"); since $(cut -c1-12 <"$W/meta/$c.changed-from"): $(wc -l <"$W/meta/$c.changed-files") file(s) changed, $(wc -l <"$W/meta/$c.changed-dirs") Go directory(ies)"
+	previous=$c
+done
+
+# ---------------------------------------------------------------- one program, every commit
+slug_of() { echo "${1#./}" | tr '/' '_'; }
+
+# variant_flags VARIANT: prints, one a line, CGO_ENABLED, the go build flags and the testkeys flags.
+variant_flags() {
+	local v=$1 cgo=0 goflags=() tkflags=() tags=""
+	case $v in
+	plain) ;;
+	race) cgo=1 goflags+=(-race) tkflags+=(-race) ;;
+	tags:*) tags=${v#tags:} ;;
+	race+tags:*) cgo=1 goflags+=(-race) tkflags+=(-race) tags=${v#race+tags:} ;;
+	*) return 1 ;;
+	esac
+	if [ -n "$tags" ]; then goflags+=(-tags "$tags"); tkflags+=(-tags "$tags"); fi
+	printf '%s\n' "$cgo" "${#goflags[@]}" "${goflags[@]}" "${#tkflags[@]}" "${tkflags[@]}"
+}
+
+run_arm() { # commit dir variant arm store tree cgo tkflags...
+	local commit=$1 dir=$2 variant=$3 arm=$4 store=$5 tree=$6 cgo=$7
+	shift 7
+	local slug out start end status
+	slug=$(slug_of "$dir")
+	out=$W/results/$commit/$slug.$variant.$arm
+	mkdir -p "$W/results/$commit"
+	echo "$store" >"$out.store"
+	: >"$out.trace"
+	start=$(date -u +%s.%N)
+	TESTKEYS_TRACE=$out.trace BUILD_WORKSPACE_DIRECTORY=$tree LEGION_PLATFORM=stored-equals-fresh \
+		CGO_ENABLED=$cgo GOFLAGS= \
+		"$BIN" keys -store "$store" -analysed "$out.analysed" "$@" "$dir" \
+		>"$out.keys" 2>"$out.log"
+	status=$?
+	end=$(date -u +%s.%N)
+	echo "$status" >"$out.status"
+	awk -v s="$start" -v e="$end" 'BEGIN { printf "%.2f\n", e - s }' >"$out.wall"
+	return $status
+}
+
+inventory() { # commit dir variant tree cgo goflags...
+	local commit=$1 dir=$2 variant=$3 tree=$4 cgo=$5
+	shift 5
+	local slug out bin pkgdir sha previous
+	slug=$(slug_of "$dir")
+	out=$W/inventory/$commit/$slug.$variant
+	mkdir -p "$W/inventory/$commit"
+	pkgdir=$tree/${dir#./}
+
+	# What the binary of the test program links, for the expected analysis. A directory of the
+	# checkout is written relative to its root, so a package of the module cache is the one whose
+	# directory stays absolute.
+	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS= go list -deps -test "$@" \
+		-f '{{.ImportPath}}	{{.Dir}}	{{join .Deps " "}}	{{range .GoFiles}}{{.}}|{{end}}{{range .CgoFiles}}{{.}}|{{end}}{{range .SFiles}}{{.}}|{{end}}{{range .CFiles}}{{.}}|{{end}}{{range .CXXFiles}}{{.}}|{{end}}{{range .MFiles}}{{.}}|{{end}}{{range .FFiles}}{{.}}|{{end}}{{range .HFiles}}{{.}}|{{end}}{{range .SysoFiles}}{{.}}|{{end}}{{range .SwigFiles}}{{.}}|{{end}}{{range .SwigCXXFiles}}{{.}}|{{end}}{{range .EmbedFiles}}{{.}}|{{end}}{{range .TestEmbedFiles}}{{.}}|{{end}}	{{range .IgnoredGoFiles}}{{.}}|{{end}}{{range .IgnoredOtherFiles}}{{.}}|{{end}}' "$dir") 2>"$W/meta/$commit.$slug.$variant.deps.err" |
+		awk -F'\t' -v OFS='\t' -v r="$tree/" '{ if (index($2, r) == 1) $2 = substr($2, length(r) + 1); print }' \
+			>"$W/meta/$commit.$slug.$variant.deps"
+	echo "${PIPESTATUS[0]}" >"$W/meta/$commit.$slug.$variant.deps.status"
+
+	# The source-side list of names, which decides which of the names a run reports are constant.
+	"$SCANNER" "$pkgdir" >"$out.subtests" 2>"$out.subtests.err"
+	echo "$?" >"$out.subtests.status"
+
+	# The test binary of the commit, and its names. A binary equal to one an earlier commit of this
+	# run already built and ran inherits that commit's executed run, by its SHA-256.
+	bin=$W/bin/$slug.$variant.test
+	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS= go test -c -o "$bin" -count=1 "$@" "$dir") >"$out.build.out" 2>&1
+	echo "$?" >"$out.build.status"
+	if [ ! -x "$bin" ]; then
+		echo "the test binary did not build" >"$out.list.err"
+		echo 1 >"$out.list.status"
+		echo 1 >"$out.run.status"
+		return 0
+	fi
+	sha=$(sha256sum "$bin" | cut -d' ' -f1)
+	echo "$sha" >"$out.binsha"
+	previous=""
+	for earlier in "${COMMITS[@]}"; do
+		[ "$earlier" != "$commit" ] || break
+		if [ -f "$W/inventory/$earlier/$slug.$variant.binsha" ] &&
+			[ "$(<"$W/inventory/$earlier/$slug.$variant.binsha")" = "$sha" ] &&
+			[ -s "$W/inventory/$earlier/$slug.$variant.run.jsonl" ]; then
+			previous=$earlier
+			break
+		fi
+	done
+	if [ -n "$previous" ]; then
+		cp "$W/inventory/$previous/$slug.$variant.list" "$out.list"
+		cp "$W/inventory/$previous/$slug.$variant.list.status" "$out.list.status"
+		cp "$W/inventory/$previous/$slug.$variant.run.jsonl" "$out.run.jsonl"
+		cp "$W/inventory/$previous/$slug.$variant.run.status" "$out.run.status"
+		echo "$previous" >"$out.runfrom"
+		return 0
+	fi
+	echo "$commit" >"$out.runfrom"
+	# -test.list prints the names and runs no test, but TestMain runs before it, and in this
+	# repository a TestMain that opens PostgreSQL or NATS finds neither in a build Job: it can fail,
+	# and it can wait. A bound keeps one program from taking the Job's whole deadline.
+	(cd "$pkgdir" && timeout "${SF_LIST_TIMEOUT:-120}" "$bin" -test.list '.*') >"$out.list" 2>"$out.list.err"
+	echo "$?" >"$out.list.status"
+	if [ "$reference" = bazel ]; then
+		# bazelref.sh writes this program's run.jsonl from the test logs of its own targets, so a
+		# file left here would stand in for an executed reference that this pod never made.
+		rm -f "$out.run.jsonl" "$out.run.status"
+		return 0
+	fi
+	# The executed reference: the binary's own run, uncached, nothing filtered out, every event of
+	# every test it reports. A test the pod cannot run fails or skips here, and stays visible.
+	(cd "$pkgdir" && "$bin" -test.v=true -test.count=1 -test.timeout="$TEST_TIMEOUT" 2>&1 |
+		go tool test2json -t -p "${dir#./}") >"$out.run.jsonl" 2>"$out.run.err"
+	echo "${PIPESTATUS[0]}" >"$out.run.status"
+}
+
+one_program() { # dir variant
+	local dir=$1 variant=$2 slug store fresh cgo ngo ntk i
+	slug=$(slug_of "$dir")
+	local flags
+	mapfile -t flags < <(variant_flags "$variant")
+	((${#flags[@]} >= 3)) || { say "SKIP $dir $variant: unknown build variant"; return 1; }
+	cgo=${flags[0]}
+	ngo=${flags[1]}
+	local goflags=() tkflags=()
+	for ((i = 0; i < ngo; i++)); do goflags+=("${flags[2 + i]}"); done
+	ntk=${flags[2 + ngo]}
+	for ((i = 0; i < ntk; i++)); do tkflags+=("${flags[3 + ngo + i]}"); done
+
+	store=$W/stores/$slug.$variant
+	rm -rf "$store"
+	mkdir -p "$store"
+	for c in "${COMMITS[@]}"; do
+		local tree=$W/trees/$c
+		run_arm "$c" "$dir" "$variant" kept "$store" "$tree" "$cgo" "${tkflags[@]}"
+		fresh=$(mktemp -d "$W/fresh-XXXXXXXX")
+		run_arm "$c" "$dir" "$variant" fresh "$fresh" "$tree" "$cgo" "${tkflags[@]}"
+		rm -rf "$fresh"
+		inventory "$c" "$dir" "$variant" "$tree" "$cgo" "${goflags[@]}"
+	done
+	rm -f "$W/bin/$slug.$variant.test"
+	: >"$W/done/$slug.$variant"
+	store_program "$slug" "$variant"
+	say "done $dir $variant"
+}
+
+# stored_name: the name of a program's archive. A variant holds : + and , which an object name may
+# not, and which tar reads as a remote host in an archive's name.
+stored_name() { printf '%s.%s.tar.gz' "$1" "$2" | tr ':+,' '___'; }
+
+# store_program: put this program's whole result where a dead pod cannot take it with it: every
+# file that compare.py reads, the traces and the exit statuses among them. A program that could not
+# be stored is named, and the shard then ends nonzero.
+store_program() {
+	local slug=$1 variant=$2 name tar c files=()
+	[ -n "${RT_STORE:-}" ] && [ -x "${RT_STORE:-}" ] || return 0
+	name=$(stored_name "$slug" "$variant")
+	tar=$W/logs/$name
+	# An unmatched pattern must disappear, not stay as a literal name: tar would then fail on a
+	# file that does not exist and a finished program would be reported as one that was not stored.
+	local had_nullglob=0
+	shopt -q nullglob && had_nullglob=1
+	shopt -s nullglob
+	files=("done/$slug.$variant")
+	for c in "${COMMITS[@]}"; do
+		files+=("$W/results/$c/$slug.$variant".* "$W/inventory/$c/$slug.$variant".* "$W/meta/$c.$slug.$variant".* "$W/meta/$c".changed-*)
+	done
+	((had_nullglob)) || shopt -u nullglob
+	if ((${#files[@]} < 2)); then
+		say "NOT STORED: $slug $variant: it wrote no file to store"
+		echo "$slug $variant" >>"$W/logs/not-stored-$shard"
+		return 0
+	fi
+	if (cd "$W" && tar --force-local -czf "$tar" "${files[@]#"$W"/}") && "$RT_STORE" put "$tar" "$name"; then
+		rm -f "$tar"
+	else
+		say "NOT STORED: $slug $variant"
+		echo "$slug $variant" >>"$W/logs/not-stored-$shard"
+	fi
+}
+
+# restore_program: take back what an earlier Job of this ref and shard stored. True only where the
+# archive holds the program's done mark.
+restore_program() {
+	local slug=$1 variant=$2 name tar
+	[ -n "${RT_STORE:-}" ] && [ -x "${RT_STORE:-}" ] || return 1
+	name=$(stored_name "$slug" "$variant")
+	tar=$W/logs/$name
+	"$RT_STORE" get "$name" "$tar" >/dev/null 2>&1 && tar --force-local -xzf "$tar" -C "$W"
+	rm -f "$tar"
+	[ -f "$W/done/$slug.$variant" ]
+}
+
+# ---------------------------------------------------------------- the shard
+pending=()
+index=0
+for row in "${ROWS[@]}"; do
+	dir=${row%%$'\t'*}
+	variant=${row#*$'\t'}
+	if ((index % shards == shard)); then
+		if [ -f "$W/done/$(slug_of "$dir").$variant" ]; then
+			say "already done, skipping: $dir $variant"
+		elif restore_program "$(slug_of "$dir")" "$variant"; then
+			say "restored from an earlier Job, skipping: $dir $variant"
+		else
+			pending+=("$row")
+		fi
+	fi
+	index=$((index + 1))
+done
+say "this shard holds ${#pending[@]} program(s) still to run"
+if ((${#pending[@]} == 0)); then
+	say "the shard enumerated no program to run: either every one is done or the shard is empty"
+fi
+
+running=0
+for row in "${pending[@]}"; do
+	dir=${row%%$'\t'*}
+	variant=${row#*$'\t'}
+	one_program "$dir" "$variant" &
+	running=$((running + 1))
+	if ((running % JOBS == 0)); then wait; fi
+done
+wait
+
+failed=0
+for row in "${pending[@]}"; do
+	dir=${row%%$'\t'*}
+	variant=${row#*$'\t'}
+	[ -f "$W/done/$(slug_of "$dir").$variant" ] || { say "NOT DONE: $dir $variant"; failed=$((failed + 1)); }
+done
+unstored=0
+[ ! -f "$W/logs/not-stored-$shard" ] || unstored=$(wc -l <"$W/logs/not-stored-$shard")
+say "shard $shard: ${#pending[@]} program(s) attempted, $failed not finished, $unstored not stored"
+exit $((failed > 0 || unstored > 0))

@@ -1,0 +1,10 @@
+f2129c8d5a47abdca7008ca3f919157ad9c0ad33	-	-	changes Go packages: packages/envoy/internal/dispatch/store
+91fc06795e922adecf7af82c96afa1c066fe5e2a	body-only	-	bodies changed: packages/envoy/internal/dispatch/push/deliveries.go:(*Sender).confirm packages/envoy/internal/dispatch/push/sender_test.go:TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush
+d49c115a83bee47935e7a98219964b4701a358b6	-	type-change	types changed: Case
+45736edbaa3e53bfe1e5e3fa526a73a0d5b505a7	-	-	changes Go packages: packages/envoy/cmd/dispatch
+8b32ef72e3269078bc1406bae8e975e030ae17ad	-	type-change	types changed: templateLadder
+bec651f1eb13a4499c4145856bbf4f27db678ef9	-	type-change	types changed: CIRecorder Case Publisher endedBody hubDialer invalidFileError note recordedTransport refusingRecorder testDatabase
+39ea9d3668e9c8d0b9e4feb621363d3bd65f56dc	-	type-change	types changed: counts issueReferenceCounts issueReferencesQuery item referenceDisclosureRow
+5642750f9ce7a0e3aa77277f7024b2687357fdd9	-	-	changes Go packages: packages/envoy/internal/dispatch/api
+babc6c8de7678430012393a9f571f031cda0a054	-	-	changes Go packages: packages/envoy/cmd/dispatch-migrate packages/envoy/internal/dispatch/store
+654d336ea9a8a1ca060884d9961a40ad6aa17d5e	-	-	changes Go packages: packages/envoy/internal/dispatch/api

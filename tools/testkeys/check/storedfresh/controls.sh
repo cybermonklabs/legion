@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# The negative controls that c-stored-equals-fresh names, run before the result they guard:
+#
+#   c1  a changed tool that takes an old summary as current and uses it gives another key and fails
+#   c2  a tool that refuses the old summary and computes the right key does not fail for that
+#   c3  a fresh run that reads a planted stored summary fails, also when its keys are equal
+#   c4  one test's key removed from both outputs makes the result incomplete, keys still equal
+#   c5  the record of the reads of one run removed makes the result incomplete
+#
+# c1 and c2 are two builds of the tool that differ in one line, each run over two commits in a row
+# with the store kept. c3, c4 and c5 work on copies of c2's files, so the run itself is never
+# changed. Each control says whether it fired; a control that does not fire fails this script, and
+# so does c2 if it reports the difference that only c1 may report.
+#
+#   tools/testkeys/check/storedfresh/controls.sh <older commit> <newer commit> <program dir> <variant>
+#
+# Environment: SF_CONTROLS_OUT (default $TMPDIR/storedfresh-controls: in a build Job /work itself is
+# root's and the command runs as uid 1000, so the controls write under TMPDIR, /work/tmp there).
+set -uo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$here/../../../.." && pwd)
+older=${1:?usage: controls.sh <older> <newer> <program dir> <variant>}
+newer=${2:?usage: controls.sh <older> <newer> <program dir> <variant>}
+program=${3:?usage: controls.sh <older> <newer> <program dir> <variant>}
+variant=${4:-plain}
+
+D=${SF_CONTROLS_OUT:-${TMPDIR:-/tmp}/storedfresh-controls}
+mkdir -p "$D" || { echo "FATAL: cannot make $D; give SF_CONTROLS_OUT a directory this user can write" >&2; exit 70; }
+exec > >(tee -a "$D/controls.log") 2>&1
+say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+slug=$(echo "${program#./}" | tr '/' '_')
+
+printf '%s\n%s\n' "$older" "$newer" >"$D/commits.txt"
+printf '%s\t%s\n' "$program" "$variant" >"$D/programs.tsv"
+say "controls over $older -> $newer, program $program $variant"
+say "the tool's commit: $(git -C "$root" rev-parse HEAD)"
+
+fired=0
+missed=0
+fire() { # NAME CONDITION-TEXT  (reads the test's own exit)
+	if [ "$2" = 0 ]; then
+		say "CONTROL $1 FIRED: $3"
+		fired=$((fired + 1))
+	else
+		say "CONTROL $1 DID NOT FIRE: $3"
+		missed=$((missed + 1))
+	fi
+}
+
+# ------------------------------------------------------------------ the two builds of the tool
+# Each build is of a whole copy of tools/, so build-traced-testkeys.sh, which reads the tree it sits
+# in, builds that copy and no other. The two copies differ in one line of internal/keys/load.go:
+# lookUp's store key holds st.inputs, the hash of the package's own files and settings. With
+# st.pkg.ID in its place the key no longer moves when the package changes, so the run takes the
+# summary an earlier commit wrote as the current one.
+build_tool() { # name sed-expression
+	# Two statements: bash expands every word of one `local` before it assigns any of them, so a
+	# second name on the same line reads the first as unset, and `set -u` ends the run there.
+	local name=$1 expr=$2
+	local copy=$D/$name-tools
+	if [ -x "$D/$name/testkeys-traced" ]; then
+		say "$name: already built"
+		return 0
+	fi
+	rm -rf "$copy"
+	cp -a "$root/tools" "$copy" || return 1
+	if [ -n "$expr" ]; then
+		local before after
+		before=$(grep -c 'r.e.Analyser, r.variant, st.inputs' "$copy/testkeys/internal/keys/load.go")
+		[ "$before" = 1 ] || { say "FATAL: lookUp's key line appears $before time(s) in load.go, not once"; return 1; }
+		sed -i "$expr" "$copy/testkeys/internal/keys/load.go" || return 1
+		after=$(grep -c 'r.e.Analyser, r.variant, st.pkg.ID' "$copy/testkeys/internal/keys/load.go")
+		[ "$after" = 1 ] || { say "FATAL: the mutation did not apply"; return 1; }
+		say "$name: the one changed line"
+		diff -u "$root/tools/testkeys/internal/keys/load.go" "$copy/testkeys/internal/keys/load.go" | sed -n '1,20p'
+	else
+		diff -r -q "$root/tools/testkeys/internal/keys" "$copy/testkeys/internal/keys" &&
+			say "$name: the copy of internal/keys is identical to the head's"
+	fi
+	# build-traced-testkeys.sh names the commit of the tree it builds, so the copy needs a HEAD.
+	(cd "$copy" && git init -q . && git -c user.email=controls@legion -c user.name=controls commit -q --allow-empty -m "the copy the control builds") >/dev/null 2>&1 || true
+	# Both builds share one patched Go toolchain under $D/traced: the script keeps the patched copy
+	# when the Go version, the source toolchain and the patch are the same, and they are, since the
+	# two tool copies differ in one line of testkeys and in nothing of the toolchain. Patching the
+	# toolchain twice is the longest step of these controls and buys nothing.
+	mkdir -p "$D/$name"
+	"$copy/testkeys/check/trace/build-traced-testkeys.sh" "$D/traced" >"$D/$name.build.out" 2>&1 ||
+		{ say "FATAL: cannot build $name"; tail -n 20 "$D/$name.build.out"; return 1; }
+	mv "$D/traced/testkeys-traced" "$D/$name/testkeys-traced" ||
+		{ say "FATAL: $name built no binary"; return 1; }
+	say "$name: built $D/$name/testkeys-traced ($(sha256sum "$D/$name/testkeys-traced" | cut -c1-12))"
+}
+build_tool control "" || exit 70
+build_tool mutant 's#r.e.Analyser, r.variant, st.inputs#r.e.Analyser, r.variant, st.pkg.ID#' || exit 70
+
+judge() { # workdir
+	python3 "$here/compare.py" "$1" "$D/commits.txt" "$D/programs.tsv" 2>&1
+}
+
+# ------------------------------------------------------------------ c2 first: the tool that refuses
+say "######## c2: a tool that refuses the old summary and computes the right key"
+if [ ! -f "$D/c2/done/$slug.$variant" ]; then
+	SF_OUT=$D/c2 SF_BIN=$D/control/testkeys-traced SF_COMMITS=$D/commits.txt SF_PROGRAMS=$D/programs.tsv SF_JOBS=1 \
+		"$here/run.sh" 0 1 >"$D/c2.run.out" 2>&1
+	say "c2 run exit $?; tail:"
+	tail -n 5 "$D/c2.run.out"
+fi
+judge "$D/c2" >"$D/c2.verdict"
+sed -n '1,40p' "$D/c2.verdict"
+grep -q 'key(s) differ' "$D/c2.verdict"
+c2_differ=$?
+# These patterns must be the judge's own words. A pattern that matches nothing it can print makes
+# c2 "stay quiet" whatever happens, so each is checked against the judge's source first.
+violation='(type-checked|analysed) [0-9]+ package\(s\)( or directory\(ies\))? outside|read [0-9]+ stored record\(s\)'
+for pattern in 'key\(s\) differ' "$violation"; do
+	grep -qE "$pattern" <(grep -oE '"[^"]*(differ|outside|stored record)[^"]*"' "$here/compare.py" | tr -d '"' | sed 's/%d/0/g; s/%s//g') ||
+		{ say "FATAL: no line compare.py can print matches /$pattern/, so c2 could not fail"; exit 70; }
+done
+grep -qE "$violation" "$D/c2.verdict"
+c2_violation=$?
+if [ $c2_differ -ne 0 ] && [ $c2_violation -ne 0 ]; then
+	say "CONTROL c2 STAYED QUIET, as it must: no key difference and no analysis or store violation"
+	fired=$((fired + 1))
+else
+	say "CONTROL c2 FAILED: the unchanged tool reported the difference that only c1 may report"
+	missed=$((missed + 1))
+fi
+
+# ------------------------------------------------------------------ c1: the tool that takes it
+say "######## c1: a changed tool that takes an old summary as current and uses it"
+if [ ! -f "$D/c1/done/$slug.$variant" ]; then
+	SF_OUT=$D/c1 SF_BIN=$D/mutant/testkeys-traced SF_COMMITS=$D/commits.txt SF_PROGRAMS=$D/programs.tsv SF_JOBS=1 \
+		"$here/run.sh" 0 1 >"$D/c1.run.out" 2>&1
+	say "c1 run exit $?; tail:"
+	tail -n 5 "$D/c1.run.out"
+fi
+judge "$D/c1" >"$D/c1.verdict"
+sed -n '1,40p' "$D/c1.verdict"
+grep -E "^FAIL +$newer" "$D/c1.verdict" | grep -q 'key(s) differ'
+fire c1 $? "the changed tool gives another key at $newer and the row fails"
+
+# ------------------------------------------------------------------ c3: a planted stored summary
+say "######## c3: a read-nothing run that reads a planted stored summary"
+rm -rf "$D/c3"
+mkdir -p "$D/c3/plant"
+cp -a "$D/c2/." "$D/c3/" 2>/dev/null
+rm -rf "$D/c3/stores" "$D/c3/trees" "$D/c3/traced"
+record=$(find "$D/c2/stores/$slug.$variant" -type f | while read -r f; do
+	if gzip -dc "$f" 2>/dev/null | head -c 200 | grep -q '"shape"'; then echo "$f"; break; fi
+done)
+if [ -z "$record" ]; then
+	say "CONTROL c3 COULD NOT RUN: the kept store holds no package summary to plant"
+	missed=$((missed + 1))
+else
+	say "the record planted: $record"
+	mkdir -p "$D/c3/plant/$(basename "$(dirname "$record")")"
+	cp "$record" "$D/c3/plant/$(basename "$(dirname "$record")")/"
+	say "read back from the planted store before the run that must not use it (first 200 bytes, decoded):"
+	gzip -dc "$D/c3/plant/$(basename "$(dirname "$record")")/$(basename "$record")" | head -c 200 | tr -d '\000'
+	echo
+	out=$D/c3/results/$newer/$slug.$variant.fresh
+	: >"$out.trace"
+	echo "$D/c3/plant" >"$out.store"
+	TESTKEYS_TRACE=$out.trace BUILD_WORKSPACE_DIRECTORY=$D/c2/trees/$newer LEGION_PLATFORM=stored-equals-fresh \
+		CGO_ENABLED=0 GOFLAGS= "$D/control/testkeys-traced" keys -store "$D/c3/plant" \
+		-analysed "$out.analysed" "$program" >"$out.keys" 2>"$out.log"
+	echo "$?" >"$out.status"
+	say "the planted run's own count: $(grep -o '[0-9]* summaries read from the store' "$out.log" || echo unknown)"
+	judge "$D/c3" >"$D/c3.verdict"
+	sed -n '1,40p' "$D/c3.verdict"
+	grep -E "^FAIL +$newer" "$D/c3.verdict" | grep -q 'read-nothing run read [0-9]* stored record'
+	fire c3 $? "the read-nothing run read the planted summary and the row fails"
+	if grep -E "^FAIL +$newer" "$D/c3.verdict" | grep -q 'key(s) differ'; then
+		say "note: c3's keys also differ, so this control did not show the keys-equal case"
+	else
+		say "c3's two key sets are equal, and the row fails all the same, as the check requires"
+	fi
+fi
+
+# ------------------------------------------------------------------ c4: one key removed from both
+say "######## c4: one test's key removed from both outputs"
+rm -rf "$D/c4"
+mkdir -p "$D/c4"
+cp -a "$D/c2/." "$D/c4/" 2>/dev/null
+rm -rf "$D/c4/stores" "$D/c4/trees" "$D/c4/traced"
+victim=$(cut -f1 "$D/c4/results/$newer/$slug.$variant.kept.keys" | grep -v '^group' | grep -v '/' | head -n 1)
+if [ -z "$victim" ]; then
+	say "CONTROL c4 COULD NOT RUN: the kept run printed no key to remove"
+	missed=$((missed + 1))
+else
+	say "removed from both outputs: $victim"
+	for arm in kept fresh; do
+		grep -v "^$victim	" "$D/c4/results/$newer/$slug.$variant.$arm.keys" >"$D/c4/x" &&
+			mv "$D/c4/x" "$D/c4/results/$newer/$slug.$variant.$arm.keys"
+	done
+	judge "$D/c4" >"$D/c4.verdict"
+	sed -n '1,40p' "$D/c4.verdict"
+	grep -E "^INCOMPLETE +$newer" "$D/c4.verdict" | grep -q 'lacks [0-9]* expected key'
+	fire c4 $? "the row is incomplete, although the two sets of keys are equal"
+fi
+
+# ------------------------------------------------------------------ c5: one run's trace removed
+say "######## c5: the record of the reads of one run removed"
+rm -rf "$D/c5"
+mkdir -p "$D/c5"
+cp -a "$D/c2/." "$D/c5/" 2>/dev/null
+rm -rf "$D/c5/stores" "$D/c5/trees" "$D/c5/traced"
+rm -f "$D/c5/results/$newer/$slug.$variant.kept.trace"
+say "removed: results/$newer/$slug.$variant.kept.trace"
+judge "$D/c5" >"$D/c5.verdict"
+sed -n '1,40p' "$D/c5.verdict"
+grep -E "^INCOMPLETE +$newer" "$D/c5.verdict" | grep -q 'a run has no trace'
+fire c5 $? "the row is incomplete, although the two sets of keys are equal"
+
+say "controls: $fired fired or stayed quiet as required, $missed did not"
+exit $((missed > 0))
