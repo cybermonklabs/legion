@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -115,7 +115,33 @@ func (s *session) writeEvent(ev event.Event) error {
- // write of a result can return an earlier result's seq.
+@@ -109,7 +109,33 @@ func (s *session) writeEvent(ev event.Event) error {
+ 
  func (s *session) commit(evs ...event.Event) (int64, error) {
  	ev := evs[0]
 -	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, evs...)

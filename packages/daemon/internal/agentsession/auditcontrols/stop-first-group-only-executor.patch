@@ -1,16 +1,16 @@
 diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packages/daemon/internal/agentsession/executor/executor.go
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -189,6 +189,8 @@ type Executor struct {
+@@ -184,6 +184,8 @@ type Executor struct {
  	mu               sync.Mutex
  	sessions         map[uuid.UUID]*session
  	watching         map[callKey]bool
 +	killedMu sync.Mutex
 +	killed   map[uuid.UUID]bool
- 	activeNamespaces map[callKey]toolwrap.Record // survives the loss of this executor's record directory
+ 	activeNamespaces map[callKey]toolwrap.Record
  	lostErr          error
  }
-@@ -859,6 +861,16 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
+@@ -837,6 +839,16 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
  	if k.All {
  		return e.stopScopes(k.Session)
  	}

@@ -1,8 +1,11 @@
 --- a/packages/daemon/internal/agentsession/gateway/admission.go
 +++ b/packages/daemon/internal/agentsession/gateway/admission.go
-@@ -18,4 +18,4 @@
+@@ -16,7 +16,7 @@ import (
+ )
+ 
  func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Input, opts sessionlog.AppendOpts) (int64, bool, error) {
 -	if c.g.checkPromptSize {
 +	if false && c.g.checkPromptSize {
  		if err := c.g.promptSize(ctx, sid, in); err != nil {
- 			// A replay still gets its committed sequence. The log invokes this check only
+ 			opts.ValidateInput = func() error { return err }
+ 		}

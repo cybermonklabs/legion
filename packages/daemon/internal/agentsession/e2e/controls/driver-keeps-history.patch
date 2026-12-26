@@ -7,9 +7,9 @@
 +var kept []*session
 +
  type session struct {
- 	d     *Driver
- 	entry *entry
-@@ -246,6 +248,7 @@ func (s *session) runHeld(run context.Context) (err error) {
+ 	d          *Driver
+ 	entry      *entry
+@@ -216,6 +218,7 @@ func (s *session) runHeld(run context.Context) (err error) {
  		}
  		if s.idle() {
  			if d.leave(e, s.fed) {

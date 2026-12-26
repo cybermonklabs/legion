@@ -1,14 +1,14 @@
 --- a/packages/daemon/internal/agentsession/driver/driver.go
 +++ b/packages/daemon/internal/agentsession/driver/driver.go
-@@ -223,6 +223,7 @@ type Driver struct {
+@@ -196,6 +196,7 @@ type Driver struct {
  
  	mu       sync.Mutex
  	sessions map[uuid.UUID]*entry
 +	seen     map[uuid.UUID]struct{}
- 	// memory reserves memory for each session in sessions; window is the largest context
- 	// window the deployment names, which a session is reserved for until its routes are known.
- 	memory memoryAdmission
-@@ -369,6 +370,10 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
+ 	memory   memoryAdmission
+ 	window   int
+ 	left     map[uuid.UUID]int64
+@@ -326,6 +327,10 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
  	}
  	d.mu.Lock()
  	defer d.mu.Unlock()
@@ -29,7 +29,7 @@
  	cancel     context.CancelFunc
  	cancelled  atomic.Bool
  }
-@@ -113,6 +114,13 @@ func (s *session) callModel(e core.CallModel) error {
+@@ -106,6 +107,13 @@ func (s *session) callModel(e core.CallModel) error {
  	firstReq = configure(firstReq, firstRoute)
  	ctx, cancel := context.WithCancel(s.ctx())
  	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
