@@ -232,9 +232,7 @@
 ["TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow"]	120
 ["TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline"]	120
 ["TestAHeldProductionLookRechecksBeforeItsBound"]	120
-["TestAHeldRefreshNoticeWaitsForAnActiveRootWithoutAQueuedArchitectStart"]	120
 ["TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered"]	120
-["TestAHeldStalePluginRefreshKeepsOneNoticeForItsIssueAcrossRestart"]	120
 ["TestAHeldTaskIsNotToldItsPullRequestIsMissing"]	120
 ["TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent"]	120
 ["TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed"]	120
