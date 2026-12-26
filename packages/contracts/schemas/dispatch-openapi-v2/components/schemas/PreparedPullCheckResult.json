@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "pull": {
+      "$ref": "#/components/schemas/PreparedPull"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "type": "object"
+}

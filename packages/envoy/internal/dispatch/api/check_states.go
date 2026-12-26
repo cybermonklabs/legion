@@ -62,6 +62,7 @@ type checkStatesSettler struct {
 	currentHeadExpiry bool
 	dispatch          cievents.DispatchChecks
 	heads             *delivery.Attributor
+	taskGate          *GateReader
 	leases            duty.Leases
 	schedule          checkStatesSchedule
 	hooks             checkStatesHooks
@@ -112,6 +113,9 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 		stagedCI: deps.StagedCI, legacyCI: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
 		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
+	}
+	if deps.GitHub != nil {
+		settler.taskGate = NewGateReader(deps, deps.ConflictWorker)
 	}
 	if deps.Store != nil {
 		settler.pool = deps.Store.Pool
@@ -409,6 +413,12 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		computed, err := c.compute(ctx, issue)
 		if err != nil {
 			return false, err
+		}
+		if c.taskGate != nil && len(marks) != 0 {
+			if err := c.taskGate.settleJoinedTaskMerges(ctx, issue); err != nil {
+				slog.Warn("dispatch: settle joined task evidence", "issue", issue, "error", err)
+				computed.retry = true
+			}
 		}
 		computed.basisOwed = basisOwed
 		computed.parentBasisOwed = parentBasisOwed
@@ -1111,7 +1121,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		if _, err := tx.Exec(ctx, `
 			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + make_interval(secs => $2), $3)`,
 			issue, c.retryAfter(failures).Seconds(), failures+1); err != nil {
-			return nil, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
+			return nil, fmt.Errorf("leave a mark of %s to retry its evidence reads: %w", issue, err)
 		}
 	}
 	if !computed.expiresAt.IsZero() {
@@ -1136,6 +1146,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			})
 			if err != nil {
 				return nil, err
+			}
+			if len(changed) != 0 && hasJoinedMerge(workflow) {
+				if _, err := tx.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
+					return nil, err
+				}
 			}
 			if len(events) == 0 {
 				for _, task := range changed {
