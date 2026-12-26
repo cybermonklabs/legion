@@ -1079,7 +1079,9 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
       anchor: { artifact: artifact.id, occurrence: 1, quote: "brown" },
       kind: "comment",
     });
-    expect(compose?.open?.anchor.mark_id).toBeUndefined();
+    const cancelledAnchor = compose?.open?.anchor;
+    if (cancelledAnchor === undefined) throw new Error("expected an open anchored compose");
+    expect(cancelledAnchor.mark_id).toBeUndefined();
     act(() => margin.current?.cancelCompose(artifact.id, compose?.seq ?? -1));
     await expect(cancelled).rejects.toThrow("composer closed");
     expect(removed).toEqual([]);
