@@ -9,7 +9,7 @@
  * so a recording of the Inbox's reads answers it
  */
 
-import { expectDesignAudits } from "./design-audits";
+import { designFindings, expectDesignAudits } from "./design-audits";
 import { nextFrames } from "./frames";
 import {
   boxOf,
@@ -1091,11 +1091,27 @@ async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<
   await page.setViewportSize({ height: HEIGHT, width });
   await page.goto(`/?item=${scene.asks[0]}`);
   const head = page.locator("[data-inbox-head]");
-  await expect(
-    head.getByRole("button", { exact: true, name: "More" }).locator("svg")
-  ).toBeVisible();
+  const more = head.getByRole("button", { exact: true, name: "More" });
+  await expect(more.locator("svg")).toBeVisible();
   await expect(page.getByTestId("inbox-pane-divider")).toBeVisible();
   await nextFrames(page);
+  if (width === 1440) {
+    const fault = await more.evaluateHandle((button) => {
+      const style = document.createElement("style");
+      style.textContent = '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
+      button.ownerDocument.head.append(style);
+      return style;
+    });
+    try {
+      expect(await designFindings(page, HEAD_AND_LAYOUTS, "controls")).toEqual([
+        expect.stringContaining("40 px, not 28 px"),
+      ]);
+    } finally {
+      await fault.evaluate((style) => style.remove());
+      await fault.dispose();
+    }
+    await nextFrames(page);
+  }
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts");
 }
 
@@ -1115,7 +1131,7 @@ async function auditsOnPhone(page: Page): Promise<void> {
 // SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, an item opened and
 // widened, two audited loads, two windows of row 8, six pages of row 9, the card read at seven
 // widths twice and at two divider places, and five hovered widths.
-test("with a mouse: two layouts, no empty band, the divider's limits, row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card @pr", async ({
+test("with a mouse: two layouts, no empty band, the divider's limits, row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card, including design audits @pr", async ({
   page,
   scene,
 }, testInfo) => {
@@ -1165,7 +1181,7 @@ test.describe("with touch", () => {
 });
 
 // SLOW(>=2s): the card read at seven widths twice, and one audited load of the list.
-test("on a phone: c-fixes rows 9 and 10 of the card, and row 7 with a finger at 390 px @phone @phone-only @pr", async ({
+test("on a phone: card widths and design audits at 390 px @phone @phone-only @pr", async ({
   page,
   scene,
 }) => {

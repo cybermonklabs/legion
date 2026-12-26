@@ -11,7 +11,7 @@ import { chromium } from "@playwright/test";
 import { nextFrames, settledScrollTop } from "./frames";
 import { boxOf, HEIGHT, openInbox, seedQuestions } from "./inbox-layout-widths";
 import { inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
-import { seedCommentThread } from "./inbox-threads";
+import { replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
@@ -205,13 +205,10 @@ function wideQuestion(name: string): string {
   ].join("\n\n");
 }
 
-/** The windows the swipe row reads: a phone's screen, and the phone layout at its widest, 2 px
- *  below the split width, with touch on. `gesture` is the window whose swipes the browser itself
- *  answered with its overscroll back gesture: it runs in the full Chromium, since the headless
- *  shell makes no such gesture and would read a page that still had the fault as a pass. */
+// The headless Chromium shell cannot exercise the browser's own overscroll back gesture.
 const SWIPE_WINDOWS = [
-  { gesture: false, height: 844, width: 390 },
-  { gesture: true, height: 768, width: PHONE_LAYOUT_WIDTH },
+  { height: 844, width: 390 },
+  { height: 768, width: SPLIT_WIDTH - 2 },
 ] as const;
 
 /** Swipes one finger `way` across the middle of the opened item, from one side to the other. */
@@ -230,23 +227,29 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // a scroll down opens no other item; and a pan inside a code block or a table scrolls that block.
 // SLOW(>=2s): five questions and two threads seeded, then two windows, each swiped through four
 // times, stepped with Previous and Next, scrolled with a thumb and panned inside two blocks.
-test("a swipe opens the next or the previous item @phone", async ({ baseURL, browser }) => {
+test("a swipe opens the next or the previous item @phone", async ({ baseURL }) => {
   test.slow();
   const names = ["eastern", "northern", "western", "southern", "coastal"];
   const { asks, firstIssue } = await seedQuestions(names.length, (index) =>
     wideQuestion(names[index] ?? "")
   );
+  const replyIds: string[] = [];
   for (const [index, root] of [
     "The mirror's window moved an hour later last night, and nobody said why.",
     "The replica waited three hours after the drain, against the two the cap allows.",
   ].entries()) {
-    await seedCommentThread(firstIssue, `${root} (${index + 1})`, "The window moves back tonight.");
+    const thread = await seedCommentThread(
+      firstIssue,
+      `${root} (${index + 1})`,
+      "The window moves back tonight."
+    );
+    replyIds.push(replyRowId(thread));
   }
   const wide = asks[2] ?? "";
   for (const size of SWIPE_WINDOWS) {
     const named = `${size.width}x${size.height}`;
-    const own = size.gesture ? await chromium.launch({ channel: "chromium" }) : undefined;
-    const context = await (own ?? browser).newContext({
+    const own = await chromium.launch({ channel: "chromium" });
+    const context = await own.newContext({
       baseURL,
       hasTouch: true,
       viewport: { height: size.height, width: size.width },
@@ -271,15 +274,14 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL, bro
           id
         );
       };
-      /** Swipes `way` and reads every navigation of the main frame it made: one, to `id`. */
-      const swipeTo = async (way: "left" | "right", what: string, id: string) => {
+      const moveTo = async (move: () => Promise<void>, what: string, id: string) => {
         const addresses: string[] = [];
         const record = (frame: { url: () => string }) => {
           if (frame === page.mainFrame()) addresses.push(frame.url());
         };
         page.on("framenavigated", record);
         try {
-          await swipeItem(page, way);
+          await move();
           await page.waitForLoadState("domcontentloaded");
           await nextFrames(page);
           await opened(what, id);
@@ -292,6 +294,8 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL, bro
           `${named}: ${what}, in one navigation and no other: ${JSON.stringify(addresses)}`
         ).toEqual([id]);
       };
+      const swipeTo = (way: "left" | "right", what: string, id: string) =>
+        moveTo(() => swipeItem(page, way), what, id);
 
       await page.goto(`/?item=${third}`);
       await opened("the third item is open", third);
@@ -305,6 +309,33 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL, bro
       await opened("Next opens the item a swipe to the left opens", fourth);
       await strip.getByRole("button", { exact: true, name: "Previous item" }).click();
       await opened("Previous opens the item a swipe to the right opens", third);
+
+      await page.goto("/");
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
+      const order = await drawnIds(page);
+      const [firstReply, secondReply] = order.filter((id) => replyIds.includes(id));
+      if (firstReply === undefined || secondReply === undefined) {
+        throw new Error(`${named}: the default list did not draw both seeded replies`);
+      }
+      expect(order.indexOf(secondReply), `${named}: the seeded replies are adjacent`).toBe(
+        order.indexOf(firstReply) + 1
+      );
+      const openReply = async (id: string) => {
+        await page.goto(`/?${new URLSearchParams({ item: id })}`);
+        await opened("the seeded reply is open", id);
+      };
+      await openReply(firstReply);
+      const firstAddress = page.url();
+      await openReply(secondReply);
+      await swipeTo("right", "one right swipe returns to the first seeded reply", firstReply);
+      await expect(page).toHaveURL(firstAddress);
+      await openReply(secondReply);
+      await moveTo(
+        () => strip.getByRole("button", { exact: true, name: "Previous item" }).click(),
+        "one Previous press returns to the first seeded reply",
+        firstReply
+      );
+      await expect(page).toHaveURL(firstAddress);
 
       // A thumb's scroll down - 320 px up the screen with the 60 px across its arc carries - moves
       // the item and opens nothing.
@@ -360,7 +391,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL, bro
       }
     } finally {
       await context.close();
-      await own?.close();
+      await own.close();
     }
   }
 });

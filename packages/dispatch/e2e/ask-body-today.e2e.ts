@@ -42,7 +42,6 @@ import {
   DONE,
   inboxPane,
   inboxRow,
-  paneScroller,
   pressChangeAnswer,
   readingView,
   selectedRow,
@@ -818,20 +817,33 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(button(approval, "Show diff")).toBeVisible();
 });
 
-async function expectRealOptionDigits(page: Page, row: Locator, card: Locator): Promise<void> {
+async function expectOptionDigits(page: Page, row: Locator, card: Locator): Promise<void> {
   const options = card.locator(OPTION);
   const other = card.getByRole("radio", { exact: true, name: "Other" });
   await expect(options).toHaveCount(2);
-  for (const digit of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+  for (const [index, digit] of ["1", "2"].entries()) {
     await row.focus();
-    await page.keyboard.press(String(digit));
-    await expect(options.nth(digit === 1 ? 0 : 1)).toBeChecked();
+    await page.keyboard.press(digit);
+    await expect(options.nth(index)).toBeChecked();
     await expect(other).not.toBeChecked();
   }
+  await row.focus();
+  await page.keyboard.press("3");
+  await expect(other).toBeChecked();
+  for (const digit of ["4", "5", "6", "7", "8", "9"]) {
+    await row.focus();
+    await page.keyboard.press(digit);
+    await expect(other).toBeChecked();
+    await expect(row).toBeFocused();
+  }
+  await page.keyboard.press("2");
+  await expect(options.nth(1)).toBeChecked();
 }
 
-// SLOW(>=2s): the full issue seed and the live document in the Inbox's reading pane, in the
-test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", async ({ page }) => {
+// SLOW(>=2s): load the block question in the split pane, phone view, and drawer.
+test("in the Inbox digits pick the visible choices and the first Enter reaches the box", async ({
+  page,
+}) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
   await wide(page);
@@ -841,7 +853,7 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   const card = ask(inboxPane(page), data.records.block);
   const field = card.locator(ANSWER);
   await expect(field, "Enter must reach an already visible field").toBeVisible();
-  await expectRealOptionDigits(page, row, card);
+  await expectOptionDigits(page, row, card);
   await row.focus();
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
@@ -856,10 +868,7 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   await page.keyboard.press("Enter");
   await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", data.records.block);
   const opened = ask(readingView(page), data.records.block).locator(ANSWER);
-  await expect(opened, "Enter must reach an already visible field").toBeVisible();
-  await expect(paneScroller(page), "the view's scroller holds the focus").toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(opened).toBeFocused();
+  await expect(opened, "the first Enter opens the question and focuses its answer").toBeFocused();
 
   await wide(page);
   await page.goto("/agents");
@@ -869,7 +878,7 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   const drawerCard = ask(drawerRow, id);
   const drawerField = drawerCard.locator(ANSWER);
   await expect(drawerField, "Enter must reach an already visible field").toBeVisible();
-  await expectRealOptionDigits(page, drawerRow, drawerCard);
+  await expectOptionDigits(page, drawerRow, drawerCard);
   await drawerRow.focus();
   await expect(drawerRow).toBeFocused();
   await page.keyboard.press("Enter");
