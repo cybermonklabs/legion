@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
+import * as ts from "typescript";
 
 import { stripComments } from "../../web/src/__tests__/strip-comments";
 
@@ -11,7 +12,7 @@ const usage =
   "  --dir          the directory whose *.e2e.ts hold the markers (default e2e)";
 
 const markerPattern = /^\s*\/\/\s*SLOW\(>=2s\):\s*(?<reason>.+?)\s*$/u;
-const describePattern = /^(?<indent>\s*)test\.describe[.(]/u;
+const describePattern = /^\s*test\.describe[.(]/u;
 const testPattern = /^\s*test[.(]/u;
 const titlePattern = /^\s*test(?:\.[A-Za-z]+)*\(\s*(?<title>"(?:[^"\\]|\\.)*")/u;
 const aliasPattern = /^\s*const\s+(?<name>\w+)\s*=\s*(?:test\.extend|stubbed)\s*[<(]/u;
@@ -87,11 +88,15 @@ export function reportRows(report: { readonly suites?: readonly ReportSuite[] })
   return rows;
 }
 
-function blockEnd(code: readonly string[], start: number, indent: string): number {
-  for (let index = start + 1; index < code.length; index += 1) {
-    if (code[index] === `${indent}});`) return index + 1;
-  }
-  return code.length;
+function blockEnd(source: ts.SourceFile, start: number): number | undefined {
+  const visit = (node: ts.Node): number | undefined => {
+    if (start < node.pos || start >= node.end) return undefined;
+    if (ts.isCallExpression(node) && node.getStart(source) === start) {
+      return source.getLineAndCharacterOfPosition(node.getEnd() - 1).line + 1;
+    }
+    return ts.forEachChild(node, visit);
+  };
+  return visit(source);
 }
 
 function asTestCall(line: string, aliases: ReadonlySet<string>): string {
@@ -104,6 +109,10 @@ export function markersIn(file: string, source: string): readonly Marker[] {
   if (!lines.some((line) => markerPattern.test(line))) return [];
   const stripped = stripComments(source, file);
   const code = stripped.split("\n");
+  const parsed = ts.createSourceFile(file, source, {
+    jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
+    languageVersion: ts.ScriptTarget.Latest,
+  });
   const aliases = new Set(code.flatMap((line) => aliasPattern.exec(line)?.groups?.name ?? []));
   for (const [, bindings] of stripped.matchAll(pushImportPattern)) {
     for (const binding of bindings.split(",")) {
@@ -119,15 +128,19 @@ export function markersIn(file: string, source: string): readonly Marker[] {
     while (next < code.length && code[next].trim() === "") next += 1;
     if (next >= code.length) continue;
     const call = asTestCall(code[next], aliases);
-    const describe = describePattern.exec(call);
-    if (describe?.groups !== undefined) {
+    if (describePattern.test(call)) {
+      const end = blockEnd(
+        parsed,
+        parsed.getPositionOfLineAndCharacter(next, code[next].search(/\S/u))
+      );
+      if (end === undefined) continue;
       markers.push({
         file,
         kind: "describe",
         line: index + 1,
         reason,
         target: next + 1,
-        targetEnd: blockEnd(code, next, describe.groups.indent),
+        targetEnd: end,
       });
       continue;
     }
@@ -149,7 +162,7 @@ export function markersIn(file: string, source: string): readonly Marker[] {
 
 function covers(marker: Marker, row: Row): boolean {
   if (basename(marker.file) !== basename(row.file)) return false;
-  if (row.line >= marker.target && row.line <= marker.targetEnd) return true;
+  if (row.line > 0) return row.line >= marker.target && row.line <= marker.targetEnd;
   return marker.title !== undefined && marker.title === row.title;
 }
 

@@ -1256,6 +1256,8 @@ At the default threshold, a marker is stale when every row it covers ran below 1
 The checker recognizes direct `test` calls, local aliases from `test.extend` and `stubbed`, and the local named value import of `pushTest` from exactly `./push-rig`, including `as` renames and multiline imports.
 Type-only imports and imports from other sources do not make test aliases.
 A marker covers its test call or describe block, not an adjacent call outside it.
+Describe bounds follow the parsed call expression, including multiline closing syntax.
+A report's positive registration line is authoritative; an equal title never covers another location.
 Use a whole-file report for every file it includes: a filtered report omits rows but still judges all markers in each included file, falsely marking omitted rows stale.
 The deterministic fixtures in `bun run test:harness e2e/tools/check-slow-rows.test.ts`, also owned by `//packages/dispatch:check_slow_rows_test`, prove marker pairing and threshold boundaries, not actual browser speed.
 Judge actual durations with the whole-file browser report; fix missing or stale markers under the browser-row rule rather than suppressing the checker.

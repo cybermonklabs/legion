@@ -200,6 +200,133 @@ describe("check-slow-rows", () => {
     }
   });
 
+  for (const callee of ["test", "pushTest", "deviceTest"]) {
+    test(`ends a split-closure ${callee}.describe marker at its call rather than the outside row`, () => {
+      const source = [
+        "import {",
+        "  type PushRig,",
+        `  pushTest${callee === "deviceTest" ? " as deviceTest" : ""},`,
+        '} from "./push-rig";',
+        "// SLOW(>=2s): Only the inside suite.",
+        `${callee}.describe(`,
+        '  "inside suite",',
+        "  () => {",
+        "    const delimiter = '});';",
+        "    const nested = () => {",
+        "      [delimiter].forEach((value) => {",
+        "        void value;",
+        "      });",
+        "    };",
+        "    /* }",
+        "    ); */",
+        "    nested();",
+        `    ${callee}("inside", async () => {});`,
+        "  }",
+        ");",
+        `${callee}("outside", async () => {});`,
+      ].join("\n");
+
+      const markers = markersIn("push-device.e2e.ts", source);
+      expect(markers).toEqual([
+        {
+          file: "push-device.e2e.ts",
+          kind: "describe",
+          line: 5,
+          reason: "Only the inside suite.",
+          target: 6,
+          targetEnd: 20,
+        },
+      ]);
+
+      const outside = row("push-device.e2e.ts", 21, "outside", 2500);
+      const slowInside = row("push-device.e2e.ts", 18, "inside", 2500);
+      const bothSlow = judge([slowInside, outside], markers, 2000);
+      expect(bothSlow.unmarked).toEqual([outside]);
+      expect(bothSlow.stale).toEqual([]);
+      expect(bothSlow.markersUsed).toBe(1);
+
+      const fastInside = row("push-device.e2e.ts", 18, "inside", 1000);
+      const onlyOutsideSlow = judge([fastInside, outside], markers, 2000);
+      expect(onlyOutsideSlow.unmarked).toEqual([outside]);
+      expect(onlyOutsideSlow.stale).toEqual(markers);
+      expect(onlyOutsideSlow.markersUsed).toBe(0);
+
+      const onlyInsideSlow = judge(
+        [slowInside, row("push-device.e2e.ts", 21, "outside", 1000)],
+        markers,
+        2000
+      );
+      expect(onlyInsideSlow.unmarked).toEqual([]);
+      expect(onlyInsideSlow.stale).toEqual([]);
+      expect(onlyInsideSlow.markersUsed).toBe(1);
+    });
+
+    test(`does not share a ${callee} marker with the same leaf title at another positive location`, () => {
+      const source = [
+        "import {",
+        "  type PushRig,",
+        `  pushTest${callee === "deviceTest" ? " as deviceTest" : ""},`,
+        '} from "./push-rig";',
+        `${callee}.describe("one", () => {`,
+        "  // SLOW(>=2s): Only this row.",
+        `  ${callee}("cleanup", async () => {});`,
+        "});",
+        `${callee}.describe("two", () => {`,
+        `  ${callee}("cleanup", async () => {});`,
+        "});",
+      ].join("\n");
+
+      const markers = markersIn("push-device.e2e.ts", source);
+      expect(markers).toEqual([
+        {
+          file: "push-device.e2e.ts",
+          kind: "test",
+          line: 6,
+          reason: "Only this row.",
+          target: 7,
+          targetEnd: 7,
+          title: "cleanup",
+        },
+      ]);
+
+      const other = row("push-device.e2e.ts", 10, "cleanup", 2500);
+      const slowMarked = row("push-device.e2e.ts", 7, "cleanup", 2500);
+      const bothSlow = judge([slowMarked, other], markers, 2000);
+      expect(bothSlow.unmarked).toEqual([other]);
+      expect(bothSlow.stale).toEqual([]);
+      expect(bothSlow.markersUsed).toBe(1);
+
+      const fastMarked = row("push-device.e2e.ts", 7, "cleanup", 1000);
+      const onlyOtherSlow = judge([fastMarked, other], markers, 2000);
+      expect(onlyOtherSlow.unmarked).toEqual([other]);
+      expect(onlyOtherSlow.stale).toEqual(markers);
+      expect(onlyOtherSlow.markersUsed).toBe(0);
+
+      const onlyMarkedSlow = judge(
+        [slowMarked, row("push-device.e2e.ts", 10, "cleanup", 1000)],
+        markers,
+        2000
+      );
+      expect(onlyMarkedSlow.unmarked).toEqual([]);
+      expect(onlyMarkedSlow.stale).toEqual([]);
+      expect(onlyMarkedSlow.markersUsed).toBe(1);
+    });
+  }
+
+  test("keeps title fallback for a report row without a positive registration line", () => {
+    const markers = markersIn(
+      "missing-line.e2e.ts",
+      [
+        "// SLOW(>=2s): The report omitted this row's location.",
+        'test("missing line", async () => {});',
+      ].join("\n")
+    );
+    const verdict = judge([row("missing-line.e2e.ts", 0, "missing line", 2500)], markers, 2000);
+    expect(verdict.unmarked).toEqual([]);
+    expect(verdict.stale).toEqual([]);
+    expect(verdict.markersUsed).toBe(1);
+  });
+
   test("judges stale boundary at 1499 ms vs 1500 ms and slow threshold at 2000 ms", () => {
     const source = [
       'import { pushTest } from "./push-rig";',

@@ -726,7 +726,7 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
     });
   });
 }
-
+// SLOW(>=2s): The real conversation records a failed mention before it offers Retry.
 test("Mention delivery Retry keeps keyboard focus while retrying", async ({ page }) => {
   const worker = { ...plannerSession, capabilities: ["steer"], session_id: "B", title: "Worker" };
   await setLiveSessions([worker]);
