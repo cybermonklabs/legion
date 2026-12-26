@@ -95,8 +95,15 @@ func TestCodexShellProfilesHideTheRetainedPhaseNewsDirectory(t *testing.T) {
 				t.Fatalf("the native shell configuration allowed the retained receipt directory: %v", args)
 			}
 			config, err := os.ReadFile(configFile)
-			if err != nil || strings.Count(string(config), denied) != 2 {
-				t.Fatalf("the stored worker and side-question profiles did not both deny the receipt directory: %s, %v", config, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, profile := range []string{"legion_shell", "legion_side", "legion_working_copy"} {
+				_, rest, found := strings.Cut(string(config), "[permissions."+profile+"]\n")
+				policy, _, _ := strings.Cut(rest, "\n[")
+				if !found || !strings.Contains(policy, denied) {
+					t.Fatalf("the stored %s profile did not deny the receipt directory: %s", profile, config)
+				}
 			}
 		})
 	}

@@ -4,20 +4,36 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const workingCopyEnv = "LEGION_WORKSPACE"
+
+const (
+	codexCopyRepository = "LEGION_CODEX_WORKING_COPY_REPOSITORY"
+	codexCopyView       = "LEGION_CODEX_WORKING_COPY_VIEW"
+)
 
 func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {
 	var start workspace.WorkingCopyStart
@@ -55,12 +71,31 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			if !ok {
 				return fmt.Errorf("git is not on PATH (%s), and the working copy of %s is made with git", path, start.Branch)
 			}
+			if repository := ws.getenv(codexCopyRepository); repository != "" {
+				start.AuthorizedRepository, err = ghrepo.Parse("authorized Codex repository", repository)
+				if err != nil {
+					return err
+				}
+				origin, err := workspace.GitOriginFrom(ws.lookup)
+				if err != nil {
+					return err
+				}
+				start.AuthorizedOrigin = origin.URL(start.AuthorizedRepository)
+				view := ws.getenv(codexCopyView)
+				if view == "" {
+					return runCodexWorkingCopy(cmd, stdout, ws, start, origin, dir, git)
+				}
+				git = filepath.Join(view, "git")
+			}
 			tools := map[string]string{"git": git, "jj": jj}
 			budget := programbound.Of(&commandBudget)
 			bounded, cancel := context.WithTimeout(cmd.Context(), budget)
 			defer cancel()
 			started := time.Now()
 			run := func(args ...string) (string, error) {
+				if !start.AuthorizedRepository.IsZero() && args[0] == jj {
+					args = slices.Concat(args[:1], []string{"--config=git.executable-path=" + workspace.TOMLString(git)}, args[1:])
+				}
 				return workspace.RunCommand(bounded, procgroup.NoReaper, budget, started, ws.environ, dir, nil, args)
 			}
 			create := func(repo, ref, commit string) (bool, error) {
@@ -102,6 +137,186 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 	command.Flags().StringVar(&start.MergedHead, "merged-head", "", "the final head of that merge's pull request")
 	return command
 }
+
+func runCodexWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProcess, start workspace.WorkingCopyStart, origin workspace.GitOrigin, dir, git string) error {
+	codex := ws.getenv(runtime.CodexBinaryVariable)
+	legion := ws.getenv("LEGION_CODEX_LEGION_BINARY")
+	home := ws.getenv(runtime.CodexHomeVariable)
+	if !filepath.IsAbs(codex) || !filepath.IsAbs(legion) || !filepath.IsAbs(home) {
+		return fmt.Errorf("the managed working copy requires absolute Codex, Legion and Codex home paths")
+	}
+	gitDir, err := workspace.WorkingCopyGitDir(dir)
+	if err != nil {
+		return err
+	}
+	state := filepath.Join(home, runtime.CodexWorkingCopyDirectory)
+	view, err := os.MkdirTemp(state, "git-")
+	if err != nil {
+		return fmt.Errorf("prepare the managed working-copy Git view: %w", err)
+	}
+	defer os.RemoveAll(view)
+	cwd, err := os.MkdirTemp(state, "cwd-")
+	if err != nil {
+		return fmt.Errorf("prepare the managed working-copy sandbox directory: %w", err)
+	}
+	defer os.RemoveAll(cwd)
+	if err := writeCodexWorkingCopyGit(view, gitDir, git, legion, start.AuthorizedOrigin, origin); err != nil {
+		return err
+	}
+	env := slices.DeleteFunc(slices.Clone(ws.environ), func(pair string) bool {
+		return strings.HasPrefix(pair, "GIT_") || strings.HasPrefix(pair, "JJ_CONFIG=")
+	})
+	env = append(env, codexCopyView+"="+view, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "JJ_CONFIG=/dev/null")
+	roots := []string{filepath.Dir(dir), gitDir, filepath.Join(filepath.Dir(gitDir), ".jj")}
+	var entries []string
+	for _, root := range roots {
+		entries = append(entries, workspace.TOMLString(root)+" = true")
+	}
+	args := []string{codex,
+		"--config", "permissions.legion_working_copy.workspace_roots={" + strings.Join(entries, ",") + "}",
+		"sandbox", "--permission-profile", "legion_working_copy", "--",
+		legion, "working-copy", "--branch", start.Branch}
+	if start.From != "" {
+		args = append(args, "--from", start.From)
+	}
+	if start.Base != "" {
+		args = append(args, "--base", start.Base, "--merged-head", start.MergedHead)
+	}
+	budget := programbound.Of(&commandBudget)
+	bounded, cancel := context.WithTimeout(cmd.Context(), budget)
+	defer cancel()
+	child := exec.CommandContext(bounded, args[0], args[1:]...)
+	child.Dir, child.Env = cwd, env
+	child.Stdout, child.Stderr = stdout, cmd.ErrOrStderr()
+	procgroup.Configure(child)
+	if err := procgroup.Run(child, procgroup.NoReaper); err != nil {
+		return fmt.Errorf("run the managed working copy in the Codex sandbox: %w", err)
+	}
+	return nil
+}
+
+func writeCodexWorkingCopyGit(view, gitDir, git, legion, url string, origin workspace.GitOrigin) error {
+	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, gitDir, gitDir)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err := writeCodexWorkingCopyHead(view, gitDir, fd); err != nil {
+		return err
+	}
+	file, err := rolefile.OpenRegular(fd, "config", filepath.Join(gitDir, "config"), unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	raw, err := rolefile.ReadBounded(file, file.Name(), 1<<20)
+	_ = file.Close()
+	if err != nil {
+		return err
+	}
+	header := "[core]\n\trepositoryFormatVersion = 0\n\tbare = true\n"
+	inExtensions := false
+	for line := range strings.Lines(string(raw)) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			inExtensions = strings.EqualFold(line, "[extensions]")
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if inExtensions && ok && strings.EqualFold(strings.TrimSpace(key), "objectFormat") {
+			switch strings.ToLower(strings.Trim(strings.TrimSpace(value), `"`)) {
+			case "sha1":
+			case "sha256":
+				header = "[core]\n\trepositoryFormatVersion = 1\n\tbare = true\n[extensions]\n\tobjectFormat = sha256\n"
+			default:
+				return fmt.Errorf("the shared clone has an unsupported object format")
+			}
+		}
+	}
+	var config strings.Builder
+	config.WriteString(header)
+	fmt.Fprintf(&config, "[remote \"origin\"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\ttagOpt = --no-tags\n",
+		workspace.TOMLString(url))
+	fmt.Fprintf(&config, "[credential \"https://github.com\"]\n\thelper = %s\n\tuseHttpPath = true\n\tinteractive = false\n",
+		workspace.TOMLString("!"+shellprefix.Word(legion)+" git-credential"))
+	if _, ok := origin.CAPair(); ok {
+		fmt.Fprintf(&config, "[http %s]\n\tsslCAInfo = %s\n", workspace.TOMLString(origin.Base+"/"), workspace.TOMLString(origin.CAFile))
+	}
+	if err := os.WriteFile(filepath.Join(view, "config"), []byte(config.String()), 0o600); err != nil {
+		return err
+	}
+	for _, name := range []string{"refs", "packed-refs", "objects", "shallow"} {
+		if err := os.Symlink(filepath.Join(gitDir, name), filepath.Join(view, name)); err != nil {
+			return err
+		}
+	}
+	script := "#!/bin/sh\nreal=" + shellprefix.Word(git) + "\nview=" + shellprefix.Word(view) + "\n" + codexCopyGitScript
+	return os.WriteFile(filepath.Join(view, "git"), []byte(script), 0o700)
+}
+
+func writeCodexWorkingCopyHead(view, gitDir string, fd int) error {
+	path := filepath.Join(gitDir, "HEAD")
+	file, err := rolefile.OpenRegular(fd, "HEAD", path, unix.O_RDONLY, 0)
+	if err != nil {
+		return fmt.Errorf("open the managed working copy's HEAD: %w", err)
+	}
+	defer file.Close()
+	raw, err := rolefile.ReadBounded(file, path, 4096)
+	if err != nil {
+		return fmt.Errorf("read the managed working copy's HEAD: %w", err)
+	}
+	head := strings.TrimSuffix(string(raw), "\n")
+	ref, symbolic := strings.CutPrefix(head, "ref: ")
+	if !(symbolic && validCodexWorkingCopyHeadRef(ref)) && !commitid.Valid(head) {
+		return fmt.Errorf("the shared clone's HEAD must name a Git reference or a detached commit ID")
+	}
+	// Git treats a symlink at HEAD as a ref name, so the private view needs a regular file.
+	return os.WriteFile(filepath.Join(view, "HEAD"), []byte(head+"\n"), 0o600)
+}
+
+func validCodexWorkingCopyHeadRef(ref string) bool {
+	if !strings.HasPrefix(ref, "refs/") || strings.HasSuffix(ref, ".") ||
+		strings.Contains(ref, "..") || strings.Contains(ref, "@{") ||
+		strings.ContainsAny(ref, "~^:?*[\\") ||
+		strings.ContainsFunc(ref, func(r rune) bool { return r <= ' ' || r == '\x7f' }) {
+		return false
+	}
+	for part := range strings.SplitSeq(ref, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+// Jujutsu creates temporary fetch refs in the shared clone. Physical worktree
+// commands use its original Git directory so their pointers survive the view.
+const codexCopyGitScript = `set -eu
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE
+gitdir=
+worktree=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --git-dir=*) gitdir=${1#--git-dir=}; shift ;;
+      --git-dir) gitdir=$2; shift 2 ;;
+      --work-tree=*) worktree=$1; shift ;;
+      -c) case "$2" in core.fsmonitor=false|submodule.recurse=false) shift 2 ;; *) exit 2 ;; esac ;;
+      --no-replace-objects) shift ;;
+      *) break ;;
+    esac
+done
+case "${1-}" in
+    worktree|read-tree)
+      [ -n "$gitdir" ] || exit 2
+      GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" ${worktree:+"$worktree"} -c core.hooksPath=/dev/null \
+        -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
+      ;;
+    ls-remote|remote|rev-parse|for-each-ref|rev-list|cat-file|fetch|push)
+      GIT_ALLOW_PROTOCOL=https exec "$real" --git-dir="$view" -c core.hooksPath=/dev/null \
+        -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
+      ;;
+    *) printf 'Unsupported Git command for the managed working copy: %s\n' "${1-}" >&2; exit 2 ;;
+esac
+`
 
 func makeTaskCopy(bounded context.Context, cmd *cobra.Command, ws workspaceProcess, budget time.Duration, tools map[string]string, dir, branch string) (string, error) {
 	run := ws.runner(budget, tools)

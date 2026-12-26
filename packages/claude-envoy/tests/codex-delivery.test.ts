@@ -255,6 +255,55 @@ describe("createCodexDelivery", () => {
     }
   })
 
+  test("a Dispatch card rendered as text waits on its owned handoff", async () => {
+    const directory = inbox()
+    const owned = {
+      content: "original accepted message",
+      dispatchMessageId: "owned",
+      take: { sessionId: "session/1", messageId: "owned" },
+    }
+    const watching = Promise.withResolvers<void>()
+    const consumed = Promise.withResolvers<void>()
+    const queued: { content: string; key: string | undefined }[] = []
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      resumeManagedHandoff: async (inbox, messageId) =>
+        messageId === owned.dispatchMessageId
+          ? { inbox, entry: "original.json", item: owned, stage: false }
+          : undefined,
+      async managedHandoffTaken(handoff) {
+        expect(handoff.entry).toBe("original.json")
+        watching.resolve()
+        await consumed.promise
+        return true
+      },
+      async queue(item, key) {
+        queued.push({ content: item.content, key })
+      },
+      warn: () => undefined,
+    })
+    try {
+      const replay = delivery.deliver({ content: "fallback rendering", take: owned.take }, "replay")
+      await settledBeforeDeadline("the replay to wait on its original handoff", watching.promise)
+      expect(queued).toEqual([])
+      consumed.resolve()
+      await settledBeforeDeadline("the replay to settle after the original consumption", replay)
+      await delivery.deliver(
+        {
+          content: "unowned card",
+          cardDispatchMessageId: "unowned",
+          take: { sessionId: "session/1", messageId: "unowned" },
+        },
+        "genuine",
+      )
+      expect(queued).toEqual([{ content: "unowned card", key: "genuine" }])
+    } finally {
+      consumed.resolve()
+      await delivery.stop()
+    }
+  })
+
   test("an idle session whose rollout was put back at its path handles no turn twice and takes a line as a new turn", async () => {
     const transcript = join(root, `transcript-${count++}.jsonl`)
     const row = (type: string, turn: string): string =>
