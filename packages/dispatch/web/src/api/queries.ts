@@ -216,6 +216,14 @@ export const handoffsQuery = (key: string) =>
     queryFn: () => api.listHandoffs(key),
   });
 
+export const handoffHistoryQuery = (key: string, limit: number) =>
+  infiniteQueryOptions({
+    queryKey: ["handoffs", key, "history", limit],
+    queryFn: ({ pageParam, signal }) => api.listHandoffHistory(key, pageParam, limit, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.before,
+  });
+
 export const artifactBlocksQuery = (id: string) =>
   queryOptions({
     queryKey: ["artifact", id, "blocks"],
