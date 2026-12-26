@@ -948,8 +948,9 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 	}
 	q := ownWorktreeCodegraphReading(id, result.Output, kept(ownWorktreeCodegraphStatus), kept(ownWorktreeCodegraphRuns))
 	q.Lease, q.Build = kept(ownWorktreeCodegraphLease), kept(ownWorktreeCodegraphBuild)
-	// Each invocation's own logs, named by the process that made them, so an earlier invocation's
-	// build log is still there beside a later invocation's read.
+	// Each invocation's own logs, named by its token, so an invocation keeps its own: a name made
+	// of the generation and the pid is one that two invocations of one process share, and the
+	// second overwrote the first. The map is keyed by the file's name for the same reason.
 	q.Logs = map[string]string{}
 	for _, ran := range q.Runs {
 		name := fmt.Sprintf("codegraph-%s-%s.log", ran.Invocation, ran.Action)
@@ -968,11 +969,14 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 // ownWorktreeCodegraphReading takes what the joiner ran last and how it ended from the agent's
 // output, which holds one short line each, what it found from the status it wrote in the copy, and
 // every invocation of the step from the runs it wrote there: one line as each action starts and one
-// as it ends, named by the generation and pid of the process that made it.
+// as it ends, under the token that invocation gave itself.
 //
-// Two processes can be in the step at once, since the relaunch that makes the joiner ends the
-// replaced process's turn while both wait on the same mark. The invocation whose generation the
-// output names is the judged one; the rest are kept, so a build in a leftover cannot hide.
+// An invocation is not a process. Two processes can be in the step at once, since the relaunch that
+// makes the joiner ends the replaced process's turn while both wait on the same mark; and one
+// process can be in it twice, since the step is asked again whenever an answer did not arrive
+// whole. The last invocation of the generation the output names is the judged one, because that
+// process's last invocation is the answer the stand-in took; every other is kept, so a build in any
+// of them cannot hide.
 func ownWorktreeCodegraphReading(id, output, status, runs string) ownWorktreeCodegraph {
 	q := ownWorktreeCodegraph{Task: id, Exit: -1, BuildExit: -1, Output: output, Status: strings.TrimSpace(status)}
 	order := []string{}
@@ -1273,13 +1277,9 @@ func TestOwnWorktreeCodegraphReachesTheJudgeFromTheStepsOwnWriting(t *testing.T)
 				`"$i" -lt 600`, `"$i" -lt 2`).Replace(ownWorktreeCodegraphStep(tc.builds).command)
 			env := append(os.Environ(), "LEGION_WORKSPACE="+workspace, "PATH="+filepath.Join(workspace, "bin")+":"+os.Getenv("PATH"))
 			if tc.askedTwice {
-				// The same process runs the step, its answer does not arrive whole, and the step is
-				// asked again: one generation, one pid, two invocations.
-				again := exec.Command("/bin/sh", "-c", command)
-				again.Env = append(slices.Clone(env), "LEGION_GENERATION=3")
-				if out, err := again.CombinedOutput(); err != nil {
-					t.Fatalf("the first of the two invocations: %v\n%s", err, out)
-				}
+				// One shell runs the step twice, as a process asked again does: both invocations
+				// share a generation and a pid, which is the shape the run at 0b4bf5af recorded.
+				command += "\n" + command
 			}
 			if tc.leftover {
 				// The replaced process runs the step first, under the generation it was launched
