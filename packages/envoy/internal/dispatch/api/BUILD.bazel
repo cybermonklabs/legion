@@ -257,7 +257,6 @@ go_test(
         "bun_checkout_lazy",
         "git",
         "postgresql",
-        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/agentloop",
