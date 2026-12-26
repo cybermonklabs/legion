@@ -30,18 +30,32 @@ type taskGateResult struct {
 
 func taskMergeProducer(w *workflowstore.TaskWorkflow, repo string, number int) *workflowstore.TaskAttempt {
 	var producer *workflowstore.TaskAttempt
+	var separatelyMerges bool
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
-		if slot == nil || slot.Serves != nil || w.TaskResultAttempt(slot) != a || a.Definition.Checking() && a.Definition.Merges == nil {
+		if slot == nil || slot.Serves != nil || w.TaskResultAttempt(slot) != a {
 			continue
 		}
-		if pull := a.ResultPullRequest(); pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repo) {
-			if producer != nil {
-				return nil
-			}
-			producer = a
+		pull := a.ResultPullRequest()
+		if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
+			continue
 		}
+		selected := w.Plan.TaskByKey(a.TaskKey)
+		if selected == nil || !a.Definition.ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
+			continue
+		}
+		merges := w.SeparatelyMerges(*selected)
+		if !merges && a.Report.PullRequest == nil {
+			continue
+		}
+		if producer != nil {
+			return nil
+		}
+		producer, separatelyMerges = a, merges
+	}
+	if !separatelyMerges {
+		return nil
 	}
 	return producer
 }
