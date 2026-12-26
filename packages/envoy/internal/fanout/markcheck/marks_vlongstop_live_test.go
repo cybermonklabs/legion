@@ -1236,20 +1236,15 @@ func TestMarksVLongStop6(t *testing.T) {
 	takeover := sixthCapture(t, r, h.f)
 	takeover.awaitPending(t, r, "the takeover's reconcile to leave A's view pending")
 	original.requireAlive(t, r, "after-takeover")
-	reads := newVcopyHold(t)
-	defer reads.Release()
-	var holdTarget atomic.Pointer[scan.Partition]
-	opts := h.quietOptions()
-	opts.Marks.TestHooks = &service.MarksTestHooks{Writes: store.MarkWriteHooks{AfterRecordRead: func(sid string) {
-		if target := holdTarget.Load(); sid == heldSession && target != nil && target.Err() == nil && h.f != nil && h.f.Owner(0) == target {
-			reads.wait()
-		}
-	}}}
+	reads := newSixthRecordReads(t)
+	defer reads.hold.Release()
+	opts := reads.options(h.quietOptions())
 	h.restart(t, opts)
 	current := sixthCapture(t, r, h.f)
 	current.awaitPending(t, r, "the restarted replica to keep A's view pending")
+	reads.armAndAwait(t, r, current)
 	fence := current.fence(t, r, opts, h.stopped.Add(h.l.keep))
-	current.phase(t, r, "current-before-early-alert", &fence)
+	current.requireFenceInterval(t, r, "current-record-hook-admitted-before-early-alert", fence)
 	h.requireSixthEarlyFiring(t)
 	current.requireCurrent(t, r, "after-early-alert")
 	original.requireAlive(t, r, "after-early-alert")
@@ -1258,25 +1253,16 @@ func TestMarksVLongStop6(t *testing.T) {
 	cpWatch := &KeyWatch{}
 	r.WatchKeys(t, cpWatch, native.FanoutBucket, listenerwire.CheckpointKey(0))
 	fence = sixthFenceNow(t, r, fence)
-	current.requireFenceInterval(t, r, "arming-current-record-read", fence)
-	current.requireCurrent(t, r, "arming-current-record-read")
-	holdTarget.Store(current.p)
-	current.phase(t, r, "current-record-read-armed", &fence)
+	current.requireFenceInterval(t, r, "before-original-create-release", fence)
+	reads.requireHeld(t, r, current, "early-alert-before-original-create-release")
 	mark := original.ordinary.Mark()
 	holdCreate.Release()
-	sixthRequireLandedCreate(t, r, original, current)
+	landed := sixthRequireLandedCreate(t, r, original, current)
 	original.requireAlive(t, r, "before-original-release")
+	fence = sixthFenceNow(t, r, fence)
+	current.requireFenceInterval(t, r, "before-original-loop-release", fence)
 	original.pause.Release()
-	testwait.Until(t, "the captured current owner's pending re-read after A's create landed", func() (string, bool) {
-		current.requireCurrent(t, r, "current-record-read-held")
-		select {
-		case <-reads.reached:
-			return "the target acquisition's record read is held", true
-		default:
-			return "the target acquisition has not reached its record read", false
-		}
-	})
-	current.phase(t, r, "current-record-read-held", &fence)
+	reads.requireHeld(t, r, current, "original-create-acknowledged-read-still-held")
 	original.requireRefusal(t, r, current, frontier, mark)
 	for _, w := range checkpointWrites(t, cpWatch, 0) {
 		if w.Checkpoint.EndsFrontierAt.IsZero() {
@@ -1287,6 +1273,9 @@ func TestMarksVLongStop6(t *testing.T) {
 		t.Fatalf("after the deposed owner's loop ran, checkpoint is %+v (found %t), want frontier %s kept", cp, ok, frontier.Format(time.RFC3339Nano))
 	}
 
+	fence = sixthFenceNow(t, r, fence)
+	current.requireFenceInterval(t, r, "before-actual-head-collection", fence)
+	reads.requireHeld(t, r, current, "original-refused-before-collection")
 	testwait.Until(t, "catch-up to collect A's heads under the captured current acquisition", func() ([]string, bool) {
 		current.requireCurrent(t, r, "collection")
 		sixthRequireFenceTime(t, r, current, fence, "collection")
@@ -1318,13 +1307,8 @@ func TestMarksVLongStop6(t *testing.T) {
 	fence = sixthFenceNow(t, r, fence)
 	current.requireFenceInterval(t, r, "collected-before-read-release", fence)
 	ended := time.Now()
-	reads.Release()
-	testwait.Until(t, "A's pending view to settle from the landed create on the captured acquisition", func() (string, bool) {
-		current.requireCurrent(t, r, "settling-landed-create")
-		pending := current.p.MarkPending(heldSession)
-		_, settled := pending.(marks.NotPending)
-		return fmt.Sprintf("holder=%s term=%d pointer=%p pending=%T value=%+v", current.holder, current.term, current.p, pending, pending), settled
-	})
+	reads.releaseAndAwaitSettlement(t, r, current, landed)
+	fence = sixthFenceNow(t, r, fence)
 	current.phase(t, r, "current-pending-settled", &fence)
 	h.requireHeldPass(t, ended)
 }

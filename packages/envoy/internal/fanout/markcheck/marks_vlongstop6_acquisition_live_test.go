@@ -3,6 +3,7 @@
 package markcheck
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/marks"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -51,6 +54,8 @@ type sixthAcquisition struct {
 
 type sixthFenceReceipt struct {
 	Stream          string
+	ReadStarted     time.Time
+	ReadCompleted   time.Time
 	StreamID        string
 	Sequence        uint64
 	Subject         string
@@ -165,6 +170,7 @@ func (a sixthAcquisition) awaitPending(t *testing.T, r *Rig, phase string) {
 
 func (a sixthAcquisition) fence(t *testing.T, r *Rig, opts service.Options, through time.Time) sixthFenceReceipt {
 	t.Helper()
+	readStarted := time.Now()
 	_, key := sixthOwnerKey(t, r)
 	if key.Holder != a.holder || key.Term != a.term || key.ControlFenceSeq == nil {
 		t.Fatalf("sixth control fence: target=%s/%d owner key=%+v", a.holder, a.term, key)
@@ -173,9 +179,10 @@ func (a sixthAcquisition) fence(t *testing.T, r *Rig, opts service.Options, thro
 	if err != nil || status.ID == "" || status.ServerTime.IsZero() {
 		t.Fatalf("read sixth control stream settings: status=%+v error=%v", status, err)
 	}
-	f := sixthFenceReceipt{Stream: topology.ControlStream, StreamID: status.ID, Sequence: *key.ControlFenceSeq,
+	f := sixthFenceReceipt{ReadStarted: readStarted, Stream: topology.ControlStream, StreamID: status.ID, Sequence: *key.ControlFenceSeq,
 		ConfiguredAge: status.MaxAge, ServerTime: status.ServerTime, RefreshEvery: opts.FenceRefreshEvery, PassEvery: opts.AuthorityPassEvery, RequiredThrough: through}
 	msg, err := r.Ops.Leader(topology.ControlStream).MessageAt(testnats.Context(t), topology.ControlStream, f.Sequence)
+	f.ReadCompleted = time.Now()
 	if err != nil {
 		f.ReadError = err.Error()
 		return f
@@ -203,6 +210,9 @@ func (a sixthAcquisition) requireFenceInterval(t *testing.T, r *Rig, phase strin
 
 func sixthFenceNow(t *testing.T, r *Rig, f sixthFenceReceipt) sixthFenceReceipt {
 	t.Helper()
+	f.ReadStarted = time.Now()
+	f.ReadCompleted = time.Time{}
+	f.ReadError = ""
 	status, err := r.Ops.Leader(f.Stream).StreamStatus(testnats.Context(t), f.Stream, "")
 	if err != nil {
 		t.Fatalf("read sixth current fence age: %v", err)
@@ -212,6 +222,7 @@ func sixthFenceNow(t *testing.T, r *Rig, f sixthFenceReceipt) sixthFenceReceipt 
 	}
 	f.ServerTime = status.ServerTime
 	msg, err := r.Ops.Leader(f.Stream).MessageAt(testnats.Context(t), f.Stream, f.Sequence)
+	f.ReadCompleted = time.Now()
 	f.Present = err == nil
 	if err != nil {
 		f.ReadError = err.Error()
@@ -464,15 +475,281 @@ func (o *sixthOriginal) requireRefusal(t *testing.T, r *Rig, current sixthAcquis
 	}
 }
 
-func sixthRequireLandedCreate(t *testing.T, r *Rig, o *sixthOriginal, current sixthAcquisition) {
+func sixthRequireLandedCreate(t *testing.T, r *Rig, o *sixthOriginal, current sixthAcquisition) store.Record {
 	t.Helper()
 	stateID := r.StreamIdentity(t, fanouttest.StateStream)
-	testwait.Until(t, "the original acquisition's held create to land", func() (native.MarkRecord, bool) {
+	marksID := r.StreamIdentity(t, "KV_"+native.MarksBucket)
+	landed := testwait.Until(t, "the original acquisition's held create to land", func() (store.Record, bool) {
 		current.requireCurrent(t, r, "landed-create")
-		rec, ok := r.Record(t, heldSession)
-		if ok && (rec.Term.Counter != o.acquisition.term || rec.Term.StreamID != stateID) {
-			t.Fatalf("landed create belongs to a different acquisition: %+v; original term=%d state identity=%s", rec, o.acquisition.term, stateID)
+		msg, ok := r.MarksAt(t, native.MarkRecordKeyPrefix+heldSession)
+		if !ok {
+			return store.Record{}, false
 		}
-		return rec, ok && rec.N == 1 && rec.Ended == nil
+		rec, err := native.DecodeMarkRecord(msg.Data)
+		if err != nil || rec.Term.Counter != o.acquisition.term || rec.Term.StreamID != stateID || rec.N != 1 || rec.Ended != nil {
+			t.Fatalf("landed create belongs to a different acquisition or mark: %+v error=%v; original term=%d state identity=%s", rec, err, o.acquisition.term, stateID)
+		}
+		return store.Record{Found: true, Value: msg.Data, Revision: msg.Sequence, StreamID: marksID}, true
+	})
+	testwait.Until(t, "the exact landed create's real pinned acknowledgement", func() (string, bool) {
+		current.requireCurrent(t, r, "landed-create-acknowledgement")
+		for _, e := range o.pinned.Exchanges() {
+			if e.Subject != "$KV."+native.MarksBucket+"."+native.MarkRecordKeyPrefix+heldSession || !bytes.Equal(e.Data, landed.Value) {
+				continue
+			}
+			reply, answered := e.Last()
+			var ack struct {
+				Stream   string              `json:"stream"`
+				Sequence uint64              `json:"seq"`
+				Error    *jetstream.APIError `json:"error"`
+			}
+			if !answered || json.Unmarshal(reply.Data, &ack) != nil || ack.Error != nil || ack.Stream != "KV_"+native.MarksBucket || ack.Sequence != landed.Revision {
+				continue
+			}
+			sixthLogExchange(t, "pinned-landed-create", e)
+			t.Logf("sixth create acknowledged: observed_at=%s revision=%d stream_identity=%s original_holder=%s original_term=%d original_pointer=%p", time.Now().Format(time.RFC3339Nano), landed.Revision, landed.StreamID, o.acquisition.holder, o.acquisition.term, o.acquisition.p)
+			return fmt.Sprintf("revision=%d stream_identity=%s reply_read_at=%s", landed.Revision, landed.StreamID, reply.ReadAt.Format(time.RFC3339Nano)), true
+		}
+		return "the exact landed create has no successful pinned acknowledgement yet", false
+	})
+	return landed
+}
+
+type sixthRecordRead struct {
+	Attempt          uint64
+	Holder           string
+	Term             uint64
+	PartitionPointer string
+	Entered          time.Time
+	HookEntered      time.Time
+	HookSignaled     time.Time
+	Observed         time.Time
+	ReleaseRequested time.Time
+	HookReleased     time.Time
+	Returned         time.Time
+	Found            bool
+	Revision         uint64
+	StreamID         string
+	Value            []byte
+	ReadError        string
+	target           *sixthAcquisition
+}
+
+type sixthRecordReads struct {
+	t        *testing.T
+	mu       sync.Mutex
+	target   *sixthAcquisition
+	armedAt  time.Time
+	streamID string
+	calls    []*sixthRecordRead
+	active   map[*sixthRecordRead]bool
+	held     *sixthRecordRead
+	boundary string
+	hold     *vcopyHold
+}
+
+type sixthRecordStore struct {
+	scan.MarkStore
+	reads *sixthRecordReads
+}
+
+func newSixthRecordReads(t *testing.T) *sixthRecordReads {
+	t.Helper()
+	return &sixthRecordReads{t: t, active: map[*sixthRecordRead]bool{}, hold: newVcopyHold(t)}
+}
+
+func (s sixthRecordStore) Record(ctx context.Context, sid string) (store.Record, error) {
+	if sid != heldSession {
+		return s.MarkStore.Record(ctx, sid)
+	}
+	h := s.reads
+	h.mu.Lock()
+	call := &sixthRecordRead{Attempt: uint64(len(h.calls) + 1), Entered: time.Now(), target: h.target}
+	if a := call.target; a != nil {
+		call.Holder, call.Term, call.PartitionPointer = a.holder, a.term, fmt.Sprintf("%p", a.p)
+	}
+	h.calls = append(h.calls, call)
+	h.active[call] = true
+	h.logLocked("record-entry", call)
+	h.mu.Unlock()
+	record, err := s.MarkStore.Record(ctx, sid)
+	h.mu.Lock()
+	call.Returned, call.Found, call.Revision, call.StreamID, call.Value = time.Now(), record.Found, record.Revision, record.StreamID, bytes.Clone(record.Value)
+	if err != nil {
+		call.ReadError = err.Error()
+	}
+	delete(h.active, call)
+	h.logLocked("record-return", call)
+	h.mu.Unlock()
+	return record, err
+}
+
+func (h *sixthRecordReads) logLocked(phase string, call *sixthRecordRead) {
+	data, err := json.Marshal(struct {
+		At       time.Time
+		Phase    string
+		ArmedAt  time.Time
+		Boundary string
+		Read     *sixthRecordRead
+	}{time.Now(), phase, h.armedAt, h.boundary, call})
+	if err != nil {
+		h.t.Errorf("encode sixth record-read receipt: %v", err)
+		return
+	}
+	h.t.Logf("sixth record-read receipt: %s", data)
+}
+
+func (h *sixthRecordReads) options(opts service.Options) service.Options {
+	opts.LagReadHooks.MarkStore = func(_ uint32, s scan.MarkStore) scan.MarkStore {
+		return sixthRecordStore{MarkStore: s, reads: h}
+	}
+	opts.Marks.TestHooks = &service.MarksTestHooks{Writes: store.MarkWriteHooks{AfterRecordRead: h.afterRead}}
+	return opts
+}
+
+func (h *sixthRecordReads) afterRead(sid string) {
+	if sid != heldSession {
+		return
+	}
+	h.mu.Lock()
+	if len(h.active) != 1 {
+		h.boundary = fmt.Sprintf("AfterRecordRead cannot identify one real Record call: %d active calls", len(h.active))
+		h.logLocked("hook-unattributed", nil)
+		h.mu.Unlock()
+		return
+	}
+	var call *sixthRecordRead
+	for active := range h.active {
+		call = active
+	}
+	call.HookEntered = time.Now()
+	h.logLocked("after-leader-response-before-identity", call)
+	a := h.target
+	if a == nil || call.target != a || h.held != nil {
+		h.mu.Unlock()
+		return
+	}
+	if _, pending := a.p.MarkPending(heldSession).(marks.PendingWrittenBack); !pending || a.p.Err() != nil || a.f.Owner(0) != a.p {
+		h.boundary = "the first armed record hook did not retain the captured PendingWrittenBack acquisition"
+		h.logLocked("hook-ineligible", call)
+		h.mu.Unlock()
+		return
+	}
+	h.held = call
+	h.hold.reachOnce.Do(func() {
+		call.HookSignaled = time.Now()
+		close(h.hold.reached)
+	})
+	h.logLocked("hook-signaled-hold", call)
+	h.mu.Unlock()
+	<-h.hold.released
+	h.mu.Lock()
+	call.HookReleased = time.Now()
+	h.logLocked("hook-released-before-identity", call)
+	h.mu.Unlock()
+}
+
+func (h *sixthRecordReads) armAndAwait(t *testing.T, r *Rig, a sixthAcquisition) {
+	t.Helper()
+	a.requireCurrent(t, r, "arming-earlier-record-read")
+	if _, ok := a.p.MarkPending(heldSession).(marks.PendingWrittenBack); !ok {
+		t.Fatal("arm earlier read: the captured acquisition is not PendingWrittenBack")
+	}
+	h.mu.Lock()
+	h.target, h.armedAt = &a, time.Now()
+	h.logLocked("main-armed", nil)
+	h.mu.Unlock()
+	if rec, ok := r.Record(t, heldSession); ok {
+		t.Fatalf("arm earlier read: the original create already stands: %+v", rec)
+	}
+	streamID := r.StreamIdentity(t, "KV_"+native.MarksBucket)
+	h.mu.Lock()
+	h.streamID = streamID
+	h.mu.Unlock()
+	testwait.Until(t, "the first eligible real absent-record response to reach the current acquisition's hook", func() (string, bool) {
+		a.requireCurrent(t, r, "awaiting-earlier-record-hook")
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.boundary != "" {
+			t.Fatal(h.boundary)
+		}
+		select {
+		case <-h.hold.reached:
+			h.held.Observed = time.Now()
+			h.logLocked("main-observed-hook-hold", h.held)
+			return fmt.Sprintf("attempt=%d entered=%s hook_entered=%s hook_signaled=%s", h.held.Attempt, h.held.Entered, h.held.HookEntered, h.held.HookSignaled), true
+		default:
+			return "the captured acquisition has not admitted its first eligible read hook", false
+		}
+	})
+	h.requireHeld(t, r, a, "earlier-record-hook-admitted")
+	if rec, ok := r.Record(t, heldSession); ok {
+		t.Fatalf("held leader response must precede the original create: %+v", rec)
+	}
+}
+
+func (h *sixthRecordReads) requireHeld(t *testing.T, r *Rig, a sixthAcquisition, phase string) {
+	t.Helper()
+	a.requireCurrent(t, r, phase)
+	pending := a.p.MarkPending(heldSession)
+	if _, ok := pending.(marks.PendingWrittenBack); !ok {
+		t.Fatalf("%s: pending=%T value=%+v, want PendingWrittenBack", phase, pending, pending)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.boundary != "" || h.held == nil || h.held.Entered.Before(h.armedAt) || h.held.HookSignaled.IsZero() || !h.held.Returned.IsZero() || !h.held.HookReleased.IsZero() || !h.held.ReleaseRequested.IsZero() {
+		t.Fatalf("%s: held read=%+v boundary=%s", phase, h.held, h.boundary)
+	}
+	h.logLocked(phase, h.held)
+}
+
+func (h *sixthRecordReads) releaseAndAwaitSettlement(t *testing.T, r *Rig, a sixthAcquisition, landed store.Record) {
+	t.Helper()
+	h.requireHeld(t, r, a, "before-absent-read-release")
+	h.mu.Lock()
+	h.held.ReleaseRequested = time.Now()
+	h.logLocked("main-releasing-absent-response", h.held)
+	h.mu.Unlock()
+	h.hold.Release()
+	testwait.Until(t, "a later real read of the exact landed create and natural pending settlement", func() (string, bool) {
+		a.requireCurrent(t, r, "settling-after-absent-response")
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.boundary != "" {
+			t.Fatal(h.boundary)
+		}
+		held := h.held
+		if held.Returned.IsZero() {
+			return "the held absent response has not returned through identity confirmation", false
+		}
+		if held.ReadError != "" || held.Found || held.Revision != 0 || len(held.Value) != 0 || held.StreamID != h.streamID || held.HookReleased.IsZero() || held.HookReleased.Before(held.ReleaseRequested) {
+			t.Fatalf("the initially held read did not return real absence under its original stream identity: %+v; want identity=%s", held, h.streamID)
+		}
+		var later *sixthRecordRead
+		for _, call := range h.calls {
+			if call.Attempt > held.Attempt && call.target == held.target && !call.Entered.Before(held.Returned) && !call.Returned.IsZero() && call.ReadError == "" && call.Found && call.Revision == landed.Revision && call.StreamID == landed.StreamID && bytes.Equal(call.Value, landed.Value) {
+				later = call
+				break
+			}
+		}
+		pending := a.p.MarkPending(heldSession)
+		_, settled := pending.(marks.NotPending)
+		if later == nil {
+			if settled {
+				t.Fatal("pending settled without a later real read of the exact landed create; releasing held absence is not evidence of that read")
+			}
+			return fmt.Sprintf("held absent attempt=%d returned=%s; awaiting a later exact record read", held.Attempt, held.Returned), false
+		}
+		if !settled {
+			return fmt.Sprintf("later exact read attempt=%d; pending=%T value=%+v", later.Attempt, pending, pending), false
+		}
+		view, standing := a.p.MarkView(heldSession).(protocol.Standing)
+		rec, err := native.DecodeMarkRecord(landed.Value)
+		copy, _, found := r.MarkCopyOf(t, heldSession)
+		if err != nil || !standing || !SameMark(view.Record, rec) || view.Record.Ended != nil || !found || !CopiesRecord(copy, rec) {
+			t.Fatalf("natural settlement does not stand on the exact landed create: view=%+v copy=%+v found=%t record=%+v decode_error=%v", view, copy, found, rec, err)
+		}
+		h.logLocked("main-observed-later-read-and-settlement", later)
+		return fmt.Sprintf("held_absent_attempt=%d later_landed_attempt=%d revision=%d stream_identity=%s pending=%T", held.Attempt, later.Attempt, later.Revision, later.StreamID, pending), true
 	})
 }
