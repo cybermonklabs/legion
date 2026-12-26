@@ -90,6 +90,7 @@ export function ProjectFinishedIssues({ project }: { project: string }): ReactNo
   const query = useQuery({
     ...projectPlansQuery(project, offset),
     placeholderData: keepPreviousData,
+    refetchOnMount: false,
   });
   const page = query.data;
   const issues = page?.items ?? [];

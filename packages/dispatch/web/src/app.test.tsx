@@ -695,6 +695,16 @@ test("project routes render the project page and a project document route", asyn
     expect(listProjectPlans).toHaveBeenCalledWith("CORE", 0);
     finished.unmount();
 
+    listProjectPlans.mockRejectedValue(
+      new ApiError(404, { code: "PROJECT_NOT_FOUND", error: "project not found" })
+    );
+    const hidden = renderRoute("/projects/CORE/finished");
+    const hiddenHeading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(hiddenHeading).toHaveTextContent("Page not found");
+    expect(screen.queryByRole("tab", { name: "Finished" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    hidden.unmount();
+
     const document = renderRoute("/projects/CORE/documents/design-notes");
     await screen.findByTestId("artifact-header");
     expect(screen.getByRole("link", { name: "Project CORE" })).toHaveAttribute(
