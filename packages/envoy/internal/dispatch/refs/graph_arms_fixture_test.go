@@ -1,4 +1,4 @@
-package refstest
+package refs
 
 import (
 	"context"
@@ -9,11 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func SeedGraphArms(t testing.TB, database *store.Store) []GraphArmFixture {
+type graphArmFixture struct {
+	Table, FromKind, FromID, Kind, ToKind, ToID, SourceProject, TargetProject string
+}
+
+func seedGraphArms(t *testing.T, seeded backlinkFixture) []graphArmFixture {
 	t.Helper()
-	seeded := SeedBacklinks(t, database)
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := seeded.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin graph arm endpoints: %v", err)
 	}
@@ -34,13 +37,13 @@ func SeedGraphArms(t testing.TB, database *store.Store) []GraphArmFixture {
 	rootMessage := scanFixture(t, tx, "read root message", `select id::text from messages where body = 'root'`)
 	messageReply := scanFixture(t, tx, "read message reply", `select id::text from messages where body = 'reply'`)
 	commentBlockReply := comment("about that paragraph")
-	askPartReply := scanFixture(t, tx, "read reply to current ask part", `select id::text from comments where replies_to_block = $1`, seeded.AskPart)
+	askPartReply := scanFixture(t, tx, "read reply to current ask part", `select id::text from comments where replies_to_block = $1`, seeded.askPart)
 	messageBlock := "message/" + rootMessage + "#b1"
 	messageBlockReply := scanFixture(t, tx, "read reply to current message block", `select id::text from messages where replies_to_block = $1`, messageBlock)
 	partedAsk := ask("a question in parts?")
 	blockComment := comment("three paragraphs")
 	specBlock, notesBlock := seeded.specRef+"#b1", seeded.notesRef+"#b1"
-	arms := []GraphArmFixture{
+	arms := []graphArmFixture{
 		{Table: "refs", FromKind: "comment", FromID: citingComment, Kind: "mentions", ToKind: "issue", ToID: "CORE-1", SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "issues", FromKind: "issue", FromID: "CORE-2", Kind: "child_of", ToKind: "issue", ToID: "CORE-1", SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "issue_links", FromKind: "issue", FromID: "CORE-3", Kind: "blocked_by", ToKind: "issue", ToID: "CORE-1", SourceProject: "CORE", TargetProject: "CORE"},
@@ -61,14 +64,14 @@ func SeedGraphArms(t testing.TB, database *store.Store) []GraphArmFixture {
 		{Table: "graph_tuples", FromKind: "lens", FromID: backlinkLens, Kind: "part_of", ToKind: "issue", ToID: "CORE-1", SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "graph_tuples", FromKind: "lens_block", FromID: backlinkFinding, Kind: "part_of", ToKind: "lens", ToID: backlinkLens, SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "document_blocks", FromKind: "block", FromID: specBlock, Kind: "part_of", ToKind: "artifact", ToID: seeded.specRef, SourceProject: "CORE", TargetProject: "CORE"},
-		{Table: "comment_blocks", FromKind: "comment_block", FromID: seeded.CommentBlock, Kind: "part_of", ToKind: "comment", ToID: blockComment, SourceProject: "CORE", TargetProject: "CORE"},
+		{Table: "comment_blocks", FromKind: "comment_block", FromID: seeded.commentBlock, Kind: "part_of", ToKind: "comment", ToID: blockComment, SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "message_blocks", FromKind: "message_block", FromID: messageBlock, Kind: "part_of", ToKind: "message", ToID: rootMessage, SourceProject: "CORE", TargetProject: "CORE"},
-		{Table: "ask_blocks", FromKind: "ask_block", FromID: seeded.AskPart, Kind: "part_of", ToKind: "ask", ToID: partedAsk, SourceProject: "CORE", TargetProject: "CORE"},
-		{Table: "comment_block_refs", FromKind: "comment_block", FromID: seeded.CommentBlock, Kind: "mentions", ToKind: "issue", ToID: "CORE-2", SourceProject: "CORE", TargetProject: "CORE"},
+		{Table: "ask_blocks", FromKind: "ask_block", FromID: seeded.askPart, Kind: "part_of", ToKind: "ask", ToID: partedAsk, SourceProject: "CORE", TargetProject: "CORE"},
+		{Table: "comment_block_refs", FromKind: "comment_block", FromID: seeded.commentBlock, Kind: "mentions", ToKind: "issue", ToID: "CORE-2", SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "message_block_refs", FromKind: "message_block", FromID: messageBlock, Kind: "mentions", ToKind: "artifact", ToID: seeded.notesRef, SourceProject: "CORE", TargetProject: "CORE"},
-		{Table: "ask_block_refs", FromKind: "ask_block", FromID: seeded.AskPart, Kind: "mentions", ToKind: "issue", ToID: "CORE-1", SourceProject: "CORE", TargetProject: "CORE"},
-		{Table: "comments", FromKind: "comment", FromID: commentBlockReply, Kind: "replies_to", ToKind: "comment_block", ToID: seeded.CommentBlock, SourceProject: "CORE", TargetProject: "CORE"},
-		{Table: "comments", FromKind: "comment", FromID: askPartReply, Kind: "replies_to", ToKind: "ask_block", ToID: seeded.AskPart, SourceProject: "CORE", TargetProject: "CORE"},
+		{Table: "ask_block_refs", FromKind: "ask_block", FromID: seeded.askPart, Kind: "mentions", ToKind: "issue", ToID: "CORE-1", SourceProject: "CORE", TargetProject: "CORE"},
+		{Table: "comments", FromKind: "comment", FromID: commentBlockReply, Kind: "replies_to", ToKind: "comment_block", ToID: seeded.commentBlock, SourceProject: "CORE", TargetProject: "CORE"},
+		{Table: "comments", FromKind: "comment", FromID: askPartReply, Kind: "replies_to", ToKind: "ask_block", ToID: seeded.askPart, SourceProject: "CORE", TargetProject: "CORE"},
 		{Table: "messages", FromKind: "message", FromID: messageBlockReply, Kind: "replies_to", ToKind: "message_block", ToID: messageBlock, SourceProject: "CORE", TargetProject: "CORE"},
 	}
 	ensureGraphArmNodes(t, tx, arms, map[string]string{seeded.specID: seeded.specRef, seeded.notesID: seeded.notesRef})
@@ -78,7 +81,7 @@ func SeedGraphArms(t testing.TB, database *store.Store) []GraphArmFixture {
 	return arms
 }
 
-func ensureGraphArmNodes(t testing.TB, tx pgx.Tx, arms []GraphArmFixture, artifactRefs map[string]string) {
+func ensureGraphArmNodes(t *testing.T, tx pgx.Tx, arms []graphArmFixture, artifactRefs map[string]string) {
 	t.Helper()
 	seen := map[[2]string]bool{}
 	ensure := func(kind, id, project string, byRefKey bool) {

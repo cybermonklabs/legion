@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -17,15 +18,16 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	t.Parallel()
 	handler, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 	run := startCommandBarRun(t, handler, "alice")
+	ctx := store.WithSystemWork(t.Context())
 	var kind, login string
 	var token *string
-	if err := db.Pool.QueryRow(t.Context(), `select kind, login, token_id::text from going_run_grants where run_id = $1`, run).Scan(&kind, &login, &token); err != nil {
+	if err := db.Pool.QueryRow(ctx, `select kind, login, token_id::text from going_run_grants where run_id = $1`, run).Scan(&kind, &login, &token); err != nil {
 		t.Fatal(err)
 	}
 	if kind != "header" || login != "alice" || token != nil {
 		t.Fatalf("grant = %q, %q, %v; want Alice's header identity and no token", kind, login, token)
 	}
-	caller, err := served.goingGrantCaller(t.Context(), run, time.Now().Add(time.Hour))
+	caller, err := served.goingGrantCaller(ctx, run, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,11 +83,11 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	}
 	run := decodeBody[struct{ ID string }](t, res).ID
 	budgetEnds := time.Now().Add(time.Hour)
-	caller, err := served.goingGrantCaller(t.Context(), run, budgetEnds)
+	ctx := store.WithSystemWork(t.Context())
+	caller, err := served.goingGrantCaller(ctx, run, budgetEnds)
 	if err != nil || caller.actor.Credential == nil || caller.actor.Credential.TokenID != token.ID {
 		t.Fatalf("live token grant did not resolve the run's credential: %v", err)
 	}
-	ctx := t.Context()
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +110,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, err = served.goingGrantCaller(t.Context(), run, budgetEnds)
+	_, err = served.goingGrantCaller(ctx, run, budgetEnds)
 	var ended goingGrantEnded
 	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)

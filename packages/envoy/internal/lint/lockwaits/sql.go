@@ -26,6 +26,8 @@ var (
 	waitingRowLockClause   = regexp.MustCompile(`\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b(?:\s+of\s+[a-z_"][a-z0-9_."]*(?:\s*,\s*[a-z_"][a-z0-9_."]*)*)?(\s+(?:skip\s+locked|nowait)\b)?`)
 	constantSelect         = regexp.MustCompile(`^select (?:\d+|true|false|null|'[^']*')(?: as [a-z_]+)?(?: (?:from|where|for|limit)\b|$)`)
 	setsLockTimeout        = regexp.MustCompile(`\bset(?:_config\(\s*'lock_timeout'| local lock_timeout\b| lock_timeout\b)`)
+	parentPerform          = regexp.MustCompile(`^perform\s+1\s+from\b`)
+	conditionalPerform     = regexp.MustCompile(`^if\b.*\b(?:then|else) (perform 1 from\b)`)
 )
 
 func takesALockThatWaits(statement string, lockFunctions map[string]bool) bool {
@@ -57,6 +59,136 @@ func rowLockWaits(statement string) bool {
 		}
 	}
 	return false
+}
+
+func generatedParentWaits(statement string) (int, bool) {
+	text := normalSQL(statement)
+	if advisoryLockWait.MatchString(text) || ownerLockFunctionWait.MatchString(text) || tableLockWaits(text) {
+		return 0, false
+	}
+	count := 0
+	for _, match := range waitingRowLockClause.FindAllStringSubmatchIndex(text, -1) {
+		if match[2] >= 0 {
+			continue
+		}
+		if !strings.HasPrefix(text[match[0]:match[1]], "for key share") {
+			return 0, false
+		}
+		count++
+	}
+	found, ok := generatedParentContext(statement, false)
+	return count, ok && count > 0 && found == count
+}
+
+func generatedParentContext(text string, body bool) (int, bool) {
+	count := 0
+	for _, statement := range pgmigrate.Statements(text) {
+		code, bodies, ok := parentSQLCode(statement)
+		if !ok {
+			return 0, false
+		}
+		code = normalSQL(code)
+		if createFunction.MatchString(code) {
+			_, definition, defined := functionDefinition(statement)
+			if !defined || len(bodies) != 1 || definition != bodies[0] ||
+				!strings.Contains(code, "language plpgsql") {
+				return 0, false
+			}
+			nested, ok := generatedParentContext(definition, true)
+			if !ok {
+				return 0, false
+			}
+			count += nested
+			continue
+		}
+		if !body && len(bodies) != 0 {
+			return 0, false
+		}
+		matches := waitingRowLockClause.FindAllStringSubmatchIndex(code, -1)
+		if !body {
+			perform := -1
+			if parentPerform.MatchString(code) {
+				perform = 0
+			} else if match := conditionalPerform.FindStringSubmatchIndex(code); match != nil {
+				perform = match[2]
+			}
+			if len(matches) > 0 && perform < 0 {
+				return 0, false
+			}
+			for _, match := range matches {
+				if match[2] < 0 && match[0] < perform {
+					return 0, false
+				}
+			}
+			if len(matches) == 0 && perform < 0 && !strings.HasPrefix(code, "if ") &&
+				!strings.HasPrefix(code, "end if") && !strings.HasPrefix(code, "raise exception ") &&
+				!strings.HasPrefix(code, "revoke ") {
+				return 0, false
+			}
+		}
+		for _, match := range matches {
+			if match[2] >= 0 {
+				continue
+			}
+			if !strings.HasPrefix(code[match[0]:match[1]], "for key share") {
+				return 0, false
+			}
+			count++
+		}
+	}
+	return count, true
+}
+
+func parentSQLCode(text string) (string, []string, bool) {
+	code := []byte(text)
+	var bodies []string
+	for at := 0; at < len(text); {
+		start, end := at, at+1
+		switch text[at] {
+		case '\'', '"':
+			quote := text[at]
+			closed := false
+			for end < len(text) {
+				if text[end] == '\\' && quote == '\'' {
+					end += 2
+					continue
+				}
+				if text[end] == quote {
+					end++
+					if end < len(text) && text[end] == quote {
+						end++
+						continue
+					}
+					closed = true
+					break
+				}
+				end++
+			}
+			if !closed || end > len(text) {
+				return "", nil, false
+			}
+		case '$':
+			tag := dollarQuote.FindString(text[at:])
+			if tag == "" {
+				at++
+				continue
+			}
+			length := strings.Index(text[at+len(tag):], tag)
+			if length < 0 {
+				return "", nil, false
+			}
+			bodies = append(bodies, text[at+len(tag):][:length])
+			end = at + 2*len(tag) + length
+		default:
+			at++
+			continue
+		}
+		for index := start; index < end; index++ {
+			code[index] = ' '
+		}
+		at = end
+	}
+	return string(code), bodies, true
 }
 
 func normalSQL(text string) string {

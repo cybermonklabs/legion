@@ -15,3 +15,7 @@ Live delivery keeps raw settings, populations, job names and the generation's fr
 Viewer-specific selection uses local projected display text, while job matching and grouping use the raw values.
 Encoded answers and expiry results belong to the viewer-keyed cache; standalone freshness is projected at the frame writer.
 The frame writer rejects an obsolete access epoch, and the all-public path adds no projection reads.
+
+A committed empty document-removal answer remains replayable after its source row is physically removed.
+Only the same caller, key, method and original path can select that retained answer, under its complete stored protection and the caller's current access.
+The replay path rechecks the key and source absence after the ordinary caller and scope gates; it never claims a new key or invokes a write.

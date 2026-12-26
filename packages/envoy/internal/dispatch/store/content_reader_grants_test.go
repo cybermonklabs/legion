@@ -219,6 +219,14 @@ func openContentReaderGrantStore(t *testing.T) *Store {
 		bin = strings.TrimSpace(string(output))
 	} else {
 		env = append(env, "LOCPATH="+filepath.Join(bin, "..", "share", "locale"))
+		if os.Getenv("TEST_SRCDIR") != "" {
+			path := t.TempDir()
+			locale := "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = \"-a\" ] || exit 2\nprintf '%s\\n' C C.utf8 en_US.utf8 POSIX\n"
+			if err := os.WriteFile(filepath.Join(path, "locale"), []byte(locale), 0o555); err != nil {
+				t.Fatal(err)
+			}
+			env = append(env, "PATH="+path+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}
 	}
 	data := filepath.Join(t.TempDir(), "data")
 	sockets := testtmp.Dir(t, ".s.PGSQL.5432")

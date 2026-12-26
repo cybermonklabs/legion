@@ -1233,7 +1233,9 @@ var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes))
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("issue", "i.key")
 	rows, err := q.Query(ctx, `
-		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at,
+		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at,
+		       case when `+VisibleKind("issue", "i.parent_key", "$2")+` then i.parent_key end,
+		       change.actor, change.created_at,
 		       `+storedColumns+`
 		from issues i
 		left join lateral (

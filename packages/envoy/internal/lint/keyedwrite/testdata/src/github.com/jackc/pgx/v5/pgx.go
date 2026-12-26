@@ -15,6 +15,7 @@ func (*Conn) Exec(ctx context.Context, sql string, args ...any) error   { return
 
 // Tx is a transaction: it has a Commit.
 type Tx interface {
+	Query(ctx context.Context, sql string, args ...any) error
 	QueryRow(ctx context.Context, sql string, args ...any) Row
 	Commit(ctx context.Context) error
 }

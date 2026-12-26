@@ -59,19 +59,17 @@ func validateUndeliveredMessageSources(ctx context.Context, tx pgx.Tx, message m
 	if len(message.UndeliveredEventIDs) == 0 {
 		return nil
 	}
-	var count int
-	if err := tx.QueryRow(ctx, `
-		select count(*) from (
-			select n.event_id from outbox_role_undelivered_notes n
-			join events e on e.id = n.event_id
-			where n.role = $1 and n.issue_key = $2 and n.event_id = any($3::bigint[])
-			  and (n.message_id is null or n.message_id = $4::uuid)
-			for key share of n, e
-		) sources
-	`, message.UndeliveredRole, message.IssueKey, message.UndeliveredEventIDs, message.ID).Scan(&count); err != nil {
+	tag, err := store.ExecLockWaitTag(ctx, tx, `
+		select n.event_id from outbox_role_undelivered_notes n
+		join events e on e.id = n.event_id
+		where n.role = $1 and n.issue_key = $2 and n.event_id = any($3::bigint[])
+		  and (n.message_id is null or n.message_id = $4::uuid)
+		for key share of n, e
+	`, message.UndeliveredRole, message.IssueKey, message.UndeliveredEventIDs, message.ID)
+	if err != nil {
 		return fmt.Errorf("read message %s's undelivered sources: %w", message.ID, err)
 	}
-	if count != len(message.UndeliveredEventIDs) {
+	if tag.RowsAffected() != int64(len(message.UndeliveredEventIDs)) {
 		return fmt.Errorf("message %s needs distinct stored source notes for its role on %s", message.ID, message.IssueKey)
 	}
 	return nil
@@ -83,13 +81,20 @@ func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, mes
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	owners := []store.Owner{store.IssueOwner(message.IssueKey)}
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return false, err
+	}
+	if err := lockDeliveredMessage(ctx, tx, message.ID); err != nil {
+		return false, fmt.Errorf("lock message %s: %w", message.ID, err)
+	}
 	var issue *string
 	var kind, id, role string
 	var sourceIDs []int64
 	err = tx.QueryRow(ctx, `
 		select issue_key, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', ''),
 		       coalesce(undelivered_role, ''), undelivered_event_ids
-		from messages where id = $1::uuid for no key update
+		from messages where id = $1::uuid
 	`, message.ID).Scan(&issue, &kind, &id, &role, &sourceIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, validateUndeliveredMessageSources(ctx, tx, message)
@@ -118,14 +123,14 @@ func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, mes
 			return false, fmt.Errorf("attach message %s's undelivered sources: %w", message.ID, err)
 		}
 	}
-	if err := store.RefreshCopiedRowSecurity(ctx, tx, "messages", "t.id = $1::uuid", message.ID); err != nil {
+	if err := store.RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "messages", "t.id = $1::uuid", message.ID); err != nil {
 		return false, fmt.Errorf("refresh message %s's copied protection: %w", message.ID, err)
 	}
-	if err := store.RefreshCopiedRowSecurity(ctx, tx, "events",
+	if err := store.RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",
 		"t.type like 'message.%' and coalesce(t.payload ->> 'message_id', t.payload ->> 'id') = $1", message.ID); err != nil {
 		return false, fmt.Errorf("refresh message %s's copied events: %w", message.ID, err)
 	}
-	if err := store.RefreshCopiedRowSecurity(ctx, tx, "events",
+	if err := store.RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",
 		"t.type = 'role.undelivered' and t.payload ->> 'role' = $1 and t.payload ->> 'event_id' in (select event_id::text from unnest($2::bigint[]) event_id)",
 		message.UndeliveredRole, message.UndeliveredEventIDs); err != nil {
 		return false, fmt.Errorf("refresh message %s's undelivered records: %w", message.ID, err)

@@ -34,12 +34,13 @@ type site struct {
 	file, location string
 	kind           siteKind
 	statement      string
+	raw            string
 	at             token.Pos
 }
 
 type located struct {
-	function, value, statement string
-	at                         token.Pos
+	function, value, statement, raw string
+	at                              token.Pos
 }
 
 type call struct {
@@ -91,6 +92,7 @@ func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel 
 		}
 		seen[s] = true
 		s.at = statement.at
+		s.raw = statement.raw
 		f.sites = append(f.sites, s)
 	}
 	for _, declared := range syntax.Decls {
@@ -110,7 +112,8 @@ func (r *reader) lockStatements(syntax *ast.File, statements []sqltext.Statement
 		if refolded[function] {
 			continue
 		}
-		found = append(found, located{function: function, value: statement.Value, statement: statement.Text, at: statement.Expr.Pos()})
+		raw, _ := r.folded.Text(statement.Expr)
+		found = append(found, located{function: function, value: statement.Value, statement: statement.Text, raw: raw, at: statement.Expr.Pos()})
 	}
 	for _, declared := range syntax.Decls {
 		if function, ok := declared.(*ast.FuncDecl); ok && refolded[function.Name.Name] {
@@ -124,7 +127,7 @@ func (r *reader) lockStatements(syntax *ast.File, statements []sqltext.Statement
 		ast.Inspect(node, func(visited ast.Node) bool {
 			if called, ok := visited.(*ast.CallExpr); ok {
 				if text, ok := r.sprintfText(called); ok {
-					found = append(found, located{function: function, value: value, statement: normalSQL(text), at: called.Pos()})
+					found = append(found, located{function: function, value: value, statement: normalSQL(text), raw: text, at: called.Pos()})
 				}
 			}
 			return true
@@ -530,7 +533,7 @@ func (r *reader) foldedStatementsIn(node ast.Node, locals foldedLocals) []locate
 		}
 		texts := r.foldedTexts(expression, locals)
 		for _, text := range texts {
-			statements = append(statements, located{statement: sqltext.Collapse(text), at: expression.Pos()})
+			statements = append(statements, located{statement: sqltext.Collapse(text), raw: text, at: expression.Pos()})
 		}
 		return len(texts) == 0
 	})

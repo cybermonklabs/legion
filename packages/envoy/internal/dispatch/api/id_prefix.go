@@ -62,6 +62,16 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 	entry := *route.IDs
 	return func(w http.ResponseWriter, r *http.Request) {
 		canonicalizeUUIDPath(r, "id")
+		var err error
+		r, err = s.prepareRemovedArtifactReplay(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if _, removed := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay); removed {
+			handler(w, r)
+			return
+		}
 		var id, blockID string
 		if entry.Kind != "" {
 			if value := r.PathValue("id"); mentions.IsIDPrefix(value) {

@@ -64,6 +64,14 @@ go_library(
     ],
 )
 
+filegroup(
+    name = "reader_grant_postgres_locale",
+    srcs = select({
+        "@platforms//cpu:aarch64": ["@postgresql_aarch64//:locale"],
+        "@platforms//cpu:x86_64": ["@postgresql_x86_64//:locale"],
+    }),
+)
+
 go_test(
     name = "store_test",
     timeout = "eternal",  # keep
@@ -73,8 +81,11 @@ go_test(
         anchored(ISOLATED.values() + ROW_KEYS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
-    data = glob(["testdata/**"]) + [
-        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
+    data = glob([
+        "testdata/**",
+        "migrations/**",
+    ]) + [
+        ":reader_grant_postgres_locale",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
@@ -89,7 +100,7 @@ go_test(
     tags = ["cpu:3"],  # keep
     tools = [
         "jq",
-        "postgresql",
+        "postgresql_server",
     ],  # keep
     deps = [
         "//packages/envoy/clock",

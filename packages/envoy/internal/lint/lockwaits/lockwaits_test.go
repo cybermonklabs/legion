@@ -11,6 +11,7 @@ import (
 )
 
 var testHelperSites = map[string][]string{
+	"internal/dispatch/api/refresh_locks.go": {"lockCopiedRowSources", "lockCopiedRows", "lockCopiedRowsWithoutHelper"},
 	"internal/dispatch/api/helpers.go": {
 		"builders.lock", "goneHelper", "lockByVariable", "lockDelivered", "lockLocal", "lockStatements", "lockThings", "lockThingsSQL",
 		"lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
@@ -38,6 +39,26 @@ var testExemptions = map[string]map[string][]exemption{
 		"goneFunction": {{"for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/helpers.go": {
 		"lockTwice": {{"select pg_advisory_xact_lock(12)", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/parent_probes.go": {
+		"generatedProbe":      {{"perform 1 from public.artifacts", generatedParentKeyShare}},
+		"generatedDefinition": {{"perform 1 from public.artifacts", generatedParentKeyShare}},
+		"sentProbe":           {{"select 1 from public.artifacts", generatedParentKeyShare}},
+		"strongerProbe":       {{"perform 1 from public.artifacts", generatedParentKeyShare}},
+		"advisoryProbe":       {{"perform 1 from public.artifacts", generatedParentKeyShare}},
+		"addedProbe":          {{"perform 1 from public.artifacts", generatedParentKeyShare}}},
+	"internal/dispatch/api/probe_context.go": {
+		"mixedDefinition":         {{"from public.artifacts source", generatedParentKeyShare}},
+		"quotedPerform":           {{"from public.artifacts source", generatedParentKeyShare}},
+		"quotedCreate":            {{"from public.artifacts source", generatedParentKeyShare}},
+		"conditionalPerform":      {{"from public.issues source", generatedParentKeyShare}},
+		"commentedDefinition":     {{"from public.artifacts source", generatedParentKeyShare}},
+		"quotedBodyPerform":       {{"from public.artifacts source", generatedParentKeyShare}},
+		"definitionWrongLanguage": {{"from public.artifacts source", generatedParentKeyShare}}},
+	"internal/dispatch/api/probe_pairs.go": {
+		"generatedPair":    {{"perform 1 from public.comments", generatedParentKeySharePair}},
+		"shortenedPair":    {{"perform 1 from public.comments", generatedParentKeySharePair}},
+		"strengthenedPair": {{"perform 1 from public.comments", generatedParentKeySharePair}},
+		"tableProbe":       {{"perform 1 from public.artifacts", generatedParentKeyShare}}},
 	"internal/dispatch/legion/store.go": {
 		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/pgmigrate/lock.go": {

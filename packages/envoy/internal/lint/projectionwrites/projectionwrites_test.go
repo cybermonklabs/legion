@@ -18,6 +18,10 @@ var census = Census{
 		{Function: Function{mainFile, "main.misSet"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id key"}},
 		{Function: Function{mainFile, "main.staleSite"}, Verb: "update", Table: "table"},
 		{Function: Function{mainFile, "main.goneSite"}, Verb: "update", Table: "table"},
+		{Function: Function{"cmd/server/protection_copies.go", "main.refreshCopiedProtection"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties"}},
+		{Function: Function{"cmd/server/protection_copies.go", "main.refreshCopiedProtection"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties", "copied_reader_people"}},
+		{Function: Function{"cmd/server/protection_copies.go", "main.staleProtection"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"copied_project_keys"}},
+		{Function: Function{"cmd/server/protection_copies.go", "main.staleProtection"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"copied_reader_people"}},
 	},
 	CommentsRowWriters: []Function{{mainFile, "main.listedComments"}, {mainFile, "main.staleWriter"}, {mainFile, "main.goneWriter"}},
 	CoveredAbove: []Covered{{

@@ -128,6 +128,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	}
 	catalog := openTestStore(t)
 	requireInstalledRowSecurity(t, catalog)
+	slots := make(chan struct{}, 2)
 	for _, surface := range slices.Sorted(maps.Keys(allocated)) {
 		provider := rowSecurityKeyCaseProviders[surface]
 		if provider == nil {
@@ -139,6 +140,9 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		requireRowSecurityKeyCoverage(t, surface, allocated[surface], declared)
 		for _, declaration := range declared {
 			t.Run(surface+"/"+declaration.Name, func(t *testing.T) {
+				t.Parallel()
+				slots <- struct{}{}
+				t.Cleanup(func() { <-slots })
 				database := openTestStore(t)
 				fixtures := provider(t, database)
 				at := slices.IndexFunc(fixtures, func(fixture rowSecurityKeyCase) bool { return fixture.Name == declaration.Name })

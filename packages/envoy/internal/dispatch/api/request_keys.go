@@ -244,6 +244,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
 			return
 		}
+		if removed, replay := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay); replay {
+			s.answerRemovedArtifactReplay(w, r, removed)
+			return
+		}
 		route := base
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
@@ -1083,7 +1087,7 @@ func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route
 func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey) {
 	if held.status != nil && *held.status >= 200 && *held.status <= 299 {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		if s.replayGoingRunState(w, r) {
+		if s.replayGoingRunState(w, r, held.storedSuccess()) {
 			return
 		}
 		w.Header().Del(contracts.IdempotencyReplayedHeader)

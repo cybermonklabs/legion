@@ -43,6 +43,7 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(81, "api.server.postComment, a bare write: update dials set used = true"),
 			at(104, "api.server.reset, a bare write: truncate notes"),
 		)
+		want = append(want, callModelLines(root)...)
 	}
 	slices.Sort(want)
 	got := linttest.Reported(t, analysistest.TestData(), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool", "github.com/sjawhar/envoy/internal/dispatch/apitest")
@@ -67,5 +68,34 @@ func TestASelectOfAWritingSQLFunctionIsAWrite(t *testing.T) {
 	}
 	if statement := "select search_text($1), title_lexemes($2)"; keyedwrite.Writes(statement) {
 		t.Errorf("the rule reads %q, a select of SQL functions that write nothing, as a write", statement)
+	}
+}
+
+func callModelLines(root string) []string {
+	at := func(line int, function, message string) string {
+		return fmt.Sprintf("%s: internal/dispatch/api/call_model.go:%d: keyedwrite: a keyed route's handler reaches, in %s, %s", root, line, function, message)
+	}
+	literal := func(line, declared int, message string) string {
+		return at(line, fmt.Sprintf("the function literal at internal/dispatch/api/call_model.go:%d in api.server.callModel", declared), message)
+	}
+	return []string{
+		literal(24, 23, "a bare write: update notes set owner = 'changed'"),
+		literal(27, 26, "a bare github.com/sjawhar/envoy/internal/dispatch/store.Queryer.Query whose SQL the rule cannot read, so cannot tell from a write"),
+		literal(31, 29, "a bare write: update notes set replaced = true"),
+		at(35, "api.server.callModel", "a bare write: delete from notes"),
+		at(36, "api.server.callModel", "a bare statement for api.capturedStatement whose SQL the rule cannot read, so cannot tell from a write"),
+		at(39, "api.server.callModel", "a bare write: insert into notes (id) values (1)"),
+		at(40, "api.server.callModel", "a bare statement for api.ownerStatement whose SQL the rule cannot read, so cannot tell from a write"),
+		literal(45, 44, "a bare write: truncate notes"),
+		at(48, "api.server.callModel", "a bare write: delete from notes"),
+		at(49, "api.server.callModel", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
+		at(50, "api.server.callModel", "a bare write: update notes set built = true ; select id from notes"),
+		literal(54, 53, "a bare write: update notes set ordinary = true"),
+		at(56, "api.server.callModel", "a bare github.com/sjawhar/envoy/internal/dispatch/store.Pool.Query whose SQL the rule cannot read, so cannot tell from a write"),
+		literal(63, 62, "a bare write: delete from notes where ( )"),
+		at(74, "the function literal at internal/dispatch/api/call_model.go:74 in api.replacedCapture", "a bare write: update notes set captured = true"),
+		fmt.Sprintf("%s: internal/dispatch/store/owner_rules.go:38: keyedwrite: a keyed route's handler reaches, in store.WriteAsOwner, a bare write: update notes set concrete = true", root),
+		fmt.Sprintf("%s: internal/dispatch/store/request_pool.go:17: keyedwrite: a keyed route's handler reaches, in store.beginOn, a transaction on github.com/jackc/pgx/v5/pgxpool.Pool, which the commit step never joins", root),
+		fmt.Sprintf("%s: internal/dispatch/store/request_pool.go:21: keyedwrite: a keyed route's handler reaches, in store.Pool.sendViewed, github.com/jackc/pgx/v5/pgxpool.Pool.SendBatch, which writes outside a transaction", root),
 	}
 }

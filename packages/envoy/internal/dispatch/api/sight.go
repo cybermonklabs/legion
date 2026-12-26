@@ -449,6 +449,16 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 					return
 				}
 			}
+			if visible, removed, err := s.removedArtifactReplayVisible(r); removed {
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+				} else if visible {
+					next(w, r)
+				} else {
+					writeError(w, r, notFound, noun+" not found")
+				}
+				return
+			}
 			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
 				route.AccessAccountsReach && s.isAccessAccount(r) {
 				next(w, r)

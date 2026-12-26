@@ -78,6 +78,7 @@ func (f Function) String() string { return f.File + "#" + f.Name }
 // it, its verb and the expression its table is named by, and what the rule says of it: the
 // projected tables that table can be, none for a site that never writes one, and, for an update of
 // them, what it sets in each, as the rule names the set list it reads after the table.
+// Separate entries at one function and table expression match distinct Sets.
 type RuntimeTableSite struct {
 	Function
 	Verb, Table string
@@ -92,6 +93,7 @@ func (s RuntimeTableSite) String() string { return s.Function.String() + ": " + 
 // and so is a site it names where no such statement stands any longer. A site that reaches a
 // projected table is then held as a statement naming that table is.
 var RuntimeTableSites = []RuntimeTableSite{
+	{Function: Function{"internal/dispatch/api/going_protection.go", "api.keepGoingCopyProtection"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/dispatch/docs/anchor_blocks.go", "docs.*Service.backfillAnchorBlock"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id key"}},
 	{Function: Function{"internal/dispatch/docs/anchor_refresh.go", "docs.*Service.refreshAnchors"}, Verb: "update", Table: "update.table", Tables: []string{"comments"}, Sets: []string{"the anchor's orphaned and quote keys"}},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.ItemIndexing.queueRecordIndexed"}, Verb: "update", Table: "i.tables.state"},
@@ -111,6 +113,8 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
 	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
+	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshCopiedRowsWithOwners"}, Verb: "update", Table: "name", Tables: []string{"comments"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties"}},
+	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshCopiedRowsWithOwners"}, Verb: "update", Table: "name", Tables: []string{"comments"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties", "copied_reader_people"}},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
 	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
@@ -280,9 +284,29 @@ func run(pass *analysis.Pass, census Census) error {
 			}
 			for _, runtime := range member.Function.RuntimeWrites {
 				site := RuntimeTableSite{Function: Function{u.file, u.name}, Verb: runtime.Verb, Table: runtime.Table}
-				index := slices.IndexFunc(census.RuntimeTableSites, func(entry RuntimeTableSite) bool {
-					return entry.Function == site.Function && entry.Verb == site.Verb && entry.Table == site.Table
-				})
+				index := -1
+				for candidate, entry := range census.RuntimeTableSites {
+					if entry.Function != site.Function || entry.Verb != site.Verb || entry.Table != site.Table {
+						continue
+					}
+					if index < 0 {
+						index = candidate
+					}
+					exact := true
+					if runtime.Verb == "update" {
+						for _, table := range entry.Tables {
+							named, _ := updateSets(table, runtime.Rest)
+							if !slices.Equal(named, entry.Sets) {
+								exact = false
+								break
+							}
+						}
+					}
+					if exact {
+						index = candidate
+						break
+					}
+				}
 				if index < 0 {
 					program.Report(pass, pkg.Site(runtime.At), "%s %s inside %s: the statement's table is built at run time, so the rule cannot read which table it writes: projectionwrites.RuntimeTableSites names each such site, here %q, with the projected tables it reaches and the columns it sets",
 						runtime.Verb, runtime.Table, u.name, site)

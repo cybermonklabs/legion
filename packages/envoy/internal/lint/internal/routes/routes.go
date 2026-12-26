@@ -73,6 +73,7 @@ var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
 		"Auth":                  "who may call the route, which its handler checks",
 		"OAuthAlternative":      "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
+		"OwnerRules":            "the owner-role operations the route may execute, which store.RequireOwnerRule checks as they run",
 		"Description":           "the route's prose",
 		"VariesOnAsks":          "that its answer depends on the Dispatch-Asks header",
 		"Successor":             "the /api/v2 route its Link header names",
@@ -95,6 +96,7 @@ var Unmodelled = map[string]map[string]string{
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
 		"OAuthAlternative":        "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
+		"OwnerRules":              "the owner-role operations the route may execute, which store.RequireOwnerRule checks as they run",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",

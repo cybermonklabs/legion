@@ -28,6 +28,14 @@ body: |-
   in the same migration.
   A refused document append sends the existing admission-revoked close instead of an abnormal
   disconnect, without allowing protected data or arbitrary close reasons after revocation.
+  A committed empty document-removal answer remains replayable after physical removal, subject
+  to the same caller, original request and current access; a missing source authorizes no new write.
+  Copied-protection and retained-source repairs take item owners before row locks, preserve
+  transaction time bounds and defer busy summary owners without holding up another issue.
+  Going plan review resolves the original credential without hiding its grant from the request
+  transaction; state replays retain write-recipient metadata under the caller's current access.
+  Reference graph issue nodes omit a parent the receiving viewer cannot read while retaining
+  the visible child and an authorized parent's link.
 time: 2026-12-25T19:00:00Z
 custom:
   Issue: INFRA-10021

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,18 +42,30 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 			if !found {
 				t.Fatalf("mounted keyed content route has no positive replay fixture: %s %s", route.Method, route.Pattern)
 			}
-			request := step.Setup(t, tour)
+			tour, request := step.setup(t, tour)
 			request = keyedReplayLegacyRequest(t, tour, route, request)
+			var person string
+			tour.served.routeContext(func(_ http.ResponseWriter, r *http.Request) {
+				r = tour.served.withResolvedCaller(r)
+				_, viewer, resolved, err := tour.served.requestViewerOf(r)
+				if err != nil || !resolved {
+					t.Fatalf("resolve the replay writer: resolved=%v error=%v", resolved, err)
+				}
+				person = viewer.Person
+			})(httptest.NewRecorder(), tour.request(t, route, request, ""))
 			key := "visibility-" + uuid.NewString()
 			first := tour.send(t, route, request, key)
 			if first.Code != step.Status {
 				t.Fatalf("initial keyed write: %d %s, want %d", first.Code, first.Body, step.Status)
 			}
 			awaitBackgroundWrites(t, tour.served)
+			settlePendingDocuments(t, tour.database, tour.served)
+			awaitBackgroundWrites(t, tour.served)
 			awaitRelayAndOutboxIdle(t, tour.database)
+			expected := keyedReplayCurrentAnswer(t, tour, route, request, first)
 			before := keyedReplayRowCounts(t, tour.database)
 			authorized := tour.send(t, route, request, key)
-			keyedReplaySameAnswer(t, first, authorized, step.ReplayMoves)
+			keyedReplaySameAnswer(t, expected, authorized, step.ReplayMoves)
 			keyedReplaySameCounts(t, tour, before)
 			mode := "stored-answer"
 			if route.Reread != nil {
@@ -61,7 +74,7 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 				mode = "recovery"
 			}
 			modes[mode]++
-			restore := keyedReplayRevoke(t, tour)
+			restore := keyedReplayRevoke(t, tour, person)
 			defer restore()
 			before = keyedReplayRowCounts(t, tour.database)
 			hidden := tour.send(t, route, request, key)
@@ -74,7 +87,7 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 				}
 				keyedReplayVisibleAnswer(t, tour, route, request, first, hidden)
 			} else {
-				keyedReplayNoPrivateAnswer(t, first, hidden)
+				keyedReplayNoPrivateAnswer(t, first, hidden, keyedReplaySent{tour, route, request})
 			}
 			keyedReplaySameCounts(t, tour, before)
 			if hidden.Code == http.StatusNotFound && route.ProjectOf != projectPathNone {
@@ -94,11 +107,11 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 			}
 			restore()
 			authorized = tour.send(t, route, request, key)
-			keyedReplaySameAnswer(t, first, authorized, step.ReplayMoves)
+			keyedReplaySameAnswer(t, expected, authorized, step.ReplayMoves)
 			keyedReplaySameCounts(t, tour, before)
 			if route.Replay != nil && committedAt(t, tour.database, key) {
 				loseAnswer(t, tour.database, key)
-				restoreRecovery := keyedReplayRevoke(t, tour)
+				restoreRecovery := keyedReplayRevoke(t, tour, person)
 				beforeRecovery := keyedReplayRowCounts(t, tour.database)
 				recoveredHidden := tour.send(t, route, request, key)
 				if recoveredHidden.Code < http.StatusBadRequest {
@@ -111,7 +124,7 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 					if recoveredHidden.Code != http.StatusNotFound {
 						t.Fatalf("lost-answer recovery disclosed a revoked write: %d %s", recoveredHidden.Code, recoveredHidden.Body)
 					}
-					keyedReplayNoPrivateAnswer(t, first, recoveredHidden)
+					keyedReplayNoPrivateAnswer(t, first, recoveredHidden, keyedReplaySent{tour, route, request})
 				}
 				keyedReplaySameCounts(t, tour, beforeRecovery)
 				restoreRecovery()
@@ -134,6 +147,148 @@ func TestAKeyedReplayUsesCurrentVisibilityWithoutRepeatingTheWrite(t *testing.T)
 	t.Logf("walked %d mounted keyed content routes; replay modes %v", walked, modes)
 }
 
+func TestARemovedDocumentReplaysOnlyItsCommittedKey(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	route := tour.requireMounted(t, http.MethodDelete, "/artifacts/{id}")
+	issue := tour.issue(t)
+	seedExec(t, tour.database, "make another project private", `update projects set visibility = 'private', owner = 'bob' where key = $1`, tour.project(t))
+	document := emptyDocument(t, tour.handler, issue.Key, "Removed keyed notes")
+	awaitSettled(t, tour.database, document.ID)
+	request := tourRequest{Path: map[string]string{"id": document.ID[:8]}, As: tourPerson("alice")}
+	key := "removed-" + uuid.NewString()
+	first := tour.send(t, route, request, key)
+	if first.Code != http.StatusNoContent || first.Body.Len() != 0 || replayed(first) {
+		t.Fatalf("remove the document: %d %s replayed=%v", first.Code, first.Body, replayed(first))
+	}
+	awaitBackgroundWrites(t, tour.served)
+	settlePendingDocuments(t, tour.database, tour.served)
+	awaitRelayAndOutboxIdle(t, tour.database)
+	before := keyedReplayRowCounts(t, tour.database)
+	keyedReplaySameAnswer(t, first, tour.send(t, route, request, key), nil)
+	keyedReplaySameCounts(t, tour, before)
+	for _, wrong := range []struct {
+		name, key string
+		change    func(tourRequest) tourRequest
+		status    int
+	}{
+		{"new key", key + "-new", func(r tourRequest) tourRequest { return r }, http.StatusNotFound},
+		{"other caller", key, func(r tourRequest) tourRequest { r.As = tourPerson("bob"); return r }, http.StatusNotFound},
+		{"other original path", key, func(r tourRequest) tourRequest { r.Path = map[string]string{"id": document.ID}; return r }, http.StatusNotFound},
+		{"different body", key, func(r tourRequest) tourRequest { r.Body = map[string]any{}; return r }, http.StatusUnprocessableEntity},
+		{"invalid body", key, func(r tourRequest) tourRequest { r.Body = map[string]any{"actor": "not an actor"}; return r }, http.StatusBadRequest},
+	} {
+		t.Run(wrong.name, func(t *testing.T) {
+			response := tour.send(t, route, wrong.change(request), wrong.key)
+			if response.Code != wrong.status || replayed(response) {
+				t.Fatalf("refused removal replay: %d %s replayed=%v, want %d without replay", response.Code, response.Body, replayed(response), wrong.status)
+			}
+			keyedReplaySameCounts(t, tour, before)
+		})
+	}
+	restore := keyedReplayRevoke(t, tour, "alice")
+	hiddenCounts := keyedReplayRowCounts(t, tour.database)
+	hidden := tour.send(t, route, request, key)
+	fresh := tour.send(t, route, request, key+"-hidden")
+	if hidden.Code != http.StatusNotFound || fresh.Code != hidden.Code || !bytes.Equal(hidden.Body.Bytes(), fresh.Body.Bytes()) {
+		t.Fatalf("hidden removal replay differs from a missing request: replay=%d %s fresh=%d %s", hidden.Code, hidden.Body, fresh.Code, fresh.Body)
+	}
+	keyedReplaySameCounts(t, tour, hiddenCounts)
+	restore()
+	keyedReplaySameAnswer(t, first, tour.send(t, route, request, key), nil)
+}
+
+func TestARemovedDocumentReplayMarkerCannotAuthorizeChangedState(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct{ name, sql string }{
+		{"removed key", `delete from request_keys where idempotency_key = $1`},
+		{"expired key", `update request_keys set created_at = now() - interval '25 hours' where idempotency_key = $1`},
+		{"uncommitted key", `update request_keys set committed_at = null where idempotency_key = $1`},
+		{"changed digest", `update request_keys set request_digest = 'changed' where idempotency_key = $1`},
+		{"reappeared source", `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+			select source_id::uuid, (select key from issues order by key limit 1), subject_project,
+			       'reappeared-notes', 'Reappeared notes', 'doc', '{"kind":"user","id":"alice"}'::jsonb
+			from request_keys where idempotency_key = $1`},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			tour := newRouteTour(t)
+			route := tour.requireMounted(t, http.MethodDelete, "/artifacts/{id}")
+			document := emptyDocument(t, tour.handler, tour.issue(t).Key, "Removed marker notes")
+			awaitSettled(t, tour.database, document.ID)
+			request := tourRequest{Path: map[string]string{"id": document.ID}, As: tourPerson("alice")}
+			key := "marker-" + uuid.NewString()
+			first := tour.send(t, route, request, key)
+			if first.Code != http.StatusNoContent {
+				t.Fatalf("remove the marker's document: %d %s", first.Code, first.Body)
+			}
+			awaitBackgroundWrites(t, tour.served)
+			awaitRelayAndOutboxIdle(t, tour.database)
+			var response *httptest.ResponseRecorder
+			tour.served.routeContext(withMountedRoute(route, loneCRWarner{}, func(_ http.ResponseWriter, r *http.Request) {
+				var err error
+				for name, value := range request.Path {
+					r.SetPathValue(name, value)
+				}
+				r, err = tour.served.prepareRemovedArtifactReplay(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				removed, found := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay)
+				if !found {
+					t.Fatal("the committed removal did not prepare its replay marker")
+				}
+				seedExec(t, tour.database, change.name, change.sql, key)
+				before := keyedReplayRowCounts(t, tour.database)
+				response = httptest.NewRecorder()
+				tour.served.answerRemovedArtifactReplay(response, r, removed)
+				keyedReplaySameCounts(t, tour, before)
+			}))(httptest.NewRecorder(), tour.request(t, route, request, key))
+			want := http.StatusNotFound
+			if change.name == "changed digest" {
+				want = http.StatusUnprocessableEntity
+			}
+			if response.Code != want || replayed(response) {
+				t.Fatalf("changed marker state: %d %s replayed=%v, want %d without mutation", response.Code, response.Body, replayed(response), want)
+			}
+		})
+	}
+}
+
+func keyedReplayCurrentAnswer(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, first *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	path := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
+	if !(route.Method == http.MethodPost && (path == "/agents/{session_id}/messages" || path == "/issues/{key}/messages") ||
+		route.Method == http.MethodPatch && path == "/messages/{id}") {
+		return first
+	}
+	original := decodeBody[map[string]json.RawMessage](t, first)
+	var id string
+	if err := json.Unmarshal(original["id"], &id); err != nil || id == "" {
+		t.Fatalf("read the written message id: %q %v", original["id"], err)
+	}
+	current := tour.send(t, tour.requireMounted(t, http.MethodGet, "/messages/{id}"), tourRequest{
+		Path: map[string]string{"id": id}, As: request.As, Header: request.Header,
+	}, "")
+	if current.Code != http.StatusOK {
+		t.Fatalf("read the message's current deliveries: %d %s", current.Code, current.Body)
+	}
+	read := decodeBody[map[string]json.RawMessage](t, current)
+	deliveries, found := read["deliveries"]
+	if !found || !bytes.Equal(read["id"], original["id"]) {
+		t.Fatalf("the current message read has no deliveries or names another message: %s", current.Body)
+	}
+	original["deliveries"] = deliveries
+	body, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := httptest.NewRecorder()
+	expected.Code = first.Code
+	maps.Copy(expected.Header(), first.Header())
+	expected.Body.Write(body)
+	return expected
+}
+
 func keyedReplaySameAnswer(t *testing.T, first, replay *httptest.ResponseRecorder, volatile []string) {
 	t.Helper()
 	if replay.Code != first.Code || !replayed(replay) {
@@ -147,14 +302,38 @@ func keyedReplaySameAnswer(t *testing.T, first, replay *httptest.ResponseRecorde
 	}
 }
 
-func keyedReplayNoPrivateAnswer(t *testing.T, first, refused *httptest.ResponseRecorder) {
+type keyedReplaySent struct {
+	tour    *routeTour
+	route   apiRoute
+	request tourRequest
+}
+
+func keyedReplayNoPrivateAnswer(t *testing.T, first, refused *httptest.ResponseRecorder, sent ...keyedReplaySent) {
 	t.Helper()
 	var root map[string]json.RawMessage
 	_ = json.Unmarshal(first.Body.Bytes(), &root)
+	var request *http.Request
+	canonicalLink := false
+	if len(sent) == 1 && sent[0].route.Version == apiV1 {
+		input := sent[0]
+		request = input.tour.request(t, input.route, input.request, "")
+		for name, value := range input.request.Path {
+			request.SetPathValue(name, value)
+		}
+		link := newSuccessorLink(input.route)
+		canonicalLink = slices.Equal(refused.Header().Values("Link"), link.values(request, nil, refused.Code))
+	}
 	for _, name := range []string{"id", "key", "body", "question", "title", "words", "artifact_id", "issue_key"} {
 		var marker string
-		if json.Unmarshal(root[name], &marker) == nil && marker != "" &&
-			(strings.Contains(refused.Body.String(), marker) || strings.Contains(fmt.Sprint(refused.Header()), marker)) {
+		if json.Unmarshal(root[name], &marker) != nil || marker == "" {
+			continue
+		}
+		headers := refused.Header()
+		if canonicalLink && strings.Contains(request.URL.RequestURI(), marker) {
+			headers = headers.Clone()
+			headers.Del("Link")
+		}
+		if strings.Contains(refused.Body.String(), marker) || strings.Contains(fmt.Sprint(headers), marker) {
 			t.Errorf("withheld answer disclosed %s %q: headers=%v body=%s", name, marker, refused.Header(), refused.Body)
 		}
 	}
@@ -174,16 +353,32 @@ func keyedReplayNoPrivateAnswer(t *testing.T, first, refused *httptest.ResponseR
 
 func keyedReplayRowCounts(t *testing.T, database *store.Store) map[string]int {
 	t.Helper()
-	counts := map[string]int{}
-	for table, fingerprint := range databaseFingerprint(t, database) {
-		if table == "dpop_proofs" || table == "session_owners" {
-			continue
-		}
-		count, ok := fingerprintRows(fingerprint)
-		if !ok {
-			t.Fatalf("invalid row count for %s: %s", table, fingerprint)
-		}
-		counts[table] = count
+	rows, err := database.Pool.Query(t.Context(), `
+		select tablename from pg_tables
+		where schemaname = 'public'
+		  and tablename not in ('duty_holds', 'dpop_proofs', 'session_owners')
+	`)
+	if err != nil {
+		t.Fatalf("list tables for row counts: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read table names for row counts: %v", err)
+	}
+	if len(tables) == 0 {
+		t.Fatal("the schema has no counted tables: row counts prove nothing")
+	}
+	queries := make([]string, len(tables))
+	for index, table := range tables {
+		queries[index] = `(select count(*) from ` + pgx.Identifier{table}.Sanitize() + `)`
+	}
+	var values []int
+	if err := database.Pool.QueryRow(t.Context(), "select array["+strings.Join(queries, ", ")+"]").Scan(&values); err != nil {
+		t.Fatalf("count the tables: %v", err)
+	}
+	counts := make(map[string]int, len(tables))
+	for index, table := range tables {
+		counts[table] = values[index]
 	}
 	return counts
 }
@@ -199,14 +394,17 @@ func keyedReplaySameCounts(t *testing.T, tour *routeTour, before map[string]int)
 	}
 }
 
-func keyedReplayRevoke(t *testing.T, tour *routeTour) func() {
+func keyedReplayRevoke(t *testing.T, tour *routeTour, person string) func() {
 	t.Helper()
+	if person == "" {
+		person = "alice"
+	}
 	var projects []byte
 	if err := tour.database.Pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(jsonb_build_object('key', key, 'owner', owner, 'visibility', visibility)), '[]') from projects`).Scan(&projects); err != nil {
 		t.Fatal(err)
 	}
 	seedExec(t, tour.database, "revoke the writer's project access", `update projects set owner = 'bob', visibility = 'private'`)
-	seedMember(t, tour.database, tour.served.deps, "alice", "restricted", "")
+	seedMember(t, tour.database, tour.served.deps, person, "restricted", "")
 	restored := false
 	return func() {
 		if restored {
@@ -215,7 +413,7 @@ func keyedReplayRevoke(t *testing.T, tour *routeTour) func() {
 		restored = true
 		seedExec(t, tour.database, "restore the writer's project access", `update projects p set owner = original.owner, visibility = original.visibility
 			from jsonb_to_recordset($1::jsonb) original(key text, owner text, visibility text) where p.key = original.key`, projects)
-		seedMember(t, tour.database, tour.served.deps, "alice", "full", "")
+		seedMember(t, tour.database, tour.served.deps, person, "full", "")
 	}
 }
 
@@ -226,7 +424,8 @@ func keyedReplayStep(route apiRoute, steps []tourStep) (tourStep, bool) {
 		method, target = route.Successor.Method, route.Successor.Pattern
 	}
 	switch {
-	case path == "/artifacts/{id}/blocks/{block_id}/keep" || strings.HasSuffix(path, "/premortem-convert"):
+	case path == "/artifacts/{id}/blocks/{block_id}/keep" || strings.HasSuffix(path, "/premortem-convert") || strings.HasPrefix(path, "/me/inbox/") ||
+		path == "/projects/{key}/architecture-sources/{owner}/{repo}/sync":
 		return keyedReplayExtraStep(route)
 	case path == "/projects/{key}/artifacts/{slug}/edits" || path == "/projects/{key}/artifacts/{slug}/versions":
 		step, found := keyedReplayStep(apiRoute{routeRow: routeRow{Method: route.Method, Pattern: "/api/v2" + target}, Version: apiV2}, steps)
@@ -241,8 +440,8 @@ func keyedReplayStep(route apiRoute, steps []tourStep) (tourStep, bool) {
 			}
 		}
 		return step, found
-	case path == "/projects/{key}/architecture-sources/{owner}/{repo}/sync":
-		method, target = http.MethodPost, "/projects/{key}/architecture-syncs"
+	case route.Version == apiV1 && path == "/asks/{id}" && method == http.MethodPatch:
+		name = "a reword"
 	case strings.HasSuffix(path, "/comments/{id}/resolve"):
 		method, target, name = http.MethodPut, "/comments/{id}/state", "resolved"
 	case strings.HasSuffix(path, "/comments/{id}/reopen"):
@@ -262,6 +461,9 @@ func keyedReplayStep(route apiRoute, steps []tourStep) (tourStep, bool) {
 	}
 	for _, step := range steps {
 		if step.Method == method && step.Pattern == target && (name == "" || step.Name == name) && step.Status >= 200 && step.Status < 300 {
+			if route.Version == apiV1 && path == "/results/{id}/retract" {
+				step.Status = http.StatusCreated
+			}
 			return step, true
 		}
 	}
@@ -287,6 +489,9 @@ func keyedReplayLegacyRequest(t *testing.T, tour *routeTour, route apiRoute, req
 		"/api/v1/comments/{id}/accept", "/api/v1/comments/{id}/reject":
 		if body, ok := request.Body.(map[string]any); ok {
 			body = maps.Clone(body)
+			if route.Pattern == "/api/v1/asks/{id}/resolve" {
+				body["kind"] = body["state"]
+			}
 			delete(body, "state")
 			request.Body = body
 		}
@@ -315,6 +520,25 @@ func keyedReplayLegacyRequest(t *testing.T, tour *routeTour, route apiRoute, req
 
 func keyedReplayExtraStep(route apiRoute) (tourStep, bool) {
 	path := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
+	if path == "/projects/{key}/architecture-sources/{owner}/{repo}/sync" {
+		return tourStep{Status: http.StatusOK, Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			project, repo := tour.architectureSource(t)
+			owner, name, _ := strings.Cut(repo, "/")
+			files := archFiles()
+			github := (&fakeGitHubApp{
+				repos: map[string]*fakeArchitectureRepo{repo: {commit: shaOne, files: files}},
+			}).handler(t)
+			for _, path := range []string{
+				"/commits/main", "/git/trees/" + shaOne + ":.dispatch", "/git/trees/" + shaOne + ":.dispatch/architecture",
+			} {
+				tour.github.answer(http.MethodGet, "/repos/"+repo+path, github.ServeHTTP)
+			}
+			for file := range files {
+				tour.github.answer(http.MethodGet, "/repos/"+repo+"/git/blobs/blob-"+file, github.ServeHTTP)
+			}
+			return tourRequest{Path: map[string]string{"key": project, "owner": owner, "repo": name}, As: tourPerson("alice")}
+		}}, true
+	}
 	if strings.HasPrefix(path, "/me/inbox/") {
 		return tourStep{Status: http.StatusOK, Setup: func(t *testing.T, tour *routeTour) tourRequest {
 			issue := tour.issue(t)

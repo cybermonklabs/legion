@@ -30,6 +30,10 @@ type backlinkFixture struct {
 	removedBlock string
 	askPart      string
 	commentBlock string
+	specID       string
+	specRef      string
+	notesID      string
+	notesRef     string
 }
 
 func newBacklinkFixture(t *testing.T) backlinkFixture {
@@ -412,6 +416,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		removedBlock: "CORE-4",
 		askPart:      askPart,
 		commentBlock: commentBlock,
+		specID:       specID,
+		specRef:      specRef,
+		notesID:      notesID,
+		notesRef:     notesRef,
 	}
 }
 
@@ -663,47 +671,36 @@ func textArrayLiteral(values []string) string {
 	return `'` + strings.ReplaceAll(`{`+strings.Join(elements, ",")+`}`, `'`, `''`) + `'::text[]`
 }
 
-type graphViewArm struct {
-	table    string
-	fromKind string
-	kind     string
-	toKind   string
-}
-
-func (a graphViewArm) String() string {
-	return fmt.Sprintf("from %s: from_kind=%q kind=%q to_kind=%q", a.table, a.fromKind, a.kind, a.toKind)
-}
-
-var graphViewArms = []graphViewArm{
-	{table: "refs"},
-	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
-	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
-	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
-	{table: "asks", fromKind: "ask", kind: "anchored_to", toKind: "artifact"},
-	{table: "comments", fromKind: "comment", kind: "anchored_to", toKind: "artifact"},
-	{table: "asks", fromKind: "ask", kind: "owned_by", toKind: "artifact"},
-	{table: "comments", fromKind: "comment", kind: "owned_by", toKind: "artifact"},
-	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
-	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
-	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
-	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
-	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
-	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
-	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},
-	{table: "block_refs", fromKind: "block"},
-	{table: "graph_tuples"},
-	{table: "graph_tuples", fromKind: "lens_block"},
-	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
-	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
-	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
-	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
-	{table: "comment_block_refs", fromKind: "comment_block"},
-	{table: "message_block_refs", fromKind: "message_block"},
-	{table: "ask_block_refs", fromKind: "ask_block"},
-	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
-	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
+var graphViewArms = []refstest.GraphViewArm{
+	{Table: "refs"},
+	{Table: "issues", FromKind: "issue", Kind: "child_of", ToKind: "issue"},
+	{Table: "issue_links", FromKind: "issue", Kind: "blocked_by", ToKind: "issue"},
+	{Table: "artifacts", FromKind: "artifact", Kind: "attached_to", ToKind: "issue"},
+	{Table: "asks", FromKind: "ask", Kind: "anchored_to", ToKind: "artifact"},
+	{Table: "comments", FromKind: "comment", Kind: "anchored_to", ToKind: "artifact"},
+	{Table: "asks", FromKind: "ask", Kind: "owned_by", ToKind: "artifact"},
+	{Table: "comments", FromKind: "comment", Kind: "owned_by", ToKind: "artifact"},
+	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "comment"},
+	{Table: "comments", FromKind: "comment", Kind: "answers", ToKind: "comment"},
+	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "ask"},
+	{Table: "messages", FromKind: "message", Kind: "replies_to", ToKind: "message"},
+	{Table: "ask_followers", FromKind: "ask", Kind: "followed_by", ToKind: "session"},
+	{Table: "components", FromKind: "component", Kind: "part_of", ToKind: "component"},
+	{Table: "component_depends", FromKind: "component", Kind: "depends_on", ToKind: "component"},
+	{Table: "issue_component_members", FromKind: "issue", Kind: "affects", ToKind: "component"},
+	{Table: "block_refs", FromKind: "block"},
+	{Table: "graph_tuples"},
+	{Table: "graph_tuples", FromKind: "lens_block"},
+	{Table: "document_blocks", FromKind: "block", Kind: "part_of", ToKind: "artifact"},
+	{Table: "comment_blocks", FromKind: "comment_block", Kind: "part_of", ToKind: "comment"},
+	{Table: "message_blocks", FromKind: "message_block", Kind: "part_of", ToKind: "message"},
+	{Table: "ask_blocks", FromKind: "ask_block", Kind: "part_of", ToKind: "ask"},
+	{Table: "comment_block_refs", FromKind: "comment_block"},
+	{Table: "message_block_refs", FromKind: "message_block"},
+	{Table: "ask_block_refs", FromKind: "ask_block"},
+	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "comment_block"},
+	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "ask_block"},
+	{Table: "messages", FromKind: "message", Kind: "replies_to", ToKind: "message_block"},
 }
 
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
@@ -715,7 +712,7 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		t.Fatalf("read the graph_edges definition: %v", err)
 	}
 
-	got := parseGraphViewArms(t, definition)
+	got := refstest.ParseGraphViewArms(t, definition)
 	gotText, wantText := armTexts(got), armTexts(graphViewArms)
 	if !slices.Equal(gotText, wantText) {
 		t.Fatalf("graph_edges' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
@@ -742,17 +739,17 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		mentionTables[match[1]] = false
 	}
 	for _, arm := range got {
-		if arm.toKind != "" {
-			viewed = append(viewed, arm.toKind+"/"+arm.kind)
-		} else if _, ok := mentionTables[arm.table]; !ok {
-			t.Errorf("the view's arm over %s selects its to_kind as a column, but mentionBacklinkArms does not read %s", arm.table, arm.table)
+		if arm.ToKind != "" {
+			viewed = append(viewed, arm.ToKind+"/"+arm.Kind)
+		} else if _, ok := mentionTables[arm.Table]; !ok {
+			t.Errorf("the view's arm over %s selects its to_kind as a column, but mentionBacklinkArms does not read %s", arm.Table, arm.Table)
 		} else {
-			mentionTables[arm.table] = true
+			mentionTables[arm.Table] = true
 		}
-		if arm.fromKind != "" && !slices.Contains(nodeKinds, arm.fromKind) {
+		if arm.FromKind != "" && !slices.Contains(nodeKinds, arm.FromKind) {
 			t.Errorf("the view's arm over %s writes from_kind %q, which nodeRegistry does not resolve: "+
 				"BacklinkCounts filters the source kind on the refs arm alone, which is exact only while every other arm's source kind is one this build reads",
-				arm.table, arm.fromKind)
+				arm.Table, arm.FromKind)
 		}
 	}
 	for table, seen := range mentionTables {
@@ -767,103 +764,11 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	}
 }
 
-func armTexts(arms []graphViewArm) []string {
+func armTexts(arms []refstest.GraphViewArm) []string {
 	texts := make([]string, 0, len(arms))
 	for _, arm := range arms {
-		texts = append(texts, arm.String())
+		texts = append(texts, fmt.Sprintf("from %s: from_kind=%q kind=%q to_kind=%q", arm.Table, arm.FromKind, arm.Kind, arm.ToKind))
 	}
 	slices.Sort(texts)
 	return texts
-}
-
-var (
-	armLiteralItem = regexp.MustCompile(`^'([^']*)'::text AS (\w+)$`)
-	armColumnItem  = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.(\w+)$`)
-)
-
-func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
-	t.Helper()
-	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
-	var arms []graphViewArm
-	for index, text := range strings.Split(body, "\nUNION ALL\n") {
-		where := fmt.Sprintf("arm %d of graph_edges", index+1)
-		lines := strings.Split(text, "\n")
-		if !strings.HasPrefix(lines[0], " SELECT ") {
-			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])
-		}
-		items := []string{strings.TrimPrefix(lines[0], " SELECT ")}
-		table := ""
-		for _, line := range lines[1:] {
-			if rest, found := strings.CutPrefix(line, "   FROM "); found {
-				fields := strings.Fields(rest)
-				if len(fields) == 0 {
-					t.Fatalf("%s names no relation after its FROM: %q", where, line)
-				}
-				table = fields[0]
-				if table == "(" {
-					table = subSelectRelation(t, where, lines)
-				}
-				break
-			}
-			if !strings.HasPrefix(line, "    ") {
-				t.Fatalf("%s holds a line that is neither a select item nor its FROM: %q", where, line)
-			}
-			items = append(items, strings.TrimPrefix(line, "    "))
-		}
-		if table == "" {
-			t.Fatalf("%s has no FROM line:\n%s", where, text)
-		}
-		if len(items) != 8 {
-			t.Fatalf("%s selects %d items; want the view's 8, one per column:\n%s", where, len(items), text)
-		}
-		for position, item := range items {
-			last := position == len(items)-1
-			if strings.HasSuffix(item, ",") == last {
-				t.Fatalf("%s: select item %q is not one item on one line", where, item)
-			}
-			items[position] = strings.TrimSuffix(item, ",")
-		}
-		arms = append(arms, graphViewArm{
-			table:    table,
-			fromKind: armLiteral(t, where, items[0], "from_kind"),
-			kind:     armLiteral(t, where, items[2], "kind"),
-			toKind:   armLiteral(t, where, items[3], "to_kind"),
-		})
-	}
-	return arms
-}
-
-func subSelectRelation(t *testing.T, where string, lines []string) string {
-	t.Helper()
-	for _, line := range lines {
-		trimmed := strings.TrimLeft(line, " ")
-		if len(line)-len(trimmed) <= len("   ") {
-			continue
-		}
-		if rest, found := strings.CutPrefix(trimmed, "FROM "); found {
-			if fields := strings.Fields(rest); len(fields) > 0 && fields[0] != "(" {
-				return fields[0]
-			}
-		}
-	}
-	t.Fatalf("%s opens a sub-select that names no relation:\n%s", where, strings.Join(lines, "\n"))
-	return ""
-}
-
-func armLiteral(t *testing.T, where, item, column string) string {
-	t.Helper()
-	if match := armLiteralItem.FindStringSubmatch(item); match != nil {
-		if match[2] != column {
-			t.Fatalf("%s: select item %q fills %s, not %s", where, item, match[2], column)
-		}
-		return match[1]
-	}
-	if match := armColumnItem.FindStringSubmatch(item); match != nil {
-		if match[1] != column {
-			t.Fatalf("%s: select item %q fills %s, not %s", where, item, match[1], column)
-		}
-		return ""
-	}
-	t.Fatalf("%s: select item %q for %s is neither a '<value>'::text AS <name> literal nor a column reference", where, item, column)
-	return ""
 }

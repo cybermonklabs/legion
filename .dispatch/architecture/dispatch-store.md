@@ -8,3 +8,5 @@ paths: [packages/envoy/internal/dispatch/store, packages/envoy/internal/dispatch
 The store's row-security list defines each relation's class and the rows that give it its keys.
 Backfills and key propagation use that same list; a relation without an entry fails the migrated-catalog test.
 Backfill progress commits with each batch, while the server holds the fill's process-wide lease.
+Copied-protection repair follows the same advisory-owner-before-item order as serving writers.
+Bounded fills capture stable item identifiers before waiting and recheck provenance under the acquired owners; a changed owner aborts the batch for the existing caller to retry.

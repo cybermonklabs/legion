@@ -308,7 +308,18 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted || (delegatedRequest(r) && !route.DelegationRead)}
-			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
+			var belongsTo string
+			var private bool
+			if removed, replay := r.Context().Value(removedArtifactReplayKey{}).(removedArtifactReplay); replay {
+				belongsTo = removed.project
+				var found bool
+				private, found, err = projectVisibility(r.Context(), s.deps.Store.Pool, belongsTo)
+				if !found {
+					belongsTo = ""
+				}
+			} else {
+				belongsTo, private, err = resolve(r.Context(), s.deps.Store.Pool, r)
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return

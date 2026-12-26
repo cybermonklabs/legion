@@ -80,7 +80,7 @@ func (p *gatePulls) routes() []gitHubRoute {
 func (r gateRig) readClaim(t *testing.T, number int) {
 	t.Helper()
 	a := delivery.NewAttributor().WithMergeBotClaims([]string{r.repo})
-	if err := a.RefreshPullRequestHead(t.Context(), r.served.deps.Store.Pool, r.served.deps.GitHub, nil, nil, r.repo, number, time.Now()); err != nil {
+	if err := a.RefreshPullRequestHead(t.Context(), r.served.deps.System.Pool, r.served.deps.GitHub, nil, nil, r.repo, number, time.Now()); err != nil {
 		t.Fatalf("read the claim of %s#%d: %v", r.repo, number, err)
 	}
 }
@@ -97,7 +97,7 @@ func TestTheGateAtAHeadPlacesBranchesOnlyOnClaimedPullRequests(t *testing.T) {
 	r.pass(t, "p1", ciEachHeadH3)
 	merged := time.Now()
 	r.head(t, 72, partBranch, ciEachHeadH3, &merged)
-	pool, ctx := r.served.deps.Store.Pool, t.Context()
+	pool, ctx := r.served.deps.System.Pool, t.Context()
 	if _, err := pool.Exec(ctx, `update issue_external_links set issue_key = $1 where url = 'https://github.com/acme/widgets/pull/70'`, other.Key); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest(t *testing
 			r.pass(t, "w1", newHeadCommit)
 			requireGateFailures(t, r, newHeadCommit, 71, nil)
 			requireGateFailures(t, r, headCommit, 70, []string{"p1"})
-			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), tc.sql); err != nil {
+			if _, err := r.served.deps.System.Pool.Exec(t.Context(), tc.sql); err != nil {
 				t.Fatal(err)
 			}
 			requireGateFailures(t, r, newHeadCommit, 71, nil)
@@ -166,7 +166,7 @@ func TestAPartWhoseEarlierClaimNamedTheIssueStaysTheIssuesUntilARead(t *testing.
 	r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
 		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
 	other := issueInRepository(t, r.handler, "OTHER", r.repo, "The issue the part's title mentions")
-	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	ctx, pool := t.Context(), r.served.deps.System.Pool
 	if _, err := pool.Exec(ctx, `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestALearnedPartIsTheIssuesAndHoldsNoOtherPullRequest(t *testing.T) {
 func gateHeadIssue(t *testing.T, r gateRig, number int) string {
 	t.Helper()
 	var issue string
-	if err := r.served.deps.Store.Pool.QueryRow(t.Context(), `
+	if err := r.served.deps.System.Pool.QueryRow(t.Context(), `
 		select coalesce(max(issue_key), '') from pull_request_heads
 		where repo = $1 and number = $2 and state = 'open'`, r.repo, number).Scan(&issue); err != nil {
 		t.Fatal(err)
@@ -269,7 +269,7 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 			var pulls gatePulls
 			r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
 				":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
-			ctx, pool := t.Context(), r.served.deps.Store.Pool
+			ctx, pool := t.Context(), r.served.deps.System.Pool
 			if !tc.linked {
 				if _, err := pool.Exec(ctx, `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`); err != nil {
 					t.Fatal(err)

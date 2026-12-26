@@ -82,7 +82,10 @@
 // whose answer its caller reads selects data, neither a constant, a bare advisory lock nor a call
 // of a lock function; one whose caller reads whether a row answered is a row lock of a constant; a
 // lock inside a larger statement is a with; a lock that keeps a bound of its own sits beside a
-// statement that sets lock_timeout; a migration's lock wait is in internal/pgmigrate.
+// statement that sets lock_timeout; a migration's lock wait is in internal/pgmigrate; a generated
+// parent probe holds the number of waiting row locks its reason names, each for key share and each
+// in a perform or in the dollar-quoted body of a plpgsql function, and no other lock that waits
+// (generatedParentWaits), and runs inside the write it guards, under that write's statement_timeout.
 //
 // Each package that holds a helper site holds a test, in a test file of the package itself, whose
 // name ends in PastTheRolesDefault, which holds that package's lock waits past a short role default
@@ -167,6 +170,8 @@ const (
 	lockInsideALargerStatement      reason = "a lock inside a larger statement, ahead of the write or the read it guards"
 	lockUnderABoundOfItsOwn         reason = "a lock that keeps a bound of its own"
 	migrationLockWait               reason = "a migration's lock wait under pgmigrate.LockTimeout"
+	generatedParentKeyShare         reason = "a generated parent-key-share probe"
+	generatedParentKeySharePair     reason = "two generated parent-key-share probes"
 )
 
 // HelperSites are the sites whose lock reaches Postgres through a lock-wait helper, keyed by
@@ -188,6 +193,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
+	"internal/dispatch/api/system_message.go":                        {"validateUndeliveredMessageSources"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
 	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
 	"internal/dispatch/cievents/lanestart.go":                        {"laneControlLock", "lockLaneControls"},
@@ -243,9 +249,10 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
-	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
-	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
-	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
+	"internal/dispatch/store/pool.go":                      {"TakeGraphQLSlot"},
+	"internal/dispatch/store/row_security_copy_refresh.go": {"lockCopiedMessages", "lockCopiedRowSources", "lockCopiedRows"},
+	"internal/dispatch/store/search_items.go":              {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
+	"internal/dispatch/textversions/restore.go":            {"lockCursorRow"},
 }
 
 type exemption struct {
@@ -322,7 +329,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
 		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
-		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
+		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
+		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/stored_attribution.go": {
 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
@@ -451,6 +460,8 @@ var Exemptions = map[string]map[string][]exemption{
 			{"select generation from github_repository_generations where repository = $1 for update", rowLockReadsItsAnswer},
 			{"select lease_until > clock_timestamp() from github_read_claims", rowLockReadsItsAnswer},
 			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
+	"internal/dispatch/store/key_fill.go": {
+		"fillTable": {{"select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": {{"lock table public.meaning_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/store/peoplestore/browser_principals.go": {
@@ -458,6 +469,30 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/store/peoplestore/people.go": {
 		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
 		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/row_security_document_revisions.go": {
+		"RowSecurityDocumentRevisionsSQL": {
+			{"perform 1 from public.issues source where source.key = old.issue_key for key share;", generatedParentKeyShare}},
+		"documentRevisionBumpSQL": {
+			{"perform 1 from public.artifacts source where source.id = $1 for key share;", generatedParentKeyShare},
+			{"perform 1 from public.issues source where source.key = $1 for key share;", generatedParentKeyShare},
+			{"perform 1 from public.artifacts source where source.id = $2 for key share;", generatedParentKeyShare}},
+		"documentRevisionMaintenanceSQL": {
+			{"perform 1 from public.issues source where source.key = old.issue_key for key share;", generatedParentKeyShare}},
+		"retainedArtifactQuestionRevisionsSQL": {
+			{"perform 1 from public.issues source where source.key = old.issue_key for key share;", generatedParentKeyShare}}},
+	"internal/dispatch/store/row_security_issue_sessions.go": {
+		"RowSecurityIssueSessionsSQL": {
+			{"select issue.key, p_session_id, 'infinity'::timestamptz from public.issues issue", generatedParentKeySharePair}},
+		"issueSessionsParentFunctionsSQL": {
+			{"select issue.key, p_session_id, 'infinity'::timestamptz from public.issues issue", generatedParentKeySharePair}}},
+	"internal/dispatch/store/row_security_live.go": {
+		"liveRowSecuritySourceGuard": {
+			{"perform 1 from public.outbox_role_undelivered_notes p where p.role = new.undelivered_role and p.event_id = any(new.undelivered_event_ids) for key share;", generatedParentKeyShare},
+			{"perform 1 from public.events p where p.id = new.event_id for key share;", generatedParentKeyShare}}},
+	"internal/dispatch/store/row_security_stamp.go": {
+		"stampSQL": {
+			{"perform 1 from public.messages parent where parent.id = new.in_reply_to for key share;", generatedParentKeyShare},
+			{"perform 1 from public.comments parent where parent.id = new.reply_to for key share;", generatedParentKeySharePair}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
@@ -893,6 +928,17 @@ func (why reason) problem(at site, statements []string, lockFunctions map[string
 	case migrationLockWait:
 		if !strings.HasPrefix(at.file, "internal/pgmigrate/") {
 			fault = "it is outside internal/pgmigrate"
+		}
+	case generatedParentKeyShare, generatedParentKeySharePair:
+		count, ok := generatedParentWaits(at.raw)
+		want := 1
+		if why == generatedParentKeySharePair {
+			want = 2
+		}
+		if !ok {
+			fault = "it is not a parent-key-share PL/pgSQL fragment"
+		} else if count != want {
+			fault = fmt.Sprintf("it has %d waiting row locks, want %d", count, want)
 		}
 	default:
 		fault = "that is not a reason this rule names"

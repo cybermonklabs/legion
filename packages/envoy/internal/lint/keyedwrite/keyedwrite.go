@@ -42,6 +42,10 @@
 // batch sent through such an interface is outside the rule: what a batch queues is often queued
 // by a function its sender is handed as a value, which the rule could judge only blind.
 //
+// Literal parameters and unchanged parameters captured from their declaring function follow the
+// same receiver and SQL paths. AsOwnerIn hands its callback the supplied Queryer's transaction
+// when it has one; its pool-backed owner statements remain bare statements judged at their calls.
+//
 // The rule is held to what it must see, so it cannot pass by seeing nothing: the functions of
 // Reached are reached, each of ReadsThroughAPool makes a bare pool statement and each of
 // ReadsThroughAnInterface sends a statement through an interface, each statement of
@@ -87,6 +91,7 @@ const SharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 // pool or connection handed out beside it, whose transactions the step never joins either.
 var PoolStatementReceivers = []string{
 	SharedPool,
+	"github.com/sjawhar/envoy/internal/dispatch/store.ownerStatements",
 	"github.com/jackc/pgx/v5/pgxpool.Pool",
 	"github.com/jackc/pgx/v5/pgxpool.Conn",
 	"github.com/jackc/pgx/v5.Conn",
@@ -115,6 +120,8 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.Query"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.QueryRow"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.SendBatch"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
@@ -283,6 +290,13 @@ var HandedInAVariable = []VariableHand{
 var detachedGo = program.Ref{Path: report.ModulePath + "/internal/dispatch/duty", Name: "Work.Go"}
 
 const detachedField = report.ModulePath + "/internal/dispatch/api.serverDeliveryState.detached"
+
+var ownerRead = program.Ref{Path: report.ModulePath + "/internal/dispatch/store", Name: "AsOwnerIn"}
+
+const (
+	ownerReadQueryer = 1
+	ownerReadWork    = 3
+)
 
 // The patterns write the space between two words as \s+, so this package's own source folds to
 // no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
@@ -473,6 +487,7 @@ type site struct {
 	fn     *program.Func
 	call   *program.CallSite
 	passed bool
+	owner  bool
 }
 
 func (g *guard) callSites(reached []*program.Func) map[*program.Func][]site {
@@ -485,6 +500,9 @@ func (g *guard) callSites(reached []*program.Func) map[*program.Func][]site {
 			}
 			for _, argument := range call.Arguments {
 				calls, followed := g.parameterCalls(callees, argument.Index, map[parameterOf]bool{})
+				if call.Callee == ownerRead && argument.Index == ownerReadWork {
+					calls, followed = []site{{fn: fn, call: call, owner: true}}, true
+				}
 				for _, value := range argument.Funcs {
 					if !followed {
 						sites[value] = append(sites[value], site{fn: fn, call: call, passed: true})
@@ -556,6 +574,7 @@ type judgment struct {
 func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceStatement) []judgment {
 	type sent struct {
 		judgment
+		of      *program.Func
 		carried int
 	}
 	type path struct {
@@ -563,15 +582,24 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		receiver int
 		sent
 	}
+	origin := func(fn *program.Func, index int) (*program.Func, int) {
+		for _, capture := range fn.Function.Captures {
+			if capture.Param == index && fn.Declaring != nil {
+				return fn.Declaring, capture.Source
+			}
+		}
+		return fn, index
+	}
 	named := func(s site, statement sent) sent {
 		argument := argumentOf(s.call, statement.carried)
-		return sent{judgment{s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for " + statement.fn.Name}, argument.Param}
+		of, index := origin(s.fn, argument.Param)
+		return sent{judgment{s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for " + statement.of.Name}, of, index}
 	}
 	var judged []judgment
 	followed := map[sent]bool{}
 	var bare func(statement sent)
 	bare = func(statement sent) {
-		callers := g.sites[statement.fn]
+		callers := g.sites[statement.of]
 		if statement.carried < 0 || len(callers) == 0 {
 			judged = append(judged, statement.judgment)
 			return
@@ -581,21 +609,22 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		}
 		followed[statement] = true
 		for _, s := range callers {
-			switch {
-			case s.passed:
+			if s.passed || s.owner || statement.carried >= s.call.Call.Arity {
 				judged = append(judged, statement.judgment)
-			case statement.carried < s.call.Call.Arity:
+			} else {
 				bare(named(s, statement))
 			}
 		}
 	}
 	what := fn.Package.Strings[statement.Method]
-	start := sent{judgment{fn, statement.At, statement.SQL.Text, statement.SQL.Known, what}, statement.SQL.Param}
+	of, carried := origin(fn, statement.SQL.Param)
+	start := sent{judgment{fn, statement.At, statement.SQL.Text, statement.SQL.Known, what}, of, carried}
 	if statement.Receiver < 0 {
 		bare(start)
 		return judged
 	}
-	queue := []path{{fn, statement.Receiver, start}}
+	receiverOf, receiver := origin(fn, statement.Receiver)
+	queue := []path{{receiverOf, receiver, start}}
 	seen := map[path]bool{}
 	for len(queue) > 0 {
 		next := queue[0]
@@ -611,21 +640,31 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		}
 		for _, s := range callers {
 			if s.passed {
-				judged = append(judged, next.sent.judgment)
+				bare(next.sent)
 				continue
 			}
-			if next.receiver >= s.call.Call.Arity {
+			receiver := next.receiver
+			if s.owner {
+				if receiver != 0 {
+					bare(next.sent)
+					continue
+				}
+				receiver = ownerReadQueryer
+			}
+			if receiver >= s.call.Call.Arity {
+				bare(next.sent)
 				continue
 			}
 			statement := next.sent
-			if statement.carried >= 0 && statement.carried < s.call.Call.Arity {
+			if !s.owner && statement.of == next.fn && statement.carried >= 0 && statement.carried < s.call.Call.Arity {
 				statement = named(s, statement)
 			}
-			if slices.Contains(s.call.Call.Inside, next.receiver) {
+			if slices.Contains(s.call.Call.Inside, receiver) {
 				continue
 			}
-			if held := slices.IndexFunc(s.call.Call.Holds, func(held program.Held) bool { return held.Arg == next.receiver }); held >= 0 {
-				queue = append(queue, path{s.fn, s.call.Call.Holds[held].Param, statement})
+			if held := slices.IndexFunc(s.call.Call.Holds, func(held program.Held) bool { return held.Arg == receiver }); held >= 0 {
+				of, index := origin(s.fn, s.call.Call.Holds[held].Param)
+				queue = append(queue, path{of, index, statement})
 				continue
 			}
 			bare(statement)
