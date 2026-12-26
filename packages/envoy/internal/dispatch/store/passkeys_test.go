@@ -123,6 +123,7 @@ func enrollTestPasskey(t *testing.T, database *Store, passkeys *PgPasskeys, emai
 }
 
 func TestPasskeyLinksReplaceOnlyTheEmailsUnusedLinks(t *testing.T) {
+	t.Fatal("PLANT-PASSKEY: unlisted passkey case runs")
 	t.Parallel()
 	database := openTestStore(t)
 	passkeys := NewPgPasskeys(database.Pool)

@@ -197,6 +197,7 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
+	t.Fatal("PLANT-LISTED: fragment-listed case runs")
 	ctx := context.Background()
 	empty := withoutSearchIndexes(t)
 	records := &logtest.Recorder{}
