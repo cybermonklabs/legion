@@ -586,9 +586,9 @@ func (s *server) planReopenAbove(
 		return reopenAbove{}, err
 	}
 	for row := range rule.ancestorsToReopen(chain, rows) {
-		key := row.key
+		key, seen := row.key, projectSeen(documentCtx)(row.project)
 		err := store.AsOwner(documentCtx, tx, store.OwnerRepairsIssueTree, func(tx pgx.Tx) error {
-			return ledger.AsOwner(store.OwnerRepairsIssueTree, func() error {
+			return ledger.AsOwner(store.OwnerRepairsIssueTree, seen, func() error {
 				before, err := s.loadIssue(documentCtx, tx, key)
 				if err != nil {
 					return err
@@ -601,7 +601,7 @@ func (s *server) planReopenAbove(
 				if err != nil {
 					return err
 				}
-				if !projectSeen(documentCtx)(row.project) {
+				if !seen {
 					restored = nil
 				}
 				above.moves = append(above.moves, reopenMove{before: before, private: row.private, restore: restore, restored: restored})
@@ -646,9 +646,9 @@ func (s *server) queueReopenAboveEvents(
 	moved := make(reopenedIssues, 0, len(above.moves))
 	comments := make(map[string]string, len(above.moves))
 	for _, move := range above.moves {
-		key := move.before.Key
+		key, seen := move.before.Key, projectSeen(ctx)(move.before.Project)
 		err := store.AsOwner(ctx, tx, store.OwnerRepairsIssueTree, func(tx pgx.Tx) error {
-			return ledger.AsOwner(store.OwnerRepairsIssueTree, func() error {
+			return ledger.AsOwner(store.OwnerRepairsIssueTree, seen, func() error {
 				after, err := s.loadIssue(ctx, tx, key)
 				if err != nil {
 					return err
@@ -661,7 +661,7 @@ func (s *server) queueReopenAboveEvents(
 				if err != nil {
 					return err
 				}
-				if projectSeen(ctx)(after.Project) {
+				if seen {
 					appended = append(appended, updated)
 				}
 				if after.Parent != nil {
@@ -679,7 +679,7 @@ func (s *server) queueReopenAboveEvents(
 				if err != nil {
 					return err
 				}
-				if projectSeen(ctx)(after.Project) {
+				if seen {
 					appended = append(appended, commented)
 				}
 				comments[key] = stored

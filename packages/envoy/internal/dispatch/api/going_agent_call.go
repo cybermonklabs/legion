@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -290,17 +292,45 @@ func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, ru
 	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
 		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
 	if path == "/api/v1/agents" {
-		answer, err = a.s.goingRosterTold(ctx, caller.actor, answer)
+		unknown, err := protection.fill(ctx, a.s)
 		if err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if answer, err = goingRosterWithoutTitles(answer, unknown); err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if answer, err = a.s.goingRosterTold(ctx, caller.actor, answer); err != nil {
 			return agentwire.CallAnswer{}, err
 		}
 	}
 	if answer.Status == http.StatusOK {
-		if err := keepGoingCopyProtection(ctx, a.s.deps.Store.Pool, "going_runs", run, protection.take()); err != nil {
+		copied := protection.take()
+		if err := a.s.fillGoingSources(ctx, &copied); err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if err := keepGoingCopyProtection(ctx, a.s.deps.Store.Pool, keepGoingRunProtection, run, copied); err != nil {
 			return agentwire.CallAnswer{}, err
 		}
 	}
 	return answer, nil
+}
+
+func goingRosterWithoutTitles(answer agentwire.CallAnswer, sessions []string) (agentwire.CallAnswer, error) {
+	if len(sessions) == 0 || answer.Cut {
+		return answer, nil
+	}
+	var listed []agentResponse
+	if err := json.Unmarshal(answer.Body, &listed); err != nil {
+		return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
+	}
+	for index := range listed {
+		if slices.Contains(sessions, listed[index].SessionID) {
+			listed[index].Title = ""
+		}
+	}
+	var err error
+	answer.Body, err = json.Marshal(listed)
+	return answer, err
 }
 
 type goingAgentResponse struct {

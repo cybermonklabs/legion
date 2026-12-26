@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -318,7 +319,14 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestCtx := store.WithViewer(t.Context(), store.Viewer{Person: alice, Sees: []string{"CORE"}, Open: true})
+	viewer := store.Viewer{Person: alice, Sees: []string{"CORE"}, Open: true}
+	requestCtx := store.WithViewer(t.Context(), viewer)
+	var resolves atomic.Int64
+	resolvingCtx := store.WithTransactionViewerSource(requestCtx, func(ctx context.Context, _ pgx.Tx, _ pgx.TxOptions) (context.Context, *store.PreparedViewer, error) {
+		resolves.Add(1)
+		prepared, err := store.Prepare(viewer)
+		return ctx, prepared, err
+	})
 	// Each pool opens its connections on a read before the counted ones, so no connection's setup
 	// is counted as the read's.
 	for _, warm := range []struct {
@@ -339,6 +347,7 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	for _, want := range []shape{
 		{"import", shared, inbox.WithImportFirst(t.Context()), false, 1, 1, 2, 7},
 		{"request import", requestPool, inbox.WithImportFirst(requestCtx), false, 1, 1, 2, 7},
+		{"request import of a resolved viewer", requestPool, inbox.WithImportFirst(resolvingCtx), false, 1, 1, 2, 7},
 		{"one connection", single, t.Context(), false, 1, 0, 1, 5},
 		{"counts", shared, t.Context(), true, 0, 0, 0, 2},
 	} {
@@ -378,6 +387,9 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 				t.Fatalf("%s: Read answered %d asks and %d threads, want 499 and at least 2,002", want.name, len(page.Asks), len(page.Threads))
 			}
 		}
+	}
+	if got := resolves.Load(); got != 2 {
+		t.Fatalf("the two lists of a request that resolves its viewer resolved it %d times, want once each", got)
 	}
 }
 
@@ -460,6 +472,45 @@ func TestReadRowsAreTheReadersOwn(t *testing.T) {
 	}
 	if page := read(t, s.db.Pool, request(t, alice, bob, inbox.StateInbox)); page.Asks[0].ID != s.others[0] {
 		t.Fatalf("waiting on bob answered ask %s, want %s", page.Asks[0].ID, s.others[0])
+	}
+}
+
+func TestReadAnswersOnlyTheAsksARequestNames(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	for _, test := range []struct {
+		name    string
+		askIDs  []string
+		want    []string
+		waiting int
+	}{
+		{"no list", nil, []string{s.mine[0], s.mine[1], s.others[0]}, 2},
+		{"an empty list", []string{}, nil, 0},
+		{"one of the reader's asks and bob's", []string{s.mine[1], s.others[0]}, []string{s.mine[1], s.others[0]}, 1},
+	} {
+		for _, countsOnly := range []bool{false, true} {
+			r := request(t, alice, inbox.WaitingOnAnyone, inbox.StateInbox)
+			r.AskIDs, r.CountsOnly = test.askIDs, countsOnly
+			page := read(t, s.db.Pool, r)
+			if counts := page.Counts; counts.AsksWaiting != test.waiting || counts.ThreadsUnread != 2 {
+				t.Errorf("%s, counts only %t: counts %+v, want %d asks waiting and 2 unread threads", test.name, countsOnly, counts, test.waiting)
+			}
+			if countsOnly {
+				continue
+			}
+			var got []string
+			for _, row := range page.Asks {
+				got = append(got, row.ID)
+			}
+			slices.Sort(got)
+			slices.Sort(test.want)
+			if !slices.Equal(got, test.want) {
+				t.Errorf("%s: asks %v, want %v", test.name, got, test.want)
+			}
+			if entries := len(test.want) + 3; len(page.Entries) != entries || page.Total != entries {
+				t.Errorf("%s: %d entries and total %d, want %d of each", test.name, len(page.Entries), page.Total, entries)
+			}
+		}
 	}
 }
 
@@ -653,6 +704,33 @@ func TestReadApprovalGate(t *testing.T) {
 	}
 	if !keyedBy(t, page.Gates.Requests, 0, approval) {
 		t.Fatalf("the gate's open requests hold no row of the approval request %s", approval)
+	}
+}
+
+// TestReadAtACutLeavesOutAnAskBeforeItsIssuesFirstState: an ask that stood at the cut, on an issue whose first state
+// was recorded after it, is neither listed nor counted there. The present read lists it.
+func TestReadAtACutLeavesOutAnAskBeforeItsIssuesFirstState(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	exec(t, s.db, `update events set created_at = created_at + interval '1 hour' where issue_key = $1 and type in ('issue.created', 'issue.updated')`, s.issue)
+	var at time.Time
+	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	r.Credential = aliceCredential(t)
+	if present := read(t, s.db.Pool, r); len(present.Asks) != 2 {
+		t.Fatalf("at the present: %d asks, want 2", len(present.Asks))
+	}
+	for _, countsOnly := range []bool{false, true} {
+		r.CountsOnly = countsOnly
+		past, err := inbox.Read(asof.WithCut(t.Context(), asof.CutAt(at)), s.db.Pool, r)
+		if err != nil {
+			t.Fatalf("counts only %t: read at the cut: %v", countsOnly, err)
+		}
+		if len(past.Asks) != 0 || past.Counts.AsksWaiting != 0 {
+			t.Errorf("counts only %t: at the cut %d asks and %d waiting, want none without their issue", countsOnly, len(past.Asks), past.Counts.AsksWaiting)
+		}
 	}
 }
 

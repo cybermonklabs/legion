@@ -15,6 +15,7 @@ var testHelperSites = map[string][]string{
 		"builders.lock", "goneHelper", "lockByVariable", "lockDelivered", "lockLocal", "lockStatements", "lockThings", "lockThingsSQL",
 		"lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
 	"internal/dispatch/dashboard/dashboard.go": {"lockAssets"},
+	"internal/dispatch/store/copied_rows.go":   {"lockCopiedRows", "lockCopiedSources", "sendCopiedRows"},
 	"internal/dispatch/store/ownerlock.go":     {"OwnerLockStatement", "OwnersLock", "QueueLockOwner", "ownerLockExclusive", "ownersLock"},
 }
 
@@ -42,6 +43,84 @@ var testExemptions = map[string]map[string][]exemption{
 		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/pgmigrate/lock.go": {
 		"takeFirstLocks": {{"lock table , in share update exclusive mode", migrationLockWait}}},
+	"internal/dispatch/store/session_trigger.go": {
+		"stampSessionSteps": {
+			{"perform 1 from public.agent_sessions named where named.id = %s for key share", triggerFunctionText},
+			{"perform pg_advisory_xact_lock_shared(%d, hashtext(%s))", absentSessionLock}},
+		"firstUseTrigger": {{"function public.first_use(", firstUseTriggerLock}},
+		"sharedOnAnotherID": {
+			{"for key share", triggerFunctionText}, {"pg_advisory_xact_lock_shared", absentSessionLock}},
+		"sharedInAnotherClass": {
+			{"for key share", triggerFunctionText}, {"pg_advisory_xact_lock_shared", absentSessionLock}},
+		"sharedWithOneInteger": {
+			{"for key share", triggerFunctionText}, {"pg_advisory_xact_lock_shared", absentSessionLock}},
+		"exclusiveInAStamp": {
+			{"for key share", triggerFunctionText}, {"pg_advisory_xact_lock", absentSessionLock}},
+		"sharedWithNoLook": {{"pg_advisory_xact_lock_shared", absentSessionLock}},
+		"sharedAfterAnotherTablesLook": {
+			{"for key share", triggerFunctionText}, {"pg_advisory_xact_lock_shared", absentSessionLock}},
+		"sharedForEverySession": {
+			{"for key share", triggerFunctionText}, {"pg_advisory_xact_lock_shared", absentSessionLock}},
+		"sharedTwice": {
+			{"for key share", triggerFunctionText}, {"hashtext(new.session_id)", absentSessionLock}},
+		"sharedThenSent": {
+			{"for key share", triggerFunctionText}, {"pg_advisory_xact_lock_shared", absentSessionLock}},
+		"firstUseInAnotherClass":  {{"function public.other_class(", firstUseTriggerLock}},
+		"firstUseForEverySession": {{"function public.unguarded(", firstUseTriggerLock}},
+		"sharedFirstUse":          {{"function public.shared_first(", firstUseTriggerLock}},
+		"firstUseAfterTheInsert":  {{"function public.after_first(", firstUseTriggerLock}},
+		"firstUseOnUpdates":       {{"function public.on_updates(", firstUseTriggerLock}},
+		"firstUseOfAnotherTable":  {{"function public.of_messages(", firstUseTriggerLock}},
+		"firstUseWithASecondLock": {{"function public.second_lock(", firstUseTriggerLock}},
+		"firstUseThenSent":        {{"function public.sent_first(", firstUseTriggerLock}}},
+	"internal/dispatch/store/trigger_text.go": {
+		"revisionsFunctionSQL": {{"function public.artifacts_revisions(", triggerFunctionText}},
+		"pairFunctionsSQL": {
+			{"function public.recompute_pair(", triggerFunctionText},
+			{"function public.pair_inserted(", triggerFunctionText}},
+		"bumpSQL": {{"perform 1 from public.artifacts source where source.id = $1 for key share", triggerFunctionText}},
+		"noteSourceGuard": {
+			{"perform 1 from public.outbox_notes p where p.role = new.undelivered_role for key share", triggerFunctionText},
+			{"if tg_op = 'insert' or copy_replacing then perform 1 from public.events p", triggerFunctionText}},
+		"noteSourceAlways": {
+			{"if tg_op = 'insert' or copy_replacing then perform 1 from public.events p", triggerFunctionText}},
+		"stampSQL": {
+			{"perform 1 from public.comments parent", triggerFunctionText},
+			{"perform 1 from public.asks parent", triggerFunctionText}},
+		"propagateSQL": {
+			{"function public.%s_propagate(", generatedSelfRowUpgrade},
+			{"function public. _propagate(", generatedSelfRowUpgrade}},
+		"TriggerSQL": {
+			{"function public.artifacts_revisions(", triggerFunctionText},
+			{"function public.recompute_pair(", triggerFunctionText},
+			{"function public.pair_inserted(", triggerFunctionText}},
+		"rendererStages":               {{"function public.artifacts_revisions(", triggerFunctionText}},
+		"unnamedFunctionsSQL":          {{"function public.named(", triggerFunctionText}},
+		"renamedFunctionSQL":           {{"create function public.old_name(", triggerFunctionText}},
+		"sentTriggerFunction":          {{"function public.sent(", triggerFunctionText}},
+		"builtThenSent":                {{"function public.built(", triggerFunctionText}},
+		"keptInAField":                 {{"function public.kept(", triggerFunctionText}},
+		"ordinaryKeyShare":             {{"select 1 from public.issues", triggerFunctionText}},
+		"quotedPerform":                {{"for key share", triggerFunctionText}},
+		"quotedBodyPerform":            {{"function public.quoted_body(", triggerFunctionText}},
+		"functionBesideAStatement":     {{"for key share", triggerFunctionText}},
+		"anonymousBlockLock":           {{"for key share", triggerFunctionText}},
+		"strongerTriggerLock":          {{"function public.stronger(", triggerFunctionText}},
+		"twoTriggerLocks":              {{"function public.twice(", triggerFunctionText}},
+		"beforeTrigger":                {{"function public.before_row(", generatedSelfRowUpgrade}},
+		"anotherFunctionsTrigger":      {{"function public.untriggered(", generatedSelfRowUpgrade}},
+		"selfRowKeyShare":              {{"function public.shared_row(", generatedSelfRowUpgrade}},
+		"rowByItsID":                   {{"function public.by_id(", generatedSelfRowUpgrade}},
+		"standaloneUpgrade":            {{"for update", generatedSelfRowUpgrade}},
+		"secondWaitingLock":            {{"function public.second(", generatedSelfRowUpgrade}},
+		"sentUpgrade":                  {{"function public.sent_row(", generatedSelfRowUpgrade}},
+		"sentThroughAReceiver":         {{"function public.received(", triggerFunctionText}},
+		"writtenToABuilder":            {{"function public.written(", triggerFunctionText}},
+		"sentThroughALocalFunction":    {{"function public.staged(", triggerFunctionText}},
+		"sentThroughAReboundFunction":  {{"function public.rebound(", triggerFunctionText}},
+		"sentThroughACallback":         {{"function public.called_back(", triggerFunctionText}},
+		"sentThroughAnUnknownCallback": {{"function public.handed_on(", triggerFunctionText}},
+		"sentAsACallbacksAnswer":       {{"function public.answered(", triggerFunctionText}}},
 }
 
 var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
@@ -66,6 +145,11 @@ var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 // try, skip locked, nowait), the two spellings of a table lock beyond the rule's reach, a test file,
 // test support, a package outside the scope roots, a pass that holds none of its package's test
 // files (api's plain pass) and a helper-site package with no test file are not.
+//
+// In trigger_text.go, a trigger function's lock is reported where no entry names its own function,
+// where Go can send its text (at once, built in another function, through a builder, a receiver, a
+// local function or a field, and from another package), and where it is not the lock its reason
+// says. A trigger function's text that only builds a migration's text is not.
 func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 	t.Parallel()
 	const module = report.ModulePath + "/internal/"
@@ -76,10 +160,11 @@ func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 }
 
 // takesALockThatWaits reads each spelling Postgres takes of a table lock that waits, with or
-// without its table word and its only, its names a gap or a semicolon after them, alone or after
-// another statement, and texts that take no such lock: the words `lock table` alone, English that
-// starts with lock, a lock with nowait, which waits for nothing, and the two spellings of a table
-// lock beyond its reach. A rendered row is the text the rule reads in the Go source beside it.
+// without its table word and its only, its names a gap, a fmt verb or a semicolon after them, alone
+// or after another statement, and texts that take no such lock: the words `lock table` alone,
+// English that starts with lock, a lock with nowait, which waits for nothing, and the two spellings
+// of a table lock beyond its reach. A rendered row is the text the rule reads in the Go source
+// beside it.
 func TestEachSpellingOfATableLockThatWaitsIsALock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -100,6 +185,19 @@ func TestEachSpellingOfATableLockThatWaitsIsALock(t *testing.T) {
 		{`lock issues;`, true},
 		{`lock only public.issues, b;`, true},
 		{`set local statement_timeout = 0; lock table issues in share mode`, true},
+		{`lock table only %s in access exclusive mode`, true},
+		{`set local lock_timeout = '500ms'; lock table only %s in access exclusive mode;`, true},
+		{`lock table %s in share mode;`, true},
+		{`lock table only public.issues in access exclusive mode;`, true},
+		{`lock table only %s in access exclusive mode nowait;`, false},
+		{`lock table only %[1]s in access exclusive mode nowait;`, false},
+		{`set local lock_timeout = '500ms'; lock table only public.%s in access exclusive mode nowait; alter table public.%s`, false},
+		{`lock table only public.issues in access exclusive mode nowait;`, false},
+		{`lock table only %s in access exclusive mode nowait; lock table only public.issues in share mode;`, true},
+		{`lock table only public.issues in share mode; lock table only %s in access exclusive mode nowait;`, true},
+		{`lock table only %s in access exclusive mode nowait; lock table only public.issues in share mode nowait;`, false},
+		{`lock group %s: %w`, false},
+		{`lock %s %s`, false},
 		{`lock table`, false},
 		{`select 1; lock table`, false},
 		{`lock owners`, false},
@@ -149,5 +247,24 @@ create or replace function planted_redefined() returns void language sql as $$ s
 	want := []string{"planted_lock", "planted_lock_of_locks", "planted_nested_lock", "planted_table_lock"}
 	if got := LockFunctionsIn(migrations); !slices.Equal(got, want) {
 		t.Errorf("LockFunctionsIn of the planted migrations = %q, want %q", got, want)
+	}
+}
+
+func TestQuotedLocksDoNotQualifyForATriggerKeyShareExemption(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, text string
+	}{
+		{"quotedPerform", "select 'perform 1 from public.artifacts source where source.id = $1 for key share;'"},
+		{"quotedBodyPerform", "create function fixture() returns trigger language plpgsql as $$ begin raise notice 'perform 1 from public.artifacts source where source.id = new.id for key share;'; return new; end $$;"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, lock := range TriggerLocks(row.text) {
+				if fault := lock.KeyShareFault(); fault == "" {
+					t.Errorf("quoted lock text qualifies for a trigger-key-share exemption: %s", lock.Statement)
+				}
+			}
+		})
 	}
 }

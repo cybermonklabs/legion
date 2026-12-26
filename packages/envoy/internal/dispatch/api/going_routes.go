@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -255,6 +256,10 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 	return s.goingSearchForRequest(origin, project, author, caller, "")
 }
 
+var goingSourceTables = map[string]string{
+	"issue": "issues", "document": "artifacts", "comment": "comments", "ask": "asks", "message": "messages",
+}
+
 func (s *server) goingSearchForRequest(origin searchorigin.Origin, project string, author, caller model.Actor, requestID string) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
 		ctx = withRequestViewer(ctx, caller)
@@ -270,9 +275,12 @@ func (s *server) goingSearchForRequest(origin searchorigin.Origin, project strin
 		if requestID != "" {
 			var protection goingCopyProtection
 			for _, result := range found.Results {
-				protection.add(result.Protection)
+				protection.add(store.SourceOf(goingSourceTables[result.Kind], result.ID, result.Protection))
 			}
-			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+			if err := s.fillGoingSources(ctx, &protection); err != nil {
+				return nil, err
+			}
+			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 				return nil, err
 			}
 		}
@@ -291,7 +299,7 @@ func (s *server) goingNamed(requestID, project string, caller model.Actor) func(
 		if err != nil {
 			return nil, err
 		}
-		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 			return nil, err
 		}
 		return hits, nil
@@ -320,7 +328,10 @@ func (s *server) goingBodies(requestID string, caller model.Actor) func(context.
 		if err != nil {
 			return nil, err
 		}
-		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+		if err := s.fillGoingSources(ctx, &protection); err != nil {
+			return nil, err
+		}
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 			return nil, err
 		}
 		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {

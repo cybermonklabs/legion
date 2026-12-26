@@ -86,9 +86,8 @@ type checkResultInput struct {
 
 type resultWrite struct {
 	checkResultInput
-	CarriedFrom     *string
-	Reason          string
-	carryProtection goingCopyProtection
+	CarriedFrom *string
+	Reason      string
 }
 
 type checkResultRecorded struct {
@@ -359,16 +358,16 @@ func refuseHiddenResultProject(ctx context.Context, q queryer, caller, project s
 
 func refuseHiddenResultCheck(ctx context.Context, q queryer, caller, checkIssue, value string) error {
 	var project string
-	var private bool
+	var private, found bool
 	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
 		var err error
-		project, private, err = issueProject(ctx, q, checkIssue)
+		project, private, found, err = issueProject(ctx, q, checkIssue)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if project == "" {
+	if !found {
 		return unknownCheck(value)
 	}
 	return refuseHiddenResultProject(ctx, q, caller, project, private, value)
@@ -580,11 +579,6 @@ func (s *server) recordResultUnderOwnerLocks(
 	result.EventSeq = &seq
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
-	}
-	if input.CarriedFrom != nil {
-		if err := keepGoingCopyProtection(ctx, tx, "check_results", result.ID, input.carryProtection); err != nil {
-			return recordedCheckResult{}, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err

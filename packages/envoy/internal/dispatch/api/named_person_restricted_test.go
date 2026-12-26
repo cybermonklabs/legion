@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -347,7 +349,13 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 		accept(accessRestricted, namedPersonAuthor, true)
 		accept(accessRestricted, accessOwner, true)
 		accept(accessOwner, namedPersonOwnerListed, true)
-		accept(accessOwner, namedPersonOwnerUnlisted, false)
+		if route.mentionEvent == "" && route.path != "/issues/{id}" {
+			f.checkNamedPersonRefusals(t, []string{namedPersonOwnerUnlisted}, http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED", false, openID, func(id, named string) *httptest.ResponseRecorder {
+				return send(id, accessOwner, named)
+			})
+		} else {
+			accept(accessOwner, namedPersonOwnerUnlisted, false)
+		}
 
 		if route.mentionEvent != "" && !route.explicitMention {
 			comparison := newNamedPersonFixture(t)
@@ -420,5 +428,65 @@ func (f namedPersonFixture) checkNamedPersonRefusals(t *testing.T, names []strin
 			t.Errorf("naming %s: normalized body = %s; unknown person's body = %s", named, body, unknownBody)
 		}
 		assertUnchanged(t, named, before, f.writtenRows(t))
+	}
+}
+
+func TestALimitedMemberFiltersByAHiddenPersonAsByNobody(t *testing.T) {
+	t.Parallel()
+	f := newNamedPersonFixture(t)
+	hiddenIssue := f.project(t, "UNSEEN")
+	namedPersonStatus(t, "list the hidden person on the unseen project", f.send(t, http.MethodPut,
+		"/api/v2/projects/UNSEEN/access/persons/"+namedPersonSilent, nil, accessOwner), http.StatusOK)
+	f.makePrivate(t, "UNSEEN")
+	ask := func(issue, person string) string {
+		t.Helper()
+		opened := f.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+			map[string]string{"question": "Where are the notes?", "asked_of": person}, accessOwner)
+		namedPersonStatus(t, "ask "+person, opened, http.StatusCreated)
+		return decodeBody[model.Ask](t, opened).ID
+	}
+	visibleAsk, hiddenAsk, ownAsk := ask(f.issue, namedPersonAuthor), ask(hiddenIssue, namedPersonSilent), ask(f.issue, accessRestricted)
+	for _, filter := range []struct{ path, empty string }{
+		{"/api/v1/inbox?assignee=", `[]`},
+		{"/api/v2/me/inbox?waiting_on=", `{"items":[]`},
+		{"/api/v2/asks?waiting_on=", `{"items":[],"total":0`},
+	} {
+		read := func(person, login string) *httptest.ResponseRecorder {
+			return f.send(t, http.MethodGet, filter.path+url.QueryEscape(person), nil, login)
+		}
+		answer := func(person string) string {
+			t.Helper()
+			response := read(person, accessRestricted)
+			namedPersonStatus(t, filter.path+person+" as a limited member", response, http.StatusOK)
+			return generatedMentionValue.ReplaceAllString(strings.ReplaceAll(response.Body.String(), person, "<login>"), "<generated value>")
+		}
+		missing, hidden := answer(namedPersonUnknown), answer(namedPersonSilent)
+		if missing != hidden || !strings.HasPrefix(missing, filter.empty) {
+			t.Errorf("%s as a limited member: a login nobody has answers %s, and a hidden person %s; want one empty list",
+				filter.path, missing, hidden)
+		}
+		for _, word := range []string{"ME", " Anyone "} {
+			if got := answer(word); got != missing {
+				t.Errorf("%s%q as a limited member answers %s, want the answer of a login nobody has, %s", filter.path, word, got, missing)
+			}
+			wantAccess(t, filter.path+word+", as a full member", read(word, accessOwner), http.StatusBadRequest, apicode.AssigneeNotAllowed)
+		}
+		own := read("me", accessRestricted)
+		namedPersonStatus(t, filter.path+"me as a limited member", own, http.StatusOK)
+		if body := own.Body.String(); !strings.Contains(body, ownAsk) || strings.Contains(body, visibleAsk) {
+			t.Errorf("%sme as a limited member finds %s, want their own ask %s alone", filter.path, body, ownAsk)
+		}
+		visible := read(strings.ToUpper(namedPersonAuthor), accessRestricted)
+		namedPersonStatus(t, filter.path+"a visible person", visible, http.StatusOK)
+		if !strings.Contains(visible.Body.String(), visibleAsk) {
+			t.Errorf("%s as a limited member: a person named on a visible ask finds %s, want ask %s", filter.path, visible.Body, visibleAsk)
+		}
+		wantAccess(t, filter.path+"a login nobody has, as a full member", read(namedPersonUnknown, accessOwner),
+			http.StatusBadRequest, apicode.AssigneeNotAllowed)
+		found := read(namedPersonSilent, accessOwner)
+		namedPersonStatus(t, filter.path+"the hidden person, as a full member", found, http.StatusOK)
+		if !strings.Contains(found.Body.String(), hiddenAsk) {
+			t.Errorf("%s as a full member who sees the ask finds %s, want ask %s", filter.path, found.Body, hiddenAsk)
+		}
 	}
 }

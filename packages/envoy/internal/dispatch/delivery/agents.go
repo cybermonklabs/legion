@@ -50,7 +50,8 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 }
 
 // ResolveSessionTitlesWithProtection reads each visible title and its stored protection in the
-// same statement, so a consumer can preserve that protection when it copies the title.
+// same statement, so a consumer can preserve that protection when it copies the title. The
+// protection says whether the title's row has its keys; this read fills none.
 func ResolveSessionTitlesWithProtection(ctx context.Context, q store.Queryer, sessionIDs []string) (map[string]string, map[string]displaymodel.SearchProtection, error) {
 	titles := make(map[string]string, len(sessionIDs))
 	protection := make(map[string]displaymodel.SearchProtection, len(sessionIDs))
@@ -69,7 +70,7 @@ func ResolveSessionTitlesWithProtection(ctx context.Context, q store.Queryer, se
 		if err := rows.Scan(&id, &title, &source.Project, &source.Owner, &source.Parties); err != nil {
 			return nil, nil, err
 		}
-		titles[id], protection[id] = title, source
+		titles[id], protection[id] = title, store.SourceOf("session_titles", id, source)
 	}
 	return titles, protection, rows.Err()
 }

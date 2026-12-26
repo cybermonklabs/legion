@@ -577,21 +577,20 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 						target       string
 						hideActor    bool
 						hideBy       bool
-						omitTarget   bool
 						actorSummary bool
 					}{
-						{"recorded self", private, private, private.ID, true, true, true, false},
-						{"different follower", private, private, "other-follower", true, true, false, false},
-						{"daemon self", daemon, daemon, daemon.ID, true, true, true, false},
-						{"delegated self", delegated, delegated, delegated.ID, true, true, true, false},
-						{"unplaced session", unplaced, unplaced, unplaced.ID, false, false, false, false},
-						{"user acting session", user, user, "other-follower", false, false, false, false},
-						{"user adding daemon", user, user, daemon.ID, false, false, true, false},
-						{"user adding source daemon", user, user, "legion-daemon:PUB", false, false, false, false},
-						{"unplaced actor adding daemon", unplaced, unplaced, daemon.ID, false, false, true, false},
-						{"hidden event actor only", private, user, "other-follower", true, false, false, false},
-						{"hidden by only", user, private, private.ID, false, true, true, false},
-						{"hidden actor summary", private, private, "other-follower", true, true, false, true},
+						{"recorded self", private, private, private.ID, true, true, false},
+						{"different follower", private, private, "other-follower", true, true, false},
+						{"daemon self", daemon, daemon, daemon.ID, true, true, false},
+						{"delegated self", delegated, delegated, delegated.ID, true, true, false},
+						{"unplaced session", unplaced, unplaced, unplaced.ID, false, false, false},
+						{"user acting session", user, user, "other-follower", false, false, false},
+						{"user adding daemon", user, user, daemon.ID, false, false, false},
+						{"user adding source daemon", user, user, "legion-daemon:PUB", false, false, false},
+						{"unplaced actor adding daemon", unplaced, unplaced, daemon.ID, false, false, false},
+						{"hidden event actor only", private, user, "other-follower", true, false, false},
+						{"hidden by only", user, private, private.ID, false, true, false},
+						{"hidden actor summary", private, private, "other-follower", true, true, true},
 					} {
 						t.Run(row.name, func(t *testing.T) {
 							payload := map[string]any{
@@ -675,21 +674,20 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 											t.Fatal(err)
 										}
 										wantPayload["by"] = json.RawMessage(payloadJSON(t, wantBy))
-										if !authorized && row.omitTarget {
-											delete(wantPayload, "session_id")
+										delete(wantPayload, "session_id")
+										if _, listed := wantPayload["ask_sessions"]; listed {
+											wantPayload["ask_sessions"] = json.RawMessage(`[]`)
+											if !authorized {
+												wantPayload["author"] = json.RawMessage(systemActorJSON)
+												wantPayload["edited_by"] = json.RawMessage(systemActorJSON)
+											}
 										}
 										if !reflect.DeepEqual(gotEvent.Actor, wantActor) || payloadJSON(t, gotEvent.Payload) != payloadJSON(t, wantPayload) {
 											t.Fatalf("follower attribution or readable content changed: %s", got.Payload)
 										}
-										wantSource, wantSummary := envelope.SourceSession, envelope.PayloadSummary
+										wantSource, wantSummary := envelope.SourceSession, "PUB-1 "+strings.ReplaceAll(kind, ".", " ")
 										if !authorized && row.hideActor {
 											wantSource = ""
-										}
-										if !authorized && (row.omitTarget || row.actorSummary) {
-											wantSummary = "PUB-1 " + strings.ReplaceAll(kind, ".", " ")
-											if !row.omitTarget {
-												wantSummary += ": " + row.target
-											}
 										}
 										if got.SourceSession != wantSource || got.PayloadSummary != wantSummary {
 											t.Fatalf("follower source or summary=%+v want source=%q summary=%q", got, wantSource, wantSummary)
@@ -704,10 +702,6 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 										}
 										if delivery != nil {
 											t.Fatalf("routed follower acquired a targeted delivery: %s", delivery)
-										}
-										changed := !authorized && (row.hideActor || row.hideBy || row.omitTarget)
-										if !changed && (verdict.projected != nil || string(output) != before) {
-											t.Fatalf("authorized or unproven follower changed: %s", output)
 										}
 										if string(data) != before || !reflect.DeepEqual(event.Actor, row.actor) {
 											t.Fatal("follower projection mutated its stored envelope or actor")
@@ -728,7 +722,7 @@ func TestEdgeProjectsApprovalFollowersCopiedIntoReplies(t *testing.T) {
 	const follower = "private-copied-follower"
 	payload := map[string]any{
 		"id": "reply", "ask_id": "approval", "body": "Readable reply",
-		"ask_sessions": []string{follower, "visible-follower"},
+		"ask_sessions": []string{follower, "visible-follower", payloadSession},
 		"approval_followers": map[string]model.Actor{
 			follower: {Kind: "session", ID: follower, Project: new("PRIV")},
 		},
@@ -749,10 +743,15 @@ func TestEdgeProjectsApprovalFollowersCopiedIntoReplies(t *testing.T) {
 		if err := json.Unmarshal(verdict.data(data), &got); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(got.Payload, follower) != authorized ||
-			!strings.Contains(got.Payload, "visible-follower") || !strings.Contains(got.Payload, "Readable reply") ||
-			strings.Contains(got.Payload, "approval_followers") {
-			t.Fatalf("copied approval follower projection changed: %s", got.Payload)
+		var published struct {
+			Payload map[string]any `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(got.Payload), &published); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"id": "reply", "ask_id": "approval", "body": "Readable reply", "ask_sessions": []any{payloadSession}}
+		if !reflect.DeepEqual(published.Payload, want) {
+			t.Fatalf("copied approval follower projection = %v, want %v", published.Payload, want)
 		}
 	}
 }

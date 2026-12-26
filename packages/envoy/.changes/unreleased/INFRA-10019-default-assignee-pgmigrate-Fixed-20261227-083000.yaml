@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Limited members are again refused on `GET /api/v1/settings/project-default-assignees`, and `GET /api/v2/projects?include=default_assignee` omits `default_assignee` when the member may not know that person in the project. Migration first-lock discovery also inspects dollar-quoted literals directly after `EXECUTE` inside `DO` blocks so guarded partition policy statements take their first lock before altering existing partitions.
+time: 2026-12-27T08:30:00Z
+custom:
+  Issue: INFRA-10019

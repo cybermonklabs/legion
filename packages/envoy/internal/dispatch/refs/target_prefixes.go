@@ -95,16 +95,16 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	args := queryArgs{values: []any{lows, highs, issues, documents}}
 	rows, err := q.Query(ctx, `select p.n, item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
 		       item.edited_at, item.deleted_at, item.deleted_by
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
+		from unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
 		cross join lateral (
 			select item.id, item.issue_key, item.artifact_id, item.`+column+`, `+ItemKind(kind).postMarkColumns("item")+`
 			from `+table+` item
-			where item.id >= p.low::uuid and item.id <= p.high::uuid
+			where item.id >= p.low and item.id <= p.high
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
 			  and (item.issue_key is null or exists (select 1 from issues issue where issue.key = item.issue_key))
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
 		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
-		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
+		return access.OwnedRowClause(`item.project_key`, `item.parties`, bound)
 	})+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)
@@ -141,11 +141,11 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 	args := queryArgs{values: []any{lows, highs, issues}}
 	rows, err := q.Query(ctx, `select p.n, m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body,
 		       m.edited_at, m.deleted_at, m.deleted_by
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
+		from unnest($1::uuid[], $2::uuid[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select m.id, m.issue_key, m.body, `+ItemMessage.postMarkColumns("m")+`
 			from messages m
-			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key
+			where m.id >= p.low and m.id <= p.high and m.issue_key = p.issue_key
 			  and exists (select 1 from issues i where i.key = m.issue_key)`+
 		args.andVisible(who, "message", `m.id::text`)+args.andReads(reads, func(bound string) string { return access.MessageClause("m", bound) })+`
 			order by m.id limit `+prefixLimit+`
@@ -181,11 +181,11 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 	lows, highs, issues := shortIDRanges(ids)
 	args := queryArgs{values: []any{lows, highs, issues}}
 	rows, err := q.Query(ctx, `select p.n, `+documentColumns("a")+`, a.name
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
+		from unnest($1::uuid[], $2::uuid[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select a.id
 			from artifacts a
-			where a.id >= p.low::uuid and a.id <= p.high::uuid and (p.issue_key = '' or a.issue_key = p.issue_key)`+
+			where a.id >= p.low and a.id <= p.high and (p.issue_key = '' or a.issue_key = p.issue_key)`+
 		args.andVisible(who, "artifact", `a.ref_key`)+args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) })+`
 			order by a.id limit `+prefixLimit+`
 		) hit

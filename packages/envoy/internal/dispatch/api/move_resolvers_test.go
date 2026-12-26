@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,44 @@ func plantMovedToAsk(t *testing.T, database *store.Store, from, ask string) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the move to the ask: %v", err)
+	}
+}
+
+// TestAMovedAddressWithoutADocumentAnswersItsLens: a caller from whom nothing is hidden is answered the lens that an
+// address moved to, also where no document stands at the address.
+func TestAMovedAddressWithoutADocumentAnswersItsLens(t *testing.T) {
+	t.Parallel()
+	rig := newPremortemRig(t)
+	report, err := rig.convert(rig.premortemMap(), false)
+	if err != nil || report.Lens.Address == nil {
+		t.Fatalf("convert the pre-mortem: %+v, %v", report, err)
+	}
+	lens := strings.TrimPrefix(*report.Lens.Address, "dispatch://"+graphstore.KindLens+"/")
+	const slug = "premortem-before-md"
+	ctx := context.Background()
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the move: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
+		FromKind: graphstore.KindArtifact, FromID: strings.Replace(rig.refKey, rig.slug, slug, 1), Kind: graphstore.TupleMovedTo,
+		ToKind: graphstore.KindLens, ToID: lens,
+		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: true,
+	}}); err != nil {
+		t.Fatalf("plant the move: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the move: %v", err)
+	}
+
+	address := "dispatch://" + rig.issue + "/artifact/" + slug
+	response := dispatchReferences(t, rig.handler, address, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/references?to=%s: status=%d body=%s", address, response.Code, response.Body.String())
+	}
+	if node := decodeBody[model.GraphReferences](t, response).Node; node.Kind != graphstore.KindLens || node.ID != lens {
+		t.Errorf("GET /api/v1/references?to=%s names %s %s, want the lens %s", address, node.Kind, node.ID, lens)
 	}
 }
 

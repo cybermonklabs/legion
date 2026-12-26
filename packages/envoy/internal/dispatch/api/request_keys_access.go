@@ -20,12 +20,14 @@ import (
 
 func (s *server) execRequestKey(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	var tag pgconn.CommandTag
-	err := pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
-		return store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
-			var err error
-			tag, err = tx.Exec(ctx, sql, args...)
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, sql, args...)
+		if err != nil {
 			return err
-		})
+		}
+		rows.Close()
+		tag = rows.CommandTag()
+		return rows.Err()
 	})
 	return tag, err
 }
@@ -34,10 +36,32 @@ func keyedSourceColumn(relation string) string {
 	switch relation {
 	case "issues", "projects":
 		return "key"
-	case "messages", "comments", "asks", "broadcasts", "artifacts", "definitions", "check_results", "handoffs", "going_requests", "going_runs", "search_records":
+	case "messages", "comments", "asks", "broadcasts", "artifacts", "definitions", "check_results", "handoffs", "going_requests", "going_runs", "search_records", "agent_sessions":
 		return "id"
 	}
 	return ""
+}
+
+// The id takes the type of its column: PostgreSQL keeps a cast of the column out of the primary
+// key's index.
+func keyedSourceExists(ctx context.Context, q store.Queryer, relation, id string) (bool, error) {
+	column, argument := keyedSourceColumn(relation), "$1"
+	switch {
+	case column == "":
+		return false, fmt.Errorf("a keyed answer names the source relation %q, which has no stored source rule", relation)
+	case column == "id" && relation != "agent_sessions":
+		canonical, addressed := postgresUUID(id)
+		if !addressed {
+			return false, nil
+		}
+		id, argument = canonical, "$1::uuid"
+	}
+	var exists bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from `+pgx.Identifier{relation}.Sanitize()+
+		` where `+pgx.Identifier{column}.Sanitize()+` = `+argument+`)`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("read the row that a keyed answer names: %w", err)
+	}
+	return exists, nil
 }
 
 func keyedPathSource(r *http.Request) (relation, id string) {
@@ -47,6 +71,9 @@ func keyedPathSource(r *http.Request) (relation, id string) {
 	}
 	if strings.Contains(route.Pattern, "/going-runs/{id}") {
 		return "going_runs", r.PathValue("id")
+	}
+	if strings.Contains(route.Pattern, "/going-requests/{id}") {
+		return "going_requests", r.PathValue("id")
 	}
 	if strings.Contains(route.Pattern, "/search-records/{id}/opened-hits") {
 		return "search_records", r.PathValue("id")
@@ -86,11 +113,16 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
+	if !resolved || viewerSeesEveryRow(viewer) || receivedOnly(r.Context()) {
+		return true
+	}
 	if mark {
 		return s.requireMarkTarget(w, r, r.PathValue("kind"), r.PathValue("id"))
 	}
-	if !resolved || viewerSeesEveryRow(viewer) {
-		return true
+	if relation == "asks" {
+		if _, addressed := postgresUUID(id); !addressed {
+			return true
+		}
 	}
 	if route, mounted := mountedRoute(r.Context()); mounted && relation == "projects" {
 		rule, err := s.keyedMetadataRule(r, *route, viewer)
@@ -110,16 +142,16 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 			return visible
 		}
 	}
-	statement := `select exists (select 1 from ` +
-		pgx.Identifier{relation}.Sanitize() + ` where ` + pgx.Identifier{keyedSourceColumn(relation)}.Sanitize() + `::text = $1)`
-	var visible bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), statement, id).Scan(&visible); err != nil {
+	visible, err := keyedSourceExists(r.Context(), s.deps.Store.Pool, relation, id)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
 	if !visible && admittedIssueWriteProject(r.Context()) != "" {
 		if err := pgx.BeginFunc(r.Context(), s.deps.Store.Pool, func(tx pgx.Tx) error {
-			return tx.QueryRow(r.Context(), statement, id).Scan(&visible)
+			var err error
+			visible, err = keyedSourceExists(r.Context(), tx, relation, id)
+			return err
 		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return false
@@ -179,7 +211,8 @@ func (s *server) keyedRemovedArtifactReplay(r *http.Request) (bool, error) {
 func (s *server) keyedRemovedArtifactVisible(ctx context.Context, id string) (bool, error) {
 	var visible bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `select exists (
-		select 1 from events where type = 'artifact.removed' and payload -> 'artifact' ->> 'id' = $1
+		select 1 from events where type = 'artifact.removed'
+		  and id = any(array(select found.id from public.dispatch_artifact_deleted_event_keys(array[$1::text]) found))
 	)`, id).Scan(&visible)
 	if err != nil {
 		return false, fmt.Errorf("read a removed document's visible deletion record: %w", err)
@@ -223,6 +256,10 @@ func (s *server) writeKeyedPathMissing(w http.ResponseWriter, r *http.Request) {
 		writeGoingRunNotFound(w, r)
 		return
 	}
+	if relation == "going_requests" {
+		writeGoingRequestNotFound(w, r)
+		return
+	}
 	if relation == "search_records" {
 		s.writeHandlerError(w, r, errorf(apicode.SearchRecordNotFound,
 			"no search record has the id %s: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later", id))
@@ -261,6 +298,15 @@ func keyedRecoverySource(held heldRequestKey) (string, string) {
 		}
 	}
 	return held.sourceRelation, held.sourceID
+}
+
+// Only a status change's recovery point records events. Every answer made from one leaves out the
+// issues its caller cannot see, so the issue that the change names decides who gets one.
+func (held heldRequestKey) changesStatus() bool {
+	var point struct {
+		Events *[]int64 `json:"events"`
+	}
+	return held.finished || json.Unmarshal(held.recovery, &point) == nil && point.Events != nil
 }
 
 func keyedResponseSource(r *http.Request, status int, body []byte) (relation, id string) {
@@ -360,6 +406,10 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 		return false
 	}
 	if relation == "going_requests" {
+		if pathRelation, _ := keyedPathSource(r); pathRelation == "going_requests" {
+			writeGoingRequestNotFound(w, r)
+			return false
+		}
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return false
 	}
@@ -377,11 +427,24 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 }
 
 func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer model.Viewer) (bool, error) {
+	if viewerSeesEveryRow(viewer) {
+		return true, nil
+	}
 	ctx := r.Context()
+	// The gate admitted this caller to the message of this path. The answer kept for the same request holds what
+	// the session itself wrote, or the words that it was sent.
+	if receivedOnly(ctx) && held.method == r.Method && held.path == r.URL.Path {
+		return true, nil
+	}
 	relation, id := keyedRecoverySource(held)
 	legacy := relation == "" && held.recovery == nil
 	if legacy {
 		relation, id = s.legacyKeyedSource(ctx, held)
+	}
+	// A person's browser and their agents share a key's login, and a search belongs to the one of
+	// them that made it.
+	if relation == "search_records" {
+		return s.keyedSearchRecordVisible(ctx, id)
 	}
 	if relation == "projects" && id != "" && held.method == r.Method && held.path == r.URL.Path {
 		if route, mounted := mountedRoute(ctx); mounted && r.PathValue("key") == id {
@@ -394,27 +457,31 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 			}
 		}
 	}
-	if held.finished && relation == "issues" && id != "" {
-		var visible bool
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, id).Scan(&visible); err != nil {
-			return false, fmt.Errorf("read a finished status change's primary issue: %w", err)
-		}
-		return visible, nil
+	if relation == "issues" && id != "" && held.changesStatus() {
+		return keyedSourceExists(ctx, s.deps.Store.Pool, relation, id)
 	}
-	if relation == "search_records" {
-		return s.keyedSearchRecordVisible(ctx, id)
-	}
-	if relation == "" && held.recovery == nil && !s.legacyKeyedContent(held) {
+	if relation == "" && held.recovery == nil && (answersOwnMarks(r, held) || !s.legacyKeyedContent(held)) {
 		return true, nil
 	}
 	if legacy && relation != "" && id != "" {
-		var visible bool
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from `+
-			pgx.Identifier{relation}.Sanitize()+` where `+pgx.Identifier{keyedSourceColumn(relation)}.Sanitize()+`::text = $1)`, id).Scan(&visible); err != nil {
-			return false, err
-		}
-		return visible, nil
+		return keyedSourceExists(ctx, s.deps.Store.Pool, relation, id)
 	}
+	visible, err := s.keyedCopyReadable(ctx, held, viewer)
+	if err != nil || !visible || relation == "" || id == "" {
+		return visible, err
+	}
+	visible, err = keyedSourceExists(ctx, s.deps.Store.Pool, relation, id)
+	if err != nil {
+		return false, err
+	}
+	if !visible && relation == "artifacts" && held.committed && held.method == http.MethodDelete &&
+		held.status != nil && *held.status == http.StatusNoContent {
+		return s.keyedRemovedArtifactVisible(ctx, id)
+	}
+	return visible, nil
+}
+
+func (s *server) keyedCopyReadable(ctx context.Context, held heldRequestKey, viewer model.Viewer) (bool, error) {
 	predicate, err := store.RowSecuritySourcePredicate(store.RowSecurityClasses, "request_keys", "k", store.RowSecurityViewer{
 		Projects: "$3", Open: "$4", Parties: "$5",
 	})
@@ -438,23 +505,19 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 	}); err != nil {
 		return false, fmt.Errorf("read whether the caller sees what a keyed answer holds: %w", err)
 	}
-	if !visible || relation == "" || id == "" {
-		return visible, nil
-	}
-	column := keyedSourceColumn(relation)
-	if column == "" {
-		return false, fmt.Errorf("a keyed answer names the source relation %q, which has no stored source rule", relation)
-	}
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from `+
-		pgx.Identifier{relation}.Sanitize()+` where `+pgx.Identifier{column}.Sanitize()+`::text = $1)`,
-		id).Scan(&visible); err != nil {
-		return false, fmt.Errorf("read whether the caller sees the row a keyed answer came from: %w", err)
-	}
-	if !visible && relation == "artifacts" && held.committed && held.method == http.MethodDelete &&
-		held.status != nil && *held.status == http.StatusNoContent {
-		return s.keyedRemovedArtifactVisible(ctx, id)
-	}
 	return visible, nil
+}
+
+func (s *server) readsKeptRefusal(ctx context.Context, held heldRequestKey) (bool, error) {
+	readable, err := s.readsRefusalItems(ctx, held.refusalItems)
+	if err != nil || !readable || !held.changesStatus() || !viewerHidesRows(ctx) {
+		return readable, err
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return false, err
+	}
+	return s.keyedCopyReadable(ctx, held, viewer)
 }
 
 func (s *server) replayGoingRunState(w http.ResponseWriter, r *http.Request, held heldRequestKey) bool {
@@ -476,8 +539,12 @@ func (s *server) replayGoingRunState(w http.ResponseWriter, r *http.Request, hel
 }
 
 func (s *server) keyedSearchRecordVisible(ctx context.Context, id string) (bool, error) {
+	canonical, addressed := postgresUUID(id)
+	if !addressed {
+		return false, nil
+	}
 	var kind, caller string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select caller_kind, caller_id from search_records where id::text = $1`, id).Scan(&kind, &caller)
+	err := s.deps.Store.Pool.QueryRow(ctx, `select caller_kind, caller_id from search_records where id = $1::uuid`, canonical).Scan(&kind, &caller)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -494,8 +561,18 @@ func (s *server) legacyKeyedContent(held heldRequestKey) bool {
 		route.Sight != sightOwn && route.Resource != "" && !route.storesNothing
 }
 
+// answersOwnMarks reports whether held answers this same write of the caller's marks. The answer holds their own state
+// alone, and keyedPathVisible has read whether they still see the object that the path names.
+func answersOwnMarks(r *http.Request, held heldRequestKey) bool {
+	route, mounted := mountedRoute(r.Context())
+	return mounted && route.Resource == "marks" && held.method == r.Method && held.path == r.URL.Path
+}
+
 func (s *server) visibleReplayRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
 	if stored == nil || len(stored.EventIDs) == 0 {
+		return stored
+	}
+	if viewer, err := s.requestViewer(ctx); err == nil && viewerSeesEveryRow(viewer) {
 		return stored
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, stored.EventIDs)

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -83,26 +84,21 @@ func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
 func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
-	plan := planWithoutSeqScans(t, database, agentLastActivityQuery, agentActivitySessions)
-	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-		t.Errorf("the last activity reads %v, which no index serves:\n%s", unkeyed, plan)
+	for _, read := range []struct {
+		name, statement string
+		arguments       []any
+	}{
+		{"the last activity", agentLastActivityQuery, []any{agentActivitySessions}},
+		{"the known sessions", knownSessionsStatement, []any{agentActivitySessions, access.VisibilityArgument(everyProjectViewer)}},
+	} {
+		plan := planAsRequest(t, database, read.statement, read.arguments...)
+		requireEventsByKeys(t, plan, read.name, "dispatch_session_last_event_keys")
 	}
-	const index = "events_session_actor_created_at_idx"
-	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, index, "the last activity", explaintest.CondRequired)
 
-	root, raw := analyzePlan(t, database, agentLastActivityQuery, agentActivitySessions)
-	read := 0
-	for _, node := range root.everyNode() {
-		if node.IndexName != index {
-			continue
-		}
-		read++
-		if node.Loops != float64(len(agentActivitySessions)) || node.Rows > 1 {
-			t.Errorf("the last activity reads events %v times for %d sessions, %v rows each; want one read a session of one row:\n%s",
-				node.Loops, len(agentActivitySessions), node.Rows, raw)
-		}
-	}
-	if read != 1 {
-		t.Errorf("the last activity reads events through %s %d times; want the lateral's one read:\n%s", index, read, raw)
-	}
+	control := planAsRequest(t, database, mainAgentLastActivityQuery, agentActivitySessions)
+	explaintest.RequireControlFails(t, "main's last activity as a request", "the control",
+		"a search by the session's id from a walk of the log", control, func(t testing.TB) {
+			explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, control, "events_session_actor_created_at_idx",
+				"main's last activity", explaintest.CondRequired)
+		})
 }

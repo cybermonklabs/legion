@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -772,7 +773,7 @@ func assertAgentClaimEnded(t *testing.T, listener *AgentListener, run, instance,
 		t.Fatalf("refused claim persisted state=%q finished=%t released=%t end_frames=%d; want %q, finished, released, and one end frame",
 			persisted, finished, released, frames, state)
 	}
-	if got, err := listener.claimOne(ctx, instance); err != nil || got != nil {
+	if got, err := listener.claimOne(store.WithSystemWork(ctx), instance); err != nil || got != nil {
 		t.Fatalf("terminal run was reclaimable: %+v %v", got, err)
 	}
 }
@@ -873,13 +874,36 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	})
 	roster.Store("[" + first + "," + newSecond + "]")
 	expireStoredRoster(t, served)
+	// The run keeps the project of each row it read, so it leaves its reader's sight with the first of them.
+	readRefused := func(t *testing.T) {
+		t.Helper()
+		_, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: token, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+		requireAgentCode(t, err, agentwire.CodeCallRefused)
+	}
+	readByNewRun := func(t *testing.T) string {
+		t.Helper()
+		fresh := startCommandBarRun(t, mux, "carol")
+		claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "a-new-run"})
+		if err != nil || claim.Run == nil || claim.Run.ID != fresh {
+			t.Fatalf("claim of the new run = %+v %v, want %s", claim, err, fresh)
+		}
+		got, err := client.Call(ctx, agentwire.CallRequest{Run: fresh, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+		if err != nil || got.Status != http.StatusOK || got.Cut {
+			t.Fatalf("read roster = %+v, %v", got, err)
+		}
+		if err := client.End(ctx, agentwire.EndRequest{Run: fresh, LeaseToken: claim.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
+			t.Fatal(err)
+		}
+		return string(got.Body)
+	}
 	t.Run("removed-private-claim", func(t *testing.T) {
 		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSTR'`); err != nil {
 			t.Fatal(err)
 		}
-		if current := read(t); strings.Contains(current, issue) || !strings.Contains(current, "First fixture") || !strings.Contains(current, "Second fixture") {
+		if current := readByNewRun(t); strings.Contains(current, issue) || !strings.Contains(current, "First fixture") || !strings.Contains(current, "Second fixture") {
 			t.Fatalf("current roster must omit the private claim but keep both sessions: %s", current)
 		}
+		readRefused(t)
 		_, err := block()
 		requireAgentCode(t, err, agentwire.CodeCallRefused)
 	})
@@ -890,9 +914,10 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSALT'`); err != nil {
 			t.Fatal(err)
 		}
-		if current := read(t); strings.Contains(current, "Second fixture") || !strings.Contains(current, issue) {
+		if current := readByNewRun(t); strings.Contains(current, "Second fixture") || !strings.Contains(current, issue) {
 			t.Fatalf("current roster must omit the private session but keep the public claim: %s", current)
 		}
+		readRefused(t)
 		_, err := block()
 		requireAgentCode(t, err, agentwire.CodeCallRefused)
 	})
@@ -959,14 +984,15 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSTR'`); err != nil {
 			t.Fatal(err)
 		}
-		if current := read(t); strings.Contains(current, issue) {
-			t.Fatal("live roster still exposes the newly private claim")
-		}
+		readRefused(t)
 		_, err = draw()
 		requireAgentCode(t, err, agentwire.CodeCallRefused)
 	})
 
 	t.Run("projected-old-roster-is-note-only", func(t *testing.T) {
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'public' where key = 'RSTR'`); err != nil {
+			t.Fatal(err)
+		}
 		for number := 3; number < 3+agentwire.WholeTurns; number++ {
 			if _, err := client.Step(ctx, agentwire.StepRequest{Run: run, LeaseToken: token, Step: number,
 				Kind: agentwire.StepModel, Body: json.RawMessage(`{}`)}); err != nil {
@@ -982,7 +1008,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		}
 		old := claim.Run.History[0]
 		if strings.Contains(old.Note, issue) || old.Note != "Read the roster" || len(old.Body) != 0 {
-			t.Fatalf("old roster must return only a fixed note, without the now-private claim %q: %+v", issue, old)
+			t.Fatalf("old roster must return only a fixed note, without the claim %q: %+v", issue, old)
 		}
 	})
 }

@@ -107,17 +107,27 @@ func (s *server) queueChildStatusEvent(ctx context.Context, ledger *docs.Ledger,
 		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
 	}))
 }
+
+// queueDerivedIssueEvent appends the event that a write causes on another issue. The request's policies know only the
+// projects that stood when it began, so the owner writes the event for an issue of a project created since, as for a
+// hidden one. Only a hidden issue's event stays out of what the write answers.
 func (s *server) queueDerivedIssueEvent(ctx context.Context, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
-	if projectSeen(ctx)(legionProjectOf(*event.IssueKey)) {
+	project := legionProjectOf(*event.IssueKey)
+	seen := projectSeen(ctx)(project)
+	if viewer, held := viewerFrom(ctx); seen && (!held || viewerReads(viewer, project)) {
 		return s.queueEvent(ledger, event)
 	}
-	return nil, ledger.Queue(func(b *store.WriteBatch) error {
+	appended := new(model.Event)
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
 		store.QueueAsOwner(b, store.OwnerDerivesIssueEvents, func(b *store.WriteBatch) {
-			err = s.deps.Events.QueueAppend(b, event, func(model.Event) {})
+			err = s.deps.Events.QueueAppend(b, event, func(written model.Event) { *appended = written })
 		})
 		return err
-	})
+	}); err != nil || !seen {
+		return nil, err
+	}
+	return appended, nil
 }
 
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {

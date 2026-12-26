@@ -346,6 +346,7 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	spec := uuid.NewString()
 	document := searchItemKey{"document", uuid.NewString()}
 	comment := searchItemKey{"comment", uuid.NewString()}
+	reservedComment := searchItemKey{"comment", uuid.NewString()}
 	ask := searchItemKey{"ask", uuid.NewString()}
 	message := searchItemKey{"message", uuid.NewString()}
 	statements := func(statements ...searchItemsStatement) func(context.Context, pgx.Tx) error {
@@ -384,6 +385,17 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 			apply: statements(searchItemsSQL(`update comments set body = 'The okapi, edited.', edited_at = now() where id = $1`, comment.id))},
 		{key: comment, write: "visibility"},
 		{key: comment, write: "delete", apply: statements(searchItemsSQL(`delete from comments where id = $1`, comment.id))},
+		{key: reservedComment, write: "reserved insert", holds: "fennec",
+			apply: func(ctx context.Context, tx pgx.Tx) error {
+				if err := reserveSearchItemNode(ctx, tx, graphstore.KindComment, reservedComment.id); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `
+					insert into comments (id, issue_key, author, body, node_kind, node_address, reader_person)
+					values ($1::uuid, 'SRCH-1', $2, $3, $4, $1::uuid::text, $5)
+				`, reservedComment.id, searchItemsAuthorJSON, "A reserved comment about the fennec.", graphstore.KindComment, searchItemsAuthor.ID)
+				return err
+			}},
 
 		{key: ask, write: "insert", holds: "tapir",
 			apply: statements(insertSearchAsk(ask.id, "Which index holds the tapir?"))},
@@ -425,6 +437,14 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 			case row.name != "" && state.name != row.name:
 				t.Errorf("%s %s's name after its %s is %q, want %q", row.key.kind, row.key.id, row.write, state.name, row.name)
 			}
+			if row.write == "reserved insert" {
+				if !searchItemVisibleTo(t, database, row.key, searchItemsAuthor) {
+					t.Errorf("the reserved comment's row is hidden from its author")
+				}
+				if searchItemVisibleTo(t, database, row.key, searchItemsReader) {
+					t.Errorf("the reserved comment's row is visible to %s", searchItemsReader.ID)
+				}
+			}
 		})
 		if !passed {
 			failed[row.key.kind] = true
@@ -441,9 +461,29 @@ func followVisibilityOffTheTable(t *testing.T, database *store.Store, key search
 	if !searchItemVisibleTo(t, database, key, searchItemsReader) {
 		t.Fatalf("%s %s's row is hidden from %s before its node is reserved, so the reads below prove nothing", key.kind, key.id, searchItemsReader.ID)
 	}
-	if queued := writeBesideALockedTable(t, database, key, func(ctx context.Context, tx pgx.Tx) error {
-		return reserveSearchItemNode(ctx, tx, before.nodeKind, before.nodeID)
-	}); queued != 0 {
+	var queued int64
+	if key.kind == "comment" || key.kind == "ask" {
+		ctx := context.Background()
+		var beforeQueue int64
+		if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from search_items_queue`).Scan(&beforeQueue); err != nil {
+			t.Fatalf("read the queue's last row: %v", err)
+		}
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			return reserveSearchItemNode(ctx, tx, before.nodeKind, before.nodeID)
+		}); err != nil {
+			t.Fatalf("reserve %s %s's node: %v", key.kind, key.id, err)
+		}
+		if err := database.Pool.QueryRow(ctx,
+			`select count(*) from search_items_queue where id > $1 and kind = $2 and item_id = $3`,
+			beforeQueue, key.kind, key.id).Scan(&queued); err != nil {
+			t.Fatalf("count the queue rows of %s %s: %v", key.kind, key.id, err)
+		}
+	} else {
+		queued = writeBesideALockedTable(t, database, key, func(ctx context.Context, tx pgx.Tx) error {
+			return reserveSearchItemNode(ctx, tx, before.nodeKind, before.nodeID)
+		})
+	}
+	if queued != 0 {
 		t.Errorf("reserving %s %s's node for its author queued %d rows; a change of who may see an item writes nothing to the table", key.kind, key.id, queued)
 	}
 	if _, err := database.DrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil {

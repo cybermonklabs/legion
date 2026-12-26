@@ -215,6 +215,7 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 
 func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) []touch {
 	statement := ""
+	executes := false
 	var alter []sqlToken
 	finishAlter := func() {
 		if table := alterTableTouch(sql, alter); table.name != "" {
@@ -241,11 +242,12 @@ func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) 
 			code.WriteByte(' ')
 		case token.kind == sqlString, token.kind == sqlUnicodeEscape && text[2] == '\'':
 			code.WriteString("''")
-		case token.kind == sqlDollarString && statement == "do":
+		case token.kind == sqlDollarString && (statement == "do" || executes):
 			open := strings.IndexByte(text[1:], '$') + 2
 			body := strings.TrimSuffix(text[open:], text[:open])
 			code.WriteByte(' ')
-			out = readMigration(body, code, out, true)
+			// EXECUTE runs its literal as SQL, so the tables it locks need the first lock too.
+			out = readMigration(body, code, out, !executes)
 			code.WriteByte(' ')
 		case token.kind == sqlDollarString:
 			code.WriteString("''")
@@ -257,6 +259,9 @@ func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) 
 				statement = ""
 			}
 			code.WriteString(text)
+		}
+		if token.kind != sqlSpace && token.kind != sqlComment {
+			executes = inBody && token.kind == sqlWord && strings.EqualFold(text, "execute")
 		}
 		return nil
 	})

@@ -236,40 +236,12 @@ func rowSecurityMetadataOf(t *testing.T, table string) RowSecurityMetadata {
 
 func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []string) {
 	t.Helper()
-	type keyCounts struct {
-		table               string
-		differs, incomplete int
-	}
-	counts := make([]keyCounts, len(tables))
-	var batch pgx.Batch
-	for index, table := range tables {
-		metadata := rowSecurityMetadataOf(t, table)
-		stored := make([]string, len(metadata.Columns))
-		expected := make([]string, len(metadata.Columns))
-		for index, column := range metadata.Columns {
-			stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-			expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
-		}
-		differs := "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
-		counts[index].table = table
-		batch.Queue("select count(*) filter (where " + differs + "), count(*) filter (where (" + metadata.Complete + ") is not true) from " +
-			pgx.Identifier{"public", table}.Sanitize() + " t").QueryRow(func(row pgx.Row) error {
-			if err := row.Scan(&counts[index].differs, &counts[index].incomplete); err != nil {
-				return fmt.Errorf("check the keys of %s: %w", table, err)
-			}
-			return nil
-		})
-	}
-	if err := database.Pool.SendBatch(context.Background(), &batch).Close(); err != nil {
+	found, err := database.MisKeyedRowsForTest(context.Background(), tables...)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, count := range counts {
-		if count.differs != 0 {
-			t.Errorf("%d rows of %s hold other keys than their parents give them: %s", count.differs, count.table, rowSecurityKeyRows(t, database, []string{count.table})[count.table])
-		}
-		if count.incomplete != 0 {
-			t.Errorf("%d rows of %s have no complete key: %s", count.incomplete, count.table, rowSecurityKeyRows(t, database, []string{count.table})[count.table])
-		}
+	for _, rows := range found {
+		t.Error(rows)
 	}
 }
 
@@ -293,6 +265,9 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 	}
 	if entry.Writer {
 		names = append(names, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
+	}
+	if entry.Recipient != "" {
+		names = append(names, "recipient_person", "recipient_decided")
 	}
 	if slices.Contains([]string{"asks", "comments", "messages"}, table) {
 		names = append(names, "previous_project_key", "previous_parties")

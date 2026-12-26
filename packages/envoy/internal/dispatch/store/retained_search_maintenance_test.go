@@ -249,6 +249,8 @@ func TestRetainedSearchQueueProjectlessDeletionKeepsActualOwnerParties(t *testin
 func TestRetainedSearchQueueRejectsUnknownParentAndCountsLegacyIncomplete(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	// A full member reads a row of unknown protection while no project is hidden from them.
+	plant(t, database, "projects", map[string]any{"key": "HIDDEN", "visibility": "private", "owner": "alice"})
 	if _, err := database.Pool.Exec(t.Context(), `insert into search_term_queue (kind, issue_key, old_search, project_key)
 		values ('issue', 'UNKNOWN-1', to_tsvector('simple', 'unknown'), 'FORGED')`); !ReadSQLState(err).Is("23503") {
 		t.Fatalf("fresh queue with unknown parent: %v, want 23503", err)

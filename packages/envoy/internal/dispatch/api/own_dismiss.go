@@ -49,8 +49,10 @@ func queueOwnAgentReplyRootLock(b *store.WriteBatch, root string) {
 
 var ownAgentReplyMarksRead = inboxsql.MyAgentMarks + `
 	roots as (
-		select m.id as root_id from messages m
-		where m.id = $4 and ` + inboxsql.MyAgentRootFilter("m") + `
+		select m.id as root_id from (
+			select id, issue_key, in_reply_to, target, author, body from messages where id = $4 offset 0
+		) m
+		where ` + inboxsql.MyAgentRootFilter("m") + `
 	), eligible as materialized (
 		select r.root_id, agent.session_id, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts + `
 	)

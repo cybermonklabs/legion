@@ -21,10 +21,7 @@ func (p *issueKeyProjection) issue(issue *model.Issue) {
 	p.lists = append(p.lists, &issue.BlockedBy, &issue.Needs)
 }
 
-func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committed bool) error {
-	if !viewerHidesRows(ctx) {
-		return nil
-	}
+func (p issueKeyProjection) keys() []string {
 	var keys []string
 	for _, field := range p.fields {
 		if *field != nil {
@@ -43,6 +40,14 @@ func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committe
 			}
 		}
 	}
+	return keys
+}
+
+func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committed bool) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	keys := p.keys()
 	if len(keys) == 0 {
 		return nil
 	}
@@ -85,7 +90,8 @@ func visibleIssueKeyColumn(key, viewerParam string) string {
 }
 
 func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
-	if !viewerHidesRows(ctx) {
+	copying := copiesContent(ctx)
+	if !viewerHidesRows(ctx) && !copying {
 		return nil
 	}
 	var projection issueKeyProjection
@@ -94,7 +100,14 @@ func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displa
 		projection.fields = append(projection.fields, &issue.Parent, &issue.PriorityFrom, &issue.Components.InheritedFrom)
 		projection.lists = append(projection.lists, &issue.BlockedBy, &issue.Needs)
 	}
-	return projection.apply(ctx, q, false)
+	if err := projection.apply(ctx, q, false); err != nil || !copying {
+		return err
+	}
+	collectIssueKeys(ctx, projection.keys()...)
+	for i := range issues {
+		collectIssueKeys(ctx, issues[i].Key)
+	}
+	return nil
 }
 
 func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {

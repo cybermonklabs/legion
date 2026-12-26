@@ -336,31 +336,39 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
+// visibleWriteRecipientEvents answers which of the events that a write committed its caller sees now. The write can
+// change what its own caller sees, as the creation of a project does, so the request's first viewer cannot decide it.
 func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (context.Context, *model.WriteRecipients) {
-	answer := &model.WriteRecipients{Known: len(ids) == 0}
 	if len(ids) == 0 {
-		return ctx, answer
+		return ctx, &model.WriteRecipients{Known: true}
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return ctx, answer
+	unread := &model.WriteRecipients{}
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried || lazy.read.Load() && lazy.err != nil {
+		return ctx, unread
 	}
-	defer tx.Rollback(ctx)
-	ctx, _, err = snapshotViewerOf(ctx, tx)
-	if err != nil {
-		return ctx, answer
+	var viewer model.Viewer
+	if lazy.held {
+		viewer = lazy.viewer
+	} else {
+		var err error
+		if viewer, err = s.viewerOf(ctx, lazy.caller); err != nil {
+			return ctx, unread
+		}
+		ctx = withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: viewer})
 	}
-	rows, err := tx.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)
+	if viewerSeesEveryRow(viewer) {
+		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)
 	if err != nil {
-		return ctx, answer
+		return ctx, unread
 	}
 	visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return ctx, answer
+		return ctx, unread
 	}
-	answer.EventIDs = visible
-	answer.Known = len(visible) == len(ids)
-	return ctx, answer
+	return ctx, &model.WriteRecipients{Known: len(visible) == len(ids), EventIDs: visible}
 }
 
 var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
@@ -599,12 +607,12 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 }
 
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
-	kind := ""
+	var kind, keys string
 	switch fresh.(type) {
 	case shapedComment, model.Comment:
-		kind = "comment.created"
+		kind, keys = "comment.created", "dispatch_comment_created_event_keys"
 	case shapedMessage, model.Message:
-		kind = "message.created"
+		kind, keys = "message.created", "dispatch_message_state_event_keys"
 	default:
 		return nil
 	}
@@ -616,7 +624,8 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	var eventID int64
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select id from events where issue_key is not distinct from $2
-		  and artifact_id is not distinct from $3::uuid and type = $4 and payload->>'id' = $1
+		  and artifact_id is not distinct from $3::uuid and type = $4
+		  and id = any(array(select found.id from public.`+keys+`(array[$1::text]) found))
 		order by id desc limit 1
 	`, id, issue, artifact, kind).Scan(&eventID)
 	if err != nil {

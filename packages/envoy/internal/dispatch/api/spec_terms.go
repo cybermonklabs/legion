@@ -37,11 +37,35 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 		approved, err = j.form.approvedSpecTexts(ctx, q, root)
 		return err
 	})
+	if gone := (*goneApproval)(nil); errors.As(err, &gone) {
+		return approvedSpec{}, gone.heldTo(ctx, j.q)
+	}
 	if err != nil {
 		return approvedSpec{}, err
 	}
 	j.approved[root] = approved
 	return approved, nil
+}
+
+// goneApproval is an approved document whose approved version has no row. approvedSpecTexts reads it as the tables'
+// owner, so its caller may not be allowed to read the document: heldTo makes the answer.
+type goneApproval struct{ document approvedSpecDocument }
+
+func (g *goneApproval) Error() string {
+	return fmt.Sprintf("%s has no version %d", g.document.name, g.document.version)
+}
+
+func (g *goneApproval) heldTo(ctx context.Context, q queryer) error {
+	hidden, err := hiddenIssueKeys(ctx, q, []string{g.document.issue})
+	if err != nil {
+		return err
+	}
+	if hidden[g.document.issue] {
+		return errorf(apicode.VersionNotFound, "the approved version of a document under the root that you may not read is gone. "+
+			"Ask a person who may read that document to approve a new version of it")
+	}
+	noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: g.document.id})
+	return errorf(apicode.VersionNotFound, "%s", g.Error())
 }
 
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
@@ -161,7 +185,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 	for _, each := range approvedVersions {
 		document := each.document
 		if each.stored == nil {
-			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
+			return approvedSpec{}, &goneApproval{document: document}
 		}
 		extracted, err := specform.ExtractStoredDocument(document.name, document.version, each.markdown, each.declared)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
@@ -430,11 +454,11 @@ func termKeys(terms []specform.Term) map[string]bool {
 	return keys
 }
 
-func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []requestTerm {
+func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []specform.Term {
 	if governing, made := j.governing[root]; made {
 		return governing
 	}
-	named := map[string][]requestTerm{}
+	named := map[string][]specform.Term{}
 	var keys []string
 	for _, term := range j.defined[root] {
 		key := specform.TermKey(term.Name)
@@ -443,7 +467,7 @@ func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []req
 		}
 		named[key] = append(named[key], term)
 	}
-	governing := []requestTerm{}
+	governing := []specform.Term{}
 	listed := make(map[string]bool, len(approved.definitions))
 	for _, definitions := range approved.definitions {
 		key := specform.TermKey(definitions[0].Term)
@@ -463,19 +487,19 @@ func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []req
 	return governing
 }
 
-func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[string]bool) (requestTerm, bool) {
+func firstGoverning(definitions []approvedTerm, named []specform.Term, skip map[string]bool) (specform.Term, bool) {
 	for _, definition := range definitions {
 		if !skip[definition.artifactID] {
-			return requestTerm{artifactID: definition.artifactID, Term: specform.Term{
+			return specform.Term{
 				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(definition.Document, definition.Version, definition.Issue),
-				Issue: definition.Issue,
-			}}, true
+				Issue: definition.Issue, Source: definition.artifactID,
+			}, true
 		}
-		if at := slices.IndexFunc(named, func(term requestTerm) bool { return term.artifactID == definition.artifactID }); at >= 0 {
+		if at := slices.IndexFunc(named, func(term specform.Term) bool { return term.Source == definition.artifactID }); at >= 0 {
 			return named[at], true
 		}
 	}
-	return requestTerm{}, false
+	return specform.Term{}, false
 }
 
 func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {

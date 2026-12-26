@@ -38,7 +38,7 @@ func closedSettlementHandlerSettlingAfter(t *testing.T, settle time.Duration) (h
 	return closedSettlementHandlerOn(t, docs.Deps{Settle: settle})
 }
 
-func closedSettlementHandlerOn(t *testing.T, deps docs.Deps) (http.Handler, *store.Store, *docs.Service) {
+func closedSettlementHandlerOn(t *testing.T, deps docs.Deps, adjust ...func(*DepsInput)) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -46,7 +46,7 @@ func closedSettlementHandlerOn(t *testing.T, deps docs.Deps) (http.Handler, *sto
 		documentService = docs.New(deps)
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
-	})
+	}, adjust...)
 	return handler, database, documentService
 }
 

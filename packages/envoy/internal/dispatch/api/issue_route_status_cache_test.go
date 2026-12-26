@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,9 +34,13 @@ func sreReach(roster routeRoster) string {
 	return reachText(reach.RouteStatus, reach.RouteHolder)
 }
 
+func rosterReadContext(served *server, ctx context.Context) context.Context {
+	return served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
+}
+
 func readRoster(t *testing.T, served *server, ctx context.Context) routeRoster {
 	t.Helper()
-	roster, err := served.readRouteRoster(ctx)
+	roster, err := served.readRouteRoster(rosterReadContext(served, ctx))
 	if err != nil {
 		t.Errorf("read the route roster: %v", err)
 	}
@@ -50,7 +55,7 @@ type rosterRead struct {
 func startRosterRead(served *server) <-chan rosterRead {
 	answer := make(chan rosterRead, 1)
 	go func() {
-		roster, err := served.readRouteRoster(context.Background())
+		roster, err := served.readRouteRoster(rosterReadContext(served, context.Background()))
 		answer <- rosterRead{roster: roster, err: err}
 	}()
 	return answer
@@ -378,7 +383,7 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	read := func(ctx context.Context) <-chan routeRoster {
 		answer := make(chan routeRoster, 1)
 		go func() {
-			roster, _ := served.readRouteRoster(ctx)
+			roster, _ := served.readRouteRoster(rosterReadContext(served, ctx))
 			answer <- roster
 		}()
 		return answer

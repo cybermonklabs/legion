@@ -68,8 +68,8 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 	if err != nil {
 		return r, false, err
 	}
-	project, _, err := resolve(r.Context(), pool, r)
-	if err != nil || project == "" {
+	project, _, found, err := resolve(r.Context(), pool, r)
+	if err != nil || !found {
 		return r, false, err
 	}
 	callerProject, _ := s.callerProject(r)

@@ -102,7 +102,12 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		values := sent(path)
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
-				values = append(values, named...)
+				for _, value := range named {
+					values = append(values, value)
+					if key, reference := strings.CutPrefix(value, "dispatch://"); reference {
+						values = append(values, key)
+					}
+				}
 			}
 		}
 		calls = append(calls, sightCall{target: path + "?" + query, sent: values})
@@ -208,6 +213,17 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		return []string{"day=" + sightDesignGateDay}
 	case strings.HasSuffix(pattern, "/workflow-changes"):
 		return []string{"day=" + sightDesignGateDay}
+	case pattern == "/api/v1/agents/known", pattern == "/api/v2/known-sessions",
+		strings.HasSuffix(pattern, "/agents/pods"), strings.HasSuffix(pattern, "/agents/states"):
+		session := "x"
+		if of.key == sightHidden {
+			session = f.hiddenSession
+		}
+		return []string{url.Values{"id": {session}}.Encode()}
+	case pattern == "/api/v1/asks/open", pattern == "/api/v1/near-copy-checks":
+		return []string{url.Values{"project": {of.key}}.Encode()}
+	case pattern == "/api/v1/references", pattern == "/api/v2/references":
+		return []string{url.Values{"to": {"dispatch://" + of.issue}}.Encode()}
 	}
 	return nil
 }
@@ -249,7 +265,11 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 	return held
 }
 
-var sightKnownLeaks = map[string][]string{}
+// Each of these echoes the project that the caller filters by, whether or not that project exists.
+var sightKnownLeaks = map[string][]string{
+	"GET /api/v1/near-copy-checks":    {"project"},
+	"GET /api/v2/related-check-stats": {"project[]"},
+}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -269,6 +289,8 @@ var sightBlindExempt = map[string]string{
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
 		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
+	"GET /api/v2/projects/{key}/exclusion-roster": "the project's configured service's alone: every person, the control viewer among them, is " +
+		"refused 403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
 		"before anything is read, and a member is a person, no project's row",
 	"GET /api/v2/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
@@ -396,6 +418,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		seenChild = createdIssue(t, "file SEEN's child of HIDDEN's issue", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": sightSeen, "title": "Cross-project child", "parent": f.hidden.issue, "force": true})).Key
 	})
+	nameHiddenNearCopy(t, f)
 	f.empty = seedEmptyProject(t, f.rig)
 	for _, of := range []projectFixture{f.hidden, f.seen, f.empty} {
 		seedExec(t, f.rig.database, "link the sight walk's external issue reference",

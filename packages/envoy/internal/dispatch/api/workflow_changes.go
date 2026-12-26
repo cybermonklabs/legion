@@ -26,7 +26,8 @@ var workflowChangesStatement = `
 	select distinct n.id, case n.kind when 'plan' then 'plan' else 'acceptance' end, i.key, t.at
 	from workflow_tuples t
 	join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-	join issues i on i.key = n.attributes ->> 'issue'
+	cross join lateral (select n.attributes ->> 'issue' as key offset 0) named
+	join issues i on i.key = named.key
 	where t.at >= $1 and t.at < $2
 	  and (n.kind = 'plan' or n.kind = 'step' and n.attributes ->> 'role' = 'acceptance')
 	  and ` + access.ProjectClause("i.project_key", "$3") + `

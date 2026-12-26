@@ -111,3 +111,140 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	}
 	assertRead("post-notice recompute", updated, true)
 }
+
+func nextTimelineDelta(t *testing.T, client *socketClient, sub string) DeliveryLiveDelta {
+	t.Helper()
+	for {
+		frame := client.next(t, "a delta of "+sub)
+		if _, ok := frame.(DeliveryLiveFreshness); ok {
+			continue
+		}
+		delta, ok := frame.(DeliveryLiveDelta)
+		if !ok || delta.Sub != sub {
+			t.Fatalf("frame = %+v, want a delta of %s", frame, sub)
+		}
+		return delta
+	}
+}
+
+// TestADeliveryViewHidesTheTitleOfAHiddenIssue: a timeline holds one pull request on a public issue
+// and one on an issue of VAULT, a private project. Bob, a full member outside VAULT, is sent the
+// public issue's title and not the hidden one's; Carol, whom VAULT's access list names, is sent both.
+// Control: take readerContext out of deliveryHub.read, so the server's own work reads the view, and
+// Bob is sent the hidden title.
+func TestADeliveryViewHidesTheTitleOfAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	const bob, carol = "bob@example.com", "carol@example.com"
+	const publicTitle, hiddenTitle = "The roadmap everybody reads", "The merger nobody has announced"
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", bob)
+	rig := newLiveSocketRig(t, testServerOptions{store: database}, nil)
+	public := createPlainIssue(t, rig.handler, "OPEN")
+	hidden := createPlainIssue(t, rig.handler, "VAULT")
+	patchHubIssue(t, rig.handler, public, map[string]any{"title": publicTitle})
+	patchHubIssue(t, rig.handler, hidden, map[string]any{"title": hiddenTitle})
+	seedMember(t, database, rig.served.deps, carol, "full", "VAULT")
+	makeMessageProjectPrivate(t, rig.served.deps)
+	seedHubSettings(t, database)
+	now := time.Now().UTC()
+	for n, issue := range []string{public, hidden} {
+		pr := hubPR(n+1, now.Add(-time.Duration(n+1)*time.Hour))
+		pr.IssueKey = &issue
+		upsertPR(t, database, pr)
+	}
+
+	for _, reader := range []struct {
+		login      string
+		readsVault bool
+	}{{bob, false}, {carol, true}} {
+		client := rig.dialBuild(t, "dev", asUser(reader.login))
+		client.send(t, deliverySubscribe("timeline", timelineRange(now.Add(-48*time.Hour), now, "")))
+		body := string(client.snapshot(t, "timeline").Body)
+		if !strings.Contains(body, publicTitle) {
+			t.Errorf("%s's timeline lacks the public issue's title, so it can show nothing of a hidden one: %s", reader.login, body)
+		}
+		if got := strings.Contains(body, hiddenTitle); got != reader.readsVault {
+			t.Errorf("%s's timeline holds the title of VAULT's issue = %t, want %t: %s", reader.login, got, reader.readsVault, body)
+		}
+	}
+}
+
+// TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate: while every project is public, alice's and
+// Bob's pages share one view, which is read as one of them. VAULT turns private under alice, and
+// Bob's page loses the title of its issue while alice's still follows it. Control: take
+// refreshSocketReaders out of the hub's worker and Bob's page is never sent the title's removal.
+func TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate(t *testing.T) {
+	t.Parallel()
+	const alice, bob = "alice", "bob@example.com"
+	const title, renamed = "The merger nobody has announced", "The merger under its second name"
+	database := storetest.Open(t)
+	seedPeople(t, database, alice, bob)
+	notices := newNoticeHub(database)
+	now := time.Now().UTC()
+	clock := clocktest.New(now)
+	rig := newLiveSocketRig(t, testServerOptions{store: database, notices: notices.hub, clock: clock}, nil)
+	hub := rig.hubOnClock(clock)
+	issue := createPlainIssue(t, rig.handler, "VAULT")
+	patchHubIssue(t, rig.handler, issue, map[string]any{"title": title})
+	seedHubSettings(t, database)
+	pr := hubPR(1, now.Add(-time.Hour))
+	pr.IssueKey = &issue
+	upsertPR(t, database, pr)
+	notices.run(t)
+
+	clients, opened := map[string]*socketClient{}, map[string]DeliveryLiveSnapshot{}
+	for _, login := range []string{alice, bob} {
+		clients[login] = rig.dialBuild(t, "dev", asUser(login))
+		clients[login].send(t, deliverySubscribe("timeline", timelineRange(now.Add(-48*time.Hour), now, "")))
+		opened[login] = clients[login].snapshot(t, "timeline")
+		if !strings.Contains(string(opened[login].Body), title) {
+			t.Fatalf("%s's timeline lacks the title while VAULT is public: %s", login, opened[login].Body)
+		}
+	}
+	hub.settle(t)
+
+	epoch := rig.served.socketAccess.Epoch()
+	makeMessageProjectPrivate(t, rig.served.deps)
+	testwait.Receive(t, "the notice that VAULT turned private", epoch)
+	held := applyLiveDelta(t, deliveryLiveTimeline, opened[bob].Body, nextTimelineDelta(t, clients[bob], "timeline"))
+	if strings.Contains(string(held), title) {
+		t.Fatalf("Bob's page holds the title of VAULT's issue after VAULT turned private: %s", held)
+	}
+
+	patchHubIssue(t, rig.handler, issue, map[string]any{"title": renamed})
+	hub.passQuiet(t)
+	for held = opened[alice].Body; !strings.Contains(string(held), renamed); {
+		held = applyLiveDelta(t, deliveryLiveTimeline, held, nextTimelineDelta(t, clients[alice], "timeline"))
+	}
+}
+
+// TestAnOpenDeliveryViewNamesAnIssueOfALaterProject: creating a project ends no access epoch, and an
+// open page still names the new public project's issues. Control: read the view with the viewer of
+// its subscription (readerContext) and the title is missing.
+func TestAnOpenDeliveryViewNamesAnIssueOfALaterProject(t *testing.T) {
+	t.Parallel()
+	const bob, title = "bob@example.com", "The first issue of a new project"
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", bob)
+	now := time.Now().UTC()
+	clock := clocktest.New(now)
+	rig := newLiveSocketRig(t, testServerOptions{store: database, clock: clock}, nil)
+	hub := rig.hubOnClock(clock)
+	createPlainIssue(t, rig.handler, "OPEN")
+	seedHubSettings(t, database)
+	client := rig.dialBuild(t, "dev", asUser(bob))
+	client.send(t, deliverySubscribe("timeline", timelineRange(now.Add(-48*time.Hour), now, "")))
+	opened := client.snapshot(t, "timeline")
+	hub.settle(t)
+
+	issue := createPlainIssue(t, rig.handler, "LATER")
+	patchHubIssue(t, rig.handler, issue, map[string]any{"title": title})
+	pr := hubPR(1, now.Add(-time.Hour))
+	pr.IssueKey = &issue
+	upsertPR(t, database, pr)
+	hub.passQuiet(t)
+	held := applyLiveDelta(t, deliveryLiveTimeline, opened.Body, nextTimelineDelta(t, client, "timeline"))
+	if !strings.Contains(string(held), title) {
+		t.Fatalf("the open timeline does not name the new project's issue: %s", held)
+	}
+}

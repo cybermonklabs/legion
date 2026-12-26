@@ -41,11 +41,14 @@ type QuestionMapRevisionKeys struct {
 }
 
 type QuestionMapRevisions struct {
-	Documents      map[string]int64
-	OwnerIssues    map[string]int64
-	OwnerArtifacts map[string]int64
-	Projects       map[string]int64
+	Documents        map[string]int64
+	OwnerIssues      map[string]int64
+	OwnerArtifacts   map[string]int64
+	Projects         map[string]int64
+	SeesEveryProject bool
 }
+
+const questionMapSeesEveryProject = `public.dispatch_projects_cover_all((select public.dispatch_viewer_projects()))`
 
 const questionMapRevisionsQuery = `
 		select 'd'::text as kind, r.artifact_id::text as key, ` + revisionSum + ` as rev
@@ -67,6 +70,8 @@ const questionMapRevisionsQuery = `
 		from question_project_revisions r
 		where r.project_key = any($4::text[])
 		group by r.project_key
+		union all
+		select 'all'::text, ''::text, case when ` + questionMapSeesEveryProject + ` then 1::bigint else 0::bigint end
 	`
 
 func ReadQuestionMapRevisions(ctx context.Context, q store.Queryer, keys QuestionMapRevisionKeys) (QuestionMapRevisions, error) {
@@ -96,6 +101,8 @@ func ReadQuestionMapRevisions(ctx context.Context, q store.Queryer, keys Questio
 			revisions.OwnerArtifacts[key] = rev
 		case "p":
 			revisions.Projects[key] = rev
+		case "all":
+			revisions.SeesEveryProject = rev != 0
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -125,9 +132,12 @@ type QuestionMapMeta struct {
 	CopySourceDocs       []CopySourceDoc
 	NoTagOpeningLineOnly bool
 	NoTagUnbackedCopy    bool
+	SeesEveryProject     bool
 
 	document      string
 	pendingCopies []pendingCopy
+	declared      int
+	own           int
 }
 
 type pendingCopy struct {
@@ -137,6 +147,16 @@ type pendingCopy struct {
 
 func (m QuestionMapMeta) HasPendingCopies() bool {
 	return len(m.pendingCopies) > 0
+}
+
+// OwnsEveryQuestion reports whether each declared block has its own visible ask.
+func (m QuestionMapMeta) OwnsEveryQuestion() bool {
+	return m.own == m.declared
+}
+
+// AnswersEveryQuestion reports whether every declared block has a visible answer.
+func (m QuestionMapMeta) AnswersEveryQuestion() bool {
+	return len(m.pendingCopies) == 0 && len(m.Questions) == m.declared
 }
 
 func (m QuestionMapMeta) deleted() bool {
@@ -230,6 +250,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		deletedAt                    *time.Time
 		deletedBy                    []byte
 		docRev, ownerRev, projectRev int64
+		seesEveryProject             bool
 		versionNumber                *int32
 		versionStamp                 int64
 		versionOwn                   bool
@@ -246,7 +267,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		       `+projectRevisionSQL(`a.project_key`)+`,
 		       `+latestSelect+`,
 		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}'),
-		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
+		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}'), `+questionMapSeesEveryProject+`
 		from (values (`+key+`::uuid)) d (id)
 		left join artifacts a on a.id = d.id
 		left join artifact_deletions a_deletion on a_deletion.artifact_id = a.id
@@ -269,18 +290,20 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		&docRev, &ownerRev, &projectRev,
 		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
 		&blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
+		&seesEveryProject,
 	); err != nil {
 		return QuestionMapMeta{}, fmt.Errorf("read the question map of document %s: %w", doc, err)
 	}
 	meta := QuestionMapMeta{
-		Stored:      stored,
-		Visible:     stored && visible,
-		Slug:        slug,
-		Name:        name,
-		DocumentRev: docRev,
-		OwnerRev:    ownerRev,
-		ProjectRev:  projectRev,
-		document:    doc,
+		Stored:           stored,
+		Visible:          stored && visible,
+		Slug:             slug,
+		Name:             name,
+		DocumentRev:      docRev,
+		OwnerRev:         ownerRev,
+		ProjectRev:       projectRev,
+		document:         doc,
+		SeesEveryProject: seesEveryProject,
 	}
 	var err error
 	if meta.DeletedAt, meta.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
@@ -330,6 +353,8 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 				}
 			}
 		}
+		meta.declared = len(declared)
+		meta.own = len(questions)
 	}
 	meta.Questions = questions
 	stated := make(map[string]string, len(copiedBlockIDs))
@@ -393,7 +418,8 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 		       `+askVisible+`,
 		       `+docVisible+`
 		from asks k
-		left join artifacts a on a.id = `+copySourceDocument+`
+		cross join lateral (select `+copySourceDocument+` as id offset 0) source
+		left join artifacts a on a.id = source.id
 		where k.id = any(`+sourceIDs+`::uuid[])`, args.values...))
 	if err != nil {
 		return QuestionMapMeta{}, fmt.Errorf("read the copied questions of document %s: %w", meta.document, err)

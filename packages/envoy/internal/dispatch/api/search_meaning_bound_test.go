@@ -594,7 +594,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	processAllPending(t, database, embedder)
 	srv.meaningBound, srv.suggestionTimeout = pastTheRun, pastTheRun
 
-	checked := withHeldViewer(context.Background(), everyProjectViewer)
+	checked := withHeldViewer(context.Background(), serverViewerOf("MBOUND"))
 	var healthy *displaymodel.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
 		healthy = srv.relatedCheck(checked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})

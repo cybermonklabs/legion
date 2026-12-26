@@ -47,11 +47,11 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
 	who := model.Actor{Kind: "user", ID: sightOutsider}
 	resolve := func(viewer *model.Viewer, address string) error {
-		ctx := context.Background()
+		ctx, q := context.Background(), f.rig.database.Pool
 		if viewer != nil {
-			ctx = withHeldViewer(ctx, *viewer)
+			ctx, q = f.rig.served.requestContext(withHeldViewer(ctx, *viewer)), f.rig.served.deps.Store.Pool
 		}
-		_, _, err := pointerEnd(ctx, f.rig.database.Pool, who, f.seen.issue, graphstore.TuplePreventedBy, address)
+		_, _, err := pointerEnd(ctx, q, who, f.seen.issue, graphstore.TuplePreventedBy, address)
 		return err
 	}
 	outsider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}
@@ -68,8 +68,8 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 		t.Fatalf("HIDDEN's check as a far end for a request that carries no viewer: %v, want the check", err)
 	}
 	convert := func(viewer *model.Viewer) (map[string]premortemCheck, map[string]error) {
-		ctx := withHeldViewer(context.Background(), *viewer)
-		checks, owed, err := premortemChecks(ctx, f.rig.database.Pool, who, []PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
+		ctx := f.rig.served.requestContext(withHeldViewer(context.Background(), *viewer))
+		checks, owed, err := premortemChecks(ctx, f.rig.served.deps.Store.Pool, who, []PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
 		if err != nil {
 			t.Fatalf("read a pre-mortem map's checks: %v", err)
 		}
@@ -161,8 +161,8 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 		{"a viewer that sees SEEN alone", &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, 1, 1},
 	} {
 		state := &legionIssueState{WaitingLine: &legionIssueWaitingLine{Place: 2, Length: 2}}
-		ctx := withHeldViewer(context.Background(), *held.viewer)
-		if err := holdLegionIssueToSight(ctx, f.rig.database.Pool, f.seen.issue, []string{f.hidden.issue, f.seen.issue}, state); err != nil {
+		ctx := f.rig.served.requestContext(withHeldViewer(context.Background(), *held.viewer))
+		if err := holdLegionIssueToSight(ctx, f.rig.served.deps.Store.Pool, f.seen.issue, []string{f.hidden.issue, f.seen.issue}, state); err != nil {
 			t.Fatalf("hold the Legion state for %s: %v", held.what, err)
 		}
 		if state.WaitingLine == nil || state.WaitingLine.Place != held.place || state.WaitingLine.Length != held.length {
@@ -185,8 +185,8 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 		{"an ask id no ask holds, for a viewer that sees SEEN alone", uuid.NewString(), &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{sightSeen}}, false},
 	} {
 		state := &legionIssueState{WaitingOn: &legionIssueWaitingOn{Ask: wait.ask}}
-		ctx := withHeldViewer(context.Background(), *wait.viewer)
-		if err := holdLegionIssueToSight(ctx, f.rig.database.Pool, f.seen.issue, nil, state); err != nil {
+		ctx := f.rig.served.requestContext(withHeldViewer(context.Background(), *wait.viewer))
+		if err := holdLegionIssueToSight(ctx, f.rig.served.deps.Store.Pool, f.seen.issue, nil, state); err != nil {
 			t.Fatalf("hold the Legion state for %s: %v", wait.what, err)
 		}
 		if (state.WaitingOn != nil) != wait.kept {

@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
 			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. " +
+			limitedPersonFilterDescription +
 			"author_session=<session> keeps one session's own asks. " +
 			"from and to (RFC3339) window created_at, from inclusive and to exclusive. source=<kind>:<id> (kind artifact, " +
 			"ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of " +

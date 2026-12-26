@@ -498,6 +498,7 @@ func asksCitingTheDocument(param, seen string) string {
 			select r.kind, r.ask_id, r.created_at, r.source_seq, r.to_id
 			from ` + itemBlockLinks(ItemAsk) + `
 			where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
+			offset 0
 		) r
 		where ` + gatedKind("block", "k.node_id", seen) + `
 		group by r.kind, r.ask_id, r.to_id`

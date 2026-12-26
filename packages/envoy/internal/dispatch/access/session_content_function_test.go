@@ -71,10 +71,11 @@ func TestSessionIdentityUsesItsFirstProjectWhileContentUsesEveryCredential(t *te
 		{"public identity ignores later private work", "initial-public", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, true, false},
 		{"private initial identity stays private", "initial-private", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, false, false},
 		{"unplaced identity survives private work", "unplaced-private-work", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, true, false},
-		{"sole person's limited reader", "sole-person", model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, true, true},
-		{"session name grants no other person's content", "sole-person", model.Viewer{Session: "sole-person", Person: alice, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false, false},
-		{"another person poisons limited transcript access", "multiple-people", model.Viewer{Session: "multiple-people", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false, false},
-		{"no person grants no limited content", "personless", model.Viewer{Session: "personless", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false, false},
+		{"a sole person whose session's history is incomplete", "sole-person", model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false, false},
+		{"a proven session sees itself and no other person's content", "sole-person", model.Viewer{Session: "sole-person", Person: alice, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, true, false},
+		{"another person poisons limited transcript access", "multiple-people", model.Viewer{Session: "multiple-people", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, true, false},
+		{"no person grants no limited content", "personless", model.Viewer{Session: "personless", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, true, false},
+		{"a proven session does not see another", "personless", model.Viewer{Session: "sole-person", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false, false},
 		{"full member covers cumulative held projects", "multiple-people", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}, true, true},
 		{"limited reader fails closed before metadata exists", "unfilled", model.Viewer{Session: "unfilled", Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false, false},
 		{"full public answers unchanged", "unfilled", model.Viewer{Open: true, Sees: []string{"PUB"}}, true, true},
@@ -86,6 +87,30 @@ func TestSessionIdentityUsesItsFirstProjectWhileContentUsesEveryCredential(t *te
 			}
 			if identity != row.identity || content != row.content {
 				t.Errorf("identity=%t content=%t; want %t, %t", identity, content, row.identity, row.content)
+			}
+		})
+	}
+	storetest.CompleteSessionHistory(t, database)
+	for _, row := range []struct {
+		name       string
+		seenBefore bool
+		viewer     model.Viewer
+		reads      bool
+	}{
+		{"its sole person once the history is complete", false, model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, true},
+		{"another person once the history is complete", false, model.Viewer{Person: alice, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false},
+		{"its sole person where the session is older than its row", true, model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := database.Pool.Exec(ctx, `update agent_sessions set seen_before = $1 where id = 'sole-person'`, row.seenBefore); err != nil {
+				t.Fatal(err)
+			}
+			var identity, content bool
+			if err := database.Pool.QueryRow(ctx, `select `+SessionClause("$1", "$2")+`, `+SessionContentClause("$1", "$2"), "sole-person", VisibilityArgument(row.viewer)).Scan(&identity, &content); err != nil {
+				t.Fatal(err)
+			}
+			if identity != row.reads || content != row.reads {
+				t.Errorf("identity=%t content=%t; want %t for both", identity, content, row.reads)
 			}
 		})
 	}
@@ -113,6 +138,31 @@ func TestSessionNamesNeverGrantRowContent(t *testing.T) {
 				t.Errorf("readable=%t; want %t", readable, row.want)
 			}
 		})
+	}
+}
+
+// TestAnExpiredListenerRecordStillRecordsTheProjectsItReached: an earlier build that serves beside this one hides a
+// session by every private project that a listener record ever listed for it, so an expired record writes the pair and
+// a later record that lists less removes none.
+func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
+	database := seedAccess(t)
+	ctx := t.Context()
+	for _, record := range []struct{ name, statement string }{
+		{"an expired record that lists PRIV", `insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, '[{"session_id":"ses_late","projects":["PRIV"]}]', now() - interval '2 hours', now() - interval '1 hour')`},
+		{"a fresh record that lists PUB alone", `update route_roster set sessions = '[{"session_id":"ses_late","projects":["PUB"]}]',
+			sent_at = now(), expires_at = now() + interval '1 hour'`},
+	} {
+		if _, err := database.Pool.Exec(ctx, record.statement); err != nil {
+			t.Fatalf("write %s: %v", record.name, err)
+		}
+		var reached int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from session_reached_projects where session_id = 'ses_late' and project_key = 'PRIV'`).Scan(&reached); err != nil {
+			t.Fatalf("read ses_late's reached pairs: %v", err)
+		}
+		if reached != 1 {
+			t.Errorf("after %s, ses_late has reached PRIV %d times, want once", record.name, reached)
+		}
 	}
 }
 

@@ -724,7 +724,8 @@ func TestAnAgentsOwnRewordAndFollowAreStillTheSessionsOwnAct(t *testing.T) {
 
 func TestAnAgentsActOnAnotherSessionIsRecordedAsThePerson(t *testing.T) {
 	t.Parallel()
-	handler, _ := newTestHandlerWithStore(t)
+	handler, database := newTestHandlerWithStore(t)
+	seedStoredSessions(t, database, "session-watching")
 	issue := createInteractionIssue(t, handler, "OTH", "An act for the person", "A spec")
 	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
 	askID := openAskAs(t, handler, issue.Key, "session-somebody-else", "Which option?")

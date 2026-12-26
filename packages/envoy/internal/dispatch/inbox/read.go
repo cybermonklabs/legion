@@ -37,27 +37,37 @@ func importsFirst(ctx context.Context) bool {
 	return first
 }
 
+// ReadAtCut reads r's page at the cut ctx carries: the ask half alone, one statement on q. It
+// answers the asks open at the cut and no thread and no agent conversation, which user_threads and
+// the agent marks keep no history of. A caller that reads more in the page's snapshot passes its
+// repeatable-read transaction.
+func ReadAtCut(ctx context.Context, q store.Queryer, r Request) (Page, error) {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return Page{}, errors.New("read the inbox at a cut: the context carries no cut")
+	}
+	built, err := statementOf(ctx, r, askHalf)
+	if err != nil {
+		return Page{}, err
+	}
+	page, err := readHalf(ctx, q, built)
+	if err != nil {
+		return Page{}, err
+	}
+	page.AsOf = cut.Time()
+	page.Absent = AbsentAtACut
+	return page, nil
+}
+
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
 // read one snapshot: the ask half's repeatable-read transaction exports its snapshot, and the
 // thread half runs on a second connection that imports it, or, where that connection is not yet
 // held when the ask statement ends, on the exporter's own transaction; Read refuses an answer
 // whose halves report two snapshots. A read that counts runs its halves side by side on the pool
-// with no transaction (readCounts). A read at the cut ctx carries is the ask half alone, one
-// statement on the pool: it answers the asks open at the cut and no thread and no agent
-// conversation, which user_threads and the agent marks keep no history of.
+// with no transaction (readCounts). A read at the cut ctx carries is ReadAtCut on the pool.
 func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
-	if cut, atCut := asof.CutFrom(ctx); atCut {
-		built, err := statementOf(ctx, r, askHalf)
-		if err != nil {
-			return Page{}, err
-		}
-		page, err := readHalf(ctx, pool, built)
-		if err != nil {
-			return Page{}, err
-		}
-		page.AsOf = cut.Time()
-		page.Absent = AbsentAtACut
-		return page, nil
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return ReadAtCut(ctx, pool, r)
 	}
 	asks, err := statementOf(ctx, r, askHalf)
 	if err != nil {
@@ -104,7 +114,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	held := make(chan struct{})
 	var heldOnce sync.Once
 	markHeld := func() { heldOnce.Do(func() { close(held) }) }
-	importerCtx, dropImporter := context.WithCancel(ctx)
+	importerCtx, dropImporter := context.WithCancel(store.WithViewerOf(ctx, exporter))
 	defer dropImporter()
 	err = beside(importerCtx, func(ctx context.Context) error {
 		var signal sync.Once

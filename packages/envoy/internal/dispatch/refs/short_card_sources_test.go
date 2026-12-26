@@ -127,14 +127,15 @@ func TestShortCardReplayChecksEveryRetainedArmUnderTheCallerRole(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			check := func(want bool) {
+			check := func(readable, answered bool) {
 				t.Helper()
-				readCtx := store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: author.Viewer.Sees, Open: author.Viewer.Open})
+				reader := replayReader(t, ctx, database.Pool, model.BrowserActor("alice"))
+				readCtx := store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: reader.Viewer.Sees, Open: reader.Viewer.Open})
 				readCtx = store.WithOwnerRules(readCtx, "replay test", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerReadsGoingReplayEvidence})
-				if got, err := ShortCardSourcesReadable(readCtx, requests.Pool, author, run); err != nil || got != want {
-					t.Fatalf("readable=%t error=%v, want %t", got, err, want)
+				if got, err := ShortCardSourcesReadable(readCtx, requests.Pool, reader, run); err != nil || got != readable {
+					t.Fatalf("readable=%t error=%v, want %t", got, err, readable)
 				}
-				frames, err := interactionFrames(readCtx, requests.Pool, author, run)
+				frames, err := interactionFrames(readCtx, requests.Pool, reader, run)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -142,23 +143,27 @@ func TestShortCardReplayChecksEveryRetainedArmUnderTheCallerRole(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if strings.Contains(string(encoded), "retained answer words") != want || (want && strings.Contains(string(encoded), "ANSWER_WITHDRAWN")) {
-					t.Fatalf("readable=%t frames=%s", want, encoded)
+				if strings.Contains(string(encoded), "retained answer words") != answered || (answered && strings.Contains(string(encoded), "ANSWER_WITHDRAWN")) {
+					t.Fatalf("answered=%t frames=%s", answered, encoded)
 				}
-				if !want && len(frames) != 0 && (len(frames) != 1 || !strings.Contains(string(encoded), "ANSWER_WITHDRAWN")) {
+				if !answered && len(frames) != 0 && (len(frames) != 1 || !strings.Contains(string(encoded), "ANSWER_WITHDRAWN")) {
 					t.Fatalf("denied source frames=%s, want no answer or one withdrawal", encoded)
 				}
 			}
-			check(one.readable)
-			if !one.readable || one.arm == "none" {
-				return
+			whilePrivate := func(project string, readable bool) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = $1`, project); err != nil {
+					t.Fatal(err)
+				}
+				check(readable, readable)
+				if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public' where key = $1`, project); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'INPUT'`); err != nil {
-				t.Fatal(err)
-			}
-			check(false)
-			if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public' where key = 'INPUT'`); err != nil {
-				t.Fatal(err)
+			check(one.readable, true)
+			whilePrivate("OTHER", one.readable)
+			if one.readable && one.arm != "none" {
+				whilePrivate("INPUT", false)
 			}
 		})
 	}
@@ -187,6 +192,13 @@ func TestShortCardReplayRefusesFailedEnumerationAndUnresolvedCredentials(t *test
 	ctx := t.Context()
 	database := storetest.Open(t)
 	requests := storetest.Request(t, database)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		createReferenceProject(t, tx, "HIDDEN")
+		_, err := tx.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'HIDDEN'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	who := replayReader(t, ctx, database.Pool, model.BrowserActor("alice"))
 	run := seedReplayRun(t, ctx, database.Pool, who)
 	readCtx := store.WithViewer(ctx, store.Viewer{Person: who.Viewer.Person, Sees: who.Viewer.Sees, Open: who.Viewer.Open})
@@ -242,6 +254,7 @@ func TestShortCardMetadataRequiresItsCallerReadableRun(t *testing.T) {
 	database := storetest.Open(t)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		createReferenceProject(t, tx, "META")
+		createReferenceProject(t, tx, "OTHER")
 		_, err := tx.Exec(ctx, `insert into people (email, member_kind) values ('alice', 'full')
 			on conflict (email) do update set member_kind=excluded.member_kind`)
 		return err
@@ -261,7 +274,7 @@ func TestShortCardMetadataRequiresItsCallerReadableRun(t *testing.T) {
 	}
 	requests := storetest.Request(t, database)
 	target := Target{Kind: graphstore.KindInteraction, ID: run}
-	check := func(want bool) {
+	checkViewed := func(viewed, unviewed bool) {
 		t.Helper()
 		resolved := replayReader(t, ctx, database.Pool, author)
 		readCtx := store.WithViewer(ctx, store.Viewer{Person: resolved.Viewer.Person,
@@ -270,20 +283,25 @@ func TestShortCardMetadataRequiresItsCallerReadableRun(t *testing.T) {
 			name string
 			q    store.Queryer
 			who  model.Actor
+			want bool
 		}{
-			{"request role without attached viewer", requests.Pool, author},
-			{"request role with attached viewer", requests.Pool, resolved},
-			{"owner transport with attached viewer", database.Pool, resolved},
+			{"request role without attached viewer", requests.Pool, author, unviewed},
+			{"request role with attached viewer", requests.Pool, resolved, viewed},
+			{"owner transport with attached viewer", database.Pool, resolved, viewed},
 		} {
 			nodes, err := Nodes(readCtx, test.q, test.who, []Target{target})
 			if err != nil {
 				t.Fatalf("%s: %v", test.name, err)
 			}
 			node, found := nodes[target]
-			if found != want {
-				t.Fatalf("%s found=%t node=%+v, want %t", test.name, found, node, want)
+			if found != test.want {
+				t.Fatalf("%s found=%t node=%+v, want %t", test.name, found, node, test.want)
 			}
 		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		checkViewed(want, want)
 	}
 	check(true)
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility='private', owner='bob' where key='META'`); err != nil {
@@ -295,6 +313,10 @@ func TestShortCardMetadataRequiresItsCallerReadableRun(t *testing.T) {
 	}
 	check(true)
 	if _, err := database.Pool.Exec(ctx, `delete from going_requests where id=$1`, run); err != nil {
+		t.Fatal(err)
+	}
+	checkViewed(true, false)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility='private', owner='bob' where key='OTHER'`); err != nil {
 		t.Fatal(err)
 	}
 	check(false)

@@ -285,23 +285,22 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 	later := rig.issue(t, brokerTestProject, "Visible history after the cut", nil)
 	settleServed(t, rig.served)
 	readers := []struct {
-		name      string
-		get       func(string) *httptest.ResponseRecorder
-		inside    bool
-		ownerless bool
+		name   string
+		get    func(string) *httptest.ResponseRecorder
+		inside bool
 	}{
 		{"project owner", func(path string) *httptest.ResponseRecorder {
 			return rig.asPerson(t, http.MethodGet, path, nil)
-		}, true, true},
+		}, true},
 		{"full outsider", func(path string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
-		}, false, true},
+		}, false},
 		{"project credential", func(path string) *httptest.ResponseRecorder {
 			return rig.send(t, scopedToken, http.MethodGet, path, nil)
-		}, false, true},
+		}, false},
 		{"restricted member", func(path string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "restricted-event-reader@example.com")
-		}, false, false},
+		}, false},
 	}
 	for _, route := range []struct {
 		path string
@@ -371,24 +370,10 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 							if !event.Actor.SameAs(record.Actor) || !reflect.DeepEqual(fields, original) {
 								t.Fatalf("authorized reader lost record identity or payload: %+v payload=%s want=%s", event.Actor, event.Payload, record.Payload)
 							}
-						} else {
-							if _, named := fields["issue"]; named || !reflect.DeepEqual(event.Actor, model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}) {
-								t.Fatalf("visible record disclosed hidden identities: actor=%+v payload=%s", event.Actor, event.Payload)
-							}
-							delete(original, "issue")
-							if _, present := original["artifact_id"]; present {
-								original["artifact_id"] = nil
-							}
-							if _, present := original["session"]; present {
-								original["session"] = ""
-							}
-							if !reflect.DeepEqual(fields, original) {
-								t.Fatalf("record projection changed unrelated fields: %s want=%s", event.Payload, record.Payload)
-							}
 						}
 					}
-					if found != reader.ownerless {
-						t.Fatalf("ownerless record %d visible=%t, want %t: %s", record.ID, found, reader.ownerless, response.Body)
+					if found != reader.inside {
+						t.Fatalf("private issue record %d visible=%t, want %t: %s", record.ID, found, reader.inside, response.Body)
 					}
 				}
 				if !reader.inside {

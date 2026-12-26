@@ -36,6 +36,14 @@ func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) contex
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
 
+// RouteOf is the route whose owner rules ctx declares, or "" for the work of no route.
+func RouteOf(ctx context.Context) string {
+	if declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules); declared != nil {
+		return declared.route
+	}
+	return ""
+}
+
 // RequireOwnerRule checks a route's declaration without changing the database role.
 func RequireOwnerRule(ctx context.Context, rule OwnerRule) error {
 	return checkOwnerRule(ctx, rule)
@@ -93,6 +101,7 @@ type requestTx struct {
 	pgx.Tx
 	role          *txRole
 	viewerContext context.Context
+	viewer        *PreparedViewer
 }
 
 func (t *requestTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -100,42 +109,53 @@ func (t *requestTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &requestTx{Tx: savepoint, role: t.role, viewerContext: t.viewerContext}, nil
+	return &requestTx{Tx: savepoint, role: t.role, viewerContext: t.viewerContext, viewer: t.viewer}, nil
+}
+
+func requestTxOf(tx pgx.Tx) *requestTx {
+	for {
+		switch wrapped := tx.(type) {
+		case *cutTx:
+			tx = wrapped.Tx
+		case *trackedTx:
+			tx = wrapped.Tx
+		case *requestTx:
+			return wrapped
+		default:
+			return nil
+		}
+	}
 }
 
 // TransactionContext returns the context returned by this transaction's viewer source.
 // It unwraps store transaction wrappers and returns nil when no source ran.
 func TransactionContext(tx pgx.Tx) context.Context {
-	for {
-		switch wrapped := tx.(type) {
-		case *cutTx:
-			tx = wrapped.Tx
-		case *trackedTx:
-			tx = wrapped.Tx
-		case *requestTx:
-			return wrapped.viewerContext
-		default:
-			return nil
-		}
+	request := requestTxOf(tx)
+	if request == nil {
+		return nil
 	}
+	return request.viewerContext
+}
+
+// WithViewerOf returns ctx under which a transaction takes the viewer that tx resolved, and resolves none. It is for a
+// transaction that imports the snapshot of tx: the access lists of that snapshot are the ones tx read, so a resolve
+// there could answer nothing else. Where tx resolved no viewer, it returns ctx as it is.
+func WithViewerOf(ctx context.Context, tx pgx.Tx) context.Context {
+	request := requestTxOf(tx)
+	if request == nil || request.viewer == nil {
+		return ctx
+	}
+	viewer := request.viewer
+	ctx = context.WithValue(ctx, scopeKey{}, &scope{fixed: true, viewer: func(context.Context) (*PreparedViewer, error) { return viewer, nil }})
+	return WithTransactionViewerSource(ctx, nil)
 }
 
 func requestRoleOf(tx pgx.Tx) *txRole {
-	for {
-		switch wrapped := tx.(type) {
-		case *cutTx:
-			tx = wrapped.Tx
-		case *trackedTx:
-			tx = wrapped.Tx
-		case *requestTx:
-			if wrapped.role == nil || wrapped.role.asOwner {
-				return nil
-			}
-			return wrapped.role
-		default:
-			return nil
-		}
+	request := requestTxOf(tx)
+	if request == nil || request.role == nil || request.role.asOwner {
+		return nil
 	}
+	return request.role
 }
 
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
@@ -167,6 +187,23 @@ func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(q Queryer
 		return fn(q)
 	}
 	return fmt.Errorf("run as the owner for the rule %q: %T is neither a pool nor a transaction", rule, q)
+}
+
+// QueueReadAsOwner queues the reads that queue puts on b to run as the tables' owner, where b is a batch that its
+// caller sends on tx with other reads, so the change of role costs no round trip. A read that fails aborts tx, and
+// the rollback gives the role back.
+func QueueReadAsOwner(ctx context.Context, tx pgx.Tx, b *pgx.Batch, rule OwnerRule, queue func(b *pgx.Batch)) error {
+	if err := checkOwnerRule(ctx, rule); err != nil {
+		return err
+	}
+	if requestRoleOf(tx) == nil {
+		queue(b)
+		return nil
+	}
+	b.Queue(switchToOwnerSQL)
+	queue(b)
+	b.Queue(switchBackSQL)
+	return nil
 }
 
 type ownerReads struct{ tx pgx.Tx }

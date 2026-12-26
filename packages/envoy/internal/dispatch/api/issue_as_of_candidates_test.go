@@ -65,6 +65,8 @@ func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {
 	t.Helper()
 	return explaintest.Spliced(t, issueBlocksStatementAtCut, explaintest.Part{
 		Name: "the candidate read of the table events", Opens: "from events e ", Closes: "where ", Text: "from public.events e ",
+	}, explaintest.Part{
+		Name: "the end of the candidate search", Opens: asof.Through, Closes: ") found", Text: "'infinity'::timestamptz",
 	})
 }
 
@@ -717,8 +719,8 @@ func (r *boundedRig) candidateCount(parent bool) int64 {
 
 func sharedBlocks(t testing.TB, database *store.Store, statement string, arguments ...any) (float64, json.RawMessage) {
 	t.Helper()
-	explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement, nil, arguments...)
-	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement, nil, arguments...)
+	explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement, requestSettings, arguments...)
+	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement, requestSettings, arguments...)
 	top := explaintest.Nodes(t, plan)[0]
 	return top.SharedHitBlocks + top.SharedReadBlocks, plan
 }
@@ -732,8 +734,10 @@ func (r *boundedRig) measure(step boundedStep) {
 		t.Fatalf("begin the read measurements: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan"); err != nil {
-		t.Fatalf("use plans made for the supplied values: %v", err)
+	for _, setting := range append(slices.Clone(requestSettings), "set local plan_cache_mode = force_custom_plan") {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
 	}
 	used := []string{}
 	answered := map[*boundedForm]map[string][][]any{}

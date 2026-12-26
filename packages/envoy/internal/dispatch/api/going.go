@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,6 +64,15 @@ type goingRunState struct {
 
 func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, project, words string) (goingRequest, error) {
 	run := graphstore.Interaction{Author: author.Recorded(), Project: project, Words: words}
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		viewer, err := s.requestViewer(ctx)
+		if err != nil {
+			return goingRequest{}, err
+		}
+		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, project) {
+			run.Project = ""
+		}
+	}
 	stored, err := json.Marshal(run.Author)
 	if err != nil {
 		return goingRequest{}, err
@@ -365,7 +375,22 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 			messages = append(messages, hit.ID)
 		}
 	}
-	_, err := s.deps.Store.Pool.Exec(ctx, `
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := store.ExecLockWait(ctx, tx, `
+		select public.dispatch_lock_going_inputs($1::uuid, $2::text[], $3::text[], $4::uuid[], $5::uuid[])
+	`, requestID, kinds, ids, comments, messages); err != nil {
+		return err
+	}
+	if err := store.ExecLockWait(ctx, tx, `
+		select 1 from going_requests where id = $1::uuid for no key update
+	`, requestID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
 		with sources as (
 			insert into going_request_sources (request_id, kind, item_id)
 			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
@@ -376,7 +401,10 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 		union all
 		select $1::uuid, null::uuid, post from unnest($5::uuid[]) as post
 	`, requestID, kinds, ids, comments, messages)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func scanGoingRequest(row pgx.Row) (goingRequest, error) {

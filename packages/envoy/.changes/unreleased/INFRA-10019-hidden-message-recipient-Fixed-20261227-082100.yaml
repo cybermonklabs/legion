@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A message to a session that its writer may not see is stored as one to a session that does not exist: it has no project from that session and no reader from it, and its writer reads it. Before, a full member was refused for a hidden session and not for a missing one, and a limited member's message to another person's session without a project could be read by that person. What a message takes from its recipient is decided when it is written or its target changes, so a later edit or delete no longer changes who reads it.
+time: 2026-12-27T08:21:00Z
+custom:
+  Issue: INFRA-10019

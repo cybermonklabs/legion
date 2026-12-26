@@ -115,9 +115,9 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
-	if err == nil && project == "" {
-		return true
+	project, _, found, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
+	if err == nil && (!found || project == "") {
+		return found
 	}
 	if err == nil {
 		var reads bool
@@ -143,9 +143,9 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
-	if err != nil || project == "" {
-		return err == nil, err
+	project, _, found, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
+	if err != nil || !found {
+		return false, err
 	}
 	return s.callerReads(ctx, caller, project)
 }
@@ -200,6 +200,10 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return nil, err
 	}
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)

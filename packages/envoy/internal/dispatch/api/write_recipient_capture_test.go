@@ -61,8 +61,9 @@ func TestWriteRecipientsReadCommittedEventsWithTheCurrentViewer(t *testing.T) {
 				t.Fatalf("created project lost its committed event %d: %s", eventID, response.Body)
 			}
 			ordinary, snapshots := census.resolutions()
-			if ordinary != 1 || len(snapshots) != 1 || snapshots[0] != 1 {
-				t.Fatalf("create resolved its viewer %d ordinary times and %v times in snapshots, want once in each boundary", ordinary, snapshots)
+			if ordinary != 2 || len(snapshots) != 0 {
+				t.Fatalf("create resolved its viewer %d ordinary times and %v times in snapshots, want once for the request and once for its receipt",
+					ordinary, snapshots)
 			}
 		})
 	}

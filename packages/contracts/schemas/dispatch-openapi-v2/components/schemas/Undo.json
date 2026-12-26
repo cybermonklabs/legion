@@ -13,6 +13,9 @@
     "run": {
       "type": "string"
     },
+    "unavailable": {
+      "type": "integer"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }

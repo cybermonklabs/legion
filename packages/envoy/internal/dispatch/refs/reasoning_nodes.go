@@ -83,8 +83,8 @@ func StaleSQL(kindExpr, idExpr string) string {
 		) stale_lens
 		where ` + foot + ` not in (` + store.QuoteLiterals(standingKinds) + `)
 		  and stale_lens.recorded is not null
-		  and (select stale_row.id::text from artifacts stale_row
-		       where stale_row.ref_key = split_part(stale_foot.id, '#', 1)) is distinct from stale_lens.recorded)`
+		  and (select stale_row.id::text from (select split_part(stale_foot.id, '#', 1) as ref_key offset 0) stale_document
+		       join artifacts stale_row on stale_row.ref_key = stale_document.ref_key) is distinct from stale_lens.recorded)`
 }
 
 func staleOfKindSQL(kindExpr, idExpr string) string {
@@ -116,18 +116,21 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
+	ownerOf := func(issue, table, id string) string {
+		return `(select owner_item.` + issue + ` from (select ` + store.CanonicalUUID(id) + ` as id offset 0) owner_address
+				join ` + table + ` owner_item on owner_item.id = owner_address.id)`
+	}
 	var items, blocks strings.Builder
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		items.WriteString(` when '` + string(item) + `' then (select owner_item.issue_key from ` + tables.items +
-			` owner_item where owner_item.id::text = ` + idExpr + `)`)
-		blocks.WriteString(` when ` + owner + ` like '` + string(item) + `/%' then (select owner_item.issue_key from ` + tables.items +
-			` owner_item where owner_item.id::text = split_part(` + owner + `, '/', 2))`)
+		items.WriteString(` when '` + string(item) + `' then ` + ownerOf(`issue_key`, tables.items, idExpr))
+		blocks.WriteString(` when ` + owner + ` like '` + string(item) + `/%' then ` +
+			ownerOf(`issue_key`, tables.items, `split_part(`+owner+`, '/', 2)`))
 	}
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
 			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) + `
-			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + `)` +
+			when '` + ResultNodeKind + `' then ` + ownerOf(`check_issue_key`, `check_results`, idExpr) +
 		items.String() + `
 			else case when ` + kindExpr + ` in ` + blockNodeKinds + ` then case` + blocks.String() + `
 				else ` + documentIssue(owner) + ` end end
@@ -135,12 +138,13 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 }
 
 func documentIssueSQL(address string) string {
-	return `(select owner_document.issue_key from artifacts owner_document where owner_document.ref_key = ` + address + `)`
+	return `(select owner_document.issue_key from (select ` + address + ` as ref_key offset 0) addressed
+				join artifacts owner_document on owner_document.ref_key = addressed.ref_key)`
 }
 
 func spelledDocumentIssueSQL(address string) string {
 	return `(select case when owner_document.id is null then split_part(addressed.ref_key, '/', 1) else owner_document.issue_key end
-				from (select ` + address + ` as ref_key) addressed
+				from (select ` + address + ` as ref_key offset 0) addressed
 				left join artifacts owner_document on owner_document.ref_key = addressed.ref_key)`
 }
 
@@ -222,7 +226,6 @@ type placedNode struct {
 }
 
 func pinnedParentSQL(kindExpr, idExpr string) string {
-	block := `substr(` + idExpr + `, length(pinned_document.ref_key) + 2)`
 	last := `(select max(last_version.number) from artifact_versions last_version where last_version.artifact_id = pinned_document.id)`
 	var items strings.Builder
 	for _, item := range revisedItemKinds() {
@@ -246,19 +249,23 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 	return `select pinned_document.id, pinned_document.issue_key, pinned_document.project_key, pinned_document.session_id,
 			pinned_document.slug, pinned_document.kind, pinned_document.is_primary,
 			null::text as item_issue_key, null::text as item_project, null::text as item_slug,
-			case when ` + kindExpr + ` = '` + BlockNodeKind + `' then ` + block + ` end as block_id, pinned_at.version
-		from artifacts pinned_document
+			case when ` + kindExpr + ` = '` + BlockNodeKind + `' then pinned_block.id end as block_id, pinned_at.version
+		from (
+			select case when ` + kindExpr + ` = '` + graphstore.KindArtifact + `' then ` + idExpr + ` else split_part(` + idExpr + `, '#', 1) end as ref_key
+			offset 0
+		) pinned_address
+		join artifacts pinned_document on pinned_document.ref_key = pinned_address.ref_key
+		cross join lateral (select substr(` + idExpr + `, length(pinned_document.ref_key) + 2) as id offset 0) pinned_block
 		cross join lateral (
 			select case
 				when ` + kindExpr + ` = '` + graphstore.KindArtifact + `'
 					or exists (select 1 from document_blocks held_block where held_block.node_id = ` + idExpr + `)
 				then case when exists (select 1 from artifact_retirements r where r.artifact_id = pinned_document.id) then ` + last + ` end
-				else ` + indexedBelowSQL("pinned_document.id", removedAtSQL("pinned_document.id", block)) + `
+				else (select ` + indexedBelowSQL("pinned_document.id", "pinned_removed.version") + `
+					from (select ` + removedAtSQL("pinned_document.id", "pinned_block.id") + ` as version offset 0) pinned_removed)
 			end as version
 		) pinned_at
 		where ` + kindExpr + ` in ('` + graphstore.KindArtifact + `', '` + BlockNodeKind + `')
-			and pinned_document.ref_key = case when ` + kindExpr + ` = '` + graphstore.KindArtifact + `' then ` + idExpr + `
-				else split_part(` + idExpr + `, '#', 1) end
 			and pinned_at.version is not null` + items.String()
 }
 

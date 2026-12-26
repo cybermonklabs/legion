@@ -715,13 +715,13 @@ func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.St
 	for at, read := range selects {
 		arrays[at] = "to_jsonb(array(" + read + "))"
 	}
-	const columnsEnd = "p.capped\n  from (\n"
+	const columnsEnd = "p.source_owner_required, p.source_target_parties\n  from (\n"
 	if strings.Count(sql, columnsEnd) != 1 {
 		t.Fatalf("the meaning statement holds %d of the end of its final select's columns, %q, want 1: cutSideReadOf has nowhere to add its column",
 			strings.Count(sql, columnsEnd), columnsEnd)
 	}
-	statement.SQL = strings.Replace(sql, columnsEnd, "p.capped,\n       case when row_number() over () = 1 then jsonb_build_array("+strings.Join(arrays, ", ")+
-		") end\n  from (\n", 1)
+	statement.SQL = strings.Replace(sql, columnsEnd, "p.source_owner_required, p.source_target_parties,\n       case when row_number() over () = 1 then jsonb_build_array("+
+		strings.Join(arrays, ", ")+") end\n  from (\n", 1)
 	trailing := &cutTrailingRows{}
 	read := cutSideRead{rows: cutScanResponse(t, database, statement, 0, trailing)}
 	if len(trailing.kept) != 1 {
@@ -1299,6 +1299,7 @@ func cutScanResponse(t *testing.T, database *store.Store, statement explaintest.
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	searchTestViewerFromArguments(t, ctx, tx, statement.Args)
 	for _, setting := range searchScanSettings(searchMeaningScan, time.Minute) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatal(err)

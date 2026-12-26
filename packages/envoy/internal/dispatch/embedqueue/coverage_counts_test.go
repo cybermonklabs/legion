@@ -563,7 +563,9 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	// A whole-text row, which the block index retires once its owner's window is current.
 	mustExec(t, q, `select embeddings_enqueue('comment', 'every-write-comment', 'A whole-text row the block index retires')`)
 	// Issue rows with no project, which the project_key fill labels again.
-	mustExec(t, q, `update embeddings set project_key = null where kind = 'issue' and id like 'ORCL-%'`)
+	withTableTriggersOff(t, database, "embeddings", func(q querier) {
+		mustExec(t, q, `update embeddings set project_key = null where kind = 'issue' and id like 'ORCL-%'`)
+	})
 	fillCounts(t, database)
 	requireMainsAnswer(t, database, "after the fill")
 
@@ -777,6 +779,9 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 			[]string{"document_block", "message_block"}, []string{"document_block/oracle#pending", "message_block/oracle#pending"},
 			[]string{literal, literal})
 		return 0
+	})
+	withTableTriggersOff(t, database, "embeddings", func(q querier) {
+		mustExec(t, q, `update embeddings set project_key = null where kind = 'issue' and id like 'ORCL-%'`)
 	})
 	var labelled int64
 	if deltas := requireWriteKept(t, database, "the project_key fill (store.FillEmbeddingProjectKeys)", func(tx pgx.Tx) int64 {

@@ -1,0 +1,268 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+)
+
+const (
+	firstRowPlace = "(0,0)"
+	pastRowPlaces = "(4294967295,0)"
+)
+
+// SourceOf is read, the protection stored on the row of table that id names, with that name and whether the row has no
+// keys yet. A row that has its project and lacks its targets has none yet either.
+func SourceOf(table, id string, read displaymodel.SearchProtection) displaymodel.SearchProtection {
+	read.Table, read.ID = table, id
+	read.Unfilled = read.Project == nil && (read.Owner == nil || !RowSecurityClasses.HoldsOwner(table)) ||
+		RowSecurityClasses[table].HasTargets() && read.TargetProjectKeys == nil
+	return read
+}
+
+// FillSources gives each row that a source names the keys that the key fill would give it, after the rows that it takes
+// them from, and answers the sources in their order with the protection that their rows then store. A source whose row
+// does not stand, or still has no keys, stays Unfilled. It writes nothing for a row that has its keys.
+//
+// Each row is filled in a transaction of its own, under the key fill's timeouts, so what one call filled stays when a
+// later row fails. A caller in a transaction would take these rows after rows that the store's lock order places behind
+// them, so the pool refuses it. The fill runs as the server's own work: where a request's viewer is set, a stamp places
+// a conversation's file by what that viewer sees.
+func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchProtection) ([]displaymodel.SearchProtection, error) {
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	if err := RequireOwnerRule(ctx, OwnerFillsCopiedSources); err != nil {
+		return nil, err
+	}
+	ctx = WithSystemWork(WithoutBeforeCommit(asof.WithoutCut(ctx)))
+	places := map[string][]int{}
+	named := map[string][]string{}
+	for place, source := range sources {
+		if class := RowSecurityClasses[source.Table]; class.installed() && class.FixedKeys == "" {
+			places[source.Table] = append(places[source.Table], place)
+			named[source.Table] = append(named[source.Table], source.ID)
+		}
+	}
+	if err := s.recordFormerSessions(ctx, named["agent_sessions"]); err != nil {
+		return nil, err
+	}
+	owed, err := RowSecurityClasses.sourcesOwed(ctx, s.Pool, named)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range owed {
+		if err := s.fillSource(ctx, row); err != nil {
+			// The row can be a parent that the reader of the named source must not learn of, so the error does not name it.
+			return nil, fmt.Errorf("fill the keys of a row of %s: %w", row.table, err)
+		}
+	}
+	filled := slices.Clone(sources)
+	for table, ids := range named {
+		if err := s.readSources(ctx, table, ids, func(at int, read displaymodel.SearchProtection) {
+			filled[places[table][at]] = read
+		}); err != nil {
+			return nil, fmt.Errorf("read the keys of the sources in %s: %w", table, err)
+		}
+	}
+	return filled, nil
+}
+
+type sourceRow struct{ table, id string }
+
+func sourceID(table string) (column, kind string) {
+	switch table {
+	case "agent_sessions":
+		return "id", "text"
+	case "session_titles":
+		return "session_id", "text"
+	default:
+		return "id", "uuid"
+	}
+}
+
+// sourcesOwed are the named rows without keys and every row without keys that they take theirs from, each after the
+// rows that it takes them from.
+func (l RowSecurityList) sourcesOwed(ctx context.Context, q Queryer, named map[string][]string) ([]sourceRow, error) {
+	above := map[sourceRow][]sourceRow{}
+	var found []sourceRow
+	for len(named) != 0 {
+		next := map[string][]string{}
+		for _, table := range slices.Sorted(maps.Keys(named)) {
+			rows, err := q.Query(ctx, l.sourcesOwedStatement(table), named[table])
+			if err != nil {
+				return nil, fmt.Errorf("read what the sources in %s take their keys from: %w", table, err)
+			}
+			type link struct {
+				ID             string
+				Above, AboveID *string
+			}
+			links, err := pgx.CollectRows(rows, pgx.RowToStructByPos[link])
+			if err != nil {
+				return nil, fmt.Errorf("read what the sources in %s take their keys from: %w", table, err)
+			}
+			for _, link := range links {
+				row := sourceRow{table: table, id: link.ID}
+				if _, seen := above[row]; !seen {
+					above[row] = nil
+					found = append(found, row)
+				}
+				if link.Above == nil {
+					continue
+				}
+				parent := sourceRow{table: *link.Above, id: *link.AboveID}
+				above[row] = append(above[row], parent)
+				if _, seen := above[parent]; !seen {
+					next[parent.table] = append(next[parent.table], parent.id)
+				}
+			}
+		}
+		named = next
+	}
+	owed := make([]sourceRow, 0, len(found))
+	placed := make(map[sourceRow]bool, len(found))
+	var place func(sourceRow)
+	place = func(row sourceRow) {
+		parents, unfilled := above[row]
+		if !unfilled || placed[row] {
+			return
+		}
+		placed[row] = true
+		for _, parent := range parents {
+			place(parent)
+		}
+		owed = append(owed, row)
+	}
+	for _, row := range found {
+		place(row)
+	}
+	return owed, nil
+}
+
+// sourcesOwedStatement reads the named rows of table that have no keys, each once alone and once beside every row
+// without keys that its stamp reads: its parents and targets, and the rows whose Changes name it.
+func (l RowSecurityList) sourcesOwedStatement(table string) string {
+	column, kind := sourceID(table)
+	named := func(row string) string {
+		return row + "." + column + " = any($1::" + kind + "[]) and (" + l.unfilledRow(table, row) + ")"
+	}
+	reads := []string{"select t." + column + "::text, null::text, null::text from public." + table + " t where " + named("t")}
+	for _, parent := range l[table].edges() {
+		if above := l[parent.Table]; l.gives(parent) && above.installed() && above.FixedKeys == "" {
+			id, _ := sourceID(parent.Table)
+			reads = append(reads, "select t."+column+"::text, '"+parent.Table+"', p."+id+"::text from public."+table+" t join public."+parent.Table+
+				" p on ("+parent.On+") where "+named("t")+" and ("+l.unfilledRow(parent.Table, "p")+")")
+		}
+	}
+	for _, source := range slices.Sorted(maps.Keys(l)) {
+		for _, changed := range l[source].Changes {
+			if changed.Table == table && l[source].installed() {
+				id, _ := sourceID(source)
+				reads = append(reads, "select p."+column+"::text, '"+source+"', t."+id+"::text from public."+source+" t join public."+table+
+					" p on ("+changed.On+") where "+named("p")+" and ("+l.unfilledRow(source, "t")+")")
+			}
+		}
+	}
+	return strings.Join(reads, " union ")
+}
+
+// sourceFillStatement is fillStatement held to one row.
+func (l RowSecurityList) sourceFillStatement(table string) (string, error) {
+	column, kind := sourceID(table)
+	return l.keyStatement(table, "select t.ctid as row_place, t.* from public."+table+" t where ("+l.unfilledRow(table, "t")+") and t."+column+" = $3::"+kind, false)
+}
+
+func (s *Store) fillSource(ctx context.Context, row sourceRow) error {
+	statement, err := RowSecurityClasses.sourceFillStatement(row.table)
+	if err != nil {
+		return err
+	}
+	return s.fillBriefly(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, statement, firstRowPlace, pastRowPlaces, row.id).Scan(new(int64))
+	})
+}
+
+func (s *Store) fillBriefly(ctx context.Context, fill func(pgx.Tx) error) error {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, keyFillSettings+`; set local transaction_timeout = 0; `+keyFillTransactionSetting); err != nil {
+		return err
+	}
+	if err := fill(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+var (
+	formerSessionsNamed = heldToSessions(newSessionsOfEvents)
+	formerSessionStored = heldToSessions(sessionsOfEvents)
+)
+
+func heldToSessions(statement string) string {
+	return strings.NewReplacer(
+		"from public.events e", `from (select held.ctid, held.* from public.events held
+			where held.actor ->> 'kind' = 'session' and held.actor ->> 'id' = any($3::text[])
+				or held.actor -> 'act' ->> 'session' = any($3::text[])) e`,
+		"writer.session <> ''", "writer.session = any($3::text[]) and writer.session <> ''",
+	).Replace(statement)
+}
+
+func (s *Store) recordFormerSessions(ctx context.Context, named []string) error {
+	if len(named) == 0 {
+		return nil
+	}
+	var former []string
+	if err := s.Pool.QueryRow(ctx, formerSessionsNamed, firstRowPlace, pastRowPlaces, named).Scan(&former); err != nil {
+		return fmt.Errorf("read which of %d sessions wrote before their row: %w", len(named), err)
+	}
+	for _, session := range former {
+		if err := s.fillBriefly(ctx, func(tx pgx.Tx) error {
+			if err := lockFirstUse(ctx, tx, session); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, formerSessionStored, firstRowPlace, pastRowPlaces, []string{session}).Scan(new(int64))
+		}); err != nil {
+			return fmt.Errorf("record the session %s, which wrote before its row: %w", session, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) readSources(ctx context.Context, table string, ids []string, found func(int, displaymodel.SearchProtection)) error {
+	class := RowSecurityClasses[table]
+	column, kind := sourceID(table)
+	owner, targets := "null::text, null::text[]", "null::text[], false, null::text[]"
+	if RowSecurityClasses.HoldsOwner(table) {
+		owner = "t.owner, t." + class.PartiesColumn()
+	}
+	if class.HasTargets() {
+		targets = "t." + class.TargetColumn() + ", coalesce(t.target_owner_required, false), t.target_parties"
+	}
+	rows, err := s.Pool.Query(ctx, "select named.place - 1, t."+class.KeyColumn()+", "+owner+", "+targets+
+		" from unnest($1::text[]) with ordinality named(id, place) join public."+table+" t on t."+column+" = named.id::"+kind, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var at int
+		var read displaymodel.SearchProtection
+		if err := rows.Scan(&at, &read.Project, &read.Owner, &read.Parties,
+			&read.TargetProjectKeys, &read.TargetOwnerRequired, &read.TargetParties); err != nil {
+			return err
+		}
+		found(at, SourceOf(table, ids[at], read))
+	}
+	return rows.Err()
+}

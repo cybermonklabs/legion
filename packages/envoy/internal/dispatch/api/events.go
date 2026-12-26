@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,6 +40,16 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
+// eventPeopleKnown leaves out of a statement over events e the events that tell a limited member
+// of a person it may not know: the pins, read marks, snoozes and dismissals of others, and the
+// change of a default assignee. It stands before the statement's limit, because a reader of the log
+// takes a short page for its end. A read that runs as the server carries no viewer, so there the
+// condition would drop these events for every reader.
+const eventPeopleKnown = `((select public.dispatch_viewer_open())
+	or (e.type <> 'settings.project_default_assignee.updated'
+		and (e.type not in ('user_state.updated', 'user_thread_state.updated')
+			or e.payload->>'login' = (select public.dispatch_viewer_person()))))`
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -53,6 +64,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := restrictedPersonViewer(r.Context())
+	projected := viewerHidesRows(r.Context())
 	var kept listAnswerKey
 	issueHeld := false
 	if !atCut && !limited {
@@ -68,11 +80,13 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		kept = listAnswerKeyFor(r, eventFeedRoute, key, "")
 		kept.etag = s.eventFeedETag(who, basis, options, kept.sight, trees)
-		if answerNotModified(w, r, kept.etag) {
-			return
-		}
-		if s.listAnswers.answer(w, kept) {
-			return
+		if !projected {
+			if answerNotModified(w, r, kept.etag) {
+				return
+			}
+			if s.listAnswers.answer(w, kept) {
+				return
+			}
 		}
 		issueHeld = basis.held
 	}
@@ -93,13 +107,17 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
 		return
 	}
-	encoded, err := encodeListAnswer(scopedEvents(events))
+	encoded, err := encodeListAnswer(r.Context(), scopedEvents(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if atCut {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
+		return
+	}
+	if projected {
+		s.writeProjectedEventAnswer(w, r, kept, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, kept, encoded, issueHeld)
@@ -109,7 +127,9 @@ func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options ev
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		basis.createdAt.UnixMicro(), basis.lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
-	_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	for _, id := range options.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -118,6 +138,17 @@ func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options ev
 	}
 	writeReaderScopes(hash, who, basis.scopes)
 	return s.listETag(hash, trees)
+}
+
+func (s *server) writeProjectedEventAnswer(w http.ResponseWriter, r *http.Request, key listAnswerKey, encoded listAnswerBytes, trees bool) {
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "projected_event_page=%q\n", key.etag)
+	_, _ = hash.Write(encoded)
+	key.etag = s.listETag(hash, trees)
+	if answerNotModified(w, r, key.etag) {
+		return
+	}
+	s.writeListAnswer(w, key, encoded, false)
 }
 
 type eventFeedBasis struct {
@@ -258,7 +289,7 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 }
 
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
-	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the caller's effective project, party and author visibility."
+	") when the caller cannot see the child's project. The limit counts only visible events. Present reads outside all-row visibility recheck current reference protection before deriving an ETag from the projected answer; they keep no shared answer bytes. Limited members still receive private, no-store."
 
 func eventPage(ctx context.Context, owner owner, options eventListOptions) (string, []any, error) {
 	var predicate, ownerValue string
@@ -304,18 +335,65 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
+	return answerEvents(s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...))
+}
+
+func answerEvents(events []model.Event, err error) ([]model.Event, error) {
+	if err != nil {
+		return nil, err
+	}
+	for index := range events {
+		if events[index].Payload, err = eventAnswerPayload(events[index]); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
+}
+
+func eventAnswerPayload(event model.Event) (any, error) {
+	stored, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return event.Payload, nil
+	}
+	payload, err := contracts.WithoutReferenceProjects(stored)
+	if err != nil {
+		return nil, fmt.Errorf("answer event %d: %w", event.ID, err)
+	}
+	return payload, nil
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+	marks, arguments, err := s.ownMarksInSight(ctx, who, []any{after, through, limit})
+	if err != nil {
+		return nil, err
+	}
+	return answerEvents(s.readEventRows(ctx, who, eventSelect+`
+		where e.id > $1 and e.id <= $2 and `+eventPeopleKnown+marks+`
 		order by e.id asc limit $3
-	`, after, through, limit)
+	`, arguments...))
 }
 
-func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
+// ownMarksInSight answers the condition, and the statement's arguments with it, that leaves the
+// marks of who's person on sessions who does not see out of a statement over events e. Row security
+// serves a person's own marks by login and knows no scopes, so an agent without the person scope
+// would learn which sessions of other projects its person marks. The condition stands before the
+// statement's limit, because a reader of the log takes a short page for its end.
+func (s *server) ownMarksInSight(ctx context.Context, who model.Actor, arguments []any) (string, []any, error) {
+	if who.Credential.Holds(model.ScopePerson) {
+		return "", arguments, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return "", arguments, err
+	}
+	arguments = append(arguments, access.VisibilityArgument(viewer))
+	param := "$" + strconv.Itoa(len(arguments))
+	return ` and (e.type <> '` + agentMarkEvent + `' or e.payload->>'login' is distinct from ` + access.ViewerPerson(param) +
+		` or ` + access.SessionClause("e.payload->>'session_id'", param) + `)`, arguments, nil
+}
+
+func (s *server) readEventsAfterIDOnLog(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
+	return s.readEventRows(ctx, model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
 		order by e.id asc limit $3
@@ -426,9 +504,12 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		return nil, err
 	}
 	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
-		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
+		reader, err := s.newEventReader(ctx, viewer, len(events), func(index int) model.Event { return events[index] })
+		if err != nil {
+			return nil, err
+		}
 		for i := range events {
-			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {
+			if _, err := projectEventRelationships(&events[i], reader); err != nil {
 				return nil, err
 			}
 		}
@@ -629,6 +710,9 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 }
 
 func (s *server) attachApprovalFollowers(ctx context.Context, events []model.Event) error {
+	if viewer, held := viewerFrom(ctx); held && viewerSeesEveryRow(viewer) {
+		return nil
+	}
 	ids := []int64{}
 	indices := make(map[int64]int)
 	for index := range events {
@@ -744,9 +828,11 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 		select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
 			pa.project_key, pa.slug, pa.name, pa.is_primary
 		from asks a
-		left join artifacts aa on aa.id = `+store.CastableUUID(`a.anchor->>'artifact_id'`)+`
-		left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid
-		where a.id::text = any($1)
+		cross join lateral (select `+store.CastableUUID(`a.anchor->>'artifact_id'`)+` as anchor_id,
+			(a.approval->>'artifact_id')::uuid as approval_id offset 0) ask_documents
+		left join artifacts aa on aa.id = ask_documents.anchor_id
+		left join artifacts pa on pa.id = ask_documents.approval_id
+		where a.id = `+canonicalIDs("$1")+`
 	`, askIDs)
 	if err != nil {
 		return err

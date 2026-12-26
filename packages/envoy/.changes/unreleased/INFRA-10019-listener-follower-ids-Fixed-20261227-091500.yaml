@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, the listener no longer names the other followers of a question or a comment thread to a session registered with a broker token, and an edge listener never names them. `session_id` in `ask.follower_added`, `ask.follower_removed`, `thread.follower_added` and `thread.follower_removed`, and each entry of `ask_sessions`, stays only where it is the receiving session's own id, and the frame's summary follows the field. In the same frames, and in a direct message, a session actor of a project the receiver cannot see is replaced with `{"kind":"system","id":"dispatch"}` in an event of any kind and at any depth, and events of every kind leave out the `references_changed` entries the listener cannot place. While the listener cannot read which projects are private, a frame that names another follower waits. With no private project, a listener that is not an edge one passes every frame with the same bytes.
+time: 2026-12-27T09:15:00Z
+custom:
+  Issue: INFRA-10019

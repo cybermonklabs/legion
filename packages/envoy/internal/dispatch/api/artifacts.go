@@ -160,7 +160,7 @@ func (target artifactTarget) atSlug(slug, table string) (where string, args []an
 	refKey := target.refPrefix() + "/" + slug
 	switch {
 	case target.Session != "":
-		return table + `.ref_key = $1 and ` + table + `.session_id = $2`, []any{refKey, target.Session}
+		return table + `.ref_key = $1 and ` + table + `.session_id = $2` + inConversationSQL(table, "$2"), []any{refKey, target.Session}
 	case target.IssueKey != nil:
 		return table + `.ref_key = $1 and ` + table + `.issue_key = $2`, []any{refKey, *target.IssueKey}
 	}
@@ -784,7 +784,7 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, refusal)
 			return
 		}
-		slug, err := s.nextArtifactSlug(r.Context(), tx, target, input.name)
+		slug, id, err := s.nextArtifactSlug(r.Context(), tx, target, input.name)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -803,7 +803,7 @@ func (s *server) storeArtifact(
 			return
 		}
 		artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
-			IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
+			ID: id, IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
 			Slug: slug, Name: input.name, Kind: kind, Role: role, CreatedBy: actor,
 		})
 		if err != nil {
@@ -998,16 +998,6 @@ func (s *server) storeArtifact(
 	}
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if target.Session != "" {
-			if err := store.AsOwner(ctx, tx, store.OwnerCopiesDocumentKeys, func(tx pgx.Tx) error {
-				if err := store.CopyKeys(ctx, tx, "artifact_versions", map[string]any{"artifact_id": artifact.ID, "number": version.Number}); err != nil {
-					return err
-				}
-				return store.CopyKeys(ctx, tx, "artifacts", map[string]any{"id": artifact.ID})
-			}); err != nil {
-				return err
-			}
-		}
 		responsePayload, err = answer(ctx, tx, artifact, version)
 		return err
 	}); err != nil {
@@ -1416,11 +1406,11 @@ const blockReferencesStatement = `
 		from (
 			select anchor->>'block_id' as anchor_block_id, 'comment' as kind
 			from comments
-			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
+			where id = any(array(select found.id from public.dispatch_comment_block_anchor_keys($1) found))
 			union all
 			select anchor->>'block_id' as anchor_block_id, 'ask' as kind
 			from asks
-			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
+			where id = any(array(select found.id from public.dispatch_ask_block_anchor_keys($1) found))
 		) anchored
 		group by anchor_block_id
 	`
@@ -2658,7 +2648,11 @@ func (s *server) findArtifactByNameOrSlug(ctx context.Context, q queryer, target
 
 func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactTarget, name string) (model.Artifact, error) {
 	if target.Session != "" {
-		return docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
+		artifact, err := docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
+		if err == nil {
+			noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
+		}
+		return artifact, err
 	}
 	return docs.ScanArtifact(q.QueryRow(ctx, artifactByNameOrSlugSQL, target.refPrefix(), name))
 }
@@ -2986,9 +2980,21 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 	return tx, locked, target, open, true
 }
 
-func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {
+// nextArtifactSlug takes the next free slug of the owner's files. The numbers count files that the caller may not see. So
+// where something can be hidden, a file sent to a conversation that the caller does not see, hidden or unknown, takes a
+// part of its own id in their place, and id is that new id.
+func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (free, id string, err error) {
 	base := model.ArtifactSlug(name)
-	var free string
+	if target.Session != "" && viewerHidesRows(ctx) {
+		var seen bool
+		if err := q.QueryRow(ctx, `select exists (select from agent_sessions where id = $1), gen_random_uuid()::text`, target.Session).Scan(&seen, &id); err != nil {
+			return "", "", err
+		}
+		if !seen {
+			return base + "-" + id[:8], id, nil
+		}
+		id = ""
+	}
 	allocate := func(addresses store.Queryer) error {
 		for suffix := 1; ; suffix++ {
 			candidate := base
@@ -3011,13 +3017,12 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 			}
 		}
 	}
-	var err error
 	if target.Session == "" {
 		err = allocate(q)
 	} else {
 		err = store.AsOwnerIn(ctx, q, store.OwnerAllocatesArtifactAddress, allocate)
 	}
-	return free, err
+	return free, id, err
 }
 
 func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {

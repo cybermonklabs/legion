@@ -1,11 +1,19 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -238,5 +246,146 @@ func TestSessionUseBookkeepingDoesNotCommitAKeyedContentWrite(t *testing.T) {
 	wantSessionUse(t, rig.database, "metadata-before-content", "", "", "alice")
 	if again := rig.send(t, "session", nil, "alice", "session-use-only"); again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2 {
 		t.Fatalf("retry after metadata alone: %d %s, runs=%d; want the content request to run", again.Code, again.Body.String(), rig.runs.Load())
+	}
+}
+
+func TestASessionTupleMarkDoesNotChangeSerializedViewerIdentity(t *testing.T) {
+	t.Parallel()
+	viewer := model.Viewer{Person: "alice", Session: brokerTestSession, Open: true, Sees: []string{"BRK"}}
+	without, err := json.Marshal(viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer.SessionTuplesMarked = true
+	with, err := json.Marshal(viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(without, with) {
+		t.Fatalf("the maintenance mark changed the reader's serialized identity: %s, want %s", with, without)
+	}
+}
+
+type namedSessionOrderKey struct{}
+
+type namedSessionOrderTrace struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (trace *namedSessionOrderTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(namedSessionOrderKey{}) == nil {
+		return ctx
+	}
+	event := ""
+	switch {
+	case data.SQL == access.VisibleProjectsSQL:
+		event = "viewer"
+	case strings.Contains(data.SQL, "insert into public.agent_sessions") && len(data.Args) > 0 && data.Args[0] == brokerTestSession:
+		event = "record"
+		if lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && lazy.read.Load() {
+			event = "record after viewer"
+		}
+	case strings.Contains(data.SQL, "insert into user_issue_state"):
+		event = "state"
+	case strings.Contains(data.SQL, "insert into comments"):
+		event = "comment"
+	}
+	if event != "" {
+		trace.mu.Lock()
+		trace.events = append(trace.events, event)
+		trace.mu.Unlock()
+	}
+	return ctx
+}
+
+func (*namedSessionOrderTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (trace *namedSessionOrderTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	queries, _ := store.CallersStatements(data.Batch)
+	for _, query := range queries {
+		trace.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
+	}
+	return ctx
+}
+
+func (*namedSessionOrderTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (*namedSessionOrderTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+func TestNamedSessionRecordingFollowsTheMountedViewerAndPrecedesContent(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"body writer", "query writer", "person-scope body writer"} {
+		t.Run(mode, func(t *testing.T) {
+			trace := &namedSessionOrderTrace{}
+			rig := newBrokerTokenRigOn(t, testServerOptions{tracer: trace})
+			seedSessionProjects(t, rig.database, brokerTestProject)
+			issue := createProjectIssue(t, rig.handler, brokerTestProject, "A named writer's transaction order", "")
+			scopes := []string{}
+			if mode != "body writer" {
+				scopes = []string{model.ScopePerson}
+			}
+			token := mintPersonalToken(t, rig.handler, "alice", mode, scopes).Token
+			method, target := http.MethodPost, "/api/v1/issues/"+issue+"/comments"
+			input := map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: brokerTestSession}}
+			want, content := http.StatusCreated, "comment"
+			if mode != "body writer" {
+				method, target, want, content = http.MethodPut, "/api/v1/me/issues/"+issue+"/state", http.StatusOK, "state"
+				input = map[string]any{"pinned": true}
+				if mode == "query writer" {
+					target += "?session=" + brokerTestSession
+				} else {
+					input["actor"] = model.Actor{Kind: "session", ID: brokerTestSession}
+				}
+			}
+			ctx := context.WithValue(t.Context(), namedSessionOrderKey{}, true)
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, brokerRequest(t, method, target, input, "Bearer "+token, "").WithContext(ctx))
+			if response.Code != want {
+				t.Fatalf("the mounted %s answered %d %s, want %d", mode, response.Code, response.Body.String(), want)
+			}
+			trace.mu.Lock()
+			events := slices.Clone(trace.events)
+			trace.mu.Unlock()
+			viewer, record, written := slices.Index(events, "viewer"), slices.Index(events, "record after viewer"), slices.Index(events, content)
+			if viewer < 0 || record <= viewer || written <= record {
+				t.Fatalf("the mounted %s ran %v, want viewer, record after viewer, then %s", mode, events, content)
+			}
+		})
+	}
+}
+
+func TestAPublicNamedSessionUseChecksItsMarkOnlyBeforeItIsRemembered(t *testing.T) {
+	t.Parallel()
+	trace := &listReadStatements{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{tracer: trace})
+	seedSessionProjects(t, rig.database, brokerTestProject)
+	issue := createProjectIssue(t, rig.handler, brokerTestProject, "A cached named session use", "")
+	token := mintPersonalToken(t, rig.handler, "alice", "cached named session", nil).Token
+	send := func() []listReadStatement {
+		t.Helper()
+		request := brokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: brokerTestSession}}, "Bearer "+token, "")
+		request = request.WithContext(context.WithValue(t.Context(), countedRead{}, true))
+		if response := rig.serve(request); response.Code != http.StatusCreated {
+			t.Fatalf("the named public use answered %d %s, want 201", response.Code, response.Body.String())
+		}
+		return trace.take()
+	}
+	first := send()
+	marks := func(statements []listReadStatement) int {
+		return len(slices.DeleteFunc(slices.Clone(statements), func(statement listReadStatement) bool {
+			return statement.sql != sessionTuplesMarkedQuery
+		}))
+	}
+	if marks(first) != 1 {
+		t.Fatalf("the first named use sent %d mark questions, want one", marks(first))
+	}
+	later := send()
+	for _, statement := range later {
+		if statement.sql == sessionTuplesMarkedQuery ||
+			strings.Contains(statement.sql, "insert into public.agent_sessions") ||
+			strings.Contains(statement.sql, "project_privacy_preparations") {
+			t.Fatalf("the remembered public named use repeated its record or mark/status work: %s", statement.sql)
+		}
 	}
 }

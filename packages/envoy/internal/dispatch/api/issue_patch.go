@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -1283,7 +1282,6 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	return nil
 }
 
-// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))
@@ -1291,21 +1289,38 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		urls[index] = link.URL
 		kinds[index] = cmp.Or(link.Kind, "url")
 	}
-	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
+	taken := ""
+	if err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
 		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
 		if len(links) > 0 {
+			// Another issue can take a URL after refuseTakenExternalLinks read them. The statement reads which one,
+			// since PostgreSQL leaves the key out of a unique violation where the role is under row security.
 			write.Queue("", `
-				insert into issue_external_links (issue_key, url, kind)
-				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by link.url
-			`, key, urls, kinds)
+				with written as (
+					insert into issue_external_links (issue_key, url, kind)
+					select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+					order by link.url
+					on conflict do nothing
+					returning url
+				)
+				select link.url from unnest($2::text[]) as link(url)
+				where not exists (select from written where written.url = link.url)
+				order by link.url limit 1
+			`, key, urls, kinds).QueryRow(func(row pgx.Row) error {
+				if err := row.Scan(&taken); !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				return nil
+			})
 		}
 		return nil
-	})
-	if isUniqueViolation(err) {
-		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+	}); err != nil {
+		return err
 	}
-	return err
+	if taken != "" {
+		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", taken)
+	}
+	return nil
 }
 
 func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, changed []string) {
@@ -1334,16 +1349,4 @@ func changedLinkURLs(before, after []model.ExternalLink) []string {
 		changed = append(changed, url)
 	}
 	return changed
-}
-
-func takenExternalLink(err error, urls []string) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) {
-		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
-			if url, found = strings.CutSuffix(url, ") already exists."); found {
-				return url
-			}
-		}
-	}
-	return strings.Join(urls, ", ")
 }

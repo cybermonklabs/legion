@@ -71,6 +71,7 @@ func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	const result = "99999999-9999-4999-8999-999999999999"
 	plant(t, database, "check_results", map[string]any{
 		"id": result, "issue_key": "BETA-1", "check_issue_key": "ALPHA-1", "project_key": nil,
+		"commit_sha": "1111111111111111111111111111111111111111", "verdict": "pass",
 		"target_project_keys": nil, "target_owner_required": nil, "target_parties": nil,
 	})
 	changeRow(t, database, `insert into check_result_retractions (result_id, session, reason, actor)
@@ -79,7 +80,7 @@ func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select target_project_keys is null from check_result_retractions where result_id = $1`, result).Scan(&pending); err != nil || !pending {
 		t.Fatalf("unfilled source became an empty live target: pending=%t (%v)", pending, err)
 	}
-	changeRow(t, database, `update check_results set project_key = project_key where id = $1`, result)
+	keyRows(t, database, RowSecurityClasses, "check_results", "check_result_retractions")
 	var target []string
 	if err := database.Pool.QueryRow(ctx, `select target_project_keys from check_result_retractions where result_id = $1`, result).Scan(&target); err != nil || fmt.Sprint(target) != "[ALPHA]" {
 		t.Fatalf("filled source targets=%v (%v), want [ALPHA]", target, err)
@@ -264,5 +265,139 @@ func TestCommentScopeMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) 
 	if definer || !immutable || !strict || !reader || !request {
 		t.Errorf("quoted-item parser definer=%t immutable=%t strict=%t read login=%t request=%t, want false/true/true/true/true",
 			definer, immutable, strict, reader, request)
+	}
+}
+
+func TestSearchPoliciesNameOnlyParallelSafeFunctions(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	rows, err := database.Pool.Query(t.Context(), `select distinct policy.polname,
+		p.oid = 'public.dispatch_projects_cover_all(text[])'::regprocedure,
+		p.oid::regprocedure::text, p.proparallel::text
+		from pg_catalog.pg_policy policy
+		join pg_catalog.pg_depend dependency
+			on dependency.classid = 'pg_catalog.pg_policy'::regclass and dependency.objid = policy.oid
+		join pg_catalog.pg_proc p
+			on dependency.refclassid = 'pg_catalog.pg_proc'::regclass and dependency.refobjid = p.oid
+		where policy.polrelid in ('public.search_records'::regclass, 'public.search_opened_hits'::regclass)
+		order by 1, 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var policy, function, parallel string
+		var coverAll bool
+		if err := rows.Scan(&policy, &coverAll, &function, &parallel); err != nil {
+			t.Fatal(err)
+		}
+		if coverAll {
+			found = true
+		}
+		if parallel != "s" {
+			t.Errorf("policy %s calls %s with parallel safety %q, want safe", policy, function, parallel)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("search policies have no catalog dependency on dispatch_projects_cover_all(text[])")
+	}
+}
+
+func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, function := range []struct {
+		signature string
+		parallel  string
+	}{
+		{"public.dispatch_projects_cover_all(text[])", "s"},
+		{"public.dispatch_search_sees_every_project()", "s"},
+		{"public.dispatch_project_hidden_private(text,text[])", "s"},
+		{"public.session_title_readable(text,jsonb)", "s"},
+		{"public.dispatch_search_items_policy()", "s"},
+		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
+		{"public.dispatch_search_condition_words(tsquery,integer,interval,jsonb)", "s"},
+		{"public.dispatch_embedding_project_keys_filled()", "s"},
+		{"public.dispatch_search_project_share(text[])", "s"},
+		{"public.dispatch_search_coverage(text)", "s"},
+		{"public.dispatch_search_coverage_author_visible(text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,boolean,text,text)", "s"},
+		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,boolean,text,text,text)", "s"},
+		{"public.dispatch_recipient_keys(text,boolean)", "s"},
+		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text)", "s"},
+		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
+		{"public.dispatch_session_reader_person(text,timestamptz,boolean)", "s"},
+		{"public.user_threads_login(text)", "u"},
+		{"public.dispatch_search_coverage_facts()", "u"},
+		{"public.dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,text,integer,tid[],text[],jsonb)", "u"},
+		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "u"},
+		{"public.dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])", "u"},
+	} {
+		var parallel string
+		if err := database.Pool.QueryRow(t.Context(),
+			`select proparallel::text from pg_catalog.pg_proc where oid = $1::regprocedure`,
+			function.signature).Scan(&parallel); err != nil {
+			t.Fatalf("%s: %v", function.signature, err)
+		}
+		if parallel != function.parallel {
+			t.Errorf("%s parallel safety=%q, want %q", function.signature, parallel, function.parallel)
+		}
+	}
+}
+
+func TestParallelSearchHelpersKeepCanonicalAuthorLogins(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	var kinds, windows []string
+	for index, kind := range []string{"comment", "ask"} {
+		for source, actor := range []map[string]any{
+			{"kind": "user", "id": " \t\n\v\f\rCaRoL \t\n\v\f\r"},
+			{"kind": "session", "id": "author-session", "owner": " \t\n\v\f\rCaRoL \t\n\v\f\r"},
+		} {
+			id := fmt.Sprintf("92000000-0000-4000-8000-%012d", 2*index+source)
+			plant(t, database, kind+"s", map[string]any{"id": id, "issue_key": "KEYCASE-1"})
+			plant(t, database, "graph_nodes", map[string]any{
+				"kind": kind, "id": id, "visibility": "author", "made_by": actor,
+			})
+			plant(t, database, "search_items", map[string]any{
+				"kind": kind, "id": id, "project_key": "SEEDA", "subject_project": "SEEDA", "issue_key": "KEYCASE-1",
+				"author":    map[string]any{"kind": "user", "id": "carol"},
+				"node_kind": kind, "node_id": id, "search": "astrolabium", "target_project_keys": []string{},
+				"target_owner_required": false, "target_parties": []string{},
+			})
+			window := "comment_block"
+			if kind == "ask" {
+				window = "ask_part"
+			}
+			kinds, windows = append(kinds, window), append(windows, kind+"/"+id+"#b1")
+		}
+	}
+	for _, person := range []string{"carol", "dave"} {
+		readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: person, Open: true}, func(tx pgx.Tx) {
+			var candidates, visible int
+			if err := tx.QueryRow(t.Context(), `select count(*) from public.dispatch_search_condition_words(
+				'astrolabium'::tsquery, 100, interval '1 minute', jsonb_build_object('author', jsonb_build_object('kind', 'person', 'id', $1::text)))`,
+				person).Scan(&candidates); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.QueryRow(t.Context(), `select count(*) from unnest($1::text[], $2::text[]) as held(kind, id)
+				where public.dispatch_search_coverage_author_visible(held.kind, held.id)`, kinds, windows).Scan(&visible); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if person == "carol" {
+				want = 4
+			}
+			if candidates != want || visible != want {
+				t.Errorf("%s reads candidates=%d coverage=%d, want %d for both", person, candidates, visible, want)
+			}
+		})
 	}
 }

@@ -57,6 +57,9 @@ func requestRoleContentFixture(t *testing.T, database *store.Store, mode, projec
 	if fillErr != nil {
 		t.Fatalf("complete the canonical content key fill before measurement: %v", fillErr)
 	}
+	if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set paused = false`); err != nil {
+		t.Fatalf("lift the background key fill's pause on the measured corpus: %v", err)
+	}
 	if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
 		t.Fatalf("content timing requires the completed canonical FillKeys pass before measurement: done=%t error=%v", done, err)
 	}

@@ -83,6 +83,18 @@ func (scope searchProjectScope) parameter() string {
 	return "$2::text"
 }
 
+func (scope searchProjectScope) searchKeys(function string) string {
+	project := "nullif($2::text, '')"
+	if scope == searchSeveralProjects {
+		project = "null"
+	}
+	return searchKeysOf(function, "q.tsq", project)
+}
+
+func searchKeysOf(function, condition, project string) string {
+	return "public." + function + "((select " + condition + " from q), " + project + ", null) matched"
+}
+
 func (scope searchProjectScope) ofReadable(column string) string {
 	return scope.ofReadableBy(column, searchViewer)
 }
@@ -105,8 +117,9 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, ` + rank("i.search") + ` as r
-    from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
+    from ` + projects.searchKeys("dispatch_issue_search_keys") + `
+    join issues i on i.key = matched.key, q
+   where not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
@@ -132,7 +145,7 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
 			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
 	}
 	projectStatus := searchStatusProjectFilterSQL(searchViewer) + " and " + searchStatusCommentAuthorSQL("c.author")
-	comment := commentLeg("comments c", "c.search", "c.search @@ q.tsq and not ("+projectStatus+")") +
+	comment := commentLeg(projects.searchKeys("dispatch_comment_search_keys")+" join comments c on c.id = matched.id", "c.search", "not ("+projectStatus+")") +
 		"\n  union all" + commentLeg(`(select c.*, `+
 		searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", searchViewer))+` as visible_search
                    from comments c where `+projectStatus+` offset 0) c`,
@@ -143,19 +156,22 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
          false, ` + rank("k.search") + `
-    from asks k
+    from ` + projects.searchKeys("dispatch_ask_search_keys") + `
+    join asks k on k.id = matched.id
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join artifacts a on a.id = ` + store.FallbackKey("k.artifact_id", "k.block_artifact_id") + `
     left join projects p on p.key = a.project_key, q
-   where k.search @@ q.tsq and ` + projects.of("coalesce(i.project_key, p.key)") + ` and ` + searchStoredReadable("asks", "k") +
+   where ` + projects.of("coalesce(i.project_key, p.key)") + ` and ` + searchStoredReadable("asks", "k") +
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window)
 	message := `
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, ` + rank("m.search") + `
-    from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ` + projects.ofReadable("i.project_key") +
+    from ` + projects.searchKeys("dispatch_message_search_keys") + `
+    join messages m on m.id = matched.id
+    join issues i on i.key = m.issue_key, q
+   where ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window)
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
@@ -210,11 +226,12 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, v.created_at),
          false, ` + rank("v.search") + `
-    from document_search v
+    from ` + projects.searchKeys("dispatch_document_search_keys") + `
+    join document_search v on v.artifact_id = matched.artifact_id
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq and ` + projects.ofReadable("p.key") +
+   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and ` + projects.ofReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
 }
 
@@ -244,6 +261,11 @@ func windowItemUUIDOf(alias string) string {
 	return store.CanonicalUUID("split_part(split_part(" + alias + ".id, '#', 1), '/', 2)")
 }
 
+func searchWindowRow(table, alias, id string) string {
+	return `join lateral (select ` + alias + `.* from (select ` + id + ` as id offset 0) owner_key
+      join ` + table + ` ` + alias + ` on ` + alias + `.id = owner_key.id limit 1) ` + alias + ` on true`
+}
+
 var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
@@ -255,9 +277,9 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
-      when 'comment' then (select ` + searchStatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
-      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
-      when 'message' then (select m.body from messages m where m.id = r.id::uuid)
+      when 'comment' then (select ` + searchStatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = hit_key.id)
+      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = hit_key.id)
+      when 'message' then (select m.body from messages m where m.id = hit_key.id)
     end as text
   ) txt on true
 `
@@ -297,7 +319,10 @@ const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
                        or lexeme.word[1] like '%i'
                           and strpos(lower(p.text), left(lexeme.word[1], -1) || 'y') > 0)`
 
-var searchProtectionLateralSQL = `  left join lateral (
+var searchHitKeyLateralSQL = `  left join lateral (select ` + store.CanonicalUUID("r.id") + ` as id offset 0) hit_key on true
+`
+
+const searchProtectionLateralSQL = `  left join lateral (
     select i.project_key as project, null::text as owner, null::text[] as parties, '{}'::text[] as targets,
            false as owner_required, '{}'::text[] as target_parties
       from public.issues i where r.kind = 'issue' and i.key = r.id
@@ -306,13 +331,13 @@ var searchProtectionLateralSQL = `  left join lateral (
       from public.artifacts a where r.kind = 'document' and a.id = r.artifact_id
     union all
     select c.project_key, c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties
-      from public.comments c where r.kind = 'comment' and c.id = ` + store.CanonicalUUID("r.id") + `
+      from public.comments c where r.kind = 'comment' and c.id = hit_key.id
     union all
     select k.project_key, k.owner, k.parties, '{}'::text[], false, '{}'::text[]
-      from public.asks k where r.kind = 'ask' and k.id = ` + store.CanonicalUUID("r.id") + `
+      from public.asks k where r.kind = 'ask' and k.id = hit_key.id
     union all
     select m.project_key, m.owner, m.parties, m.target_project_keys, m.target_owner_required, m.target_parties
-      from public.messages m where r.kind = 'message' and m.id = ` + store.CanonicalUUID("r.id") + `
+      from public.messages m where r.kind = 'message' and m.id = hit_key.id
   ) protection on true
 `
 
@@ -357,7 +382,7 @@ func searchSnippetLaterals(texts string, seen int) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
 		true, searchParam(seen))
-	return searchProtectionLateralSQL + fmt.Sprintf(`%[1]s  -- The window of the text the headline is cut from: the %[5]d characters from 1500 before the
+	return searchHitKeyLateralSQL + searchProtectionLateralSQL + fmt.Sprintf(`%[1]s  -- The window of the text the headline is cut from: the %[5]d characters from 1500 before the
   -- query's first term, or the text's head. It is selected beside the headline as well, so the
   -- scan has the very text ts_headline read and can set the headline back into it
   -- (pmdoc.SearchSnippet).
@@ -386,13 +411,13 @@ func searchSnippetLaterals(texts string, seen int) string {
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
           when 'comment' then (select x.text from comment_block_texts x
-                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
+                                 where x.comment_id = hit_key.id and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
           when 'ask' then (select x.text from ask_block_texts x
-                                 where x.ask_id = r.id::uuid and x.block_id = covered.block_id
+                                 where x.ask_id = hit_key.id and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
           when 'message' then (select x.excerpt from message_blocks x
-                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
+                                 where x.message_id = hit_key.id and x.block_id = covered.block_id)
         end as text
       ) block
      where %[2]s
@@ -942,7 +967,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
          coalesce(i.updated_at, ds.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join lateral (select * from artifacts a where a.id = ` + windowOwnerUUID + ` limit 1) a on true
+    ` + searchWindowRow("artifacts", "a", windowOwnerUUID) + `
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
@@ -966,9 +991,9 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join lateral (select * from asks k where k.id = `+windowItemUUID+` limit 1) k on true
+    `+searchWindowRow("asks", "k", windowItemUUID)+`
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join artifacts a on a.id = `+store.FallbackKey("k.artifact_id", "k.block_artifact_id")+`
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
      and `+searchStoredReadable("asks", "k")+label+`
@@ -979,7 +1004,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
+    `+searchWindowRow("messages", "m", windowItemUUID)+`
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+label+`
@@ -1151,13 +1176,18 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 	return "own_window_" + searchIndexedKinds[own.kind]
 }
 
+func searchOwnWindowsOf(own searchOwnWindowKind, alias string) string {
+	return alias + `.id = any(array(select found.id from public.dispatch_embedding_window_keys('` + own.windowKind + `', array[` + own.ownerKey + `]) found))`
+}
+
 func searchOwnWindowLeg(own searchOwnWindowKind, visible string, extra []string) string {
-	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
+	name, windowKind, join := searchOwnWindowLegName(own), own.windowKind, own.join
 	visibleText := ""
 	if own.kind == searchCommentKind {
 		visibleText = ` and not case when ` + searchStatusProjectFilterSQL(searchViewer) + ` then exists (
-       select from comments comment_source where comment_source.id = ` + store.CanonicalUUID("l.id") + `
-         and ` + searchStatusCommentAuthorSQL("comment_source.author") + `
+       select from (select ` + store.CanonicalUUID("l.id") + ` as id offset 0) comment_key
+         join comments comment_source on comment_source.id = comment_key.id
+        where ` + searchStatusCommentAuthorSQL("comment_source.author") + `
      ) else false end`
 	}
 	seen := func(alias string) string {
@@ -1170,7 +1200,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string, extra []string)
 		return `cross join lateral (
         select count(*) as windows
           from (select from embeddings c
-                 where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
+                 where c.kind = '` + windowKind + `' and ` + searchOwnWindowsOf(own, "c") + `
                    and ` + seen("c") + visibleText + `
                  limit ` + limit + `) c
       ) n`
@@ -1205,7 +1235,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string, extra []string)
     cross join lateral (
       select e.id as window_id, e.covers, 1 - (e.embedding <=> $9::vector) as r
         from embeddings e
-       where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
+       where e.kind = '` + windowKind + `' and ` + searchOwnWindowsOf(own, "e") + `
          and e.model = $11
          and ` + seen("e") + visibleText + `
        order by r desc nulls last, window_id
@@ -1348,7 +1378,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
          coalesce(i.updated_at, c.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join lateral (select * from comments c where c.id = ` + windowItemUUID + ` limit 1) c on true
+    ` + searchWindowRow("comments", "c", windowItemUUID) + `
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q

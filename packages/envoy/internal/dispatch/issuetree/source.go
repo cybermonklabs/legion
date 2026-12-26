@@ -110,12 +110,12 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 		where edge.asserted and `+refs.VisibleNode("edge.to_kind", "edge.to_id", "$3")+`
 	)
 	select k.kind from (
-		select 'comment' kind from comments c where c.id::text=$1 and c.issue_key=$2 and c.deleted_at is null and `+refs.VisibleKind("comment", "c.id::text", "$3")+`
-		union all select 'ask' from asks a where a.id::text=$1 and a.issue_key=$2 and `+refs.VisibleKind("ask", "a.id::text", "$3")+`
-		union all select 'message' from messages m where m.id::text=$1 and m.issue_key=$2 and m.deleted_at is null and `+refs.VisibleKind("message", "m.id::text", "$3")+`
+		select 'comment' kind from comments c where c.id=`+store.CanonicalUUID("$1::text")+` and c.issue_key=$2 and c.deleted_at is null and `+refs.VisibleKind("comment", "c.id::text", "$3")+`
+		union all select 'ask' from asks a where a.id=`+store.CanonicalUUID("$1::text")+` and a.issue_key=$2 and `+refs.VisibleKind("ask", "a.id::text", "$3")+`
+		union all select 'message' from messages m where m.id=`+store.CanonicalUUID("$1::text")+` and m.issue_key=$2 and m.deleted_at is null and `+refs.VisibleKind("message", "m.id::text", "$3")+`
 		union all select 'artifact' from artifacts a where a.ref_key=$1 and a.issue_key=$2 and `+visibleDocumentWith("a", "$3", "$4")+`
-		union all select 'block' from document_blocks d join artifacts a on a.id=d.artifact_id
-		  where d.node_id=$1 and a.issue_key=$2 and `+visibleDocumentWith("a", "$3", "$4")+` and `+refs.VisibleKind("block", "d.node_id", "$3")+`
+		union all select 'block' from (select b.node_id,b.artifact_id from document_blocks b where b.node_id=$1 offset 0) d join artifacts a on a.id=d.artifact_id
+		  where a.issue_key=$2 and `+visibleDocumentWith("a", "$3", "$4")+` and `+refs.VisibleKind("block", "d.node_id", "$3")+`
 		union all select `+graphstore.AddressKindSQL("n.kind", "n.id")+` from graph_nodes n where n.id=$1 and n.state<>'gone'
 		  and `+access.ProjectClause("n.project_key", "$4")+`
 		  and n.kind not in ('artifact','ask','block','comment','message','issue') and `+refs.VisibleNode("n.kind", "n.id", "$3")+`
@@ -184,13 +184,13 @@ var candidates = `
 	and ($12::timestamptz is null or (c.created_at,c.id)<=($12,$13::uuid))
 	union all
 	select 'comment',c.id::text,'1' || c.created_at::text || '/' || c.id::text
-	from comments c where p.kind='comment' and c.issue_key=$6 and c.deleted_at is null and c.answers::text=p.id and ` + visible("comment", "c.id::text") + `
+	from comments c where p.kind='comment' and c.issue_key=$6 and c.deleted_at is null and c.answers=p.item and ` + visible("comment", "c.id::text") + `
 	union all
 	select 'comment',c.id::text,'1' || c.created_at::text || '/' || c.id::text
-	from comments c where p.kind='comment' and c.issue_key=$6 and c.deleted_at is null and c.answers is null and c.reply_to::text=p.id and ` + visible("comment", "c.id::text") + `
+	from comments c where p.kind='comment' and c.issue_key=$6 and c.deleted_at is null and c.answers is null and c.reply_to=p.item and ` + visible("comment", "c.id::text") + `
 	union all
 	select 'comment',c.id::text,'1' || c.created_at::text || '/' || c.id::text
-	from comments c where p.kind='ask' and c.issue_key=$6 and c.deleted_at is null and c.answers is null and c.reply_to is null and c.ask_id::text=p.id and ` + visible("comment", "c.id::text") + `
+	from comments c where p.kind='ask' and c.issue_key=$6 and c.deleted_at is null and c.answers is null and c.reply_to is null and c.ask_id=p.item and ` + visible("comment", "c.id::text") + `
 	union all
 	select 'ask',a.id::text,'1' || a.created_at::text || '/' || a.id::text
 	from asks a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and ` + visible("ask", "a.id::text") + `
@@ -199,7 +199,7 @@ var candidates = `
 	from messages m where $7::timestamptz is null and p.kind='issue' and m.issue_key=p.id and m.deleted_at is null and m.in_reply_to is null and ` + visible("message", "m.id::text") + `
 	union all
 	select 'message',m.id::text,'1' || m.created_at::text || '/' || m.id::text
-	from messages m where p.kind='message' and m.issue_key=$6 and m.deleted_at is null and m.in_reply_to::text=p.id and ` + visible("message", "m.id::text") + `
+	from messages m where p.kind='message' and m.issue_key=$6 and m.deleted_at is null and m.in_reply_to=p.item and ` + visible("message", "m.id::text") + `
 	union all
 	select 'artifact',a.ref_key,'3' || a.created_at::text || '/' || a.ref_key
 	from artifacts a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and a.kind='doc' and not ` + roleDocument + ` and ` + visibleDocument("a") + `
@@ -221,15 +221,20 @@ var candidates = `
 	and d.type in ` + typedBlock + ` and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
 	union all
 	select 'block',d.node_id,'2/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
-	from document_blocks parent join document_blocks d on d.artifact_id=parent.artifact_id and d.parent_block_id=parent.block_id
+	from (select child.node_id,child.artifact_id,child.position from document_blocks parent
+		join document_blocks child on child.artifact_id=parent.artifact_id and child.parent_block_id=parent.block_id
+		where p.kind='block' and parent.node_id=p.id and child.type in ` + typedBlock + ` offset 0) d
 	join artifacts a on a.id=d.artifact_id
-	where p.kind='block' and parent.node_id=p.id and a.issue_key=$6 and d.type in ` + typedBlock + `
+	where a.issue_key=$6
 	and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
 	union all
 	select 'block',d.node_id,'2/' || a.id::text || '/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
-	from block_refs r join document_blocks d on d.artifact_id=r.artifact_id and d.block_id=r.block_id join artifacts a on a.id=d.artifact_id
-	where p.kind='block' and r.to_kind='block' and r.to_id=p.id and r.kind='serves' and d.type='check'
-	and d.parent_block_id is null and a.issue_key=$6 and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
+	from (select held.node_id,held.artifact_id,held.block_id,held.position from block_refs r
+		join document_blocks held on held.artifact_id=r.artifact_id and held.block_id=r.block_id
+		where p.kind='block' and r.to_kind='block' and r.to_id=p.id and r.kind='serves' and held.type='check'
+		and held.parent_block_id is null offset 0) d
+	join artifacts a on a.id=d.artifact_id
+	where a.issue_key=$6 and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
 	and p.id=(select min(eligible.node_id)
 		from block_refs same
 		join document_blocks eligible on eligible.node_id=same.to_id and eligible.type='requirement'
@@ -246,7 +251,8 @@ var candidates = `
 	  and edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')
 	  and ` + refs.VisibleNode("n.kind", "n.id", "$4") + ` and ` + access.ProjectClause("n.project_key", "$5")
 
-const parentsInput = `unnest($1::text[],$2::text[],$3::text[]) with ordinality p(kind,id,after,position)`
+var parentsInput = `(select named.kind,named.id,named.after,named.position,` + store.CanonicalUUID("named.id") + ` as item
+	from unnest($1::text[],$2::text[],$3::text[]) with ordinality named(kind,id,after,position) offset 0) p`
 
 var countTreeSource = `select p.position, count(k.kind), count(k.kind) filter(where k.order_key collate "C" > p.after collate "C")
 	from ` + parentsInput + ` left join lateral (select distinct * from (` + candidates + `) source) k on true
@@ -259,11 +265,11 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
 	d.block_id,d.artifact_id::text,da.slug,d.position
 	from ` + parentsInput + `
-	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
+	cross join lateral (select distinct_keys.*,` + store.CanonicalUUID("distinct_keys.id") + ` as item from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
-	left join comments c on k.kind='comment' and c.id::text=k.id
-	left join messages m on k.kind='message' and m.id::text=k.id
-	left join asks ask on k.kind='ask' and ask.id::text=k.id
+	left join comments c on k.kind='comment' and c.id=k.item
+	left join messages m on k.kind='message' and m.id=k.item
+	left join asks ask on k.kind='ask' and ask.id=k.item
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
 	left join artifacts da on da.id=d.artifact_id

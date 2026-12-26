@@ -1,14 +1,17 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -137,7 +140,9 @@ const (
 	sightSnippetPath       = "notes.md"
 )
 
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet) }
+func init() {
+	sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet, seedHiddenSession, seedControlMarks)
+}
 
 func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
@@ -159,4 +164,75 @@ func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
 		f.walkValues[route+" {owner}"] = owner
 		f.walkValues[route+" {repo}"] = repo
 	}
+}
+
+func nameHiddenNearCopy(t *testing.T, f *sightFixture) {
+	t.Helper()
+	nearCopy := f.lookup(`select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`, sightHidden)
+	if nearCopy == "x" {
+		t.Fatal("HIDDEN holds no near-copy check of the issues filed in it")
+	}
+	f.walkMarkers = append(f.walkMarkers, nearCopy)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		f.walkValues["GET "+version+"/near-copy-checks/{id} {id}"] = nearCopy
+	}
+}
+
+func seedHiddenSession(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	tour.listener.mu.Lock()
+	tour.listener.sessions = append(tour.listener.sessions,
+		map[string]any{"session_id": f.hiddenSession, "title": "HIDDEN's session", "last_seen": 1800000000000})
+	tour.listener.mu.Unlock()
+	expireStoredRoster(t, tour.served)
+	pods, faked := tour.served.deps.PodView.(*fakePodReader)
+	if !faked {
+		t.Fatalf("the tour reads pods through %T, want its fake", tour.served.deps.PodView)
+	}
+	pods.bindings = map[string]podview.Binding{f.hiddenSession: {Pod: "pod-of-hidden"}}
+	uploaded := multipartRequest(t, tour.handler, "/api/v1/agents/"+f.hiddenSession+"/artifacts",
+		map[string]string{"name": "HIDDEN.txt"}, "HIDDEN.txt", "text/plain", []byte("HIDDEN's session's notes."), sightControl)
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload HIDDEN's session's notes: %d %s", uploaded.Code, uploaded.Body.String())
+	}
+	slug := decodeBody[artifactUploadResponse](t, uploaded).Artifact.Slug
+	for _, pattern := range []string{"/api/v1/agents/{session_id}/artifacts/{slug}", "/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}"} {
+		f.walkValues["GET "+pattern+" {slug}"] = slug
+	}
+	seedExec(t, tour.database, "write "+sightControl+"'s message to HIDDEN's session", `insert into messages (author, body, target)
+		values (jsonb_build_object('kind', 'user', 'id', $1::text), 'A word to HIDDEN''s session.', 'session:' || $2::text)`,
+		sightControl, f.hiddenSession)
+}
+
+func seedControlMarks(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	write := func(method, path string, body map[string]any, login string) {
+		t.Helper()
+		if written := dispatchRequest(t, tour.handler, method, path, body, login); written.Code != http.StatusOK {
+			t.Fatalf("%s %s as %s: %d %s", method, path, login, written.Code, written.Body.String())
+		}
+	}
+	write(http.MethodPut, "/api/v1/me/issues/"+f.hidden.issue+"/state", map[string]any{"pinned": true}, sightControl)
+	write(http.MethodPut, "/api/v1/me/agents/"+f.hiddenSession+"/state", map[string]any{"pinned": true}, sightControl)
+	write(http.MethodPut, "/api/v1/me/documents/"+f.hidden.document+"/read", map[string]any{"version": 1}, sightControl)
+	const mark = "GET /api/v2/me/marks/{kind}/{id}"
+	f.walkValues[mark+" {kind}"], f.walkValues[mark+" {id}"] = "issue", f.hidden.issue
+
+	spec := f.lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.hidden.issue)
+	if reviewed := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews"}), tourRequest{
+		Path: map[string]string{"id": spec}, Body: map[string]any{"state": "approved"}, As: tourPerson(sightControl),
+	}, ""); reviewed.Code != http.StatusCreated {
+		t.Fatalf("review HIDDEN's spec as %s: %d %s", sightControl, reviewed.Code, reviewed.Body.String())
+	}
+
+	asked := createProjectDocument(t, tour.handler, sightHidden, "questions.md", "# Questions\n\n"+questionBlockText("hidden-question", "Which way for HIDDEN?"))
+	awaitSettled(t, tour.database, asked.ID)
+	question := f.lookup(`select id::text from asks where block_artifact_id::text = $1`, asked.ID)
+	write(http.MethodPost, "/api/v1/asks/"+question+"/answer", map[string]any{"text": "The way HIDDEN went before."}, sightControl)
+	f.walkValues["GET /api/v1/references/questions ?"] = url.Values{"kind": {"artifact"}, "id": {asked.ID}}.Encode()
+
+	agreed := tour.ask(t, tourIssue{Key: f.hidden.issue})
+	write(http.MethodPost, "/api/v1/asks/"+agreed+"/answer", map[string]any{"text": "Alice's answer on HIDDEN."}, "alice")
+	answer := f.lookup(`select id::text from events where type = 'ask.answered' and payload->>'id' = $1`, agreed)
+	write(http.MethodPut, "/api/v1/asks/"+agreed+"/agreement", map[string]any{"answer_event_id": json.RawMessage(answer), "agreed": true}, sightControl)
 }

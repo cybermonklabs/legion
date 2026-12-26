@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -321,19 +320,14 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, places.Fit())
-	project, parties, err := newItemScope(r.Context(), tx, "asks", owner.IssueKey, owner.ArtifactID, author, nil, nil)
+	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	if askedOf != nil && project != "" {
-		recipient, err := access.Resolve(r.Context(), tx, model.BrowserActor(*askedOf))
-		if err != nil {
+	if askedOf != nil {
+		if err := s.requireAskRecipientReadsProject(r.Context(), tx, *input.AskedOf, *askedOf, project); err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-		if !viewerReads(recipient, project) {
-			s.writeHandlerError(w, r, errorf(apicode.AssigneeNotAllowed, "%q cannot read this project", *askedOf))
 			return model.Ask{}, nil, nil, false
 		}
 	}
@@ -867,8 +861,11 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
-			where (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and a.project_key = $3))
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			-- An ask's own project_key stays empty until the key fill reaches it, so its owner names the project.
+			where (($1 <> '' and a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found)))
+				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the
@@ -945,7 +942,10 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response.Count = len(response.Asks)
-	openAsksAtTheCut(ctx, asks)
+	if err := s.openAsksAtTheCut(ctx, asks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range asks {
 		reader.text(&asks[index].QuestionTree, asks[index].Question)
@@ -1161,7 +1161,10 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}
-	projectApprovalThread(r.Context(), ask, &read.askThread)
+	if err := s.projectAskThreads(r.Context(), projectionViewer(r.Context()), []model.Ask{ask}, []*askThread{&read.askThread}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	read.Ask.Ask = ask
 	read.Ask.shape(r.Context(), reader)
 	reader.resolve()
@@ -1209,7 +1212,8 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 		with answer_events as materialized (
 			select e.id, e.payload, e.actor
 			from events e
-			where e.type = 'ask.answered' and e.payload->>'id' = any($1::text[])
+			where e.type = 'ask.answered'
+			  and e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
 		)
 		select distinct on (` + answerEventKey + `) ` + columns + `
 		from answer_events e

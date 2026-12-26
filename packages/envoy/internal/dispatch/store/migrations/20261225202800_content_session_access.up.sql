@@ -1,11 +1,16 @@
 -- Session identity uses its immutable initial project; transcript access additionally covers cumulative credential projects.
+-- agent_sessions.person is no proof that nobody else used the session, so a session of no project is a limited member's
+-- own only where dispatch_session_reader_person says so. The person is compared first, so that a list of many sessions
+-- reads the history only for those of the caller. A session that the caller's credential proves sees its own identity
+-- whatever the history says; its transcript can hold another person's words, so that proof does not open it.
 -- A metadata change announces access before commit, while an unchanged heartbeat sends no notification.
 create or replace function public.session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic
 select coalesce((
         select case when held.project_key is null then
-            coalesce(($2->>'open')::boolean, false) or held.person = $2->>'person'
+            coalesce(($2->>'open')::boolean, false) or held.id = $2->>'session'
+            or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null
         else ($2->'sees') ? held.project_key end
         from public.agent_sessions held where held.id = $1
     ), coalesce(($2->>'open')::boolean, false));
@@ -17,7 +22,8 @@ create or replace function public.session_content_visible(session_id text, viewe
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic
 select coalesce((
-        select (coalesce(($2->>'open')::boolean, false) or held.person = $2->>'person')
+        select (coalesce(($2->>'open')::boolean, false)
+                or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
             and (held.project_key is null or ($2->'sees') ? held.project_key)
             and not exists (
                 select from unnest(held.target_project_keys) project(key)
@@ -43,7 +49,8 @@ create function public.agent_sessions_access_changed() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$
 begin
     if tg_op <> 'UPDATE' or new.project_key is distinct from old.project_key or new.person is distinct from old.person
-        or new.target_project_keys is distinct from old.target_project_keys or new.placed_by_broker is distinct from old.placed_by_broker then
+        or new.target_project_keys is distinct from old.target_project_keys or new.placed_by_broker is distinct from old.placed_by_broker
+        or new.first_at is distinct from old.first_at or new.seen_before is distinct from old.seen_before then
         perform pg_notify('dispatch_session_access_changed', '');
     end if;
     return null;

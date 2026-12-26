@@ -137,12 +137,18 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 }
 
 func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at func(index int) string, trees bool) (map[string]bool, error) {
+	if err := s.leaveOutPastWaitingOn(ctx, asks, at); err != nil {
+		return nil, err
+	}
+	return s.askRecordsAtTheCut(ctx, asks, at, trees)
+}
+
+// askRecordsAtTheCut leaves out what the records at the cut do not give, and decides nothing about
+// the people a limited member may know (leaveOutUnknownWaits).
+func (s *server) askRecordsAtTheCut(ctx context.Context, asks []model.Ask, at func(index int) string, trees bool) (map[string]bool, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut || len(asks) == 0 {
 		return nil, nil
-	}
-	if err := s.leaveOutPastWaitingOn(ctx, asks, at); err != nil {
-		return nil, err
 	}
 	ids := make([]string, len(asks))
 	var unpinned []string

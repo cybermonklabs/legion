@@ -175,6 +175,7 @@ func TestV2RouteTour(t *testing.T) {
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.request(t, route, request, "")
 				proof, carried := dpopProofOf(t, sending)
+				wantTie := tour.expectedTie(request.As.Token)
 				var before map[string]string
 				var proofsBefore map[dpopProof]bool
 				var ownersBefore map[string]bool
@@ -182,6 +183,7 @@ func TestV2RouteTour(t *testing.T) {
 					awaitBackgroundWrites(t, tour.served)
 					awaitRelayAndOutboxIdle(t, tour.database)
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
+					before["agent_sessions"] = otherAgentSessions(t, tour.database, wantTie)
 				}
 				response := tour.serve(sending)
 				refusal := decodeBody[queryKeyUnknownBody](t, response)
@@ -192,9 +194,11 @@ func TestV2RouteTour(t *testing.T) {
 				if write {
 					awaitBackgroundWrites(t, tour.served)
 					awaitRelayAndOutboxIdle(t, tour.database)
-					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
+					after := databaseFingerprint(t, tour.database)
+					after["agent_sessions"] = otherAgentSessions(t, tour.database, wantTie)
+					for _, problem := range refusedWriteProblems(before, after,
 						proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried,
-						tour.expectedTie(request.As.Token)) {
+						wantTie) {
 						t.Errorf("%s with an undeclared key %s", step.name(), problem)
 					}
 				}

@@ -6,7 +6,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerAllocatesArtifactAddress, store.OwnerCopiesDocumentKeys, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerNumbersArtifactVersion, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerAllocatesArtifactAddress, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerNumbersArtifactVersion, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost, Pattern: "/api/v1/agents/{session_id}/artifacts", Auth: authAny,
 	Sight: sightFiltered,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +

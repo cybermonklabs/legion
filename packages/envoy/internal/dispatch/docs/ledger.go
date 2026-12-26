@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,8 +47,8 @@ type Ledger struct {
 	sealed         bool
 	batch          *store.WriteBatch
 	afterWrites    []WriteStep
-	ownerRule      store.OwnerRule
-	ownerDocuments map[string]store.OwnerRule
+	owner          ledgerOwner
+	ownerDocuments map[string]ledgerOwner
 	artifacts      map[string]refs.DocumentAddress
 	issues         map[string]struct{}
 	rooms          map[string]*pendingRoom
@@ -110,23 +111,29 @@ func (l *Ledger) AfterWrites(step WriteStep) error {
 	return nil
 }
 
+type ledgerOwner struct {
+	rule   store.OwnerRule
+	hidden bool
+}
+
 // AsOwner keeps deferred writes under the rule of a repair. Its caller runs immediate
-// statements through store.AsOwner and must not return hidden repair data.
-func (l *Ledger) AsOwner(rule store.OwnerRule, repair func() error) error {
+// statements through store.AsOwner and must not return hidden repair data. seen says whether the
+// writer sees the repaired documents; if not, the ledger reports none of their events.
+func (l *Ledger) AsOwner(rule store.OwnerRule, seen bool, repair func() error) error {
 	if l.tx == nil {
 		return errUnjoined
 	}
 	if l.sealed {
 		return ErrQueueSealed
 	}
-	before := l.ownerRule
-	l.ownerRule = rule
-	defer func() { l.ownerRule = before }()
+	before := l.owner
+	l.owner = ledgerOwner{rule: rule, hidden: !seen}
+	defer func() { l.owner = before }()
 	return repair()
 }
 
 func (l *Ledger) ownerStep(step WriteStep) WriteStep {
-	rule := l.ownerRule
+	rule := l.owner.rule
 	if rule == "" {
 		return step
 	}
@@ -137,19 +144,19 @@ func (l *Ledger) ownerStep(step WriteStep) WriteStep {
 }
 
 func (l *Ledger) ownerDocument(artifactID string) {
-	if l.ownerRule == "" {
+	if l.owner.rule == "" {
 		return
 	}
 	if l.ownerDocuments == nil {
-		l.ownerDocuments = make(map[string]store.OwnerRule)
+		l.ownerDocuments = make(map[string]ledgerOwner)
 	}
-	l.ownerDocuments[artifactID] = l.ownerRule
+	l.ownerDocuments[artifactID] = l.owner
 }
 
 func (l *Ledger) withDocumentOwner(artifactID string, write func() error) error {
-	before := l.ownerRule
-	l.ownerRule = l.ownerDocuments[artifactID]
-	defer func() { l.ownerRule = before }()
+	before := l.owner
+	l.owner = l.ownerDocuments[artifactID]
+	defer func() { l.owner = before }()
 	return write()
 }
 
@@ -224,7 +231,7 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 
 func eventSink(ctx context.Context) func(model.Event) {
 	ledger := ledgerFrom(ctx)
-	hidden := ledger != nil && ledger.ownerRule != ""
+	hidden := ledger != nil && ledger.owner.hidden
 	return func(event model.Event) {
 		if ledger != nil && !hidden {
 			ledger.events = append(ledger.events, event)
@@ -502,16 +509,16 @@ func (l *Ledger) PendingIssue(key string) bool {
 	return pending
 }
 
-func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
+func (l *Ledger) PendingArtifact(refKey string) (string, string, string, bool) {
 	if l == nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	for id, address := range l.artifacts {
 		if address.RefKey == refKey {
-			return id, address.Ref, true
+			return id, address.Ref, address.Project, true
 		}
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
 func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
@@ -544,7 +551,21 @@ func (l *Ledger) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
 	for _, asks := range l.askBlocks {
 		for blockID, ask := range asks {
 			if ask.ID == id {
-				return pendingBlockAsk(blockID, ask), true
+				pending := pendingBlockAsk(blockID, ask)
+				if ask.IssueKey != nil {
+					if project, valid := contracts.IssueProject(*ask.IssueKey); valid {
+						pending.Project = &project
+					}
+				} else if ask.ArtifactID != nil {
+					if held, found := l.heldOwner(*ask.ArtifactID); found {
+						pending.Project = new(held.owner.Project)
+					} else if owner, found := l.registeredOwner(*ask.ArtifactID); found {
+						pending.Project = new(owner.Project)
+					} else if address, found := l.artifacts[*ask.ArtifactID]; found {
+						pending.Project = new(address.Project)
+					}
+				}
+				return pending, true
 			}
 		}
 	}
@@ -659,7 +680,7 @@ func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change
 	return asks.PlanSettle(ctx, tx, askID, change)
 }
 
-func (l *Ledger) QueueAskReads(b *pgx.Batch, askID string) error {
+func (l *Ledger) QueueAskReads(ctx context.Context, tx pgx.Tx, b *pgx.Batch, askID string) error {
 	if l.writer == nil {
 		return errUnjoined
 	}
@@ -667,7 +688,7 @@ func (l *Ledger) QueueAskReads(b *pgx.Batch, askID string) error {
 		return ErrQueueSealed
 	}
 	held := asks.QueueHeldAnswer(b, askID)
-	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
+	parts, err := refs.QueueWholeItemIndex(ctx, tx, b, refs.ItemAsk, askID)
 	if err != nil {
 		return err
 	}

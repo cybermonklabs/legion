@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -154,6 +155,14 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Bind(%q): %v", read.statement, err)
 			}
+			if function, searches := eventKeyFunctions[read.index]; searches {
+				plan := planAsRequest(t, w, bound, read.arguments...)
+				if !slices.Contains(calledEventKeys(t, plan), function) {
+					t.Errorf("%s at a cut does not find its events by %s, which searches %s:\n%s", read.name, function, read.index, plan)
+				}
+				keys.RequireIndexKeyed(t, plan, "events_pkey", read.name+" at a cut", explaintest.CondRequired)
+				return
+			}
 			plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
 			rule := explaintest.CondRequired
 			if read.whole {
@@ -254,7 +263,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	for _, statement := range postEditStatistics {
 		w.exec(statement)
 	}
-	keys := explaintest.NewIndexKeys(w.database.Pool)
 	const post = "00000000-0000-4000-8000-000000000007"
 	const otherAsk = "00000000-0000-4000-8000-000000000008"
 
@@ -410,47 +418,120 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					if err != nil {
 						t.Fatalf("Bind(%q): %v", read.statement, err)
 					}
-					plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
-					requireEventsReadThrough(t, keys, plan, read.name+" at "+at, read.indexes...)
+					plan := planAsRequest(t, w, bound, read.arguments...)
+					requireEventsReadThrough(t, plan, read.name+" at "+at, read.indexes...)
 				})
 			}
 		})
 	}
 }
 
-func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
+// eventKeyFunctions names the function that searches each index of events for a request, which
+// store.TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan holds to that index.
+var eventKeyFunctions = map[string]string{
+	"events_ask_state":          "dispatch_ask_state_event_keys",
+	"events_ask_follower":       "dispatch_ask_follower_event_keys",
+	"events_approval_documents": "dispatch_approval_document_event_keys",
+	"events_comment_state":      "dispatch_comment_state_event_keys",
+	"events_message_state":      "dispatch_message_state_event_keys",
+	"events_artifact_renamed":   "dispatch_artifact_renamed_event_keys",
+	"events_artifact_deleted":   "dispatch_artifact_deleted_event_keys",
+	"events_issue_parent":       "dispatch_issue_parent_event_keys",
+	"events_issue_blocked_by":   "dispatch_issue_blocker_event_keys",
+}
+
+func calledEventKeys(t testing.TB, plan json.RawMessage) []string {
 	t.Helper()
-	read := map[string]bool{}
-	keyed := func(scan explaintest.Node) bool {
-		if !slices.Contains(indexes, scan.Index) || !explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index)) {
-			return false
+	var called []string
+	for _, node := range explaintest.Nodes(t, plan) {
+		if strings.HasSuffix(node.FunctionName, "_event_keys") && !slices.Contains(called, node.FunctionName) {
+			called = append(called, node.FunctionName)
 		}
-		read[scan.Index] = true
-		return true
 	}
-	want := strings.Join(indexes, " or ")
+	return called
+}
+
+func requireEventsReadThrough(t testing.TB, plan json.RawMessage, subject string, indexes ...string) {
+	t.Helper()
+	want := make([]string, len(indexes))
+	for index, name := range indexes {
+		want[index] = eventKeyFunctions[name]
+	}
+	called := calledEventKeys(t, plan)
+	slices.Sort(want)
+	slices.Sort(called)
+	if !slices.Equal(called, want) {
+		t.Errorf("%s finds its events by %v, want %v:\n%s", subject, called, want, plan)
+	}
+	byID := func(scan explaintest.Node) bool {
+		return scan.Index == "events_pkey" && explaintest.CondNamesFirstKey(scan.IndexCond, "id")
+	}
+	reads := 0
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
-		if !keyed(node) {
-			t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
+		reads++
+		if !byID(node) {
+			t.Errorf("%s reads events by %s on `%s`, not by the ids that the function gives:\n%s", subject, node, node.IndexCond, plan)
 		}
 	}
 	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		if len(scan.BitmapIndexScans) == 0 {
-			t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
-		}
-		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
-				t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
-					subject, bitmap, bitmap.IndexCond, want, plan)
-			}
+		reads++
+		if len(scan.BitmapIndexScans) == 0 || slices.ContainsFunc(scan.BitmapIndexScans, func(bitmap explaintest.Node) bool { return !byID(bitmap) }) {
+			t.Errorf("%s reads events by a bitmap other than of the ids that the function gives:\n%s", subject, plan)
 		}
 	}
-	for _, index := range indexes {
-		if !read[index] {
-			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
+	if reads == 0 {
+		t.Errorf("%s reads no events:\n%s", subject, plan)
+	}
+}
+
+func TestAReadByThePayloadsIDAsARequestIsNotAReadThroughItsFunction(t *testing.T) {
+	w := newWorld(t)
+	seedIndexedReads(t, w)
+	cut := mustCut(t, "2026-11-01T01:40:00Z")
+	statement := `select e.id from events e where e.payload->>'id' = any($1::text[]) and e.type in ('ask.opened', 'ask.answered', 'ask.edited',
+		'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed') and e.created_at > '-infinity' order by e.id desc limit 1`
+	bound, err := asof.Bind(statement, cut)
+	if err != nil {
+		t.Fatalf("Bind(%q): %v", statement, err)
+	}
+	keys := explaintest.NewIndexKeys(w.database.Pool)
+	ids := []string{"00000000-0000-4000-8000-000000000007"}
+	plan := planAsRequest(t, w, bound, ids)
+	explaintest.RequireControlFails(t, "the read of an ask's events by its own condition, as a request", "the control",
+		"a search by the ask's id from a walk of the log", plan, func(t testing.TB) {
+			keys.RequireIndexKeyed(t, plan, "events_ask_state", "the control", explaintest.CondRequired)
+		})
+	explaintest.RequireControlFails(t, "the same read", "the control", "a read by the function's ids from a walk of the log", plan,
+		func(t testing.TB) { requireEventsReadThrough(t, plan, "the control", "events_ask_state") })
+}
+
+func TestBindEndsTheReadOfAFunctionAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`insert into events (seq, type, actor, payload, notify, created_at)
+		select 0, 'issue.updated', '{"kind":"user","id":"alice"}', '{"parent":"IDX-1"}', false, at
+		from unnest(array['2026-11-01T00:00:00Z', '2026-11-03T00:00:00Z']::timestamptz[]) at`)
+	statement := `select (select count(*) from events e where e.id = any(found.ids)), cardinality(found.ids)
+		from (select array(select f.id from public.dispatch_issue_parent_event_keys(array['IDX-1'], ` + asof.Through + `) f) as ids) found`
+	bound, err := asof.Bind(statement, mustCut(t, "2026-11-02T00:00:00Z"))
+	if err != nil {
+		t.Fatalf("Bind(%q): %v", statement, err)
+	}
+	for _, read := range []struct {
+		name, statement string
+		want            int
+	}{
+		{"at a cut between the two events", bound, 1},
+		{"with no cut", statement, 2},
+	} {
+		var held, found int
+		if err := w.database.Pool.QueryRow(context.Background(), read.statement).Scan(&held, &found); err != nil {
+			t.Fatalf("%s: %v", read.name, err)
+		}
+		if held != read.want || found != read.want {
+			t.Errorf("%s: the function finds %d events and the read holds %d, want %d of each", read.name, found, held, read.want)
 		}
 	}
 }
@@ -675,6 +756,29 @@ func planWithoutSequentialScans(t *testing.T, w world, statement string, argumen
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain %q: %v", statement, err)
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
+func planAsRequest(t *testing.T, w world, statement string, arguments ...any) json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.SetViewer(ctx, tx, store.Viewer{Sees: []string{"IDX"}, Person: "alice", Open: true}); err != nil {
+		t.Fatalf("set the request's viewer: %v", err)
+	}
+	for _, setting := range []string{"set local enable_seqscan = off", "set local role " + store.RequestRole} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain %q as a request: %v", statement, err)
 	}
 	return explaintest.OnePlan(t, raw)
 }

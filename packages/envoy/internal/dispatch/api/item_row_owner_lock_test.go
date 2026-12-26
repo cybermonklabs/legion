@@ -859,7 +859,11 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	return oneConnectionStoreOn(t, deps.System.Pool.Config())
+	source := deps.System
+	if source == nil {
+		source = deps.Store
+	}
+	return oneConnectionStoreOn(t, source.Pool.Config())
 }
 
 func oneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, uint32) {

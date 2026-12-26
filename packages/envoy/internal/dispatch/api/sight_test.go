@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool {
@@ -240,24 +241,31 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		return multipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"},
 			"shot.png", "image/png", pngBytes("a shot"), login)
 	}
-	hidden, missing := upload(sightHiddenSession, sightOutsider), upload("session-nobody-has-used-0001", sightOutsider)
-	if hidden.Code != http.StatusNotFound || hidden.Body.String() != missing.Body.String() {
+	hidden, missing := upload(sightHiddenSession, sightRestricted), upload("session-nobody-has-used-0001", sightRestricted)
+	if hidden.Code != http.StatusNotFound ||
+		strings.ReplaceAll(hidden.Body.String(), sightHiddenSession, "session-nobody-has-used-0001") != missing.Body.String() {
 		t.Errorf("an upload into HIDDEN's session's conversation by %s: %d %s, and into a session nobody has used %d %s; want one 404",
-			sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+			sightRestricted, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
 	}
 	if after := files(); after != before {
-		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightOutsider, after, before)
+		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightRestricted, after, before)
 	}
-	for session, owner := range map[string]string{"session-of-SEEN-tied-hidden": sightControl, "session-of-SEEN-tied-outsider": sightOutsider} {
-		seedExec(t, fixture.rig.database, "place "+session+" in SEEN", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`, session, sightSeen, owner)
-		seedExec(t, fixture.rig.database, "tie "+session+" to "+owner, `insert into session_owners (session_id, login) values ($1, $2)`, session, owner)
+	// A limited member's unplaced session is theirs alone only where its history is complete.
+	storetest.CompleteSessionHistory(t, fixture.rig.database)
+	seedExec(t, fixture.rig.database, "place an unplaced session for control", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-control", sightControl)
+	seedExec(t, fixture.rig.database, "place an unplaced session for restricted", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-restricted", sightRestricted)
+	if other, absent := upload("session-unplaced-control", sightRestricted), upload("session-nobody-has-used-0002", sightRestricted); other.Code != http.StatusNotFound ||
+		strings.ReplaceAll(other.Body.String(), "session-unplaced-control", "session-nobody-has-used-0002") != absent.Body.String() {
+		t.Errorf("an upload by %s into another person's unplaced session: %d %s, and into a session nobody has used %d %s; want one 404",
+			sightRestricted, other.Code, other.Body.String(), absent.Code, absent.Body.String())
 	}
-	if tied, missing := upload("session-of-SEEN-tied-hidden", sightOutsider), upload("session-nobody-has-used-0002", sightOutsider); tied.Code != http.StatusNotFound || tied.Body.String() != missing.Body.String() {
-		t.Errorf("an upload by %s into a SEEN session tied to a person on HIDDEN's list: %d %s, and into a session nobody has used %d %s; want one 404",
-			sightOutsider, tied.Code, tied.Body.String(), missing.Code, missing.Body.String())
+	if own := upload("session-unplaced-restricted", sightRestricted); own.Code != http.StatusCreated {
+		t.Errorf("an upload by %s into its own unplaced session: %d %s, want 201", sightRestricted, own.Code, own.Body.String())
 	}
-	if own := upload("session-of-SEEN-tied-outsider", sightOutsider); own.Code != http.StatusCreated {
-		t.Errorf("an upload by %s into a SEEN session tied to itself: %d %s, want 201", sightOutsider, own.Code, own.Body.String())
+	fullHidden, fullMissing := upload(sightHiddenSession, sightOutsider), upload("session-nobody-has-used-0003", sightOutsider)
+	if fullHidden.Code != http.StatusCreated || fullMissing.Code != http.StatusCreated {
+		t.Errorf("full member uploads to HIDDEN (%d %s) and unknown (%d %s): want 201 for both",
+			fullHidden.Code, fullHidden.Body.String(), fullMissing.Code, fullMissing.Body.String())
 	}
 	fixture.hiddenNoLonger(t)
 	if taken := upload(sightHiddenSession, sightOutsider); taken.Code != http.StatusCreated {
@@ -502,73 +510,34 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	}
 }
 
+// TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
+// that sees every row, one hash for two people who see the same projects alike, and another for a
+// viewer that sees others, for a restricted member and for a credential held to one project, and
+// keys a request that carries no viewer apart from all of them.
 func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	t.Parallel()
-	viewer := model.Viewer{
-		Person: "alice", Session: "session", Open: true, AnyPrivate: true,
-		Sees: []string{"A"}, Lists: []string{"A"}, HeldTo: "A",
+	sight := func(viewer model.Viewer) string {
+		return listAnswerSight(withHeldViewer(context.Background(), viewer))
 	}
-	caller := model.BrowserActor("alice")
-	with := func(viewer model.Viewer, caller model.Actor) context.Context {
-		return withReadViewer(context.Background(), &lazyViewer{viewer: viewer, caller: caller, held: true})
+	if open := sight(model.Viewer{Open: true, Sees: []string{"A"}}); open != "" {
+		t.Errorf("a viewer that sees every row is keyed %q, want no sight", open)
 	}
-	base := listAnswerSight(with(viewer, caller))
-	same := listAnswerSight(with(model.Viewer{
-		Person: "alice", Session: "session", Open: true, AnyPrivate: true,
-		Sees: []string{"A"}, Lists: []string{"A"}, HeldTo: "A",
-	}, model.BrowserActor("alice")))
-	if base == "" || same != base {
-		t.Fatalf("identical effective visibility has different cache keys: first=%q same=%q", base, same)
+	one := sight(model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}})
+	if same := sight(model.Viewer{Person: "bob", Session: "s1", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}); same != one {
+		t.Errorf("two people who see A and B alike are keyed %q and %q, want one key", one, same)
 	}
-	for _, change := range []struct {
-		name string
-		set  func(*model.Viewer)
-	}{
-		{"person", func(v *model.Viewer) { v.Person = "bob" }},
-		{"session", func(v *model.Viewer) { v.Session = "other-session" }},
-		{"full membership", func(v *model.Viewer) { v.Open = false }},
-		{"restricted membership", func(v *model.Viewer) { v.Restricted = true }},
-		{"server visibility", func(v *model.Viewer) { v.All = true }},
-		{"projects", func(v *model.Viewer) { v.Sees = []string{"A", "B"} }},
-		{"listed projects", func(v *model.Viewer) { v.Lists = []string{"A", "B"} }},
-		{"held project", func(v *model.Viewer) { v.HeldTo = "B" }},
-		{"private projects", func(v *model.Viewer) { v.AnyPrivate = false }},
+	keyed := map[string]string{"": "every row"}
+	for _, viewer := range []struct{ name, key string }{
+		{"A and B", one},
+		{"A alone", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}})},
+		{"A and B, restricted", sight(model.Viewer{Restricted: true, Sees: []string{"A", "B"}})},
+		{"A and B, held to A", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}, HeldTo: "A"})},
+		{"no viewer", listAnswerSight(context.Background())},
 	} {
-		t.Run(change.name, func(t *testing.T) {
-			other := viewer
-			change.set(&other)
-			if got := listAnswerSight(with(other, caller)); got == base || got == "" {
-				t.Fatalf("different %s shares cache identity %q", change.name, got)
-			}
-		})
-	}
-	for _, other := range []model.Actor{
-		model.BrowserActor("bob"),
-		{Kind: "session", ID: "writer", Proven: true},
-		{Service: new("example-workload")},
-		{},
-	} {
-		if got := listAnswerSight(with(viewer, other)); got == base || got == "" {
-			t.Fatalf("different author credential %+v shares cache identity %q", other, got)
+		if other, taken := keyed[viewer.key]; taken {
+			t.Errorf("the viewers %q and %q share the key %q, want a key each", other, viewer.name, viewer.key)
 		}
-	}
-	session := model.Actor{Kind: "session", ID: "writer", Proven: true}
-	for _, pair := range []struct {
-		name        string
-		left, right model.Actor
-	}{
-		{"session proof", session, model.Actor{Kind: "session", ID: "writer"}},
-		{"credential owner", model.Actor{Kind: "agent", Owner: new("alice")}, model.Actor{Kind: "agent", Owner: new("bob")}},
-		{"workload", model.Actor{Service: new("first")}, model.Actor{Service: new("second")}},
-		{"person scope", caller, model.Actor{Kind: "user", ID: "alice"}},
-	} {
-		if left, right := listAnswerSight(with(viewer, pair.left)), listAnswerSight(with(viewer, pair.right)); left == right {
-			t.Fatalf("different %s shares cache identity %q", pair.name, left)
-		}
-	}
-	none := listAnswerSight(context.Background())
-	if none == "" || none == base {
-		t.Fatalf("unresolved viewer shares resolved cache identity: none=%q resolved=%q", none, base)
+		keyed[viewer.key] = viewer.name
 	}
 }
 

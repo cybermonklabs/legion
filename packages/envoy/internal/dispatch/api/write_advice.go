@@ -82,20 +82,11 @@ func isCadenceRecord(body string) bool {
 }
 
 var sessionWritesSinceHumanQuery = `
-	select count(*) from (
-		select from events
-		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
-		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
-		  and (type <> 'comment.created' or not coalesce(
-			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(cadenceRecordLineForms) + `]), false
-		  ))
-		  and id > (
-			select coalesce(max(id), 0) from events
-			where issue_key = $1 and actor->>'kind' = 'user'
-		  )
-		order by id desc
-		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `
-	) writes
+	select count(*) from events
+	where id = any(array(select found.id from public.dispatch_session_write_event_keys($1::text, $2::text, (
+		select coalesce(max(id), 0) from events
+		where issue_key = $1 and actor->>'kind' = 'user'
+	), array[` + store.QuoteLiterals(cadenceRecordLineForms) + `], ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `) found))
 `
 
 const adviceOpenAskLimit = 2
@@ -135,7 +126,7 @@ func (s *server) computeWriteAdvice(
 	rows, err := tx.Query(ctx, `
 		select id::text, question from asks a
 		where issue_key = $1
-		  and author->>'kind' = 'session' and author->>'id' = $2
+		  and id = any(array(select found.id from public.dispatch_session_ask_keys(array[$2::text]) found))
 		  and ((`+asks.NodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
 		    or id::text = any(coalesce($5::text[], '{}')))
 		order by created_at, id
@@ -581,7 +572,7 @@ func movedApprovalArtifacts(
 	}
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where id::text = any($1::text[])
+		from artifacts`+docs.ArtifactDeletionJoin+` where id = `+canonicalIDs("$1")+`
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)

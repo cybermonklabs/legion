@@ -50,8 +50,8 @@ const storeStepWait = 20 * time.Second
 //     follow it, which follows it before the ask.follower_added it appends and moves the node
 //     onto that event, as the follower route does, once on a retry by a session that follows it
 //     already, which appends no event and states nothing of its follow, and once handing the
-//     request back, which follows after its event and states the node under it in the follow's
-//     own statement;
+//     request back, which follows after its event and states the node under it before the
+//     follow's own statement;
 //   - a run of the command bar, its record (recordGoingRequest) and one frame of it
 //     (appendGoingEvent), which takes no owner lock, and a frame of a run a pod of the release
 //     before recorded with no node, which writes that node from the run's row first
@@ -172,9 +172,12 @@ type storeStep struct {
 	names  string
 	caused bool
 	fenced bool
-	hold   func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun)
-	at     string
-	takes  []tableLock
+	// stamped says that an earlier step's row takes its keys from the row that this step writes. Its stamp locks that
+	// row before it reads the keys, and takes no lock to write it.
+	stamped bool
+	hold    func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun)
+	at      string
+	takes   []tableLock
 }
 
 type storeWriter struct {
@@ -198,7 +201,6 @@ const (
 	eventAppendStatement        = "with appended as ( insert into events ("
 	tupleAppendStatement        = "with written as ("
 	plainTupleAppendStatement   = "insert into graph_tuples ("
-	followStatement             = "with followed as ("
 	versionStatement            = "with head as (select "
 	blockRowStatement           = "insert into document_blocks ("
 	frameValueStatement         = "insert into graph_tuples ("
@@ -272,7 +274,7 @@ func (r *storeWriterRig) mentionReply() storeWriter {
 			}))
 			r.settleIntents(t, answered.ID)
 			settledCommentDeliveries(t, r.database, answered.ID)
-			session := r.fresh("lock-steps-session")
+			session := r.usedSession(t, ctx, "lock-steps-session")
 			if _, err := r.database.Pool.Exec(ctx, `
 				update comment_deliveries
 				set state = 'failed', error = 'the send did not land', envelope_id = null, session_id = $2
@@ -819,7 +821,7 @@ func (r *storeWriterRig) askFollow() storeWriter {
 			tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			session := r.fresh("lock-steps-follower")
+			session := r.usedSession(t, ctx, "lock-steps-follower")
 			actor := model.Actor{Kind: "session", ID: session}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -846,7 +848,7 @@ func (r *storeWriterRig) askCreate() storeWriter {
 			tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			session := r.fresh("lock-steps-asker")
+			session := r.usedSession(t, ctx, "lock-steps-asker")
 			actor := model.Actor{Kind: "session", ID: session}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -870,7 +872,7 @@ func (r *storeWriterRig) approvalRetry() storeWriter {
 			tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			session := r.fresh("lock-steps-requester")
+			session := r.usedSession(t, ctx, "lock-steps-requester")
 			actor := model.Actor{Kind: "session", ID: session}
 			return storeWriterRun{
 				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
@@ -920,12 +922,12 @@ func (r *storeWriterRig) approvalHandBack() storeWriter {
 			eventAppendStep(),
 			{
 				name: "the requester's node", order: nodeStep, caused: true,
-				hold: holdNewNode, at: followStatement,
+				hold: holdNewNode, at: armsStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
 			},
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
-			session := r.fresh("lock-steps-requester")
+			session := r.usedSession(t, ctx, "lock-steps-requester")
 			created(t, "write the version that moves the approval request to its agent", dispatchRequest(t, r.handler, http.MethodPost,
 				"/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 					"name": "spec.md", "content": "# Spec\n\nWhat the writers write, as " + session + " reads it.\n",
@@ -1095,7 +1097,7 @@ func authorNodeStep() storeStep {
 func followNodeStep(name string) storeStep {
 	return storeStep{
 		name: name, order: nodeStep,
-		hold: holdNewNode, at: followStatement,
+		hold: holdNewNode, at: armsStatement,
 		takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 	}
 }
@@ -1243,9 +1245,12 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 					t.Errorf("%s held at %s holds no %s, which %s takes, an earlier step: it reached %s before it took %s (it holds %v)",
 						writer.name, step.name, lock, other.name, step.name, other.name, held)
 				case position > index:
-					if !parseTimeMode(lock.mode) && slices.Contains(held, lock) {
+					if (other.stamped || !parseTimeMode(lock.mode)) && slices.Contains(held, lock) {
 						t.Errorf("%s held at %s already holds %s, which %s takes, a later step: it took %s before %s (it holds %v)",
 							writer.name, step.name, lock, other.name, other.name, step.name, held)
+					}
+					if other.stamped {
+						continue
 					}
 					if locked := rig.rowsLocked(t, ctx, backend, lock.table); len(locked) > 0 {
 						t.Errorf("%s held at %s has locked rows %v of %s, which %s takes, a later step: it took %s before %s",
@@ -1377,6 +1382,17 @@ func (r *storeWriterRig) settleIntents(t *testing.T, posts ...string) {
 func (r *storeWriterRig) fresh(prefix string) string {
 	r.named++
 	return fmt.Sprintf("%s-%d", prefix, r.named)
+}
+
+// usedSession names a session that a credential has used before. A session's first use is recorded in a transaction of
+// its own, which ends before the write that names the session begins, so it is no step of that write.
+func (r *storeWriterRig) usedSession(t *testing.T, ctx context.Context, prefix string) string {
+	t.Helper()
+	session := r.fresh(prefix)
+	if _, err := store.RecordSessionUse(ctx, r.database.Pool, store.SessionUse{Session: session}); err != nil {
+		t.Fatalf("record the first use of %s: %v", session, err)
+	}
+	return session
 }
 
 func (r *storeWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {

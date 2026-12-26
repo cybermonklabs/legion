@@ -22,9 +22,10 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 		Change storedChange `json:"change"`
 		Shown  Observation  `json:"shown"`
 	}
-	rows := make([]saved, 0, len(plan.Rows))
+	rows, numbers := make([]saved, 0, len(plan.Rows)), make([]int, 0, len(plan.Rows))
 	for _, row := range plan.Rows {
 		rows = append(rows, saved{row.Number, row.State, storedChange{row.Tool, row.Class, row.Arguments}, row.Observation})
+		numbers = append(numbers, row.Number)
 	}
 	body, err := json.Marshal(rows)
 	if err != nil {
@@ -32,7 +33,7 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 	}
 	_, err = tx.Exec(ctx, `update going_plan_rows n set state = r.state, change = r.change, shown = r.shown
 		from json_to_recordset($3::json) as r(row integer, state text, change json, shown json)
-		where n.run_id = $1::uuid and n.plan = $2 and n.row = r.row`, plan.Run, plan.Number, body)
+		where n.run_id = $1::uuid and n.plan = $2 and n.row = any($4::integer[]) and n.row = r.row`, plan.Run, plan.Number, body, numbers)
 	return err
 }
 

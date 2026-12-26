@@ -117,6 +117,34 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
+	t.Run("a read queued as the owner leaves the rest of its batch to the request", func(t *testing.T) {
+		tx := begin(t)
+		var before, owned, after []int
+		into := func(ids *[]int) func(pgx.Row) error { return func(row pgx.Row) error { return row.Scan(ids) } }
+		batch := &pgx.Batch{}
+		batch.Queue(probeRows).QueryRow(into(&before))
+		if err := QueueReadAsOwner(ctx, tx, batch, probeRule, func(b *pgx.Batch) { b.Queue(probeRows).QueryRow(into(&owned)) }); err != nil {
+			t.Fatal(err)
+		}
+		batch.Queue(probeRows).QueryRow(into(&after))
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(before, []int{1}) || !slices.Equal(owned, []int{1, 2, 3}) || !slices.Equal(after, []int{1}) {
+			t.Fatalf("the batch read %v, then %v as the owner, then %v", before, owned, after)
+		}
+	})
+	t.Run("a read queued on a transaction of the owner switches no role", func(t *testing.T) {
+		tx, err := system.Pool.Begin(background)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(background) }()
+		batch := &pgx.Batch{}
+		if err := QueueReadAsOwner(background, tx, batch, probeRule, func(b *pgx.Batch) { b.Queue(probeRows) }); err != nil || batch.Len() != 1 {
+			t.Fatalf("queued %d statements (%v), want the read alone", batch.Len(), err)
+		}
+	})
 	t.Run("write phase restores before ordinary SQL", func(t *testing.T) {
 		tx := begin(t)
 		var after []int
@@ -142,6 +170,10 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 		tx := begin(t)
 		if err := AsOwner(undeclared, tx, probeRule, func(pgx.Tx) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) || !strings.Contains(err.Error(), "GET /probe") {
 			t.Fatal(err)
+		}
+		batch := &pgx.Batch{}
+		if err := QueueReadAsOwner(undeclared, tx, batch, probeRule, func(*pgx.Batch) { t.Error("undeclared callback ran") }); !errors.Is(err, ErrOwnerRuleNotDeclared) || batch.Len() != 0 {
+			t.Errorf("QueueReadAsOwner answered %v and queued %d statements, want ErrOwnerRuleNotDeclared and none", err, batch.Len())
 		}
 		if err := AsOwnerIn(undeclared, request, probeRule, func(Queryer) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) {
 			t.Errorf("AsOwnerIn answered %v, want ErrOwnerRuleNotDeclared", err)

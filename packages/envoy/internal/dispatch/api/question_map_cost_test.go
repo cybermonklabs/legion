@@ -219,9 +219,11 @@ func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string, resolv
 	return response, statements
 }
 
+// transactionControl also takes the statement that gives a snapshot its request's viewer: it goes with the begin, since
+// what the caller sees is known only inside the snapshot, and it reads no row.
 func transactionControl(sql string) bool {
 	sql = strings.ToLower(strings.TrimSpace(sql))
-	return strings.HasPrefix(sql, "begin") || sql == "commit" || sql == "rollback"
+	return strings.HasPrefix(sql, "begin") || sql == "commit" || sql == "rollback" || strings.HasPrefix(sql, "select set_config('role', ")
 }
 
 func resultBytes(statements []storetest.SentStatement) int {
