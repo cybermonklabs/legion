@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch's browser reads Going constants through a schema-free package entry and classifies Stop no-answer causes without loading the API schemas. The response schema and synchronous reader share the existing cause values.
+time: 2026-12-26T16:45:00Z
+custom:
+    Issue: INFRA-9886

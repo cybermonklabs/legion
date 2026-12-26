@@ -510,6 +510,8 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
 The dashboard tests set up the disk stall that the read-mark test needs.
+The 24 dashboard targets use the recorded multiprocess weights to distribute whole test groups.
+Each target keeps its own stack and the 60-second short-test bound.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -562,6 +564,9 @@ The committed-answer case attaches a timeline and final screenshot, and observes
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.
 The proxy sends every `/_test/` request to both processes and answers with A's, so a row that reads one process's room or holds one process's appends calls that process's test hook at its own port with the dashboard's `Host` (`e2e/process-hooks.ts`: `yjsStateOn`, `holdPersistenceOn`, `injectOutsideSchemaOn`, `processRequest`).
 `e2e/ordinary-edits-checked.multiprocess.e2e.ts` checks two concurrent body-row deletions both through test hooks and through document sockets. Its socket row restarts both processes, then on each reads the yjs-state store (which holds the merge though it is outside the schema) and the API text, so it reads the merge that stays applied without a separate build of main.
+Each kind in the manifest's readable-kind union has its own ordinary-edit row, including `plain`.
+Each row keeps that kind's complete two-context edit, socket and storage lifetime, including the creatability probes and paragraph/block action assertions.
+The automatic database reset, creation of the `ORDINARY` project and proxy reset run before every kind.
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
@@ -579,8 +584,11 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-`//packages/dispatch:e2e_cross_build_previous` takes the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
+`//packages/dispatch:e2e_cross_build_previous` is the suite of 17 named partitions.
+Each takes the earlier server and web app from `//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
+The partitions are `core`, `lock`, `retired`, `comment-read`, `comment-save`, `comment-control`, `saved`, `saved-root`, `residual`, `references`, `rollback`, `held-append`, `receipt`, `returning`, `deleted`, `typing` and `other`.
+The selectors in `e2e/cross-build-run.sh` keep complete row bodies together.
+The executable `other` partition runs the complement of the other 16 families so new rows are not omitted.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
 To supply B yourself outside Bazel:
@@ -597,11 +605,14 @@ It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E
 The Bazel comparison runs in the test sandbox. Chromium preloads `e2e/chromium-netlink.c` so
 address changes do not interrupt page requests.
 
-The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. To supply B's web app outside Bazel:
+The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B, served by this tree's server.
+Its nine targets each select one row through the shard reporter, which derives placement units from the actual Playwright suite modes.
+The retention describe retains its existing hooks and grouping mode.
+To supply B's web app outside Bazel:
 
 ```bash
-DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
+  bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
@@ -614,6 +625,13 @@ Outside Bazel, where the pair lacks a witness in either direction, the retention
 witnesses both ways. The tool prints the pair's verdict and builds candidate release tags from newest
 to oldest with `build-dispatch-build.sh`. Its last line is the selected build directory, or empty
 when the supplied pair already qualifies.
+
+Both direct walks and outgoing retained-tab walks select interactions from the page's actual dist, including R when retention rows run.
+When that dist emits GoingCard, the first Inbox visit opens Search, queries `rollout canary`, waits for the scripted answer to finish and dismisses Search.
+Those walks require the isolated harness with `DISPATCH_E2E_MODELS=fake`; the native two-build targets set it.
+When the page dist emits DeliveryPage, the walk opens the June 1–2, 2024 window, requires the timeline heading and chart canvas, then clicks List and checks both seeded PR identities and titles.
+The current page instead must redirect `/delivery` to Inbox.
+The manual interaction inventory supplements the unchanged requirement that every emitted JavaScript and CSS file answer 200.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
@@ -808,6 +826,7 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
 env -u DISPATCH_E2E_BINARY_B \
+  DISPATCH_E2E_MODELS=fake \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess

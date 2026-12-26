@@ -341,28 +341,23 @@ test.beforeEach(async () => {
   expect(reset.status, "POST /_proxy/reset").toBe(204);
 });
 
-// SLOW(>=2s): eleven documents, each edited by two pages on two processes through up to eight
-test("each kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(480_000);
-  testInfo.annotations.push({
-    description: JSON.stringify(await servingCommits()),
-    type: "serving commits",
+for (const kind of kinds) {
+  // SLOW(>=2s): two pages on two processes through up to eight stored edits of one kind.
+  test(`the ${kind} kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes`, async ({
+    browser,
+  }, testInfo) => {
+    testInfo.annotations.push({
+      description: JSON.stringify(await servingCommits()),
+      type: "serving commits",
+    });
+    const paragraphs = ["type", "paste", "insert-paragraph", "delete-paragraph", "undo-paragraph"];
+    const blocks = ["insert-block", "delete-block", "undo-block"];
+    const covered = await editKind(browser, kind);
+    expect(covered).toEqual(
+      kind !== "plain" && editorCreates(kind) ? [...paragraphs, ...blocks] : paragraphs
+    );
   });
-  const paragraphs = ["type", "paste", "insert-paragraph", "delete-paragraph", "undo-paragraph"];
-  const blocks = ["insert-block", "delete-block", "undo-block"];
-  const covered: Record<string, string[]> = {};
-  for (const kind of kinds) covered[kind] = await editKind(browser, kind);
-  expect(covered).toEqual(
-    Object.fromEntries(
-      kinds.map((kind) => [
-        kind,
-        kind !== "plain" && editorCreates(kind) ? [...paragraphs, ...blocks] : paragraphs,
-      ])
-    )
-  );
-});
+}
 
 function tableOf(state: Uint8Array): { rows: string[]; cells: string[][] } | undefined {
   const table = readTree(state).tree.find(
