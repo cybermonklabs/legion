@@ -134,6 +134,100 @@ func TestLongStop11ReplayBaselineRoundTripsManifestJSON(t *testing.T) {
 	}
 }
 
+func TestLongStop11ReplayAcrossRestoreRequiresExactAdmissionState(t *testing.T) {
+	live := ls11ReplayManifestLiveBaseline(t, json.RawMessage(`{"messages":1,"bytes":40,"first_seq":3,"last_seq":3,"num_subjects":1,"deleted":[1,2],"num_deleted":2,"lost":{"msgs":[1,2],"bytes":9007199254740993,"future":{"label":"<loss> & retained","items":[true,null,3]}}}`))
+	live.Config = []byte(`{"name":"KV_envoy_fanout","max_bytes":1024,"metadata":{"envoy_stream_id":"captured-stream","future":"retained"}}`)
+	ls11ReplayCheckManifestBaseline(t, ls11ReplayManifest{Before: live, After: live}, live)
+}
+
+func TestLongStop11ReplayProvenanceSeparatesCaptureAndExecutable(t *testing.T) {
+	for _, name := range []string{"exact", "matching vcs", "relabelled capture", "relabelled executable", "short source", "uppercase source", "missing build", "wrong vcs revision", "modified build", "missing executable", "invalid executable hash", "wrong version", "incomplete capture", "unresolved capture", "wrong snapshot", "missing server build"} {
+		t.Run(name, func(t *testing.T) {
+			manifest := ls11ReplayManifest{Version: 1, Source: ls11ResetCaptureSource, Resolved: true, SnapshotFile: "fanout.snapshot.json", ServerVersions: []string{"2.15.4", "2.15.4", "2.15.4"}, ServerCommits: []string{"pinned", "pinned", "pinned"}}
+			report := ls11ReplayReport{ReplaySource: "f3c4b0de7ff1cdde1f62204398060883b87f7c97", ReplayBuild: "go test build information", ReplayExecutable: ls11ResetInputHash{Bytes: 3, SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}
+			switch name {
+			case "matching vcs":
+				report.ReplayVCSRevision = report.ReplaySource
+				report.ReplayVCSModified = "false"
+			case "relabelled capture":
+				manifest.Source = report.ReplaySource
+			case "relabelled executable":
+				report.ReplaySource = ls11ResetCaptureSource
+			case "short source":
+				report.ReplaySource = report.ReplaySource[:8]
+			case "uppercase source":
+				report.ReplaySource = strings.ToUpper(report.ReplaySource)
+			case "missing build":
+				report.ReplayBuild = ""
+			case "wrong vcs revision":
+				report.ReplayVCSRevision = ls11ResetCaptureSource
+			case "modified build":
+				report.ReplayVCSModified = "true"
+			case "missing executable":
+				report.ReplayExecutable = ls11ResetInputHash{}
+			case "invalid executable hash":
+				report.ReplayExecutable.SHA256 = strings.Repeat("z", 64)
+			case "wrong version":
+				manifest.Version = 2
+			case "incomplete capture":
+				manifest.Resolved = false
+			case "unresolved capture":
+				manifest.Unresolved = "historical failure"
+			case "wrong snapshot":
+				manifest.SnapshotFile = "another.snapshot.json"
+			case "missing server build":
+				manifest.ServerCommits = manifest.ServerCommits[:2]
+			}
+			if err := ls11ReplayValidateProvenance(manifest, report); (err == nil) != (name == "exact" || name == "matching vcs") {
+				t.Fatalf("capture/executable provenance %s: %v", name, err)
+			}
+		})
+	}
+}
+
+func TestLongStop11ReplayRetainsEveryActualReset(t *testing.T) {
+	captured := ls11ReplayManifestLiveBaseline(t, json.RawMessage(`{"messages":1,"bytes":40,"first_seq":3,"last_seq":3,"num_subjects":1}`))
+	for _, name := range []string{"restored", "comparison failure", "read failure", "restore failure"} {
+		t.Run(name, func(t *testing.T) {
+			actual := captured
+			actual.Created = actual.Created.Add(time.Hour)
+			actual.Leader = "restored-server"
+			var restoreErr, readErr error
+			switch name {
+			case "comparison failure":
+				actual.Config = []byte(`{"name":"different-stream"}`)
+			case "read failure":
+				readErr = errors.New("partial inventory")
+			case "restore failure":
+				restoreErr = errors.New("restore interrupted")
+			}
+			trial := ls11ReplayTrial{}
+			err := ls11ReplayCheckReset(&trial, captured, actual, restoreErr, readErr)
+			if (err == nil) != (name == "restored") {
+				t.Fatalf("reset disposition %s: %v", name, err)
+			}
+			raw, err := json.MarshalIndent(ls11ReplayReport{Version: 2, Trials: []ls11ReplayTrial{trial}}, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report ls11ReplayReport
+			if err := json.Unmarshal(raw, &report); err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Trials) != 1 {
+				t.Fatalf("reset trial was discarded: %s", raw)
+			}
+			retained := report.Trials[0]
+			if retained.Reset == nil || !reflect.DeepEqual(*retained.Reset, actual) || retained.ResetComplete != (readErr == nil) {
+				t.Fatalf("actual restored baseline was discarded or changed: %+v", retained)
+			}
+			if (retained.RestoreError != "") != (restoreErr != nil) || (retained.ResetReadError != "") != (readErr != nil) {
+				t.Fatalf("reset errors were discarded: %+v", retained)
+			}
+		})
+	}
+}
+
 func TestLongStop11ReplayImportsCaptureManifestFixtures(t *testing.T) {
 	dir, explicit := os.LookupEnv("LONGSTOP11_MANIFEST_FIXTURE_DIR")
 	if !explicit {
@@ -231,7 +325,19 @@ func ls11ReplayCheckManifestBaseline(t *testing.T, decoded ls11ReplayManifest, l
 	if !ls11ReplaySameBaseline(decoded.Before, live, true) || !ls11ReplaySameBaseline(decoded.After, live, true) {
 		t.Fatalf("indented manifest differs from live baseline: decoded=%+v live=%+v", decoded.Before.State, live.State)
 	}
-	for _, name := range []string{"messages", "bytes", "first", "last", "first time", "last time", "deleted", "deleted shape", "num deleted", "num subjects", "lost messages", "lost bytes", "lost future", "created", "config", "leader", "subjects", "stored subject", "stored sequence", "stored header", "stored data", "stored time"} {
+	if !ls11ReplayAcrossRestore(decoded.Before, live) || !ls11ReplayAcrossRestore(decoded.After, live) {
+		t.Fatal("exact captured baseline is not admission-equivalent across restore")
+	}
+	restored := live
+	restored.Created = restored.Created.Add(time.Hour)
+	restored.Leader = "restored-server"
+	restored.At = restored.At.Add(time.Hour)
+	restored.ServerTime = restored.ServerTime.Add(time.Hour)
+	restored.RawInfo = []byte(`{"created":"restored","leader":"restored-server","ts":"new-observation"}`)
+	if !ls11ReplayAcrossRestore(decoded.Before, restored) {
+		t.Fatal("creation time and leader alone prevent cross-restore admission equivalence")
+	}
+	for _, name := range []string{"messages", "bytes", "first", "last", "first time", "last time", "deleted", "deleted shape", "num deleted", "num subjects", "lost messages", "lost bytes", "lost future", "created", "config", "config bytes", "config stream identity", "leader", "subjects", "stored subject", "stored sequence", "stored header", "stored data", "stored time"} {
 		changed := decoded.Before
 		switch name {
 		case "messages":
@@ -272,6 +378,10 @@ func ls11ReplayCheckManifestBaseline(t *testing.T, decoded ls11ReplayManifest, l
 			changed.Created = changed.Created.Add(time.Nanosecond)
 		case "config":
 			changed.Config = []byte(`{"name":"KV_envoy_fanout","max_bytes":1025}`)
+		case "config bytes":
+			changed.Config = append([]byte(" "), changed.Config...)
+		case "config stream identity":
+			changed.Config = []byte(`{"name":"KV_envoy_fanout","max_bytes":1024,"metadata":{"envoy_stream_id":"different-stream","future":"retained"}}`)
 		case "leader":
 			changed.Leader = "another-server"
 		case "subjects":
@@ -293,6 +403,15 @@ func ls11ReplayCheckManifestBaseline(t *testing.T, decoded ls11ReplayManifest, l
 		}
 		if ls11ReplaySameBaseline(changed, live, true) {
 			t.Errorf("accepted changed %s as an identical baseline", name)
+		}
+		if got, want := ls11ReplaySameBaseline(changed, live, false), name == "leader"; got != want {
+			t.Errorf("same live stream with changed %s and an unpinned leader = %t; want %t", name, got, want)
+		}
+		if name == "created" && ls11ReplaySameStored(changed, live) {
+			t.Error("room-only live guard accepted a changed creation time")
+		}
+		if got, want := ls11ReplayAcrossRestore(changed, restored), name == "created" || name == "leader"; got != want {
+			t.Errorf("cross-restore admission equivalence with changed %s = %t; want %t", name, got, want)
 		}
 	}
 }

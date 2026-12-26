@@ -5,6 +5,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -162,6 +163,9 @@ type ls11ReplayTrial struct {
 	SnapshotAge    time.Duration
 	FreshUntil     time.Time
 	Reset          *ls11ReplayBaseline `json:",omitempty"`
+	ResetComplete  bool
+	RestoreError   string
+	ResetReadError string
 	Before         ls11ReplayBaseline
 	After          ls11ReplayBaseline
 	RawPublishes   []testnats.Publish
@@ -184,8 +188,20 @@ type ls11ReplayBoundary struct {
 
 type ls11ReplayReport struct {
 	Version                     int
-	Source                      string
-	Build                       string
+	CaptureSource               string
+	ReplaySource                string
+	ReplayBuild                 string
+	ReplayVCSRevision           string
+	ReplayVCSModified           string
+	ReplayExecutable            ls11ResetInputHash
+	InputDirectory              string
+	OutputDirectory             string
+	ExpectedInputs              map[string]ls11ResetInputHash
+	Inputs                      map[string]ls11ResetInputHash
+	InputsAfter                 map[string]ls11ResetInputHash
+	Started                     time.Time
+	Ended                       time.Time
+	CapturedBaseline            ls11ReplayBaseline
 	ServerVersions              []string
 	ServerCommits               []string
 	CapturedAt                  time.Time
@@ -205,45 +221,87 @@ type ls11ReplayReport struct {
 }
 
 func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
-	dir := os.Getenv("LONGSTOP11_ARTIFACT_DIR")
-	if dir == "" {
-		t.Skip("requires a reviewed genuine LongStop11 capture")
+	input, output := os.Getenv("LONGSTOP11_ARTIFACT_DIR"), os.Getenv("LONGSTOP11_REPLAY_OUTPUT_DIR")
+	if input == "" && output == "" {
+		t.Skip("requires the pinned LongStop11 capture and separate replay output")
 	}
-	report := ls11ReplayReport{Version: 1, Source: os.Getenv("LONGSTOP11_SOURCE_COMMIT"), SnapshotFullOutcome: "unresolved", SnapshotFrontierFreeOutcome: "unresolved", OriginalRefusalReproduction: "unestablished", CaptureManifest: "capture.json", Acquisition: "remaining: independent stored-checkpoint acquisition with notification/mailbox/control/fanout fences, liveness and source-progress disposition"}
-	if build, ok := debug.ReadBuildInfo(); ok {
-		report.Build = build.String()
+	if err := ls11ResetMakeOutput(input, output); err != nil {
+		t.Fatalf("LONGSTOP11_ARTIFACT_DIR must name the pinned input; LONGSTOP11_REPLAY_OUTPUT_DIR must name a new directory outside it: %v", err)
 	}
+	report := ls11ReplayReport{Version: 2, ReplaySource: os.Getenv("LONGSTOP11_SOURCE_COMMIT"), InputDirectory: input, OutputDirectory: output, ExpectedInputs: ls11ResetInputPins(), Inputs: map[string]ls11ResetInputHash{}, Started: time.Now(), SnapshotFullOutcome: "unresolved", SnapshotFrontierFreeOutcome: "unresolved", OriginalRefusalReproduction: "unestablished", CaptureManifest: "capture.json", Acquisition: "remaining: independent stored-checkpoint acquisition with notification/mailbox/control/fanout fences, liveness and source-progress disposition"}
 	defer func() {
-		data, err := json.MarshalIndent(report, "", "  ")
-		if err == nil {
-			err = os.WriteFile(filepath.Join(dir, "admission.json"), data, 0o600)
+		report.Ended = time.Now()
+		if t.Failed() && report.Unresolved == "" {
+			report.Resolved = false
+			report.Unresolved = "test failed; see the native log"
 		}
-		if err != nil {
+		if err := ls11ResetWriteJSON(filepath.Join(output, "admission.json"), report); err != nil {
 			t.Errorf("write admission report: %v", err)
 		}
 	}()
-	unresolved := func(err error) { report.Unresolved = err.Error(); t.Fatalf("unresolved admission replay: %v", err) }
-	data, err := os.ReadFile(filepath.Join(dir, "capture.json"))
+	unresolved := func(err error) {
+		report.Resolved, report.Unresolved = false, err.Error()
+		t.Fatalf("unresolved admission replay: %v", err)
+	}
+	if build, ok := debug.ReadBuildInfo(); ok {
+		report.ReplayBuild = build.String()
+		for _, setting := range build.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				report.ReplayVCSRevision = setting.Value
+			case "vcs.modified":
+				report.ReplayVCSModified = setting.Value
+			}
+		}
+	}
+	executable, err := os.Executable()
 	if err != nil {
 		unresolved(err)
 	}
-	var manifest ls11ReplayManifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
+	report.ReplayExecutable, err = ls11ResetHashFile(executable)
+	if err != nil {
 		unresolved(err)
 	}
-	if manifest.Version != 1 || !manifest.Resolved || manifest.Unresolved != "" || manifest.Source != report.Source || report.Source == "" || manifest.SnapshotFile != "fanout.snapshot.json" {
-		unresolved(errors.New("capture version/source/correlation is not qualified"))
+	defer func() {
+		report.InputsAfter = map[string]ls11ResetInputHash{}
+		for _, name := range []string{"capture.json", "fanout.snapshot.json", "admission.json", "execution.json"} {
+			observed, err := ls11ResetHashFile(filepath.Join(input, name))
+			report.InputsAfter[name] = observed
+			if err != nil || observed != report.ExpectedInputs[name] {
+				message := fmt.Sprintf("input %s changed or could not be read after replay: %v", name, err)
+				report.Resolved = false
+				if report.Unresolved != "" {
+					report.Unresolved += "\n"
+				}
+				report.Unresolved += message
+				t.Error(message)
+			}
+		}
+	}()
+	contents := map[string][]byte{}
+	for _, name := range []string{"capture.json", "fanout.snapshot.json", "admission.json", "execution.json"} {
+		data, observed, err := ls11ResetReadInput(input, name, report.ExpectedInputs[name])
+		report.Inputs[name] = observed
+		if err != nil {
+			unresolved(err)
+		}
+		contents[name] = data
 	}
+	var manifest ls11ReplayManifest
+	if err := json.Unmarshal(contents["capture.json"], &manifest); err != nil {
+		unresolved(err)
+	}
+	report.CapturedBaseline = manifest.Before
+	if err := ls11ReplayValidateProvenance(manifest, report); err != nil {
+		unresolved(err)
+	}
+	report.CaptureSource = manifest.Source
 	if !ls11ReplaySameBaseline(manifest.Before, manifest.After, true) {
 		unresolved(errors.New("capture snapshot bracket does not match"))
 	}
 	report.CapturedAt = manifest.SnapshotEnded
-	file, err := os.Open(filepath.Join(dir, manifest.SnapshotFile))
+	snapshot, err := testnats.ReadStreamSnapshot(bytes.NewReader(contents[manifest.SnapshotFile]))
 	if err != nil {
-		unresolved(err)
-	}
-	snapshot, readErr := testnats.ReadStreamSnapshot(file)
-	if err := errors.Join(readErr, file.Close()); err != nil {
 		unresolved(err)
 	}
 	original, alternate, err := ls11ReplayEntries(manifest)
@@ -287,17 +345,10 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		} else if !errors.Is(err, jetstream.ErrStreamNotFound) {
 			return fail(err)
 		}
-		if err := testnats.RestoreStream(testnats.Context(t), admin, stateStream, snapshot); err != nil {
+		restoreErr := testnats.RestoreStream(testnats.Context(t), admin, stateStream, snapshot)
+		reset, readErr := ls11ReplayReadBaseline(testnats.Context(t), admin)
+		if err := ls11ReplayCheckReset(&result, manifest.Before, reset, restoreErr, readErr); err != nil {
 			return fail(err)
-		}
-		reset, err := ls11ReplayReadBaseline(testnats.Context(t), admin)
-		if err != nil {
-			result.Reset = &reset
-			return fail(err)
-		}
-		if !ls11ReplaySameBaseline(manifest.Before, reset, false) {
-			result.Reset = &reset
-			return fail(errors.New("restored configuration/identity/created time/messages/raw headers/revisions/bytes/sequences do not equal the capture"))
 		}
 		if reset.State.Bytes > uint64(^uint64(0)>>1)-uint64(room) {
 			return fail(errors.New("trial byte limit overflows int64"))
@@ -324,8 +375,8 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		if !ls11ReplaySameStored(reset, result.Before) || !ls11ReplayConfigOnlyRoom(reset.Config, result.Before.Config, limit) {
 			return fail(errors.New("room update changed something other than max_bytes"))
 		}
-		if purpose == "captured-free-room" && !ls11ReplaySameBaseline(manifest.Before, result.Before, false) {
-			return fail(errors.New("captured-free-room trial differs from the exact captured baseline or configuration"))
+		if purpose == "captured-free-room" && !ls11ReplayAcrossRestore(manifest.Before, result.Before) {
+			return fail(errors.New("captured-free-room trial is not admission-equivalent to the capture across restore"))
 		}
 		result.FreshUntil, err = ls11ReplayFreshUntil(result.Before, entries)
 		if err != nil {
@@ -401,6 +452,44 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 	}
 	t.Logf("captured max_bytes=%d stored bytes=%d actual free room=%d setup Room=%d", report.CapturedMaxBytes, report.CapturedBytes, report.CapturedFreeRoom, report.SetupRoom)
 	t.Logf("actual independently reset admission boundaries: %+v; snapshot full=%s frontier-free=%s; original refusal reproduction=%s (see %s); acquisition remains separate", report.Boundaries, report.SnapshotFullOutcome, report.SnapshotFrontierFreeOutcome, report.OriginalRefusalReproduction, report.CaptureManifest)
+}
+
+func ls11ReplayValidateProvenance(manifest ls11ReplayManifest, report ls11ReplayReport) error {
+	if manifest.Version != 1 || !manifest.Resolved || manifest.Unresolved != "" || manifest.Source != ls11ResetCaptureSource || manifest.SnapshotFile != "fanout.snapshot.json" || len(manifest.ServerVersions) != 3 || len(manifest.ServerCommits) != 3 {
+		return errors.New("pinned capture has an unqualified source, snapshot, disposition or server count")
+	}
+	source, err := hex.DecodeString(report.ReplaySource)
+	if err != nil || len(source) != 20 || hex.EncodeToString(source) != report.ReplaySource || report.ReplaySource == manifest.Source {
+		return errors.New("LONGSTOP11_SOURCE_COMMIT must identify the full replay source, not the captured source")
+	}
+	if report.ReplayBuild == "" {
+		return errors.New("replay executable has no Go build information")
+	}
+	if report.ReplayVCSRevision != "" && report.ReplayVCSRevision != report.ReplaySource || report.ReplayVCSModified == "true" {
+		return errors.New("replay source marker disagrees with executable VCS build information")
+	}
+	digest, err := hex.DecodeString(report.ReplayExecutable.SHA256)
+	if err != nil || len(digest) != 32 || hex.EncodeToString(digest) != report.ReplayExecutable.SHA256 || report.ReplayExecutable.Bytes <= 0 {
+		return errors.New("replay executable has no valid size and SHA-256")
+	}
+	return nil
+}
+
+func ls11ReplayCheckReset(result *ls11ReplayTrial, captured, actual ls11ReplayBaseline, restoreErr, readErr error) error {
+	result.Reset, result.ResetComplete = &actual, readErr == nil
+	if restoreErr != nil {
+		result.RestoreError = restoreErr.Error()
+	}
+	if readErr != nil {
+		result.ResetReadError = readErr.Error()
+	}
+	if err := errors.Join(restoreErr, readErr); err != nil {
+		return err
+	}
+	if !ls11ReplayAcrossRestore(captured, actual) {
+		return errors.New("restored config bytes, state, subject inventory or stored messages differ from the capture")
+	}
+	return nil
 }
 
 func ls11ReplayAdmissionBoundaries(manifest ls11ReplayManifest, report *ls11ReplayReport, original, alternate []batchEntry, trial func(string, string, int64, []batchEntry) string) error {
@@ -796,6 +885,10 @@ func ls11ReplaySameStored(a, b ls11ReplayBaseline) bool {
 
 func ls11ReplaySameBaseline(a, b ls11ReplayBaseline, sameLeader bool) bool {
 	return (!sameLeader || a.Leader == b.Leader) && ls11ReplaySameStored(a, b) && bytes.Equal(a.Config, b.Config)
+}
+
+func ls11ReplayAcrossRestore(a, b ls11ReplayBaseline) bool {
+	return bytes.Equal(a.Config, b.Config) && reflect.DeepEqual(a.State, b.State) && reflect.DeepEqual(a.Subjects, b.Subjects) && reflect.DeepEqual(a.Messages, b.Messages)
 }
 
 func ls11ReplayUpdateConfig(ctx context.Context, conn *natsgo.Conn, cfg []byte) error {
