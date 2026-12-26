@@ -46,8 +46,6 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	cluster.CreateKeyValue(t, listener, bucket(1))
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
 
-	// The raise reads the bucket and its stream before its update, and sends a read again only until
-	// the start's hang guard, 36 s unless set: a cluster that answers late would end it there.
 	refused, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(testnats.SeedOnly(refusedSeed)), bus.WithStartHangGuard(testwait.UntilGiveUp(t)))
 	require.NoError(t, err)
 	t.Cleanup(refused.Close)
