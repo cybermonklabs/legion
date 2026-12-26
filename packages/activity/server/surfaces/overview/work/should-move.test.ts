@@ -168,6 +168,53 @@ test("the card holds the unclaimed critical and high work that waits on nothing 
   expect(card.rows.map(({ priority }) => priority)).toEqual([0, 0, 0, 0, 1, 1]);
 });
 
+test("the card refuses, naming the oldest issue event it holds, when the checkpoint reaches back before that event", async () => {
+  using model = await overview(fixture());
+  // The oldest event in the fixture is TEST-1 at 15:00. A checkpoint before it cannot tell an
+  // issue untouched since then from one the records hold no event that far back for.
+  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(at("14:00")) }));
+  expect(work.claims.shouldMove.state).toBe("unknown");
+  expect(work.claims.shouldMove.detail).toContain("23 Dec 15:00 UTC");
+  expect(work.shouldMove).toMatchObject({
+    count: null,
+    unclaimed: null,
+    priorityUnknown: null,
+    note: null,
+    basis: null,
+    rows: [],
+    next: null,
+  });
+});
+
+test("a checkpoint exactly at the oldest issue event is answered, not refused", async () => {
+  using model = await overview(fixture());
+  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(at("15:00")) }));
+  expect(work.claims.shouldMove.state).not.toBe("unknown");
+  expect(work.shouldMove.count).not.toBeNull();
+});
+
+test("the card says in its own words that its count is of issues with no change since the checkpoint", async () => {
+  using model = await overview(fixture());
+  const card = await model.card();
+  expect(card.basis).toBe(`The count is of issues with no change since ${iso(checkpoint)}.`);
+});
+
+test("an issue life older than every Dispatch event does not move the boundary, since a life carries no priority and is never on the card", async () => {
+  using model = await overview(fixture());
+  // A life snapshot from long before the Dispatch events, in scope under TEST-1.
+  model.db.run("INSERT INTO issues VALUES ('TEST-90', 'TEST', 'Title for TEST-90', 'todo')");
+  model.db.run("INSERT INTO issue_ancestors VALUES ('TEST-1', 'TEST-90')");
+  model.db.run("INSERT INTO overview_work_key VALUES ('TEST-90', 'TEST')");
+  model.db.run(
+    `INSERT INTO overview_work_snapshot VALUES
+      ('TEST-90', ?, 0, ?, 'Title for TEST-90', 'todo', NULL, 'open', 1, '[]', NULL, 'life', NULL, NULL, NULL)`,
+    [at("09:00"), at("09:00")]
+  );
+  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(at("14:00")) }));
+  expect(work.claims.shouldMove.state).toBe("unknown");
+  expect(work.claims.shouldMove.detail).toContain("23 Dec 15:00 UTC");
+});
+
 test("an issue with an assignee is on the card, and one that nobody has claimed but an unfinished prerequisite waits on is not", async () => {
   using model = await overview(fixture());
   const card = await model.card();
@@ -237,7 +284,7 @@ test("an issue with no record at the cut is not counted as a missing priority", 
   // TEST-13 has a record with no priority; TEST-17 has no record at the cut.
   expect(card.priorityUnknown).toBe(1);
   const unknown = model.db
-    .query<{ n: number }, []>(
+    .query<{ n: number }, [number]>(
       "SELECT count(*) AS n FROM overview_work_snapshot WHERE issue_key = 'TEST-17' AND at <= ?"
     )
     .get(to);

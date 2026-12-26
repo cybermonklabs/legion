@@ -558,6 +558,7 @@ test("the contract refuses a date without a passing test or with an unavailable 
       count: 0,
       unclaimed: 0,
       priorityUnknown: 0,
+      basis: "The count is of issues with no change since a checkpoint.",
       note: null,
       rows: [],
       next: null,
