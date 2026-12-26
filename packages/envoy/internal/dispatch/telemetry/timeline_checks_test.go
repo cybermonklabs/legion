@@ -58,8 +58,7 @@ func TestTimelineCheckAttempts(t *testing.T) {
 	recording := recordingIssueFixture(t, store)
 	visibility := privateAndPublicResults(t, store)
 	next, ids := nextComparableCheckFixture(t, store)
-	attempts, merger := checkAttemptFixture(t)
-	for _, fixture := range []*timelineFixture{recording, visibility, next, attempts} {
+	for _, fixture := range []*timelineFixture{recording, visibility, next} {
 		for _, publish := range fixture.publish {
 			telemetrytest.Direct(t, store, publish)
 		}
@@ -74,13 +73,23 @@ func TestTimelineCheckAttempts(t *testing.T) {
 	t.Run("TestAVisitLinksTheNextComparableCheck", func(t *testing.T) {
 		visitLinksTheNextComparableCheck(t, store, ids)
 	})
-	t.Run("TestACheckAttemptCarriesItsRequestAttemptAndRan", func(t *testing.T) {
-		checkAttemptCarriesItsRequestAttemptAndRan(t, store, merger)
-	})
 	// The recording-issue control refills the shared table. Run it after
 	// the other fixtures have read their rows but before adding a feed for history repair.
 	t.Run("TestACheckResultIsItsRecordingIssuesOwn", func(t *testing.T) { checkResultIsItsRecordingIssuesOwn(t, store) })
 	t.Run("TestCheckResultsKeepTheRowIssueFactsKeeps", func(t *testing.T) { checkResultsKeepTheRowIssueFactsKeeps(t, store) })
+}
+
+func TestACheckAttemptCarriesItsRequestAttemptAndRan(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "TL", EventID: 1, Visibility: model.ProjectPublic}}); err != nil {
+		t.Fatal(err)
+	}
+	f, merger := checkAttemptFixture(t)
+	f.send(store)
+	refreshTimeline(t, store)
+	checkAttemptCarriesItsRequestAttemptAndRan(t, store, merger)
 }
 
 func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
@@ -600,7 +609,7 @@ func checkResultsKeepTheRowIssueFactsKeeps(t *testing.T, store *telemetrytest.St
 
 // checkAttemptFixture is TL-61's records for checkAttemptCarriesItsRequestAttemptAndRan: a
 // tester's step run, the tester's failed and passed results of one check, and the merger's run of
-// it. TL is public by nextComparableCheckFixture's snapshot. It answers the merger's result id.
+// it. It answers the merger's result id.
 func checkAttemptFixture(t *testing.T) (*timelineFixture, string) {
 	t.Helper()
 	f := newTimelineFixture(t)
