@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/store/supersedecases"
@@ -37,7 +38,34 @@ type supersedeDatabase struct {
 	writeTables []*seedTable
 }
 
-func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, entries map[string]supersedecases.Entry) error {
+type supersedeCopies struct {
+	admin url.URL
+	pool  *pgxpool.Pool
+	mu    sync.Mutex
+	names []string
+}
+
+func newSupersedeCopies(t *testing.T) *supersedeCopies {
+	t.Helper()
+	admin := adminDatabaseURL(t)
+	config, err := pgxpool.ParseConfig(admin.String())
+	if err != nil {
+		t.Fatal("the supersede database admin connection settings are invalid")
+	}
+	config.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open the supersede database admin pool: %v", err)
+	}
+	copies := &supersedeCopies{admin: admin, pool: pool}
+	t.Cleanup(func() {
+		copies.drop(t)
+		testwait.Returns(t, "every connection of the supersede admin pool to come back, so the pool closes", pool.Close)
+	})
+	return copies
+}
+
+func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, entries map[string]supersedecases.Entry, copies *supersedeCopies) error {
 	t.Helper()
 	set, err := pgmigrate.LoadBuilt(files, "migrations")
 	if err != nil {
@@ -96,31 +124,24 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 	}
 	prefix := migrationSubset(t, files, func(v int) bool { return prefixVersions[v] })
 	seeded := supersedeSeededDatabase(t, ctx, prefix)
-	admin := adminDatabaseURL(t)
-	copies, err := testdb.OpenAdminPool(admin.String())
-	if err != nil {
-		return fmt.Errorf("open the supersede database admin pool: %w", err)
-	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the supersede admin pool to come back, so the pool closes", copies.Close)
-	})
 	mixes := supersedeMixes(pairs)
 	mixes = append(mixes, slices.Clone(mixes[0]))
 
 	databases := make([]supersedeDatabase, len(mixes))
 	runErrors := make([]error, len(mixes))
-	for i := range mixes {
-		databases[i].store = openSupersedeStore(t, copies, seeded)
-	}
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for i, skipped := range mixes {
-		wg.Add(1)
-		go func(i int, skipped []bool) {
-			defer wg.Done()
+		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			history, err := runSupersedeHistory(t, ctx, admin, copies, &databases[i], set, pairs, skipped, i == len(mixes)-1)
+			store, err := openSupersedeStore(t, ctx, copies, seeded)
+			if err != nil {
+				runErrors[i] = fmt.Errorf("supersede %s: %w", supersedeHistoryName(pairs, skipped), err)
+				return
+			}
+			databases[i].store = store
+			history, err := runSupersedeHistory(t, ctx, copies, &databases[i], set, pairs, skipped, i == len(mixes)-1)
 			if err != nil {
 				runErrors[i] = fmt.Errorf("supersede %s: %w", history, err)
 				return
@@ -129,7 +150,7 @@ func compareSupersededDatabases(t *testing.T, ctx context.Context, files fs.FS, 
 				history += " repeated"
 			}
 			databases[i].history = history
-		}(i, skipped)
+		})
 	}
 	wg.Wait()
 	if t.Failed() {
@@ -408,7 +429,7 @@ func supersedeHistoryName(pairs []supersedePairCase, skipped []bool) string {
 	return fmt.Sprintf("applied=%v skipped=%v", appliedNames, skippedNames)
 }
 
-func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, copies *testdb.AdminPool, database *supersedeDatabase, set []pgmigrate.Migration, pairs []supersedePairCase, skipped []bool, repeated bool) (string, error) {
+func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCopies, database *supersedeDatabase, set []pgmigrate.Migration, pairs []supersedePairCase, skipped []bool, repeated bool) (string, error) {
 	t.Helper()
 	store := database.store
 	history := supersedeHistoryName(pairs, skipped)
@@ -455,7 +476,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, copie
 				}
 			}
 			if !repeated && (m.DownName != "" || !skipped[ni] && len(pair.entry.Exceptions) != 0) {
-				preN, err = supersedeCopy(t, ctx, admin, copies, store)
+				preN, err = supersedeCopy(t, ctx, copies, store)
 				if err != nil {
 					return history, err
 				}
@@ -463,7 +484,7 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, copie
 		}
 		if err := store.applyMigration(ctx, set, m); err != nil {
 			if preN != nil {
-				supersedeDiscard(t, admin, preN)
+				supersedeDiscard(t, preN)
 			}
 			return history, fmt.Errorf("apply %s: %w", m.Name, err)
 		}
@@ -491,34 +512,34 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, copie
 			post, err := readSupersedeCatalog(ctx, store.Pool)
 			if err != nil {
 				if preN != nil {
-					supersedeDiscard(t, admin, preN)
+					supersedeDiscard(t, preN)
 				}
 				return history, err
 			}
 			changes := supersedeRetentionChanges(beforeL[pair.old.Version], afterL[pair.old.Version], preCatalog, post)
 			if err := checkSupersedeRetention(pair, changes); err != nil {
 				if preN != nil {
-					supersedeDiscard(t, admin, preN)
+					supersedeDiscard(t, preN)
 				}
 				return history, err
 			}
 			if len(pair.entry.Exceptions) != 0 {
 				postState, err := readSupersedeState(ctx, store)
 				if err != nil {
-					supersedeDiscard(t, admin, preN)
+					supersedeDiscard(t, preN)
 					return history, err
 				}
-				postN, err := supersedeCopy(t, ctx, admin, copies, store)
+				postN, err := supersedeCopy(t, ctx, copies, store)
 				if err != nil {
-					supersedeDiscard(t, admin, preN)
+					supersedeDiscard(t, preN)
 					return history, err
 				}
 				probeBefore := preN
 				if m.DownName != "" {
-					probeBefore, err = supersedeCopy(t, ctx, admin, copies, preN)
+					probeBefore, err = supersedeCopy(t, ctx, copies, preN)
 					if err != nil {
-						supersedeDiscard(t, admin, preN)
-						supersedeDiscard(t, admin, postN)
+						supersedeDiscard(t, preN)
+						supersedeDiscard(t, postN)
 						return history, err
 					}
 				}
@@ -526,27 +547,27 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, copie
 				if probeErr == nil {
 					probeErr = supersedeProbe(ctx, postN, pair, "post-N")
 				}
-				supersedeDiscard(t, admin, probeBefore)
-				supersedeDiscard(t, admin, postN)
+				supersedeDiscard(t, probeBefore)
+				supersedeDiscard(t, postN)
 				if probeErr != nil {
-					supersedeDiscard(t, admin, preN)
+					supersedeDiscard(t, preN)
 					return history, probeErr
 				}
 				if err := requireSupersedeState(ctx, store, postState, pair, "original after compatibility probes"); err != nil {
-					supersedeDiscard(t, admin, preN)
+					supersedeDiscard(t, preN)
 					return history, err
 				}
 			}
 		}
 		if !repeated && m.DownName != "" {
 			if err := supersedeRollback(t, ctx, preN, set, pair); err != nil {
-				supersedeDiscard(t, admin, preN)
+				supersedeDiscard(t, preN)
 				return history, err
 			}
 			t.Logf("supersede: %s %s restores pre-N schema and N reapplies on disposable copy; %s", pair.old.Name, m.DownName, history)
 		}
 		if preN != nil {
-			supersedeDiscard(t, admin, preN)
+			supersedeDiscard(t, preN)
 		}
 		if skipped[ni] && pair.entry.NewRows != "" {
 			if err := supersedeEntryWrite(ctx, database, pair.next.Name, pair.entry.NewRows); err != nil {
@@ -584,45 +605,92 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, admin url.URL, copie
 	return history, nil
 }
 
-func openSupersedeStore(t *testing.T, copies *testdb.AdminPool, template string) *Store {
+func (copies *supersedeCopies) drop(t *testing.T) {
+	copies.mu.Lock()
+	names := slices.Clone(copies.names)
+	copies.mu.Unlock()
+	if len(names) == 0 {
+		return
+	}
+	ctx, cancel := testdb.DropContext(t)
+	defer cancel()
+	workers := min(4, len(names))
+	var dropping sync.WaitGroup
+	for i := range workers {
+		dropping.Go(func() {
+			pooled, err := copies.pool.Acquire(ctx)
+			if err != nil {
+				t.Errorf("acquire an admin connection to drop the supersede databases: %v", err)
+				return
+			}
+			defer pooled.Release()
+			for j := i; j < len(names); j += workers {
+				name := names[j]
+				if err := testdb.Drop(ctx, pooled.Conn(), name); err != nil {
+					t.Errorf("drop the supersede database %s: %v", name, err)
+				}
+			}
+		})
+	}
+	dropping.Wait()
+}
+
+func openSupersedeStore(t *testing.T, ctx context.Context, copies *supersedeCopies, template string) (*Store, error) {
 	t.Helper()
-	store, err := Open(context.Background(), copies.DatabaseOn(t, template, "dispatch_test"))
+	name, err := testdb.NewDatabaseName("dispatch_test")
 	if err != nil {
-		t.Fatalf("open the copy of %s: %v", template, err)
+		return nil, err
+	}
+	statement := "create database " + pgx.Identifier{name}.Sanitize() +
+		" template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
+	if _, err := copies.pool.Exec(ctx, statement); err != nil {
+		return nil, fmt.Errorf("copy the supersede database %s to %s: %w", template, name, err)
+	}
+	copies.mu.Lock()
+	copies.names = append(copies.names, name)
+	copies.mu.Unlock()
+	if _, err := copies.pool.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		return nil, fmt.Errorf("disable JIT on the supersede database %s: %w", name, err)
+	}
+	store, err := Open(ctx, testdb.DatabaseURL(copies.admin, name))
+	if err != nil {
+		return nil, fmt.Errorf("open the copy of %s: %w", template, err)
 	}
 	t.Cleanup(func() {
 		if store.Pool != nil {
 			testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 		}
 	})
-	return withTestDeadline(t, store)
+	return withTestDeadline(t, store), nil
 }
 
-func supersedeCopy(t *testing.T, ctx context.Context, admin url.URL, copies *testdb.AdminPool, store *Store) (*Store, error) {
+func supersedeCopy(t *testing.T, ctx context.Context, copies *supersedeCopies, store *Store) (*Store, error) {
 	t.Helper()
 	dsn := store.Pool.Config().ConnString()
 	dbName := store.Pool.Config().ConnConfig.Database
 	store.Pool.Close()
 	store.Pool = nil
-	clone := openSupersedeStore(t, copies, dbName)
+	clone, err := openSupersedeStore(t, ctx, copies, dbName)
+	if err != nil {
+		return nil, err
+	}
 	reopened, err := Open(ctx, dsn)
 	if err != nil {
-		supersedeDiscard(t, admin, clone)
+		supersedeDiscard(t, clone)
 		return nil, fmt.Errorf("reopen %s after cloning: %w", dbName, err)
 	}
 	store.Pool = reopened.Pool
 	return clone, nil
 }
 
-func supersedeDiscard(t *testing.T, admin url.URL, store *Store) {
+func supersedeDiscard(t *testing.T, store *Store) {
 	t.Helper()
 	if store == nil || store.Pool == nil {
 		return
 	}
 	name := store.Pool.Config().ConnConfig.Database
-	store.Pool.Close()
+	testwait.Returns(t, "every connection of the disposable supersede database "+name+" to come back, so the pool closes", store.Pool.Close)
 	store.Pool = nil
-	adminExec(t, admin, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
 }
 
 func supersedeRollback(t *testing.T, ctx context.Context, copy *Store, set []pgmigrate.Migration, pair supersedePairCase) error {
