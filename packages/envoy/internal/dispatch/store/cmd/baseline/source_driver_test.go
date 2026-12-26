@@ -25,10 +25,11 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 	}
 	encodedPassword := strings.ReplaceAll(url.QueryEscape(password), "+", "%20")
 	separator := "?"
-	if strings.HasSuffix(server, "?") || strings.HasSuffix(server, "&") {
-		separator = ""
-	} else if strings.Contains(server, "?") {
+	if _, query, present := strings.Cut(server, "?"); present {
 		separator = "&"
+		if query == "" || strings.HasSuffix(query, "&") {
+			separator = ""
+		}
 	}
 	server += separator + "password=" + encodedPassword
 	const name = "0001_seed.up.sql"
@@ -61,10 +62,11 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 				t.Fatal(err)
 			}
 			separator := "?"
-			if strings.HasSuffix(bare, "?") || strings.HasSuffix(bare, "&") {
-				separator = ""
-			} else if strings.Contains(bare, "?") {
+			if _, query, present := strings.Cut(bare, "?"); present {
 				separator = "&"
+				if query == "" || strings.HasSuffix(query, "&") {
+					separator = ""
+				}
 			}
 			if err := runDriver(ctx, driver, bare+separator+key+"="+encodedPassword); err != nil {
 				t.Fatal(err)
