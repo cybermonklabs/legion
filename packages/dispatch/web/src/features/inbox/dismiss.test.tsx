@@ -798,6 +798,7 @@ test.each([
     await user.keyboard("e");
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(rowIds()).toEqual(hasNext ? ["reply:c9"] : []));
+    expect(list).toBeInTheDocument();
     const landing = hasNext
       ? document.querySelector('[data-inbox-row="reply:c9"]')
       : scrollerOutOfSight

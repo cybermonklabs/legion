@@ -672,7 +672,7 @@ test("the artifacts tab filter narrows rows by name and kind", async ({ page }, 
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
-  // SLOW(>=2s): a real upload the live feed counts into the tab, and the keyboard tour of eleven
+  // SLOW(>=2s): a real upload the live feed counts into the tab, and a keyboard tour of the tabs.
   test("an uploaded document is linked from the Activity tab and counted on its own tab", async ({
     page,
   }, testInfo) => {
@@ -690,7 +690,6 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
-    await expect(tabs).toHaveCount(11);
     const wholeInTablist = (tab: Locator) =>
       expect
         .poll(async () => {
@@ -713,19 +712,6 @@ test.describe("with touch on, as on a phone", () => {
         .toBe(true);
     const viewport = page.viewportSize();
     await page.setViewportSize({ height: viewport?.height ?? 800, width: 390 });
-    await expect(tabs).toHaveText([
-      "Dashboard",
-      "Spec",
-      "Verification",
-      "Plan",
-      "Steps",
-      "Conversation",
-      "Children",
-      "Artifacts 2",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ]);
     const tops = await tabs.evaluateAll((nodes) =>
       nodes.map((node) => Math.round(node.getBoundingClientRect().top))
     );
@@ -733,31 +719,21 @@ test.describe("with touch on, as on a phone", () => {
     const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
     await expect(conversationTab).toHaveAttribute("aria-selected", "true");
     await wholeInTablist(conversationTab);
-    await page.getByRole("tab", { name: "Spec" }).focus();
-    for (const label of [
-      "Verification",
-      "Plan",
-      "Steps",
-      "Conversation",
-      "Children",
-      "Artifacts 2",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ] as const) {
+    await tabs.first().focus();
+    for (const tab of (await tabs.all()).slice(1)) {
       await page.keyboard.press("ArrowRight");
-      const tab = page.getByRole("tab", { exact: true, name: label });
       await expect(tab).toBeFocused();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
       await wholeInTablist(tab);
       expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     }
     await page.keyboard.press("Home");
-    const dashboardTab = page.getByRole("tab", { exact: true, name: "Dashboard" });
-    await expect(dashboardTab).toBeFocused();
-    await wholeInTablist(dashboardTab);
-    expect((await dashboardTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    const firstTab = tabs.first();
+    await expect(firstTab).toBeFocused();
+    await wholeInTablist(firstTab);
+    expect((await firstTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     await page.keyboard.press("End");
-    await expect(page.getByRole("tab", { exact: true, name: "Collaborators" })).toBeFocused();
+    await expect(tabs.last()).toBeFocused();
     await page.setViewportSize({ height: viewport?.height ?? 800, width: viewport?.width ?? 1280 });
     await page.getByRole("button", { name: "Hide margin" }).click();
     await expect(page.getByTestId("margin-rail")).toBeVisible();

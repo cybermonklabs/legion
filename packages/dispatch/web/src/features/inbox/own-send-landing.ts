@@ -16,6 +16,7 @@ import {
   focusableIn,
   focusLost,
   focusOwnStop,
+  inSightNow,
   landFirstInSight,
   type WritePress,
 } from "../../components/focus-place";
@@ -452,7 +453,13 @@ export function landWhereRowStood(
 }
 
 export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): void {
-  if (list !== null && focusLost() && readerLoss && list.querySelector(ROW_SELECTOR) === null) {
+  if (
+    list !== null &&
+    focusLost() &&
+    readerLoss &&
+    list.querySelector(ROW_SELECTOR) === null &&
+    inSightNow(list, new Map())
+  ) {
     focusOwnStop(list);
   }
 }

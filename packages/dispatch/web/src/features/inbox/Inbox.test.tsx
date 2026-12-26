@@ -11004,6 +11004,22 @@ function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () =>
   };
 }
 
+test("an empty Inbox starts no reference reads", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getBatches = spyOn(api, "getReferenceReads");
+  const { queryClient, unmount } = renderInbox("/", { pageReads: true });
+  try {
+    await screen.findByRole("region", { name: "Inbox empty state" });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(getBatches).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    getBatches.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("Inbox list summaries are batched while the selected approval's document is pending", async () => {
   const restoreWidth = widenToReadingPane();
   const ask = inboxIssue("ask-a", "CORE-1", "Original question");
@@ -11173,6 +11189,73 @@ test("Request changes from the column's chip marks its row as leaving until remo
     getInbox.mockRestore();
   }
 });
+
+test.each([
+  { movesFocus: false, name: "keeps focus on the same list" },
+  { movesFocus: true, name: "keeps focus where the reader moved it" },
+])(
+  "Request changes on the last approval $name when the empty read answers",
+  async ({ movesFocus }) => {
+    const user = userEvent.setup();
+    const width = movableReadingPaneWidth(1280);
+    const approval = approvalRow("ask-c", "CORE-3");
+    const reread = Promise.withResolvers<InboxRow[]>();
+    const getInbox = spyOn(api, "getInbox")
+      .mockResolvedValueOnce([approval])
+      .mockReturnValue(reread.promise);
+    const reads = mockReviewColumnReads([approval]);
+    const landing = Promise.withResolvers<ArtifactReview>();
+    const createArtifactReview = answerArtifactReviews().mockReturnValue(landing.promise);
+    const stopFixup = emulateChromiumFocusFixup();
+    const { unmount } = renderInbox("/?group=none&item=ask-c", { main: true });
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const requestChanges = await within(pane).findByRole("button", { name: "Request changes" });
+      const list = screen.getByTestId("inbox-list");
+      await sendChangeRequest(user, requestChanges);
+      await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+      expect(
+        within(screen.getByRole("dialog", { name: "Request changes" })).getByRole("button", {
+          name: "Submitting…",
+        })
+      ).toHaveFocus();
+      expect(rowIds()).toEqual(["ask-c"]);
+
+      await act(async () => {
+        landing.resolve(REVIEW);
+        await landing.promise;
+      });
+      await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "Request changes" })).toBeNull()
+      );
+      expect(await screen.findByTestId("inbox-pane")).toBeInTheDocument();
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
+      expect(list).toBeInTheDocument();
+      expect(rowIds()).toEqual(["ask-c"]);
+      const elsewhere = screen.getByRole("button", { name: "History back" });
+      if (movesFocus) act(() => elsewhere.focus());
+
+      await act(async () => reread.resolve([]));
+      await waitFor(() => expect(rowIds()).toEqual([]));
+      await waitFor(() => expect(screen.queryByTestId("inbox-pane")).toBeNull());
+      await afterFrameAndTasks();
+      expect(list).toBeInTheDocument();
+      expect(movesFocus ? elsewhere : list).toHaveFocus();
+    } finally {
+      await act(async () => {
+        landing.resolve(REVIEW);
+        reread.resolve([]);
+      });
+      unmount();
+      stopFixup();
+      createArtifactReview.mockRestore();
+      reads();
+      getInbox.mockRestore();
+      width.restore();
+    }
+  }
+);
 
 test("when Dispatch refuses Request changes from the column's chip, the row and selection stay in place", async () => {
   const user = userEvent.setup();

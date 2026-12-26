@@ -16,7 +16,7 @@ import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
-import { AuthGate } from "./app";
+import { AuthGate, DASHBOARD_ROUTES } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
@@ -25,7 +25,7 @@ import "./features/margin/Margin";
 import "./features/project/ProjectPage";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
-import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+import { focusedRow, stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
@@ -34,6 +34,8 @@ import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
+import { ROUTES } from "./route-data";
+import { preloadableLazy, ROUTE_LOADERS } from "./route-table";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1183,6 +1185,98 @@ test("an item's address under another issue's key, sent to the owner issue befor
     );
   } finally {
     page.done();
+  }
+});
+
+test("Back from the Inbox while its lazy page is still loading opens the issue on a row again", async () => {
+  const inbox = DASHBOARD_ROUTES.find((route) => route.path === "/");
+  if (inbox === undefined) throw new Error("the shell draws the Inbox at no route of its own");
+  const drawnInbox = inbox.element;
+  const loading = Promise.withResolvers<void>();
+  const held = preloadableLazy(async () => {
+    await loading.promise;
+    return ROUTE_LOADERS.inbox();
+  });
+  const HeldInbox = held.component;
+  inbox.element = <HeldInbox route={ROUTES[0]} />;
+  const user = userEvent.setup();
+  const storageKey = userPreferenceStorageKey("alice", "issue.page");
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: query === MD_VIEWPORT_QUERY,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  window.localStorage.setItem(storageKey, "outline");
+  const sockets = installFakeLiveSockets();
+  const address = `/issues/${ADDRESSED_ISSUE.key}/conversation`;
+  const comment: Comment = { ...OWNED_COMMENT, issue_key: ADDRESSED_ISSUE.key };
+  const reads = [
+    ...stubReads(),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getIssue").mockResolvedValue(ADDRESSED_ISSUE),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: ADDRESSED_ISSUE.key,
+      legion_registry: "ok",
+      people: [],
+    }),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+  ];
+  (api.listComments as Mock<typeof api.listComments>).mockResolvedValue([comment]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={[address]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterAddress />
+        <RouterNavigate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(focusedRow()).toBe(comment.id));
+
+    await user.click(screen.getByRole("link", { name: /^Dispatch$/ }));
+    await waitFor(() => expect(routerAddress.pathname).toBe("/"));
+    expect(
+      screen.getByTestId("main-content").querySelector('[aria-busy="true"]'),
+      "the Inbox drew its own page before its module answered"
+    ).not.toBeNull();
+
+    await act(async () => router.navigate?.(-1));
+    await waitFor(() => expect(routerAddress.pathname).toBe(address));
+    await waitFor(() =>
+      expect(
+        focusedRow(),
+        "Back before the Inbox's module answered left the issue's focus off its rows"
+      ).toBe(comment.id)
+    );
+  } finally {
+    view.unmount();
+    inbox.element = drawnInbox;
+    await act(async () => {
+      loading.resolve();
+      await held.preload();
+    });
+    liveSocketFor(queryClient).close();
+    queryClient.clear();
+    sockets.restore();
+    for (const read of reads) read.mockRestore();
+    window.localStorage.removeItem(storageKey);
+    window.matchMedia = originalMatchMedia;
   }
 });
 

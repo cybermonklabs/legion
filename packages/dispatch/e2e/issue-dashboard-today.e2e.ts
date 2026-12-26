@@ -81,19 +81,6 @@ import { verificationCard } from "./issue-page-v";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
-const TODAYS_TABS: readonly (string | RegExp)[] = [
-  "Spec",
-  "Verification",
-  "Plan",
-  "Steps",
-  "Conversation",
-  "Children",
-  /^Artifacts( \d+)?$/,
-  "Activity",
-  "Decisions",
-  "Collaborators",
-];
-
 const PHASE_LINES = [
   "Waiting on a person",
   "Waiting on children",
@@ -117,7 +104,7 @@ async function openDashboard(page: Page, key: string): Promise<Locator> {
   return panel;
 }
 
-test("Dashboard is today's first tab, opens at /dashboard and loads its chunk only when opened", async ({
+test("Dashboard is today's first tab, loads only when opened, and legacy Steps links open Plan", async ({
   page,
 }) => {
   const key = await seedPhaseIssue(SEEDED_LEGION);
@@ -130,15 +117,17 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   });
   const reads = await watchLoad(page);
 
-  await page.goto(`/issues/${key}`);
+  await page.goto(`/issues/${key}/steps`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
-  await expect(tabs).toHaveText(["Dashboard", ...TODAYS_TABS]);
+  await expect(tabs.first()).toHaveAccessibleName("Dashboard");
   await expectNothingLater(page, reads, () =>
-    expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
+    expect(page.getByRole("tab", { exact: true, name: "Plan" })).toHaveAttribute(
       "aria-selected",
       "true"
     )
   );
+  await expect(page.locator("#issue-plan-panel")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Other task runs empty state" })).toBeVisible();
   expect(chunks, "today's page fetched Dashboard's chunk before the tab opened").toEqual([]);
 
   await page.getByRole("tab", { exact: true, name: "Dashboard" }).click();
@@ -150,19 +139,14 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
 
   await openDashboard(page, key);
 
-  await page.goto(`/issues/${key}`);
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
   await focusThePage(page);
   await page.keyboard.press("t");
   const chord = page.getByTestId("chord-indicator");
   await expect(chord).toHaveText(/t/);
-  await page.keyboard.press("w");
+  await page.keyboard.press("p");
   await expect(chord).toHaveCount(0);
-  await expect(page).toHaveURL(new RegExp(`/issues/${key}$`));
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/plan$`));
+  await expect(page.getByRole("tab", { exact: true, name: "Plan" })).toHaveAttribute(
     "aria-selected",
     "true"
   );

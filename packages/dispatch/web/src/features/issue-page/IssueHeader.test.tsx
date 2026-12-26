@@ -28,7 +28,7 @@ import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { issueQuery, userStateQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
 import type {
   ApprovalGateLine,
   ArtifactReview,
@@ -528,6 +528,31 @@ test("the count draws no control where nothing waits", async () => {
     expect(screen.queryByRole("button", { name: /^Waiting on you/ })).toBeNull();
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+test("the header shares the outline's tree coverage read while counting a thread and a stale approval", async () => {
+  const restore = stubThreadAndStaleApproval();
+  const queryClient = headerClient();
+  const coverage = spyOn(api, "getIssueCoverage");
+  function OutlineCoverage(): ReactNode {
+    const read = useQuery(issueCoverageQuery(issue.key));
+    return <output data-testid="outline-coverage">{read.data?.requirements?.length}</output>;
+  }
+  const view = renderHeader("/issues/CORE-1/spec", queryClient, <OutlineCoverage />);
+  try {
+    await waitFor(() => {
+      expect(screen.getByTestId("outline-coverage").textContent).toBe("0");
+      expect(screen.getByTestId("issue-whose-turn")).toHaveTextContent("Waiting on you (2)");
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(coverage).toHaveBeenCalledTimes(1);
+    expect(coverage).toHaveBeenCalledWith("CORE-1");
+    expect(queryClient.getQueryData(["issue", "CORE-1", "coverage", "plain"])).toBeUndefined();
+  } finally {
+    view.unmount();
+    coverage.mockRestore();
     restore();
   }
 });

@@ -141,7 +141,12 @@ import { signIn } from "./users";
 import { decodeFrame, frameBytes } from "./witness/doc-wire";
 import { frameOf, openRoomProbe, type RoomProbe } from "./witness/room-probe";
 import { readStored } from "./witness/shadow";
-import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
+import {
+  holdDocumentLock,
+  roomAppendsWaiting,
+  type StoreGate,
+  UNSTORED_WATCH_MS,
+} from "./witness/store-gate";
 
 const builds: Record<DispatchProcess, string> = {
   a: "this tree's build (Dispatch A)",
@@ -2804,6 +2809,29 @@ async function sampleUntil(
   return samples;
 }
 
+async function sampleHeldAppend(
+  artifactId: string,
+  sentAt: number,
+  take: () => Promise<CrossProcessSample>
+): Promise<CrossProcessSample[]> {
+  const held: CrossProcessSample[] = [];
+  await expect
+    .poll(
+      async () => {
+        held.push(await take());
+        return roomAppendsWaiting(artifactId);
+      },
+      {
+        intervals: [150],
+        message: "the room append waits on the document's held lock",
+        timeout: Math.max(1, sentAt + crossProcessHeldMs - UNSTORED_WATCH_MS - Date.now()),
+      }
+    )
+    .toBeGreaterThanOrEqual(1);
+  held.push(...(await sampleUntil(Date.now() + UNSTORED_WATCH_MS, take)));
+  return held;
+}
+
 function firstReceiptHolding(probe: RoomProbe, update: Uint8Array): number | undefined {
   const doc = new Y.Doc();
   try {
@@ -2832,7 +2860,7 @@ function heldBeforeStored(
   return samples.filter((sample) => !sample.stored && names.some((name) => sample.holds[name]));
 }
 
-// SLOW(>=2s): four raw sockets, the document's lock held for crossProcessHeldMs, then the wait
+// SLOW(>=2s): observe the blocked append for the witness's unstored-delivery window.
 test("safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E", async ({
   browser,
 }) => {
@@ -2856,7 +2884,7 @@ test("safe delete: store across processes: held append: no socket on B receives 
     const onB = { capableOnB, earlierOnB, freshOnB };
     const names = Object.keys(onB);
     const take = () => crossProcessSample(id, edit, onB, { writer });
-    const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
+    const held = await sampleHeldAppend(id, sentAt, take);
     const letGo = Date.now();
     await gate.commit();
     const releasedAt = Date.now();
@@ -2916,7 +2944,7 @@ test("safe delete: store across processes: held append: no socket on B receives 
   }
 });
 
-// SLOW(>=2s): three raw sockets, the document's lock held for crossProcessHeldMs, then the wait for
+// SLOW(>=2s): observe the blocked append for the witness's unstored-delivery window.
 test("safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails", async ({
   browser,
 }) => {
@@ -2936,7 +2964,7 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
     const sentAt = Date.now();
     await sendUpdate(replayer, id, edit);
     const take = () => crossProcessSample(id, edit, others, { replayer });
-    const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
+    const held = await sampleHeldAppend(id, sentAt, take);
     await gate.commit();
     const releasedAt = Date.now();
     const released = await sampleUntil(

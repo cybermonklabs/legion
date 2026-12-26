@@ -446,7 +446,6 @@ test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => 
 });
 
 // SLOW(>=2s): an agent's comment is written, every branch of the outline unfolds, and the reply
-// If this test fails because it is brittle, delete it.
 test("a reply typed at once after the mention the box writes for an agent is stored and drawn under the agent's reply", async ({
   browser,
 }) => {
@@ -458,8 +457,13 @@ test("a reply typed at once after the mention the box writes for an agent is sto
     );
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
+    await expect(nodeRow(page, seeded.head).first()).toBeVisible();
     await unfoldEveryBranch(page);
     await openEveryDeeperBranch(page);
+    await expect(
+      nodeRow(page, agents.id).first(),
+      "unfolding the seeded thread draws no agent reply to answer"
+    ).toBeVisible();
     const row = await focusRow(page, agents.id);
     await rowAct(row, "reply").click();
     const field = composerField(page).first();

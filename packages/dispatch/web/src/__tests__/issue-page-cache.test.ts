@@ -672,10 +672,12 @@ test("issue reads keep each form's cache and full or narrowed payload apart", as
     expect(parsed[2]?.searchParams.get("artifacts")).toBe("documents");
     expect(parsed[2]?.searchParams.get("versions")).toBe("latest");
     expect(client.getQueryData<IssueDetails>(["issue", "CORE-1"])).toEqual(fixture);
-    expect(client.getQueryData<IssueDetails>(["issue", "CORE-1", "page", "stored"])).toEqual(fixture);
-    expect(client.getQueryData<IssueDetails>(["issue", "CORE-1", "page", "stored_or_live"])).toEqual(
+    expect(client.getQueryData<IssueDetails>(["issue", "CORE-1", "page", "stored"])).toEqual(
       fixture
     );
+    expect(
+      client.getQueryData<IssueDetails>(["issue", "CORE-1", "page", "stored_or_live"])
+    ).toEqual(fixture);
   } finally {
     fetchSpy.mockRestore();
   }

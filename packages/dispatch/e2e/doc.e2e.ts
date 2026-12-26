@@ -426,13 +426,33 @@ test("tab round-trips keep one document connection, the typed text, and the Conv
     const scrollPosition = await page.evaluate(() => window.scrollY);
     expect(scrollPosition).toBeGreaterThan(0);
 
-    for (const from of ["Conversation", "Steps", "Plan", "Verification"]) {
-      await page.getByRole("tab", { name: from }).press("ArrowLeft");
+    for (const [from, to, route] of [
+      ["Conversation", "Plan", "plan"],
+      ["Plan", "Verification", "verification"],
+      ["Verification", "Spec", "spec"],
+    ] as const) {
+      const tab = page.getByRole("tab", { exact: true, name: from });
+      await expect(tab).toBeFocused();
+      await tab.press("ArrowLeft");
+      const next = page.getByRole("tab", { exact: true, name: to });
+      await expect(next).toBeFocused();
+      await expect(next).toHaveAttribute("aria-selected", "true");
+      await expect(page).toHaveURL(`/issues/${issue.key}/${route}`);
     }
     await expect(page.getByRole("tab", { name: "Spec" })).toBeFocused();
     await expect(editor).toContainText("stay mounted");
-    for (const from of ["Spec", "Verification", "Plan", "Steps"]) {
-      await page.getByRole("tab", { name: from }).press("ArrowRight");
+    for (const [from, to, route] of [
+      ["Spec", "Verification", "verification"],
+      ["Verification", "Plan", "plan"],
+      ["Plan", "Conversation", "conversation"],
+    ] as const) {
+      const tab = page.getByRole("tab", { exact: true, name: from });
+      await expect(tab).toBeFocused();
+      await tab.press("ArrowRight");
+      const next = page.getByRole("tab", { exact: true, name: to });
+      await expect(next).toBeFocused();
+      await expect(next).toHaveAttribute("aria-selected", "true");
+      await expect(page).toHaveURL(`/issues/${issue.key}/${route}`);
     }
     await expect(page.getByRole("tab", { name: "Conversation" })).toBeFocused();
     await expect(page.getByText("Existing message 29")).toBeVisible();

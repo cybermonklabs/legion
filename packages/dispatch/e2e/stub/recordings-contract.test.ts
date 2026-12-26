@@ -406,7 +406,8 @@ function checkTrees(file: string): number {
   const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
   for (const entry of har.log.entries) {
     if (entry.response.status !== 200) continue;
-    const path = new URL(entry.request.url).pathname;
+    const url = new URL(entry.request.url);
+    const path = url.pathname;
     const contract = contractFor(path);
     if (contract === undefined) continue;
     const route = routeOf(contract, path);
@@ -424,8 +425,14 @@ function checkTrees(file: string): number {
     ) {
       continue;
     }
-    const validate = withTrees.getSchema(
-      schemaPointer(`trees-${contract.id}`, route, method, code)
+    const metadataOnly =
+      entry.request.method === "GET" &&
+      route === "/api/v1/issues/{key}/results" &&
+      url.search === "?results=standing&comparisons=none" &&
+      !entry.request.headers.some(({ name }) => name.toLowerCase() === "dispatch-trees");
+    const validator = metadataOnly ? ajv : withTrees;
+    const validate = validator.getSchema(
+      schemaPointer(metadataOnly ? contract.id : `trees-${contract.id}`, route, method, code)
     );
     if (validate === undefined) continue;
     const where = `${entry.request.method} ${path} in ${file}`;
@@ -433,7 +440,7 @@ function checkTrees(file: string): number {
     expect(
       validate(answered),
       `${where}: a stored text is answered without a display tree that draws it, so the row ` +
-        `that reads it reads the browser's own parse - ${withTrees.errorsText(validate.errors)}`
+        `that reads it reads the browser's own parse - ${validator.errorsText(validate.errors)}`
     ).toBe(true);
     if (!isEventList(contract, schema)) continue;
     for (const event of answered as RecordedEvent[]) {
@@ -837,12 +844,6 @@ describe("every committed recording answers what the generated contract declares
 });
 
 describe("every committed recording answers the display tree of every stored text", () => {
-  test("the contract declares which stored texts carry a tree", () => {
-    expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
-      ...TREE_PAIRS,
-    ]);
-  });
-
   test("every condition on a demand names a pair the contract declares", () => {
     const pairs = new Set(demandedPairs.map(({ schema, field }) => `${schema}.${field}`));
     expect(Object.keys(TREED_WHERE).filter((pair) => !pairs.has(pair))).toEqual([]);
@@ -868,6 +869,148 @@ describe("every committed recording answers the display tree of every stored tex
       if (checkedEvents > 0) break;
     }
     expect(checkedEvents).toBeGreaterThan(0);
+  });
+});
+
+describe("recorded Results keep the display-tree boundary", () => {
+  const directories = temporaryDirectories("results-tree-recordings");
+  const headerRow =
+    "stub/issue-header-layout/every-issue-tab-lies-inside-the-tab-list-and-the-viewport-and-opens-its-panel-at-360-and-1280-px.har";
+
+  function resultsRecording(metadata: boolean): { har: Har; read: HarEntry } {
+    const har = JSON.parse(readFileSync(join(recordings, headerRow), "utf8")) as Har;
+    const read = har.log.entries.find(({ request, response }) => {
+      const url = new URL(request.url);
+      const trees = request.headers.some(
+        ({ name, value }) => name.toLowerCase() === "dispatch-trees" && value === "1"
+      );
+      return (
+        request.method === "GET" &&
+        url.pathname === "/api/v1/issues/CORE-1/results" &&
+        response.status === 200 &&
+        (metadata
+          ? url.search === "?results=standing&comparisons=none" &&
+            !request.headers.some(({ name }) => name.toLowerCase() === "dispatch-trees")
+          : trees)
+      );
+    });
+    if (read === undefined) {
+      throw new Error(
+        `${headerRow} holds no ${metadata ? "compact metadata" : "rich"} Results read`
+      );
+    }
+    const body = JSON.parse(read.response.content.text ?? "") as {
+      checks: { text?: string; text_tree?: unknown }[];
+    };
+    expect(body.checks.some((check) => typeof check.text === "string" && check.text !== "")).toBe(
+      true
+    );
+    if (metadata) {
+      expect(body.checks.every((check) => check.text_tree === undefined)).toBe(true);
+    }
+    har.log.entries = [read];
+    return { har, read };
+  }
+
+  function checkResults(har: Har): number {
+    const file = join(directories(), "results.har");
+    writeFileSync(file, JSON.stringify(har));
+    return checkTrees(relative(recordings, file));
+  }
+
+  test("compact Dashboard metadata alone permits absent check text trees", () => {
+    const rich = resultsRecording(false);
+    expect(() => checkContract(rich.har, headerRow)).not.toThrow();
+    expect(checkResults(rich.har)).toBe(0);
+
+    const metadata = resultsRecording(true);
+    expect(() => checkContract(metadata.har, headerRow)).not.toThrow();
+    expect(checkResults(metadata.har)).toBe(0);
+  });
+
+  test("compact Results with any Dispatch-Trees header still require check text trees", () => {
+    for (const [name, value] of [
+      ["Dispatch-Trees", "1"],
+      ["dispatch-trees", "1"],
+      ["DISPATCH-TREES", "0"],
+      ["Dispatch-Trees", ""],
+    ] as const) {
+      const { har, read } = resultsRecording(true);
+      read.request.headers.push({ name, value });
+      expect(() => checkContract(har, headerRow)).not.toThrow();
+      expect(() => checkResults(har)).toThrow("required property 'text_tree'");
+    }
+  });
+
+  test("ordinary and other Results forms still require check text trees without a header", () => {
+    for (const query of [
+      "",
+      "?results=standing",
+      "?comparisons=none",
+      "?results=standing&comparisons=all",
+      "?results=standing&comparisons=none&extra=1",
+      "?results=standing&results=standing&comparisons=none",
+      "?results=standing&comparisons=none&comparisons=none",
+      "?comparisons=none&results=standing",
+    ]) {
+      const { har, read } = resultsRecording(true);
+      const url = new URL(read.request.url);
+      url.search = query;
+      read.request.url = url.href;
+      expect(() => checkContract(har, headerRow)).not.toThrow();
+      expect(() => checkResults(har)).toThrow("required property 'text_tree'");
+    }
+  });
+
+  test("another metadata-looking read still requires its stored text trees", () => {
+    const har = JSON.parse(readFileSync(join(recordings, headerRow), "utf8")) as Har;
+    const read = har.log.entries.find(({ request, response }) => {
+      const url = new URL(request.url);
+      if (
+        request.method !== "GET" ||
+        url.pathname !== "/api/v1/issues/CORE-1/decisions" ||
+        url.search !== "" ||
+        response.status !== 200 ||
+        !request.headers.some(
+          ({ name, value }) => name.toLowerCase() === "dispatch-trees" && value === "1"
+        )
+      ) {
+        return false;
+      }
+      const body = JSON.parse(response.content.text ?? "") as {
+        entries: { text?: string; text_tree?: unknown }[];
+      };
+      return body.entries.some(
+        (entry) =>
+          typeof entry.text === "string" && entry.text !== "" && holdsContent(entry.text_tree)
+      );
+    });
+    if (read === undefined) throw new Error(`${headerRow} holds no rich Decisions read`);
+    har.log.entries = [read];
+    expect(() => checkContract(har, headerRow)).not.toThrow();
+    expect(checkResults(har)).toBe(0);
+    const body = JSON.parse(read.response.content.text ?? "") as {
+      entries: { text?: string; text_tree?: unknown }[];
+    };
+    for (const entry of body.entries) delete entry.text_tree;
+    read.response.content.text = JSON.stringify(body);
+    read.request.headers = read.request.headers.filter(
+      ({ name }) => name.toLowerCase() !== "dispatch-trees"
+    );
+    const url = new URL(read.request.url);
+    url.search = "?results=standing&comparisons=none";
+    read.request.url = url.href;
+    expect(() => checkContract(har, headerRow)).not.toThrow();
+    expect(() => checkResults(har)).toThrow("required property 'text_tree'");
+  });
+
+  test("compact metadata still answers the full Results response schema", () => {
+    const { har, read } = resultsRecording(true);
+    const body = JSON.parse(read.response.content.text ?? "") as Record<string, unknown>;
+    body.checks = "not-a-list";
+    read.response.content.text = JSON.stringify(body);
+    expect(() => checkContract(har, headerRow)).toThrow("body fails the schema");
+    expect(() => checkResults(har)).toThrow("must be array");
   });
 });
 

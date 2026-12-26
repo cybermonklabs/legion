@@ -105,19 +105,20 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       path: testInfo.outputPath(`issue-tab-conversation-${testInfo.project.name}.png`),
     });
 
-    for (const [key, tab] of [
-      ["k", "Verification"],
-      ["p", "Plan"],
-      ["e", "Steps"],
-      ["h", "Children"],
-      ["a", "Artifacts"],
-      ["v", "Activity"],
-      ["o", "Collaborators"],
-      ["s", "Spec"],
+    for (const [key, tab, route] of [
+      ["k", "Verification", "verification"],
+      ["p", "Plan", "plan"],
+      ["h", "Children", "children"],
+      ["a", "Artifacts", "artifacts"],
+      ["v", "Activity", "activity"],
+      ["o", "Collaborators", "collaborators"],
+      ["s", "Spec", "spec"],
     ] as const) {
       await page.keyboard.press("t");
       await page.keyboard.press(key);
+      await expect(indicator).toHaveCount(0);
       await expect(page.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
+      await expect(page).toHaveURL(`/issues/${issue.key}/${route}`);
     }
 
     await page.keyboard.press("?");

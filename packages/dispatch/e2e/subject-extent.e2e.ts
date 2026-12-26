@@ -25,10 +25,15 @@ function references(line: Locator, key: string): Locator {
   return line.locator(`[data-dispatch-ref="dispatch://${key}"]`);
 }
 
-function summaryReads(traffic: ApiRequests, key: string) {
-  return traffic.requests.filter(
-    ({ method, path }) => method === "GET" && path === `/api/v1/issues/${key}/summary`
-  );
+function summaryReads(traffic: ApiRequests, key: string): string[] {
+  const target = `/api/v1/issues/${key}/summary`;
+  return traffic.requests.flatMap(({ method, path }) => {
+    if (method !== "GET") return [];
+    if (path === target) return [path];
+    const url = new URL(path, "http://dispatch.test");
+    if (url.pathname !== "/api/v1/reference-reads") return [];
+    return url.searchParams.getAll("read").filter((read) => read === target);
+  });
 }
 
 // SLOW(>=2s): real comment threads, both Inbox subjects selected, and a settled traffic window.
@@ -60,12 +65,12 @@ test("subject extent: Inbox titles and reading-pane subjects read only the whole
       `/issues/${seeded.whole.key}`
     )
   );
-  expect(summaryReads(traffic, seeded.whole.key), "the whole subject's summary GET").toHaveLength(
+  expect(summaryReads(traffic, seeded.whole.key), "the whole subject's summary read").toHaveLength(
     1
   );
   expect(
     summaryReads(traffic, seeded.piece.key),
-    `the piece subject must not read GET /api/v1/issues/${seeded.piece.key}/summary`
+    `the piece subject must not read ${seeded.piece.key}'s summary`
   ).toEqual([]);
 });
 
@@ -88,10 +93,10 @@ test("subject extent: the person page reads only the whole node title's leading 
       `/issues/${seeded.whole.key}`
     )
   );
-  expect(summaryReads(traffic, seeded.whole.key), "the whole title's summary GET").toHaveLength(1);
+  expect(summaryReads(traffic, seeded.whole.key), "the whole title's summary read").toHaveLength(1);
   expect(
     summaryReads(traffic, seeded.piece.key),
-    `the piece title must not read GET /api/v1/issues/${seeded.piece.key}/summary`
+    `the piece title must not read ${seeded.piece.key}'s summary`
   ).toEqual([]);
 });
 
@@ -209,10 +214,10 @@ test("literal fallback extent: an unavailable engine links a whole subject's lea
   );
   expect(
     summaryReads(traffic, seeded.piece.key).length,
-    "the piece's later key starts a summary GET"
+    "the piece's later key starts a summary read"
   ).toBeGreaterThan(0);
   expect(
     summaryReads(traffic, seeded.whole.key).length,
-    "the whole key starts a summary GET"
+    "the whole key starts a summary read"
   ).toBeGreaterThan(0);
 });

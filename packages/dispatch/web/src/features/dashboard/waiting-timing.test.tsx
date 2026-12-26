@@ -17,12 +17,18 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { handoffsQuery, myRepliesKey } from "../../api/queries";
+import {
+  handoffsQuery,
+  issueCoverageQuery,
+  myRepliesKey,
+  standingResultsQuery,
+} from "../../api/queries";
 import type {
   Comment,
   DecisionEntry,
   HandoffSummary,
   IssueAskRow,
+  IssueCheckResults,
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
@@ -40,14 +46,17 @@ import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import DashboardTab from "./DashboardTab";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
 import decisionsBody from "./fixtures/decisions.json";
 import handoffsBody from "./fixtures/handoffs.json";
 import issueBody from "./fixtures/issue.json";
+import unconfiguredBody from "./fixtures/legion-issue/configured-false.json";
 import planningBody from "./fixtures/legion-issue/planning.json";
 import myRepliesBody from "./fixtures/my-replies.json";
+import resultsBody from "./fixtures/results.json";
 import { PhaseTrack } from "./PhaseTrack";
 import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems, waitingItems } from "./useWaitingItems";
@@ -134,7 +143,16 @@ function serve(store: Store): void {
     spyOn(api, "listIssueAsks").mockImplementation(async () => store.asks),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
-    spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
+    spyOn(api, "getIssueCoverage").mockImplementation(async (_key, trees = true) =>
+      trees
+        ? store.coverage
+        : {
+            ...store.coverage,
+            requirements: (store.coverage.requirements ?? []).map(
+              ({ text_tree: _tree, ...statement }) => statement
+            ),
+          }
+    ),
     spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
@@ -145,14 +163,16 @@ function serve(store: Store): void {
   );
 }
 
-function HeaderCount(): ReactNode {
-  return <output data-testid="header-count">{useWaitingItems(KEY).items.length}</output>;
+function HeaderCount({ page }: { page: "new" | "today" }): ReactNode {
+  return (
+    <output data-testid="header-count">{useWaitingItems(KEY, page === "new").items.length}</output>
+  );
 }
 
 const mismatches: string[] = [];
 
 function Harness({ store, page }: { store: Store; page: "new" | "today" }): ReactNode {
-  const { items } = useWaitingItems(KEY);
+  const { items } = useWaitingItems(KEY, page === "new");
   const names = useDashboardNames(store.issue, {
     references: [],
     settled: false,
@@ -172,7 +192,7 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
   }
   return (
     <PublishedReferenceNames published={names.published}>
-      <HeaderCount />
+      <HeaderCount page={page} />
       <WaitingList
         drawn={drawn}
         issue={store.issue}
@@ -229,6 +249,78 @@ async function expectCount(count: number): Promise<void> {
 async function refresh(client: QueryClient, queryKey: readonly unknown[]): Promise<void> {
   await act(() => client.invalidateQueries({ queryKey }));
 }
+
+test.each(["new", "today"] as const)(
+  "%s Dashboard shares its page's coverage read through refreshes and keeps the waiting decisions and statement totals",
+  async (page) => {
+    const store = questions(0);
+    store.issue = { ...store.issue, children: [], open_asks: [] };
+    store.decisions = fixtures().decisions;
+    store.changes = [];
+    serve(store);
+    spies.push(spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(legionIssueQuery(KEY).queryKey, unconfiguredBody);
+    client.setQueryData(handoffsQuery(KEY).queryKey, []);
+    client.setQueryData(
+      standingResultsQuery(KEY, false).queryKey,
+      resultsBody as IssueCheckResults
+    );
+    function PageCoverage(): ReactNode {
+      const coverage = useQuery({
+        ...issueCoverageQuery(KEY, page === "new"),
+        ...EVENT_FRESH,
+      }).data;
+      return <output data-testid="page-coverage">{coverage?.requirements?.length}</output>;
+    }
+    const view = render(
+      <MemoryRouter initialEntries={[`/issues/${KEY}/dashboard`]}>
+        <AppProviders client={client}>
+          <PageCoverage />
+          <DashboardTab issueKey={KEY} page={page} />
+        </AppProviders>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId("page-coverage").textContent).toBe("4");
+        expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("2");
+        const statements = screen.getByRole("meter", { name: "Statements met" });
+        expect(statements).toHaveAttribute("aria-valuenow", "2");
+        expect(statements).toHaveAttribute("aria-valuemax", "4");
+        expect(client.isFetching()).toBe(0);
+      });
+      expect(drawnIds()).toEqual([
+        "dashboard-item-decision-9acdab4c-8a6f-4ca5-92ac-3b326987816f",
+        "dashboard-item-decision-e63df99a-30f7-4e51-8a9c-a04761b3852d",
+      ]);
+      expect(await screen.findByText("Draw five items at a time")).toBeInTheDocument();
+      expect(await screen.findByText("Count what waits by its items")).toBeInTheDocument();
+      expect(api.getIssueCoverage).toHaveBeenCalledTimes(1);
+      if (page === "new") expect(api.getIssueCoverage).toHaveBeenCalledWith(KEY);
+      else expect(api.getIssueCoverage).toHaveBeenCalledWith(KEY, false);
+      expect(
+        client.getQueryData(["issue", KEY, "coverage", ...(page === "new" ? ["plain"] : [])])
+      ).toBeUndefined();
+      store.coverage = { ...store.coverage, requirements: [] };
+      await refresh(client, ["issue", KEY, "coverage"]);
+      await waitFor(() => {
+        expect(screen.getByTestId("page-coverage").textContent).toBe("0");
+        expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("0");
+        const statements = screen.getByRole("meter", { name: "Statements met" });
+        expect(statements).toHaveAttribute("aria-valuenow", "0");
+        expect(statements).toHaveAttribute("aria-valuemax", "0");
+        expect(client.isFetching()).toBe(0);
+      });
+      expect(drawnIds()).toEqual([]);
+      expect(api.getIssueCoverage).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("K1: a question leaves the list and the count once its answer lands and the ask event refreshes", async () => {
   const store = questions(2);
