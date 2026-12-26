@@ -27,11 +27,12 @@ import (
 // answers no author, found false.
 type lookup interface {
 	followers(askID string) ([]string, error)
-	rootCommentAuthor(commentID string) (model.Actor, bool, error)
+	rootComment(commentID string) (threadRoot, error)
 	messageAuthor(messageID string) (model.Actor, bool, error)
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
+	issueArchitect(issueKey string) (architectRoute, error)
 	mentionDeliveries(commentID string) (mentionDeliveries, error)
 	// mentionFallbackKeys answers the failed mentions of one comment alone
 	// (mentionDeliveries.fallbackKeys, keyed by session), which is all a comment's edit asks of
@@ -57,6 +58,7 @@ type lookup interface {
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
 	events                                                                               map[int64]struct{}
+	architects                                                                           map[string]struct{}
 }
 
 func newWanted() *wanted {
@@ -74,9 +76,9 @@ func (w *wanted) followers(askID string) ([]string, error) {
 	return nil, nil
 }
 
-func (w *wanted) rootCommentAuthor(commentID string) (model.Actor, bool, error) {
+func (w *wanted) rootComment(commentID string) (threadRoot, error) {
 	w.comments[commentID] = struct{}{}
-	return model.Actor{}, false, nil
+	return threadRoot{}, nil
 }
 
 func (w *wanted) messageAuthor(messageID string) (model.Actor, bool, error) {
@@ -97,6 +99,14 @@ func (w *wanted) commentRecipients(commentID string) ([]threadRecipient, error) 
 func (w *wanted) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	w.issues[issueKey] = struct{}{}
 	return nil, nil
+}
+
+func (w *wanted) issueArchitect(issueKey string) (architectRoute, error) {
+	if w.architects == nil {
+		w.architects = make(map[string]struct{})
+	}
+	w.architects[issueKey] = struct{}{}
+	return architectRoute{}, nil
 }
 
 func (w *wanted) mentionDeliveries(commentID string) (mentionDeliveries, error) {
@@ -131,6 +141,11 @@ func (e *unansweredRecipients) Error() string { return e.err.Error() }
 
 func (e *unansweredRecipients) Unwrap() error { return e.err }
 
+type threadRoot struct {
+	author   json.RawMessage
+	document bool
+}
+
 // lookups is what a batch read for the ids its events asked for (loadLookups). Each map of a uuid
 // kind is keyed by the id's canonical form (canonicalID), as every read keys its rows, and
 // primaries by the issue's key. failed holds each id no read answers - an id that is no uuid,
@@ -139,11 +154,12 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 // with the error the event's destinations then report.
 type lookups struct {
 	asks         map[string][]string
-	roots        map[string]json.RawMessage
+	roots        map[string]threadRoot
 	messages     map[string]json.RawMessage
 	documents    map[string][]string
 	threads      map[string][]threadRecipient
 	primaries    map[string][]string
+	architects   map[string]architectRoute
 	mentions     map[string]mentionDeliveries
 	leaves       map[string][]string
 	eventIntents map[int64][]eventIntent
@@ -161,16 +177,12 @@ func (l *lookups) followers(askID string) ([]string, error) {
 	return l.asks[id], nil
 }
 
-func (l *lookups) rootCommentAuthor(commentID string) (model.Actor, bool, error) {
+func (l *lookups) rootComment(commentID string) (threadRoot, error) {
 	id := canonicalID(commentID)
 	if err := l.failed["comment:"+id]; err != nil {
-		return model.Actor{}, false, err
+		return threadRoot{}, err
 	}
-	root, ok := l.roots[id]
-	if !ok {
-		return model.Actor{}, false, nil
-	}
-	return decodeAuthor(root, "comment", commentID)
+	return l.roots[id], nil
 }
 
 func (l *lookups) messageAuthor(messageID string) (model.Actor, bool, error) {
@@ -206,6 +218,10 @@ func (l *lookups) primaryDocumentAuthors(issueKey string) ([]string, error) {
 		return nil, err
 	}
 	return l.primaries[issueKey], nil
+}
+
+func (l *lookups) issueArchitect(issueKey string) (architectRoute, error) {
+	return l.architects[issueKey], l.failed["architect:"+issueKey]
 }
 
 func (l *lookups) mentionDeliveries(commentID string) (mentionDeliveries, error) {
@@ -261,24 +277,6 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	return author, true, nil
 }
 
-// loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
-// at most ten reads however many events it holds: ask followers, thread root authors, message
-// authors, document credits (loadDocumentSessionAuthors), mention deliveries and the fallback
-// copies that own a destination of one (loadMentionDeliveries, two statements), comment recipients
-// (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors), the leaves of
-// the batch's threads (loadThreadLeaves) and the delivery intents of the batch's events
-// (loadEventIntents, dispatch://INFRA-7343). Each read is
-// the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
-// each id. Every kind but the issues' is a uuid, read and answered in its canonical form
-// (validIDs, canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the
-// whole statement over it, and is recorded failed, as the per-id read failed on it before - but a
-// reply's reply_to, which then names no thread, has no recipients and fails nothing. The mention
-// read is of two sets of comments at once - the new comments whose destinations read what their
-// mentions did (wanted.mentions) and the comments whose edits ask which of their mentions failed
-// (wanted.editMentions, mentionFallbackKeys) - so it costs its two statements whatever either set
-// holds, and the reading of a comment only an edit asked for is left out of the batch's readings
-// (editOnlyIDs, lookups.readings).
-//
 // A read of ask followers, thread root authors, message authors, mention deliveries or the
 // delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document
@@ -295,7 +293,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // or for the connection fails every event that asked it, as each run alone would.
 func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
 	found := &lookups{
-		asks: map[string][]string{}, roots: map[string]json.RawMessage{},
+		asks: map[string][]string{}, roots: map[string]threadRoot{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
 		threads: map[string][]threadRecipient{}, primaries: map[string][]string{},
 		mentions: map[string]mentionDeliveries{}, leaves: map[string][]string{},
@@ -303,7 +301,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 		failed:       map[string]error{},
 	}
 	asks := validIDs(want.asks, "ask", "load followers of ask %q", found.failed)
-	comments := validIDs(want.comments, "comment", "load root comment author %q", found.failed)
+	comments := validIDs(want.comments, "comment", "load comment root %q", found.failed)
 	messages := validIDs(want.messages, "message", "load message author %q", found.failed)
 	documents := validIDs(want.documents, "document", "load document %q session authors", found.failed)
 	mentions := validIDs(want.mentions, "mention", "load mention deliveries of comment %q", found.failed)
@@ -314,7 +312,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	if err := loadFollowers(ctx, db, asks, found); err != nil {
 		return nil, err
 	}
-	if err := loadRootCommentAuthors(ctx, db, comments, found); err != nil {
+	if err := loadRootComments(ctx, db, comments, found); err != nil {
 		return nil, err
 	}
 	if err := loadMessageAuthors(ctx, db, messages, found); err != nil {
@@ -328,6 +326,10 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	_ = loadRecipients(ctx, db, loadThreadLeaves, leaves, "leave", found.leaves, found.failed)
 	_ = loadRecipients(ctx, db, loadCommentRecipients, threads, "thread", found.threads, found.failed)
 	_ = loadRecipients(ctx, db, loadPrimaryDocumentAuthors, issues, "issue", found.primaries, found.failed)
+	if len(want.architects) != 0 {
+		found.architects = make(map[string]architectRoute, len(want.architects))
+		_ = loadRecipients(ctx, db, loadIssueArchitects, slices.Sorted(maps.Keys(want.architects)), "architect", found.architects, found.failed)
+	}
 	if err := loadEventIntents(ctx, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
 		return nil, err
 	}
@@ -388,7 +390,7 @@ func canonicalID(id string) string {
 	return id
 }
 
-type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []string) (map[string][]T, error)
+type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []string) (map[string]T, error)
 
 // loadRecipients runs read over ids in one statement and adds each id's sessions to into. A
 // statement Postgres refuses (refusedStatement) - over a row of one id no read can take, a credit
@@ -403,7 +405,7 @@ type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []stri
 // yet run failed too and returns it in turn: every id not yet run is recorded failed, which
 // releases the events when the error is the stop (batchEvent.resolveLost). The error the outermost
 // run returns leaves nothing to record, and loadLookups drops it.
-func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipientRead[T], ids []string, kind string, into map[string][]T, failed map[string]error) error {
+func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipientRead[T], ids []string, kind string, into map[string]T, failed map[string]error) error {
 	recipients, err := read(ctx, db, ids)
 	switch {
 	case err == nil:
@@ -472,41 +474,41 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 	return nil
 }
 
-// loadRootCommentAuthors reads, for every comment in ids, its thread root's author: the walk up its
-// reply_to chain to the comment humans reply under. comments.reply_to has no acyclicity
-// constraint, so the walk unions on the visited row and stops at threadreach.MaxDepth: a cycle
-// then finds no reply_to-is-null row and reports no root rather than spinning.
-func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
+func loadRootComments(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	rows, err := db.Query(ctx, `
 		with recursive chain as (
-			select id as start, id, reply_to, author, 0 as depth
+			select id as start, id, reply_to, author, anchor, artifact_id, 0 as depth
 			from comments where id = any($1::text[]::uuid[])
 			union
-			select h.start, c.id, c.reply_to, c.author, h.depth + 1
+			select h.start, c.id, c.reply_to, c.author, c.anchor, c.artifact_id, h.depth + 1
 			from comments c join chain h on c.id = h.reply_to
 			where h.depth < $2
 		)
-		select start::text, author
+		select start::text, author, exists (
+			select 1 from artifacts a
+			where a.id = coalesce((chain.anchor->>'artifact_id')::uuid, chain.artifact_id) and a.kind = 'doc'
+		)
 		from chain
 		where reply_to is null
 		order by start, depth
 	`, ids, threadreach.MaxDepth)
 	if err != nil {
-		return fmt.Errorf("load the batch's root comment authors: %w", err)
+		return fmt.Errorf("load the batch's comment roots: %w", err)
 	}
 	var start string
 	var author []byte
-	_, err = pgx.ForEachRow(rows, []any{&start, &author}, func() error {
+	var document bool
+	_, err = pgx.ForEachRow(rows, []any{&start, &author, &document}, func() error {
 		if _, ok := found.roots[start]; !ok {
-			found.roots[start] = json.RawMessage(slices.Clone(author))
+			found.roots[start] = threadRoot{author: slices.Clone(author), document: document}
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("load the batch's root comment authors: %w", err)
+		return fmt.Errorf("load the batch's comment roots: %w", err)
 	}
 	return nil
 }

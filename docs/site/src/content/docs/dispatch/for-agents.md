@@ -461,6 +461,15 @@ once as the mention and once directly. Treat the second copy as the same comment
 comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
 reach you before the comment itself; that is not a bug, and the comment follows.
 
+Dispatch sends a person's settled edits and comments on issue documents to the issue's architect.
+When the issue has a primary document, the architect also receives a person's comments on the issue itself.
+It sends changes to a child issue's status or parent link to the architect of the parent that owns the change.
+An issue is part of Legion work when it or a parent in the same project carries the `legion` label.
+If the responsible role for that work is vacant, Dispatch keeps the fact for its next architect.
+It does not send the fact to another issue's architect.
+A child update reaches only readers who can read both projects.
+The write reply omits events you cannot read and any recipients whose only copies come from those events.
+
 Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
 The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.

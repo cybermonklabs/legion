@@ -103,7 +103,7 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 				if tc.ancestorSetup != nil {
 					label := tc.ancestorLabel
 					if label == "" {
-						label = legion.Label
+						label = "legion"
 					}
 					labels = []string{label}
 				}

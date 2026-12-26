@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 // - withinProjectScope, for a comment on the private project's issue: 403 PROJECT_SCOPE, the
@@ -658,5 +659,208 @@ func TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild(t *testing.T) {
 				t.Errorf("the refusal's message %q does not name the child %s", refusal.Error, child)
 			}
 		})
+	}
+}
+
+func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
+	t.Parallel()
+	listenerURL, listener := newFakeListener(t, nil, nil)
+	rig := newPrivateProjectRig(t, testServerOptions{
+		settle: time.Hour, envoyURL: listenerURL, parentStatusRuleProjects: []string{brokerTestProject, privateTestProject},
+	})
+	const architect = "ses_parent_architect"
+	const privateObserver = "ses_private_child_observer"
+	const childArchitect = "ses_private_child_architect"
+	const restrictedPerson = "bob@example.com"
+	seedExec(t, rig.database, "add a person who can write public issues",
+		`insert into people (email, member_kind) values ($1, 'full')`, restrictedPerson)
+	for _, row := range []struct {
+		name                    string
+		privateParent, seesBoth bool
+		resolver                string
+	}{
+		{name: "restricted writer, private parent", privateParent: true},
+		{name: "authorized writer, private parent", privateParent: true, seesBoth: true},
+		{name: "restricted writer, private child"},
+		{name: "authorized writer, private child", seesBoth: true},
+		{name: "restricted writer, resolver unavailable", resolver: "unavailable"},
+		{name: "restricted writer, partial resolution", resolver: "partial"},
+		{name: "authorized writer, partial resolution", seesBoth: true, resolver: "partial"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			parentProject, childProject := brokerTestProject, privateTestProject
+			if row.privateParent {
+				parentProject, childProject = childProject, parentProject
+			}
+			parent := rig.issue(t, parentProject, row.name+" parent", nil)
+			child := rig.issue(t, childProject, row.name+" child", map[string]any{"parent": parent})
+			seedExec(t, rig.database, "publish the parent's architect",
+				`insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
+				 values ($1, 'architect', $2, 'parent-architect-claim', true)`, parent, architect)
+			seedExec(t, rig.database, "give the parent an ordinary Dispatch route as a privacy control",
+				`update issues set route = 'session:' || $2::text where key = $1`, parent, architect)
+			written := child
+			if !row.privateParent {
+				written = rig.issue(t, brokerTestProject, row.name+" public grandchild", map[string]any{"parent": child})
+				seedExec(t, rig.database, "publish the private child's architect",
+					`insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
+					 values ($1, 'architect', $2, 'child-architect-claim', true)`, child, childArchitect)
+				listener.mu.Lock()
+				listener.interests[privateObserver] = []string{"notifications.dispatch.issue." + child + ".>"}
+				listener.mu.Unlock()
+				seedExec(t, rig.database, "close the child and grandchild before reopening the grandchild",
+					`update issues set status = 'done', closed_at = now() where key = any($1)`, []string{child, written})
+			}
+			rig.makePrivate(t)
+			rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+				if row.resolver == "unavailable" {
+					return nil, errors.New("recipient resolution unavailable")
+				}
+				selected, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+				if err == nil && row.resolver == "partial" {
+					err = errors.New("recipient resolution incomplete")
+				}
+				return selected, err
+			}
+			from := lastEventID(t, rig.database)
+			path := "/api/v1/issues/" + written
+			payload := map[string]any{"status": "in_progress"}
+			var response *httptest.ResponseRecorder
+			if row.seesBoth {
+				response = rig.asPerson(t, http.MethodPatch, path, payload)
+			} else {
+				response = rig.serve(withPerson(brokerRequest(t, http.MethodPatch, path, payload, "", ""), restrictedPerson))
+			}
+			requireTaken(t, "move the public issue into work", response, http.StatusOK)
+
+			var visibleID, childFactID int64
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select id from events where id > $1 and issue_key = $2 and type = 'issue.updated'
+			`, from, written).Scan(&visibleID); err != nil {
+				t.Fatalf("committed public status event: %v", err)
+			}
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select id from events where id > $1 and issue_key = $2 and type = 'child.status'
+				and payload->>'child_key' = $3
+			`, from, parent, child).Scan(&childFactID); err != nil {
+				t.Fatalf("committed child fact for %s about %s: %v", parent, child, err)
+			}
+			answer := decodeBody[writeRecipientFields](t, response).Recipients
+			if answer == nil {
+				t.Fatalf("write returned no audience: %s", response.Body.String())
+			}
+			if !slices.Contains(answer.EventIDs, visibleID) {
+				t.Errorf("write answer misses visible status event %d: %+v", visibleID, answer)
+			}
+			if got := slices.Contains(answer.EventIDs, childFactID); got != row.seesBoth {
+				t.Errorf("write answer names child fact %d = %v, want %v: %+v", childFactID, got, row.seesBoth, answer)
+			}
+			if got := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "session" && item.ID == architect
+			}); got != row.seesBoth {
+				t.Errorf("write answer names the parent architect = %v, want %v: %+v", got, row.seesBoth, answer)
+			}
+			if !row.privateParent {
+				for _, kind := range []string{"issue.updated", "comment.created"} {
+					var privateIDs []int64
+					if err := rig.database.Pool.QueryRow(t.Context(), `
+						select array_agg(id order by id) from events
+						where id > $1 and issue_key = $2 and type = $3
+					`, from, child, kind).Scan(&privateIDs); err != nil || len(privateIDs) == 0 {
+						t.Fatalf("no committed %s events on the private child %s: %v", kind, child, err)
+					}
+					for _, id := range privateIDs {
+						if got := slices.Contains(answer.EventIDs, id); got != row.seesBoth {
+							t.Errorf("write answer names private child %s event %d = %v, want %v: %+v", kind, id, got, row.seesBoth, answer)
+						}
+					}
+				}
+				for _, session := range []string{privateObserver, childArchitect} {
+					if got := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+						return item.Kind == "session" && item.ID == session
+					}); got != row.seesBoth {
+						t.Errorf("write answer names the private child's recipient %s = %v, want %v: %+v", session, got, row.seesBoth, answer)
+					}
+				}
+			}
+			if want := row.seesBoth && row.resolver == ""; answer.Known != want {
+				t.Errorf("write answer complete = %v, want %v: %+v", answer.Known, want, answer)
+			}
+		})
+	}
+}
+
+func TestWriteAudienceIsUnknownWhileAChildFactWaitsForItsArchitect(t *testing.T) {
+	t.Parallel()
+	listenerURL, _ := newFakeListener(t, nil, nil)
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
+	root := rig.issue(t, brokerTestProject, "Legion workflow root", map[string]any{"labels": []string{"legion"}})
+	parent := rig.issue(t, brokerTestProject, "Parent awaiting an architect", map[string]any{"parent": root})
+	child := rig.issue(t, brokerTestProject, "Child that changes status", map[string]any{"parent": parent})
+	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+	}
+	const architect = "ses_waiting_parents_next_architect"
+	for _, row := range []struct {
+		status string
+		holder bool
+	}{{status: "in_progress"}, {status: "testing", holder: true}} {
+		if row.holder {
+			seedExec(t, rig.database, "publish the next architect for the parent",
+				`insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
+				 values ($1, 'architect', $2, 'next-parent-claim', true)`, parent, architect)
+		}
+		from := lastEventID(t, rig.database)
+		response := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": row.status})
+		requireTaken(t, "change the child's status", response, http.StatusOK)
+		var fact int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select id from events where id > $1 and issue_key = $2 and type = 'child.status'
+			and payload->>'child_key' = $3
+		`, from, parent, child).Scan(&fact); err != nil {
+			t.Fatalf("committed child status fact: %v", err)
+		}
+		answer := decodeBody[writeRecipientFields](t, response).Recipients
+		if answer == nil || !slices.Contains(answer.EventIDs, fact) {
+			t.Fatalf("no write audience for the committed child fact %d: %s", fact, response.Body.String())
+		}
+		if answer.Known != row.holder {
+			t.Errorf("write audience complete with architect present=%v: got %v for event %d", row.holder, answer.Known, fact)
+		}
+		if got := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+			return item.Kind == "session" && item.ID == architect
+		}); got != row.holder {
+			t.Errorf("write answer names the receiving architect = %v, want %v: %+v", got, row.holder, answer)
+		}
+	}
+}
+
+func TestAnOrdinaryIssueCommentHasACompleteAudienceWithoutAnArchitect(t *testing.T) {
+	t.Parallel()
+	const recipient = "ses_ordinary_issue_subscriber"
+	listenerURL, listener := newFakeListener(t, nil, nil)
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
+	issue := rig.issue(t, brokerTestProject, "A discussion not handed to Legion", nil)
+	listener.mu.Lock()
+	listener.interests[recipient] = []string{"notifications.dispatch.issue." + issue + ".comment.>"}
+	listener.mu.Unlock()
+	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+	}
+	from := lastEventID(t, rig.database)
+	response := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Please check the wording."})
+	requireTaken(t, "write a comment on the ordinary issue", response, http.StatusCreated)
+	var event int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select id from events where id > $1 and issue_key = $2 and type = 'comment.created'
+	`, from, issue).Scan(&event); err != nil {
+		t.Fatalf("read the committed comment on %s: %v", issue, err)
+	}
+	answer := decodeBody[writeRecipientFields](t, response).Recipients
+	if answer == nil || !slices.Contains(answer.EventIDs, event) {
+		t.Fatalf("no write audience for committed event %d: %s", event, response.Body.String())
+	}
+	if len(answer.Items) != 1 || answer.Items[0].Kind != "session" || answer.Items[0].ID != recipient || !answer.Known {
+		t.Errorf("write audience for the ordinary issue's comment: %+v; want only %s, known", answer, recipient)
 	}
 }

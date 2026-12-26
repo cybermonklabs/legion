@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -32,6 +33,7 @@ import (
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
@@ -70,6 +72,9 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 	}
 	parent := create("ALPHA", "Parent issue", "")
 	nextParent := create("ALPHA", "Another parent issue", "")
+	for _, issue := range []string{parent, nextParent} {
+		call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"labels_add":["legion"]}`, http.StatusOK)
+	}
 	child := create("PRIV", "Child issue", parent)
 	if result, err := database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil || result.RowsAffected() != 1 {
 		t.Fatalf("make the child's project private in Dispatch: %v (%v)", result, err)
@@ -101,7 +106,7 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			call(t, http.MethodPatch, "/api/v1/issues/"+child, row.write, http.StatusOK)
 			seen := make(map[string]string, len(row.want))
-			published := make(map[string]int64, len(row.want))
+			published := make(map[string]struct{}, len(row.want))
 			for len(seen) < len(row.want) {
 				frame := testwait.Receive(t, "an authorized child event", allowed.frames)
 				var event struct {
@@ -123,13 +128,20 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 						frame.item.Payload, row.want, child, row.status)
 				}
 				seen[event.IssueKey] = frame.item.EventID
-				published[frame.item.EventID] = event.ID
-			}
-			for _, id := range published {
-				testwait.Until(t, fmt.Sprintf("outbox publication of event %d on all subjects", id), func() (bool, bool) {
-					done := publishedEventAt(t, database, id) != nil
-					return done, done
+				topic := "notifications.dispatch.issue.ALPHA." + event.IssueKey + "." + row.want[event.IssueKey]
+				testwait.Until(t, fmt.Sprintf("outbox receipt of event %d on the subscribed subject", event.ID), func() (bool, bool) {
+					var received, unsettled bool
+					if err := database.Pool.QueryRow(t.Context(), `
+						select $2 = any(published_destinations), published_at is null from events where id = $1
+					`, event.ID, topic).Scan(&received, &unsettled); err != nil {
+						t.Fatalf("read publication of event %d to %s: %v", event.ID, topic, err)
+					}
+					if received && !unsettled {
+						t.Fatalf("event %d settled even though its Legion parent has no architect", event.ID)
+					}
+					return received, received
 				})
+				published[frame.item.EventID] = struct{}{}
 			}
 			marker, _ := rig.storeEvent(t, markerSubject)
 			for {
@@ -270,6 +282,494 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 	}
 	if !seen {
 		t.Fatal("the one-project subscriber did not receive the visible issue's event")
+	}
+}
+
+const architectSpec = "The plan holds one passage to remark on.\n"
+
+type architectRig struct {
+	listener  *privateRig
+	database  *dispatchstore.Store
+	dispatch  http.Handler
+	documents *docs.Service
+}
+
+type architectIssue struct {
+	Key               string `json:"key"`
+	PrimaryArtifactID string `json:"primary_artifact_id"`
+}
+
+type architectSession struct {
+	id      string
+	standIn *sessionStandIn
+}
+
+type committedFact struct {
+	id               int64
+	issue, eventType string
+	createdAt        time.Time
+}
+
+type deliveredFact struct {
+	ID        int64           `json:"id"`
+	Type      string          `json:"type"`
+	CreatedAt time.Time       `json:"created_at"`
+	Payload   json.RawMessage `json:"payload"`
+	issuedAt  int64
+}
+
+type childFactPayload struct {
+	ChildKey string `json:"child_key"`
+	To       string `json:"to"`
+}
+
+func newArchitectRig(t *testing.T, projects ...string) *architectRig {
+	t.Helper()
+	rig := &architectRig{listener: newPrivateRig(t), database: migratedDispatchDatabase(t)}
+	dispatch, broker, background := dispatchMux(t, rig.database, "", nil, nil, func(input *dispatchapi.DepsInput) {
+		rig.documents = input.Docs.(*docs.Service)
+	})
+	rig.dispatch = dispatch
+	for _, project := range projects {
+		rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}, http.StatusCreated)
+	}
+	runOutboxThrough(t, rig.listener.harness, rig.database, broker, rig.listener.harness.client, background.RelayIntent)
+	return rig
+}
+
+func (rig *architectRig) asPerson(t *testing.T, method, target string, body any, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	rig.dispatch.ServeHTTP(recorder, dispatchRequest(t, method, target, body, rigUserHeader, rigHuman))
+	requireStatus(t, recorder, status, method+" "+target)
+	return recorder
+}
+
+func (rig *architectRig) newIssue(t *testing.T, project, title string, fields map[string]any) architectIssue {
+	t.Helper()
+	body := map[string]any{"project": project, "title": title, "force": true}
+	for name, value := range fields {
+		body[name] = value
+	}
+	created := decodeRigBody[architectIssue](t, rig.asPerson(t, http.MethodPost, "/api/v1/issues", body, http.StatusCreated))
+	if created.Key == "" {
+		t.Fatalf("the creation of %q answered no issue key", title)
+	}
+	return created
+}
+
+func architectOf(session string) map[string]any {
+	return map[string]any{"role": "architect", "session": session}
+}
+
+func (rig *architectRig) publishRoleHolders(t *testing.T, issue string, holders ...map[string]any) {
+	t.Helper()
+	project, _, _ := strings.Cut(issue, "-")
+	recorder := httptest.NewRecorder()
+	rig.dispatch.ServeHTTP(recorder, dispatchRequest(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", map[string]any{
+		"holders": append([]map[string]any{}, holders...),
+		"actor":   map[string]any{"kind": "session", "id": ciphertoken.LegionDaemonSessionPrefix + project},
+	}, "Authorization", "Bearer "+rigAgentToken))
+	requireStatus(t, recorder, http.StatusOK, "the Legion daemon's publication of the role holders of "+issue)
+}
+
+func (rig *architectRig) agentSession(t *testing.T, id, token string) architectSession {
+	t.Helper()
+	standIn := startSessionStandIn(t, rig.listener.url, id, answerDone)
+	requireStatus(t, rig.listener.subscribe(t, token, id), http.StatusOK, "the registration of "+id+", which follows no topic")
+	return architectSession{id: id, standIn: standIn}
+}
+
+func (rig *architectRig) personComments(t *testing.T, issue, body string) {
+	t.Helper()
+	rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": body, "anchor": map[string]any{"artifact": "spec", "quote": "one passage"},
+	}, http.StatusCreated)
+}
+
+func (rig *architectRig) personEditsAndTheQuietEnds(t *testing.T, issue architectIssue) {
+	t.Helper()
+	if issue.PrimaryArtifactID == "" {
+		t.Fatalf("the creation of %s answered no primary document", issue.Key)
+	}
+	rig.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops":     []map[string]string{{"op": "replace", "find": "one passage", "with": "one reworded passage"}},
+		"summary": "Reword the passage",
+	}, http.StatusOK)
+	tag, err := rig.database.Pool.Exec(t.Context(), `
+		update document_edit_notices set due_at = now() - interval '1 second'
+		where artifact_id = $1 and due_at is not null`, issue.PrimaryArtifactID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("end the quiet window of the person's edit of %s's document: %v (%d notices with a due time, want 1)",
+			issue.Key, err, tag.RowsAffected())
+	}
+	leases := dispatchstoretest.Leases(t, rig.database.Pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		rig.documents.RunEditNotices(ctx, leases, nil)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the edit notice sweep to stop", stopped)
+	})
+	testwait.Until(t, "the edit notice sweep to append the person's artifact.human_edited on "+issue.Key, func() (int, bool) {
+		var sent int
+		if err := rig.database.Pool.QueryRow(t.Context(),
+			`select count(*) from events where issue_key = $1 and type = 'artifact.human_edited'`, issue.Key).Scan(&sent); err != nil {
+			t.Fatalf("count the edit notices of %s: %v", issue.Key, err)
+		}
+		return sent, sent > 0
+	})
+}
+
+func (rig *architectRig) lastEventID(t *testing.T) int64 {
+	t.Helper()
+	var last int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&last); err != nil {
+		t.Fatalf("read the last event id: %v", err)
+	}
+	return last
+}
+
+func (rig *architectRig) committedFact(t *testing.T, issue, eventType, child string, after int64) committedFact {
+	t.Helper()
+	fact := committedFact{issue: issue, eventType: eventType}
+	var count int
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select count(*), coalesce(min(id), 0) from events
+		where id > $1 and issue_key = $2 and type = $3 and ($4::text = '' or payload->>'child_key' = $4::text)
+	`, after, issue, eventType, child).Scan(&count, &fact.id); err != nil {
+		t.Fatalf("read the %s events of %s after event %d: %v", eventType, issue, after, err)
+	}
+	if count != 1 {
+		t.Fatalf("Dispatch committed %d %s events on %s after event %d naming child %q, want the one the write made", count, eventType, issue, after, child)
+	}
+	if err := rig.database.Pool.QueryRow(t.Context(), `select created_at from events where id = $1`, fact.id).Scan(&fact.createdAt); err != nil {
+		t.Fatalf("read the time of event %d: %v", fact.id, err)
+	}
+	return fact
+}
+
+func (rig *architectRig) awaitPublished(t *testing.T, fact committedFact) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("Dispatch's outbox to publish %s event %d on %s", fact.eventType, fact.id, fact.issue), func() (bool, bool) {
+		done := publishedEventAt(t, rig.database, fact.id) != nil
+		return done, done
+	})
+}
+
+func (rig *architectRig) framesBeforeMarker(t *testing.T, session architectSession) []relayedFrame {
+	t.Helper()
+	marker, _ := rig.listener.storeEvent(t, contracts.LegacyAgentSubject(session.id))
+	var frames []relayedFrame
+	for {
+		frame := testwait.Receive(t, "the marker stored on "+session.id+"'s own subject to reach its stand-in", session.standIn.frames)
+		if frame.item.EventID == marker.EventID {
+			return frames
+		}
+		frames = append(frames, frame)
+	}
+}
+
+func factCopies(t *testing.T, frames []relayedFrame, fact committedFact) []deliveredFact {
+	t.Helper()
+	var copies []deliveredFact
+	for _, frame := range frames {
+		if frame.item.Source != "dispatch" {
+			continue
+		}
+		var delivered deliveredFact
+		if json.Unmarshal([]byte(frame.item.Payload), &delivered) != nil {
+			continue
+		}
+		if delivered.ID == fact.id {
+			delivered.issuedAt = frame.item.IssuedAt
+			copies = append(copies, delivered)
+		}
+	}
+	return copies
+}
+
+func (rig *architectRig) requireOneFactCopy(t *testing.T, session architectSession, fact committedFact) (deliveredFact, bool) {
+	t.Helper()
+	copies := factCopies(t, rig.framesBeforeMarker(t, session), fact)
+	if len(copies) != 1 {
+		t.Errorf("%s received %d copies of %s event %d on %s before a marker stored on its own subject after the outbox published the event, want exactly one",
+			session.id, len(copies), fact.eventType, fact.id, fact.issue)
+		return deliveredFact{}, false
+	}
+	delivered := copies[0]
+	if delivered.Type != fact.eventType || !delivered.CreatedAt.Equal(fact.createdAt) || delivered.issuedAt != fact.createdAt.UnixMilli() {
+		t.Errorf("%s received event %d as type %q created %s and issued at %d, want the committed %s created %s",
+			session.id, fact.id, delivered.Type, delivered.CreatedAt, delivered.issuedAt, fact.eventType, fact.createdAt)
+	}
+	return delivered, true
+}
+
+func (rig *architectRig) requireNoFactCopy(t *testing.T, session architectSession, facts ...committedFact) {
+	t.Helper()
+	frames := rig.framesBeforeMarker(t, session)
+	for _, fact := range facts {
+		if copies := factCopies(t, frames, fact); len(copies) != 0 {
+			t.Errorf("%s received %d copies of %s event %d on %s, want none", session.id, len(copies), fact.eventType, fact.id, fact.issue)
+		}
+	}
+}
+
+func requireChildFact(t *testing.T, delivered deliveredFact, child, to string) {
+	t.Helper()
+	var payload childFactPayload
+	if err := json.Unmarshal(delivered.Payload, &payload); err != nil {
+		t.Fatalf("decode the payload of event %d: %v", delivered.ID, err)
+	}
+	if payload.ChildKey != child || payload.To != to {
+		t.Errorf("event %d names child %q with status %q, want %s with status %q", delivered.ID, payload.ChildKey, payload.To, child, to)
+	}
+}
+
+func TestDispatchSendsAPersonsDocumentWorkToTheIssuesOwnArchitect(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, eventType string
+		write           func(t *testing.T, rig *architectRig, issue architectIssue)
+	}{
+		{"a comment on the primary document", "comment.created", func(t *testing.T, rig *architectRig, issue architectIssue) {
+			rig.personComments(t, issue.Key, "Why does the plan hold this passage?")
+		}},
+		{"an edit of the issue's document", "artifact.human_edited", func(t *testing.T, rig *architectRig, issue architectIssue) {
+			rig.personEditsAndTheQuietEnds(t, issue)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newArchitectRig(t, "ALPHA")
+			parent := rig.newIssue(t, "ALPHA", "Parent of the documented issue", nil)
+			issue := rig.newIssue(t, "ALPHA", "Issue whose document a person works on", map[string]any{"parent": parent.Key, "spec": architectSpec})
+			const issueArchitect, parentArchitect = "ses_issue_architect", "ses_parent_architect"
+			rig.publishRoleHolders(t, parent.Key, architectOf(parentArchitect))
+			rig.publishRoleHolders(t, issue.Key, architectOf(issueArchitect))
+			own := rig.agentSession(t, issueArchitect, rig.listener.personToken(issueArchitect, "ALPHA"))
+			above := rig.agentSession(t, parentArchitect, rig.listener.personToken(parentArchitect, "ALPHA"))
+
+			from := rig.lastEventID(t)
+			row.write(t, rig, issue)
+			fact := rig.committedFact(t, issue.Key, row.eventType, "", from)
+			rig.awaitPublished(t, fact)
+			rig.requireOneFactCopy(t, own, fact)
+			rig.requireNoFactCopy(t, above, fact)
+		})
+	}
+}
+
+func TestDispatchSendsAReplyOnASecondaryDocumentToItsIssuesArchitect(t *testing.T) {
+	t.Parallel()
+	rig := newArchitectRig(t, "ALPHA")
+	issue := rig.newIssue(t, "ALPHA", "Issue with a secondary document", nil)
+	if rows, err := rig.database.Pool.Exec(t.Context(), `
+		update artifacts set is_primary = false where id = $1::uuid and issue_key = $2 and is_primary
+	`, issue.PrimaryArtifactID, issue.Key); err != nil || rows.RowsAffected() != 1 {
+		t.Fatalf("remove the primary designation on %s: %v (%d rows)", issue.Key, err, rows.RowsAffected())
+	}
+	upload := decodeRigBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "notes.md", "content": "# Notes\n\nPlease check one passage.\n",
+	}, http.StatusCreated))
+	if upload.Artifact.ID == "" || upload.Artifact.Primary || upload.Artifact.CreatedBy.Kind != "user" {
+		t.Fatalf("wanted an issue with only a human-authored secondary document, got issue %+v and document %+v", issue, upload.Artifact)
+	}
+	const architect = "ses_issue_architect"
+	rig.publishRoleHolders(t, issue.Key, architectOf(architect))
+	recipient := rig.agentSession(t, architect, rig.listener.personToken(architect, "ALPHA"))
+	endpoint := "/api/v1/issues/" + issue.Key + "/comments"
+	thread := decodeRigBody[model.Comment](t, rig.asPerson(t, http.MethodPost, endpoint, map[string]any{
+		"body":   "Can this passage change?",
+		"anchor": map[string]any{"artifact": upload.Artifact.ID, "quote": "one passage"},
+	}, http.StatusCreated))
+	if thread.ID == "" {
+		t.Fatal("the document comment returned no thread ID")
+	}
+	from := rig.lastEventID(t)
+	rig.asPerson(t, http.MethodPost, endpoint, map[string]any{
+		"body": "Please change that passage.", "reply_to": thread.ID,
+	}, http.StatusCreated)
+	fact := rig.committedFact(t, issue.Key, "comment.created", "", from)
+	rig.awaitPublished(t, fact)
+	rig.requireOneFactCopy(t, recipient, fact)
+
+	unanchored := decodeRigBody[model.Comment](t, rig.asPerson(t, http.MethodPost, endpoint, map[string]any{
+		"body": "Unrelated issue conversation.",
+	}, http.StatusCreated))
+	if unanchored.ID == "" {
+		t.Fatal("the unanchored comment returned no thread ID")
+	}
+	from = rig.lastEventID(t)
+	rig.asPerson(t, http.MethodPost, endpoint, map[string]any{
+		"body": "An unanchored reply.", "reply_to": unanchored.ID,
+	}, http.StatusCreated)
+	unanchoredFact := rig.committedFact(t, issue.Key, "comment.created", "", from)
+	rig.awaitPublished(t, unanchoredFact)
+	rig.requireNoFactCopy(t, recipient, unanchoredFact)
+}
+
+func TestDispatchSendsAChildsFactToTheParentsArchitectNotTheChilds(t *testing.T) {
+	t.Parallel()
+	rig := newArchitectRig(t, "ALPHA")
+	parent := rig.newIssue(t, "ALPHA", "Parent that owns the remedy", nil).Key
+	child := rig.newIssue(t, "ALPHA", "Child whose state changes", map[string]any{"parent": parent}).Key
+	const parentArchitect, childArchitect = "ses_parent_architect", "ses_child_architect"
+	rig.publishRoleHolders(t, parent, architectOf(parentArchitect))
+	rig.publishRoleHolders(t, child, architectOf(childArchitect))
+	above := rig.agentSession(t, parentArchitect, rig.listener.personToken(parentArchitect, "ALPHA"))
+	own := rig.agentSession(t, childArchitect, rig.listener.personToken(childArchitect, "ALPHA"))
+
+	for _, row := range []struct {
+		name, eventType, to string
+		write               map[string]any
+	}{
+		{"status", "child.status", "in_progress", map[string]any{"status": "in_progress"}},
+		{"unlink", "child.removed", "", map[string]any{"parent": nil}},
+		{"link", "child.added", "", map[string]any{"parent": parent}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			from := rig.lastEventID(t)
+			rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, row.write, http.StatusOK)
+			fact := rig.committedFact(t, parent, row.eventType, child, from)
+			rig.awaitPublished(t, fact)
+			if delivered, ok := rig.requireOneFactCopy(t, above, fact); ok {
+				requireChildFact(t, delivered, child, row.to)
+			}
+			rig.requireNoFactCopy(t, own, fact)
+		})
+	}
+}
+
+func TestAnOrdinaryIssueCommentSettlesWithoutAnArchitect(t *testing.T) {
+	t.Parallel()
+	rig := newArchitectRig(t, "ALPHA", "OTHER")
+	parent := rig.newIssue(t, "OTHER", "Legion issue in another project", map[string]any{"labels": []string{"legion"}}).Key
+	issue := rig.newIssue(t, "ALPHA", "Issue not handed to Legion", map[string]any{"parent": parent, "spec": architectSpec}).Key
+	from := rig.lastEventID(t)
+	rig.personComments(t, issue, "Please check this wording.")
+	comment := rig.committedFact(t, issue, "comment.created", "", from)
+	rig.awaitPublished(t, comment)
+}
+
+func TestDispatchHoldsAVacantIssuesFactForItsNextArchitectNotANearbyOne(t *testing.T) {
+	t.Parallel()
+	rig := newArchitectRig(t, "ALPHA")
+	parent := rig.newIssue(t, "ALPHA", "Legion parent with an architect", map[string]any{"labels": []string{"LeGiOn"}}).Key
+	issue := rig.newIssue(t, "ALPHA", "Issue with no architect yet", map[string]any{
+		"parent": parent, "spec": architectSpec,
+	}).Key
+	var labels []string
+	var holders int
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select i.labels, (select count(*) from issue_role_session_holders h where h.issue_key = i.key)
+		from issues i where i.key = $1
+	`, issue).Scan(&labels, &holders); err != nil || len(labels) != 0 || holders != 0 {
+		t.Fatalf("want an unlabelled child with no published holder: labels=%v holders=%d: %v", labels, holders, err)
+	}
+	const parentArchitect, successor, observer = "ses_parent_architect", "ses_successor_architect", "ses_owner_topic_observer"
+	rig.publishRoleHolders(t, parent, architectOf(parentArchitect))
+	above := rig.agentSession(t, parentArchitect, rig.listener.personToken(parentArchitect, "ALPHA"))
+	next := rig.agentSession(t, successor, rig.listener.personToken(successor, "ALPHA"))
+	watching := startSessionStandIn(t, rig.listener.url, observer, answerDone)
+	requireStatus(t, rig.listener.subscribe(t, rig.listener.personToken(observer, "ALPHA"), observer,
+		contracts.DispatchIssueSubject("ALPHA", issue, "comment.created")), http.StatusOK, "the owner topic observer's registration")
+
+	from := rig.lastEventID(t)
+	rig.personComments(t, issue, "Who answers for this passage?")
+	held := rig.committedFact(t, issue, "comment.created", "", from)
+	for {
+		frame := testwait.Receive(t, "the owner topic's copy of the comment made while the issue had no architect", watching.frames)
+		if len(factCopies(t, []relayedFrame{frame}, held)) > 0 {
+			break
+		}
+	}
+	rig.requireNoFactCopy(t, next, held)
+
+	rig.publishRoleHolders(t, issue, architectOf(successor))
+	rig.awaitPublished(t, held)
+	rig.requireOneFactCopy(t, next, held)
+
+	rig.publishRoleHolders(t, issue, architectOf(successor), map[string]any{"role": "planner", "session": "ses_issue_planner"})
+	from = rig.lastEventID(t)
+	rig.personComments(t, issue, "And who answers for it now?")
+	later := rig.committedFact(t, issue, "comment.created", "", from)
+	rig.awaitPublished(t, later)
+	frames := rig.framesBeforeMarker(t, next)
+	if copies := factCopies(t, frames, held); len(copies) != 0 {
+		t.Errorf("%s received the held comment event %d again after the next publication: %d copies", successor, held.id, len(copies))
+	}
+	if copies := factCopies(t, frames, later); len(copies) != 1 {
+		t.Errorf("%s received %d copies of the later comment event %d, want one", successor, len(copies), later.id)
+	}
+	rig.requireNoFactCopy(t, above, held, later)
+}
+
+func TestDispatchSkipsAnUnprovenArchitectWhileTheProjectRequiresProof(t *testing.T) {
+	t.Parallel()
+	rig := newArchitectRig(t, "ALPHA")
+	issue := rig.newIssue(t, "ALPHA", "Issue in a project that requires proof", map[string]any{"spec": architectSpec}).Key
+	const unproven, proven = "ses_unproven_architect", "ses_proven_architect"
+	rig.publishRoleHolders(t, issue, map[string]any{
+		"role": "architect", "session": unproven, "claim": legionclaim.RoleToken("alpha", issue, "architect"), "works_step": true,
+	})
+	if tag, err := rig.database.Pool.Exec(t.Context(), `update projects set proven_sessions = true where key = 'ALPHA'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("require proven sessions in ALPHA: %v (%d rows)", err, tag.RowsAffected())
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into issue_role_session_holders (issue_key, role, session, daemon_proven)
+		values ($1, 'architect', $2, true)
+	`, issue, proven); err != nil {
+		t.Fatalf("record the daemon's proven publication of %s: %v", proven, err)
+	}
+	skipped := rig.agentSession(t, unproven, rig.listener.personToken(unproven, "ALPHA"))
+	eligible := rig.agentSession(t, proven, rig.listener.personToken(proven, "ALPHA"))
+
+	from := rig.lastEventID(t)
+	rig.personComments(t, issue, "Which architect answers for this passage?")
+	fact := rig.committedFact(t, issue, "comment.created", "", from)
+	rig.awaitPublished(t, fact)
+	rig.requireOneFactCopy(t, eligible, fact)
+	rig.requireNoFactCopy(t, skipped, fact)
+}
+
+func TestAParentArchitectHearsAPrivateChildOnlyWhenItsTokenNamesTheChildsProject(t *testing.T) {
+	t.Parallel()
+	rig := newArchitectRig(t, "ALPHA", "PRIV")
+	limitedParent := rig.newIssue(t, "ALPHA", "Parent whose architect names one project", nil).Key
+	allowedParent := rig.newIssue(t, "ALPHA", "Parent whose architect names both projects", nil).Key
+	limitedChild := rig.newIssue(t, "PRIV", "Private child of the first parent", map[string]any{"parent": limitedParent}).Key
+	allowedChild := rig.newIssue(t, "PRIV", "Private child of the second parent", map[string]any{"parent": allowedParent}).Key
+	if result, err := rig.database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("make the children's project private in Dispatch: %v (%v)", result, err)
+	}
+	rig.listener.makePrivate(t, "PRIV")
+	rig.publishRoleHolders(t, limitedParent, architectOf(privIntruder))
+	rig.publishRoleHolders(t, allowedParent, architectOf(privOwner))
+	limited := rig.agentSession(t, privIntruder, rig.listener.namedToken(privIntruder, "ALPHA"))
+	allowed := rig.agentSession(t, privOwner, rig.listener.personToken(privOwner, "ALPHA", "PRIV"))
+
+	from := rig.lastEventID(t)
+	for _, child := range []string{limitedChild, allowedChild} {
+		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}, http.StatusOK)
+	}
+	hidden := rig.committedFact(t, limitedParent, "child.status", limitedChild, from)
+	shown := rig.committedFact(t, allowedParent, "child.status", allowedChild, from)
+	rig.awaitPublished(t, hidden)
+	rig.awaitPublished(t, shown)
+
+	if delivered, ok := rig.requireOneFactCopy(t, allowed, shown); ok {
+		requireChildFact(t, delivered, allowedChild, "in_progress")
+	}
+	for _, frame := range rig.framesBeforeMarker(t, limited) {
+		if len(factCopies(t, []relayedFrame{frame}, hidden)) > 0 || strings.Contains(frame.item.Payload, limitedChild) {
+			t.Errorf("the architect whose token names ALPHA alone received private child data: %s", frame.item.Payload)
+		}
 	}
 }
 

@@ -768,6 +768,9 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 	if event.incomplete {
 		owed = append(owed, model.OwedAnySession)
 	}
+	if event.awaitingArchitect {
+		owed = append(owed, model.OwedIssueArchitect)
+	}
 	for _, dest := range event.destinationsOf {
 		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
 			continue
@@ -792,6 +795,9 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if !slices.Contains(owed, key) {
 			owed = append(owed, key)
 		}
+	}
+	if event.architectOnly && len(owed) != 0 {
+		return []string{model.OwedIssueArchitect}
 	}
 	return owed
 }
@@ -901,6 +907,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		if (event.mentionPending || waits) && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
 			result.delay = new(mentionPendingDelay)
 		}
+		return result
+	case event.awaitingArchitect:
+		result.state = blocked
 		return result
 	}
 	result.state = published
@@ -1271,6 +1280,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
+		event.awaitingArchitect = to.awaitingArchitect
 		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
@@ -1283,13 +1293,14 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 // attempt or keep a fallback copy. Each subject is selected once, excluding copies already
 // owned by the fallback pass.
 type destinations struct {
-	list           []destination
-	seen           map[string]struct{}
-	actions        []mentionAction
-	delivered      map[string]struct{}
-	mentions       mentionDeliveries
-	mentionPending bool
-	directRefusals map[string]struct{}
+	list              []destination
+	seen              map[string]struct{}
+	actions           []mentionAction
+	delivered         map[string]struct{}
+	mentions          mentionDeliveries
+	mentionPending    bool
+	awaitingArchitect bool
+	directRefusals    map[string]struct{}
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
 	// non-intent copies of the comment go on their chain behind the intent and decide
@@ -1525,7 +1536,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		}
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
-	if _, collecting := look.(*wanted); !collecting {
+	if _, collecting := look.(*wanted); !collecting && !item.architectOnly {
 		for _, subject := range ownerSubjects(event, item.item) {
 			d.add(subject, "publish owner topic", subject)
 		}
@@ -1546,6 +1557,9 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			intent:  &intentCopy,
 		})
 	}
+	if item.architectOnly {
+		return d, addIssueArchitect(item, look, d)
+	}
 	if event.Notify && !targeted {
 		if d.hasIntents || !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
@@ -1565,7 +1579,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	return d, nil
+	return d, addIssueArchitect(item, look, d)
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route
@@ -1879,26 +1893,6 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 // never learn of the human's reply, resolution, reopening, edit or delete, and the agent that
 // wrote a document never learns of a new comment on it or of a person's edit to it.
 //
-// A reply (reply_to set), its edit and its delete reach every session that wrote a comment in
-// the thread, its root and each reply, or follows it, and has not left it, and, where the claim
-// below does not leave them out, every
-// session the thread's document credits, which the batch reads for all its replies in one query
-// (loadLookups, loadCommentRecipients); when that query failed, its error ends the event's
-// destinations here. A new comment on a document (no reply_to and no ask_id), its edit and its
-// delete reach every session that document credits under that same claim
-// (loadDocumentSessionAuthors, whose failed query ends the event's destinations here too); a new
-// comment on an issue's conversation names no document and reaches no author. A message reply
-// (in_reply_to set), its edit and its delete reach the session that wrote the message it
-// answers. A resolution or a reopening reaches the thread root's author only, and not one that
-// left the thread (loadRootCommentAuthors), so the reopening a reply makes tells no new session
-// twice.
-// artifact.human_edited, which the notice sweep appends once a person's quiet window on a document
-// ends (docs.sendEditNotice), reaches every session the document its payload's artifact_id names
-// credits, read the same way. Ask threads are not walked here: their asker and repliers are the
-// ask's followers (addFollowerRoutes). The event's own actor is skipped (recipientFilter), and a
-// session whose own mention of the comment delivers it is left to that mention
-// (destinations.addSession, the mention rule); an author whose mention failed is added instead.
-//
 // A session the read names as a credit of a document alone is left out where a person's comment,
 // its edit or its delete is on an issue a session claims: the credits of a document are
 // not a second reason to deliver what the claimant already hears on its own topic. The conditions
@@ -2068,12 +2062,18 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			if err != nil {
 				return err
 			}
-			author, found, err := look.rootCommentAuthor(commentID)
+			root, err := look.rootComment(commentID)
 			if err != nil {
 				return err
 			}
-			if found && author.Kind == "session" && leave.keeps(author.ID) {
-				consider(author.ID)
+			if root.author != nil {
+				author, _, err := decodeAuthor(root.author, "comment", commentID)
+				if err != nil {
+					return err
+				}
+				if author.Kind == "session" && leave.keeps(author.ID) {
+					consider(author.ID)
+				}
 			}
 		}
 	case "message.created", "message.answered", "message.edited", "message.deleted":

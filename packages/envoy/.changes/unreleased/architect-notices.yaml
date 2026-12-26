@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch sends issue document work and parent-owned child updates to the responsible architect. If that role is vacant, Dispatch keeps the fact for its next holder.
+time: 2026-12-25T07:45:03Z
+custom:
+  Issue: INFRA-9487
