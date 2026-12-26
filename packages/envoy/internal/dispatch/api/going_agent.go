@@ -545,6 +545,11 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	if refusal := goingRunID(req.Run, req.LeaseToken); refusal != nil {
 		return agentwire.EndAnswer{}, refusal
 	}
+	if a.private != nil {
+		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
+			return agentwire.EndAnswer{}, refusal
+		}
+	}
 	if req.State == agentwire.StateWaiting {
 		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken)
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
@@ -555,11 +560,6 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	for _, offer := range req.Offers {
 		if offer != agentwire.OfferContinue {
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
-		}
-	}
-	if a.private != nil {
-		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
-			return agentwire.EndAnswer{}, refusal
 		}
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
