@@ -1,0 +1,53 @@
+package full_test; import __legionrectest "github.com/sjawhar/legion/tools/reusego/rechook/rectest"
+
+import (
+	"testing"
+
+	"example.com/legion/full"
+)
+
+func TestHelperRegisters(t *testing.T) {__legionrectest.Start(__legionRec_full, t); __legionRec_full.F(0); 
+	cases(t, "a", "b")
+}
+
+func cases(t *testing.T, names ...string) {__legionRec_full.F(1); 
+	t.Helper()
+	for _, name := range names {
+		__legionrectest.Run(__legionRec_full, t, name, func(t *testing.T) {
+			if got := full.New(1).Value(); got != 1 {
+				t.Fatalf("Value = %d, want 1", got)
+			}
+		})
+	}
+}
+
+type suite struct {
+	t *testing.T
+}
+
+func (s suite) Run(name string, f func(t *testing.T)) bool {__legionRec_full.F(2); 
+	return __legionrectest.Run(__legionRec_full, s.t, name, f)
+}
+
+type runner interface {
+	Run(name string, f func(t *testing.T)) bool
+}
+
+func TestThroughAnInterface(t *testing.T) {__legionrectest.Start(__legionRec_full, t); __legionRec_full.F(3); 
+	var r runner = suite{t: t}
+	r.Run("interface", func(t *testing.T) {})
+}
+
+func TestTheMethodValue(t *testing.T) {__legionrectest.Start(__legionRec_full, t); __legionRec_full.F(4); 
+	run := t.Run
+	run("value", func(t *testing.T) {})
+}
+
+func TestAcrossLines(t *testing.T) {__legionrectest.Start(__legionRec_full, t); __legionRec_full.F(5); 
+	__legionrectest.Run(__legionRec_full, t, 
+"across", func(t *testing.T) {})
+}
+
+func TestFromAnotherPackage(t *testing.T) {__legionrectest.Start(__legionRec_full, t); __legionRec_full.F(6); 
+	full.Suite{}.Run("elsewhere", func(t *testing.T) {})
+}

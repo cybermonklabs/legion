@@ -1,0 +1,243 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+var update = flag.Bool("update", false, "write what the rewriter produces for the fixture to testdata/full/want")
+
+const fixturePath = "example.com/legion/full"
+
+func fixtureSources(t *testing.T) []string {
+	t.Helper()
+	sources, err := filepath.Glob(filepath.Join("testdata", "full", "src", "*.go"))
+	if err != nil || len(sources) == 0 {
+		t.Fatalf("the fixture sources are missing: %v", err)
+	}
+	slices.Sort(sources)
+	return sources
+}
+
+func rewritten(t *testing.T, o Options) map[string][]byte {
+	t.Helper()
+	o.Out = t.TempDir()
+	if err := Rewrite(o); err != nil {
+		t.Fatalf("Rewrite: %v", err)
+	}
+	entries, err := os.ReadDir(o.Out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(o.Out, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[entry.Name()] = data
+	}
+	return out
+}
+
+func TestTheFixtureIsRewrittenToWhatTestdataHolds(t *testing.T) {
+	out := rewritten(t, Options{ImportPath: fixturePath, Var: "full", External: true, Files: fixtureSources(t)})
+	for name, data := range out {
+		want := filepath.Join("testdata", "full", "want", name+".want")
+		if *update {
+			if err := os.WriteFile(want, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		held, err := os.ReadFile(want)
+		if err != nil {
+			t.Fatalf("%v (go test ./reusego/rewrite -run %s -update writes it)", err, t.Name())
+		}
+		if !bytes.Equal(data, held) {
+			t.Errorf("%s differs from %s (go test ./reusego/rewrite -run %s -update writes it):\ngot:\n%s\nwant:\n%s", name, want, t.Name(), data, held)
+		}
+	}
+	held, err := filepath.Glob(filepath.Join("testdata", "full", "want", "*.want"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != len(out) {
+		t.Errorf("the rewrite wrote %d files and testdata/full/want holds %d", len(out), len(held))
+	}
+}
+
+func TestEveryRewrittenLineKeepsItsNumber(t *testing.T) {
+	out := rewritten(t, Options{ImportPath: fixturePath, Var: "full", External: true, Files: fixtureSources(t)})
+	for _, source := range fixtureSources(t) {
+		src, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Base(source)
+		if got, want := bytes.Count(out[name], []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
+			t.Errorf("%s holds %d lines, and its rewrite holds %d", name, want, got)
+		}
+	}
+}
+
+func TestTheRewriteOfOneInputIsAlwaysTheSameBytes(t *testing.T) {
+	o := Options{ImportPath: fixturePath, Var: "full", External: true, Files: fixtureSources(t)}
+	first, second := rewritten(t, o), rewritten(t, o)
+	for name, data := range first {
+		if !bytes.Equal(data, second[name]) {
+			t.Errorf("two runs wrote %s differently", name)
+		}
+	}
+}
+
+func TestTheCgoFileIsCopiedAsItIs(t *testing.T) {
+	out := rewritten(t, Options{ImportPath: fixturePath, Var: "full", External: true, Files: fixtureSources(t)})
+	src, err := os.ReadFile(filepath.Join("testdata", "full", "src", "cgo.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out["cgo.go"], src) {
+		t.Errorf("cgo.go was rewritten:\n%s", out["cgo.go"])
+	}
+}
+
+func TestAFunctionNamedBlankIsLeftOutOfTheTable(t *testing.T) {
+	dir := t.TempDir()
+	source := write(t, dir, "a.go", "package p\n\nfunc _() {}\n\nfunc (T) _() {}\n\ntype T struct{}\n\nfunc F() {}\n")
+	out := rewritten(t, Options{ImportPath: "example.com/p", Var: "p", Files: []string{source}})
+	if got := string(out["legion_rec_p.go"]); strings.Contains(got, "._#") {
+		t.Errorf("a blank declaration is in the table, where it shares the identity of the file's blank variables:\n%s", got)
+	}
+	if got := string(out["a.go"]); strings.Count(got, ".F(") != 1 {
+		t.Errorf("a blank declaration marks itself:\n%s", got)
+	}
+	var report Report
+	if err := json.Unmarshal(out["legion_rec_p_report.json"], &report); err != nil {
+		t.Fatal(err)
+	}
+	blank := 0
+	for _, skip := range report.Skipped {
+		if skip.Reason == "blank" {
+			blank++
+		}
+	}
+	if blank != 2 {
+		t.Errorf("the report holds %d declarations skipped as blank, want 2: %+v", blank, report.Skipped)
+	}
+}
+
+func write(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func refused(t *testing.T, o Options) string {
+	t.Helper()
+	o.Out = t.TempDir()
+	err := Rewrite(o)
+	if err == nil {
+		t.Fatal("the run was not refused")
+	}
+	return err.Error()
+}
+
+func TestTwoSourcesOfOneBaseNameAreRefused(t *testing.T) {
+	dir := t.TempDir()
+	one := write(t, dir, "a.go", "package p\n")
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	two := write(t, filepath.Join(dir, "sub"), "a.go", "package p\n")
+	if got := refused(t, Options{ImportPath: "example.com/p", Var: "p", Files: []string{one, two}}); !strings.Contains(got, "both named a.go") {
+		t.Errorf("refusal = %q", got)
+	}
+}
+
+func TestAVarThatIsNoIdentifierIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	source := write(t, dir, "a.go", "package p\n\nfunc F() {}\n")
+	for _, suffix := range []string{"a b", "a-b", ""} {
+		if got := refused(t, Options{ImportPath: "example.com/p", Var: suffix, Files: []string{source}}); !strings.Contains(got, "Go identifier") {
+			t.Errorf("-var %q: refusal = %q", suffix, got)
+		}
+	}
+	if err := Rewrite(Options{ImportPath: "example.com/p", Var: "p", Out: t.TempDir(), Files: []string{source}}); err != nil {
+		t.Errorf("-var p: %v", err)
+	}
+}
+
+func TestAVarThatNamesAPlatformIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	source := write(t, dir, "a.go", "package p\n\nfunc F() {}\n")
+	for _, suffix := range []string{"linux", "arm64", "lib_windows"} {
+		got := refused(t, Options{ImportPath: "example.com/p", Var: suffix, Files: []string{source}})
+		if !strings.Contains(got, "build constraint") {
+			t.Errorf("-var %q: refusal = %q", suffix, got)
+		}
+	}
+	if err := Rewrite(Options{ImportPath: "example.com/p", Var: "lib_linuxish", Out: t.TempDir(), Files: []string{source}}); err != nil {
+		t.Errorf("-var lib_linuxish: %v", err)
+	}
+}
+
+func TestASourceNamedLikeAGeneratedFileIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	source := write(t, dir, "legion_rec_p.go", "package p\n")
+	if got := refused(t, Options{ImportPath: "example.com/p", Var: "p", Files: []string{source}}); !strings.Contains(got, "legion_rec_p.go") {
+		t.Errorf("refusal = %q", got)
+	}
+}
+
+func TestAPackageWithNoSourceOfItsOwnGetsItsClauseAlone(t *testing.T) {
+	dir := t.TempDir()
+	inside := write(t, dir, "a.go", "package p\n\nfunc F() {}\n")
+	outside := write(t, dir, "a_test.go", "package p_test\n\nfunc G() {}\n")
+
+	out := rewritten(t, Options{ImportPath: "example.com/p", Var: "p", External: true, Files: []string{inside}})
+	if got := string(out["legion_rec_p_x_test.go"]); got != "package p\n" {
+		t.Errorf("with no external source, legion_rec_p_x_test.go = %q", got)
+	}
+	if !strings.Contains(string(out["legion_rec_p.go"]), `"example.com/p"`) {
+		t.Errorf("legion_rec_p.go registers nothing:\n%s", out["legion_rec_p.go"])
+	}
+
+	out = rewritten(t, Options{ImportPath: "example.com/p", Var: "p", External: true, Files: []string{outside}})
+	if got := string(out["legion_rec_p.go"]); got != "package p\n" {
+		t.Errorf("with no source of its own, legion_rec_p.go = %q", got)
+	}
+	if !strings.Contains(string(out["legion_rec_p_x_test.go"]), `"example.com/p_test"`) {
+		t.Errorf("legion_rec_p_x_test.go registers nothing:\n%s", out["legion_rec_p_x_test.go"])
+	}
+
+	if got := refused(t, Options{ImportPath: "example.com/p", Var: "p", Files: []string{outside}}); !strings.Contains(got, "-external") {
+		t.Errorf("refusal = %q", got)
+	}
+}
+
+func TestTwoRunsOfOnePackageShareNothingButTheirPackageClause(t *testing.T) {
+	dir := t.TempDir()
+	library := write(t, dir, "a.go", "package p\n\nfunc F() {}\n")
+	test := write(t, dir, "a_test.go", "package p\n\nfunc G() {}\n")
+	first := rewritten(t, Options{ImportPath: "example.com/p", Var: "lib", Files: []string{library}})
+	second := rewritten(t, Options{ImportPath: "example.com/p", Var: "test", Files: []string{test}})
+	for name := range first {
+		if _, both := second[name]; both && name != "a.go" {
+			t.Errorf("both runs wrote %s", name)
+		}
+	}
+	if !strings.Contains(string(first["legion_rec_lib.go"]), "var __legionRec_lib ") ||
+		!strings.Contains(string(second["legion_rec_test.go"]), "var __legionRec_test ") {
+		t.Errorf("the registrations do not hold the names the runs were given:\n%s\n%s", first["legion_rec_lib.go"], second["legion_rec_test.go"])
+	}
+}
