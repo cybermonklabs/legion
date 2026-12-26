@@ -321,32 +321,49 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 	if err != nil {
 		return 0, 0, err
 	}
-	processed, started, err := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq))
-	if err != nil {
-		return len(page), started, err
-	}
+	processed, started, probeErr := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq))
 	next := c.after
-	if len(page) < scan && processed == len(page) {
+	if probeErr == nil && len(page) < scan && processed == len(page) {
 		through, next = 0, lossPosition{}
 	} else if processed > 0 {
 		r := page[processed-1]
 		next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
 	}
-	if next != c.after || through != c.through {
+	if (probeErr == nil || processed > 0) && (next != c.after || through != c.through) {
 		_, err = s.Pool.Exec(ctx, `insert into ci_loss_interior_scan
 			(stream_epoch,through_seq,after_raw,after_receipt,after_guid) values ($1,$2,$3,$4,$5)
 			on conflict (stream_epoch) do update set through_seq=excluded.through_seq,
 			after_raw=excluded.after_raw,after_receipt=excluded.after_receipt,after_guid=excluded.after_guid`,
 			c.epoch, through, next.raw, next.receipt, next.guid)
 	}
-	return len(page), started, err
+	return len(page), started, errors.Join(probeErr, err)
 }
 
 func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,
 	seen map[lanerepair.Object]bool, interiorThrough int64) (processed, started int, err error) {
-	for _, r := range page {
+	var proofs []bus.SequenceResult
+	var proofIndex []int
+	if interiorThrough != 0 {
+		var selected int
+		page, proofIndex, selected = selectInteriorReceipts(page, requests, seen, interiorThrough)
+		if selected != 0 {
+			targets := make([]bus.SequenceTarget, selected)
+			for i, r := range page {
+				if index := proofIndex[i]; index >= 0 {
+					targets[index] = bus.SequenceTarget{Sequence: uint64(r.rawSeq), ReceiptSequence: uint64(r.receiptSeq)}
+				}
+			}
+			proofs = s.Publisher.Bus.ReadSequencePresence(ctx, bus.SequenceBinding{Epoch: page[0].epoch}, targets)
+		}
+	}
+	for i, r := range page {
 		if ctx.Err() != nil || started == requests {
 			break
+		}
+		if interiorThrough != 0 && proofIndex[i] >= 0 {
+			if proof := proofs[proofIndex[i]]; proof.Presence == bus.SequenceUnknown {
+				return processed, started, proof.Err
+			}
 		}
 		if r.skippable {
 			if err := s.skipLossReceipt(ctx, r.receiptDebt); err != nil {
@@ -354,11 +371,13 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			}
 		} else if key := receiptObjectKey(r.object); !seen[key] {
 			if interiorThrough != 0 {
-				proven, err := s.proveInteriorReceipt(ctx, r.receiptDebt, interiorThrough)
-				if err != nil {
-					return processed, started, err
+				index := proofIndex[i]
+				if index < 0 {
+					processed++
+					continue
 				}
-				if !proven {
+				proof := proofs[index]
+				if proof.Presence == bus.SequencePresent {
 					processed++
 					continue
 				}
@@ -376,22 +395,26 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 	return processed, started, ctx.Err()
 }
 
-func (s *RepairStep) proveInteriorReceipt(ctx context.Context, d receiptDebt, through int64) (bool, error) {
-	if d.rawSeq <= 0 || d.receiptSeq <= d.rawSeq || d.receiptSeq > through {
-		return false, nil
+func selectInteriorReceipts(page []lossReceipt, requests int, seen map[lanerepair.Object]bool, through int64) ([]lossReceipt, []int, int) {
+	indexes := make([]int, len(page))
+	selected := make(map[lanerepair.Object]bool)
+	count := 0
+	for i, r := range page {
+		indexes[i] = -1
+		key := receiptObjectKey(r.object)
+		if r.skippable || seen[key] || r.rawSeq <= 0 || r.receiptSeq <= r.rawSeq || r.receiptSeq > through {
+			continue
+		}
+		if !selected[key] {
+			if len(selected) == requests {
+				return page[:i], indexes[:i], count
+			}
+			selected[key] = true
+		}
+		indexes[i] = count
+		count++
 	}
-	missing, err := s.Publisher.Bus.NotificationSequenceMissing(ctx, uint64(d.rawSeq))
-	if err != nil || !missing {
-		return false, err
-	}
-	stream, err := s.Publisher.Bus.NotificationStreamInfo(ctx)
-	if err != nil {
-		return false, err
-	}
-	if stream.Epoch != d.epoch || stream.LastSeq < uint64(d.receiptSeq) {
-		return false, fmt.Errorf("notification stream changed during exact CI receipt lookup")
-	}
-	return true, nil
+	return page, indexes, count
 }
 
 func (s *RepairStep) legacyReceiptsReady(ctx context.Context, c lossCursor, stream bus.NotificationStreamState) (bool, error) {

@@ -130,6 +130,20 @@ The three share one module, which pins their dependency versions, and one image;
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- The listener's owed-copy presence and Dispatch's interior CI receipt recovery share one exact-sequence membership proof in the bus.
+  An exact message GET's not-found reply alone cannot distinguish removal from unreadable storage.
+  Each batch collects its selected exact GETs before at most one final leader-authoritative detailed stream-info response; that response never decides a later GET.
+  Readable positives survive unrelated failures.
+  A transport failure stops unissued exact GETs and prevents a final metadata request; affected candidates retain the first transport cause.
+  Absence requires a complete, consistent deletion list or a target below the retained first sequence, bound to the listener's metadata stream identity or CI's recorded epoch and receipt tail on that same response.
+  Explicitly lost, above-tail, and in-range unlisted targets remain unresolved without settlement, positive caching, or repair authorization.
+  Independent prefix expiry remains separate.
+  Independently proven loss authorizes a canonical GitHub object read; only its matching usable answer applied by the intake covers matching object debts through the read-start boundary.
+  That coverage may include another unreadable raw copy of the same object, without proving that copy absent or delivered.
+  A claim, failed read, or unusable answer is not coverage, and canonical recovery does not reconstruct every historical webhook field.
+  The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B blocks and H holes, plus lost-data entries; a client deadline does not bound that server work.
+  Membership at that observation is not an anti-rollback guarantee.
+
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.

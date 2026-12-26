@@ -913,18 +913,44 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    Under interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`) a CI copy also leaves from inside the stream, once every consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
    The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
-3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
+3. With `num_deleted` above 0, the cycle selects owed messages at or above the first sequence whose successful read is not cached since the first sequence or `num_deleted` last changed.
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
-   The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
+   `bus.Client.ReadSequencePresence` collects those exact GETs before taking at most one final `STREAM.INFO {"deleted_details":true}` observation for ambiguous not-found candidates.
+   Readable GETs are positive and need no detailed observation.
+   The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves the exact unresolved and unselected count.
 
-4. A not-found answer proves the removal: one `stream_removed`, and the message leaves both owed gauges and is marked ended, so a late copy counts no second expiry.
-   A timeout, a refusal, a reconnect or a malformed answer proves nothing: the message stays queued, and one WARN names the failure.
+4. An exact GET's not-found reply alone proves no removal: the server also returns it for unreadable storage.
+   The final response must name the expected stream and nonempty metadata identity, come from its leader, and hold complete, arithmetically consistent deletion metadata.
+   Only a candidate explicitly deleted or below the final first sequence settles as removed, unless the response lists it in `lost.msgs`.
+   A lost target, an owed target above the final tail, or an in-range target not listed deleted stays unresolved, never cached present.
+   A timeout, refusal, reconnect, cancellation, or invalid final response proves no absence; successful positive results from other reads remain cached.
+   A transport failure stops later exact GETs and prevents a final stream-info request; earlier ambiguous candidates and unissued targets keep that first transport cause.
+   One WARN identifies the first unresolved sequence and cause while the backlog retains all unresolved copies.
+   A proven removal counts one `stream_removed`, leaves both owed gauges, and is marked ended so a late copy counts no second expiry.
 
 5. A new stream identity retires every record of the old stream, with no expiry.
 
 The observer changes no acknowledgement, and with no hole in the stream it costs one stream info read a minute.
 Each successful read of the stream's state also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").
 A message the stream removed before any relay framed it has no record of whom it was for: it counts no expiry and no lost message, and a gap notice may tell it.
+
+Dispatch's interior CI receipt recovery uses the same bus batch proof.
+Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
+Processing stops at the first unresolved selected debt without advancing its cursor past that position.
+The independent prefix-recovery path keeps its own coverage proof.
+An unknown receipt alone authorizes no credentials, object request, claim, answer, or recovery-checked mark.
+Once a proven-deleted receipt or independent prefix loss authorizes a canonical object read, its claim may include matching debts through the read-start boundary.
+Only a matching usable answer applied by the CI intake covers those debts.
+For example, proven-deleted sequence 4 can authorize one canonical read at boundary 9 that covers the same object's unreadable sequence-6 debt after intake applies the answer.
+Sequence 6's raw copy remains unknown: canonical coverage proves neither its absence nor its delivery.
+Repository, head, kind, object, context, attempt, raw stream, epoch, and boundary still limit coverage; another object or a debt above the boundary receives none.
+A claim, sent request, failed read, unusable answer, or unpublished answer is not success.
+Canonical recovery does not reconstruct every historical webhook field or promise event-history equivalence.
+
+The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B storage blocks and H holes, plus reported lost-data entries.
+There is no hole-count cap, and a client deadline does not bound the server's work constructing the response.
+Each batch owns its final observation; it is not returned for reuse by a later GET or pass.
+The proof establishes membership at that observation, not an anti-rollback guarantee.
 
 ### Gap notices
 
