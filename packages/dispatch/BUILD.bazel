@@ -887,7 +887,7 @@ test_suite(
 
 _STUB_ENGINE_SPECS = {
     "stub-firefox": [_STUB_ENGINE_SPEC],
-    "stub-webkit": [_STUB_ENGINE_SPEC],
+    "stub-webkit": [_STUB_ENGINE_SPEC, "e2e/webkit-media-runtime.stub.e2e.ts"],
     "stub-webkit-iphone": [
         _STUB_ENGINE_SPEC,
         "e2e/nav.stub.e2e.ts",
@@ -944,6 +944,7 @@ filegroup(
                 spec[4:-len(".stub.e2e.ts")],
             )
             for spec in specs
+            if spec != "e2e/webkit-media-runtime.stub.e2e.ts"
         ]),
         directory = "packages/dispatch",
         env = {

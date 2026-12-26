@@ -727,6 +727,7 @@ BROWSER_STUB_GROUPS = [
             "e2e/project.stub.e2e.ts",
             "e2e/search.stub.e2e.ts",
             "e2e/shell.stub.e2e.ts",
+            "e2e/webkit-media-runtime.stub.e2e.ts",
         ],
     },
     {
