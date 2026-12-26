@@ -96,7 +96,11 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 	if hold == nil {
 		t.Fatalf("live card acquired no lease: %v", context.Cause(card))
 	}
-	defer releaseShortCard(hold)
+	defer func() {
+		if hold != nil {
+			releaseShortCard(hold)
+		}
+	}()
 	acquiring := testwait.Receive(t, "the real lease acquisition", seen)
 	if got := acquiring.Value(shortCardLeaseRequestKey{}); got != nil {
 		t.Errorf("lease acquisition inherited the request value %v", got)
@@ -117,8 +121,10 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 	if card.Err() != nil {
 		t.Fatalf("successful acquisition cancelled the card: %v", context.Cause(card))
 	}
+	lost := hold.Lost()
 	releaseShortCard(hold)
-	testwait.Receive(t, "the card's released hold", hold.Lost())
+	hold = nil
+	testwait.Receive(t, "the card's released hold", lost)
 	requireShortCardLeaseFree(t, rig)
 }
 

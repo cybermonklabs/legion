@@ -878,7 +878,7 @@ func (r *reader) handler(expression ast.Expr) *types.Func {
 		return nil
 	}
 	method, ok := selection.Obj().(*types.Func)
-	if !ok || method.Pkg() != r.pass.Pkg {
+	if !ok || method.Pkg() != r.pass.Pkg || types.IsInterface(method.Signature().Recv().Type()) {
 		return nil
 	}
 	return method

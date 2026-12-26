@@ -175,13 +175,23 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("api/interface_begins.go", 27, "api.server.postInterfaced", background("api/interface_begins.go", 27)),
 		tx("api/interface_begins.go", 28, "api.server.postInterfaced", background("api/interface_begins.go", 28)),
 		tx("api/interface_begins.go", 45, "api.server.beginWrapped", "the parameter ctx, which api.server.postInterfaced's call at internal/dispatch/api/interface_begins.go:29, which hands it "+background("api/interface_begins.go", 29)),
+		tx("api/begin_forms.go", 30, "api.server.postBeginForms", background("api/begin_forms.go", 30)),
+		tx("api/begin_forms.go", 31, "api.server.postBeginForms", background("api/begin_forms.go", 31)),
+		tx("api/begin_forms.go", 35, "api.server.postBeginForms", background("api/begin_forms.go", 35)),
+		tx("api/begin_forms.go", 36, "api.server.postBeginForms", background("api/begin_forms.go", 36)),
+		tx("api/begin_forms.go", 40, "api.server.postBeginForms", background("api/begin_forms.go", 40)),
+		tx("api/begin_forms.go", 41, "api.server.postBeginForms", background("api/begin_forms.go", 41)),
+		tx("api/begin_forms.go", 56, "api.server.postBeginForms", background("api/begin_forms.go", 56)),
+		tx("api/begin_forms.go", 57, "api.server.postBeginForms", background("api/begin_forms.go", 57)),
+		tx("api/begin_forms.go", 58, "api.server.postBeginForms", background("api/begin_forms.go", 58)),
+		tx("api/begin_forms.go", 59, "api.server.postBeginForms", background("api/begin_forms.go", 59)),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
 }
 
-// Keyed callbacks the route reader cannot read are reported at their values: a function literal
-// in keyedRereads, AuthorizeRequestKey or AuthorizeStoredSuccess, rather than a method.
+// Keyed callbacks the route reader cannot read are reported at their values: function literals
+// and interface method values in each executable callback field, rather than concrete methods.
 func TestEachKeyedCallbackTheRouteReaderCannotReadIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), unread)
@@ -195,6 +205,20 @@ func TestEachKeyedCallbackTheRouteReaderCannotReadIsReported(t *testing.T) {
 		"cmd/tool: internal/dispatch/api/routes_table.go:180: fencewrite: the route reader cannot read the AuthorizeStoredSuccess of a route of package api " +
 			"(a AuthorizeStoredSuccess that is no method of package api, as (*server).name or s.name writes one), " +
 			"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs",
+	}
+	for _, callback := range []struct {
+		field string
+		line  int
+	}{
+		{"AuthorizeStoredSuccess", 40},
+		{"AuthorizeRequestKey", 41},
+		{"RefuseKey", 42},
+		{"KeyedFor", 43},
+		{"Replay", 44},
+		{"Handler", 49},
+		{"Reread", 55},
+	} {
+		want = append(want, fmt.Sprintf("cmd/tool: internal/dispatch/api/interface_callbacks.go:%d: fencewrite: the route reader cannot read the %s of a route of package api", callback.line, callback.field))
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)

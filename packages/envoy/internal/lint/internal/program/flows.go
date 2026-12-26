@@ -278,27 +278,35 @@ func poolBegin(receiver types.Type, name string) bool {
 	if name != "Begin" && name != "BeginTx" {
 		return false
 	}
-	if namedPath(receiver) == SharedPool {
-		return true
-	}
-	if !mayHoldPool(receiver) {
-		return false
-	}
 	method, _, _ := types.LookupFieldOrMethod(receiver, true, nil, name)
 	fn, ok := method.(*types.Func)
 	if !ok {
 		return false
 	}
 	signature := fn.Signature()
+	if namedPath(signature.Recv().Type()) == SharedPool {
+		return true
+	}
+	if !types.IsInterface(signature.Recv().Type()) || runsInside(receiver) {
+		return false
+	}
 	parameters, results := signature.Params(), signature.Results()
 	count := 1
 	if name == "BeginTx" {
 		count = 2
 	}
-	return !signature.Variadic() && parameters.Len() == count && isContext(parameters.At(0).Type()) &&
-		(count == 1 || namedPath(parameters.At(1).Type()) == pgxPackage+".TxOptions") &&
-		results.Len() == 2 && namedPath(results.At(0).Type()) == pgxPackage+".Tx" &&
+	return !signature.Variadic() && parameters.Len() == count && exactNamedPath(parameters.At(0).Type()) == "context.Context" &&
+		(count == 1 || exactNamedPath(parameters.At(1).Type()) == pgxPackage+".TxOptions") &&
+		results.Len() == 2 && exactNamedPath(results.At(0).Type()) == pgxPackage+".Tx" &&
 		types.Identical(results.At(1).Type(), types.Universe.Lookup("error").Type())
+}
+
+func exactNamedPath(t types.Type) string {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return ""
+	}
+	return named.Obj().Pkg().Path() + "." + named.Obj().Name()
 }
 
 func namedPath(t types.Type) string {

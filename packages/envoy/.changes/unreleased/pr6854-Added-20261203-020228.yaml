@@ -62,12 +62,15 @@ body: |-
   `//packages/envoy:code_rules_vet` reports, hold the fence: `fencewrite` reports each bare pool
   write and each shared-pool transaction begun on a context that is not the request's on the path
   of a write route a Legion daemon reaches the fence on (its handler, keyed callbacks, the layers
-  inside the fence and the work it leaves running), including pool transactions behind database
-  interfaces; `fencewriter` reports a write of `legion_fences`
+  inside the fence and the work it leaves running), including promoted and aliased pool methods
+  and exact transaction signatures behind database interfaces. Unresolvable interface-valued
+  route callbacks are reported as unreadable; `fencewriter` reports a write of `legion_fences`
   outside `legion.RaiseFence`'s file. A test of package api holds each write route the daemon's
   client (each non-test Go file of `packages/daemon/internal/dispatch`) calls to one `fencewrite`
   walks, and fails on a send of the client it cannot read.
   `keyedwrite` no longer allows `persistSuggestions`, which writes in a transaction of its own.
+  The heads-read rule recognizes an explicitly registered scalar statement composed from another
+  read, while retaining the single-owner, bypass and request-answer lifetime checks.
 
   The fence model runs its generated-trace replay and planted faults within a 60-second Bazel
   target. Bazel supplies its model tools, its replay binary and each Go fault's patched replay
