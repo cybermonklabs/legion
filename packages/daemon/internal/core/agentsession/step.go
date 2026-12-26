@@ -867,8 +867,8 @@ func tryComplete(s State) (State, []Effect) {
 		}
 		s.Waiting = waiting
 		stops[i].Completing = true
-		stops[i].Settled = settled
-		effects = append(effects, CompleteStop{Request: stop.Seq, Settled: settled})
+		stops[i].Settled = append(slices.Clip(stop.Settled), settled...)
+		effects = append(effects, CompleteStop{Request: stop.Seq, Settled: stops[i].Settled})
 	}
 	s.Stops = stops
 	return s, effects
