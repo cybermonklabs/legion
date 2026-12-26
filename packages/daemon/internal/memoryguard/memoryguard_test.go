@@ -104,18 +104,17 @@ type fakeProcess struct {
 	threads         int
 }
 
+const fakeSelf = 1 << 22
+
 func (p *fakePod) add(fps ...fakeProcess) {
 	p.t.Helper()
 	for _, fp := range fps {
-		if fp.pid == os.Getpid() {
-			p.t.Skipf("the test process's own pid %d is one this test fakes", fp.pid)
-		}
 		p.write(fp)
 	}
 }
 
 func (p *fakePod) addSelf(fp fakeProcess) {
-	fp.pid = os.Getpid()
+	fp.pid = fakeSelf
 	p.write(fp)
 }
 
@@ -424,7 +423,7 @@ func (s *fakeSignal) Open(pid int) (Handle, error) {
 		return nil, s.openErr
 	}
 	s.open++
-	if s.onOpen != nil && pid != os.Getpid() {
+	if s.onOpen != nil && pid != fakeSelf {
 		s.onOpen(pid)
 	}
 	h := &fakeHandle{s: s, pid: pid, exited: s.exited[pid]}
@@ -564,7 +563,7 @@ func newHarnessWith(t *testing.T, pod *fakePod, classify Classifier, cfg Config)
 	t.Helper()
 	h := &harness{t: t, pod: pod, clock: newFakeClock(), signal: &fakeSignal{}, log: &lineLog{}}
 	cfg.Proc, cfg.Cgroup, cfg.Classify, cfg.Logf = pod.proc, pod.cgroup, classify, h.log.logf
-	cfg.Clock, cfg.Signal = h.clock, h.signal
+	cfg.Clock, cfg.Signal, cfg.Self = h.clock, h.signal, fakeSelf
 	cfg.Sink = func(k Kill) {
 		h.mu.Lock()
 		defer h.mu.Unlock()

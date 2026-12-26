@@ -3,7 +3,6 @@ package launcher
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
 	t.Parallel()
 	t.Run("an issue pod", func(t *testing.T) {
 		exe := launcherExe(t)
-		launcher := os.Getpid()
+		launcher := guardSelf
 		const omp = "/opt/omp/bin/omp"
 		const roleInit, shim, agent, broker, mux, gopls, goList, goVet, command, commandChild = 760, 761, 762, 763, 764, 765, 766, 767, 768, 769
 		pod := newGuardPod(t)
@@ -53,7 +52,7 @@ func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
 		_, own := log.writers("tester")
 		tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
 		ctx, cancel := context.WithCancel(context.Background())
-		done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir()}), []*manager{tester}, &pidGuard{})
+		done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), selfPID: guardSelf}), []*manager{tester}, &pidGuard{})
 		t.Cleanup(func() {
 			cancel()
 			testwait.Receive(t, "the memory guard's and the census's return after their context ended", done)

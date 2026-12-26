@@ -116,6 +116,9 @@ type Config struct {
 	Start    Settings
 	IssuePod bool
 	Observe  func(now time.Time, reading, limit uint64)
+	// Self is the PID of the guard's own process, which it never ends; zero is os.Getpid(). A test
+	// sets a PID no kernel assigns, so the processes of its fake /proc can carry any PID.
+	Self int
 }
 
 type phase int
@@ -321,7 +324,7 @@ func New(cfg Config) *Guard {
 		clock:        cfg.Clock,
 		signal:       cfg.Signal,
 		observe:      cfg.Observe,
-		self:         os.Getpid(),
+		self:         cmp.Or(cfg.Self, os.Getpid()),
 		issuePod:     cfg.IssuePod,
 		settings:     cmp.Or(cfg.Start, Defaults()),
 		on:           true,

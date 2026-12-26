@@ -3,7 +3,6 @@ package memoryguard
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +14,7 @@ import (
 )
 
 func newCensusOf(pod *fakePod, classify Classifier, clock *fakeClock, log *lineLog) *Census {
-	return NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: log.logf})
+	return NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: log.logf, Self: fakeSelf})
 }
 
 func takeCensus(c *Census) {
@@ -256,7 +255,7 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 	h.clock.now = start
 	h.clock.mu.Unlock()
 	h.run()
-	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: h.clock, Logf: h.log.logf})
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: h.clock, Logf: h.log.logf, Self: fakeSelf})
 	largest := func() (int, int) {
 		size, root := 0, 0
 		for _, members := range trees {
@@ -296,7 +295,7 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 	var opened []int
 	h.signal.mu.Lock()
 	for _, handle := range h.signal.handles {
-		if handle.pid != os.Getpid() {
+		if handle.pid != fakeSelf {
 			opened = append(opened, handle.pid)
 		}
 	}
@@ -562,7 +561,7 @@ func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
 		default:
 		}
 	}
-	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf})
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf, Self: fakeSelf})
 	c.lines = make(chan string, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -610,7 +609,7 @@ func TestCensusReturnsWithinItsWaitWhileItsWriterIsHeldInAWrite(t *testing.T) {
 		}
 		<-release
 	}
-	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf})
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf, Self: fakeSelf})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})

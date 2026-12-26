@@ -122,19 +122,18 @@ type guardProcess struct {
 	unreadableSmaps bool
 }
 
+const guardSelf = 1 << 22
+
 func (p *guardPod) add(processes ...guardProcess) {
 	p.t.Helper()
 	for _, gp := range processes {
-		if gp.pid == os.Getpid() {
-			p.t.Skipf("the test process's own pid %d is one this test fakes", gp.pid)
-		}
 		p.write(gp)
 	}
 }
 
 func (p *guardPod) addLauncher(exe string, anon uint64) {
 	p.t.Helper()
-	p.write(guardProcess{pid: os.Getpid(), exe: exe, args: []string{"legion", "launcher"}, anon: anon})
+	p.write(guardProcess{pid: guardSelf, exe: exe, args: []string{"legion", "launcher"}, anon: anon})
 }
 
 func (p *guardPod) write(gp guardProcess) {
@@ -507,7 +506,7 @@ func scanTable(t *testing.T, pod *guardPod) *memoryguard.Table {
 	t.Helper()
 	tables := make(chan *memoryguard.Table, 1)
 	guard := memoryguard.New(memoryguard.Config{
-		Proc: pod.proc, Cgroup: pod.cgroup, Clock: newGuardClock(), Signal: &guardSignal{proc: pod.proc},
+		Proc: pod.proc, Cgroup: pod.cgroup, Clock: newGuardClock(), Signal: &guardSignal{proc: pod.proc}, Self: guardSelf,
 		Classify: func(table *memoryguard.Table) map[int]memoryguard.Class {
 			select {
 			case tables <- table:
@@ -578,7 +577,7 @@ const (
 func podTree(t *testing.T) (*guardPod, *podClassifier) {
 	t.Helper()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	rolesDir := t.TempDir()
 	data := filepath.Join(rolesDir, TestPGDirName, "data")
 	const postgres = "/usr/lib/postgresql/17/bin/postgres"
@@ -625,7 +624,7 @@ func podTree(t *testing.T) (*guardPod, *podClassifier) {
 		{role: "reviewer", child: &child{pid: treeReviewerInit}},
 		{role: "planner"},
 	}
-	return pod, newPodClassifier(rolesDir, managers, &pidGuard{pids: map[int]bool{treeHeldScript: true}})
+	return pod, newPodClassifier(rolesDir, managers, &pidGuard{pids: map[int]bool{treeHeldScript: true}}, guardSelf)
 }
 
 func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheTree(t *testing.T) {
@@ -638,7 +637,7 @@ func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheT
 		session   bool
 		what      string
 	}{
-		{os.Getpid(), true, false, "the launcher"},
+		{guardSelf, true, false, "the launcher"},
 		{treeHeldScript, true, false, "the test database's script, which the launcher holds"},
 		{treeHeldChild, true, false, "a child of the script the launcher holds"},
 		{treePostmaster, true, false, "the test database's postmaster"},
@@ -712,17 +711,17 @@ func testGuardTerminatesGrowingTestPostgresClient(t *testing.T, clientTitle, pro
 	growing := guardProcess{pid: grower, ppid: server, exe: postgres, args: []string{clientTitle}, anon: 300 * guardMiB}
 	maintenance := guardProcess{pid: protected, ppid: server, exe: postgres, args: []string{protectedTitle}, anon: 50 * guardMiB}
 	pod.add(
-		guardProcess{pid: server, ppid: os.Getpid(), exe: postgres, cwd: data, args: []string{postgres, "-D", data}, anon: 100 * guardMiB},
+		guardProcess{pid: server, ppid: guardSelf, exe: postgres, cwd: data, args: []string{postgres, "-D", data}, anon: 100 * guardMiB},
 		growing,
 		guardProcess{pid: idle, ppid: server, exe: postgres, args: []string{"postgres: other_user test_db 127.0.0.1(40002) idle"}, anon: 600 * guardMiB},
 		maintenance,
-		guardProcess{pid: command, ppid: os.Getpid(), exe: "/bin/sleep", args: []string{"sleep", "60"}, anon: 1150 * guardMiB},
+		guardProcess{pid: command, ppid: guardSelf, exe: "/bin/sleep", args: []string{"sleep", "60"}, anon: 1150 * guardMiB},
 	)
 	rig := &guardRig{t: t, pod: pod, clock: newGuardClock(), signal: &guardSignal{proc: pod.proc}}
 	guard := memoryguard.New(memoryguard.Config{
-		Proc: pod.proc, Cgroup: pod.cgroup, Clock: rig.clock, Signal: rig.signal,
+		Proc: pod.proc, Cgroup: pod.cgroup, Clock: rig.clock, Signal: rig.signal, Self: guardSelf,
 		Start: memoryguard.Defaults(), IssuePod: true,
-		Classify: newPodClassifier(rolesDir, nil, &pidGuard{}).classify,
+		Classify: newPodClassifier(rolesDir, nil, &pidGuard{}, guardSelf).classify,
 		Logf:     rig.keep(func(string, ...any) {}),
 	})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -756,7 +755,7 @@ func testGuardTerminatesGrowingTestPostgresClient(t *testing.T, clientTitle, pro
 func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	const omp = "/opt/omp/bin/omp"
 	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = 710, 711, 712, 713, 714, 715, 716, 717, 718
 	pod := newGuardPod(t)
@@ -772,7 +771,7 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 		guardProcess{pid: command, ppid: agent, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make"}, ns: testerNamespace},
 		guardProcess{pid: fakeMux, ppid: command, exe: omp, args: []string{omp, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 	)
-	classifier := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: &child{pid: roleInit}}}, &pidGuard{})
+	classifier := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: &child{pid: roleInit}}}, &pidGuard{}, guardSelf)
 	classes := classifier.classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid       int
@@ -796,7 +795,7 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	const omp = "/opt/omp/bin/omp"
 	const node = "/opt/codegraph/node"
 	const script = "/opt/codegraph/bin/codegraph"
@@ -836,7 +835,7 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		guardProcess{pid: checkerAgent, ppid: checkerShim, exe: omp, args: []string{omp, "--extension", "/opt/omp-plugins/envoy", "--extension", "/opt/omp-plugins/legion", "--model", "x/codegraph.js", "--mode", "rpc"}, ns: checkerNamespace, anon: guardGiB},
 	)
 	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}, {role: "checker", child: &child{pid: checkerInit}}}
-	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
+	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid  int
 		want memoryguard.Class
@@ -874,7 +873,7 @@ func TestMemoryGuardGivesEachProcessItsRoleByAncestorThenByNamespace(t *testing.
 		role string
 		what string
 	}{
-		{os.Getpid(), "", "the launcher"},
+		{guardSelf, "", "the launcher"},
 		{treeHeldScript, "", "the script the launcher holds"},
 		{treePostmaster, "", "the test database"},
 		{treeExecChild, "", "what a kubectl exec ran"},
@@ -899,7 +898,7 @@ func TestMemoryGuardGivesEachProcessItsRoleByAncestorThenByNamespace(t *testing.
 func TestMemoryGuardGivesNoRoleByAPIDNamespaceTheLauncherShares(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	const omp = "/opt/omp/bin/omp"
 	const (
 		testerInit, testerShim, testerAgent, testerCommand, testerSandbox = 860, 861, 862, 863, 864
@@ -923,7 +922,7 @@ func TestMemoryGuardGivesNoRoleByAPIDNamespaceTheLauncherShares(t *testing.T) {
 		guardProcess{pid: adopted, ppid: launcher, exe: "/usr/bin/sleep", args: []string{"sleep", "600"}},
 	)
 	managers := []*manager{{role: "tester", child: &child{pid: testerInit}}, {role: "reviewer", child: &child{pid: reviewerInit}}}
-	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}).classify(scanTable(t, pod))
+	classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid  int
 		role string
@@ -949,7 +948,7 @@ func TestMemoryGuardGivesNoRoleByAPIDNamespaceTheLauncherShares(t *testing.T) {
 func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	const roleInit, shim, agent, command, test = 300, 301, 302, 303, 304
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 50*guardMiB)
@@ -966,7 +965,7 @@ func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	_, own := log.writers("tester")
 	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir()}), []*manager{tester}, &pidGuard{})
+	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), selfPID: guardSelf}), []*manager{tester}, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -1023,7 +1022,7 @@ func TestMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings(t *testing.
 	)
 	rig := useGuardPod(t, pod, nil)
 	asked := askedGuard(t)
-	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second}, "tester", "reviewer")
+	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second, selfPID: guardSelf}, "tester", "reviewer")
 	rig.started()
 	if cfg := asked(); cfg.Start != memoryguard.Defaults() || !cfg.IssuePod {
 		t.Fatalf("the issue pod's launcher built its guard to start at %+v, as an issue pod's %t; want the defaults %+v, as an issue pod's", cfg.Start, cfg.IssuePod, memoryguard.Defaults())
@@ -1183,7 +1182,7 @@ func TestMemoryGuardReportsAKillOnTheConnectionOfTheProcesssRoleAlone(t *testing
 		guardProcess{pid: reviewers, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py", "--reviewer"}, anon: 700 * guardMiB},
 	)
 	rig := useGuardPod(t, pod, map[int]string{testers: "tester", reviewers: "reviewer"})
-	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second}, "tester", "reviewer")
+	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second, selfPID: guardSelf}, "tester", "reviewer")
 	rig.started()
 	for _, role := range []string{"tester", "reviewer"} {
 		f.role(role).acknowledgeWith(defaultsAck())
@@ -1235,7 +1234,7 @@ func TestMemoryGuardHoldsAReportWhileTheConnectionIsDown(t *testing.T) {
 		guardProcess{pid: dropped, ppid: 1, exe: "/usr/bin/python3.13", args: []string{"python3", "dropped.py"}, anon: 800 * guardMiB},
 	)
 	rig := useGuardPod(t, pod, map[int]string{sent: "tester", dropped: "tester"})
-	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second}, "tester")
+	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second, selfPID: guardSelf}, "tester")
 	rig.started()
 	f.role("tester").acknowledgeWith(defaultsAck())
 
@@ -1271,7 +1270,7 @@ func TestMemoryGuardKeepsThirtyTwoWaitingReportsAndDropsTheOldest(t *testing.T) 
 	}
 	pod := newGuardPod(t)
 	rig := useGuardPod(t, pod, roles)
-	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second}, "tester")
+	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second, selfPID: guardSelf}, "tester")
 	rig.started()
 	f.role("tester").acknowledgeWith(defaultsAck())
 
@@ -1411,7 +1410,7 @@ var controllerEndable = []int{ctlEval, ctlKernel, ctlCommand, ctlCommandHelper, 
 func controllerTree(t *testing.T, sizes map[int]uint64) *guardPod {
 	t.Helper()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, sizes[launcher])
 	for _, gp := range []guardProcess{
@@ -1446,7 +1445,7 @@ func controllerManager() (*manager, *lockedBuffer) {
 
 func serveControllerGuard(t *testing.T, m *manager, pids *pidGuard) {
 	t.Helper()
-	serveControllerGuardOf(t, Config{}, m, pids)
+	serveControllerGuardOf(t, Config{selfPID: guardSelf}, m, pids)
 }
 
 func serveControllerGuardOf(t *testing.T, cfg Config, m *manager, pids *pidGuard) {
@@ -1469,7 +1468,7 @@ func guestControllerTree(t *testing.T) *guardPod {
 	t.Helper()
 	pod := controllerTree(t, nil)
 	pod.setSelfScore(0)
-	pod.setScore(os.Getpid(), 0, 0)
+	pod.setScore(guardSelf, 0, 0)
 	for pid := ctlHeld; pid <= ctlFakeHelper; pid++ {
 		pod.setScore(pid, 0, 0)
 	}
@@ -1581,14 +1580,14 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 	pids := &pidGuard{pids: map[int]bool{ctlHeld: true}}
 	m, _ := controllerManager()
 	table := scanTable(t, pod)
-	classes := newControllerClassifier(m, pids).classify(table)
+	classes := newControllerClassifier(m, pids, guardSelf).classify(table)
 	for _, tc := range []struct {
 		pid       int
 		protected bool
 		session   bool
 		what      string
 	}{
-		{os.Getpid(), true, false, "the launcher"},
+		{guardSelf, true, false, "the launcher"},
 		{ctlHeld, true, false, "the jj the launcher's pid guard holds"},
 		{ctlHeldChild, true, false, "the git under that jj"},
 		{ctlShim, true, true, "the shim, the manager's generation"},
@@ -1615,7 +1614,7 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 		t.Errorf("the classifier gives %d processes a class, want each of the scan's %d the controller's", got, want)
 	}
 
-	launcherAndHeld := []int{os.Getpid(), ctlHeld, ctlHeldChild}
+	launcherAndHeld := []int{guardSelf, ctlHeld, ctlHeldChild}
 	slices.Sort(launcherAndHeld)
 	for _, tc := range []struct {
 		name       string
@@ -1625,7 +1624,7 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 		{"a generation whose pid names another process", &child{pid: ctlOrphan}},
 	} {
 		var spared []int
-		for pid, class := range newControllerClassifier(&manager{role: "controller", child: tc.generation}, pids).classify(table) {
+		for pid, class := range newControllerClassifier(&manager{role: "controller", child: tc.generation}, pids, guardSelf).classify(table) {
 			if class.Protected {
 				spared = append(spared, pid)
 			}
@@ -1640,7 +1639,7 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 func TestControllerPodMemoryGuardNeverEndsItsOwnProcessesEvenWhereOneIsTheLargest(t *testing.T) {
 	t.Parallel()
 	sizes := map[int]uint64{
-		os.Getpid(): 2000 * guardMiB, ctlShim: 1950 * guardMiB, ctlOmp: 1900 * guardMiB, ctlRenewer: 1850 * guardMiB,
+		guardSelf: 2000 * guardMiB, ctlShim: 1950 * guardMiB, ctlOmp: 1900 * guardMiB, ctlRenewer: 1850 * guardMiB,
 		ctlKeygen: 1800 * guardMiB, ctlBroker: 1750 * guardMiB, ctlMux: 1700 * guardMiB, ctlHeld: 1650 * guardMiB,
 		ctlHeldChild: 1600 * guardMiB,
 	}
@@ -1756,7 +1755,7 @@ func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
 		asked := askedGuest(t)
 		m, log := controllerManager()
 		pids := &pidGuard{pids: map[int]bool{ctlHeld: true}}
-		serveControllerGuardOf(t, Config{MicroVM: true, StopGrace: 5 * time.Second}, m, pids)
+		serveControllerGuardOf(t, Config{MicroVM: true, StopGrace: 5 * time.Second, selfPID: guardSelf}, m, pids)
 		rig.started()
 		if got := guardLines(log, ""); !slices.Equal(got, []string{off}) {
 			t.Fatalf("the controller's memory guard lines are %q, want %q alone", got, off)
@@ -1772,10 +1771,10 @@ func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
 			t.Errorf("the guest watch's SessionDrain is %s, want the controller's StopGrace of 5s and a second, %s", cfg.SessionDrain, want)
 		}
 		table := scanTable(t, pod)
-		if got, want := cfg.Classify(table), newControllerClassifier(m, pids).classify(table); !maps.Equal(got, want) {
+		if got, want := cfg.Classify(table), newControllerClassifier(m, pids, guardSelf).classify(table); !maps.Equal(got, want) {
 			t.Errorf("the guest watch classifies the controller's tree as %v, want the controller's classifier's %v", got, want)
 		}
-		for _, pid := range []int{os.Getpid(), ctlHeld, ctlHeldChild, ctlShim, ctlOmp, ctlRenewer, ctlKeygen, ctlBroker, ctlMux} {
+		for _, pid := range []int{guardSelf, ctlHeld, ctlHeldChild, ctlShim, ctlOmp, ctlRenewer, ctlKeygen, ctlBroker, ctlMux} {
 			if got := pod.score(pid); got != 0 {
 				t.Errorf("pid %d, which the controller's classifier spares, reads oom_score_adj %d after one scan, want the starting 0; the watch's log:\n%s", pid, got, rig.log())
 			}
@@ -1791,7 +1790,7 @@ func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
 		noGuard(t, "a microVM controller pod's launcher built a memory guard")
 		rig := useGuestPod(t, pod, nil)
 		asked := askedGuest(t)
-		g := runControllerLauncherOf(t, Config{MicroVM: true})
+		g := runControllerLauncherOf(t, Config{MicroVM: true, selfPID: guardSelf})
 		rig.started()
 		if cfg := asked(); cfg.SessionDrain != 31*time.Second {
 			t.Errorf("the guest watch's SessionDrain is %s, want Run's default StopGrace of 30s and a second, 31s", cfg.SessionDrain)
@@ -3212,12 +3211,12 @@ func TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSetting
 	const first, second, third = 1650, 1651, 1652
 	pod := newGuardPod(t)
 	pod.add(
-		guardProcess{pid: first, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "first.py"}, anon: 900 * guardMiB},
-		guardProcess{pid: second, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "second.py"}, anon: 800 * guardMiB},
-		guardProcess{pid: third, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "third.py"}, anon: 700 * guardMiB},
+		guardProcess{pid: first, ppid: guardSelf, exe: "/usr/bin/python3.13", args: []string{"python3", "first.py"}, anon: 900 * guardMiB},
+		guardProcess{pid: second, ppid: guardSelf, exe: "/usr/bin/python3.13", args: []string{"python3", "second.py"}, anon: 800 * guardMiB},
+		guardProcess{pid: third, ppid: guardSelf, exe: "/usr/bin/python3.13", args: []string{"python3", "third.py"}, anon: 700 * guardMiB},
 	)
 	rig := useGuardPod(t, pod, nil)
-	g := runControllerLauncher(t)
+	g := runControllerLauncherOf(t, Config{StopGrace: 2 * time.Second, selfPID: guardSelf})
 	rig.started()
 	started := fmt.Sprintf("launcher: memory guard: started act_percent=85 floor_percent=10 wait=1s interval=100ms limit=%d reading=%d", guardLimit, guardLow)
 	if got := guardLines(g.stderr, "started "); !slices.Equal(got, []string{started}) {
@@ -3278,9 +3277,9 @@ func TestControllerPodMemoryGuardTurnsOffOnAnAcknowledgementWithNoSettings(t *te
 	t.Parallel()
 	const grower = 1660
 	pod := newGuardPod(t)
-	pod.add(guardProcess{pid: grower, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 900 * guardMiB})
+	pod.add(guardProcess{pid: grower, ppid: guardSelf, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 900 * guardMiB})
 	rig := useGuardPod(t, pod, nil)
-	g := runControllerLauncher(t)
+	g := runControllerLauncherOf(t, Config{StopGrace: 2 * time.Second, selfPID: guardSelf})
 	rig.started()
 	g.acceptController(shimwire.LauncherHelloAck{})
 	want := "launcher: memory guard: off: the daemon's acknowledgement carries no settings"
@@ -3306,7 +3305,7 @@ const (
 func rolesDirControllerTree(t *testing.T) *guardPod {
 	t.Helper()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
@@ -3331,7 +3330,7 @@ func rolesDirController(t *testing.T, token, connect string) (Config, []*manager
 	stderr := &lockedBuffer{}
 	cfg := launcherFor(t, Config{
 		Connect: connect, Sandbox: "legion-legion-controller", PodUID: "pod-1",
-		RolesDir: rolesDir, Roles: []string{"controller"}, Stdout: stderr, Stderr: stderr, StopGrace: 2 * time.Second,
+		RolesDir: rolesDir, Roles: []string{"controller"}, Stdout: stderr, Stderr: stderr, StopGrace: 2 * time.Second, selfPID: guardSelf,
 	})
 	pids := &pidGuard{}
 	managers, err := newManagers(cfg, pids)
@@ -3482,7 +3481,7 @@ func TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn
 	t.Parallel()
 	const grower = 1670
 	pod := newGuardPod(t)
-	pod.add(guardProcess{pid: grower, ppid: os.Getpid(), exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 900 * guardMiB})
+	pod.add(guardProcess{pid: grower, ppid: guardSelf, exe: "/usr/bin/python3.13", args: []string{"python3", "grow.py"}, anon: 900 * guardMiB})
 	rig := useGuardPod(t, pod, nil)
 	var panicking atomic.Bool
 	wrapMemoryGuard(t, func(built func(memoryguard.Config) *memoryguard.Guard) func(memoryguard.Config) *memoryguard.Guard {
@@ -3495,7 +3494,7 @@ func TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn
 			return built(cfg)
 		}
 	})
-	g := runControllerLauncher(t)
+	g := runControllerLauncherOf(t, Config{StopGrace: 2 * time.Second, selfPID: guardSelf})
 	rig.started()
 	g.acceptController(controllerDefaultsAck())
 	panicking.Store(true)
@@ -3647,7 +3646,7 @@ func noGuard(t *testing.T, why string) {
 func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStartingScore(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
-	launcher := os.Getpid()
+	launcher := guardSelf
 	const omp = "/opt/omp/bin/omp"
 	const start = 200
 	const roleInit, shim, agent, broker, mux, gopls, eval, command, fakeMux = 730, 731, 732, 733, 734, 735, 736, 737, 738
@@ -3674,7 +3673,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 	_, own := log.writers("tester")
 	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), MicroVM: true}), []*manager{tester}, &pidGuard{})
+	done := serveMemoryGuard(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), MicroVM: true, selfPID: guardSelf}), []*manager{tester}, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -3724,7 +3723,7 @@ func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testin
 	pod.setKernelKills(0, guardGiB, 32*guardMiB)
 	noGuard(t, "a microVM pod's launcher built a memory guard")
 	rig := useGuestPod(t, pod, map[int]string{testers: "tester", reviewers: "reviewer"})
-	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second, MicroVM: true}, "tester", "reviewer")
+	f := newFleetDialedOf(t, Config{StopGrace: 2 * time.Second, MicroVM: true, selfPID: guardSelf}, "tester", "reviewer")
 	rig.started()
 	kernelKills := func(ack shimwire.LauncherHelloAck) shimwire.LauncherHelloAck {
 		ack.KernelKills = true
