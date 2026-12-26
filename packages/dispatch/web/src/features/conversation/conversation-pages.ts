@@ -221,7 +221,7 @@ export function useConversationThreadPages(issueKey: string) {
   const { fetchNextPage, isFetchNextPageError, isFetchingNextPage } = olderRead;
   const isFetching = comments.isFetching || asks.isFetching;
   const loadOlder = useCallback(() => {
-    if (next !== undefined && !isFetching) void fetchNextPage({ cancelRefetch: false });
+    if (next !== undefined && !isFetching) void fetchNextPage();
   }, [fetchNextPage, isFetching, next]);
   return {
     asksFailed: asks.isError && !asks.isFetchNextPageError,
