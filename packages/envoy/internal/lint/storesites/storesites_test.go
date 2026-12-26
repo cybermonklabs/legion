@@ -405,3 +405,124 @@ func TestAnUnrelatedInterfaceIsNotReported(t *testing.T) {
 	root := "github.com/sjawhar/envoy/cmd/unrelatedinterface"
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), root)
 }
+
+func TestARegisteredInterfaceHelperRequiresTheSecondHop(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/interfacehop"
+	consumer := "github.com/sjawhar/envoy/internal/privateconsumer"
+	source := "(github.com/sjawhar/envoy/internal/contract.Opener).Open"
+	target := "(" + consumer + ".opener).Open"
+	sourceHelper := register.Helper{Call: source, Param: 0, Names: register.FormBucket, Verbs: []register.Verb{register.VerbInfo}}
+	targetHelper := sourceHelper
+	targetHelper.Call = target
+	every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+	run := func(list register.List) []string {
+		return linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(list, []string{root}), every, root)
+	}
+	list := register.List{
+		Sites:   []register.Site{site(root, "main", source, "KV_envoy_direct", 0, register.VerbInfo)},
+		Helpers: []register.Helper{sourceHelper},
+	}
+	linttest.Expect(t, run(list),
+		`cmd/interfacehop: internal/privateconsumer/consumer.go:4: storesites: `+target+` reaches `+source+`, which takes its store from its parameter 0, and the rule follows no call through it: list {"call":"`+target+`","param":0,"names":"bucket","verbs":["INFO"]} among the helpers of internal/storesites/sites.json`)
+	list.Helpers = append(list.Helpers, targetHelper)
+	linttest.Expect(t, run(list),
+		`cmd/interfacehop: internal/privateconsumer/consumer.go:8: storesites: `+consumer+` Run calls `+target+` on KV_envoy_private [INFO], which internal/storesites/sites.json does not list`)
+	list.Sites = append(list.Sites, site(consumer, "Run", target, "KV_envoy_private", 0, register.VerbCreate))
+	linttest.Expect(t, run(list),
+		`cmd/interfacehop: internal/privateconsumer/consumer.go:8: storesites: `+consumer+` Run calls `+target+` on KV_envoy_private, which sends [INFO], and internal/storesites/sites.json lists [CREATE]`)
+	list.Sites[1].Verbs = []register.Verb{register.VerbInfo}
+	linttest.Expect(t, run(list))
+}
+
+func TestAnUnwiredRegisteredInterfaceHelperIsNotReported(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/unwiredhop"
+	list := register.List{Helpers: []register.Helper{{
+		Call: "(github.com/sjawhar/envoy/internal/contract.Opener).Open", Param: 0, Names: register.FormBucket, Verbs: []register.Verb{register.VerbInfo},
+	}}}
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(list, []string{root}), root)
+}
+
+func TestObjectHelperReturnsKeepIndependentObligations(t *testing.T) {
+	t.Parallel()
+	root := "github.com/sjawhar/envoy/cmd/objecthelperreturns"
+	legacy := "(github.com/nats-io/nats.go.ObjectStore).GetBytes"
+	modern := "(github.com/nats-io/nats.go/jetstream.ObjectStore).GetBytes"
+	calls := []struct {
+		function string
+		call     string
+		line     string
+	}{
+		{"legacy", legacy, "15"},
+		{"modern", modern, "20"},
+		{"legacyUnknown", legacy, "25"},
+		{"modernUnknown", modern, "30"},
+	}
+	for _, test := range []struct {
+		name     string
+		receiver []register.Verb
+		target   []register.Verb
+	}{
+		{"combined receiver only", []register.Verb{register.VerbInfo, register.VerbMsgGet}, nil},
+		{"receiver only", []register.Verb{register.VerbMsgGet}, nil},
+		{"separate complete", []register.Verb{register.VerbMsgGet}, []register.Verb{register.VerbInfo, register.VerbMsgGet}},
+		{"independent verb checks", []register.Verb{register.VerbInfo}, []register.Verb{register.VerbMsgGet}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			list := register.List{Sites: []register.Site{
+				site(root, "legacy", testBus+".OpenLegacyObject", "OBJ_source", 0, register.VerbInfo),
+				site(root, "modern", testBus+".OpenModernObject", "OBJ_source", 0, register.VerbInfo),
+			}}
+			var want []string
+			for _, call := range calls {
+				list.Sites = append(list.Sites, site(root, call.function, call.call, "OBJ_source", 0, test.receiver...))
+				prefix := `cmd/objecthelperreturns: cmd/objecthelperreturns/main.go:` + call.line + `: storesites: ` + root + ` ` + call.function + ` calls ` + call.call
+				if test.name == "combined receiver only" || test.name == "independent verb checks" {
+					want = append(want, prefix+` on OBJ_source, which sends [MSG.GET], and internal/storesites/sites.json lists `)
+				}
+				if test.target == nil {
+					want = append(want, prefix+` on a store that folds to no constant [INFO MSG.GET]: list it once for each store it can take, as {"package":"`+root+`","function":"`+call.function+`","call":"`+call.call+`","store":"<store>","ordinal":1,`)
+				} else {
+					list.Sites = append(list.Sites, site(root, call.function, call.call, "OBJ_target", 1, test.target...))
+					if test.name == "independent verb checks" {
+						want = append(want, prefix+` on OBJ_target, which sends [INFO MSG.GET], and internal/storesites/sites.json lists [MSG.GET]`)
+					}
+				}
+			}
+			slices.Sort(want)
+			every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+			got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(list, []string{root}), every, root)
+			linttest.Expect(t, got, want...)
+		})
+	}
+}
+
+func TestConstrainedVisitorBindingsRequireHelpers(t *testing.T) {
+	t.Parallel()
+	call := "(github.com/sjawhar/envoy/internal/contract.Opener).Open"
+	through := "(github.com/sjawhar/envoy/internal/adapter.Opener).Open"
+	for _, name := range []string{
+		"constrainedslice",
+		"constrainedpointerarray",
+		"constrainedmap",
+		"constrainedchannel",
+		"constrainedyield",
+		"constrainediterator",
+		"constrainedcall",
+		"constrainedliteral",
+		"constrainedsend",
+		"constrainedintersection",
+		"constrainednamed",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := "github.com/sjawhar/envoy/cmd/" + name
+			every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+			got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{root}), every, root)
+			linttest.Expect(t, got,
+				`cmd/`+name+`: internal/contract/contract.go:4: storesites: `+call+` reaches `+through+`, which takes its store from its parameter 0, and the rule follows no call through it: list {"call":"`+call+`","param":0,"names":"bucket","verbs":["INFO"]} among the helpers of internal/storesites/sites.json`)
+		})
+	}
+}

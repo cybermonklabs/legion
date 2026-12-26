@@ -20,10 +20,11 @@ body: |-
   one needs and the maker of each store; the compiled `storesites` code rule in `code_rules_vet`
   holds it to the code and rejects stream requests whose verbs it cannot classify.
   The rule covers legacy and modern object-store methods that can send stream requests, including
-  calls through helpers; linked stores named by the server remain unknown rather than being
-  attributed to the receiver.
+  calls through helpers; it requires the store a server-named link opens to be listed apart from
+  the receiver's, also where neither name is known.
   It also detects store helpers hidden behind interfaces wired by another package, including
-  unexported consumer interfaces and instantiated generic implementations.
+  unexported consumer interfaces, a listed interface passed on as another interface, instantiated
+  generic implementations and values bound through a type constraint.
   The store audit matches each observed request to one server-confirmed record on its source
   connection, rejects serving processes that exit early, and observes retried missing-store opens.
 time: 2026-12-21T22:21:05Z

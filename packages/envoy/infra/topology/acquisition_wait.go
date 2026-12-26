@@ -2,77 +2,151 @@ package topology
 
 import (
 	"context"
+	"net"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
 
 type acquisitionStateKey struct{}
 
+type acquisitionStatus uint8
+
+const (
+	acquisitionPending acquisitionStatus = iota
+	acquisitionAccepted
+	acquisitionAbandoned
+)
+
 type acquisitionState struct {
-	mu            sync.Mutex
-	interruptible bool
-	abandoned     bool
+	mu         sync.Mutex
+	status     acquisitionStatus
+	parent     context.Context
+	ctx        context.Context
+	cancel     context.CancelFunc
+	stop       func() bool
+	socket     net.Conn
+	socketStop func() bool
+	reads      sync.WaitGroup
+	conn       *nats.Conn
+	err        error
 }
 
-func acquisitionPhase(ctx context.Context, interruptible bool) error {
+func newAcquisition(parent context.Context) *acquisitionState {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	state := &acquisitionState{parent: parent, cancel: cancel}
+	state.ctx = context.WithValue(ctx, acquisitionStateKey{}, state)
+	state.stop = context.AfterFunc(parent, state.abandon)
+	return state
+}
+
+func (a *acquisitionState) finish(conn *nats.Conn, err error) {
+	a.mu.Lock()
+	if a.status == acquisitionAbandoned {
+		a.mu.Unlock()
+		disposeConnection(conn)
+		return
+	}
+	a.conn, a.err = conn, err
+	a.mu.Unlock()
+}
+
+func (a *acquisitionState) answer() (*nats.Conn, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.status == acquisitionAbandoned {
+		return nil, a.parent.Err()
+	}
+	return a.conn, a.err
+}
+
+func (a *acquisitionState) accept(c admissionClock, end time.Time, bounded bool) bool {
+	eligible := !bounded || c.Now().Before(end)
+	a.mu.Lock()
+	if a.status != acquisitionPending || a.parent.Err() != nil || !eligible || !a.stop() {
+		a.mu.Unlock()
+		return false
+	}
+	a.status = acquisitionAccepted
+	a.conn = nil
+	stop := a.socketStop
+	a.socket, a.socketStop = nil, nil
+	a.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	return true
+}
+
+func (a *acquisitionState) abandon() {
+	a.mu.Lock()
+	if a.status != acquisitionPending {
+		a.mu.Unlock()
+		return
+	}
+	a.status = acquisitionAbandoned
+	conn := a.conn
+	a.conn = nil
+	a.socket, a.socketStop = nil, nil
+	a.mu.Unlock()
+	a.cancel()
+	disposeConnection(conn)
+}
+
+func ownAcquisitionRead(ctx context.Context) (func(), error) {
 	state, _ := ctx.Value(acquisitionStateKey{}).(*acquisitionState)
 	if state == nil {
-		return ctx.Err()
+		return func() {}, ctx.Err()
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.abandoned {
-		return ctx.Err()
+	if state.status == acquisitionAbandoned {
+		return nil, context.Canceled
 	}
-	state.interruptible = interruptible
-	return ctx.Err()
+	state.reads.Add(1)
+	return state.reads.Done, nil
 }
 
-func waitForAcquisition(ctx context.Context, servers, seedFile string, readToken func(context.Context, bool) (string, error), handler nats.Option) (*nats.Conn, error) {
-	state := &acquisitionState{}
-	ctx = context.WithValue(ctx, acquisitionStateKey{}, state)
-	type result struct {
-		conn *nats.Conn
-		err  error
+func (a *acquisitionState) ownSocket(conn net.Conn) error {
+	a.mu.Lock()
+	if a.status == acquisitionAbandoned {
+		a.mu.Unlock()
+		return context.Canceled
 	}
-	returned := make(chan result, 1)
-	go func() {
-		conn, err := connect(ctx, servers, seedFile, readToken, handler, true)
-		state.mu.Lock()
-		if state.abandoned {
-			state.mu.Unlock()
-			if conn != nil {
-				conn.Close()
-			}
-			returned <- result{err: err}
-			return
+	var superseded net.Conn
+	if a.status == acquisitionPending {
+		superseded = a.socket
+		if a.socketStop != nil {
+			a.socketStop()
 		}
-		returned <- result{conn: conn, err: err}
-		state.mu.Unlock()
+		a.socket = conn
+		a.socketStop = context.AfterFunc(a.ctx, func() { _ = conn.Close() })
+	}
+	a.mu.Unlock()
+	if superseded != nil {
+		_ = superseded.Close()
+	}
+	return nil
+}
+
+func disposeConnection(conn *nats.Conn) {
+	if conn != nil {
+		go conn.Close()
+	}
+}
+
+func waitForAcquisition(state *acquisitionState, servers, seedFile string, readToken func(context.Context, bool) (string, error), handler nats.Option) (*nats.Conn, error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := connect(state.ctx, servers, seedFile, readToken, handler, true)
+		state.finish(conn, err)
 	}()
 	select {
-	case answer := <-returned:
-		return answer.conn, answer.err
-	case <-ctx.Done():
-		state.mu.Lock()
-		state.abandoned = true
-		join := state.interruptible
-		state.mu.Unlock()
-		if join {
-			answer := <-returned
-			if answer.conn != nil {
-				answer.conn.Close()
-			}
-		} else {
-			select {
-			case answer := <-returned:
-				if answer.conn != nil {
-					answer.conn.Close()
-				}
-			default:
-			}
-		}
-		return nil, ctx.Err()
+	case <-done:
+		return state.answer()
+	case <-state.parent.Done():
+		return nil, state.parent.Err()
 	}
 }

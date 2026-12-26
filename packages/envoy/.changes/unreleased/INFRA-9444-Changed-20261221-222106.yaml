@@ -5,8 +5,8 @@ body: |-
   admission wait and the grant wait together, then exits 1 naming the last refused subject, even
   when a later admission refusal exhausts the bound.
   After a refusal, the command stops waiting for retry credentials or connection at that same
-  bound and discards late acquisition results, even when the operating system cannot interrupt
-  a file operation.
+  bound and discards late acquisition results, even when the TLS handshake or a file operation
+  it cannot interrupt is still running.
   With `ENVOY_STREAMS_OPERATOR_MADE=1`, both lookups of a bucket open name its maker when the bucket
   disappears between them, and so does a later read of the stream of a bucket that is lost after
   its open, unless it is a copied bucket.

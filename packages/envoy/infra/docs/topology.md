@@ -17,8 +17,8 @@ three replicas, with rollup headers refused and no subject delete marker; a clie
 bucket `envoy_presence`, and an apply over the bucket nats.go makes with those settings turns its
 rollup headers off and changes nothing else.
 None of the three has a byte limit.
-`apply` and `check` read only the stores the table declares. They do not report, change, or
-delete undeclared streams such as `ENVOY_CI_REVISIONS`.
+`apply` and `check` read only the stores the table declares.
+They do not report, change, or delete undeclared streams such as `ENVOY_CI_REVISIONS`.
 The CI evidence lane's copies and receipts use `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its
 repair answers `ENVOY_NOTIFICATIONS`; see
 [the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
@@ -67,15 +67,15 @@ envoy-infra topology list --json
 `fileStore`, the bytes each hub member's JetStream file store needs for the byte limits of the
 stores that have one, with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`;
 an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `owner`,
-`maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`. The `kind` is `stream`, `bucket`
-(key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
+`maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`.
+The `kind` is `stream`, `bucket` (key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
 
 For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
-To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's
-service account as `topology/-/*=google:<service account email>`. Use the audience the broker
-verifies for NATS. On a hub without an auth callout, use `--seed-file <path>` and give the seeded
-user a copy of `natsgrant.Topology()` as its permissions. Choose exactly one credential flag.
+To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's service account as `topology/-/*=google:<service account email>`.
+Use the audience the broker verifies for NATS.
+On a hub without an auth callout, use `--seed-file <path>` and give the seeded user a copy of `natsgrant.Topology()` as its permissions.
+Choose exactly one credential flag.
 `apply` and `check` use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
 
 `check` reads the configuration of each declared stream and of each declared durable as nats-server returns it, and compares every key of it.
@@ -95,7 +95,8 @@ It prints each refusal on its own line and exits 1.
 
 Each create or update waits at most 10 seconds for the hub's answer.
 If a deadline, cancellation or connection failure leaves the outcome unknown, `apply` names the request and exits 1 without resending it.
-The hub may have applied the write. Inspect the hub before you run `apply` again.
+The hub may have applied the write.
+Inspect the hub before you run `apply` again.
 The warning can also appear if the connection closes or the caller cancels just before the client sends the request.
 
 `apply` runs again after each pause of 1 second, a chosen length, while every failure of a run is one of three:
@@ -111,7 +112,8 @@ A member that knows no leader answers a create or an update `temporarily unavail
 `--admit-wait <duration>` defaults to `0`.
 It is one bound, counted from the command's start, that covers the wait for admission and `apply`'s wait for a refused grant together.
 After a refusal, each retry uses the remaining bound for credential acquisition and connection.
-At the bound the command stops waiting and discards late acquisition results, even if the operating system cannot interrupt the underlying file operation.
+At the bound the command stops waiting, cancels credential reads it can interrupt, and discards late acquisition results.
+Connection work and file operations it cannot interrupt may finish in the background, but the command never uses their result.
 An acquisition that ends at or after the bound cannot start an apply.
 The first acquisition before any refusal and the requests of an admitted connection gain no deadline from this flag.
 On an authorization refusal, the command logs the refusal and its time.
