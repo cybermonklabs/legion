@@ -405,8 +405,7 @@ jobs:
           # Read the output base from the test-log path already recorded by Bazel. Do not
           # contact its server after the build: it may have stopped or be unable to write.
           output_base=
-          if [[ -s "$RUNNER_TEMP/testlogs-path" ]]; then
-            testlogs=$(<"$RUNNER_TEMP/testlogs-path")
+          if IFS= read -r testlogs 2>/dev/null < "$RUNNER_TEMP/testlogs-path"; then
             case "$testlogs" in
               /*/execroot/*/bazel-out/*/testlogs) output_base=${testlogs%/execroot/*} ;;
             esac
