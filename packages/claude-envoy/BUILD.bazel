@@ -159,6 +159,8 @@ _CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
 
 _CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
 
+_CODEX_HANDOFF_BOUNDARY_TEST = "tests/codex-role-handoff-boundary.test.ts"
+
 _CODEX_PARTITIONS = {
     "bun_test_codex_native_relay": "tests/codex-native-relay-recovery.test.ts",
     "bun_test_codex_native_relay_admission": "tests/codex-native-relay-admission.test.ts",
@@ -170,6 +172,7 @@ _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TEST
     _BUILD_INPUTS_TEST,
     _CODEX_NO_PROC_TEST,
     _CODEX_WORKING_COPY_TEST,
+    _CODEX_HANDOFF_BOUNDARY_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -271,7 +274,10 @@ bun_test(
 bun_test(
     name = "bun_test_codex_working_copy",
     size = "small",
-    srcs = [_CODEX_WORKING_COPY_TEST],
+    srcs = [
+        _CODEX_WORKING_COPY_TEST,
+        _CODEX_HANDOFF_BOUNDARY_TEST,
+    ],
     data = _TEST_DATA + ["//packages/daemon/cmd/legion"],
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_WORKING_COPY_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion)",

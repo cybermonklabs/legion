@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -348,6 +349,162 @@ func TestScopedOwnerAcceptanceEndsWithoutAnArchitectStart(t *testing.T) {
 	}
 }
 
+func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		restart bool
+	}{
+		{name: "no_start"},
+		{name: "workflow_start_queued", restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			clock := &hourClock{}
+			waiting := &waitingScopedOwner{repo: scopedTaskRepository, failureClock: clock}
+			r := newScopedCodexTaskRig(t, claim.RoleArchitect, phase.Reviewing, waiting)
+			owner := r.claims[r.selected]
+			topic := notify.RoleTopicPrefix + string(owner.Token)
+			r.notices.holds(string(owner.Token), owner.Session)
+			r.registerQueuedOwner(t, owner, waiting.repo)
+			r.drainFailedOwnerPrerequisite(t, owner, "catch-up")
+			machine, ok := r.supervisor.Machine(owner.Token)
+			if !ok {
+				t.Fatal("the registered root architect has no supervisor")
+			}
+			before := machine.Claim()
+			launches := len(launchesSince(r.rt, owner.Token, 0))
+			_ = machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *before.Locator, Kind: runtime.Gone, At: time.Now(),
+			}})
+			testwait.Returns(t, "the lost root architect's failure to settle", machine.Wait)
+			failed, found, err := r.st.ClaimOfProject(ctx, owner.Project, owner.Token)
+			if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseDied ||
+				failed.Budgets.LaunchFailures != 1 || failed.LastDeathCause != "gone" || failed.Failure != "launch failures ran out" ||
+				failed.Session != before.Session || failed.SessionFile != before.SessionFile {
+				t.Fatalf("lost architect: found=%t, error=%v, state=%s, cause=%s, launch failures=%d, death=%q, failure=%q, same session=%t",
+					found, err, failed.State, failed.FailureCause, failed.Budgets.LaunchFailures, failed.LastDeathCause, failed.Failure,
+					failed.Session == before.Session && failed.SessionFile == before.SessionFile)
+			}
+			if got := len(launchesSince(r.rt, owner.Token, 0)); got != launches {
+				t.Fatalf("the lost architect made %d more launches after spending its budget, want none", got-launches)
+			}
+			r.drainFailedOwnerPrerequisite(t, owner, "worker-died")
+			r.notices.mu.Lock()
+			delete(r.notices.holders, string(owner.Token))
+			r.notices.mu.Unlock()
+			stillFailed, found, err := r.st.ClaimOfProject(ctx, owner.Project, owner.Token)
+			if err != nil || !found || stillFailed.State != supervise.StateFailed || stillFailed.Generation != failed.Generation {
+				t.Fatalf("after draining prior notices: found=%t, error=%v, state=%s, generation=%d, want Failed at generation %d",
+					found, err, stillFailed.State, stillFailed.Generation, failed.Generation)
+			}
+			pool := r.daemon.storePool()
+			var startID int64
+			if tc.restart {
+				r.queueOwnerStart(t, owner)
+			}
+			r.approveOwnerAcceptance(t, owner)
+			issue := readIssue(t, pool, owner.Issue)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				run, err := record.NewStore().RoleRun(ctx, tx, owner.Token, *issue, claim.RoleArchitect)
+				if err != nil {
+					return err
+				}
+				if run.Claim == nil || run.Claim.State != supervise.StateFailed || run.StartQueued() != tc.restart {
+					return fmt.Errorf("acceptance owner run = %+v, want its failed architect and queued start=%t", run, tc.restart)
+				}
+				if tc.restart {
+					for _, row := range run.Queued {
+						if row.Request.Op == "start" {
+							startID = row.ID
+							break
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var rowID int64
+			var createdAt time.Time
+			var frozen []byte
+			var lastError string
+			testwait.Eventually(t, "the failed architect's owner notice to finish or settle its first attempt", func() bool {
+				if !noticeEndedOf(t, pool, owner.Issue, 1).IsZero() {
+					return true
+				}
+				err := pool.QueryRow(ctx, `select id, created_at, first_publish, last_error from outbox where issue = $1 and kind = 'notice'
+					and payload->>'kind' = $2 and attempts > 0 and lease_token = ''`,
+					owner.Issue, string(record.OwnerStepNotice)).Scan(&rowID, &createdAt, &frozen, &lastError)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatal(err)
+				}
+				return err == nil
+			})
+			summary := noticeSummary(record.OwnerStepNotice, owner.Issue)
+			if refused := selectOwnerNoticePublishes(r.notices.refusedOn(topic), summary); len(refused) != 0 || len(frozen) != 0 {
+				t.Fatalf("the failed architect's owner notice sent %d requests and saved %s before placement", len(refused), frozen)
+			}
+			ended := noticeEndedOf(t, pool, owner.Issue, 1)
+			if got := len(launchesSince(r.rt, owner.Token, 0)); got != launches {
+				t.Fatalf("the notice started the failed architect before a start was released: %d launches, want %d", got, launches)
+			}
+			if !tc.restart {
+				if ended.IsZero() {
+					t.Fatalf("without a coming architect, owner notice %d is still pending (%s), want its no-reader disposition", rowID, lastError)
+				}
+				if accepted := selectOwnerNoticePublishes(r.notices.acceptedOn(topic), summary); len(accepted) != 0 {
+					t.Fatalf("Envoy accepted %+v for the failed architect", accepted)
+				}
+				return
+			}
+			if startID == 0 || rowID == 0 || !ended.IsZero() {
+				t.Fatalf("with queued start %d, owner notice %d ended at %v, want it to wait unfrozen", startID, rowID, ended)
+			}
+			clock.pass(time.Hour)
+			r.registerOwner(t, failed, waiting.repo, startID, waiting)
+			r.notices.holds(string(owner.Token), owner.Session)
+			waiting.registered.Store(true)
+			testwait.Eventually(t, "the original notice to reach the restarted root architect", func() bool {
+				return !noticeEndedOf(t, pool, owner.Issue, 1).IsZero()
+			})
+			accepted := selectOwnerNoticePublishes(r.notices.acceptedOn(topic), summary)
+			want := "directory /legion/workspaces/" + waiting.repo + "/" + strings.ToLower(owner.Issue) + "."
+			if len(accepted) != 1 || accepted[0].DedupeKey != record.OutboxPublishKey(rowID, createdAt) ||
+				!strings.Contains(accepted[0].Payload, want) {
+				t.Fatalf("the restarted architect received %+v, want one publication from row %d naming %q", accepted, rowID, want)
+			}
+		})
+	}
+}
+
+func (r *scopedCodexTaskRig) drainFailedOwnerPrerequisite(t *testing.T, owner supervise.Claim, kind record.NoticeKind) {
+	t.Helper()
+	topic := notify.RoleTopicPrefix + string(owner.Token)
+	summary := noticeSummary(kind, owner.Issue)
+	var accepted []listenerPublish
+	var pending []string
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		accepted = selectOwnerNoticePublishes(r.notices.acceptedOn(topic), summary)
+		err := r.daemon.storePool().QueryRow(t.Context(), `select array(
+			select format('row %s attempts=%s leased=%s last_error=%s', id, attempts, lease_token <> '', last_error)
+			from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = $2 order by id
+		)`, owner.Issue, string(kind)).Scan(&pending)
+		if err != nil {
+			t.Fatalf("read the pending %s rows: %v", kind, err)
+		}
+		return len(accepted) != 0 && len(pending) == 0
+	}) {
+		t.Fatalf("%s did not drain in 10s for %s: accepted=%d, pending=%q", kind, owner.Issue, len(accepted), pending)
+	}
+	for _, p := range accepted {
+		if id, _, ok := record.ParseOutboxKey(p.DedupeKey); !ok || id == 0 {
+			t.Fatalf("%s was accepted with a key that does not identify its outbox row: %q", kind, p.DedupeKey)
+		}
+	}
+}
+
 func (r *scopedCodexTaskRig) approveOwnerAcceptance(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	pool := r.daemon.storePool()
@@ -609,6 +766,7 @@ func selectOwnerNoticePublishes(publishes []listenerPublish, summaries ...string
 type waitingScopedOwner struct {
 	virtual, missing, uncertain     bool
 	correctAfterQueue, withoutClaim bool
+	failureClock                    *hourClock
 	repo, destination               string
 	registered, retryBeforeRegister atomic.Bool
 	allowedStart                    atomic.Int64
@@ -617,6 +775,12 @@ type waitingScopedOwner struct {
 const scopedOwnerCorrectedRepo = "acme/tools"
 
 func (r *scopedCodexTaskRig) queueMissingOwnerStart(t *testing.T, c supervise.Claim) {
+	t.Helper()
+	r.queueOwnerStart(t, c)
+	r.missingOwnerStart(t, c)
+}
+
+func (r *scopedCodexTaskRig) queueOwnerStart(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	ctx := t.Context()
 	records := record.NewStore()
@@ -635,7 +799,6 @@ func (r *scopedCodexTaskRig) queueMissingOwnerStart(t *testing.T, c supervise.Cl
 	}); err != nil {
 		t.Fatalf("queue the workflow's architect start: %v", err)
 	}
-	r.missingOwnerStart(t, c)
 }
 
 func (r *scopedCodexTaskRig) missingOwnerStart(t *testing.T, c supervise.Claim) int64 {
@@ -824,8 +987,12 @@ func (r *scopedCodexTaskRig) registerOwner(t *testing.T, c supervise.Claim, repo
 	})
 	loc := scopedOwnerPodLocator(c, uid, c.Generation+1)
 	if queuedStartID != 0 {
-		loc = scopedOwnerPodLocator(c, uid, 1)
-		r.rt.ScriptSpawn(fake.SpawnResult{Locator: loc})
+		if c.State == supervise.StateFailed {
+			r.rt.ScriptResume(fake.SpawnResult{Locator: loc})
+		} else {
+			loc = scopedOwnerPodLocator(c, uid, 1)
+			r.rt.ScriptSpawn(fake.SpawnResult{Locator: loc})
+		}
 		waiting.allowedStart.Store(queuedStartID)
 	} else {
 		r.rt.ScriptResume(fake.SpawnResult{Locator: loc})
@@ -950,6 +1117,7 @@ type scopedCodexTaskRig struct {
 	logs              *syncBuffer
 	notices           *noticeListener
 	apply             func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	supervisor        *supervisor
 }
 
 type resumeTaskPodRuntime struct {
@@ -975,6 +1143,9 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		if waiting.virtual {
 			target = sibling
 		}
+	}
+	if waiting != nil && waiting.failureClock != nil {
+		cfg.LaunchFailureLimit = 1
 	}
 	repo := ghrepo.MustParse(scopedTaskRepository)
 	k := cfg.Runtime.Kubernetes
@@ -1127,6 +1298,9 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		taskRuntime = scopedOwnerPodRuntime{resumeTaskPodRuntime{Runtime: rt, pods: pods}}
 	}
 	o := fakeRuntime(taskRuntime, &built{})
+	if waiting != nil && waiting.failureClock != nil {
+		o.clock = waiting.failureClock
+	}
 	o.workflowTokens = &workflowTokenRecorder{}
 	if at == phase.Reviewing {
 		o.holdOutbox = func(row record.OutboxRow) bool {
@@ -1157,7 +1331,8 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 	listener := httptest.NewServer(publisher)
 	t.Cleanup(listener.Close)
 	cfg.EnvoyURL = listener.URL
-	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+	o.supervising = func(sup *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.supervisor = sup
 		r.apply = apply
 	}
 	r.daemon = startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))

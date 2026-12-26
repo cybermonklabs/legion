@@ -33,6 +33,7 @@ const workingCopyEnv = "LEGION_WORKSPACE"
 const (
 	codexCopyRepository = "LEGION_CODEX_WORKING_COPY_REPOSITORY"
 	codexCopyView       = "LEGION_CODEX_WORKING_COPY_VIEW"
+	codexJjExecutable   = "LEGION_CODEX_WORKSPACE_JJ"
 )
 
 func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {
@@ -138,17 +139,78 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 	return command
 }
 
+func newCodexWorkspaceJjCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {
+	return &cobra.Command{
+		Use:                "codex-workspace-jj <workspace> -- <jj arguments>",
+		Hidden:             true,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) < 3 || args[1] != "--" {
+				return clicmd.UsageError{Err: fmt.Errorf("pass a retained Codex workspace followed by -- and the Jujutsu arguments")}
+			}
+			copy, err := workspace.CheckedWorkingCopy(ws.getenv(workingCopyEnv), args[0])
+			if err != nil {
+				return err
+			}
+			if view := ws.getenv(codexCopyView); view != "" {
+				jj := ws.getenv(codexJjExecutable)
+				if !filepath.IsAbs(jj) {
+					return fmt.Errorf("the managed Jujutsu executable must be an absolute path")
+				}
+				tools := map[string]string{"git": filepath.Join(view, "git"), "jj": jj}
+				run := ws.runner(programbound.Of(&commandBudget), tools)
+				result, err := workspace.RunCheckedIn(cmd.Context(), run, copy, append([]string{"jj"}, args[2:]...))
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprintln(stdout, result.Stdout)
+				return err
+			}
+			jj, ok := lookpath.On(ws.getenv("PATH"), "jj")
+			if !ok {
+				return fmt.Errorf("the managed Codex workspace needs an absolute Jujutsu executable on PATH")
+			}
+			git, ok := lookpath.On(ws.getenv("PATH"), "git")
+			if !ok {
+				return fmt.Errorf("the managed Codex workspace needs an absolute Git executable on PATH")
+			}
+			repo, err := ghrepo.Parse("authorized Codex repository", ws.getenv(runtime.CodexRepositoryVariable))
+			if err != nil {
+				return err
+			}
+			origin, err := workspace.GitOriginFrom(ws.lookup)
+			if err != nil {
+				return err
+			}
+			ws.environ = append(shimwire.WithoutEnv(ws.environ, codexJjExecutable), codexJjExecutable+"="+jj)
+			return runCodexWorkspace(cmd, stdout, ws, copy, git, origin, origin.URL(repo), append([]string{"codex-workspace-jj"}, args...))
+		},
+	}
+}
+
 func runCodexWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProcess, start workspace.WorkingCopyStart, origin workspace.GitOrigin, dir, git string) error {
+	copy, err := workspace.CheckedWorkingCopy(dir, dir)
+	if err != nil {
+		return err
+	}
+	args := []string{"working-copy", "--branch", start.Branch}
+	if start.From != "" {
+		args = append(args, "--from", start.From)
+	}
+	if start.Base != "" {
+		args = append(args, "--base", start.Base, "--merged-head", start.MergedHead)
+	}
+	return runCodexWorkspace(cmd, stdout, ws, copy, git, origin, start.AuthorizedOrigin, args)
+}
+
+func runCodexWorkspace(cmd *cobra.Command, stdout io.Writer, ws workspaceProcess, copy workspace.Workspace, git string, origin workspace.GitOrigin, url string, command []string) error {
 	codex := ws.getenv(runtime.CodexBinaryVariable)
 	legion := ws.getenv("LEGION_CODEX_LEGION_BINARY")
 	home := ws.getenv(runtime.CodexHomeVariable)
 	if !filepath.IsAbs(codex) || !filepath.IsAbs(legion) || !filepath.IsAbs(home) {
-		return fmt.Errorf("the managed working copy requires absolute Codex, Legion and Codex home paths")
+		return fmt.Errorf("the managed Codex workspace requires absolute Codex, Legion and Codex home paths")
 	}
-	gitDir, err := workspace.WorkingCopyGitDir(dir)
-	if err != nil {
-		return err
-	}
+	gitDir := filepath.Join(copy.Clone, ".git")
 	state := filepath.Join(home, runtime.CodexWorkingCopyDirectory)
 	view, err := os.MkdirTemp(state, "git-")
 	if err != nil {
@@ -160,7 +222,7 @@ func runCodexWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProce
 		return fmt.Errorf("prepare the managed working-copy sandbox directory: %w", err)
 	}
 	defer os.RemoveAll(cwd)
-	if err := writeCodexWorkingCopyGit(view, gitDir, git, legion, start.AuthorizedOrigin, origin); err != nil {
+	if err := writeCodexWorkingCopyGit(view, gitDir, git, legion, url, origin); err != nil {
 		return err
 	}
 	env := slices.DeleteFunc(slices.Clone(ws.environ), func(pair string) bool {
@@ -168,30 +230,24 @@ func runCodexWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProce
 	})
 	env = append(env, codexCopyView+"="+view, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "JJ_CONFIG=/dev/null")
-	roots := []string{filepath.Dir(dir), gitDir, filepath.Join(filepath.Dir(gitDir), ".jj")}
+	roots := []string{filepath.Dir(copy.Dir), gitDir, filepath.Join(copy.Clone, ".jj")}
 	var entries []string
 	for _, root := range roots {
 		entries = append(entries, workspace.TOMLString(root)+" = true")
 	}
-	args := []string{codex,
+	args := append([]string{
 		"--config", "permissions.legion_working_copy.workspace_roots={" + strings.Join(entries, ",") + "}",
-		"sandbox", "--permission-profile", "legion_working_copy", "--",
-		legion, "working-copy", "--branch", start.Branch}
-	if start.From != "" {
-		args = append(args, "--from", start.From)
-	}
-	if start.Base != "" {
-		args = append(args, "--base", start.Base, "--merged-head", start.MergedHead)
-	}
+		"sandbox", "--permission-profile", "legion_working_copy", "--", legion,
+	}, command...)
 	budget := programbound.Of(&commandBudget)
 	bounded, cancel := context.WithTimeout(cmd.Context(), budget)
 	defer cancel()
-	child := exec.CommandContext(bounded, args[0], args[1:]...)
+	child := exec.CommandContext(bounded, codex, args...)
 	child.Dir, child.Env = cwd, env
 	child.Stdout, child.Stderr = stdout, cmd.ErrOrStderr()
 	procgroup.Configure(child)
 	if err := procgroup.Run(child, procgroup.NoReaper); err != nil {
-		return fmt.Errorf("run the managed working copy in the Codex sandbox: %w", err)
+		return fmt.Errorf("run the managed workspace command in the Codex sandbox: %w", err)
 	}
 	return nil
 }

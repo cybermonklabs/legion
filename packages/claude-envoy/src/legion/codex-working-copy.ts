@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises"
 import { isAbsolute, normalize } from "node:path"
 import { promisify } from "node:util"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import { stepCopy } from "@legion/pi-shared/handoff-record"
+import { type JjRunner, stepCopy } from "@legion/pi-shared/handoff-record"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { z } from "zod"
 
@@ -24,6 +24,34 @@ const WorkingCopyInput = z
 
 const runFile = promisify(execFile)
 
+async function runWorkspaceCommand(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  signal: AbortSignal,
+  args: string[],
+): Promise<string> {
+  const legion = env["LEGION_CODEX_LEGION_BINARY"]
+  if (legion === undefined || !isAbsolute(legion)) {
+    throw new Error("LEGION_CODEX_LEGION_BINARY must name the runtime’s absolute Legion executable")
+  }
+  const commandEnv = { ...env }
+  delete commandEnv["LEGION_CODEX_WORKING_COPY_VIEW"]
+  delete commandEnv["LEGION_BOOT_TOKEN_FILE"]
+  delete commandEnv["LEGION_CODEX_CLAIM_FILE"]
+  const { stdout } = await runFile(legion, args, {
+    cwd,
+    env: commandEnv,
+    signal,
+    maxBuffer: 16 * 1024 * 1024,
+  })
+  return stdout.trim()
+}
+
+export function codexWorkspaceJj(env: NodeJS.ProcessEnv, signal: AbortSignal): JjRunner {
+  return (args, workspace) =>
+    runWorkspaceCommand(env, workspace, signal, ["codex-workspace-jj", workspace, "--", ...args])
+}
+
 /** Prepare the branch assigned to the authenticated Codex parent claim. */
 export async function prepareWorkingCopy(
   runtime: {
@@ -37,11 +65,7 @@ export async function prepareWorkingCopy(
   const parsed = WorkingCopyInput.safeParse(input)
   if (!parsed.success) throw new Error(parsed.error.issues.map(({ message }) => message).join(". "))
   const { claim, daemon, env, signal } = runtime
-  const legion = env["LEGION_CODEX_LEGION_BINARY"]
   const issueWorkspace = env["LEGION_WORKSPACE"]
-  if (legion === undefined || !isAbsolute(legion)) {
-    throw new Error("LEGION_CODEX_LEGION_BINARY must name the runtime’s absolute Legion executable")
-  }
   if (issueWorkspace === undefined || !isAbsolute(issueWorkspace)) {
     throw new Error("LEGION_WORKSPACE must name the runtime’s absolute issue working copy")
   }
@@ -73,13 +97,12 @@ export async function prepareWorkingCopy(
   if (base !== undefined && mergedHead !== undefined) {
     args.push("--base", base, "--merged-head", mergedHead)
   }
-  const commandEnv = { ...env }
-  commandEnv["LEGION_CODEX_WORKING_COPY_REPOSITORY"] = repository
-  delete commandEnv["LEGION_CODEX_WORKING_COPY_VIEW"]
-  delete commandEnv["LEGION_BOOT_TOKEN_FILE"]
-  delete commandEnv["LEGION_CODEX_CLAIM_FILE"]
-  const { stdout } = await runFile(legion, args, { cwd: issueWorkspace, env: commandEnv, signal })
-  const workspace = stdout.trim()
+  const workspace = await runWorkspaceCommand(
+    { ...env, LEGION_CODEX_WORKING_COPY_REPOSITORY: repository },
+    issueWorkspace,
+    signal,
+    args,
+  )
   if (
     !isAbsolute(workspace) ||
     normalize(workspace) !== workspace ||

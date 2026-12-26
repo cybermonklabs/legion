@@ -93,58 +93,65 @@ func (w *workflowRuntime) taskWorkingCopy(ctx context.Context, c supervise.Claim
 	return rewritten, err
 }
 
-func (w *workflowRuntime) ownerStepWorkingCopy(ctx context.Context, rt runtime.Runtime, policy *codexIssuePolicy, issue record.Issue, owner supervise.Claim, task string, startPending func() (bool, error)) (string, bool, error) {
-	owner, placed, err := waitingOwnerCheckout(ctx, rt, policy, issue, owner, startPending)
-	if err != nil || !placed {
-		return "", placed, err
+type ownerStepPlacement int
+
+const (
+	ownerStepWaitsForCheckout ownerStepPlacement = iota
+	ownerStepCanPublish
+	ownerStepNoHolder
+)
+
+func (w *workflowRuntime) ownerStepWorkingCopy(ctx context.Context, rt runtime.Runtime, policy *codexIssuePolicy, issue record.Issue, owner supervise.Claim, task string) (string, ownerStepPlacement, error) {
+	owner, placement, err := waitingOwnerCheckout(ctx, rt, policy, issue, owner)
+	if err != nil || placement != ownerStepCanPublish {
+		return "", placement, err
 	}
 	rendered, err := w.taskWorkingCopy(ctx, owner, task)
-	return rendered, true, err
+	return rendered, placement, err
 }
 
-func waitingOwnerCheckout(ctx context.Context, rt runtime.Runtime, policy *codexIssuePolicy, issue record.Issue, owner supervise.Claim, startPending func() (bool, error)) (supervise.Claim, bool, error) {
+func waitingOwnerCheckout(ctx context.Context, rt runtime.Runtime, policy *codexIssuePolicy, issue record.Issue, owner supervise.Claim) (supervise.Claim, ownerStepPlacement, error) {
 	missing := owner.Token == "" && owner.Issue == ""
 	if policy == nil || policy.cfg.Runtime.Name != "kubernetes" || (!missing && owner.Issue != issue.Key) {
-		return owner, true, nil
+		return owner, ownerStepCanPublish, nil
 	}
 	scoped, err := policy.wasAdmitted(ctx, issue.Key)
 	if err != nil {
-		return owner, false, err
+		return owner, ownerStepWaitsForCheckout, err
 	}
 	if !scoped {
-		return owner, true, nil
+		return owner, ownerStepCanPublish, nil
 	}
-	if missing {
-		pending, err := startPending()
-		return owner, !pending, err
+	if record.ClaimEnded(owner.State) {
+		return owner, ownerStepNoHolder, nil
 	}
 	loc := owner.Locator
 	if !supervise.SaidReady(owner.State) || loc == nil || loc.Sandbox == nil || loc.Claim != owner.Token ||
 		loc.Sandbox.Generation != owner.Generation {
-		return owner, false, nil
+		return owner, ownerStepWaitsForCheckout, nil
 	}
 	pods, ok := rt.(runtime.IssuePodReader)
 	if !ok {
-		return owner, false, nil
+		return owner, ownerStepWaitsForCheckout, nil
 	}
 	uid, read := pods.IssuePod(issue.Key)
 	if !read || uid == "" || uid != loc.Sandbox.PodUID {
-		return owner, false, nil
+		return owner, ownerStepWaitsForCheckout, nil
 	}
 	process, err := rt.Probe(ctx, *loc)
 	if err != nil || process.Kind != runtime.Alive {
-		return owner, false, err
+		return owner, ownerStepWaitsForCheckout, err
 	}
 	physical, err := rt.PodRepository(ctx, runtime.Known{Claim: owner.Token, Locator: loc})
 	if err != nil || physical == "" {
-		return owner, false, err
+		return owner, ownerStepWaitsForCheckout, err
 	}
 	repo, err := ghrepo.Parse("the retained checkout of "+issue.Key, physical)
 	if err != nil {
-		return owner, false, err
+		return owner, ownerStepWaitsForCheckout, err
 	}
 	owner.WorkingRepository = &repo
-	return owner, true, nil
+	return owner, ownerStepCanPublish, nil
 }
 
 func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {

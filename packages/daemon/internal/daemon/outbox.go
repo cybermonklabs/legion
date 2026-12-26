@@ -86,7 +86,7 @@ type outbox struct {
 	gitOrigin               workspace.GitOrigin
 	gatedSteps              []record.DesignStep
 	engine                  *workflow.Engine
-	ownerStepWorkingCopy    func(context.Context, record.Issue, supervise.Claim, string, func() (bool, error)) (string, bool, error)
+	ownerStepWorkingCopy    func(context.Context, record.Issue, supervise.Claim, string) (string, ownerStepPlacement, error)
 	log                     *slog.Logger
 	alerts                  *alertline.Route
 	owedDelivered           func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
@@ -2101,13 +2101,14 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		told = view.Claim
 		if row.FirstPublish == nil && r.ownerStepWorkingCopy != nil {
-			reason, placed, err := r.ownerStepWorkingCopy(ctx, issue, told, payload.Reason, func() (bool, error) {
-				return r.architectComing(ctx, tree, architect, told.State)
-			})
+			reason, placement, err := r.ownerStepWorkingCopy(ctx, issue, told, payload.Reason)
 			if err != nil {
 				return fmt.Errorf("locate the working copy of %s's owner-step: %w", row.Issue, err)
 			}
-			if !placed {
+			switch placement {
+			case ownerStepNoHolder:
+				return r.noticeAnswered(ctx, row, payload, tree, architect, notify.ErrNoHolder)
+			case ownerStepWaitsForCheckout:
 				if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
 					return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
 				}

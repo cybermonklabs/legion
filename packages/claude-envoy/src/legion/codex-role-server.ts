@@ -35,7 +35,7 @@ import {
   readCodexThreadMarker,
   readPrivateRoleState,
 } from "./codex-role-binding"
-import { prepareWorkingCopy, WORKING_COPY_PARAMETERS } from "./codex-working-copy"
+import { codexWorkspaceJj, prepareWorkingCopy, WORKING_COPY_PARAMETERS } from "./codex-working-copy"
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir)
 const ROLE = "implementer"
@@ -267,6 +267,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
       return answer
     }
     const runtime = { daemon: { ...daemon, declareWait }, claim, env: process.env, signal }
+    const jj = codexWorkspaceJj(process.env, signal)
     const args = request.params.arguments
     const execute = () =>
       operation.data.op === "prepare_working_copy"
@@ -275,8 +276,8 @@ async function serveRole(config: RoleConfig): Promise<void> {
             {
               ...runtime,
               build: BUILD,
-              handoffReport: paneHandoffReport(process.env),
-              branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
+              handoffReport: paneHandoffReport(process.env, jj),
+              branchHead: (step) => findPushedBranchHead({ env: process.env, step, jj }),
               restart: { signal },
             },
             args,

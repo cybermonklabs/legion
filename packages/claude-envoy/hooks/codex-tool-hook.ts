@@ -12,6 +12,7 @@ import {
   completeCodexHookOutput,
   prepareCodexHookNews,
   releaseCodexHookTake,
+  returnCodexHookTake,
 } from "../src/legion/codex-phase-news"
 import { CodexRoleBinding, codexRoleBindingPath, readCodexThreadMarker, readPrivateRoleState } from "../src/legion/codex-role-binding"
 import { recordTakenMessage } from "../src/taken-messages"
@@ -72,9 +73,10 @@ async function postToolUse(text: string): Promise<void> {
   const requeue = async (): Promise<void> => {
     const results = await Promise.allSettled(
       taken.map(async ({ name, item }) => {
-        await retryHookTake(inbox, name)
         if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) {
-          await releaseCodexHookTake(parent, inbox, name, reservation)
+          await returnCodexHookTake(parent, inbox, name, reservation)
+        } else {
+          await retryHookTake(inbox, name)
         }
       }),
     )
