@@ -1,0 +1,293 @@
+"""Readers of the artefacts a test run leaves, each naming what it could not read.
+
+Every reader raises `Incomplete` where it enumerated nothing rather than returning an
+empty answer that reads as a clean one: an empty `-test.list`, a report with no case, a
+declared-skip list with no row. The build and observe steps turn that into UNKNOWN.
+"""
+
+import json
+import re
+import xml.etree.ElementTree as ElementTree
+
+MANGLE = re.compile(r"[^A-Za-z0-9._-]")
+ENV_TOKEN = re.compile(r"[A-Z][A-Z0-9_]+")
+CASE_FAIL = ("failure", "error")
+
+
+class Incomplete(Exception):
+    """A reader enumerated nothing; the message names the artefact it could not read."""
+
+
+def mangle(label):
+    """The on-disk name of a label: each character outside [A-Za-z0-9._-] becomes `_`."""
+    return MANGLE.sub("_", label)
+
+
+def read_list(path):
+    """The names a rules_go `-test.list` file holds, one a line. UNKNOWN for an empty file."""
+    with open(path) as handle:
+        names = [line.strip() for line in handle if line.strip()]
+    if not names:
+        raise Incomplete(f"{path}: the -test.list file names no test")
+    return names
+
+
+def _tree(path):
+    try:
+        return ElementTree.parse(path).getroot()
+    except (OSError, ElementTree.ParseError) as error:
+        raise Incomplete(f"{path}: cannot read the test report: {error}") from error
+
+
+def read_go_report(path):
+    """The rules_go testsuites report as (name, result) pairs in document order, each result
+    `pass`, `fail` or `skip`. Duplicates are kept so the caller can find a double result."""
+    root = _tree(path)
+    if root.tag != "testsuites":
+        raise Incomplete(f"{path}: is not a rules_go testsuites report")
+    results = []
+    for case in root.iter("testcase"):
+        name = case.get("name")
+        if not name:
+            raise Incomplete(f"{path}: holds an unnamed testcase")
+        if any(case.find(tag) is not None for tag in CASE_FAIL):
+            result = "fail"
+        elif case.find("skipped") is not None:
+            result = "skip"
+        else:
+            result = "pass"
+        results.append((name, result))
+    if not results:
+        raise Incomplete(f"{path}: the report holds no testcase")
+    return results
+
+
+def bun_case_id(parts):
+    """The case identity bazel/casecap/check.go writes: the JSON array compacted, keeping
+    non-ASCII runes as themselves."""
+    return json.dumps(parts, separators=(",", ":"), ensure_ascii=False)
+
+
+def read_bun_report(path, directory):
+    """The Bun JUnit report as (case identity, result) pairs. The identity is the file path
+    joined to the runner's directory, each enclosing describe, then the case name, following
+    `readBun`. Bun's unnamed skipped suite hook (line-less, named "(unnamed)") is left out."""
+    root = _tree(path)
+    if root.tag != "testsuites" or root.get("name") != "bun test":
+        raise Incomplete(f"{path}: is not a bun test JUnit report")
+    results = []
+
+    def visit(suite, parents):
+        for case in suite.findall("testcase"):
+            name = case.get("name")
+            if name is None:
+                raise Incomplete(f"{path}: a Bun case has no name")
+            line = case.get("line", "")
+            skipped = case.find("skipped") is not None
+            failed = any(case.find(tag) is not None for tag in CASE_FAIL)
+            if line == "" and name == "(unnamed)" and skipped and not failed:
+                continue
+            case_file = case.get("file", "")
+            joined = f"{directory}/{case_file}" if directory else case_file
+            parts = [joined, *parents, name]
+            result = "fail" if failed else "skip" if skipped else "pass"
+            results.append((bun_case_id(parts), result))
+        for child in suite.findall("testsuite"):
+            child_name = child.get("name")
+            if child_name is None:
+                raise Incomplete(f"{path}: a Bun describe has no name")
+            visit(child, [*parents, child_name])
+
+    for suite in root.findall("testsuite"):
+        visit(suite, [])
+    if not results:
+        raise Incomplete(f"{path}: the Bun report holds no case")
+    return results
+
+
+def read_report(path, directory=""):
+    """A test report, read as a Bun JUnit report where it is one, else as a rules_go report."""
+    root = _tree(path)
+    if root.tag == "testsuites" and root.get("name") == "bun test":
+        return read_bun_report(path, directory)
+    return read_go_report(path)
+
+
+def _normalise_label(label):
+    label = label.removeprefix("@@")
+    label = label.removeprefix("@")
+    return label
+
+
+def read_bep(path):
+    """The build event file: its invocation id, commit, each test result (label, run, shard,
+    attempt, status, whether it was a cache hit and its test.xml URI) and each test summary.
+
+    `.github/scripts/ci-failed-targets.py` reads the same file; this follows its reading of the
+    testResult and testSummary events and their identities."""
+    invocation = commit = None
+    results = []
+    summaries = {}
+    with open(path, "rb") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if not isinstance(event, dict):
+                continue
+            ids = event.get("id")
+            if not isinstance(ids, dict):
+                continue
+            if "started" in ids:
+                invocation = event.get("started", {}).get("uuid") or invocation
+            if "buildMetadata" in ids:
+                found = event.get("buildMetadata", {}).get("metadata", {}).get("COMMIT_SHA")
+                commit = found or commit
+            if "testSummary" in ids:
+                label = _normalise_label(ids["testSummary"].get("label", ""))
+                status = event.get("testSummary", {}).get("overallStatus")
+                if label and status:
+                    summaries[label] = status
+            if "testResult" in ids:
+                identity = ids["testResult"]
+                label = _normalise_label(identity.get("label", ""))
+                if not label:
+                    continue
+                payload = event.get("testResult", {})
+                outputs = {
+                    item.get("name"): item.get("uri")
+                    for item in payload.get("testActionOutput", ())
+                    if item.get("uri")
+                }
+                cached = bool(payload.get("cachedLocally")
+                              or payload.get("executionInfo", {}).get("cachedRemotely"))
+                results.append({
+                    "label": label,
+                    "run": int(identity.get("run", 1)),
+                    "shard": int(identity.get("shard", 1)),
+                    "attempt": int(identity.get("attempt", 1)),
+                    "status": payload.get("status") or "NO_STATUS",
+                    "cached": cached,
+                    "xml_uri": outputs.get("test.xml"),
+                })
+    return {"invocation": invocation, "commit": commit, "results": results, "summaries": summaries}
+
+
+def env_tokens(prose):
+    """Each environment-variable name in prose: a token of two or more upper-case letters,
+    digits or underscores that carries an underscore or a digit, so a word of prose such as
+    "CI" is left out. Values after `=` are dropped, and the order of first appearance is kept."""
+    found = []
+    for token in ENV_TOKEN.findall(prose):
+        if "_" in token or any(character.isdigit() for character in token):
+            if token not in found:
+                found.append(token)
+    return found
+
+
+def read_declared_skips(path):
+    """The rows of the EXPECTED_SKIPS list of a database-skips.sh. Each row is
+    `<import path> <Test> <prose>`; the configuration is every environment variable the prose
+    names and `runs_when` is the prose. UNKNOWN where the assignment is absent or holds no row."""
+    with open(path) as handle:
+        text = handle.read()
+    match = re.search(r"EXPECTED_SKIPS='", text)
+    if match is None:
+        raise Incomplete(f"{path}: holds no EXPECTED_SKIPS assignment")
+    start = match.end()
+    try:
+        end = text.index("'", start)
+    except ValueError as error:
+        raise Incomplete(f"{path}: the EXPECTED_SKIPS assignment is not closed") from error
+    first_line = text.count("\n", 0, start) + 1
+    rows = []
+    for offset, line in enumerate(text[start:end].split("\n")):
+        if not line.strip():
+            continue
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            raise Incomplete(f"{path}:{first_line + offset}: malformed EXPECTED_SKIPS row {line!r}")
+        import_path, test, prose = parts
+        rows.append({
+            "import_path": import_path,
+            "test": test,
+            "runs_when": prose,
+            "configuration": env_tokens(prose),
+            "line": first_line + offset,
+        })
+    if not rows:
+        raise Incomplete(f"{path}: EXPECTED_SKIPS holds no row")
+    return rows
+
+
+def _resolve_xml(uri):
+    if uri is None:
+        return None
+    return uri[len("file://"):] if uri.startswith("file://") else uri
+
+
+def report_paths(root, label):
+    """Every `test.xml` a run left for a target under a Bazel test-logs tree, in path order: the
+    target's own report and the report of each shard Bazel split it into. Where that tree holds
+    none, the flat `<mangled label>.txt` a caller may stage instead."""
+    package = label[2:].split(":")[0]
+    name = label.split(":")[-1]
+    base = root / package / name
+    found = []
+    if base.is_dir():
+        direct = base / "test.xml"
+        if direct.is_file():
+            found.append(direct)
+        for child in sorted(base.iterdir()):
+            shard = child / "test.xml"
+            if child.is_dir() and shard.is_file():
+                found.append(shard)
+    flat = root / f"{mangle(label)}.txt"
+    if not found and flat.is_file():
+        found.append(flat)
+    return found
+
+
+def observe(bep_path, testlogs, run_id=None):
+    """The observations of one run: for each test target the build event file names, its overall
+    status, whether its result was a cache hit, how many runs it had and the result of each test
+    the reports of that target hold."""
+    bep = read_bep(bep_path)
+    run = run_id or bep["invocation"] or str(bep_path)
+    by_label = {}
+    for result in bep["results"]:
+        by_label.setdefault(result["label"], []).append(result)
+    labels = sorted(set(by_label) | set(bep["summaries"]))
+    targets = []
+    unknown = []
+    if not labels:
+        unknown.append(f"{bep_path}: the build event file names no test action")
+    for label in labels:
+        attempts = by_label.get(label, [])
+        cached = any(attempt["cached"] for attempt in attempts)
+        runs = len({attempt["run"] for attempt in attempts}) or 1
+        status = bep["summaries"].get(label) or (attempts[0]["status"] if attempts else "NO_STATUS")
+        found = report_paths(testlogs, label)
+        tests = []
+        for report_path in found:
+            try:
+                for name, result in read_report(report_path):
+                    tests.append({"name": name, "result": result})
+            except Incomplete as error:
+                unknown.append(str(error))
+        if not found:
+            unknown.append(f"{label}: no report under {testlogs}")
+        targets.append({
+            "label": label,
+            "status": status,
+            "cached": cached,
+            "runs": runs,
+            "tests": tests,
+        })
+    return {
+        "schema": "legion.inventory.observations.v1",
+        "run": run,
+        "commit": bep["commit"],
+        "targets": targets,
+        "unknown": sorted(unknown),
+    }

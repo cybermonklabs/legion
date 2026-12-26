@@ -1,0 +1,67 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+_MODULES = [
+    "build",
+    "cli",
+    "compare",
+    "evidence",
+    "plan",
+]
+
+_TEST_MODULES = [
+    "build",
+    "compare",
+    "evidence",
+    "plan",
+]
+
+_SOURCES = [module + ".py" for module in _MODULES]
+
+_CASECAP = [
+    "//bazel:bazel_patterns.py",
+    "//bazel/casecap:bun_timeouts.py",
+    "//bazel/casecap:go_census.py",
+    "//bazel/casecap:graph.py",
+    "//bazel/casecap:stale.py",
+]
+
+exports_files(
+    [
+        "cli.py",
+        "collect.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+[
+    harness_test(
+        name = module + "_test",
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            "tools",
+            "inventory." + module + "_test",
+        ],
+        data = _SOURCES + [module + "_test.py"] + _CASECAP,
+        env = {"PYTHONPATH": "../bazel"},
+    )
+    for module in _TEST_MODULES
+]
+
+tool_harness_test(
+    name = "collect_test",
+    size = "small",
+    src = "collect.test.sh",
+    tools = ["git"],
+    data = [
+        "collect.sh",
+        "unreported-cases.tsv",
+        "//bazel:bazel_patterns.py",
+        "//bazel/casecap:graph.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
+all_files()
