@@ -402,3 +402,21 @@ const privatePlainCanonicalQuery = "select head from pull_request_heads where pr
 func privatePlainCanonicalOwner() string { return privatePlainCanonicalQuery }
 
 func CallPrivatePlainCanonicalOwner() string { return privatePlainCanonicalOwner() }
+
+const omittedOwnerCanonicalQuery = "select head from pull_request_heads where omitted_owner = $1"
+
+const omittedOwnerDerivedQuery = "select head from (" + omittedOwnerCanonicalQuery + ") omitted_owner_heads"
+
+const (
+	omittedOwnerRawTemplate = omittedOwnerCanonicalQuery
+	omittedOwnerRaw
+)
+
+func OmittedOwnerCanonical() string { return omittedOwnerCanonicalQuery }
+
+func OmittedOwnerComposition(raw bool) string { // want `^headsreads: OmittedOwnerComposition runs omittedOwnerCanonicalQuery, the one statement of the read OmittedOwnerCanonical, and not through OmittedOwnerCanonical:`
+	if raw {
+		return omittedOwnerRaw
+	}
+	return omittedOwnerDerivedQuery
+}

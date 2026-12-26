@@ -62,6 +62,8 @@ var resultsHeadsReads = []resultsHeadsRead{
 	{read: "ReverseUnderlyingFieldCanonical", function: "ReverseUnderlyingFieldCanonical", statement: "reverseUnderlyingFieldCanonicalQuery"},
 	{read: "reverseUnderlyingFieldDerivedQuery", function: "ReverseUnderlyingFieldOwner", statement: "reverseUnderlyingFieldDerivedQuery"},
 	{read: "privatePlainCanonicalQuery", function: "privatePlainCanonicalOwner", statement: "privatePlainCanonicalQuery"},
+	{read: "OmittedOwnerCanonical", function: "OmittedOwnerCanonical", statement: "omittedOwnerCanonicalQuery"},
+	{read: "omittedOwnerDerivedQuery", function: "OmittedOwnerComposition", statement: "omittedOwnerDerivedQuery"},
 	{read: "NoSuchRead", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery"}, // want `^headsreads: resultsHeadsReads names the read NoSuchRead, which the package does not declare$`
 	{read: "landingQuery", function: "NoSuchFunction", statement: "landingQuery"},                     // want `^headsreads: the read landingQuery names its function NoSuchFunction, which is no function of the package$`
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "noStatement"},                        // want `^headsreads: the read HeadStoredAt names its statement "noStatement", which is no constant or variable of the package$`
