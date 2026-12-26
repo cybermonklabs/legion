@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -86,5 +85,5 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 }
 
 func lockStagingPullRequests(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
-	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadsLock, repo, numbers)
+	return store.ExecLockWait(ctx, tx, store.PullRequestHeadsLock, repo, numbers)
 }

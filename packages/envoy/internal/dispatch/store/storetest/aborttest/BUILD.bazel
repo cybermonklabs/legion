@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "aborttest",
+    srcs = [
+        "aborttest.go",
+        "cancel_proxy.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "aborttest_test",
+    size = "small",
+    srcs = ["cancel_proxy_test.go"],
+    embed = [":aborttest"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

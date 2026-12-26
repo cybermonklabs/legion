@@ -58,6 +58,9 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 		return
 	}
 	delete(custom, largeArgumentsKey)
+	if _, aborted := custom[abortedKey]; aborted {
+		return
+	}
 	if conn.IsClosed() || conn.PgConn().IsBusy() || conn.PgConn().TxStatus() != 'I' {
 		return
 	}

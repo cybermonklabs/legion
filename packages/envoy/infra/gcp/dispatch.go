@@ -298,12 +298,14 @@ type DispatchClusterArgs struct {
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
 
 // DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
-// role's budget, and the other processes that hold some of the instance's connections.
+// role's budget, the other processes that hold some of the instance's connections, and the
+// replicas that an apply lowering replicas lowers from.
 type DispatchConnectionBudgetArgs struct {
-	MaxConnections int                   `pulumi:"maxConnections"`
-	OtherDatabases int                   `pulumi:"otherDatabases"`
-	Roles          map[string]int        `pulumi:"roles"`
-	OtherProcesses []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+	MaxConnections   int                   `pulumi:"maxConnections"`
+	OtherDatabases   int                   `pulumi:"otherDatabases"`
+	Roles            map[string]int        `pulumi:"roles"`
+	OtherProcesses   []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+	PreviousReplicas *int                  `pulumi:"previousReplicas,optional"`
 }
 
 // Annotate names the type gcp:DispatchConnectionBudget in the schema, for the reason

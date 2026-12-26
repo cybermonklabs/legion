@@ -399,7 +399,7 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 			insert into reference_excerpt_freshness (artifact_id, version)
 			select d.id::uuid, f.version from seeded_documents d join reference_excerpt_freshness f on f.artifact_id = $1`, []any{template.ID}},
 	}
-	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			create temp table seeded_documents (id text, slug text, name text, ref_key text, markdown text) on commit drop;
 			create temp table seeded_blocks (document text, ref_key text, template_block text, block_id text, node_id text, text text, target text) on commit drop

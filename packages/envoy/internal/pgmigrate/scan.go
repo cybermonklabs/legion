@@ -136,6 +136,39 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 	return failure
 }
 
+// SQLTokenKind distinguishes words, quoted identifiers, literals, comments, whitespace and
+// other SQL tokens. Quoted identifiers are not keywords.
+type SQLTokenKind = sqlTokenKind
+
+// SQL token kinds preserve the distinctions made by PostgreSQL's lexer.
+const (
+	SQLSpace            = sqlSpace
+	SQLComment          = sqlComment
+	SQLString           = sqlString
+	SQLDollarString     = sqlDollarString
+	SQLUnicodeEscape    = sqlUnicodeEscape
+	SQLQuotedIdentifier = sqlQuotedIdentifier
+	SQLWord             = sqlWord
+	SQLNumber           = sqlNumber
+	SQLParam            = sqlParam
+	SQLOther            = sqlOther
+)
+
+// SQLToken holds a token's kind and its original text, which shares text's storage in ScanTokens.
+type SQLToken struct {
+	Kind SQLTokenKind
+	Text string
+}
+
+// ScanTokens visits text's tokens in order, under the given standard_conforming_strings setting,
+// and reports whether lexical analysis succeeded. A false result can follow visits to tokens of
+// malformed text. It does not validate SQL grammar.
+func ScanTokens(text string, standardConformingStrings bool, visit func(SQLToken)) bool {
+	return lexSQL(text, standardConformingStrings, func(token sqlToken) {
+		visit(SQLToken{Kind: token.kind, Text: text[token.start:token.end]})
+	}, nil) < 0
+}
+
 func WithoutComments(text string) string {
 	out := []byte(text)
 	blankComments(text, out, 0, false)

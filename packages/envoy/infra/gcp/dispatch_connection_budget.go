@@ -32,23 +32,26 @@ func (t connectionTerm) String() string {
 	return fmt.Sprintf("%s %d × %d", t.kind, t.count, t.connections)
 }
 
-func dispatchServerProcesses(replicas int, replaceUnderHold bool, migrateJobConnections int) []connectionTerm {
+const dispatchMigrateJobs = 2
+
+func dispatchServerProcesses(replicas, previous int, replaceUnderHold bool, migrateJobConnections int) []connectionTerm {
 	strategy := dispatchStrategyFor(replicas)
 	if replaceUnderHold {
 		strategy = heldReplacementStrategy
 	}
+	pods := max(previous, replicas)
 	var terms []connectionTerm
 	if rolling := strategy.rollingUpdate; rolling == nil {
-		terms = []connectionTerm{{"pods", replicas, dispatchConnectionsPerPod}}
+		terms = []connectionTerm{{"pods", pods, dispatchConnectionsPerPod}}
 	} else {
 		terms = []connectionTerm{
 			{"new pods", replicas, dispatchConnectionsPerPod},
 			{"surge pods", rolling.maxSurge, dispatchConnectionsPerPod},
-			{"terminating pods", replicas, dispatchConnectionsPerPod},
+			{"terminating pods", pods, dispatchConnectionsPerPod},
 		}
 	}
 	if migrateJobConnections > 0 {
-		terms = append(terms, connectionTerm{"migrate Job", 1, migrateJobConnections})
+		terms = append(terms, connectionTerm{"migrate Jobs", dispatchMigrateJobs, migrateJobConnections})
 	}
 	return terms
 }
@@ -61,7 +64,11 @@ func newDispatchConnectionBudget(args *DispatchArgs, replicas int, replaceUnderH
 	if err := refuseDispatchConnectionBudget(b); err != nil {
 		return dispatchConnectionBudget{}, err
 	}
-	server := dispatchServerProcesses(replicas, replaceUnderHold, migrateJobConnections)
+	previous := replicas
+	if b.PreviousReplicas != nil {
+		previous = *b.PreviousReplicas
+	}
+	server := dispatchServerProcesses(replicas, previous, replaceUnderHold, migrateJobConnections)
 	processes, serverHeld := new(big.Int), new(big.Int)
 	serverTerms := make([]string, len(server))
 	for i, term := range server {
@@ -105,6 +112,9 @@ func refuseDispatchConnectionBudget(b *DispatchConnectionBudgetArgs) error {
 	}
 	if b.OtherDatabases < 0 {
 		return core.InputErrorf("connectionBudget.otherDatabases", "connectionBudget.otherDatabases %d is negative: it is the connections the instance keeps for its other databases, 0 for none", b.OtherDatabases)
+	}
+	if b.PreviousReplicas != nil && *b.PreviousReplicas < 1 {
+		return core.InputErrorf("connectionBudget.previousReplicas", "connectionBudget.previousReplicas %d is below 1: it is the replicas that an apply lowering replicas lowers from; leave it unset when the apply does not lower replicas", *b.PreviousReplicas)
 	}
 	if _, ok := b.Roles[dispatchServerRole]; !ok {
 		return core.InputErrorf("connectionBudget.roles", "connectionBudget.roles has no server: the server role's budget, which the app's pods are checked against and DISPATCH_CONNECTION_BUDGET renders, is required")

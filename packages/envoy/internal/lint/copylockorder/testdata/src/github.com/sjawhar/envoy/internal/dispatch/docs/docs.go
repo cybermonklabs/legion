@@ -4,8 +4,8 @@
 package docs
 
 // projectCopiesLock is the statement the copy lock is taken with.
-const projectCopiesLock = `select pg_advisory_xact_lock($1,
-	hashtext($2))`
+const projectCopiesLock = `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int4,
+	pg_catalog.hashtext($2::pg_catalog.text))`
 
 // exec stands in for a statement's run: what a function takes is read from the SQL its body holds.
 func exec(statement string) error { return nil }

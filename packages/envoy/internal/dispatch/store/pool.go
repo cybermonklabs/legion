@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -264,7 +265,7 @@ func (p *Pool) Rooms() (*pgxpool.Pool, error) {
 // the appends wait for no request and hold no connection a request could use, and a request
 // waits for none of them.
 func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
-	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "document room appends", roomAppendsApplicationName, nil)
+	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "document room appends", roomAppendsApplicationName, nil, closeWhenContextEnds)
 }
 
 // Healthy reports the highest schema migration Postgres has applied, read within
@@ -500,7 +501,7 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Listener"); err != nil {
 		return nil, err
 	}
-	listen, err := p.separate(&p.listen, listenerPoolSize, "listener", "", nil)
+	listen, err := p.separate(&p.listen, listenerPoolSize, "listener", "", nil, closeWhenContextEnds)
 	if err != nil {
 		return nil, err
 	}
@@ -686,7 +687,7 @@ func (p *Pool) Leases() (*LeaseCallers, error) {
 		return nil, ErrPoolClosed
 	}
 	if p.leaseCallers == nil {
-		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "", nil)
+		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "", nil, closeWhenContextEnds)
 		if err != nil {
 			return nil, err
 		}
@@ -1342,17 +1343,15 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 		return nil, err
 	}
 	index := p.trackGraphQLConnection(lane, installation)
-	if err := ExecLockWait(ctx, conn, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
-		// Cancellation can race the server granting the lock. Do not reuse that session.
-		cleanup, cancel := duty.LeaseCall()
-		defer cancel()
+	if err := ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
 		p.forgetGraphQLConnection(lane, index)
-		return nil, errors.Join(err, conn.Hijack().Close(cleanup))
+		conn.Release()
+		return nil, err
 	}
 	return func() {
 		defer func() { <-local }()
 		p.forgetGraphQLConnection(lane, index)
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+		if err := FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 			slog.Warn("dispatch: release the GitHub GraphQL slot", "installation", installation, "bulk", bulk, "error", err)
 		}
 	}, nil
@@ -1362,13 +1361,13 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 // shared pool. It refuses from the moment Close begins (ErrPoolClosed). Each caller holds mu for
 // the whole check-and-open so two of them cannot open two pools, and one opened after Close would
 // be a pool nobody closes.
-func (p *Pool) separate(field **pgxpool.Pool, size int32, name, applicationName string, settings map[string]string) (*pgxpool.Pool, error) {
+func (p *Pool) separate(field **pgxpool.Pool, size int32, name, applicationName string, settings map[string]string, configure ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(field, size, name, applicationName, settings)
+	return p.openSeparateLocked(field, size, name, applicationName, settings, configure...)
 }
 
 // healthPool is separate for the health probe's pool, whose close rule is its own: it opens and
@@ -1387,7 +1386,7 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	if p.healthClosed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName, nil, func(config *pgxpool.Config) {
+	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName, nil, closeWhenContextEnds, func(config *pgxpool.Config) {
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	})
 }
@@ -1751,7 +1750,11 @@ func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
 	}
 }
 
-// Begin opens a transaction and marks the request as holding one.
+// Begin opens a transaction and marks the request as holding one. Under the context of a request
+// whose client has ended it, the transaction's Rollback rolls back on a context of its own
+// (Rollback), and its Commit rolls back the same way and answers that context's error, so the
+// connection is kept; a write detached from the request (context.WithoutCancel), whose own
+// context does not end, commits.
 func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -1789,7 +1792,7 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 		return nil, err
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if poolguard.Tracked(ctx) || beforeCommit != nil {
+	if poolguard.Tracked(ctx) || beforeCommit != nil || accesslog.RouteOf(ctx) != "" {
 		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
 	}
 	if atCut {
@@ -1892,9 +1895,13 @@ type trackedTx struct {
 
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
+	if accesslog.ClientEnded(ctx) {
+		_ = Rollback(ctx, t.Tx)
+		return ctx.Err()
+	}
 	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = t.Tx.Rollback(ctx)
+			_ = Rollback(ctx, t.Tx)
 			return &BeforeCommitError{Err: err}
 		}
 	}
@@ -1903,7 +1910,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()
-	return t.Tx.Rollback(ctx)
+	return Rollback(ctx, t.Tx)
 }
 
 // end clears the caller's mark, when the pool tracks one.

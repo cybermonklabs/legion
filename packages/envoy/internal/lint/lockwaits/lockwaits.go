@@ -1,9 +1,9 @@
 // Package lockwaits holds every statement of the Dispatch server whose only work is to take a lock
 // to the rule that such a statement lifts only the session's default statement_timeout for its
 // wait and keeps any bound its transaction set of its own (cmd/dispatch/doc.go, the lock-wait
-// section): it reaches Postgres through a lock-wait helper (helperNames), or by hand, as a Queue
-// after a Queue of store.LiftDefaultStatementTimeout or a store.QueueLiftDefaultStatementTimeout,
-// on a connection that holds no transaction (docs' lockRoom and stepConn.lock).
+// section): it reaches Postgres through a lock-wait helper (helperNames). A lift queued by hand in
+// the lock's own batch is no helper: pgx prepares the lock before the batch runs, so the lift is
+// not in force while the lock's prepare waits.
 //
 // The rule reads every non-test Go file of a package under scopeRoots but test support (inScope),
 // with the lock functions of the server's migrations (LockFunctions). Its sites are the statements
@@ -26,17 +26,16 @@
 //
 // A helper site's claim is checked from the source. In a function, or a field's function literals,
 // every call whose arguments carry the text of a lock that waits (argumentTexts) is a helper,
-// called by its selector's name or a bare identifier, or a Queue after a lift of the default in the
-// same declaration (liftsTheDefault), and each statement of the site is carried by such a call or
-// returned. A statement returned makes the function a builder, as store's lockSessionOwnersSQL is,
-// and every call of it in scope gives its answer to a helper: as an argument, or as the call a range
-// runs over whose element goes only to helpers. In a package-level value that is text, every call
-// in scope that carries the value in an argument is a helper: store.QueueLockOwner queuing ownerLock
-// with b.Queue is reported. A call is matched to a builder or a value through go/types: in the
-// builder's or the value's own package directly, and in a package that imports it through the fact
-// (lockBuilder, lockValue) the declaring package's pass exports on an exported function, method or
-// value. A field's builder is called through its field, which only its own package can name, so
-// it exports no fact.
+// called by its selector's name or a bare identifier, and each statement of the site is carried by
+// such a call or returned. A statement returned makes the function a builder, and every call of
+// it in scope gives its answer to a helper: as an argument, or as the call a range runs over whose
+// element goes only to helpers. In a package-level value that is text, every call in scope that
+// carries the value in an argument is a helper: store.QueueLockOwner queuing ownerLock with b.Queue
+// is reported. A call is matched to a builder or a value through go/types: in the builder's or the
+// value's own package directly, and in a package that imports it through the fact (lockBuilder,
+// lockValue) the declaring package's pass exports on an exported function, method or value.
+// A field's builder is called through its field, which only its own package can name, so it
+// exports no fact.
 //
 // Its reach is the fold's and two steps more. It reads a lock spelled in a literal, in a chain of
 // literals, constants and package-level string variables, or in a Sprintf, wherever it stands, so a
@@ -67,11 +66,13 @@
 // literal `'exclusive'` or `'shared'`, or a lock in a Go string literal broken by a SQL comment is
 // missed because the rule requires `select` or `perform` beside those clauses, matches only literal
 // `owner_lock` modes, and does not strip SQL comments from Go strings. The rule runs in nogo beside
-// each non-race compile of a package (//bazel/go:nogo, internal/lint/analyzers.bzl), and
-// code_rules_vet reads its findings under each linux tag set the module's build constraints derive
-// (packages/envoy/BUILD.bazel): a file those tag sets and the default build all leave out is read
-// by no pass. The migrations' own forms beyond the scan are LockFunctionsIn's (cmd/dispatch/doc.go
-// lists them): the server's migrations hold one of them, priority_members_lock_shared()
+// each non-race compile of a package (//bazel/go:nogo, internal/lint/analyzers.bzl), and the vets
+// read its findings: go_vet_linux in the default build, code_rules_vet under each linux tag set the
+// module's build constraints derive, and go_vet_darwin under each of those tag sets on darwin_arm64
+// (packages/envoy/BUILD.bazel). A lock in a file whose build constraints leave it out of the default
+// build and of each of those tag sets is missed: no vetted compile of the package holds that file.
+// The migrations' own forms beyond the scan are LockFunctionsIn's (cmd/dispatch/doc.go lists them):
+// the server's migrations hold one of them, priority_members_lock_shared()
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds
@@ -128,7 +129,7 @@ func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[stri
 	return &analysis.Analyzer{
 		Name: "lockwaits",
 		Doc: "reports a statement of a non-test file of the Dispatch server that takes a lock that waits outside the lock-wait helpers " +
-			"(store.ExecLockWait, store.QueueLockWait, WriteBatch.QueueLockWait) that lockwaits.Exemptions does not name with its reason, " +
+			"(store.ExecLockWait, store.ExecSessionLockWait, store.QueueLockWait, WriteBatch.QueueLockWait) that lockwaits.Exemptions does not name with its reason, " +
 			"a site of lockwaits.HelperSites whose lock reaches no helper, an entry of either list that names no lock, and a package with " +
 			"a helper site whose test files declare no test whose name ends in PastTheRolesDefault",
 		Requires:  []*analysis.Analyzer{sqltext.Analyzer},
@@ -174,6 +175,7 @@ const (
 // (site). Each claim is checked from the source (the package doc says how and how far).
 var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
+	"internal/dispatch/access/members.go":                            {"SetMemberKind"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
 	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
@@ -234,18 +236,20 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
 	"internal/dispatch/refs/excerpts.go":                             {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
-	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
-	"internal/dispatch/store/accessrule/access_rule.go":              {"lockSessionOwnersSQL"},
+	"internal/dispatch/store/accessrule/access_rule.go":              {"RecordReachedProjects"},
 	"internal/dispatch/store/cursor_fill.go":                         {"lockPriorityMembers", "lockPriorityMembersQuery"},
 	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
 	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
+	"internal/dispatch/store/lock_sql.go":                            {"PullRequestHeadLock", "PullRequestHeadsLock", "PullRequestHeadRowsLock", "SessionOwnersLock", "reviewedLockTemplates"},
 	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
-	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
-	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
-	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
+	"internal/dispatch/store/peoplestore/people.go": {"lockPersonRow", "lockStaleRequestRow"},
+	"internal/dispatch/store/pool.go":               {"TakeGraphQLSlot"},
+	"internal/dispatch/store/search_items.go":       {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
+	"internal/dispatch/store/statement_timeout.go":  {"sessionLockExecutionOnlyStatements"},
+	"internal/dispatch/textversions/restore.go":     {"lockCursorRow"},
 }
 
 type exemption struct {
@@ -256,8 +260,6 @@ type exemption struct {
 // Exemptions are the statements that wait under the role's default statement_timeout on purpose,
 // keyed by module-relative file and then by location, each with its reason.
 var Exemptions = map[string]map[string][]exemption{
-	"internal/dispatch/access/members.go": {
-		"SetMemberKind": {{"select member_kind from people where email = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/access/store.go": {
 		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}},
 		"TieSession":   {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
@@ -455,9 +457,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"attachMeaningVectorPartitionInTx": {{"lock table public.meaning_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/store/peoplestore/browser_principals.go": {
 		"bindPrincipalRun": {{"select issuer, subject, run::text, signin_epoch from browser_principals", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/peoplestore/people.go": {
-		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
-		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
@@ -874,7 +873,7 @@ func (why reason) problem(at site, statements []string, lockFunctions map[string
 	var fault string
 	switch why {
 	case rowLockReadsItsAnswer:
-		if constantSelect.MatchString(at.statement) || strings.HasPrefix(at.statement, "select pg_advisory_") && !strings.Contains(at.statement, " from ") ||
+		if constantSelect.MatchString(at.statement) || (strings.HasPrefix(at.statement, "select pg_advisory_") || strings.HasPrefix(at.statement, "select pg_catalog.pg_advisory_")) && !strings.Contains(at.statement, " from ") ||
 			lockFunctionCall(at.statement, lockFunctions) {
 			fault = "it returns no data"
 		}

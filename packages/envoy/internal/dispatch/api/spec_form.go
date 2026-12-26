@@ -371,13 +371,13 @@ func (r *specFormRefusal) body(code string) specFormError {
 	return body
 }
 
-func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+func (f SpecForm) specFormOf(ctx context.Context, q queryer, lock pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	var result specFormResult
 	if len(f.roots) == 0 && act != actRead {
 		return result, nil
 	}
 	judge := &specFormJudge{
-		form: f, q: q, lock: act == specform.ActApproval || act == specform.ActParentApproval,
+		form: f, q: q, lock: lock,
 		skip: map[string]bool{}, approved: map[string]approvedSpec{},
 		defined: map[string][]requestTerm{}, governing: map[string][]requestTerm{},
 	}
@@ -418,7 +418,11 @@ func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.A
 
 // refuseSpecForm judges documents (specFormOf) and answers the judgment, with a *specFormRefusal
 func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	result, err := f.specFormOf(ctx, tx, documents, act)
+	var lock pgx.Tx
+	if act == specform.ActApproval || act == specform.ActParentApproval {
+		lock = tx
+	}
+	result, err := f.specFormOf(ctx, tx, lock, documents, act)
 	if err != nil {
 		return specFormResult{}, err
 	}
@@ -475,7 +479,7 @@ func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model
 type specFormJudge struct {
 	form           SpecForm
 	q              queryer
-	lock           bool
+	lock           pgx.Tx
 	skip           map[string]bool
 	base           *specform.Context
 	namesByProject map[string][]string

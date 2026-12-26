@@ -227,6 +227,8 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	separate("document compaction", s.Pool.Compaction)
 	separate("event horizon", s.Pool.Horizon)
 	separate("health", s.Pool.healthPool)
+	separate("GitHub targeted GraphQL", func() (*pgxpool.Pool, error) { return s.Pool.githubGraphQLPool(false) })
+	separate("GitHub bulk GraphQL", func() (*pgxpool.Pool, error) { return s.Pool.githubGraphQLPool(true) })
 	func() {
 		callers, err := s.Pool.Leases()
 		if err != nil {

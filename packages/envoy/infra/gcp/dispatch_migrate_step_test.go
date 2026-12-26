@@ -3,6 +3,7 @@ package gcp_test
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,24 @@ func TestTheMigrateJobsEnvironmentIsTheAppsEnvironment(t *testing.T) {
 	require.Equal(t, appAnnotations, jobAnnotations)
 	require.Contains(t, jobAnnotations, "checksum/example-dispatch-dispatch")
 	require.Contains(t, jobAnnotations, "checksum/example-dispatch-listener")
+}
+
+// With connectionBudget the migrate Job's envoy-dispatch container renders the app container's
+// environment without DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES, which the app's
+// container renders: an envoy-dispatch migrate that predates the two settings refuses a DISPATCH_
+// setting it does not know.
+func TestTheMigrateJobRendersNoConnectionBudget(t *testing.T) {
+	t.Parallel()
+	m := runDispatchWithMigrateStep(t, func(a *gcp.DispatchArgs) { a.ConnectionBudget = fittingConnectionBudget(3 * perPod) })
+	app := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))
+	job := containerEnv(t, podContainer(t, renderedPodTemplate(m.One(t, dispatchMigrateJobType)), "envoy-dispatch"))
+	require.Equal(t, strconv.Itoa(3*perPod), app["DISPATCH_CONNECTION_BUDGET"])
+	for _, name := range []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"} {
+		require.Contains(t, app, name)
+		require.NotContains(t, job, name)
+		delete(app, name)
+	}
+	require.Equal(t, app, job, "the Job renders the app's environment without the two settings")
 }
 
 func TestTheMigrateJobsPodIsOutsideTheAppSelectors(t *testing.T) {

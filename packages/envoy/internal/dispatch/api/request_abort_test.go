@@ -1,0 +1,845 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// A request whose client closes it while one of its statements runs reads as closed by its client
+// (status 499, and no error line) whatever route serves it and however that statement then ends,
+// since the request's own context decides: on the server's cancel, which ends it with Postgres's
+// 57014 "canceling statement due to user request" rather than context.Canceled; at its own
+// statement bound, which ends it with a statement timeout's 57014 while that cancel is on its way;
+// or with its result, which comes back while that cancel is on its way. The server's cancel ends
+// the statement on the issue list, which reads no 57014 of its own, and on each route that reads a
+// 57014 as its own statement bound, which are the references read's closure (issueClosure), the
+// references list's read of its excerpts' whole texts (graphExcerptBlockTexts), search
+// (searchFailed), search coverage (coverageFailed), a create's near-copy check (nearCopyBoundHit),
+// write advice (readOnSavepoint) and a document's removal under the bound of one server
+// transaction (stoppedBeforeCommit). On each route that reads its own bound, a live request whose
+// statement is held the same way past that bound still answers the bound; the references list
+// answers its excerpt with the task form's empty comment drawn, as it draws it when no whole text
+// was read.
+//
+// The server waits up to store.AbortedStatementBound for its cancel to land, and the statement can
+// end before it does. Two rows hold the cancel request on its way to Postgres (heldCancels) until
+// the backend the request's statement queued on has left active in pg_stat_activity, so the cancel
+// lands after the statement has ended: in one the references read's closure ends at its own 2 s
+// bound, and in the other a read of the caller's issue state (GET /api/v1/me/state) returns its
+// result once the test lets its lock go. Each requires that exactly one cancel was held. The
+// issue-state read is held behind a REINDEX of its table's primary key, which its statement waits
+// on when it is planned, at its execution: a lock on the table would hold it at its preparation on
+// a connection that has not prepared it, the preparation would then end on its own, and pgx would
+// refuse the execution after it on the ended context before sending it, so no result would come
+// back.
+//
+// Each request's statement is held behind a lock that a transaction of the test's holds. The
+// client closes once a backend that the request ran a statement on queues behind that lock, which
+// the rig's tracer (heldRequestTrace) records by the request's own context, since background work
+// can queue behind the lock too. The write advice the client closes runs with the read's fixed
+// 500 ms bound lifted, which a busy runner could pass before the close. The live create lets the
+// lock go once its near-copy check's statement has ended at its bound, as the related-item check
+// after its commit reads the same table. The references list reads its edges' blocks from
+// document_blocks and document_block_texts in the transaction its texts read runs in, so a lock on
+// either table holds that earlier read, and once the transaction has read them it holds them past
+// any lock taken later; the texts read alone opens the TOAST table of a block text too long to keep
+// in its row, so the test holds that table's index with a REINDEX. The live coverage read waits out
+// its 10 s bound: the hook that shortens it (embedqueue.ShortenCoverageBoundForTest) changes it for
+// the whole process.
+//
+// Controls. The abort handler marks the line of a request its client ended once it takes the
+// statement over, so where a control keeps that mark the line still reads 499 and the row fails
+// on the error line or the answer: ClosedByClient without its reading of the 57014, and the issue
+// list, the references closure, the references list, search coverage, the removal and the held
+// closure each write "dispatch: API handler failed" at ERROR with sqlstate 57014; each route's own
+// reading of the client's close reverted to read every 57014 as its bound, and the route answers
+// that bound: the references closure 503 REFERENCES_TIMEOUT, search 503 SEARCH_TIMEOUT, search
+// coverage 503 SEARCH_COVERAGE_TIMEOUT, the removal 503 TRANSACTION_TIMEOUT, and the references
+// list 200 with its excerpts; the near-copy check's (ClientLeft) reverted, and a create its client
+// closed writes an error line. With the server's cancel held, ClosedByClient taking only a cancel
+// request's 57014 and the abort handler marking no line (accesslog.MarkClientEnded), and the
+// closure's line reads 500 with an error line; the abort handler marking no line, and the
+// issue-state read's line reads 200. Write advice has no control: a client's close ends the advice
+// read, and readOnSavepoint's end then runs on the ended context, which pgx refuses before it
+// sends it, so no 57014 reaches its reading.
+func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
+	t.Parallel()
+	t.Run("the issue list, which reads no 57014 of its own", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{})
+		createTestProject(t, rig.handler, "TEST")
+		titleIssue(t, rig.handler, "An issue listed behind a held lock")
+		list := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice").WithContext(ctx)
+		}
+		answer := rig.requireClosedByItsClient(t, "lock table issues in access exclusive mode", http.MethodGet, "/api/v1/issues", list)
+		requireAnsweredInternalError(t, answer)
+	})
+
+	t.Run("the references read's closure", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{})
+		createTestProject(t, rig.handler, "TEST")
+		issue := titleIssue(t, rig.handler, "An issue whose references are read behind a held lock")
+		const lock, route = "lock table block_refs in access exclusive mode", "/api/v1/issues/{key}/references"
+		read := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
+		}
+		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, read))
+
+		rig.served.referencesBound = 100 * time.Millisecond
+		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, read, http.StatusServiceUnavailable)
+		if code, _ := refusalOf(t, answer); code != "REFERENCES_TIMEOUT" {
+			t.Errorf("a live references read past its closure's bound answered %s, want REFERENCES_TIMEOUT", answer.Body.String())
+		}
+	})
+
+	t.Run("the references list's whole texts of its excerpts", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{testHooks: true})
+		createReferenceAPIProject(t, rig.handler, "CUTS")
+		issue := createReferenceAPIIssue(t, rig.handler, "CUTS")
+		document := createProjectDocument(t, rig.handler, "CUTS", "Cuts", "A block the references list draws.\n")
+		blocks := decodeBody[[]blockWithReferences](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
+		if len(blocks) != 1 {
+			t.Fatalf("the document's blocks are %+v, want one", blocks)
+		}
+		var whole strings.Builder
+		whole.WriteString(taskFormHead)
+		for word := range 256 {
+			fmt.Fprintf(&whole, "%x ", sha256.Sum256([]byte{byte(word)}))
+		}
+		const cut = "- [x] <!-- -->"
+		if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/block-cut",
+			map[string]any{"block_id": blocks[0].ID, "excerpt": cut, "text": whole.String()}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("the block cut: status=%d body=%s", response.Code, response.Body.String())
+		}
+		comment := createReferenceAPIComment(t, rig.handler, issue.Key, "See dispatch://CUTS/artifact/"+document.Slug+"#b-"+blocks[0].ID)
+		target := "/api/v1/references?" + url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}.Encode()
+		node := document.RefKey + "#" + blocks[0].ID
+		excerptOf := func(t *testing.T, answer *httptest.ResponseRecorder) graphExcerptRead {
+			t.Helper()
+			var listed struct {
+				Edges []struct {
+					Node    model.GraphNode   `json:"node"`
+					Excerpt *graphExcerptRead `json:"excerpt"`
+				} `json:"edges"`
+			}
+			if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil {
+				t.Fatalf("decode the references list %s: %v", answer.Body.String(), err)
+			}
+			for _, edge := range listed.Edges {
+				if edge.Node.ID == node && edge.Excerpt != nil {
+					return *edge.Excerpt
+				}
+			}
+			t.Fatalf("the references list %s lists no excerpt of %s", answer.Body.String(), node)
+			return graphExcerptRead{}
+		}
+		requireExcerptDrawing(t, "the list before the hold", excerptOf(t, treesRequest(t, rig.handler, target, true)), cut, true, []int{len("- [x] ")}, 0)
+
+		var toastIndex string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select indexrelid::regclass::text from pg_index
+			where indrelid = (select reltoastrelid from pg_class where oid = 'document_block_texts'::regclass)`).Scan(&toastIndex); err != nil {
+			t.Fatalf("name the index of document_block_texts' TOAST table: %v", err)
+		}
+		const route = "/api/v1/references"
+		lock := "reindex index " + toastIndex
+		list := func(ctx context.Context) *http.Request {
+			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(ctx)
+			request.Header.Set(displayTreesHeader, "1")
+			return request
+		}
+		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, list))
+
+		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, list, http.StatusOK)
+		requireExcerptDrawing(t, "a live list past its texts' bound", excerptOf(t, answer), cut, true, nil, 0)
+	})
+
+	t.Run("search", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{})
+		issue := createInteractionIssue(t, rig.handler, "KSEARCH", "Quillmotor gearbox maintenance", "Routine upkeep notes.")
+		const path, query = "/api/v1/search/results", "q=quillmotor&keywords_only=true"
+		if healthy := searchResponseOn(t, rig.handler, path, query); len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
+			t.Fatalf("search before the hold = %+v, want the issue %s found by its keywords", healthy, issue.Key)
+		}
+		const lock = "lock table message_blocks in access exclusive mode"
+		search := func(ctx context.Context) *http.Request { return aliceSearch(ctx, path, query) }
+		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, path, search))
+
+		const bound = time.Millisecond
+		endSearchStatementsAt(t, rig.served, bound)
+		requireSearchTimedOut(t, rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable), bound, issue.Key)
+	})
+
+	t.Run("search coverage", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{})
+		fillCoverageCounts(t, rig.database)
+		searchCoverageResponse(t, rig.handler)
+		const lock, route = "lock table search_coverage_counts in access exclusive mode", "/api/v1/search/coverage"
+		coverage := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
+		}
+		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
+
+		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, coverage, http.StatusServiceUnavailable)
+		if code, _ := refusalOf(t, answer); code != "SEARCH_COVERAGE_TIMEOUT" {
+			t.Errorf("a live coverage read past its bound answered %s, want SEARCH_COVERAGE_TIMEOUT", answer.Body.String())
+		}
+	})
+
+	t.Run("a create's near-copy check", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t)})
+		createDuplicateTestProject(t, rig.handler, "NEAR")
+		const lock, route = "lock table search_term_stats in access exclusive mode", "/api/v1/issues"
+		create := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodPost, route, map[string]any{
+				"project": "NEAR", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
+			}, "alice").WithContext(ctx)
+		}
+		rig.requireClosedByItsClient(t, lock, http.MethodPost, route, create)
+
+		const bound = 100 * time.Millisecond
+		rig.served.duplicateBound = bound
+		holder := rig.hold(t, lock)
+		from := rig.logged.Len()
+		held, answered := rig.send(create(t.Context()))
+		testwait.Until(t, "the near-copy check's statement to end at its bound", func() ([]error, bool) {
+			ended := held.endedWith()
+			return ended, slices.ContainsFunc(ended, func(err error) bool { return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) })
+		})
+		rig.release(t, holder)
+		answer := testwait.Receive(t, "the create past its near-copy check's bound to answer", answered)
+		requireCreatedIssue(t, answer)
+		if check, want := createdSuggestions(t, answer).NearCopyCheck, nearCopyCheckNotMade(bound); check != want {
+			t.Errorf("near_copy_check = %q, want %q", check, want)
+		}
+		requireRouteStatus(t, rig.logged.String()[from:], http.MethodPost, route, http.StatusCreated)
+	})
+
+	t.Run("write advice", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
+		createAdviceProject(t, rig.handler, "ADVICE")
+		issue := createAdviceIssue(t, rig.handler, "ADVICE", "Advice read behind a held lock", nil)
+		const lockKey int64 = 0x636c6f7365
+		var lifted atomic.Bool
+		rig.served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, query string) error {
+			if query != "session_writes_since_human" {
+				return nil
+			}
+			if lifted.Load() {
+				if _, err := tx.Exec(ctx, "set local statement_timeout = 0"); err != nil {
+					return err
+				}
+			}
+			_, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey)
+			return err
+		}
+		const lock, route = "select pg_advisory_xact_lock($1)", "/api/v1/issues/{key}/comments"
+		comment := func(ctx context.Context) *http.Request {
+			data, err := json.Marshal(map[string]any{
+				"body": "A comment written while its advice waits.", "actor": adviceSessionActor("session-advice-held"),
+			})
+			if err != nil {
+				t.Fatalf("encode the comment: %v", err)
+			}
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", bytes.NewReader(data))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer agent-token")
+			return request
+		}
+		lifted.Store(true)
+		rig.requireClosedByItsClient(t, lock, http.MethodPost, route, comment, lockKey)
+
+		lifted.Store(false)
+		from := rig.logged.Len()
+		rig.requireOwnBound(t, lock, http.MethodPost, route, comment, http.StatusCreated, lockKey)
+		if !strings.Contains(rig.logged.String()[from:], `msg="dispatch: write advice omitted"`) {
+			t.Error("a live comment whose advice read ran past its bound logged no omitted advice")
+		}
+	})
+
+	t.Run("a removal under the bound of one server transaction", func(t *testing.T) {
+		t.Parallel()
+		rig := newClientCloseRig(t, testServerOptions{settle: time.Hour})
+		createTestProject(t, rig.handler, "TEST")
+		issue := titleIssue(t, rig.handler, "Documents removed behind a held lock")
+		const lock, route = "lock table user_document_reads in share mode", "/api/v1/artifacts/{id}"
+		remove := func(document model.Artifact) func(context.Context) *http.Request {
+			return func(ctx context.Context) *http.Request {
+				return newDispatchRequest(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice").WithContext(ctx)
+			}
+		}
+		closed := emptyDocument(t, rig.handler, issue.Key, "Closed removal")
+		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodDelete, route, remove(closed)))
+
+		live := emptyDocument(t, rig.handler, issue.Key, "Live removal")
+		answer := rig.requireOwnBound(t, lock, http.MethodDelete, route, remove(live), http.StatusServiceUnavailable)
+		if code, _ := refusalOf(t, answer); code != "TRANSACTION_TIMEOUT" {
+			t.Errorf("a live removal past its transaction's bound answered %s, want TRANSACTION_TIMEOUT", answer.Body.String())
+		}
+	})
+
+	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldCancelRig(t, testServerOptions{referencesBound: referencesClosureBound})
+		createTestProject(t, rig.handler, "TEST")
+		issue := titleIssue(t, rig.handler, "An issue whose references are read behind a held lock and a held cancel")
+		read := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
+		}
+		requireAnsweredInternalError(t, rig.requireClosedPastAHeldCancel(t, "lock table block_refs in access exclusive mode",
+			http.MethodGet, "/api/v1/issues/{key}/references", read, false))
+	})
+
+	t.Run("a plain pool read ending on its own while the server's cancel is held", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldCancelRig(t, testServerOptions{})
+		createTestProject(t, rig.handler, "TEST")
+		issue := titleIssue(t, rig.handler, "Read state returned after its client closed")
+		saved := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state",
+			map[string]any{"pinned": true, "last_read_seq": 7}, "alice")
+		if saved.Code != http.StatusOK {
+			t.Fatalf("save the state the closed read returns: %d %s", saved.Code, saved.Body.String())
+		}
+		const route = "/api/v1/me/state"
+		state := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
+		}
+		answer := rig.requireClosedPastAHeldCancel(t, "reindex index user_issue_state_pkey", http.MethodGet, route, state, true)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("the statement that finished during its cancel's flight answered %d %s, want 200 with its state", answer.Code, answer.Body.String())
+		}
+		read := decodeBody[userState](t, answer)
+		if got := read[issue.Key]; !got.Pinned || got.LastReadSeq != 7 {
+			t.Errorf("the closed read returned %+v for %s, want pinned with last_read_seq 7", got, issue.Key)
+		}
+	})
+
+	t.Run("a file-picker upload committed after its client closed during the key read", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldCancelRig(t, testServerOptions{})
+		const route = "/api/v1/agents/{session_id}/artifacts"
+		upload := func(ctx context.Context) *http.Request {
+			body, contentType, err := apitest.MultipartUpload(
+				map[string]string{"name": "closed-picker.txt", "upload_source": "file-picker"},
+				"closed-picker.txt", "text/plain", []byte("The committed upload's content."))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentSession+"/artifacts", body).WithContext(ctx)
+			request.Header.Set("Content-Type", contentType)
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set(contracts.IdempotencyKeyHeader, "closed-picker-upload")
+			return request
+		}
+		answer := rig.requireClosedPastAHeldCancel(t, "reindex index request_keys_pkey", http.MethodPost, route, upload, true)
+		if answer.Code != http.StatusCreated {
+			t.Fatalf("the detached upload answered %d %s, want 201 with its committed version", answer.Code, answer.Body.String())
+		}
+		uploaded := decodeBody[artifactUploadResponse](t, answer)
+		var stored string
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select convert_from(content, 'UTF8') from artifact_versions where artifact_id = $1 and number = $2`,
+			uploaded.Artifact.ID, uploaded.Version.Number).Scan(&stored); err != nil {
+			t.Fatalf("read the committed upload: %v", err)
+		}
+		if stored != "The committed upload's content." {
+			t.Errorf("the committed upload holds %q, want its uploaded content", stored)
+		}
+		lines := accesslogtest.Lines(rig.logged.String())
+		found := false
+		for _, line := range lines {
+			if !strings.Contains(line, " route="+route+" ") {
+				continue
+			}
+			found = true
+			for _, field := range []string{
+				"status=499", "upload_source=file-picker", "artifact_id=" + uploaded.Artifact.ID,
+				fmt.Sprintf("artifact_version=%d", uploaded.Version.Number),
+			} {
+				if !slices.Contains(strings.Fields(line), field) {
+					t.Errorf("the committed upload's access line %q lacks %s", line, field)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("the committed upload wrote no access line")
+		}
+	})
+}
+
+// A graph read's whole texts of its excerpts (graphExcerptBlockTexts) are left unread under their
+// own bound alone: a client's close, which the server's cancel ends with 57014 as Postgres ends a
+// statement at its statement_timeout, ends the read with its error, so the request reads as closed
+// by its client rather than answering excerpts it marks unread. The read's statement is held
+// behind a lock that a transaction of the test's holds on document_block_texts.
+//
+// Control: the read's reading of the bound back on any 57014, and the closed read answers its
+// excerpts unread with no error.
+func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	edge := refs.Edge{GraphEdge: model.GraphEdge{Node: model.GraphNode{Kind: "block", ID: "a-document#a-block"}}}
+	edge.ReplaceExcerpt(&model.GraphExcerpt{Text: "- [x] <!-- -->"}, refs.ExcerptSource{BlockSum: "a-block-sum"})
+	for _, row := range []struct {
+		name   string
+		closes bool
+	}{
+		{"its client closes the request", true},
+		{"its own bound ends it on a live request", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			holder, err := database.Pool.Begin(context.Background())
+			if err != nil {
+				t.Fatalf("begin the transaction that holds document_block_texts: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(context.Background(), "lock table document_block_texts in access exclusive mode"); err != nil {
+				t.Fatalf("hold document_block_texts: %v", err)
+			}
+			var texts graphExcerptTexts
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				texts, err = graphExcerptBlockTexts(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, []refs.Edge{edge})
+				return err
+			})
+			if row.closes {
+				if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+					t.Fatalf("%d backends wait behind the transaction that holds document_block_texts, want the read's", waiting)
+				}
+				request.End()
+			}
+			answered := request.Answer(t, "the excerpts' text read")
+			if err := holder.Rollback(context.Background()); err != nil {
+				t.Fatalf("let document_block_texts go: %v", err)
+			}
+			switch {
+			case row.closes && (answered == nil || texts.timedOut):
+				t.Errorf("the read its client closed answered unread %t and %v, want its error and nothing marked unread", texts.timedOut, answered)
+			case !row.closes && (answered != nil || !texts.timedOut):
+				t.Errorf("the live read past its bound answered unread %t and %v, want its excerpts unread and no error", texts.timedOut, answered)
+			}
+		})
+	}
+}
+
+type clientCloseRig struct {
+	handler  http.Handler
+	database *store.Store
+	served   *server
+	logged   *logBuffer
+	cancels  *heldCancels
+}
+
+func newClientCloseRig(t *testing.T, options testServerOptions) *clientCloseRig {
+	t.Helper()
+	logged := &logBuffer{}
+	options.logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	options.tracer = heldRequestTrace{}
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	return &clientCloseRig{handler: handler, database: database, served: served, logged: logged}
+}
+
+func newHeldCancelRig(t *testing.T, options testServerOptions) *clientCloseRig {
+	t.Helper()
+	cancels := &heldCancels{let: make(chan struct{})}
+	options.store = storetest.Reopened(t, storetest.Open(t), cancels.dialThroughHold)
+	rig := newClientCloseRig(t, options)
+	rig.cancels = cancels
+	testcleanup.Add(t, cancels.letGo)
+	return rig
+}
+
+type heldCancels struct {
+	held    atomic.Int64
+	let     chan struct{}
+	letting sync.Once
+}
+
+func TestHeldCancelObserverRefusesProtectedAndRemoteFixturesBeforeDial(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		host    string
+		mode    string
+		allowed bool
+	}{
+		{name: "local plaintext", host: "127.0.0.1", mode: "disable", allowed: true},
+		{name: "remote plaintext", host: "192.0.2.1", mode: "disable"},
+		{name: "mixed original hosts", host: "127.0.0.1,192.0.2.1", mode: "disable"},
+		{name: "Unix primary with remote fallback", host: "/fixture,192.0.2.1", mode: "disable"},
+		{name: "mixed localhost answers", host: "localhost", mode: "disable"},
+		{name: "mixed fallback answers", host: "127.0.0.1,localhost", mode: "disable"},
+		{name: "require", host: "127.0.0.1", mode: "require"},
+		{name: "allow", host: "127.0.0.1", mode: "allow"},
+		{name: "prefer", host: "127.0.0.1", mode: "prefer"},
+		{name: "verify-ca", host: "127.0.0.1", mode: "verify-ca"},
+		{name: "verify-full", host: "127.0.0.1", mode: "verify-full"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			config, err := pgxpool.ParseConfig("host=" + row.host + " user=observer sslmode=" + row.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
+				return []string{"127.0.0.1", "192.0.2.1"}, nil
+			}
+			var dials atomic.Int32
+			stopped := errors.New("the synthetic fixture dial")
+			config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+				dials.Add(1)
+				return nil, stopped
+			}
+			held := &heldCancels{}
+			held.dialThroughHold(config)
+			pool, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			conn, err := pool.Acquire(t.Context())
+			if conn != nil {
+				conn.Release()
+			}
+			if row.allowed {
+				if !errors.Is(err, stopped) || dials.Load() != 1 {
+					t.Fatalf("local plaintext fixture: error=%v, dials=%d; want the configured dial", err, dials.Load())
+				}
+			} else if err == nil || errors.Is(err, stopped) || dials.Load() != 0 {
+				t.Fatalf("protected or remote fixture: error=%v, dials=%d; want refusal before dial", err, dials.Load())
+			}
+		})
+	}
+}
+
+func TestHeldCancelObserverUsesTheSuppliedPeer(t *testing.T) {
+	t.Parallel()
+	config, err := pgxpool.ParseConfig("host=127.0.0.1,127.0.0.2 port=5432 user=observer sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := errors.New("the supplied peer dial")
+	var addresses []string
+	config.ConnConfig.DialFunc = func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" {
+			t.Errorf("network=%q; want tcp", network)
+		}
+		addresses = append(addresses, address)
+		return nil, stopped
+	}
+	held := &heldCancels{}
+	held.dialThroughHold(config)
+	for _, address := range []string{"127.0.0.2:5432", "127.0.0.1:5432"} {
+		if _, err := config.ConnConfig.DialFunc(t.Context(), "tcp", address); !errors.Is(err, stopped) {
+			t.Fatalf("supplied peer %q: error=%v; want the configured dial", address, err)
+		}
+	}
+	if !slices.Equal(addresses, []string{"127.0.0.2:5432", "127.0.0.1:5432"}) {
+		t.Fatalf("supplied peers dialed %v; want the supplied fallback before the primary", addresses)
+	}
+}
+
+func (c *heldCancels) dialThroughHold(config *pgxpool.Config) {
+	dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &cancelHoldingConn{Conn: conn, cancels: c}, nil
+	}
+}
+
+func (c *heldCancels) letGo() { c.letting.Do(func() { close(c.let) }) }
+
+type cancelHoldingConn struct {
+	net.Conn
+	cancels *heldCancels
+}
+
+func (c *cancelHoldingConn) Write(p []byte) (int, error) {
+	if len(p) >= 8 && binary.BigEndian.Uint32(p[0:4]) == uint32(len(p)) && binary.BigEndian.Uint32(p[4:8]) == postgresCancelRequestCode {
+		c.cancels.held.Add(1)
+		<-c.cancels.let
+	}
+	return c.Conn.Write(p)
+}
+
+func (rig *clientCloseRig) hold(t *testing.T, lock string, args ...any) pgx.Tx {
+	t.Helper()
+	holder, err := rig.database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds %q: %v", lock, err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(context.Background(), lock, args...); err != nil {
+		t.Fatalf("take %q: %v", lock, err)
+	}
+	return holder
+}
+
+func (rig *clientCloseRig) release(t *testing.T, holder pgx.Tx) {
+	t.Helper()
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatalf("release the held lock: %v", err)
+	}
+}
+
+func (rig *clientCloseRig) send(request *http.Request) (*heldRequest, <-chan *httptest.ResponseRecorder) {
+	held := &heldRequest{}
+	request = request.WithContext(context.WithValue(request.Context(), closeRigRequestKey{}, held))
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	return held, answered
+}
+
+func (rig *clientCloseRig) requireClosedByItsClient(t *testing.T, lock, method, route string, request func(context.Context) *http.Request, args ...any) *httptest.ResponseRecorder {
+	t.Helper()
+	holder := rig.hold(t, lock, args...)
+	from := rig.logged.Len()
+	answer, _ := rig.closeOnceQueued(t, holder, method, route, request, nil)
+	rig.release(t, holder)
+	requireClosedLine(t, rig.logged.String()[from:], method, route)
+	return answer
+}
+
+func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, method, route string, request func(context.Context) *http.Request, lockGoes bool) *httptest.ResponseRecorder {
+	t.Helper()
+	holder := rig.hold(t, lock)
+	from := rig.logged.Len()
+	answer, held := rig.closeOnceQueued(t, holder, method, route, request, func(backend uint32, answered <-chan *httptest.ResponseRecorder) {
+		testwait.UntilBeforeAnswer(t, "the server's cancel of the closed statement reached its hold", method+" "+route, answered, func() (int64, bool) {
+			held := rig.cancels.held.Load()
+			return held, held > 0
+		})
+		if lockGoes {
+			rig.release(t, holder)
+		}
+		testwait.Until(t, fmt.Sprintf("backend %d, whose statement the client closed, to leave active", backend), func() (string, bool) {
+			var state string
+			if err := rig.database.Pool.QueryRow(context.Background(), `
+				select coalesce((select state from pg_stat_activity where pid = $1 and datname = current_database()), '')`,
+				backend).Scan(&state); err != nil {
+				t.Fatalf("read the state of backend %d: %v", backend, err)
+			}
+			held := rig.cancels.held.Load()
+			return fmt.Sprintf("%q with %d cancels held", state, held), state != "active" || held > 1
+		})
+		rig.cancels.letGo()
+	})
+	if !lockGoes {
+		rig.release(t, holder)
+	}
+	if held := rig.cancels.held.Load(); held != 1 {
+		t.Errorf("%s %s, closed by its client mid-statement, held %d of the server's cancels, want 1", method, route, held)
+	}
+	requireClosedLine(t, rig.logged.String()[from:], method, route)
+	if lockGoes {
+		if ended := held.endedWith(); len(ended) != 0 {
+			t.Errorf("the statement that finished during its cancel's flight ended with %v, want no error", ended)
+		}
+		wantBytes := fmt.Sprintf(" bytes=%d ", answer.Body.Len())
+		for _, line := range accesslogtest.Lines(rig.logged.String()[from:]) {
+			if strings.Contains(line, " method="+method+" ") && strings.Contains(line, " route="+route+" ") && !strings.Contains(line, wantBytes) {
+				t.Errorf("the closed request's line %q does not count its %d response bytes", line, answer.Body.Len())
+			}
+		}
+	}
+	return answer
+}
+
+func (rig *clientCloseRig) closeOnceQueued(t *testing.T, holder pgx.Tx, method, route string, request func(context.Context) *http.Request, closed func(backend uint32, answered <-chan *httptest.ResponseRecorder)) (*httptest.ResponseRecorder, *heldRequest) {
+	t.Helper()
+	client, closeClient := context.WithCancel(context.Background())
+	defer closeClient()
+	held, answered := rig.send(request(client))
+	var queued uint32
+	testwait.Until(t, "a statement of the request to queue behind the held lock", func() (string, bool) {
+		select {
+		case early := <-answered:
+			t.Fatalf("%s %s answered %d before a statement of it queued behind the held lock: %s", method, route, early.Code, early.Body.String())
+		default:
+		}
+		backends := held.backends()
+		for _, pid := range backends {
+			behind, err := storetest.QueuedBehind(context.Background(), holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if behind {
+				queued = pid
+				return fmt.Sprintf("backend %d queued", pid), true
+			}
+		}
+		return fmt.Sprintf("none of the request's backends %v queued", backends), false
+	})
+	closeClient()
+	if closed != nil {
+		closed(queued, answered)
+	}
+	return testwait.Receive(t, "the request its client closed to answer", answered), held
+}
+
+func requireClosedLine(t *testing.T, written, method, route string) {
+	t.Helper()
+	requireRouteStatus(t, written, method, route, accesslog.StatusClientClosed)
+	if faults := errorLinesIn(written); len(faults) != 0 {
+		t.Errorf("%s %s, closed by its client mid-statement, wrote level=ERROR lines:\n%s", method, route, strings.Join(faults, "\n"))
+	}
+}
+
+func (rig *clientCloseRig) requireOwnBound(t *testing.T, lock, method, route string, request func(context.Context) *http.Request, status int, args ...any) *httptest.ResponseRecorder {
+	t.Helper()
+	holder := rig.hold(t, lock, args...)
+	from := rig.logged.Len()
+	_, answered := rig.send(request(t.Context()))
+	answer := testwait.Receive(t, "the live request past its bound to answer", answered)
+	rig.release(t, holder)
+	if answer.Code != status {
+		t.Errorf("%s %s past its bound answered %d %s, want %d", method, route, answer.Code, answer.Body.String(), status)
+	}
+	requireRouteStatus(t, rig.logged.String()[from:], method, route, status)
+	return answer
+}
+
+func requireRouteStatus(t *testing.T, written, method, route string, status int) {
+	t.Helper()
+	var named []string
+	for _, line := range accesslogtest.Lines(written) {
+		if strings.Contains(line, " method="+method+" ") && strings.Contains(line, " route="+route+" ") {
+			named = append(named, line)
+		}
+	}
+	if len(named) != 1 || !strings.Contains(named[0], fmt.Sprintf(" status=%d ", status)) {
+		t.Errorf("the access lines of %s %s are %q, want one with status=%d", method, route, named, status)
+	}
+}
+
+func requireAnsweredInternalError(t *testing.T, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	if code, _ := refusalOf(t, answer); answer.Code != http.StatusInternalServerError || code != apicode.InternalError.V1Name() {
+		t.Errorf("the request its client closed was answered %d %s, want the 500 %s it met", answer.Code, answer.Body.String(), apicode.InternalError.V1Name())
+	}
+}
+
+type closeRigRequestKey struct{}
+
+type heldRequest struct {
+	mu    sync.Mutex
+	pids  []uint32
+	ended []error
+}
+
+func (h *heldRequest) ran(pid uint32) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Contains(h.pids, pid) {
+		h.pids = append(h.pids, pid)
+	}
+}
+
+func (h *heldRequest) end(err error) {
+	if err == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ended = append(h.ended, err)
+}
+
+func (h *heldRequest) backends() []uint32 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.pids)
+}
+
+func (h *heldRequest) endedWith() []error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.ended)
+}
+
+type heldRequestTrace struct{}
+
+func heldRequestOf(ctx context.Context) *heldRequest {
+	held, _ := ctx.Value(closeRigRequestKey{}).(*heldRequest)
+	return held
+}
+
+func (heldRequestTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	if held := heldRequestOf(ctx); held != nil {
+		held.ran(conn.PgConn().PID())
+	}
+	return ctx
+}
+
+func (heldRequestTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if held := heldRequestOf(ctx); held != nil {
+		held.end(data.Err)
+	}
+}
+
+func (heldRequestTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	if held := heldRequestOf(ctx); held != nil {
+		held.ran(conn.PgConn().PID())
+	}
+	return ctx
+}
+
+func (heldRequestTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if held := heldRequestOf(ctx); held != nil {
+		held.end(data.Err)
+	}
+}
+
+func (heldRequestTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

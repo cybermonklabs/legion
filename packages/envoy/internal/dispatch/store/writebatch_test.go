@@ -1,51 +1,160 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 	t.Parallel()
-	const bound = 8
-	sizes := []int{3, 4, 2, 9, 1, 1, 12, 5, 8, 0}
-	size := func(index int) (int, error) { return sizes[index], nil }
-	sum := func(from, to int) int {
-		total := 0
-		for _, bytes := range sizes[from:to] {
-			total += bytes
-		}
-		return total
-	}
-
-	var ends []int
-	for start := 0; start < len(sizes); {
-		end, err := partEnd(start, len(sizes), bound, size)
-		if err != nil {
-			t.Fatalf("cut the part from statement %d: %v", start, err)
-		}
-		if end <= start {
-			t.Fatalf("the part from statement %d ends at %d, sending nothing", start, end)
-		}
-		if total := sum(start, end); total > bound && end-start > 1 {
-			t.Errorf("statements %d to %d carry %d bytes, past the bound of %d", start, end-1, total, bound)
-		}
-		if end < len(sizes) && sum(start, end+1) <= bound {
-			t.Errorf("the part from statement %d ends at %d although statement %d fits under the bound of %d", start, end, end, bound)
-		}
-		ends = append(ends, end)
-		start = end
-	}
-	if len(ends) < 2 || ends[len(ends)-1] != len(sizes) {
-		t.Fatalf("the parts end at %v, want the phase cut and every one of its %d statements sent", ends, len(sizes))
+	const advisory = `select pg_catalog.pg_advisory_xact_lock(1)`
+	const rowLock = `select 1 from part_rows for no key update`
+	for _, test := range []struct {
+		name  string
+		sql   []string
+		sizes []int
+		bound int
+		ends  []int
+	}{
+		{
+			name: "advisory lock waits share one part",
+			sql: []string{
+				SaveStatementTimeout, LiftDefaultStatementTimeout, advisory, RestoreStatementTimeout,
+				SaveStatementTimeout, LiftDefaultStatementTimeout, advisory, RestoreStatementTimeout,
+			},
+			bound: 16, ends: []int{8},
+		},
+		{
+			name: "row lock waits split after only the first lift",
+			sql: []string{
+				SaveStatementTimeout, LiftDefaultStatementTimeout, rowLock, RestoreStatementTimeout,
+				SaveStatementTimeout, LiftDefaultStatementTimeout, rowLock, RestoreStatementTimeout,
+			},
+			bound: 16, ends: []int{2, 8},
+		},
+		{
+			name:  "an unknown function lifts before its prepare",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, `select pg_catalog.pg_advisory_xact_lock(k) from custom_lock_keys($1) k`, RestoreStatementTimeout},
+			bound: 16, ends: []int{2, 4},
+		},
+		{
+			name:  "a composite descriptor lifts before its prepare",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, `select pg_catalog.pg_advisory_xact_lock((row(1)::part_rows).k)`, RestoreStatementTimeout},
+			bound: 16, ends: []int{2, 4},
+		},
+		{
+			name:  "a dotted field function lifts before its prepare",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, `select pg_catalog.pg_advisory_xact_lock(v.lock_key) from (values (1)) as v(k)`, RestoreStatementTimeout},
+			bound: 16, ends: []int{2, 4},
+		},
+		{
+			name:  "an unpinned owner overload lifts before its prepare",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, `select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`, RestoreStatementTimeout},
+			bound: 16, ends: []int{2, 4},
+		},
+		{
+			name:  "reviewed owner lock functions share one part",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, ownersLock, RestoreStatementTimeout},
+			bound: 16, ends: []int{4},
+		},
+		{
+			name: "an unqualified derived lock lifts before its prepare",
+			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
+				PullRequestHeadsLock,
+				RestoreStatementTimeout},
+			bound: 16, ends: []int{2, 4},
+		},
+		{
+			name: "a size end before a lift needs the lift in its own part",
+			sql: []string{
+				"select 0", SaveStatementTimeout, LiftDefaultStatementTimeout, rowLock, RestoreStatementTimeout,
+				SaveStatementTimeout, LiftDefaultStatementTimeout, rowLock, RestoreStatementTimeout,
+			},
+			bound: 2, ends: []int{2, 3, 5, 7, 9},
+		},
+		{
+			name: "a size end during a lift starts the next part lifted",
+			sql: []string{
+				SaveStatementTimeout, LiftDefaultStatementTimeout, rowLock, RestoreStatementTimeout,
+				SaveStatementTimeout, LiftDefaultStatementTimeout, rowLock, RestoreStatementTimeout,
+			},
+			sizes: []int{0, 0, 3, 1, 0, 0, 0, 0},
+			bound: 3, ends: []int{2, 3, 8},
+		},
+		{
+			name: "an advisory lock before a row lock splits at the row locks lift",
+			sql: []string{
+				SaveStatementTimeout, LiftDefaultStatementTimeout, advisory, RestoreStatementTimeout,
+				SaveStatementTimeout, LiftDefaultStatementTimeout, rowLock, RestoreStatementTimeout,
+			},
+			bound: 16, ends: []int{6, 8},
+		},
+		{
+			name:  "one statement may exceed the size bound",
+			sql:   []string{"select 0", "select 1", "select 2", "select 3"},
+			sizes: []int{3, 9, 2, 1},
+			bound: 4, ends: []int{1, 2, 4},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var batch pgx.Batch
+			for _, sql := range test.sql {
+				batch.Queue(sql)
+			}
+			size := func(index int) (int, error) {
+				if test.sizes != nil {
+					return test.sizes[index], nil
+				}
+				return 1, nil
+			}
+			var ends, sent []int
+			lifted := false
+			for start := 0; start < len(test.sql); {
+				end, nextLifted, err := partEnd(batch.QueuedQueries, start, test.bound, size, lifted)
+				if err != nil {
+					t.Fatalf("cut the part from statement %d: %v", start, err)
+				}
+				if end <= start || end > len(test.sql) {
+					t.Fatalf("part from %d ends at %d, outside the remaining statements", start, end)
+				}
+				total := 0
+				for index := start; index < end; index++ {
+					bytes, _ := size(index)
+					total += bytes
+					sent = append(sent, index)
+				}
+				if total > test.bound && end-start > 1 {
+					t.Errorf("part [%d:%d] carries %d bytes above its bound %d", start, end, total, test.bound)
+				}
+				ends = append(ends, end)
+				for index := start; index < end; index++ {
+					batch.QueuedQueries[index] = nil
+				}
+				start, lifted = end, nextLifted
+			}
+			if !slices.Equal(ends, test.ends) {
+				t.Errorf("parts end at %v, want %v", ends, test.ends)
+			}
+			want := make([]int, len(test.sql))
+			for index := range want {
+				want[index] = index
+			}
+			if !slices.Equal(sent, want) {
+				t.Errorf("sent statement indices %v, want %v once each in queue order", sent, want)
+			}
+		})
 	}
 }
 
@@ -58,10 +167,14 @@ func TestAFailedBuildEndsThePartAtItsStatement(t *testing.T) {
 		}
 		return 1, nil
 	}
-	if end, err := partEnd(0, 4, 8, size); end != 2 || !errors.Is(err, failed) {
+	var batch pgx.Batch
+	for range 4 {
+		batch.Queue("select 1")
+	}
+	if end, _, err := partEnd(batch.QueuedQueries, 0, 8, size, false); end != 2 || !errors.Is(err, failed) {
 		t.Fatalf("the part ends at %d with %v, want it to end at the failed statement 2 with its failure", end, err)
 	}
-	if end, err := partEnd(2, 4, 8, size); end != 2 || !errors.Is(err, failed) {
+	if end, _, err := partEnd(batch.QueuedQueries, 2, 8, size, false); end != 2 || !errors.Is(err, failed) {
 		t.Fatalf("a part starting at the failed statement ends at %d with %v, want 2 and its failure, so nothing of it is sent", end, err)
 	}
 }
@@ -100,12 +213,14 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	const insert = `insert into parted_send (statement, bytes) values ($1, length($2::text))`
 	var batch WriteBatch
 	var ran []int
+	var built []int
 	for index := range statements {
 		var queued Queued
 		if index%2 == 0 {
 			queued = batch.Queue("insert a statement's row", insert, index, payload)
 		} else {
 			queued = batch.QueueBuilt("insert a statement's row", insert, func() ([]any, error) {
+				built = append(built, index)
 				return []any{index, payload}, nil
 			})
 		}
@@ -151,6 +266,9 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	if !slices.Equal(ran, want) {
 		t.Errorf("the callbacks ran for statements %v, want %v, each once and in order", ran, want)
 	}
+	if want := []int{1, 3, 5, 7, 9, 11}; !slices.Equal(built, want) {
+		t.Errorf("the lazy statements built %v, want %v once each in queue order, including at size ends", built, want)
+	}
 	var missing []int
 	for _, carried := range sent.batches {
 		if first := carried[len(carried)-1] + 1; first < statements && !slices.Contains(inserted, first) {
@@ -160,6 +278,152 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("statements %v begin the parts after the batches %v, but the table holds no row of them", missing, sent.batches)
 	}
+}
+
+func TestAWritePhaseRefusesLazyBuildsInOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openEmptyTestStore(t)
+	for _, prefix := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a sent prefix %t", prefix), func(t *testing.T) {
+			t.Parallel()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the write's transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, `create temporary table lazy_refusal (id int primary key)`); err != nil {
+				t.Fatalf("create the write's table: %v", err)
+			}
+			var batch WriteBatch
+			var built, ran []int
+			if prefix {
+				batch.QueueBuilt("write the prefix", `insert into lazy_refusal values (1)`, func() ([]any, error) {
+					built = append(built, 0)
+					return nil, nil
+				}).Exec(func(pgconn.CommandTag) error {
+					ran = append(ran, 0)
+					return nil
+				})
+				batch.QueueLockWait("lock the prefix", `select 1 from lazy_refusal for no key update`)
+			}
+			refused := errors.New("invalid graph values")
+			batch.QueueBuilt("refuse the write", `select 1`, func() ([]any, error) {
+				built = append(built, 1)
+				if prefix && !slices.Equal(ran, []int{0}) {
+					return nil, errors.New("built beyond the lift before sending its prefix")
+				}
+				return nil, refused
+			})
+			batch.QueueBuilt("must not build", `insert into lazy_refusal values (2)`, func() ([]any, error) {
+				built = append(built, 2)
+				return nil, nil
+			})
+			if err := batch.Send(ctx, tx); !errors.Is(err, refused) || err.Error() != "refuse the write: invalid graph values" {
+				t.Fatalf("send the refused write: %v, want its wrapped build refusal", err)
+			}
+			wantBuilt, wantRows := []int{1}, 0
+			if prefix {
+				wantBuilt, wantRows = []int{0, 1}, 1
+			}
+			if !slices.Equal(built, wantBuilt) {
+				t.Errorf("built %v, want %v once each, ending at the refusal", built, wantBuilt)
+			}
+			var rows int
+			if err := tx.QueryRow(ctx, `select count(*) from lazy_refusal`).Scan(&rows); err != nil {
+				t.Fatalf("read what ran before the refusal: %v", err)
+			}
+			if rows != wantRows {
+				t.Errorf("the refused write inserted %d rows, want its %d prefix rows alone", rows, wantRows)
+			}
+		})
+	}
+}
+
+func TestAnOwnerLockBatchPreservesItsLockAndReadFailures(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, owners := openOwnerLockStore(t)
+	t.Run("a guarded read that finds no row", func(t *testing.T) {
+		t.Parallel()
+		conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+		if err != nil {
+			t.Fatalf("open the guarded read's connection: %v", err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the guarded read's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		const sql = `select title from issues where key = $1`
+		var title string
+		if err := LockOwnerAndRead(ctx, tx, owners.issueA, sql, []any{owners.issueA.Key}, &title); err != nil {
+			t.Fatalf("warm the guarded read's statements: %v", err)
+		}
+		var wire bytes.Buffer
+		conn.PgConn().Frontend().Trace(&wire, pgproto3.TracerOptions{SuppressTimestamps: true})
+		for _, missing := range []string{"absent", "absent-again"} {
+			wire.Reset()
+			err = LockOwnerAndRead(ctx, tx, owners.issueA, sql, []any{missing}, &title)
+			if err != pgx.ErrNoRows {
+				t.Fatalf("the guarded read answered %v, want pgx.ErrNoRows with no lock-failure wrapper", err)
+			}
+			if strings.Contains(wire.String(), "\tParse\t") || strings.Contains(wire.String(), "\tClose\t") {
+				t.Fatalf("an expected missing row invalidated warmed statements:\n%s", wire.String())
+			}
+		}
+	})
+	t.Run("a guarded read whose scan fails", func(t *testing.T) {
+		t.Parallel()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the guarded read's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var n int
+		err = LockOwnerAndRead(ctx, tx, owners.issueA, `select 'not an integer'::text`, nil, &n)
+		var scanErr pgx.ScanArgError
+		if !errors.As(err, &scanErr) || strings.HasPrefix(err.Error(), "lock ") {
+			t.Fatalf("the guarded read answered %v, want its scan failure with no lock-failure wrapper", err)
+		}
+	})
+	t.Run("a batch error after an absent guarded read", func(t *testing.T) {
+		t.Parallel()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the guarded read's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var title string
+		err = LockOwnerAndRead(ctx, failAfterGuardedRead{Tx: tx}, owners.issueA,
+			`select title from issues where key = $1`, []any{"absent"}, &title)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+			t.Fatalf("the failed batch answered %v, want its SQLSTATE 22012 rather than the read's absence", err)
+		}
+	})
+	t.Run("a lock whose context already ended", func(t *testing.T) {
+		t.Parallel()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the lock's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		err = LockOwner(canceled, tx, owners.issueB)
+		if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "lock issue FLT-2: ") {
+			t.Fatalf("the lock answered %v, want its owner-named context cancellation", err)
+		}
+	})
+}
+
+type failAfterGuardedRead struct{ pgx.Tx }
+
+func (tx failAfterGuardedRead) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	batch.Queue(`select 1/0`)
+	return tx.Tx.SendBatch(ctx, batch)
 }
 
 type sentBatches struct{ batches [][]int }

@@ -716,3 +716,40 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
 		}
 	}
 }
+
+func TestACarryReadsTheParentsFormerHeadsInTheForkRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 53)
+	from, to, other := fmt.Sprintf("%040x", 0xc1), fmt.Sprintf("%040x", 0xc2), fmt.Sprintf("%040x", 0xc3)
+	for _, row := range []struct {
+		number int
+		head   string
+	}{{60, to}, {61, other}} {
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: parentRepo, Number: row.number, HeadSHA: row.head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+			IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+			URL: fmt.Sprintf("https://github.com/%s/pull/%d", parentRepo, row.number), ReadVia: forkRepo,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_former_heads (repo, number, head_sha) values ($1, 60, $2)
+	`, parentRepo, from); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, to, want string
+	}{
+		{"same pull request", to, forkRepo},
+		{"different pull requests", other, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			repo, err := SharedPullRequestHeadRepo(ctx, pool, issue, from, row.to)
+			if err != nil || repo != row.want {
+				t.Fatalf("carry from %s to %s = %q, %v; want repository %q", from, row.to, repo, err, row.want)
+			}
+		})
+	}
+}

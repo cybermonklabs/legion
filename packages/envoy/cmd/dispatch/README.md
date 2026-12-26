@@ -7,6 +7,10 @@ Dispatch keeps application state in Postgres.
 The [`subcommands` table](subcommands.go) defines the subcommands and lists them when Dispatch refuses an unknown argument.
 See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.
 
+When a request ends while one of its statements runs, the server cancels the statement and keeps the connection if the database takes that cancel and the statement ends on a cancel, both within 3 s (the abort bound).
+Otherwise, or where the cancel's own connection is refused, it closes the connection, as it does at a statement's own deadline.
+A statement on the health probe's pool or the room-appends pool, and a statement that takes a session-level advisory lock, close their connection when their request ends.
+
 ## Required configuration
 
 Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`settings.go`](settings.go) orders their rows into one table.

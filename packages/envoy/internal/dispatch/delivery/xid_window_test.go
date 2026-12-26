@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowDeployedEventRecorded(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
@@ -42,8 +40,6 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 		"the batch appending issue.deployed, the pull request's marking update and the COMMIT ending them"))
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
@@ -71,8 +67,6 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 			"the write of the delivery row's issue, and the COMMIT"))
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)

@@ -33,6 +33,12 @@ func connectionBudgetArgs(replicas int, held bool, budget *gcp.DispatchConnectio
 	return args
 }
 
+func fittingConnectionBudget(server int) *gcp.DispatchConnectionBudgetArgs {
+	budget := exampleConnectionBudget(server, 0)
+	budget.MaxConnections = server + 1 + 2 + 3
+	return budget
+}
+
 var dispatchProvidersOnly = []string{gcpProviderType, randomProviderType, tailscaleProviderType}
 
 // The app's envoy-dispatch container gets DISPATCH_CONNECTION_BUDGET, roles.server, and
@@ -130,19 +136,18 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 }
 
 // With migrateStep the migrate Job runs beside the earlier build's pods before the roll, and can
-// run beside a roll that an earlier apply left unfinished, so the server's roll counts it as one
-// process more, at perPod connections. A roles.server that holds the five pods of a two-replica
-// roll and not the Job is refused at preview, naming the Job's term
-// after the pods' and the least roles.server that fits, before anything registers; the control
-// is the same block without migrateStep, which drops the Job's term and is taken with five
-// processes. A roles.server that holds the Job too is taken, and the app renders six processes.
-// The instance's budget holds six pods with the lock watch's 1 and the census Job's 2 in every row.
+// run beside a roll that an earlier apply left unfinished, and beside the Job that an interrupted
+// apply left, so the server's roll counts two migrate Jobs, at perPod connections each. A
+// roles.server that holds the five pods of a two-replica roll and one Job is refused at preview,
+// naming the Jobs' term after the pods' and the least roles.server that fits, before anything
+// registers; the control is the same block without migrateStep, which drops the Jobs' term and
+// is taken with five processes. A roles.server that holds both Jobs too is taken, and the app
+// renders seven processes. Each row's maxConnections holds its roles.server with the lock watch's
+// 1 and the census Job's 2.
 func TestTheConnectionBudgetCountsTheMigrateJobInTheRoll(t *testing.T) {
 	t.Parallel()
 	args := func(migrateStep bool, server int) *gcp.DispatchArgs {
-		budget := exampleConnectionBudget(server, 0)
-		budget.MaxConnections = 3 + 6*perPod + 3
-		args := connectionBudgetArgs(2, false, budget)
+		args := connectionBudgetArgs(2, false, fittingConnectionBudget(server))
 		args.MigrateStep = migrateStep
 		return args
 	}
@@ -151,22 +156,102 @@ func TestTheConnectionBudgetCountsTheMigrateJobInTheRoll(t *testing.T) {
 	require.NoError(t, err, "without migrateStep the five pods fill roles.server")
 	require.Equal(t, 5, settings.ConnectionProcesses)
 
-	_, err = gcp.ResolveDispatch(args(true, 5*perPod))
+	_, err = gcp.ResolveDispatch(args(true, 6*perPod))
 	require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %[1]d is under the %[2]d connections the server's pods can hold at one time: "+
-		"the server's new pods 2 × %[3]d + surge pods 1 × %[3]d + terminating pods 2 × %[3]d + migrate Job 1 × %[3]d = %[2]d against roles.server %[1]d;",
-		5*perPod, 6*perPod, perPod))
-	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 6*perPod))
+		"the server's new pods 2 × %[3]d + surge pods 1 × %[3]d + terminating pods 2 × %[3]d + migrate Jobs 2 × %[3]d = %[2]d against roles.server %[1]d;",
+		6*perPod, 7*perPod, perPod))
+	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 7*perPod))
 	requireInputError(t, err, "connectionBudget.roles")
-	m, err := runDispatch(t, args(true, 5*perPod), true)
-	require.ErrorContains(t, err, "migrate Job 1 × "+strconv.Itoa(perPod))
+	m, err := runDispatch(t, args(true, 6*perPod), true)
+	require.ErrorContains(t, err, "migrate Jobs 2 × "+strconv.Itoa(perPod))
 	require.ElementsMatch(t, dispatchProvidersOnly, m.Types(), "nothing registered beyond the test's providers")
 
-	settings, err = gcp.ResolveDispatch(args(true, 6*perPod))
-	require.NoError(t, err, "roles.server holds the five pods and the migrate Job")
-	require.Equal(t, 6, settings.ConnectionProcesses)
-	m, err = runDispatch(t, args(true, 6*perPod), true)
+	settings, err = gcp.ResolveDispatch(args(true, 7*perPod))
+	require.NoError(t, err, "roles.server holds the five pods and the two migrate Jobs")
+	require.Equal(t, 7, settings.ConnectionProcesses)
+	m, err = runDispatch(t, args(true, 7*perPod), true)
 	require.NoError(t, err)
-	requireOptionalEnv(t, appEnv(t, m), "DISPATCH_CONNECTION_PROCESSES", "6")
+	requireOptionalEnv(t, appEnv(t, m), "DISPATCH_CONNECTION_PROCESSES", "7")
+}
+
+// previousReplicas is the replicas that an apply lowering replicas lowers from, and the roll
+// counts the old pods in their grace period at the larger of the two. Rolled from three replicas
+// to two, the two new pods, the surge pod and the three old pods hold connections at one time, 6:
+// a roles.server of five pods is refused, naming the three terminating pods and the least
+// roles.server that fits, and that one is taken; the control is the same block without
+// previousReplicas, which counts two old pods and is taken with 5. Recreated from two replicas to
+// one with migrateStep, the two old pods and the two migrate Jobs are 4: three pods' roles.server
+// is refused, naming both terms; without previousReplicas it is taken with 3. A previousReplicas
+// below replicas renders exactly what no previousReplicas renders, and one below 1 is refused
+// before anything registers, naming the field.
+func TestTheConnectionBudgetCountsTheOldPodsOfAScaleDown(t *testing.T) {
+	t.Parallel()
+	args := func(replicas, server int, previous *int, migrateStep bool) *gcp.DispatchArgs {
+		budget := fittingConnectionBudget(server)
+		budget.PreviousReplicas = previous
+		args := connectionBudgetArgs(replicas, false, budget)
+		args.MigrateStep = migrateStep
+		return args
+	}
+
+	t.Run("rolled from three replicas to two", func(t *testing.T) {
+		t.Parallel()
+		_, err := gcp.ResolveDispatch(args(2, 5*perPod, pulumi.IntRef(3), false))
+		require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %[1]d is under the %[2]d connections the server's pods can hold at one time: "+
+			"the server's new pods 2 × %[3]d + surge pods 1 × %[3]d + terminating pods 3 × %[3]d = %[2]d against roles.server %[1]d;",
+			5*perPod, 6*perPod, perPod))
+		require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 6*perPod))
+		requireInputError(t, err, "connectionBudget.roles")
+
+		settings, err := gcp.ResolveDispatch(args(2, 6*perPod, pulumi.IntRef(3), false))
+		require.NoError(t, err, "roles.server holds the three old pods")
+		require.Equal(t, 6, settings.ConnectionProcesses)
+		m, err := runDispatch(t, args(2, 6*perPod, pulumi.IntRef(3), false), true)
+		require.NoError(t, err)
+		requireOptionalEnv(t, appEnv(t, m), "DISPATCH_CONNECTION_PROCESSES", "6")
+
+		settings, err = gcp.ResolveDispatch(args(2, 5*perPod, nil, false))
+		require.NoError(t, err, "without previousReplicas the roll counts two old pods")
+		require.Equal(t, 5, settings.ConnectionProcesses)
+	})
+
+	t.Run("recreated from two replicas to one with migrateStep", func(t *testing.T) {
+		t.Parallel()
+		_, err := gcp.ResolveDispatch(args(1, 3*perPod, pulumi.IntRef(2), true))
+		require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %[1]d is under the %[2]d connections the server's pods can hold at one time: "+
+			"the server's pods 2 × %[3]d + migrate Jobs 2 × %[3]d = %[2]d against roles.server %[1]d;",
+			3*perPod, 4*perPod, perPod))
+		requireInputError(t, err, "connectionBudget.roles")
+
+		settings, err := gcp.ResolveDispatch(args(1, 4*perPod, pulumi.IntRef(2), true))
+		require.NoError(t, err, "roles.server holds the two old pods and the two migrate Jobs")
+		require.Equal(t, 4, settings.ConnectionProcesses)
+
+		settings, err = gcp.ResolveDispatch(args(1, 3*perPod, nil, true))
+		require.NoError(t, err, "without previousReplicas one pod and the two migrate Jobs fill roles.server")
+		require.Equal(t, 3, settings.ConnectionProcesses)
+	})
+
+	t.Run("rolled from two replicas to three", func(t *testing.T) {
+		t.Parallel()
+		unset, err := runDispatch(t, args(3, 7*perPod, nil, false), true)
+		require.NoError(t, err)
+		m, err := runDispatch(t, args(3, 7*perPod, pulumi.IntRef(2), false), true)
+		require.NoError(t, err)
+		require.Equal(t, renderedObjects(unset), renderedObjects(m), "a scale-up renders what no previousReplicas renders")
+		requireOptionalEnv(t, appEnv(t, m), "DISPATCH_CONNECTION_PROCESSES", "7")
+	})
+
+	t.Run("a previousReplicas of 0", func(t *testing.T) {
+		t.Parallel()
+		const want = "connectionBudget.previousReplicas 0 is below 1"
+		_, err := gcp.ResolveDispatch(args(2, 5*perPod, pulumi.IntRef(0), false))
+		require.ErrorContains(t, err, want)
+		requireInputError(t, err, "connectionBudget.previousReplicas")
+		m, err := runDispatch(t, args(2, 5*perPod, pulumi.IntRef(0), false), true)
+		require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+want)
+		require.ElementsMatch(t, dispatchProvidersOnly, m.Types(), "nothing registered beyond the test's providers")
+	})
 }
 
 // roles takes a role beside server that the component runs no Deployment for, as the split of

@@ -299,38 +299,43 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 
 func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 	t.Parallel()
-	logs, logger := testLogger(slog.LevelWarn)
-	pair := newQueryProcessesTo(t, logger, nil)
-	mark := logs.Len()
-	ctx := context.Background()
-	tx, err := pair.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || read.locked {
-		t.Fatalf("before the lock, the members' read says locked %t, %v; want unlocked", read.locked, err)
-	}
-	if err := lockDocumentRoom(ctx, tx, pair.artifactID); err != nil {
-		t.Fatalf("take the document's advisory lock: %v", err)
-	}
-	if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || !read.locked {
-		t.Fatalf("under the lock, the members' read says locked %t, %v; want locked", read.locked, err)
-	}
-	if read, err := readRoomQueryMembers(ctx, tx, uuid.NewString(), true); err != nil || read.locked {
-		t.Fatalf("another document's lock read says locked %t, %v; want unlocked", read.locked, err)
-	}
+	for _, path := range []string{"default", "shadowed"} {
+		t.Run(path, func(t *testing.T) {
+			logs, logger := testLogger(slog.LevelWarn)
+			pair := newQueryProcessesTo(t, logger, nil)
+			pair.database = lockHashStore(t, pair.database, path == "shadowed")
+			mark := logs.Len()
+			ctx := context.Background()
+			tx, err := pair.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || read.locked {
+				t.Fatalf("before the lock, the members' read says locked %t, %v; want unlocked", read.locked, err)
+			}
+			if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, pair.artifactID); err != nil {
+				t.Fatalf("take the previous release's document advisory lock: %v", err)
+			}
+			if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || !read.locked {
+				t.Fatalf("under the lock, the members' read says locked %t, %v; want locked", read.locked, err)
+			}
+			if read, err := readRoomQueryMembers(ctx, tx, uuid.NewString(), true); err != nil || read.locked {
+				t.Fatalf("another document's lock read says locked %t, %v; want unlocked", read.locked, err)
+			}
 
-	pair.taskA.roomQueries.waitEach = func() time.Duration {
-		t.Error("a flush under the document's lock was sent and waited for the members' answers")
-		return 0
-	}
-	answers, _, err := pair.taskA.roomQueries.ask(ctx, tx, pair.artifactID, roomQueryFlush)
-	if err != nil || len(answers) != 0 {
-		t.Fatalf("a flush under the lock = %+v, %v; want it skipped", answers, err)
-	}
-	if logged := linesHolding(logs.String()[mark:], "level=ERROR"); !strings.Contains(logged, "flush was asked for while holding") {
-		t.Fatalf("a flush under the lock logged no ERROR; logged:\n%s", logs.String()[mark:])
+			pair.taskA.roomQueries.waitEach = func() time.Duration {
+				t.Error("a flush under the document's lock was sent and waited for the members' answers")
+				return 0
+			}
+			answers, _, err := pair.taskA.roomQueries.ask(ctx, tx, pair.artifactID, roomQueryFlush)
+			if err != nil || len(answers) != 0 {
+				t.Fatalf("a flush under the lock = %+v, %v; want it skipped", answers, err)
+			}
+			if logged := linesHolding(logs.String()[mark:], "level=ERROR"); !strings.Contains(logged, "flush was asked for while holding") {
+				t.Fatalf("a flush under the lock logged no ERROR; logged:\n%s", logs.String()[mark:])
+			}
+		})
 	}
 }
 

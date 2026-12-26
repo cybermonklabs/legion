@@ -114,8 +114,8 @@ func counterSample(kind, seconds string) string {
 // Every function that writes the access line charges the request's database time to its caller,
 // so no line is written uncharged: Handler, HandlerOn, HandlerFunc and HandlerFuncOn charge the
 // person their handler noted, and Refused, whose request names no caller, the connection's
-// address its line names. Each charge is the line's own db_ms, which the counter of its kind
-// carries, and which the share line of the minute names once the minute has ended.
+// address its line names. Each charge is the request's database time, which the counter of its
+// kind carries, and which the share line of the minute names once the minute has ended.
 //
 //nolint:paralleltest // it swaps the default logger in each subtest (newLedgerRig's capture, logtest.SetDefault) and reads the access and share lines written there.
 func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
@@ -169,7 +169,8 @@ func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 // The ledger's minutes: a share line names each caller above a tenth of the minute that ended,
 // strictly, largest first; a request is charged to the minute its line is written in; only the
 // current minute and the one before are held; a jump of the clock reports each held minute that
-// ended once; and a loop whose context ended logs nothing more while the counter keeps the time.
+// ended once; a loop whose context ended logs nothing more while the counter keeps the time; and
+// a caller whose requests each spend under a millisecond is charged their sum.
 //
 //nolint:paralleltest // it swaps the default logger in each subtest (newLedgerRig's capture, logtest.SetDefault) and reads the access and share lines written there.
 func TestCallerShares(t *testing.T) {
@@ -280,6 +281,19 @@ func TestCallerShares(t *testing.T) {
 			accesslogtest.ShareLine(testMinute, "session", "session-0123456789abcdef", 300, "0.300", 1000),
 			accesslogtest.ShareLine(testMinute, "person", "a@d.example", 200, "0.200", 1000))
 	})
+
+	t.Run("a caller whose requests each spend under 1 ms is charged their sum", func(t *testing.T) {
+		rig := newLedgerRig(t)
+		for range 3 {
+			spend(t, rig.logged, rig.shares, KindUser, "a@d.example", 400*time.Microsecond)
+		}
+		spend(t, rig.logged, rig.shares, KindSession, "session-0123456789abcdef", 10*time.Microsecond)
+		if text := string(rig.registry.Text(CallerDatabaseSeconds)); !strings.Contains(text, counterSample("person", "0.001")) {
+			t.Errorf("the counter reads\n%s\nwant its person series at 0.001, the 1.2 ms of three requests cut to the millisecond", text)
+		}
+		rig.reach(t, minutesAfter(1))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, "person", "a@d.example", 1, "0.992", 1))
+	})
 }
 
 // The counter carries a series for each of the four caller kinds from the first scrape on, at 0
@@ -295,11 +309,11 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 		counterSample("session", "0.000")+counterSample("token", "0.000"); text != want {
 		t.Fatalf("before any charge the counter reads\n%s\nwant\n%s", text, want)
 	}
-	shares.charge(chargePerson, "a@d.example", 1500)
-	shares.charge(chargePerson, "b@d.example", 250)
-	shares.charge(chargeSession, "session-0123456789abcdef", 40)
-	shares.charge(chargeToken, "token-1", 7)
-	shares.charge(chargeAddress, "203.0.113.9", 3001)
+	shares.charge(chargePerson, "a@d.example", 1500*time.Millisecond)
+	shares.charge(chargePerson, "b@d.example", 250*time.Millisecond)
+	shares.charge(chargeSession, "session-0123456789abcdef", 40*time.Millisecond)
+	shares.charge(chargeToken, "token-1", 7*time.Millisecond)
+	shares.charge(chargeAddress, "203.0.113.9", 3001*time.Millisecond)
 	shares.charge(chargeAddress, "203.0.113.10", 0)
 	if text, want := string(registry.Text(CallerDatabaseSeconds)), header+
 		counterSample("address", "3.001")+counterSample("person", "1.750")+
@@ -314,7 +328,8 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 // one service account take two keys), and a request whose credential names no caller or no token
 // id - the shared token alone, no credential, a broker token proving no session, or a token with
 // an empty id - by the address the line writes, which behind a trusted proxy is the client its
-// X-Forwarded-For names, never the proxy.
+// X-Forwarded-For names, never the proxy. A request the server makes for a caller it already
+// resolved (WithCaller) is charged to that caller.
 //
 //nolint:paralleltest // it swaps the default logger in each subtest (capture, logtest.SetDefault) and reads the access lines written there.
 func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
@@ -474,13 +489,26 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			key:         "198.51.100.8",
 			lineCarries: []string{"address=198.51.100.8 peer=10.0.0.5 "},
 		},
+		{
+			name: "a request made for a caller it resolved (WithCaller)",
+			request: func(t *testing.T) *http.Request {
+				request, err := http.NewRequestWithContext(WithCaller(t.Context(), KindUser, "alice"), http.MethodGet, "https://dispatch.example/r", nil)
+				if err != nil {
+					t.Fatalf("build the request: %v", err)
+				}
+				return request
+			},
+			kind:        "person",
+			key:         "alice",
+			lineCarries: []string{"caller_kind=user caller=alice "},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
 			shares := NewShares(metrics.New(), clocktest.New(testMinute))
 			var charges []accesslogtest.Charge
-			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
-				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
+			shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
+				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Spent: spent})
 			})
 			Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				if row.note != nil {
@@ -501,9 +529,9 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 					t.Errorf("access-log line %q carries forbidden %q", got, forbid)
 				}
 			}
-			want := []accesslogtest.Charge{{Kind: row.kind, Key: row.key, Milliseconds: accesslogtest.Timings(t, got)[0]}}
-			if !slices.Equal(charges, want) || want[0].Milliseconds != 7 {
-				t.Fatalf("the request's charges are %+v, want %+v, 7 ms, the line's db_ms; its line: %s", charges, want, got)
+			want := []accesslogtest.Charge{{Kind: row.kind, Key: row.key, Spent: 7 * time.Millisecond}}
+			if !slices.Equal(charges, want) || accesslogtest.Timings(t, got)[0] != 7 {
+				t.Fatalf("the request's charges are %+v, want %+v, the 7 ms its handler spent, which its line writes as db_ms; its line: %s", charges, want, got)
 			}
 		})
 	}
@@ -518,8 +546,8 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			_ = capture(t)
 			shares := NewShares(metrics.New(), clocktest.New(testMinute))
 			var charges []accesslogtest.Charge
-			shares.OnChargeForTest(func(kind, key string, milliseconds int64) {
-				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
+			shares.OnChargeForTest(func(kind, key string, spent time.Duration) {
+				charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Spent: spent})
 			})
 			for _, id := range []string{pair.idA, pair.idB} {
 				Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -527,7 +555,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 					TimingOf(r.Context()).AddDatabase(7*time.Millisecond, 1)
 				}), shares).ServeHTTP(httptest.NewRecorder(), direct(t))
 			}
-			want := []accesslogtest.Charge{{Kind: "token", Key: pair.idA, Milliseconds: 7}, {Kind: "token", Key: pair.idB, Milliseconds: 7}}
+			want := []accesslogtest.Charge{{Kind: "token", Key: pair.idA, Spent: 7 * time.Millisecond}, {Kind: "token", Key: pair.idB, Spent: 7 * time.Millisecond}}
 			if !slices.Equal(charges, want) {
 				t.Fatalf("charges = %+v, want %+v", charges, want)
 			}

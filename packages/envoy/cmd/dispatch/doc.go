@@ -306,8 +306,9 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
-// envoy_dispatch_caller_database_seconds_total{caller_kind} counts the requests' db_ms charged by
-// caller kind: person, session, token or address. It has no series for an individual caller.
+// envoy_dispatch_caller_database_seconds_total{caller_kind} counts each request's database time,
+// charged by caller kind: person, session, token or address. It has no series for an individual
+// caller.
 // Caller share of database time, below, says which caller a request's time is charged to and
 // describes the per-minute caller-share log.
 //
@@ -417,7 +418,7 @@
 // connections that all server processes of the deployment may hold together. The processes value
 // is the most of those processes that hold connections at one time: while a release rolls, the new
 // replicas, the surge pods and the old pods still in their grace period, and with the migrate step
-// the migrate process beside them.
+// the migrate processes beside them.
 //
 // The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
 // process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections
@@ -596,10 +597,35 @@
 // Each statement whose only work is to take a lock (a row lock, a table lock or an advisory lock)
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
 // that its transaction set of its own, and gives the bound in force before it back after it
-// (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait). The holder may
-// rightly hold the lock past the default: a block-index pass over a large document holds its
-// owner's lock for tens of seconds.
+// (store.LiftDefaultStatementTimeout, store.ExecLockWait, store.ExecLockWaitTag,
+// store.QueueLockWait on a store.LockBatch, whose only send is store.SendBatch,
+// store.WriteBatch.QueueLockWait, and store.ExecSessionLockWait for a session-level lock). The
+// holder may rightly hold the lock past the default: a block-index pass over a large document holds
+// its owner's lock for tens of seconds.
+//
+// On the cached batch path, pgx prepares every new statement before running the part that holds it. Parse
+// analysis can wait for a table lock through either a relation reference or a composite type's
+// descriptor. store.SendBatch and store.WriteBatch.Send therefore end a part after a lift when
+// the part began without a lift and the following lock's SQL is not known to be relation-free.
+// A part that begins lifted needs no further lift end, even if a restore runs inside it: all its
+// prepares already ran under the initial lift. Argument-size ends still apply and preserve the
+// lift for the next part. Recognized advisory-only waits need no extra part. A statement after
+// a restore runs under the restored bound even where its prepare ran under a lift.
+//
+// Recognition proves a closed scalar expression or a complete reviewed owner-lock template.
+// The three owner-lock modes pin the reviewed five-argument signature. Other production lock
+// statements retain their search-path resolution and take the conservative preparation split,
+// including pull-request heads and the write-phase owner-lock retake. The store README's
+// "Lock-wait preparation" section defines the boundary.
+// The timeout-setting statements also qualify their catalog functions and operators.
+//
+// A session-level lock's wait sends the lift and the lock in one unprepared extended-protocol
+// batch on a connection that holds no transaction. It executes the lift before parsing the lock.
+// One Sync keeps the lift in force through their implicit transaction, including cold preparation,
+// then restores the session's bound. Arguments remain bound parameters. The helper accepts the
+// reviewed room, decision-step and GraphQL-slot inputs; unknown SQL and query rewriters refuse
+// before sending and leave the session usable. The store README's "Lock-wait preparation"
+// section defines this execution boundary separately from safe preparation.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
@@ -623,7 +649,9 @@
 //   - The decision step's boot lock (docs/decision_step.go), a room's append lock
 //     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
 //     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//     all session-level (store.ExecSessionLockWait). Their tries (store.TrySessionLock) wait for
+//     nothing. A session-level lock's statement that fails closes its connection, so the pool
+//     destroys the connection and the session's end frees any lock the server granted to it.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
@@ -640,8 +668,10 @@
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
-//     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
-//     locks of accessrule.RecordReachedProjects.
+//     machine-login approvals (store.LockMachineLoginApprovals), the per-person session-owner
+//     locks of accessrule.RecordReachedProjects, and the person's people row, which a change of
+//     their kind takes (SetMemberKind) and an owner write holds for share (OwnerAllowed) through
+//     its own lock waits.
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
 //     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
 //     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
@@ -653,7 +683,10 @@
 //     (lockStagingStarts) and a staging half's pull requests (lockStagingPullRequests). In
 //     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
 //     which the sender's comparison and a subscription write take (LockWaits), and the
-//     subscription write's lock on its person's row (lockPerson).
+//     subscription write's lock on its person's row (lockPerson). In peoplestore: a person's
+//     people row, which a sign-in, a confirmation, an end of a sign-in and a boot's retirement of
+//     a refresh token stored in plain text take (lockPersonRow), and which a request's record of
+//     its person takes where its last request is an hour old or more (lockStaleRequestRow).
 //   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
@@ -697,9 +730,10 @@
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
-// its kind hold each lock wait past a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound
-// and TestTheInboxsLockWaitsKeepItsOwnBound hold that a transaction's own bound still ends its lock
-// waits.
+// its kind hold each lock wait past a role default of 200 ms. TestALockWaitsPrepareRunsUnderItsLift
+// holds that a lock wait's prepare, which a table lock can hold up, waits under its lift.
+// TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
+// transaction's own bound still ends its lock waits.
 //
 // The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
 // runs, holds the server's source to this section. A statement that it reads as taking a lock that
@@ -734,8 +768,9 @@
 //     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
 //     comment: the analyzer requires select or perform beside those clauses, matches only literal
 //     owner_lock modes, and does not strip SQL comments from Go strings.
-//   - A lock in a file whose build constraints leave it out of the default build and of every linux
-//     tag set code_rules_vet vets: no compile of the package holds that file.
+//   - A lock in a file whose build constraints leave it out of the default build, which go_vet_linux
+//     vets, and of every tag set that code_rules_vet vets on linux and go_vet_darwin on
+//     darwin_arm64: no vetted compile of the package holds that file.
 //   - A lock-only function in a schema other than public or none, or with a double-quoted name or
 //     a $ in its name: the migration scan reads only unquoted names in schema public or with no
 //     schema.
@@ -778,14 +813,17 @@
 //
 // # Caller share of database time
 //
-// Each access-log line's db_ms is charged to its caller (accesslog.Shares) as the line is written.
+// Each request's database time is charged to its caller (accesslog.Shares) as its access-log line is
+// written; the line's db_ms is that time cut to the millisecond.
 // The time is counted by caller kind in envoy_dispatch_caller_database_seconds_total (Prometheus
 // metrics, above). Once a minute, each caller that held more than a tenth of it is logged. The
 // caller is the first of these that applies:
 //
-//   - person: a signed-in person, by the login the line names.
+//   - person: a signed-in person, by the login the line names, and the person whose run an agent
+//     call's read serves (accesslog.WithCaller), by that person's login.
 //   - session: a session, by the id the line names, whether the request named it or a
-//     broker-issued token proved it.
+//     broker-issued token proved it; for a delegated broker token, the session that acts for the
+//     token's subject.
 //   - token: a personal token or a service-account token, by the token's own id (agent_tokens.id or
 //     agent_read_tokens.id, or the verified jti, else the bound pod's uid), never its owner or
 //     subject.
@@ -797,7 +835,8 @@
 // no request.
 //
 // A broker-issued token that proves a session is logged as that session on every route the token
-// reaches, a read included: caller_kind=session, caller=<session> and
+// reaches, a read included, and a delegated one as the session that acts for its subject:
+// caller_kind=session, caller=<session> and
 // credential=broker-token:<writer>. A line with caller_kind=broker-token is for a broker-issued
 // token that proved no session. Its caller is the person the token acts for, or service:<service>
 // for a token that names no person.
@@ -813,8 +852,9 @@
 //	time=2026-10-25T05:56:00.003Z level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=person caller=alice@example.com db_ms=4210 share=0.412 process_db_ms=10218
 //
 // minute is the minute's start. caller_kind and caller are the caller as charged. db_ms is the
-// caller's time in that minute. share is that time over process_db_ms, the process's time, to three
-// places. A caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
+// caller's time in that minute and process_db_ms the process's, each cut to the millisecond. share
+// is the caller's time over the process's, divided before the cut and rounded to three places. A
+// caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
 //
 // The ledger holds the current minute and the one before. When a boundary passed while the process
 // could not run, each held minute that has ended is logged once, oldest first. A stopping process

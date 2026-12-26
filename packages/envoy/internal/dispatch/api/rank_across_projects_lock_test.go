@@ -124,7 +124,7 @@ func testCrossRankCollidingKeys(t *testing.T) {
 	var rr string
 	if err := r.db.Pool.QueryRow(context.Background(), `select p from (select 'K' || n as p from generate_series(1, 400000) as n) names
 		where p collate "C" > $1::text collate "C" and p collate "C" < $2::text collate "C"
-			and hashtext('issue-rank:' || p) <> hashtext('issue-rank:' || $1::text)
+			and hashtext('issue-rank:' || p) <> hashtext('issue-rank:' || $1)
 		order by p collate "C" limit 1`, p, tt).Scan(&rr); err != nil {
 		t.Fatalf("find a project name between %s and %s: %v", p, tt, err)
 	}

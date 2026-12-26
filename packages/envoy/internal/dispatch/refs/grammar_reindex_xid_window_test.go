@@ -72,15 +72,22 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	if reindexed != nil {
 		t.Fatalf("the re-index failed: %v", reindexed)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
+	const stateLockWaitsAfterWrites = 1
+	shape := xidwindowtest.XidWindowOf(xidwindowtest.XidBatchedWindow.Statements+stateLockWaitsAfterWrites,
+		"the write phase's two parts, split before its block-state row lock is prepared, and its COMMIT")
+	xidwindowtest.AssertXidWindows(t, report, shape)
 	if len(report.Windows) != 1 {
 		t.Fatalf("windows = %d, unsighted = %d, unjudged = %d; want the re-index's one transaction",
 			len(report.Windows), len(report.Unsighted), len(report.Unjudged))
 	}
 	window := report.Windows[0]
-	if len(window.Statements) != 2 {
-		t.Fatalf("the re-index held its transaction id for %d statements, want 2 (its write batch and the COMMIT): it reads or plans with the transaction id held\n%s",
-			len(window.Statements), window.Detail())
+	if len(window.Statements) != shape.Statements {
+		t.Fatalf("the re-index held its transaction id for %d statements, want %d (%s): it reads or plans with the transaction id held\n%s",
+			len(window.Statements), shape.Statements, shape.Want, window.Detail())
+	}
+	var batch strings.Builder
+	for _, statement := range window.Statements[:len(window.Statements)-1] {
+		batch.WriteString(statement.SQL)
 	}
 	for _, queued := range []string{
 		"insert into comment_block_state",
@@ -88,8 +95,8 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 		"insert into refs",
 		"delete from block_grammar_owed",
 	} {
-		if !strings.Contains(window.Statements[0].SQL, queued) {
-			t.Errorf("the window's first statement holds no %q, want the pass's whole write phase as one batch\n%s",
+		if !strings.Contains(batch.String(), queued) {
+			t.Errorf("the window's write batch holds no %q, want the pass's whole write phase there\n%s",
 				queued, window.Detail())
 		}
 	}

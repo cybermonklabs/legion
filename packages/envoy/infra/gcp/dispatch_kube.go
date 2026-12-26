@@ -827,10 +827,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.apiV1End != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
 	}
-	if s.connectionBudget.budget > 0 {
-		appEnv = append(appEnv, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(s.connectionBudget.budget)),
-			valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(s.connectionBudget.processes)))
-	}
 	const dispatchCommand = "/usr/local/bin/envoy-dispatch"
 	appContainer := &corev1.ContainerArgs{
 		Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy),
@@ -883,6 +879,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			return dispatchAccountUIDs{}, err
 		}
 		appOpts = append(appOpts, pulumi.DependsOn([]pulumi.Resource{job}))
+	}
+	if s.connectionBudget.budget > 0 {
+		appContainer.Env = append(appEnv, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(s.connectionBudget.budget)),
+			valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(s.connectionBudget.processes)))
 	}
 
 	appContainer.Lifecycle = sleepPreStop(s.preStopSeconds)

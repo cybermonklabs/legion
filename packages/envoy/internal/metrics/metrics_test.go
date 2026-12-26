@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func scrape(t *testing.T, r *Registry) string {
@@ -241,14 +242,14 @@ func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
 		t.Fatalf("the first scrape reads %q; want %q", body, want)
 	}
 
-	person.AddMilliseconds(1500)
-	person.AddMilliseconds(-40)
-	address.AddMilliseconds(7)
+	person.Add(1500 * time.Millisecond)
+	person.Add(-40 * time.Millisecond)
+	address.Add(7 * time.Millisecond)
 	if again := charged.Series([2]string{"caller_kind", "person"}); again != person {
 		t.Fatal("binding the person series again gave another series")
 	}
 	var unset *SecondsSeries
-	unset.AddMilliseconds(5)
+	unset.Add(5 * time.Millisecond)
 	if body, want := scrape(t, r), header+
 		`envoy_test_charged_seconds_total{caller_kind="address"} 0.007`+"\n"+
 		`envoy_test_charged_seconds_total{caller_kind="person"} 1.500`+"\n"; body != want {
@@ -258,8 +259,29 @@ func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
 		t.Errorf("Text of the counter reads %q, want its person series at 1.500", text)
 	}
 
-	if allocations := testing.AllocsPerRun(100, func() { person.AddMilliseconds(3) }); allocations != 0 {
+	if allocations := testing.AllocsPerRun(100, func() { person.Add(3 * time.Millisecond) }); allocations != 0 {
 		t.Errorf("an add to a bound series allocated %v times, want 0", allocations)
+	}
+}
+
+// A series sums the time each add carries below a millisecond, and a scrape cuts the sum to the
+// millisecond, so it never reads more than the time added.
+func TestASecondsSeriesSumsTheTimeBelowAMillisecond(t *testing.T) {
+	t.Parallel()
+	r := New()
+	person := r.NewSecondsCounter("envoy_test_charged_seconds_total", "Seconds the test charges").Series([2]string{"caller_kind", "person"})
+	const header = "# HELP envoy_test_charged_seconds_total Seconds the test charges\n" +
+		"# TYPE envoy_test_charged_seconds_total counter\n"
+	person.Add(0)
+	person.Add(-time.Second)
+	if body, want := scrape(t, r), header+`envoy_test_charged_seconds_total{caller_kind="person"} 0.000`+"\n"; body != want {
+		t.Fatalf("after adds of 0 and of -1 s, the scrape reads %q; want %q", body, want)
+	}
+	for range 3 {
+		person.Add(400 * time.Microsecond)
+	}
+	if body, want := scrape(t, r), header+`envoy_test_charged_seconds_total{caller_kind="person"} 0.001`+"\n"; body != want {
+		t.Fatalf("after three adds of 400 µs, the scrape reads %q; want %q, their 1.2 ms cut to the millisecond", body, want)
 	}
 }
 

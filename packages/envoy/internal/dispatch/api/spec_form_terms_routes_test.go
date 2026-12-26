@@ -270,7 +270,7 @@ func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
 		"# Verification\n\n## Glossary\n\n- "+termLine("valve", "A part that closes a pipe.")+"\n")
 	carried := func(what string, documents []model.AskApprovalDocument, rule specform.Rule, kind specform.Kind, issue string) {
 		t.Helper()
-		form, err := tree.deps.SpecForm.specFormOf(context.Background(), tree.database.Pool, documents, specform.ActRequest)
+		form, err := tree.deps.SpecForm.specFormOf(context.Background(), tree.database.Pool, nil, documents, specform.ActRequest)
 		if err != nil {
 			t.Fatalf("judge %s: %v", what, err)
 		}

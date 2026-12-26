@@ -92,26 +92,26 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 const ObservationsLockKey int32 = 6901
 
 // QueueLockObservations queues the observations' lock (ObservationsLockKey) into batch, so the
-// insert queued after it runs under it in the batch's one round trip and holds it to the commit of
+// insert queued after it runs under it in the lock's own round trip and holds it to the commit of
 // the transaction the batch is sent in. Its wait lifts the session's default statement_timeout and
 // keeps any bound the transaction set of its own (store.QueueLockWait): another write of
 // observations ahead holds the lock to its commit.
-func QueueLockObservations(batch *pgx.Batch) {
+func QueueLockObservations(batch *store.LockBatch) {
 	store.QueueLockWait(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
 }
 
 // insertObservations runs insert, a statement that inserts into legion_observations, in tx under
-// the observations' lock (QueueLockObservations), the two in one round trip, and answers how many
+// the observations' lock (QueueLockObservations), in the lock's round trip, and answers how many
 // rows it inserted.
 func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...any) (int64, error) {
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	QueueLockObservations(batch)
 	var inserted int64
 	batch.Queue(insert, args...).Exec(func(tag pgconn.CommandTag) error {
 		inserted = tag.RowsAffected()
 		return nil
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return 0, err
 	}
 	return inserted, nil

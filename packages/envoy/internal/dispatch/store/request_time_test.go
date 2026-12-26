@@ -90,6 +90,15 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 		}
 		must("sleep 50 ms twice side by side", poolguard.ReadSideBySide(ctx, sleep, sleep))
 
+		conn, err := database.Pool.Acquire(ctx)
+		must("take a connection for a session-level lock", err)
+		if err == nil {
+			must("wait for a session-level lock in a batch of two traced statements", ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock(41004)`))
+			_, err = conn.Exec(ctx, `select pg_catalog.pg_advisory_unlock(41004)`)
+			must("free the session-level lock", err)
+			conn.Release()
+		}
+
 		_, err = database.Pool.Exec(context.Background(), `select 1`)
 		must("run a statement on a background context", err)
 		_, err = database.Pool.Exec(accesslog.Detached(ctx), `select 1`)
@@ -99,8 +108,8 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 	if dbMS := read[0]; dbMS < 140 {
 		t.Errorf("db_ms = %d, want at least 140: two statements of 20 ms and two of 50 ms side by side", dbMS)
 	}
-	if dbCalls := read[1]; dbCalls != 11 {
-		t.Errorf("db_calls = %d, want the 11 statements the request ran on its own context", dbCalls)
+	if dbCalls := read[1]; dbCalls != 14 {
+		t.Errorf("db_calls = %d, want the 14 statements the request ran on its own context, the session-level lock wait's lift and lock among them", dbCalls)
 	}
 	if rosterWaitMS := read[3]; rosterWaitMS != 0 {
 		t.Errorf("roster_wait_ms = %d, want 0 for a request that read no roster", rosterWaitMS)
