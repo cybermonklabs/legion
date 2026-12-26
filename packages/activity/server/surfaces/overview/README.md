@@ -5,12 +5,25 @@ Use **Edit checkpoint** to set when the lists start.
 The default is your last comment in the selected scope when the service has its record.
 A comment does not show what you read.
 
+## The page
+
+The page has two sections, one after the other, each shown whole.
+The state cards come first and answer what needs you: what got done since the checkpoint, how far those merges have reached the running builds, the open pull requests by why each is not merged, the open issues with recorded activity, and the issues that should move and do not.
+The issue rows come below them and answer where the time went.
+
+## The issue rows
+
+One row stands for each issue tree that moved since the checkpoint: each issue that reached done after it, and each issue that a pull request merged after it belongs to, which is the issue it was credited to when it merged, when that is known and in scope, else its first credited issue in scope.
+A row gives its key and title, its own merged pull requests and the newest merge time, its own open pull requests by reason, the agent time of its tree, and the titles of its merged pull requests, the newest first, folded after the third.
+Rows come most merged pull requests first, then most agent time, then newest merge, then key; the page shows ten and reads the rest behind "Show all".
+A row carries its own numbers only, and the cards keep the totals: an open pull request counts in the row of its first credited issue, so no two rows count the same one, and the rows together are not the Not merged total.
+The agent time is the active model and tool time of the tree, between the checkpoint and the cutoff, from the Timeline's prepared rows, which the Overview reads for every row in one query.
+An issue's time holds its children's, and a session that belongs to two trees counts once in each.
+A tree with no prepared row did no recorded agent work in the period and reads zero; when the prepared rows are not this generation's, or start after the checkpoint, every row says that the hours are not known and the section states the reason once.
+
 ## Done and Not merged
 
-The page starts with three figures: what got done since the checkpoint, the open pull requests by why each is not merged, and the open issues with recorded activity.
-**Done** lists each issue that reached done after the checkpoint, and each issue that a pull request merged after it belongs to: the issue it was credited to when it merged, when that is known and in scope, else its first credited issue in scope.
-An issue's row has its merged pull requests, the newest first.
-Issues that reached done come first, then by number of merges, then by newest merge, then by key.
+**Done** names the checkpoint, says through when its lists are read, and lists each host whose agent records can hide work.
 **Not merged** puts each open pull request of the selection in one group, the largest group first.
 A pull request with one record that holds it is in that record's group: a failing check on its current head, a requested change, out of the merge queue (a removal from the merge queue or a stopped automatic merge), or waits for another issue (an open prerequisite of its issue).
 Else it is a draft; else, while a source is not ready, its reason is not known; else its newest review decision decides: approved, not merged yet, or no approval recorded. A decision the Pull requests surface cannot name, because the newest review record dismissed one, also leaves the reason not known, and a requested change with no record is no recorded reason.
@@ -60,6 +73,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Hosts that can hide work | The read model has no session periods for the data it shows | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
 | Merged pull requests | The pull request data is missing | The pull request data is older or still loading, a pull request linked to the selection has no known state, or one changed after its rows were read and is shown as last read; the credit at merge shows only when the check-in data is current |
 | Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments; the Done line then says so too |
+| The agent hours of a row's tree | The Timeline prepared no hours of this generation for the period, so no row shows a number | Never: the hours are read for every row in one query, and the host list already says once that a lagging host can hide work |
 | The read-through line of each block | Every source of the block is missing; the reason also says when the latest refresh failed | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
 | Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, the work data is not current, a pull request linked to the selection has no known state, or one changed after its rows were read and is shown as last read. A pull request keeps its own hold record; one with none is in "Reason not known" while a source is not ready, or while its newest review record dismissed a decision, and its review decision, or "No recorded reason", decides only when every search was ready |
 | Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
@@ -67,7 +81,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Open-work counts and list | The work data is missing | The work data is older or still loading |
 | Completion series | The work data is missing | The work data is older or still loading; it counts the same issues as the header and the open-work counts |
 | Forecast | The work data is missing, so no date shows | The work data is older: its time stands beside the forecast |
-| Should move, does not | The work data is missing | The work data is older or still loading, or an issue of the selection has a record at the cut that carries no priority |
+| Should move, does not | The work data is missing, or the checkpoint reaches back before the oldest Dispatch issue event these records hold | The work data is older or still loading, or an issue of the selection has a record at the cut that carries no priority |
 | Any check-in or open-work figure of an experiment selection | Always: "Experiments have no issue records", never zero | Never |
 
 ## Open work
@@ -100,7 +114,10 @@ A prerequisite counts as unfinished unless its own record at the cut is done, so
 The card reads the claim, never the assignee: Dispatch keeps an assignee on nearly every issue, so the assignee says nothing about whether anyone is moving it.
 Critical work comes first, then high, and inside each the issue whose last change is oldest.
 The card states the count, and beside it the wider count of unclaimed critical and high work it selects from, so a reader sees that the list is a selection of it.
+The card says in its own words that its count is of the issues with no change since the checkpoint, so a daily reader and a weekly reader do not read it as the same list.
 The checkpoint is the request's `since`, else the start of the window; the page passes the checkpoint it shows elsewhere.
+When the checkpoint reaches back before the oldest Dispatch issue event these records hold for the selection, the card cannot tell an issue untouched since the checkpoint from one whose records reach no event that far back, so it shows no count: the claim is unknown and names that event.
+That boundary is read from the data, the earliest Dispatch event the read holds, never a fixed retention span; an issue life carries no priority and never reaches the card, so it does not move it.
 An issue's priority is the one Dispatch resolved for it, which is its own, else that of the nearest issue above it that has one.
 Where a shown issue's own priority differs from the resolved one, the card says so in one line and keeps the resolved one.
 An issue known only from its issue life has no priority and no claim, so it is on no part of this card.
