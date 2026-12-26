@@ -58,6 +58,8 @@ body: |-
   owner; indirect alias or helper ownership is refused, including a mixed direct and indirect
   path. Registering another read's unmodified statement is refused for private and public owners
   alike. Canonical statements assembled from column or order fragments keep their helper paths.
+  The analyzer pairs each variable or constant with its own initializer, follows inherited
+  constant initializers, and retains references from every initialization of a statement field.
 
   The shared text readers reject repeated field names and a quoted value followed immediately by
   other characters, rather than reading an overwritten field or a valid prefix. CI checks raw
