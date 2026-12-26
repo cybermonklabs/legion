@@ -470,49 +470,90 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 	})
 }
 
-// ErrCommitPageUndecodable marks a page of a pull request's commits whose body does not decode as
-// GitHub's commit list: PullRequestCommitMessages wraps it beside the decoder's error, and its
-// words open that error's text ("decode commits of PR #<n> page <p>: <the decoder's error>"). The
-// same read meets the same body again, so the delivery attribution counts it among the commit
-// reads GitHub refuses for good.
+// ErrCommitPageUndecodable marks a page of commits whose body does not decode as GitHub's commit
+// list or comparison: PullRequestCommits and CompareCommits wrap it beside the decoder's error,
+// and its words open that error's text ("decode commits of PR #<n> page <p>: <the decoder's
+// error>"). The same read meets the same body again, so the delivery attribution counts it among
+// the commit reads GitHub refuses for good.
 var ErrCommitPageUndecodable = errors.New("decode commits")
 
-// PullRequestCommitMessages reads messages in commit order. The request count
-// includes a page that failed to read, but not a token mint that failed before it.
-func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) ([]string, int, error) {
-	if c == nil {
-		return nil, 0, ErrNoAppKey
+// CommitList is the commits one read of GitHub listed, in commit order: their messages, the SHA
+// of the last (Last), "" where it listed none, and the pages it read, a page that failed to read
+// included but not a token mint that failed before it.
+type CommitList struct {
+	Messages []string
+	Last     string
+	Pages    int
+}
+
+type listedCommit struct {
+	SHA    string `json:"sha"`
+	Commit struct {
+		Message string `json:"message"`
+	} `json:"commit"`
+}
+
+func (l *CommitList) add(commits []listedCommit) {
+	for _, commit := range commits {
+		l.Messages = append(l.Messages, commit.Commit.Message)
+		l.Last = commit.SHA
 	}
-	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/commits", number)
-	var messages []string
-	var read int
+}
+
+// PullRequestCommits reads the commits GitHub lists for pull request number, the commits of its
+// current head, at most maxPages pages of 100.
+func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
+	return c.readCommits(ctx, RepoPath(owner, repo)+fmt.Sprintf("/pulls/%d/commits", number), fmt.Sprintf("PR #%d", number), maxPages, limit, token, retry,
+		func(body []byte) ([]listedCommit, error) {
+			var commits []listedCommit
+			err := json.Unmarshal(body, &commits)
+			return commits, err
+		})
+}
+
+// CompareCommits reads the commits of head that base does not hold, GitHub's three-dot comparison
+// (`GET /repos/{o}/{r}/compare/{base}...{head}`), at most maxPages pages of 100: the commits of a
+// pull request whose head is head and whose base branch is base, named by the head itself, which
+// a pull request's own list (PullRequestCommits) is not. GitHub pages a comparison only when asked
+// for pages, and answers at most 250 commits otherwise.
+func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head string, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
+	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
+	return c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,
+		func(body []byte) ([]listedCommit, error) {
+			var comparison struct {
+				Commits []listedCommit `json:"commits"`
+			}
+			err := json.Unmarshal(body, &comparison)
+			return comparison.Commits, err
+		})
+}
+
+func (c *Client) readCommits(ctx context.Context, path, what string, maxPages int, limit int64, token func() (string, error), retry PageRetry, decode func([]byte) ([]listedCommit, error)) (CommitList, error) {
+	if c == nil {
+		return CommitList{}, ErrNoAppKey
+	}
+	var list CommitList
 	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
 		current, err := token()
 		if err != nil {
-			return nil, false, fmt.Errorf("mint installation token for %s/%s PR #%d commits page %d: %w", owner, repo, number, page, err)
+			return nil, false, fmt.Errorf("mint installation token for the commits of %s page %d: %w", what, page, err)
 		}
-		read++
+		list.Pages++
 		body, status, _, response, err := c.readListPage(ctx, current, target, restOptions{scope: c.TokenScope(current), limit: limit}, retry)
 		if err == nil {
 			err = checkStatus(status, body)
 		}
 		if err != nil {
-			return nil, false, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
+			return nil, false, fmt.Errorf("fetch commits of %s page %d: %w", what, page, err)
 		}
-		var commits []struct {
-			Commit struct {
-				Message string `json:"message"`
-			} `json:"commit"`
+		commits, err := decode(body)
+		if err != nil {
+			return nil, false, fmt.Errorf("%w of %s page %d: %w", ErrCommitPageUndecodable, what, page, ShownErr(err))
 		}
-		if err := json.Unmarshal(body, &commits); err != nil {
-			return nil, false, fmt.Errorf("%w of PR #%d page %d: %w", ErrCommitPageUndecodable, number, page, ShownErr(err))
-		}
-		for _, commit := range commits {
-			messages = append(messages, commit.Commit.Message)
-		}
+		list.add(commits)
 		return response, false, nil
 	})
-	return messages, read, err
+	return list, err
 }
 
 // ReviewRule is what a branch's pull_request rules require of reviews: the most approvals any of
@@ -538,6 +579,45 @@ type BranchRuleResult struct {
 	MergeQueue  bool
 	ETag        string
 	NotModified bool
+	ByRuleset   map[int64][]BranchRuleEvidence
+}
+
+// BranchRuleEvidence preserves the policy returned by GitHub before deriving the aggregate.
+type BranchRuleEvidence struct {
+	Type       string          `json:"type"`
+	Parameters json.RawMessage `json:"parameters,omitempty"`
+}
+
+// BranchRulesetSnapshot is the version and conditions of a single repository-visible ruleset.
+type BranchRulesetSnapshot struct {
+	ID          int64     `json:"id"`
+	Target      string    `json:"target"`
+	Enforcement string    `json:"enforcement"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Conditions  struct {
+		RefName *struct {
+			Include []string `json:"include"`
+			Exclude []string `json:"exclude"`
+		} `json:"ref_name"`
+	} `json:"conditions"`
+	Rules []BranchRuleEvidence `json:"rules"`
+}
+
+// BranchRuleset reads the ruleset through the repository, including inherited rulesets GitHub
+// makes visible there. It does not ask for the source organization's administration history.
+func (c *Client) BranchRuleset(ctx context.Context, token, owner, repo string, id int64) (BranchRulesetSnapshot, error) {
+	var result BranchRulesetSnapshot
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/rulesets/"+strconv.FormatInt(id, 10), owner+"/"+repo)
+	if err != nil {
+		return result, err
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return result, fmt.Errorf("decode ruleset %d: %w", id, ShownErr(err))
+	}
+	if id <= 0 || result.ID != id || result.Target != "branch" || result.UpdatedAt.IsZero() || result.Rules == nil {
+		return result, fmt.Errorf("ruleset %d did not answer a branch ruleset with a revision and rules", id)
+	}
+	return result, nil
 }
 
 // BranchRuleChecks lists required status contexts and code scanning tools, the Apps each context
@@ -584,24 +664,8 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, err)
 		}
 		var rules []struct {
-			Type       string `json:"type"`
-			Parameters struct {
-				Approvals        int  `json:"required_approving_review_count"`
-				CodeOwners       bool `json:"require_code_owner_review"`
-				LastPushApproval bool `json:"require_last_push_approval"`
-				ThreadResolution bool `json:"required_review_thread_resolution"`
-				Reviewers        []struct {
-					MinimumApprovals int `json:"minimum_approvals"`
-				} `json:"required_reviewers"`
-
-				Checks []struct {
-					Context       string `json:"context"`
-					IntegrationID int64  `json:"integration_id"`
-				} `json:"required_status_checks"`
-				Tools []struct {
-					Tool string `json:"tool"`
-				} `json:"code_scanning_tools"`
-			}
+			BranchRuleEvidence
+			RulesetID int64 `json:"ruleset_id"`
 		}
 		if err := json.Unmarshal(body, &rules); err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
@@ -613,9 +677,36 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			result.ETag = header.Get("ETag")
 		}
 		for _, rule := range rules {
+			if rule.RulesetID > 0 {
+				if result.ByRuleset == nil {
+					result.ByRuleset = make(map[int64][]BranchRuleEvidence)
+				}
+				result.ByRuleset[rule.RulesetID] = append(result.ByRuleset[rule.RulesetID], rule.BranchRuleEvidence)
+			}
+			var parameters struct {
+				Approvals        int  `json:"required_approving_review_count"`
+				CodeOwners       bool `json:"require_code_owner_review"`
+				LastPushApproval bool `json:"require_last_push_approval"`
+				ThreadResolution bool `json:"required_review_thread_resolution"`
+				Reviewers        []struct {
+					MinimumApprovals int `json:"minimum_approvals"`
+				} `json:"required_reviewers"`
+				Checks []struct {
+					Context       string `json:"context"`
+					IntegrationID int64  `json:"integration_id"`
+				} `json:"required_status_checks"`
+				Tools []struct {
+					Tool string `json:"tool"`
+				} `json:"code_scanning_tools"`
+			}
+			if len(rule.Parameters) != 0 {
+				if err := json.Unmarshal(rule.Parameters, &parameters); err != nil {
+					return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
+				}
+			}
 			switch rule.Type {
 			case "pull_request":
-				p, reviews := rule.Parameters, &result.Reviews
+				p, reviews := parameters, &result.Reviews
 				reviews.Approvals = max(reviews.Approvals, p.Approvals)
 				reviews.CodeOwners = reviews.CodeOwners || p.CodeOwners
 				reviews.LastPushApproval = reviews.LastPushApproval || p.LastPushApproval
@@ -624,14 +715,14 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 					reviews.RequiredReviewers = reviews.RequiredReviewers || reviewer.MinimumApprovals > 0
 				}
 			case "required_status_checks":
-				for _, check := range rule.Parameters.Checks {
+				for _, check := range parameters.Checks {
 					names[check.Context] = struct{}{}
 					if check.Context != "" && check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
 						apps[check.Context] = append(apps[check.Context], check.IntegrationID)
 					}
 				}
 			case "code_scanning":
-				for _, tool := range rule.Parameters.Tools {
+				for _, tool := range parameters.Tools {
 					names[tool.Tool] = struct{}{}
 				}
 			case "merge_queue":

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "vcs",
@@ -16,9 +16,15 @@ go_library(
     ],
 )
 
+_JJ_CASES = anchored([
+    "TestDetectTakesTheInnermostCheckout",
+    "TestJJAdapter",
+    "TestJJMissingOriginTargetSaysToFetch",
+])
+
 go_test(
     name = "vcs_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "conflict_trees_test.go",
         "detect_test.go",
@@ -27,13 +33,22 @@ go_test(
         "jj_test.go",
         "vcs_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/moves/internal/vcs/vcs_test.tsv",
-    deadline = 300,  # keep
+    args = ["-test.skip=" + _JJ_CASES],  # keep
+    deadline = 60,  # keep
     embed = [":vcs"],
-    tools = ["jj"],  # keep
+    shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
     ],
+)
+
+go_test_part(
+    name = "vcs_jj_test",
+    of = "vcs_test",
+    args = ["-test.run=" + _JJ_CASES],
+    shared = True,
+    tools = ["jj"],
 )

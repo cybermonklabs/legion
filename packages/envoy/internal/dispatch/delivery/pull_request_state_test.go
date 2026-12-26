@@ -62,7 +62,7 @@ func (s stateIntake) deliverPayload(number int, payload map[string]string) {
 
 func (s stateIntake) subjects(issue string) []int {
 	s.t.Helper()
-	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		s.t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
