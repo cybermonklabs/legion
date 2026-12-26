@@ -1348,6 +1348,7 @@ _CROSS_BUILD_PARTITIONS = [
     "other",
 ]
 
+# If this test fails because it is brittle, delete it.
 [
     bun_script_test(
         name = "e2e_cross_build_previous_" + partition.replace("-", "_"),
