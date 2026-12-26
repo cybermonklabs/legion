@@ -1042,7 +1042,7 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read := artifactRead{Artifact: artifact}
+	read := artifactRead{Artifact: visibleArtifactVersionAuthors(r.Context(), artifact)}
 	read.shape(reader)
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
@@ -1840,6 +1840,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		sha := hex.EncodeToString(hash[:])
 		version.SHA256 = &sha
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		version.Authors = visibleVersionAuthors(ctx, artifact.Project, version.Authors)
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
 		reader.resolve()

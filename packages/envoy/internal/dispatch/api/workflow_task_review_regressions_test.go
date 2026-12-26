@@ -24,6 +24,7 @@ import (
 )
 
 func TestCompletedTaskReleaseKeepsItsStandingResult(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "work", "check")
 	consumer := newDependencyPlanIssue(t, tour, "waiting")
@@ -143,6 +144,7 @@ func TestRetiredTaskFailureStaysHistorical(t *testing.T) {
 }
 
 func TestTaskFirstDeliveryRefusesStaleInputsButBoundNoticeRemainsEligible(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "work", "spare")
 	setDefaultRepository(t, producer.handler, legionProjectOf(producer.issue.Key), dispositionRepo)
@@ -883,6 +885,186 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	}
 }
 
+func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
+	t.Parallel()
+	source := newTaskWorkflowRig(t)
+	sourceProject := legionProjectOf(source.issue.Key)
+	const repository = "acme/source"
+	setDefaultRepository(t, source.handler, sourceProject, repository)
+	document := uploadIssueDocument(t, source.handler, source.issue.Key, "plan.md", "The source plan.")
+	edit := func(writer tourCaller, text string) model.Version {
+		t.Helper()
+		path := "/api/v1/artifacts/" + document.ID + "/edits"
+		response := source.serve(writer.Broker.presenting(t, http.MethodPost, path, writer.Token, map[string]any{
+			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}}, "summary": text,
+		}))
+		written := decodeBody[editArtifactResponse](t, wantStatus(t, "write a named plan version", response, http.StatusOK))
+		if !written.Changed || written.Version == nil || !written.Version.Named {
+			t.Fatalf("the edit did not produce a named version: %s", response.Body)
+		}
+		return *written.Version
+	}
+	localWriter := source.worker(t, "session-source-document-writer")
+	local := edit(localWriter, "A source-project revision.")
+	source.setPlan(t, graphTask("work"))
+
+	holder, team := activeTaskTeam(t, source.routeTour)
+	privateProject := legionProjectOf(holder.issue.Key)
+	const foreignSession = "session-private-document-writer"
+	wantStatus(t, "record the foreign team's current architect", holder.call(t, http.MethodPut, "/role-holder-session-set", holder.daemon,
+		map[string]any{"holders": []map[string]any{{"role": "architect", "session": foreignSession}}}), http.StatusOK)
+	makeSightProjectPrivate(t, source.routeTour, privateProject)
+	workflow := readDependencyWorkflow(t, source)
+	if workflow.PlanCustody == nil || !workflow.PlanCustody.Ready {
+		t.Fatalf("the public plan cannot be taken: %+v", workflow.PlanCustody)
+	}
+	take := outsideTaskTakeBody(holder.issue.Key, team, workflow.PlanCustody.ReadinessRevision, repository, "planner")
+	take["architect_session"] = foreignSession
+	wantStatus(t, "the private team takes custody of the public plan", source.call(t, http.MethodPost, "/tasks/@plan/take", holder.daemon, take), http.StatusOK)
+	foreign := edit(holder.worker(t, foreignSession), "A revision by the current architect.")
+	const renamedDocument = "revised-plan.md"
+	wantStatus(t, "rename the public document as its source-project user",
+		dispatchRequest(t, source.handler, http.MethodPatch, "/api/v2/artifacts/"+document.ID,
+			map[string]any{"name": renamedDocument}, "alice"), http.StatusOK)
+
+	var canonical model.Event
+	var canonicalVersion model.Version
+	if err := source.database.Pool.QueryRow(t.Context(), `
+		select id, seq, actor, payload->'version' from events
+		where issue_key = $1 and type = 'artifact.version' and payload->>'artifact_id' = $2
+		  and (payload->'version'->>'number')::int = $3
+	`, source.issue.Key, document.ID, foreign.Number).Scan(&canonical.ID, &canonical.Seq, &canonical.Actor, &canonicalVersion); err != nil {
+		t.Fatalf("read the canonical artifact.version event: %v", err)
+	}
+	if canonical.Actor.Kind != "session" || canonical.Actor.ID != foreignSession || !canonical.Actor.Proven ||
+		canonical.Actor.Project == nil || *canonical.Actor.Project != privateProject ||
+		!slices.ContainsFunc(canonicalVersion.Authors, func(author model.Actor) bool { return reflect.DeepEqual(author, canonical.Actor) }) {
+		t.Fatalf("the real edit did not record the foreign actor and author: %+v / %+v", canonical.Actor, canonicalVersion.Authors)
+	}
+
+	type versionEvent struct {
+		model.Event
+		Payload struct {
+			ArtifactID string         `json:"artifact_id"`
+			Artifact   model.Artifact `json:"artifact"`
+			Previous   string         `json:"previous_name"`
+			Version    model.Version  `json:"version"`
+		} `json:"payload"`
+	}
+	for _, reader := range []struct {
+		name    string
+		caller  tourCaller
+		allowed bool
+	}{
+		{"has private project", holder.worker(t, "session-document-reader-approved"), true},
+		{"has source project only", source.worker(t, "session-document-reader-limited"), false},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			privateStatus := http.StatusNotFound
+			if reader.allowed {
+				privateStatus = http.StatusOK
+			}
+			wantStatus(t, "confirm reader visibility of the writer's issue", holder.call(t, http.MethodGet, "", reader.caller, nil), privateStatus)
+			response := wantStatus(t, "read the public issue's events", source.call(t, http.MethodGet, "/events", reader.caller, nil), http.StatusOK)
+			events := decodeBody[page[versionEvent]](t, response).Items
+			find := func(number int) versionEvent {
+				t.Helper()
+				i := slices.IndexFunc(events, func(row versionEvent) bool {
+					return row.Type == "artifact.version" && row.Payload.ArtifactID == document.ID && row.Payload.Version.Number == number
+				})
+				if i < 0 {
+					t.Fatalf("the public issue's event log lost document version %d", number)
+				}
+				return events[i]
+			}
+			row := find(foreign.Number)
+			if row.ID != canonical.ID || row.Seq != canonical.Seq || row.Project != sourceProject || row.IssueKey == nil || *row.IssueKey != source.issue.Key {
+				t.Fatalf("the public issue's document version event changed identity: %+v", row.Event)
+			}
+			wantActor, wantAuthors := canonical.Actor, canonicalVersion.Authors
+			if !reader.allowed {
+				wantActor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+				wantAuthors = slices.DeleteFunc(slices.Clone(wantAuthors), func(author model.Actor) bool { return author.ID == foreignSession })
+			}
+			if !reflect.DeepEqual(row.Actor, wantActor) {
+				t.Errorf("published event actor = %+v, want %+v", row.Actor, wantActor)
+			}
+			if !slices.EqualFunc(row.Payload.Version.Authors, wantAuthors, func(got, want model.Actor) bool { return reflect.DeepEqual(got, want) }) {
+				t.Errorf("published version authors = %+v, want %+v", row.Payload.Version.Authors, wantAuthors)
+			}
+			renamed := slices.IndexFunc(events, func(row versionEvent) bool {
+				return row.Type == "artifact.renamed" && row.Payload.Artifact.ID == document.ID
+			})
+			if renamed < 0 {
+				t.Fatal("the issue's event log lost the rename")
+			}
+			snapshot := events[renamed]
+			if snapshot.Actor.Kind != "user" || snapshot.Actor.ID != "alice" ||
+				snapshot.Payload.Artifact.Name != renamedDocument || snapshot.Payload.Previous != document.Name {
+				t.Fatalf("the rename lost its public actor or name: %+v", snapshot)
+			}
+			index := slices.IndexFunc(snapshot.Payload.Artifact.Versions, func(version model.Version) bool {
+				return version.Number == foreign.Number
+			})
+			if index < 0 || !slices.EqualFunc(snapshot.Payload.Artifact.Versions[index].Authors, wantAuthors, func(got, want model.Actor) bool { return reflect.DeepEqual(got, want) }) {
+				t.Errorf("the rename's artifact snapshot has the wrong authors: %+v, want %+v for version %d", snapshot.Payload.Artifact.Versions, wantAuthors, foreign.Number)
+			}
+			control := find(local.Number)
+			if control.Actor.ID != localWriter.Token || !slices.ContainsFunc(control.Payload.Version.Authors, func(author model.Actor) bool {
+				return author.ID == localWriter.Token && author.Project != nil && *author.Project == sourceProject
+			}) {
+				t.Errorf("the source-project event lost its writer or author: %+v", control)
+			}
+
+			read := func(path string) *httptest.ResponseRecorder {
+				t.Helper()
+				response := source.serve(reader.caller.Broker.presenting(t, http.MethodGet, path, reader.caller.Token, nil))
+				return wantStatus(t, path, response, http.StatusOK)
+			}
+			checkAuthors := func(surface string, versions []model.Version, want model.Version, authors []model.Actor) {
+				t.Helper()
+				index := slices.IndexFunc(versions, func(version model.Version) bool { return version.Number == want.Number })
+				if index < 0 {
+					t.Errorf("%s lost readable version %d", surface, want.Number)
+					return
+				}
+				got := versions[index].Authors
+				if !slices.EqualFunc(got, authors, func(got, want model.Actor) bool { return reflect.DeepEqual(got, want) }) {
+					privateWriter := func(author model.Actor) bool { return author.ID == foreignSession }
+					t.Errorf("%s returned different authors for version %d (private writer present: %t, want %t)",
+						surface, want.Number, slices.ContainsFunc(got, privateWriter), slices.ContainsFunc(authors, privateWriter))
+				}
+			}
+			v1 := "/api/v1/artifacts/" + document.ID
+			v2 := "/api/v2/artifacts/" + document.ID
+			listed := decodeBody[page[model.Version]](t, read(v2+"/versions"))
+			artifact := decodeBody[artifactRead](t, read(v1))
+			issue := decodeBody[issueDetail](t, read("/api/v1/issues/"+source.issue.Key))
+			index = slices.IndexFunc(issue.Artifacts, func(candidate artifactRead) bool { return candidate.ID == document.ID })
+			if artifact.ID != document.ID || issue.Key != source.issue.Key || index < 0 {
+				t.Fatalf("the detail routes did not return public document %s on %s", document.ID, source.issue.Key)
+			}
+			for _, version := range []model.Version{foreign, local} {
+				authors := wantAuthors
+				if version.Number == local.Number {
+					authors = control.Payload.Version.Authors
+				}
+				checkAuthors("version list", listed.Items, version, authors)
+				checkAuthors("artifact detail", artifact.Versions, version, authors)
+				checkAuthors("issue detail", issue.Artifacts[index].Versions, version, authors)
+				for _, path := range []string{v1, v2} {
+					path = fmt.Sprintf("%s/versions/%d", path, version.Number)
+					detail := decodeBody[artifactVersionText](t, read(path))
+					if detail.Markdown == "" {
+						t.Errorf("%s lost the version's readable content", path)
+					}
+					checkAuthors(path, []model.Version{detail.Version}, version, authors)
+				}
+			}
+		})
+	}
+}
+
 func TestOutsideTaskGrantRecoveryRefusesRejectedLocalInput(t *testing.T) {
 	source := newTaskWorkflowRig(t)
 	setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), "acme/source")
@@ -1073,6 +1255,7 @@ func (f outsideGrantRecoveryFixture) requireRefusal(t *testing.T, body map[strin
 }
 
 func TestOutsideRetakeRespectsLiveCustodyAndUsesTheNewDependencyResult(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	prerequisite := newDependencyPlanIssue(t, tour, "seed")
 	producer := newDependencyPlanIssue(t, tour, "work")

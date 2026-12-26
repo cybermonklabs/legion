@@ -912,9 +912,17 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 }
 
 func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch) error {
+	return m.dropTaskDelivery(ctx, launch, nil)
+}
+
+func (m *Machine) DropBoundTaskDelivery(ctx context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof) error {
+	return m.dropTaskDelivery(ctx, launch, &proof)
+}
+
+func (m *Machine) dropTaskDelivery(ctx context.Context, launch claim.TaskLaunch, proof *claim.TaskLaunchProof) error {
 	m.mu.Lock()
 	defer m.unlock()
-	if p := m.claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch {
+	if p := m.claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch || proof != nil && p.TaskLaunchProof != *proof {
 		return nil
 	}
 	m.forgetSend()

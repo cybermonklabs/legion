@@ -1,14 +1,20 @@
 package store
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func TestTaskTakeKeepsItsSavedReadinessUntilDispatchAnswers(t *testing.T) {
@@ -289,6 +295,172 @@ func TestOutsideTaskLaunchKeepsSourceAndExecutingTeamSeparate(t *testing.T) {
 	var count int
 	if err := st.Pool().QueryRow(ctx, `select count(*) from issues where key = $1`, "SOURCE-11").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("source admission records = %d, error = %v", count, err)
+	}
+}
+
+func TestUnstartedOutsideReleaseKeepsTheExactParkAndLaunch(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	team, err := st.ReserveTaskTake(ctx, "LEGION-209", "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := tmuxClaim("legion-legion-legion-209-outside-worker")
+	worker.Issue, worker.Tree = "LEGION-209", "LEGION-208"
+	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, worker.Issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func() SavedTaskLaunch {
+		t.Helper()
+		launch := claim.TaskLaunch{Issue: "SOURCE-11", Task: "work", Attempt: uuid.NewString(), Launch: 1}
+		saved, err := st.ReserveTaskLaunch(ctx, launch, team.TeamRun, worker.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	old := reserve()
+	records := record.NewStore()
+	var parked []SavedTaskLaunch
+	rollback := errors.New("lose the exact park transaction before commit")
+	park := func(ctx context.Context, tx pgx.Tx) error {
+		changed, err := records.MarkStopped(ctx, tx, []string{worker.Issue}, worker.Issue)
+		if err != nil {
+			return err
+		}
+		if len(changed) != 1 || changed[0] != worker.Issue {
+			return errors.New("the park did not stop the original executing issue")
+		}
+		parked, err = EndUnstartedOutsideTaskLaunches(ctx, tx, worker.Issue)
+		return err
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := park(ctx, tx); err != nil {
+			return err
+		}
+		return rollback
+	}); !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	held, err := st.ReadTaskLaunch(ctx, old.TaskLaunch, old.TeamRun)
+	if err != nil || held.EndedAt != nil {
+		t.Fatalf("a rolled-back stop ended the original binding: %+v, %v", held, err)
+	}
+	parked = nil
+	if err := Transact(ctx, st.Pool(), park); err != nil || len(parked) != 1 ||
+		parked[0].BindingID != old.BindingID || parked[0].EndedAt == nil {
+		t.Fatalf("committed park did not capture the exact original binding: %+v, %v", parked, err)
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := records.ResumeStopped(ctx, tx, worker.Issue)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fresh := reserve()
+	if err := st.EndUnstartedTaskLaunch(ctx, parked[0]); err != nil {
+		t.Fatalf("retry of the original end changed after resume: %v", err)
+	}
+	if err := st.BindTaskProcess(ctx, old, worker.Generation); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("the now-admitted team's exact old launch bound after its park: %v", err)
+	}
+	if err := st.BindTaskProcess(ctx, fresh, worker.Generation); err != nil {
+		t.Fatalf("the previous park fenced a fresh launch of the same claim and team: %v", err)
+	}
+}
+
+func TestObservedUnregisteredOutsideProcessEndPublishesItsExactBinding(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	team, err := st.ReserveTaskTake(ctx, "LEGION-209", "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := tmuxClaim("legion-legion-legion-209-outside-worker")
+	worker.Issue, worker.Tree = "LEGION-209", "LEGION-208"
+	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, worker.Issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	original := claim.TaskLaunch{Issue: "SOURCE-11", Task: "work", Attempt: uuid.NewString(), Launch: 1}
+	reserved, err := st.ReserveTaskLaunch(ctx, original, team.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindTaskProcess(ctx, reserved, worker.Generation); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.ReadTaskLaunch(ctx, original, team.TeamRun)
+	if err != nil || saved.Session != "" || saved.ProcessLocator == nil {
+		t.Fatalf("read the unregistered process at its recorded locator: %+v, %v", saved, err)
+	}
+	exited := runtime.Observation{Locator: *saved.ProcessLocator, Kind: runtime.Gone, At: at(6)}
+	wrong := exited
+	wrong.Locator.Incarnation += "-stale"
+	if err := st.RecordObservedTaskExit(ctx, saved, wrong); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("the wrong process incarnation closed the outside launch: %v", err)
+	}
+	for range 2 {
+		if err := st.RecordObservedTaskExit(ctx, saved, exited); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := original
+	next.Launch++
+	reserved, err = st.ReserveTaskLaunch(ctx, next, team.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindTaskProcess(ctx, reserved, worker.Generation); err != nil {
+		t.Fatal(err)
+	}
+	beforeRegistration, err := st.ReadTaskLaunch(ctx, next, team.TeamRun)
+	if err != nil || beforeRegistration.Session != "" {
+		t.Fatalf("read the second launch before its session registers: %+v, %v", beforeRegistration, err)
+	}
+	if err := st.RecordTaskSession(ctx, beforeRegistration, "session-registered-before-end"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := st.RecordObservedTaskExit(ctx, beforeRegistration, exited); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantBindings := map[uint64]string{original.Launch: saved.BindingID, next.Launch: beforeRegistration.BindingID}
+	rows, err := st.Pool().Query(ctx, `select issue, payload from outbox where kind = $1`, workerevent.TaskLaunchExecutionKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	counts := map[uint64]int{}
+	for rows.Next() {
+		var owner string
+		var body []byte
+		if err := rows.Scan(&owner, &body); err != nil {
+			t.Fatal(err)
+		}
+		var event workerevent.TaskLaunchExecution
+		if err := json.Unmarshal(body, &event); err != nil {
+			t.Fatal(err)
+		}
+		if owner != worker.Issue || event.SourceIssue != original.Issue || event.Attempt != original.Attempt ||
+			wantBindings[event.Launch] == "" || event.Execution.TeamRun != team.TeamRun ||
+			event.Execution.BindingID != wantBindings[event.Launch] || event.Execution.EndedAt == nil || !event.Execution.EndedAt.Equal(exited.At) {
+			t.Fatalf("publish the executing team's exact source-launch end: owner %q, event %+v", owner, event)
+		}
+		counts[event.Launch]++
+	}
+	if err := rows.Err(); err != nil || counts[original.Launch] != 1 || counts[next.Launch] != 1 {
+		t.Fatalf("expected one durable end per exact binding after replay, got %v, %v", counts, err)
 	}
 }
 

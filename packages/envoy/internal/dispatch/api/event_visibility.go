@@ -51,7 +51,7 @@ func (s *server) projectEventRelationships(ctx context.Context, event *model.Eve
 		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	projected, err := projection.Apply(fields, sees, seesUnknownReplySource)
+	projected, err := projection.Apply(fields, event.Project, sees, seesUnknownReplySource)
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
@@ -131,16 +131,52 @@ func hidesWorkflowEventActor(event model.Event, viewer model.Viewer) bool {
 	if !contracts.DispatchWorkflowActorScoped(event.Type) {
 		return false
 	}
-	actor := contracts.DispatchWorkflowActor{Kind: event.Actor.Kind, ID: event.Actor.ID}
-	if event.Actor.Project != nil {
-		actor.Project = *event.Actor.Project
-	}
-	if event.Actor.Act != nil {
-		actor.ActingSession = event.Actor.Act.Session
-	}
-	return actor.HiddenFrom(event.Project, func(project string) bool {
+	return hidesDispatchActor(event.Actor, event.Project, func(project string) bool {
 		return slices.Contains(viewer.Sees, project)
 	})
+}
+
+func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
+	attribution := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
+	if actor.Project != nil {
+		attribution.Project = *actor.Project
+	}
+	if actor.Act != nil {
+		attribution.ActingSession = actor.Act.Session
+	}
+	return attribution.HiddenFrom(source, sees)
+}
+
+func visibleVersionAuthors(ctx context.Context, source string, authors []model.Actor) []model.Actor {
+	if source == "" || !viewerHidesRows(ctx) {
+		return authors
+	}
+	sees := referenceSeen(ctx)
+	hidden := func(actor model.Actor) bool { return hidesDispatchActor(actor, source, sees) }
+	if !slices.ContainsFunc(authors, hidden) {
+		return authors
+	}
+	// The decoder shares author backing arrays between versions.
+	return slices.DeleteFunc(slices.Clone(authors), hidden)
+}
+
+func visibleArtifactVersionAuthors(ctx context.Context, artifact model.Artifact) model.Artifact {
+	if artifact.Project == "" || !viewerHidesRows(ctx) {
+		return artifact
+	}
+	var copied bool
+	for i, version := range artifact.Versions {
+		authors := visibleVersionAuthors(ctx, artifact.Project, version.Authors)
+		if len(authors) == len(version.Authors) {
+			continue
+		}
+		if !copied {
+			artifact.Versions = slices.Clone(artifact.Versions)
+			copied = true
+		}
+		artifact.Versions[i].Authors = authors
+	}
+	return artifact
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {

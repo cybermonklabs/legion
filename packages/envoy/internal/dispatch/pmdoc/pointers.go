@@ -31,6 +31,28 @@ const (
 	issueTreeWritable
 )
 
+func issueTreePolicyAt(version, creatableSince int) issueTreePolicy {
+	switch {
+	case creatableSince <= 0:
+		return issueTreeDisabled
+	case version < creatableSince:
+		return issueTreeStaged
+	default:
+		return issueTreeWritable
+	}
+}
+
+func (policy issueTreePolicy) canIntroduce() bool {
+	return policy == issueTreeWritable || policy == issueTreeStaged && createStaged.Load()
+}
+
+// CanIntroduceQualifiedPlanNeed applies the document writer's schema gate to plan selection.
+func CanIntroduceQualifiedPlanNeed() bool {
+	manifest := active.Load()
+	needs := manifest.types["plan_task"].Attributes.Get("needs")
+	return issueTreePolicyAt(manifest.schema.Version, needs.IssueTreeCreatableSince).canIntroduce()
+}
+
 func (p BlockPointer) ChecksIssueTree(issue string) bool {
 	return p.issueTree != issueTreeDisabled && p.Target.IssueKey != issue
 }
@@ -64,13 +86,7 @@ func blockPointers(tree *Node, includeIssueNeeds bool) []BlockPointer {
 				continue
 			}
 			declared := typ.Attributes.Get(name)
-			policy := issueTreeDisabled
-			if version := declared.IssueTreeCreatableSince; version > 0 {
-				policy = issueTreeStaged
-				if version <= manifest.schema.Version {
-					policy = issueTreeWritable
-				}
-			}
+			policy := issueTreePolicyAt(manifest.schema.Version, declared.IssueTreeCreatableSince)
 			outsideTree := planNeedAttribute(node.Type, name, declared) && rolePlanTask(node)
 			for _, ref := range refs {
 				target, canonical := text.CanonicalBlockRef(ref)
@@ -171,7 +187,7 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 			if !pointer.outsideTree && !target.InIssueTree {
 				return fmt.Errorf("%w: %s; it points only at a block of this issue tree", ErrBlockPointer, at())
 			}
-			if pointer.issueTree == issueTreeStaged && !createStaged.Load() {
+			if pointer.issueTree == issueTreeStaged && !pointer.issueTree.canIntroduce() {
 				return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce needs into other issues", ErrBlockPointer, at())
 			}
 			continue

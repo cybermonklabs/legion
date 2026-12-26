@@ -155,12 +155,87 @@ func currentOutsideTask(source dispatch.WorkflowSnapshot, slot dispatch.Workflow
 	return dispatch.WorkflowAttempt{}, false
 }
 
+func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, launches []store.SavedTaskLaunch) error {
+	for _, launch := range launches {
+		source := launch.Issue
+		snapshot, err := readOutsideTaskSnapshot(ctx, client.WorkflowSnapshot, source)
+		if dispatch.Missing(err) && !dispatch.NoRoute(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		slots := taskSlots(snapshot)
+		index := slices.IndexFunc(slots, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == launch.Task && !slot.Cancelled })
+		if index < 0 {
+			continue
+		}
+		slot := slots[index]
+		id := outsideTeamTaskReleaseID(issue, source, dispatch.WorkflowTaskSlot{
+			Key: launch.Task, Attempt: launch.Attempt, TeamRun: launch.TeamRun,
+		})
+		if slot.ClosedAt == nil && slot.ReleaseID == id {
+			grant := store.OutsideTaskGrant{Issue: source, Task: launch.Task, Attempt: launch.Attempt, TeamRun: launch.TeamRun, Team: issue}
+			if err := w.bootStore.RecordOutsideTaskRelease(ctx, grant, id); err != nil {
+				return err
+			}
+			continue
+		}
+		if slot.Attempt != launch.Attempt || !onlyUnregisteredOutsideLaunch(snapshot, launch) {
+			continue
+		}
+		attempt, found := currentOutsideTask(snapshot, slot)
+		if !found || attempt.TeamIssue != issue || attempt.TeamRun != launch.TeamRun ||
+			!outsideAttemptMatches(w.dispatchProject, source, slot, attempt) {
+			continue
+		}
+		receipt, owned, err := closeOwnedTaskGrant(ctx, client, source, slot, id)
+		if taskCustodyRefusal(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !owned || len(receipt.Launches) != 1 || receipt.Launches[0].Attempt != launch.Attempt ||
+			receipt.Launches[0].Number != launch.Launch ||
+			receipt.Launches[0].BindingID != "" && receipt.Launches[0].BindingID != launch.BindingID {
+			continue
+		}
+		if err := w.openEndedTaskGrant(ctx, client, source, attempt.TeamRun, receipt); err != nil {
+			return err
+		}
+		if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), receipt.ReleaseID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func onlyUnregisteredOutsideLaunch(snapshot dispatch.WorkflowSnapshot, stopped store.SavedTaskLaunch) bool {
+	count := 0
+	for _, attempt := range snapshot.Attempts {
+		if attempt.TaskKey != stopped.Task {
+			continue
+		}
+		for _, launch := range attempt.Launches {
+			if launch.Retired {
+				continue
+			}
+			if attempt.ID != stopped.Attempt || launch.Number != stopped.Launch || launch.Session != "" {
+				return false
+			}
+			count++
+		}
+	}
+	return count == 1
+}
+
 func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row record.OutboxRow, mayClose bool) error {
+	issue := row.Issue
 	if w.taskIssues == nil {
 		return nil
 	}
 	client := w.taskIssues.client
-	issue := row.Issue
 	sources, err := w.bootStore.OutsideTaskSources(ctx, issue)
 	if err != nil {
 		return err

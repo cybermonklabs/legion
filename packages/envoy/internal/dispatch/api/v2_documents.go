@@ -882,6 +882,9 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, fmt.Errorf("read the artifact's versions: %w", err))
 		return
 	}
+	for i := range versions {
+		versions[i].Authors = visibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
+	}
 	model.StateFileTokens(artifact.Kind, versions)
 	WriteJSON(w, http.StatusOK, newPage(versions, total, query.pageQuery))
 }

@@ -841,6 +841,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	records := q.work.records
 	var changed []string
+	var stoppedBeforeBind []store.SavedTaskLaunch
 	write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) (err error) {
 		// Recovery takes admission before changing the issue or its Dispatch copy.
 		if err := store.LockAdmission(ctx, tx); err != nil {
@@ -857,6 +858,10 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		if stop {
 			changed, err = records.MarkStopped(ctx, tx, targets, hint.Issue)
+			stoppedBeforeBind = nil
+			if err == nil && change.Parked && slices.Contains(changed, hint.Issue) {
+				stoppedBeforeBind, err = store.EndUnstartedOutsideTaskLaunches(ctx, tx, hint.Issue)
+			}
 		} else if resumeStopped {
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 		}
@@ -867,6 +872,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	handlers := append([]intake.Handler{write}, q.lifecycleHandlers...)
 	if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
 		return false, err
+	}
+	if len(stoppedBeforeBind) != 0 {
+		if err := q.work.releaseUnstartedOutsideTasks(ctx, q.client, hint.Issue, stoppedBeforeBind); err != nil {
+			return false, err
+		}
 	}
 	for _, key := range changed {
 		for _, source := range stoppedSources[key] {
