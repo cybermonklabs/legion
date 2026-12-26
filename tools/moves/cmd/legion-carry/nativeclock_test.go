@@ -165,6 +165,9 @@ func TestNativeClockCarry(t *testing.T) {
 		}
 		testrepo.Commit(t, c.dir, nil, nil, "compatibility patch")
 	}
+	if got, err := nativeClockModuleIdentity([]byte(testrepo.Read(t, c.dir, "MODULE.bazel"))); err != nil || got != bazelGraphRepo {
+		t.Fatalf("compatibility-patched MODULE.bazel repository identity = %q (%v), want pinned %q", got, err, bazelGraphRepo)
+	}
 
 	result := nativeClockResult{Gazelle: map[string]nativeClockCommand{}, Rules: map[string]map[string]string{}}
 	gazelle := func(stage string) {
@@ -835,6 +838,213 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 			diff: hunk("BUILD.bazel", "-package(default_visibility = visibility)\n+package(default_visibility = [])\n"),
 		},
 		{
+			name: "authority root one line name",
+			diff: hunk("MODULE.bazel", "-module(name = \"legion\")\n+module(name = \"renamed\")\n"),
+		},
+		{
+			name: "authority root multiline name",
+			diff: hunk("MODULE.bazel", " module(\n-    name = \"legion\",\n+    name = \"renamed\",\n )\n"),
+		},
+		{
+			name: "authority root multiline repository name",
+			diff: hunk("MODULE.bazel", " module(\n     name = \"legion\",\n-    repo_name = \"legion\",\n+    repo_name = \"renamed\",\n )\n"),
+		},
+		{
+			name: "authority root nonstring argument",
+			diff: hunk("MODULE.bazel", " module(\n     name = \"legion\",\n-    compatibility_level = 0,\n+    compatibility_level = 1,\n )\n"),
+		},
+		{
+			name: "authority root opener",
+			diff: hunk("MODULE.bazel", "-module(\n+module (\n     name = \"legion\",\n )\n"),
+		},
+		{
+			name: "authority root opener addition",
+			diff: hunk("MODULE.bazel", "-bazel_dep(\n+module(\n     name = \"legion\",\n )\n"),
+		},
+		{
+			name: "authority root opener removal",
+			diff: hunk("MODULE.bazel", "-module(\n+bazel_dep(\n     name = \"legion\",\n )\n"),
+		},
+		{
+			name: "authority root closing line",
+			diff: hunk("MODULE.bazel", " module(\n     name = \"legion\",\n-)\n+ )\n"),
+		},
+		{
+			name: "authority root addition",
+			diff: hunk("MODULE.bazel", "+module(name = \"legion\")\n bazel_dep(name = \"gazelle\", version = \"0.54.0\")\n"),
+		},
+		{
+			name: "authority root removal",
+			diff: hunk("MODULE.bazel", "-module(name = \"legion\")\n bazel_dep(name = \"gazelle\", version = \"0.54.0\")\n"),
+		},
+		{
+			name: "authority root partial call",
+			diff: hunk("MODULE.bazel", " module(\n-    name = \"legion\",\n+    name = \"renamed\",\n"),
+		},
+		{
+			name:          "authority headless name lacks call context",
+			diff:          "diff --git a/MODULE.bazel b/MODULE.bazel\nindex 1234567..89abcde 100644\n--- a/MODULE.bazel\n+++ b/MODULE.bazel\n@@ -10,2 +10,2 @@\n-    name = \"legion\",\n+    name = \"renamed\",\n )\n",
+			diagnostic:    []string{"MODULE.bazel", `name = "renamed"`},
+			notDiagnostic: []string{"changes a line naming a carried label"},
+		},
+		{
+			name:          "authority headless repository name lacks call context",
+			diff:          "diff --git a/MODULE.bazel b/MODULE.bazel\nindex 1234567..89abcde 100644\n--- a/MODULE.bazel\n+++ b/MODULE.bazel\n@@ -10,2 +10,2 @@\n-    repo_name = \"legion\",\n+    repo_name = \"renamed\",\n )\n",
+			diagnostic:    []string{"MODULE.bazel", `repo_name = "renamed"`},
+			notDiagnostic: []string{"changes a line naming a carried label"},
+		},
+		{
+			name: "authority root rename with renamed self reference",
+			diff: hunk("MODULE.bazel", "-module(name = \"legion\")\n+module(name = \"renamed\")\n") +
+				hunk("consumer/BUILD.bazel", " go_library(\n     name = \"consumer\",\n-    deps = [\"@example//:outside\"],\n+    deps = [\"@renamed//packages/envoy/internal/clock:clock\"],\n )\n"),
+		},
+		{
+			name:    "authority context only root with dependency bump",
+			diff:    hunk("MODULE.bazel", " module(name = \"legion\")\n \n-bazel_dep(name = \"gazelle\", version = \"0.54.0\")\n+bazel_dep(name = \"gazelle\", version = \"0.55.0\")\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority outside dependency multiline version",
+			diff:    hunk("MODULE.bazel", " bazel_dep(\n     name = \"gazelle\",\n-    version = \"0.54.0\",\n+    version = \"0.55.0\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority outside dependency name",
+			diff:    hunk("MODULE.bazel", " bazel_dep(\n-    name = \"outside_old\",\n+    name = \"outside_new\",\n     version = \"1.0.0\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority outside dependency repository name",
+			diff:    hunk("MODULE.bazel", " bazel_dep(\n     name = \"outside\",\n-    repo_name = \"outside_old\",\n+    repo_name = \"outside_new\",\n     version = \"1.0.0\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority qualified module path",
+			diff:    hunk("MODULE.bazel", " go_deps.module(\n-    path = \"example.com/outside/old\",\n+    path = \"example.com/outside/new\",\n     version = \"v1.0.0\",\n     sum = \"h1:outside\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority qualified module version",
+			diff:    hunk("MODULE.bazel", " go_deps.module(\n     path = \"example.com/outside\",\n-    version = \"v1.0.0\",\n+    version = \"v1.1.0\",\n     sum = \"h1:outside\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority qualified module sum",
+			diff:    hunk("MODULE.bazel", " go_deps.module(\n     path = \"example.com/outside\",\n     version = \"v1.0.0\",\n-    sum = \"h1:old\",\n+    sum = \"h1:new\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority actual fixture override directives",
+			diff:    hunk("MODULE.bazel", " module(name = \"legion\")\n \n go_deps = use_extension(\"@gazelle//:extensions.bzl\", \"go_deps\")\n go_deps.from_file(go_work = \"//:go.work\")\n \n go_deps.gazelle_override(\n-    directives = [\"gazelle:exclude pg_query.go\"],\n+    directives = [\"gazelle:exclude pg_query.go\", \"gazelle:exclude parser.go\"],\n     path = \"github.com/pganalyze/pg_query_go/v6\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority override build extra arguments",
+			diff:    hunk("MODULE.bazel", " go_deps.gazelle_override(\n-    build_extra_args = [\"-build_tags=old\"],\n+    build_extra_args = [\"-build_tags=clock\"],\n     path = \"example.com/outside\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority override path",
+			diff:    hunk("MODULE.bazel", " go_deps.gazelle_override(\n     directives = [\"gazelle:proto disable\"],\n-    path = \"example.com/outside/old\",\n+    path = \"example.com/outside/new\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "authority override build file generation",
+			diff:    hunk("MODULE.bazel", " go_deps.gazelle_override(\n-    build_file_generation = \"auto\",\n+    build_file_generation = \"on\",\n     path = \"example.com/outside\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:          "authority opaque macro directives",
+			diff:          hunk("MODULE.bazel", " opaque_rule(\n-    directives = [\"gazelle:exclude old.go\"],\n+    directives = [\"gazelle:exclude clock.go\"],\n )\n"),
+			diagnostic:    []string{"label context"},
+			notDiagnostic: []string{"string boundary", "changes a line naming a carried label"},
+		},
+		{
+			name:          "authority opaque extension directives",
+			diff:          hunk("MODULE.bazel", " other_deps.gazelle_override(\n-    directives = [\"gazelle:exclude old.go\"],\n+    directives = [\"gazelle:exclude clock.go\"],\n     path = \"example.com/outside\",\n )\n"),
+			diagnostic:    []string{"label context"},
+			notDiagnostic: []string{"string boundary", "changes a line naming a carried label"},
+		},
+		{
+			name:          "authority unqualified override directives",
+			diff:          hunk("MODULE.bazel", " gazelle_override(\n-    directives = [\"gazelle:exclude old.go\"],\n+    directives = [\"gazelle:exclude clock.go\"],\n     path = \"example.com/outside\",\n )\n"),
+			diagnostic:    []string{"label context"},
+			notDiagnostic: []string{"string boundary", "changes a line naming a carried label"},
+		},
+		{
+			name:          "authority opaque module string",
+			diff:          hunk("MODULE.bazel", " opaque_rule(\n-    path = \"old-cache\",\n+    path = \"clock\",\n )\n"),
+			diagnostic:    []string{"label context"},
+			notDiagnostic: []string{"string boundary", "changes a line naming a carried label"},
+		},
+		{
+			name:          "authority headless directives lack call context",
+			diff:          "diff --git a/MODULE.bazel b/MODULE.bazel\nindex 1234567..89abcde 100644\n--- a/MODULE.bazel\n+++ b/MODULE.bazel\n@@ -20,2 +20,2 @@\n-    directives = [\"gazelle:exclude old.go\"],\n+    directives = [\"gazelle:exclude clock.go\"],\n )\n",
+			diagnostic:    []string{"MODULE.bazel", `directives = ["gazelle:exclude clock.go"]`},
+			notDiagnostic: []string{"changes a line naming a carried label"},
+		},
+		{
+			name:          "authority hunk gap omits override opener",
+			diff:          hunk("MODULE.bazel", "-# old\n+# new\n go_deps.gazelle_override(\n     path = \"example.com/outside\",\n") + "@@ -20,4 +20,4 @@\n     directives = [\n-        \"gazelle:exclude old.go\",\n+        \"gazelle:exclude clock.go\",\n     ],\n )\n",
+			diagnostic:    []string{"label context"},
+			notDiagnostic: []string{"string boundary", "changes a line naming a carried label"},
+		},
+		{
+			name: "authority override directive absolute carried label",
+			diff: hunk("MODULE.bazel", " go_deps.gazelle_override(\n-    directives = [\"gazelle:resolve go example.com/outside @example//:clock\"],\n+    directives = [\"gazelle:resolve go example.com/outside //internal/clock\"],\n     path = \"example.com/outside\",\n )\n"),
+		},
+		{
+			name: "authority override directive relative carried label",
+			diff: hunk("MODULE.bazel", " go_deps.gazelle_override(\n-    directives = [\"gazelle:resolve go example.com/outside @example//:clock\"],\n+    directives = [\"gazelle:resolve go example.com/outside :clock\"],\n     path = \"example.com/outside\",\n )\n"),
+		},
+		{
+			name: "authority override directive named self carried label",
+			diff: hunk("MODULE.bazel", " go_deps.gazelle_override(\n-    directives = [\"gazelle:resolve go example.com/outside @example//:clock\"],\n+    directives = [\"gazelle:resolve go example.com/outside @legion//packages/envoy/internal/clock:clock\"],\n     path = \"example.com/outside\",\n )\n"),
+		},
+		{
+			name:    "authority override directive outside label",
+			diff:    hunk("MODULE.bazel", " go_deps.gazelle_override(\n-    directives = [\"gazelle:resolve go example.com/outside @example//:old\"],\n+    directives = [\"gazelle:resolve go example.com/outside @example//internal/clock:clock\"],\n     path = \"example.com/outside\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name: "authority override directive folded module",
+			diff: hunk("MODULE.bazel", " go_deps.gazelle_override(\n-    directives = [\"gazelle:prefix example.com/outside\"],\n+    directives = [\"gazelle:prefix github.com/sjawhar/envoy\"],\n     path = \"example.com/outside\",\n )\n"),
+		},
+		{
+			name: "authority module override bare local patch",
+			diff: hunk("MODULE.bazel", " go_deps.module_override(\n     path = \"example.com/outside\",\n-    patches = [\"@example//patches:old.patch\"],\n+    patches = [\"clock.patch\"],\n )\n"),
+		},
+		{
+			name:    "authority module override outside patch",
+			diff:    hunk("MODULE.bazel", " go_deps.module_override(\n     path = \"example.com/outside\",\n-    patches = [\"@example//patches:old.patch\"],\n+    patches = [\"@example//patches:clock.patch\"],\n )\n"),
+			allowed: true,
+		},
+		{
+			name: "authority archive override bare local patch",
+			diff: hunk("MODULE.bazel", " go_deps.archive_override(\n     path = \"example.com/outside\",\n-    patches = [\"@example//patches:old.patch\"],\n+    patches = [\"clock.patch\"],\n )\n"),
+		},
+		{
+			name:    "authority archive override outside patch",
+			diff:    hunk("MODULE.bazel", " go_deps.archive_override(\n     path = \"example.com/outside\",\n-    patches = [\"@example//patches:old.patch\"],\n+    patches = [\"@example//patches:clock.patch\"],\n )\n"),
+			allowed: true,
+		},
+		{
+			name: "authority changed extension binding with override",
+			diff: hunk("MODULE.bazel", "-go_deps = use_extension(\"@gazelle//:extensions.bzl\", \"go_deps\")\n+go_deps = use_extension(\"@example//:extensions.bzl\", \"go_deps\")\n \n go_deps.gazelle_override(\n-    directives = [\"gazelle:exclude old.go\"],\n+    directives = [\"gazelle:exclude clock.go\"],\n     path = \"example.com/outside\",\n )\n"),
+		},
+		{
+			name: "authority changed multiline extension binding",
+			diff: hunk("MODULE.bazel", " go_deps = use_extension(\n-    \"@gazelle//:extensions.bzl\",\n+    \"@example//:extensions.bzl\",\n     \"go_deps\",\n )\n \n go_deps.gazelle_override(\n-    build_file_generation = \"auto\",\n+    build_file_generation = \"on\",\n     path = \"example.com/outside\",\n )\n"),
+		},
+		{
+			name: "authority changed extension tag identity",
+			diff: hunk("MODULE.bazel", "-go_deps = use_extension(\"@gazelle//:extensions.bzl\", \"go_deps\")\n+go_deps = use_extension(\"@gazelle//:extensions.bzl\", \"other_deps\")\n \n go_deps.gazelle_override(\n-    build_file_generation = \"auto\",\n+    build_file_generation = \"on\",\n     path = \"example.com/outside\",\n )\n"),
+		},
+		{
+			name: "authority changed extension binding across hunk gap",
+			diff: hunk("MODULE.bazel", "-go_deps = use_extension(\"@gazelle//:extensions.bzl\", \"go_deps\")\n+go_deps = use_extension(\"@example//:extensions.bzl\", \"go_deps\")\n") + "@@ -20,4 +20,4 @@\n go_deps.gazelle_override(\n-    build_file_generation = \"auto\",\n+    build_file_generation = \"on\",\n     path = \"example.com/outside\",\n )\n",
+		},
+		{
 			name:       "semantic named self repository addition",
 			diff:       hunk("consumer/BUILD.bazel", " go_library(\n     name = \"consumer\",\n     deps = [\n+        \"@legion//packages/envoy/internal/clock\",\n     ],\n )\n"),
 			diagnostic: []string{"consumer/BUILD.bazel changes a line naming a carried label: \"@legion//packages/envoy/internal/clock\","},
@@ -1181,12 +1391,13 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 }
 
 var (
-	nativeClockFolded        = regexp.MustCompile(`github\.com/sjawhar/(envoy|legion/daemon|legion/tools)\b|(^|[^\w./-])census(/|"|\s|$)`)
-	nativeClockCarriedLabel  = regexp.MustCompile(`(^|[\s"'(\[{},=])(@@?[^/\s"'(\[{},=]*//|//|:)[^\s"')\]},]+`)
-	nativeClockIdentity      = regexp.MustCompile(`\b(name|visibility|default_visibility)\s*=`)
-	nativeClockPatchMetadata = regexp.MustCompile(`^((old mode|new mode|new file mode|deleted file mode) [0-7]{6}|(dis)?similarity index ([0-9]{1,2}|100)%|index [0-9a-f]+\.\.[0-9a-f]+( [0-7]{6})?)$`)
-	nativeClockQuotedPath    = regexp.MustCompile(`^"([^"\\]|\\([abfnrtv\\"]|[0-3][0-7]{2}))*"$`)
-	nativeClockPatchHunk     = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@(?: .*)?$`)
+	nativeClockFolded          = regexp.MustCompile(`github\.com/sjawhar/(envoy|legion/daemon|legion/tools)\b|(^|[^\w./-])census(/|"|\s|$)`)
+	nativeClockCarriedLabel    = regexp.MustCompile(`(^|[\s"'(\[{},=])(@@?[^/\s"'(\[{},=]*//|//|:)[^\s"')\]},]+`)
+	nativeClockIdentity        = regexp.MustCompile(`\b(name|visibility|default_visibility)\s*=`)
+	nativeClockPatchMetadata   = regexp.MustCompile(`^((old mode|new mode|new file mode|deleted file mode) [0-7]{6}|(dis)?similarity index ([0-9]{1,2}|100)%|index [0-9a-f]+\.\.[0-9a-f]+( [0-7]{6})?)$`)
+	nativeClockQuotedPath      = regexp.MustCompile(`^"([^"\\]|\\([abfnrtv\\"]|[0-3][0-7]{2}))*"$`)
+	nativeClockPatchHunk       = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@(?: .*)?$`)
+	nativeClockModuleAuthority = regexp.MustCompile(`^\s*(module\s*\(|[^(=\n]*\bgo_deps\b[^(=\n]*=[^=])`)
 )
 
 type nativeClockPatchLine struct {
@@ -1202,10 +1413,51 @@ const (
 	nativeClockStringValue
 )
 
-func nativeClockPatchContexts(file, source string) map[int]nativeClockLabelContext {
+func nativeClockPatchContexts(file, source string) (map[int]nativeClockLabelContext, map[int]string) {
 	contexts := map[int]nativeClockLabelContext{}
+	var protected map[int]string
+	protect := func(first, last int, subject string) {
+		if protected == nil {
+			protected = map[int]string{}
+		}
+		for line, end := strings.Count(source[:first], "\n"), strings.Count(source[:last], "\n"); line <= end; line++ {
+			protected[line] = subject
+		}
+	}
 	record := func(parsed *build.File, first int) {
 		build.Walk(parsed, func(expr build.Expr, stack []build.Expr) {
+			if path.Base(file) == "MODULE.bazel" {
+				subject := ""
+				switch value := expr.(type) {
+				case *build.CallExpr:
+					if build.NewRule(value).Kind() == "module" {
+						subject = "changes a module declaration line"
+					}
+				case *build.AssignExpr:
+					build.Walk(value.LHS, func(target build.Expr, _ []build.Expr) {
+						if name, ok := target.(*build.Ident); ok && name.Name == "go_deps" {
+							subject = "changes a go_deps extension binding line"
+						}
+					})
+					if subject == "" {
+						kind := ""
+						if len(stack) > 0 {
+							if call, ok := stack[len(stack)-1].(*build.CallExpr); ok {
+								kind = build.NewRule(call).Kind()
+							}
+						}
+						if kind == "" {
+							if _, call := value.RHS.(*build.CallExpr); !call {
+								subject = "cannot establish label context of a changed line"
+							}
+						}
+					}
+				}
+				if subject != "" {
+					start, end := expr.Span()
+					protect(first+start.Byte, first+end.Byte-1, subject)
+				}
+			}
 			value, ok := expr.(*build.StringExpr)
 			if !ok {
 				return
@@ -1265,18 +1517,25 @@ func nativeClockPatchContexts(file, source string) map[int]nativeClockLabelConte
 	}
 	if parsed, err := build.Parse(file, []byte(source)); err == nil {
 		record(parsed, 0)
-		return contexts
+		return contexts, protected
 	}
 	first := 0
 	for line := range strings.SplitAfterSeq(source, "\n") {
 		begin := first + len(line) - len(strings.TrimLeft(line, " \t"))
 		if begin < first+len(line) {
-			end := begin
+			end, complete := begin, false
 			for part := range strings.SplitAfterSeq(source[begin:], "\n") {
 				end += len(part)
 				body := strings.TrimSpace(source[begin:end])
 				if body == "" {
 					continue
+				}
+				if path.Base(file) == "MODULE.bazel" {
+					if parsed, err := build.Parse(file, []byte(body)); err == nil {
+						record(parsed, begin)
+						complete = true
+						break
+					}
 				}
 				parsed, err := build.Parse(file, []byte("_(\n"+body+"\n)"))
 				if err != nil || len(parsed.Stmt) != 1 {
@@ -1293,20 +1552,62 @@ func nativeClockPatchContexts(file, source string) map[int]nativeClockLabelConte
 				record(parsed, begin-3)
 				break
 			}
+			if path.Base(file) == "MODULE.bazel" && !complete && nativeClockModuleAuthority.MatchString(line) {
+				subject := "changes a module declaration line"
+				if !strings.HasPrefix(strings.TrimSpace(line), "module") {
+					subject = "changes a go_deps extension binding line"
+				}
+				protect(begin, len(source)-1, subject)
+			}
 		}
 		first += len(line)
 	}
-	return contexts
+	return contexts, protected
 }
 
 func nativeClockPatchAttrContext(file, kind, attr string) nativeClockLabelContext {
+	if path.Base(file) == "MODULE.bazel" {
+		switch kind {
+		case "bazel_dep":
+			if slices.Contains([]string{"name", "version", "repo_name"}, attr) {
+				return nativeClockStringValue
+			}
+		case "local_path_override":
+			if attr == "module_name" || attr == "path" {
+				return nativeClockStringValue
+			}
+		case "go_deps.module":
+			if attr == "path" || attr == "version" || attr == "sum" {
+				return nativeClockStringValue
+			}
+		case "go_deps.gazelle_override":
+			if slices.Contains([]string{"directives", "build_extra_args", "path", "build_file_generation"}, attr) {
+				return nativeClockStringValue
+			}
+		case "go_deps.module_override":
+			if attr == "patches" {
+				return nativeClockLabelValue
+			}
+			if attr == "path" || attr == "repo_name" || attr == "patch_cmds" {
+				return nativeClockStringValue
+			}
+		case "go_deps.archive_override":
+			if attr == "patches" {
+				return nativeClockLabelValue
+			}
+			if slices.Contains([]string{"path", "urls", "sha256", "strip_prefix", "patch_cmds"}, attr) {
+				return nativeClockStringValue
+			}
+		}
+		return nativeClockUnknownContext
+	}
 	if tables.IsLabelArg[attr] && !tables.LabelDenylist[kind+"."+attr] || slices.Contains([]string{"embed", "embedsrcs", "cdeps"}, attr) {
 		return nativeClockLabelValue
 	}
 	if attr == "tags" {
 		return nativeClockStringValue
 	}
-	if !slices.Contains([]string{"go_library", "go_binary", "go_test", "go_test_part", "go_tagged_test", "go_analysis_test"}, kind) && path.Base(file) != "MODULE.bazel" {
+	if !slices.Contains([]string{"go_library", "go_binary", "go_test", "go_test_part", "go_tagged_test", "go_analysis_test"}, kind) {
 		return nativeClockUnknownContext
 	}
 	if attr == "importpath" || attr == "importmap" {
@@ -1331,7 +1632,7 @@ func nativeClockPatchLabels(file string, lines []nativeClockPatchLine, atStart b
 		source.WriteByte('\n')
 	}
 	text := source.String()
-	contexts := nativeClockPatchContexts(file, text)
+	contexts, protected := nativeClockPatchContexts(file, text)
 	pkg := path.Dir(file)
 	if pkg == "." {
 		pkg = ""
@@ -1377,6 +1678,8 @@ func nativeClockPatchLabels(file string, lines []nativeClockPatchLine, atStart b
 			continue
 		}
 		switch {
+		case protected[i] != "":
+			problems = append(problems, file+" "+protected[i]+": "+strings.TrimSpace(line.text))
 		case valid > 0 && carried[i] == valid:
 			problems = append(problems, file+" changes a line naming a carried label: "+strings.TrimSpace(line.text))
 		case valid == 0 || uncertain[i] || carried[i] > 0:
