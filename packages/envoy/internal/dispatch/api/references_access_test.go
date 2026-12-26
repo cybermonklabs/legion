@@ -90,7 +90,7 @@ func TestAnAnchoredReferencesNodeKeepsItsScopeWithinTheReadersAccess(t *testing.
 	fullWorld := apitest.SeedReferencesAccess(t, fullClient, full)
 	withoutWorld := apitest.SeedReferencesAccessWithout(t, withoutClient, without, fullWorld)
 	var readableScope string
-	if err := full.QueryRow(t.Context(), `select id::text from artifacts where slug = 'moved-three.md'`).Scan(&readableScope); err != nil {
+	if err := full.QueryRow(t.Context(), `select id::text from artifacts where name = 'moved-three.md'`).Scan(&readableScope); err != nil {
 		t.Fatalf("read the seeded moved document: %v", err)
 	}
 	paired := map[string]apitest.ReferencesAccessRead{}
