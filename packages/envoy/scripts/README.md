@@ -1108,7 +1108,11 @@ element of the path matched whole (`TestLastSeqFaultTheRoleClaim/leader-copy/aft
 package fails unless one of those subtests ran; a path element is letters, digits, underscores or
 hyphens. Any other value is refused.
 `-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
-Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
+Every build passes `-trimpath`.
+The Bazel actions that build test binaries place the patched nats-server at a fixed path relative to the copied `go.work` when they use a workspace.
+Go records a local replacement's path even with `-trimpath`; recording the relative path keeps the worker's temporary directory out of the executable without removing debug information.
+The Bazel race build gives Go and Zig fixed names for their private sources, libraries and caches.
+Its external linker runs from `/` so Zig does not record the worker's temporary directory in the startup objects it builds.
 `-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
 Each binary's output reaches the log as it comes, and a binary that ends with no verdict of its package, as one that panics on its timeout does, gets its package's `FAIL` line and fails the run.
 

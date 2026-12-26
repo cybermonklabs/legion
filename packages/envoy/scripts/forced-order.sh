@@ -152,6 +152,8 @@ command -v jq >/dev/null || die "jq is not installed, and the script reads go's 
 
 cd "$module"
 [ -f go.mod ] || die "$module holds no go.mod"
+compile_work=""
+if [ -n "$output" ]; then compile_work="${LEGION_FORCED_ORDER_COMPILE_DIR:-}"; fi
 workfile=""
 cleanup() {
   if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
@@ -160,7 +162,12 @@ cleanup() {
 if [ -n "$preparing" ]; then
   work="$prepare"
 else
-  work="$(mktemp -d)"
+  if [ -n "$compile_work" ]; then
+    work="$compile_work"
+    mkdir -m 700 -- "$work"
+  else
+    work="$(mktemp -d)"
+  fi
   trap cleanup EXIT
 fi
 
@@ -437,7 +444,15 @@ for point in ${drops[@]+"${drops[@]}"}; do
 done
 
 if [ -n "$in_workspace" ]; then
-  go work edit -replace="$nats_server=$copy" "$workfile"
+  replacement="$copy"
+  # Go records a local module replacement's path even under -trimpath.
+  if [ -n "$compile_work" ]; then
+    replacement="$(realpath --relative-to="$workspace_dir" -- "$copy")"
+    if [[ "$replacement" != ../* ]]; then replacement="./$replacement"; fi
+  elif [ -n "$build_only" ]; then
+    replacement="./nats-server"
+  fi
+  go work edit -replace="$nats_server=$replacement" "$workfile"
 else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi

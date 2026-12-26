@@ -4,7 +4,8 @@ _BUILD = """
 set -euo pipefail
 go=$(readlink -f "$1")
 jq=$(readlink -f "$2")
-export CC="$PWD/$3" LEGION_ZIG="$PWD/$4"
+cc="$PWD/$3"
+export LEGION_ZIG="$PWD/$4"
 tree=$PWD/$5
 out=$PWD/$6
 proxy=$PWD/$7
@@ -15,13 +16,32 @@ shift 10
 
 work=$(mktemp -d "$PWD/forced-order.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-mkdir -p "$work/home" "$work/tmp"
+mkdir -p "$work/bin" "$work/home" "$work/tmp"
+# Go includes the literal CC command in its build ID. Resolve the declared
+# wrapper through PATH so the sandbox directory does not enter that ID.
+ln -s -- "$cc" "$work/bin/zig-cc"
+ln -s -- "${LEGION_ZIG%/*}/lib" "$work/lib"
+cat > "$work/bin/zig-link" <<'LINKER'
+#!/bin/sh
+set -eu
+# Zig's startup objects record the linker's working directory.
+cd /
+exec zig-cc "$@"
+LINKER
+chmod 755 "$work/bin/zig-link"
+export CC='zig-cc -fdebug-compilation-dir=/_/legion'
 cp -RL -- "$tree" "$work/src"
-export PATH="${go%/*}:${jq%/*}:${patch%/*}:$PATH" GOROOT="${go%/bin/go}"
-export HOME="$work/home" TMPDIR="$work/tmp" TEST_TMPDIR="$work"
-export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
-export GOPROXY="file://$proxy" GOSUMDB=off GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=1
-cd "$work/src"
+export PATH="$work/bin:${go%/*}:${jq%/*}:${patch%/*}:$PATH" GOROOT="${go%/bin/go}"
+# Go and Zig record some build paths even with -trimpath. Keep the files
+# private to the action and pass the same names to every compiler process.
+exec 9< "$work"
+stage=/proc/self/fd/9
+export HOME="$stage/home" TMPDIR="$stage/tmp" TEST_TMPDIR="$stage" ZIG_LIB_DIR="$stage/lib"
+export GOMODCACHE="$stage/modcache" GOCACHE="$stage/cache" GOPATH="$stage/path"
+export GOPROXY="file://$proxy" GOSUMDB=off GOENV=off GOTOOLCHAIN=local CGO_ENABLED=1
+export GOFLAGS='-modcacherw -ldflags=-extld=zig-link'
+cd "$stage/src"
+export LEGION_FORCED_ORDER_COMPILE_DIR="$stage/compile"
 bash packages/envoy/scripts/forced-order.sh -C "$module" ${server:+-server "$server"} -compile "$out" "$@"
 """
 
