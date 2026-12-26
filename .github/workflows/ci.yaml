@@ -13,7 +13,7 @@ on:
 permissions:
   contents: read
 
-# A new head cancels an older first attempt. Reruns use a separate group so an old rerun cannot
+# Reruns use a separate group so an old rerun cannot
 # replace a pending run for the current head: GitHub replaces a waiting run even when cancellation
 # of an in-progress run is disabled.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
