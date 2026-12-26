@@ -189,7 +189,12 @@ func templateImageDrift(s *sandbox, image string) runtime.DriftReasons {
 }
 
 func (r *Runtime) shapeDrift(s *sandbox, key podShapeKey) runtime.DriftReasons {
-	return podShapeDrift(s, r.podShapes[key])
+	drifted := podShapeDrift(s, r.podShapes[key])
+	if key.virtual && r.sandboxConfig.Virtual != nil &&
+		s.Spec.PodTemplate.Metadata.Labels[r.sandboxConfig.Virtual.MetadataDenialLabel] != metadataDenied {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftSandbox, Text: "the virtual workspace lacks the configured metadata denial label"})
+	}
+	return drifted
 }
 
 func podImageDrift(s *sandbox, want string) bool {

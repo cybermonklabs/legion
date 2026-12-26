@@ -40,6 +40,10 @@ JOB_UID = "12345678-1234-1234-1234-123456789abc"
 WORKLOADS = "workloads.kueue.x-k8s.io"
 
 
+def example_profile():
+    return json.loads(PROFILE.read_text(encoding="utf-8")) | {"placement_annotation_key": "example.invalid/worker"}
+
+
 def build(name="local", commit="head", rows=DEV, **settings):
     return {"name": name, "commit": commit, "rows": dict(rows), **settings}
 
@@ -296,7 +300,7 @@ class CommandTest(unittest.TestCase):
         self.kubeconfig = self.directory / "manager kubeconfig"
         self.kubeconfig.touch()
         self.runner = Runner(self.kubeconfig)
-        self.profile = copy_run.load_profile(PROFILE)
+        self.profile = example_profile()
         self.profile_path = self.directory / "profile.json"
         self.spec_path = self.directory / "spec.json"
         self.entry_path = self.directory / "entry.sh"
@@ -382,12 +386,35 @@ class ManifestTest(CommandTest):
                 self.profile["cluster"] = cluster
                 self.refused(spec(), "profile.cluster:")
 
-    def test_the_manifest_pins_the_pod_template_with_an_annotation_not_a_label(self):
-        self.profile["cluster"] = self.runner.placed_cluster = self.runner.local_cluster = "chosen-worker"
+    def test_a_profile_without_placement_annotation_key_is_refused_before_submission(self):
+        del self.profile["placement_annotation_key"]
+        client = Dispatch()
+        self.refused(spec(), "profile.placement_annotation_key: required", client=client)
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
+
+    def test_a_blank_placement_annotation_key_is_refused_before_submission(self):
+        for key in ("", " \t"):
+            with self.subTest(key=key):
+                self.profile["placement_annotation_key"] = key
+                client = Dispatch()
+                self.refused(spec(), "profile.placement_annotation_key: expected a nonempty string", client=client)
+                self.assertFalse(self.runner.git)
+                self.assertFalse(client.calls)
+                self.assertFalse(self.uploads)
+
+    def test_the_pod_annotation_selects_the_worker_read_back_from_the_manager(self):
+        self.profile["placement_annotation_key"] = "example.invalid/placement"
+        self.profile["cluster"] = "chosen-worker"
+        self.runner.placed_cluster = self.runner.local_cluster = "chosen-worker"
         manifest = self.manifest(spec())
         metadata = manifest["spec"]["template"]["metadata"]
-        self.assertEqual(metadata["annotations"]["theorem.dev/cluster"], "chosen-worker")
-        self.assertNotIn("theorem.dev/cluster", metadata["labels"])
+        self.assertEqual(metadata["annotations"]["example.invalid/placement"], "chosen-worker")
+        self.assertNotIn("example.invalid/placement", metadata["labels"])
+        self.assertNotIn("example.invalid/placement", manifest["metadata"]["annotations"])
+        [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+        self.assertEqual(record["placement"], {"workload": "example-workload", "cluster": "chosen-worker"})
 
     def test_the_four_run_kinds_use_the_least_privileged_account(self):
         gateway = {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}

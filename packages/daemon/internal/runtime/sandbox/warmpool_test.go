@@ -31,7 +31,7 @@ func withWarmPool(size int) rigOption {
 	return withOptions(func(o *Options) {
 		o.Sandbox = virtualSandbox(&Virtual{
 			Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache,
-			WarmPool: map[string]int{warmRepo.String(): size},
+			WarmPool: map[string]int{warmRepo.String(): size}, MetadataDenialLabel: goldenMetadataDenialLabel,
 		})
 	})
 }
@@ -53,6 +53,22 @@ func (g *rig) awaitReadyGuests(n int, not ...types.UID) []*sandbox {
 		return len(ready) >= n
 	})
 	return ready
+}
+
+func TestWarmPoolRefusesGuestsWithoutTheMetadataDenialLabel(t *testing.T) {
+	t.Parallel()
+	g := newWarmRig(t, 1)
+	guest := g.awaitReadyGuests(1)[0]
+	pod := g.pod(guest.Name).DeepCopy()
+	delete(pod.Labels, goldenMetadataDenialLabel)
+	if err := g.r.pods.GetStore().Update(pod); err != nil {
+		t.Fatal(err)
+	}
+	for _, ready := range g.r.readyGuests(warmRepo) {
+		if ready.UID == guest.UID {
+			t.Fatal("a warm guest without the metadata denial label is eligible for adoption")
+		}
+	}
 }
 
 func TestAnAdoptedPodsStartNamesTheOwnersItReceives(t *testing.T) {
@@ -597,7 +613,7 @@ func TestPoolHelloNeedsTheWarmPodsOwnToken(t *testing.T) {
 
 	plain := newRig(t, []k8sruntime.Object{gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})},
 		withOptions(func(o *Options) {
-			o.Sandbox = virtualSandbox(&Virtual{Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache})
+			o.Sandbox = virtualSandbox(&Virtual{Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache, MetadataDenialLabel: goldenMetadataDenialLabel})
 		}))
 	loc := plain.spawn(rootSpec(t))
 	roleToken := string(plain.secret(roleSecretName(loc.Sandbox.Name, claim.RoleArchitect)).Data[LauncherTokenFile])

@@ -140,6 +140,22 @@ web_test_shard(
     files = [_SIGN_OUT_TEST],
 )
 
+tool_harness_test(
+    name = "preview_wrapper_test",
+    size = "small",
+    src = "e2e/preview/preview_wrapper_test.py",
+    data = [
+        "e2e/preview/build-job.yaml",
+        "e2e/preview/serve-job.yaml",
+        "e2e/preview/serve.sh",
+        "e2e/preview/tailnet-join.sh",
+    ],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
+
 bun_test(
     name = "stub_recordings_test",
     size = "small",

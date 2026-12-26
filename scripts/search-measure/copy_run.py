@@ -643,7 +643,8 @@ def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, 
         "activeDeadlineSeconds": deadline, "backoffLimit": 0, "podReplacementPolicy": "Failed",
         "ttlSecondsAfterFinished": 3600,
         "template": {"metadata": {
-            "labels": pod_labels, "annotations": annotations | {"theorem.dev/cluster": profile["cluster"]},
+            "labels": pod_labels,
+            "annotations": annotations | {profile["placement_annotation_key"]: profile["cluster"]},
         }, "spec": {
             "restartPolicy": "Never", "serviceAccountName": account, "automountServiceAccountToken": False,
             "enableServiceLinks": False,

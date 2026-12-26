@@ -297,6 +297,12 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("scheduling node selector sets %s=%q: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own",
 			poolKey, pool)
 	}
+	if v := opts.Sandbox.Virtual; v != nil && (len(v.Issues)+len(v.Repositories) > 0 || v.MetadataDenialLabel != "") {
+		label := v.MetadataDenialLabel
+		if !strings.Contains(label, "/") || strings.HasPrefix(label, "legion.dev/") || len(validation.IsQualifiedName(label)) > 0 {
+			return refuse("virtual workspaces require a qualified deployment metadata denial label in %s", MetadataDenialLabelVariable)
+		}
+	}
 	if errs := validation.IsValidLabelValue(opts.Project); len(errs) > 0 {
 		return refuse("project %q is not a label value: %s", opts.Project, strings.Join(errs, "; "))
 	}

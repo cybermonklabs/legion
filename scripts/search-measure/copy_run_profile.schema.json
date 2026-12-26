@@ -6,6 +6,7 @@
   "required": [
     "namespace",
     "cluster",
+    "placement_annotation_key",
     "service_account",
     "job_name_prefix",
     "image",
@@ -31,6 +32,11 @@
       "minLength": 1,
       "maxLength": 63,
       "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    },
+    "placement_annotation_key": {
+      "type": "string",
+      "description": "the pod-template annotation key the build manager reads for worker placement",
+      "minLength": 1
     },
     "service_account": { "type": "string", "minLength": 1 },
     "job_name_prefix": { "type": "string", "minLength": 1 },

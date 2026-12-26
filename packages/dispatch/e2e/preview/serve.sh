@@ -5,8 +5,31 @@ die() { echo "serve.sh: $*" >&2; exit 1; }
 session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
 title=${PREVIEW_TITLE:-Dispatch preview}
 hostname=${PREVIEW_HOSTNAME:-dispatch-preview}
-if [ "${1:-}" != copy ]; then
+mode=${1:-}
+profile=()
+case "$mode" in
+  build | serve)
+    profile=(PREVIEW_NAMESPACE PREVIEW_MANAGED_BY PREVIEW_OWNER PREVIEW_PROJECT
+      PREVIEW_SESSION_LABEL PREVIEW_SESSION_TITLE_ANNOTATION PREVIEW_COMMIT_ANNOTATION
+      PREVIEW_KIND_LABEL PREVIEW_SIZE_ANNOTATION)
+    if [ "$mode" = build ]; then
+      profile+=(PREVIEW_BUILD_JOB_PREFIX)
+    else
+      profile+=(PREVIEW_SERVE_JOB_PREFIX PREVIEW_TAILSCALE_TAG)
+    fi
+    ;;
+  finish) profile=(PREVIEW_NAMESPACE PREVIEW_FINISH_JOB_PREFIX) ;;
+esac
+deployment=()
+for var in "${profile[@]}"; do
+  value=${!var:-}
+  [ -n "$value" ] || die "set $var in the preview deployment profile"
+  deployment+=("$var=$value")
+done
+if ((${#profile[@]})); then
   : "${KUBECONFIG:?set KUBECONFIG to a kubeconfig whose current context is the MultiKueue manager}"
+fi
+if [[ $mode == build || $mode == serve ]]; then
   manager=$(kubectl config current-context)
 fi
 
@@ -34,9 +57,10 @@ require_bucket() {
 
 create() {
   local managed
-  managed=$(kubectl -n builds create --dry-run=server -f "$1" -o jsonpath='{.spec.managedBy}')
-  [ "$managed" = kueue.x-k8s.io/multikueue ] || die "the dry run of $1 is not managed by MultiKueue: '$managed'"
-  kubectl -n builds create -f "$1" -o jsonpath='{.metadata.name}'
+  managed=$(kubectl -n "$PREVIEW_NAMESPACE" create --dry-run=server -f "$1" -o jsonpath='{.spec.managedBy}')
+  [ "$managed" = "$PREVIEW_MANAGED_BY" ] ||
+    die "the dry run of $1 returned spec.managedBy '$managed', expected '$PREVIEW_MANAGED_BY'"
+  kubectl -n "$PREVIEW_NAMESPACE" create -f "$1" -o jsonpath='{.metadata.name}'
 }
 
 follow() {
@@ -45,12 +69,12 @@ follow() {
   while [ -z "$ctx" ]; do
     for candidate in $(kubectl config get-contexts -o name); do
       [ "$candidate" = "$manager" ] && continue
-      if kubectl --context "$candidate" -n builds get job "$job" > /dev/null 2>&1; then ctx=$candidate; fi
+      if kubectl --context "$candidate" -n "$PREVIEW_NAMESPACE" get job "$job" > /dev/null 2>&1; then ctx=$candidate; fi
     done
     [ -n "$ctx" ] || sleep 10
   done
   while [ -z "$pod" ]; do
-    pod=$(kubectl --context "$ctx" -n builds get pods -l "batch.kubernetes.io/job-name=$job" \
+    pod=$(kubectl --context "$ctx" -n "$PREVIEW_NAMESPACE" get pods -l "batch.kubernetes.io/job-name=$job" \
       --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}')
     [ -n "$pod" ] || sleep 5
   done
@@ -59,7 +83,7 @@ follow() {
   until grep -q "^$marker" "$log"; do
     if [ -z "$follower" ] || ! kill -0 "$follower" 2> /dev/null; then
       grep -q "^$marker" "$log" && break
-      if ! phase=$(kubectl --context "$ctx" -n builds get pod "$pod" -o jsonpath='{.status.phase}' 2> "$log.err"); then
+      if ! phase=$(kubectl --context "$ctx" -n "$PREVIEW_NAMESPACE" get pod "$pod" -o jsonpath='{.status.phase}' 2> "$log.err"); then
         if grep -q NotFound "$log.err"; then phase=Gone; else phase=Unread; fi
       fi
       case $phase in
@@ -69,7 +93,7 @@ follow() {
           continue
           ;;
       esac
-      kubectl --context "$ctx" -n builds logs -f "pod/$pod" > "$log" 2>&1 &
+      kubectl --context "$ctx" -n "$PREVIEW_NAMESPACE" logs -f "pod/$pod" > "$log" 2>&1 &
       follower=$!
       tail -n +1 -f --pid="$follower" "$log" >&2 &
     fi
@@ -80,7 +104,7 @@ follow() {
   rm -f "$log" "$log.err"
 }
 
-case "${1:-}" in
+case "$mode" in
   build)
     commit=${2:?usage: serve.sh build <commit> <receipt file>}
     receipt=${3:?usage: serve.sh build <commit> <receipt file>}
@@ -90,14 +114,15 @@ case "${1:-}" in
     : "${PREVIEW_ARCHIVE_PREFIX:?set PREVIEW_ARCHIVE_PREFIX to the object prefix in PREVIEW_BUCKET}"
     archive_prefix="$PREVIEW_ARCHIVE_PREFIX/$commit/$(date -u +%Y%m%dT%H%M%SZ)"
     manifest=$(mktemp --suffix=.yaml)
-    render build-job.yaml COMMIT="$commit" SESSION="$session" TITLE="$title" PREVIEW_BUCKET="$PREVIEW_BUCKET" \
+    trap 'rm -f "$manifest"' EXIT
+    render build-job.yaml "${deployment[@]}" COMMIT="$commit" SESSION="$session" TITLE="$title" PREVIEW_BUCKET="$PREVIEW_BUCKET" \
       ARCHIVE_PREFIX="${archive_prefix//\$/\$\$}" > "$manifest"
     job=$(create "$manifest")
     echo "PREVIEW-CREATED job=$job" >&2
     line=$(follow "$job" 'PREVIEW-BUILT ')
     printf '%s\n' "${line#PREVIEW-BUILT }" > "$receipt"
     echo "PREVIEW-BUILT job=$job receipt=$receipt $(< "$receipt")"
-    kubectl -n builds delete job "$job" > /dev/null
+    kubectl -n "$PREVIEW_NAMESPACE" delete job "$job" > /dev/null
     ;;
   serve)
     receipt=${2:?usage: serve.sh serve <receipt file>}
@@ -120,12 +145,12 @@ case "${1:-}" in
     : "${PREVIEW_TAILNET_TOKEN_AUDIENCE:?set PREVIEW_TAILNET_TOKEN_AUDIENCE to the audience trusted by the Tailscale workload identity}"
     [ -n "$session" ] || die "set OMP_SESSION_ID to the session that owns the Job"
     manifest=$(mktemp --suffix=.yaml)
-    render serve-job.yaml SESSION="$session" TITLE="$title" HOSTNAME="$hostname" \
+    trap 'rm -f "$manifest"' EXIT
+    render serve-job.yaml "${deployment[@]}" SESSION="$session" TITLE="$title" HOSTNAME="$hostname" \
       COMMIT="$commit" PREVIEW_BUCKET="$PREVIEW_BUCKET" ARCHIVE_OBJECT="${object//\$/\$\$}" \
       ARCHIVE_GENERATION="$generation" ARCHIVE_SHA256="$sha256" PREVIEW_TAILSCALE_CLIENT_IDS="${clients//\$/\$\$}" \
       PREVIEW_SERVICE_ACCOUNT="$PREVIEW_SERVICE_ACCOUNT" PREVIEW_TAILNET_TOKEN_AUDIENCE="$PREVIEW_TAILNET_TOKEN_AUDIENCE" > "$manifest"
     job=$(create "$manifest")
-    rm -f "$manifest"
     echo "PREVIEW-CREATED job=$job" >&2
     line=$(follow "$job" 'PREVIEW-OPEN ')
     echo "PREVIEW-READY job=$job ${line#PREVIEW-OPEN }"
@@ -138,8 +163,8 @@ case "${1:-}" in
     ;;
   finish)
     job=${2:?usage: serve.sh finish <job>}
-    [[ $job == dispatch-preview-* ]] || die "$job is no preview Job"
-    kubectl -n builds delete job "$job"
+    [[ $job == "$PREVIEW_FINISH_JOB_PREFIX"* ]] || die "$job is no preview Job"
+    kubectl -n "$PREVIEW_NAMESPACE" delete job -- "$job"
     ;;
   *) die "usage: serve.sh build <commit> <receipt file> | serve <receipt file> | copy <address> <scope file> | finish <job>" ;;
 esac

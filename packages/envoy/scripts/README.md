@@ -1403,31 +1403,45 @@ issue event named in the new form for another project's and acknowledges it with
 producer that moves first stops the fleet's workflow in silence.
 
 ```bash
-packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners <commit>
-packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 ```
 
-`--deployment` names the deployment repository whose Pulumi stacks pin the readers' images; it is
-required, and the gate compiles in no deployment's name. Each stack's config keys are under its
-Pulumi project's name, which the gate reads from that stack's own `Pulumi.yaml` (`name:`): a stack
-whose `Pulumi.yaml` is missing, declares no name, or declares one Pulumi refuses (anything but
-letters, digits, `_`, `.` and `-`) prints `UNKNOWN` by name, and no name is guessed.
+`--deployment` names the deployment repository for the listener and session stack pins on its default branch.
+The gate reads each stack's config keys under the name declared in its `Pulumi.yaml`.
+A missing or invalid project name prints `UNKNOWN`.
 
-The deployment's Legion projects are the files of its `legion/projects/` (`<nn>-<KEY>.yaml`, one
-mapping of a project's settings each, in file-name order), as the deployment's legion program reads
-them. Only a deployment with no such directory (GitHub answers 404) still declares them in the
-projects list of `legion/Pulumi.prod.yaml`, as that program did before the files. Any other failed
-listing, a listing of 1,000 entries or more (GitHub lists no more, so it may have stopped short),
-an entry that is no file (a link or a directory), a file with no download URL (GitHub lists a
-submodule so), a file that is not one mapping, a file that program refuses (a name that is not
-`<nn>-<KEY>.yaml`, or a `key` that is not that KEY), and a deployment that declares no project
-print `UNKNOWN` naming what the gate read. A file GitHub serves with any encoding but base64 (it
-serves a file of 1 to 100 MB with encoding `none` and no content) is a file the gate cannot read,
-never an empty one. A project whose `key` is no project key (`[A-Z][A-Z0-9]*`, which the list is
-held to as the files are), whose `replicas` is no count, whose `daemon` is no boolean, or whose
-image is no plain reference prints `UNKNOWN` by name: it is never skipped, and its image is never
-read cut short.
+Produce the project manifest from the deployment's production stack.
+The gate requires its repository and revision to match the selected deployment and the default branch head it resolves from GitHub.
+For a direct daemon check of a feature branch, pass its full deployment commit to `--deployment-ref`.
+Set `DAEMON_RELEASE_GATE_PROJECTS` to its local file for daemon and client checks.
+Listener checks also use it when an image names an older repository that must be recognized through `repositoryRenames`.
+The manifest is a JSON object with a nonempty `projects` array. For example,
+
+```json
+{
+  "repository": "example-org/example-deployment",
+  "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "stack": "prod",
+  "projects": [
+    {
+      "key": "EXAMPLE",
+      "replicas": 1,
+      "runtime": "kubernetes",
+      "image": "registry.example/legion@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "daemonConfig": "runtime:\n  kubernetes:\n    image: registry.example/legion@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+    }
+  ]
+}
+```
+
+Use one entry per project, with a unique `key` matching `[A-Z][A-Z0-9]*`.
+`replicas` is an optional nonnegative integer and `daemon` is an optional boolean.
+`image` and `daemonImage` name image references and `repositoryRenames` can contain objects with `from` and `to` GitHub `owner/repo` names.
+An unreadable or invalid manifest prints `UNKNOWN`.
 
 Without a mode it reads the image each Legion daemon runs: each project's `daemonImage` when
 set, else its `image`; a project at `replicas: 0` or `daemon: false` prints `SKIPPED` by name. An entry at
@@ -1438,7 +1452,7 @@ by name, as does an entry on any runtime but `kubernetes`, the default. Each pin
 labels are read with `docker buildx imagetools inspect`, an OCI image index one platform at a time
 (its `.Image.Config.Labels` is `null`), its `unknown/unknown` attestation entries left out, every
 platform agreeing. A pin built from `https://github.com/cybermonklabs/legion`, or from a name the
-deployment records as the same repository — the `repositoryRenames` pairs of its Legion projects,
+deployment records as the same repository through the `repositoryRenames` pairs in the manifest,
 which the daemon reads as `repository_renames`, so a build made as `sjawhar/legion` before the
 transfer is a build of this repository — passes when GitHub's compare of `<commit>...<revision>`
 answers `ahead` or `identical`, its line naming the rename; a pin built from any other repository
@@ -1501,16 +1515,12 @@ in silence:
   `ResolvedPlugins`): the project's `runtime.kubernetes.plugins` when its `legion.yaml` sets one,
   else the pair linked into the image's legion, which `legion version` prints on its second line
   (`plugins @sjawhar/pi-legion <v> @sjawhar/pi-envoy <v>`). That version is judged by the commit of
-  its release tag, never by the image's build commit. The gate reads a project's `legion.yaml` from
-  the deployment's rendering of it, `legion/testdata/<key in lower case>-legion.yaml`, which the
-  deployment's `TestCommittedStackConfig` holds byte for byte to what its legion program renders
-  (`renderLegionYAML`); the project files carry no `legion.yaml` key of their own. That program
-  renders no `plugins` key today and refuses a project field it does not know, so the linked pair
-  decides, and reading the rendering keeps the gate right if the program starts to set it. A
-  rendering it cannot read or that sets no `runtime.kubernetes` (every kubernetes project's
-  rendering holds it), a legion that links no pair where the rendering sets none, and a second
-  line that names no pi-envoy version print `UNKNOWN`. A project with no `daemonImage` runs its
-  daemon from its `image`, which is then judged both ways.
+  its release tag.
+  For each active Kubernetes project, supply `daemonConfig` as a string containing the deployment's rendered `legion.yaml`.
+  Its `runtime.kubernetes.image` must match the manifest's `image` so the gate checks the worker the daemon launches.
+  The gate prints `UNKNOWN` if it cannot read the rendering or if the rendering sets no `runtime.kubernetes`.
+  When the rendering sets no plugin override, a missing or invalid linked plugin version prints `UNKNOWN`.
+  A project with no `daemonImage` runs its daemon from its `image`, which is then judged both ways.
 - Each command runs in the image with `docker run --rm --quiet --network none --read-only
   --cap-drop ALL --security-opt no-new-privileges --entrypoint`, and every text read from an image
   is printed with its control characters written as `\x<hh>`, so no image can print a line of the
@@ -1562,8 +1572,8 @@ and it read at least one, `GATE SHUT` (exit 1), or `UNKNOWN` (exit 3) for a pin,
 version or comparison it could not read. Every text it reads from outside it (an image, the
 deployment's files and archive, a marketplace, npm, the dotfiles, an error a command printed) is
 printed with its control characters written as `\x<hh>`, so none can start or rewrite a line of
-the gate's own. A usage error, a missing `--deployment`, both modes, or a `--dotfiles` without
-`--clients` among them, exits 2 and reads nothing. It needs `gh` with read access to both
+the gate's own. A usage error, such as a missing required input, both modes, or `--dotfiles` without
+`--clients`, exits 2 and reads nothing. It needs `gh` with read access to both
 repositories, docker with buildx able to read each pin's registry, `jq`, python3 with PyYAML and,
 for `--clients`, `npm`. Make each registry login into a `DOCKER_CONFIG` of your own, so the shared
 one is untouched: for ghcr.io, a token holding `read:packages`, such as `gh auth token`, given to
@@ -1590,6 +1600,7 @@ the first, so each listener's counter line at the second is newer than the one t
 ```bash
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]...
 # at or after the time the first run names:
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
   --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> [--hub-server <name>]... \
   --publisher <identity>=<pin key>... [--broker <namespace>/<deployment>]
@@ -1619,11 +1630,11 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
 `true`, `false` or `unknown`; a fact the gate cannot read, and a census that enumerated nothing, is
 `unknown`, never `true`.
 
-- **(a1) The pins**, for the clients that start later: `daemon-release-gate.sh --deployment
-  <owner/repo> --clients [--dotfiles <dir>] <commit>`, run beside the gate, where `<commit>` is
-  `--new-form-commit`, the full commit from which every client writes only new-form names. It is
-  true when that gate prints `GATE OPEN` having read at least one pin, false on any of its
-  `GATE SHUT` lines, and unknown otherwise.
+- **(a1) The pins**, for the clients that start later. The gate runs `daemon-release-gate.sh
+  --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>` with the manifest path it inherits
+  in `DAEMON_RELEASE_GATE_PROJECTS`. The commit is `--new-form-commit`, the full commit from which
+  every client writes only new-form names. The fact is true when the release gate prints `GATE OPEN`
+  after reading at least one pin, false on any of its `GATE SHUT` lines, and unknown otherwise.
 - **(a2) The running clients**: every connection of every hub server, read with
   `$SYS.REQ.SERVER.PING.CONNZ`, page by page, each from the last connection of the page before,
   from a Job of its own (`lib/legacy-subjects-gate-census.sh`) as the `legacy-cutover` user, under

@@ -490,6 +490,8 @@ def main():
         c = read_json(args.candidate)
         from github_probe_live import Live
         transport = read_json(args.record / 'transport.json') if args.fixture else None
+        if args.fixture:
+            need(isinstance(transport, dict), 'fixture transport must be a JSON object')
         live = Live(args.repo, c, args.record, need, transport=transport)
         if args.capture:
             live.capture(args.capture, args.pull, args.route, args.attempt,
