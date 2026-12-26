@@ -11,13 +11,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/sjawhar/envoy/infra/authreplicas"
 )
 
 const (
 	// authServicesInput names the auth services that the hub's callout lists, comma-separated, each by
-	// its Deployment in authServiceNamespace.
-	authServicesInput    = "ENVOY_AUTH_SERVICES"
-	authServiceNamespace = "dispatch"
+	// its Deployment.
+	authServicesInput = "ENVOY_AUTH_SERVICES"
 	// unreadableAuthService runs in a cluster where no reader of the records reads pods.
 	unreadableAuthService = "cipherd"
 )
@@ -28,9 +29,8 @@ var ErrNoDeniedFamilies = errors.New("this build has no parser of the auth servi
 // AuthDenies reads which protected families the running auth services deny every client that is no
 // writer of them. Each auth service logs that list once an interval, as the one route to it.
 type AuthDenies struct {
-	Kube kubernetes.Interface
-	// Services are the Deployments that authServicesInput names.
-	Services []string
+	// Deployments are the explicit per-context routes of the complete deny inventory.
+	Deployments []authreplicas.Deployment
 	// Parse reads the newest record in a log, and answers an empty list for a log with none.
 	Parse func(log []byte) []string
 	// Interval is the time between two records of one process.
@@ -71,16 +71,20 @@ func (a AuthDenies) Read(ctx context.Context) (DeniedFamilies, error) {
 	switch {
 	case a.Parse == nil:
 		return DeniedFamilies{}, ErrNoDeniedFamilies
-	case len(a.Services) == 0:
+	case len(a.Deployments) == 0:
 		return DeniedFamilies{}, fmt.Errorf("%s names no auth service, so no read shows what they deny", authServicesInput)
-	case slices.Contains(a.Services, unreadableAuthService):
+	case slices.ContainsFunc(a.Deployments, func(d authreplicas.Deployment) bool { return d.Name == unreadableAuthService }):
 		return DeniedFamilies{waits: "wait:" + unreadableAuthService}, nil
 	}
 	waiting := DeniedFamilies{waits: "wait"}
 	var reported [][]string
-	var silent []corev1.Pod
-	for _, service := range a.Services {
-		pods, err := ownedRunningPods(ctx, a.Kube, BrokerSelection{Namespace: authServiceNamespace, Deployment: service})
+	type silentPod struct {
+		client kubernetes.Interface
+		pod    corev1.Pod
+	}
+	var silent []silentPod
+	for _, deployment := range a.Deployments {
+		pods, err := ownedRunningPods(ctx, deployment.Client, BrokerSelection{Namespace: deployment.Namespace, Deployment: deployment.Name})
 		if err != nil && !apierrors.IsNotFound(err) {
 			return DeniedFamilies{}, err
 		}
@@ -89,11 +93,11 @@ func (a AuthDenies) Read(ctx context.Context) (DeniedFamilies, error) {
 			return waiting, nil
 		}
 		for _, pod := range pods {
-			if families := a.families(ctx, pod); len(families) > 0 {
+			if families := a.families(ctx, deployment.Client, pod); len(families) > 0 {
 				reported = append(reported, families)
 				continue
 			}
-			silent = append(silent, pod)
+			silent = append(silent, silentPod{client: deployment.Client, pod: pod})
 		}
 	}
 	if len(silent) > 0 {
@@ -106,7 +110,7 @@ func (a AuthDenies) Read(ctx context.Context) (DeniedFamilies, error) {
 		}
 	}
 	for _, pod := range silent {
-		families := a.families(ctx, pod)
+		families := a.families(ctx, pod.client, pod.pod)
 		if len(families) == 0 {
 			return waiting, nil
 		}
@@ -121,9 +125,9 @@ func (a AuthDenies) Read(ctx context.Context) (DeniedFamilies, error) {
 
 // families are what pod's newest record lists, in whichever container's log holds it, and none where
 // no log that reads holds one.
-func (a AuthDenies) families(ctx context.Context, pod corev1.Pod) []string {
+func (a AuthDenies) families(ctx context.Context, client kubernetes.Interface, pod corev1.Pod) []string {
 	for _, container := range pod.Spec.Containers {
-		log, err := a.Kube.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{Container: container.Name}).DoRaw(ctx)
+		log, err := client.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{Container: container.Name}).DoRaw(ctx)
 		if err != nil {
 			continue
 		}

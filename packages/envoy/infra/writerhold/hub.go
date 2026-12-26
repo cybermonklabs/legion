@@ -122,6 +122,13 @@ type HubFlags struct {
 	ProbeTokenFile string
 	// Namespace, StatefulSet and ConfigMap name the clustered hub's Kubernetes objects.
 	Namespace, StatefulSet, ConfigMap string
+	// AuthTargets route only this operation's declared auth inventories.
+	AuthTargets []string
+	// AuthDeployment selects the ordinary auth floor; AuthPlacementMembers is the independent
+	// placement and paused-consumer-floor inventory. AuthServices is the hub's deny inventory.
+	AuthDeployment, AuthPlacementMembers, AuthServices string
+
+	authInputs []string
 }
 
 // Register defines the flags on flags, with the hub's names as their defaults.

@@ -21,6 +21,7 @@ func (o *streamsOptions) parse(flags *flag.FlagSet, args []string, stdout, stder
 	}
 	inputs := heldinputs.New(flags)
 	inputs.EnvVar(&o.report, topologyrecord.Variable)
+	inputs.EnvVar(&o.AuthServices, authServicesInput)
 	inputs.Required("broker-url", "verify-keys", "signing-key-secret")
 	inputs.Required("auth-floor")
 	// A credentials file is the job's own, and a hold's id, its reason and what one dispatched run
@@ -63,4 +64,18 @@ func (o *streamsOptions) updateProblems() []string {
 		problems = append(problems, o.form.problems()...)
 	}
 	return problems
+}
+
+func (o streamsOptions) authReadInputs() []string {
+	if o.word == "census" {
+		return nil
+	}
+	inputs := []string{authFloorInput}
+	if o.capture || o.lanes || o.word == "lower" && o.holdID == "" {
+		inputs = append(inputs, authServicesInput)
+	}
+	if o.pausedConsumerFloor != "" {
+		inputs = append(inputs, pausedConsumerFloorInput)
+	}
+	return inputs
 }

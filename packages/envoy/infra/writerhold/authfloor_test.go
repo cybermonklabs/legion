@@ -63,7 +63,7 @@ func (noWait) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err
 
 // authAt is Deps.AuthBuilds of a hub whose one auth Deployment runs one ReplicaSet for each of
 // commits.
-func authAt(commits ...string) func(context.Context, HubFlags) (authreplicas.Reader, authreplicas.Release, error) {
+func authAt(commits ...string) func(context.Context, HubFlags, string) (authreplicas.Reader, authreplicas.Release, error) {
 	const namespace, name = "example-broker", "auth"
 	controller := true
 	client := fake.NewClientset(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: "auth"}})
@@ -79,7 +79,7 @@ func authAt(commits ...string) func(context.Context, HubFlags) (authreplicas.Rea
 			panic(err)
 		}
 	}
-	return func(context.Context, HubFlags) (authreplicas.Reader, authreplicas.Release, error) {
+	return func(context.Context, HubFlags, string) (authreplicas.Reader, authreplicas.Release, error) {
 		return authreplicas.Reader{Deployments: []authreplicas.Deployment{{Client: client, Namespace: namespace, Name: name}},
 			MaxGrace: time.Minute, Clock: noWait{clock.Real()}}, mainHistory{}, nil
 	}
@@ -178,7 +178,7 @@ func TestHoldTheBarrierIsCapturedOnlyBehindTheAuthFloor(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name   string
-		builds func(context.Context, HubFlags) (authreplicas.Reader, authreplicas.Release, error)
+		builds func(context.Context, HubFlags, string) (authreplicas.Reader, authreplicas.Release, error)
 		deny   func(context.Context, HubFlags, string) error
 		denied error
 		want   string
