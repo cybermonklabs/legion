@@ -16,10 +16,10 @@ type messageIDMigrationLock struct {
 
 func TestTheMessageIDMigrationLocksTheHoldBeforeEventsUntilCommit(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-	defer cancel()
 	version := messageIDValuesVersion(t)
 	database := openMigratedTestStore(t, version-1)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
 	migrations := shippedMigrations(t)
 	migrationIndex := -1
 	for index, migration := range migrations {

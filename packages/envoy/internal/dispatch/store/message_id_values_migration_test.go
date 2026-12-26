@@ -26,10 +26,10 @@ func messageIDValuesVersion(t *testing.T) int {
 
 func TestTheMessageIDMigrationKeepsLegacyEventsValuelessWithoutRewritingThem(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-	defer cancel()
 	version := messageIDValuesVersion(t)
 	database := openMigratedTestStore(t, version-1)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
 	var id int64
 	var tuple, transaction string
 	var heap uint32
@@ -186,10 +186,10 @@ func TestTheMessageIDCompanionKeepsItsParentIdentityAndCascadesDeletion(t *testi
 
 func TestTheMessageIDMigrationGrantsOnlyItsAllowedReaderColumns(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-	defer cancel()
 	version := messageIDValuesVersion(t)
 	database := openMigratedTestStore(t, version-1)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -254,10 +254,10 @@ func TestTheMessageIDMigrationGrantsOnlyItsAllowedReaderColumns(t *testing.T) {
 
 func TestTheMessageIDDownPreservesEventsAndAllowsReapply(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-	defer cancel()
 	version := messageIDValuesVersion(t)
 	database := openMigratedTestStore(t, version)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
 	var id int64
 	if err := database.Pool.QueryRow(ctx, `
 		with appended as (

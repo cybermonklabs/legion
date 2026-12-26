@@ -416,6 +416,11 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/mergewindow/cancel/calls.go": {
 		"recordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}},
 		"RecordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}}},
+	"internal/dispatch/outbox/message_ids.go": {
+		"recordFormsStatement": {{"with hold as materialized", lockInsideALargerStatement}},
+		"recordForms":          {{"with hold as materialized", lockInsideALargerStatement}},
+		"revertForms":          {{"with candidates as materialized", lockInsideALargerStatement}},
+		"revertEveryChunk":     {{"with candidates as materialized", lockInsideALargerStatement}}},
 	"internal/dispatch/outbox/publisher.go": {
 		"recordBatch": {{"order by e.id for no key update of e", lockInsideALargerStatement}}},
 	"internal/dispatch/outbox/role_expiry.go": {

@@ -431,27 +431,26 @@ func TestAFastBatchTakesItsCommitsOrderAsItReadsTheCommit(t *testing.T) {
 
 type heldBatchRefusal struct {
 	jetstreamext.FastPublisher
-	t       *testing.T
-	client  *Client
 	added   int
-	refused chan struct{}
+	adds    chan<- error
+	next    <-chan struct{}
 	release <-chan struct{}
 }
 
 func (p *heldBatchRefusal) AddMsg(msg *nats.Msg, opts ...jetstreamext.BatchMsgOpt) (*jetstreamext.FastPubAck, error) {
 	ack, err := p.FastPublisher.AddMsg(msg, opts...)
 	p.added++
+	p.adds <- err
+	if err != nil {
+		return ack, err
+	}
 	switch p.added {
 	case 1:
-		if err == nil {
-			setStreamAllowsBatches(p.t, p.client.Conn, false)
+		select {
+		case <-p.next:
+		case <-p.release:
 		}
 	case 2:
-		testwait.Until(p.t, "the asynchronous refusal to close the batch", func() (bool, bool) {
-			closed := p.FastPublisher.IsClosed()
-			return closed, closed
-		})
-		close(p.refused)
 		<-p.release
 	}
 	return ack, err
@@ -461,18 +460,41 @@ func TestAFastBatchTakesItsRefusalsOrderAsTheRefusalArrives(t *testing.T) {
 	t.Parallel()
 	client := fenceClient(t)
 	first := client.WindowUntil(nil).(*window)
-	refused, release := make(chan struct{}), make(chan struct{})
+	added := make(chan error, 2)
+	next, release := make(chan struct{}), make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(letGo)
+	publisher := &heldBatchRefusal{adds: added, next: next, release: release}
 	first.newFastPublisher = func(js jetstream.JetStream, opts ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
-		publisher, err := jetstreamext.NewFastPublisher(js, opts...)
+		fast, err := jetstreamext.NewFastPublisher(js, opts...)
 		if err != nil {
 			return nil, err
 		}
-		return &heldBatchRefusal{FastPublisher: publisher, t: t, client: client, refused: refused, release: release}, nil
+		publisher.FastPublisher = fast
+		return publisher, nil
 	}
 	sends := first.PublishBatchAsync(t.Context(), internalBatchItems()[:3])
-	testwait.Receive(t, "the first batch's asynchronous refusal before its outcome", refused)
+	waitForAdd := func(what string) {
+		t.Helper()
+		if err := testwait.UntilBeforeAnswer(t, what, "the older batch", sends.Outcome, func() (error, bool) {
+			select {
+			case err := <-added:
+				return err, true
+			default:
+				return nil, false
+			}
+		}); err != nil {
+			t.Fatalf("%s = %v, want a successful hand-off", what, err)
+		}
+	}
+	waitForAdd("the first batch's first add")
+	setStreamAllowsBatches(t, client.Conn, false)
+	close(next)
+	waitForAdd("the first batch's second add")
+	testwait.UntilBeforeAnswer(t, "the asynchronous refusal to close the batch", "the older batch", sends.Outcome, func() (bool, bool) {
+		closed := publisher.IsClosed()
+		return closed, closed
+	})
 	setStreamAllowsBatches(t, client.Conn, true)
 	items := internalBatchItems()[:3]
 	for i := range items {

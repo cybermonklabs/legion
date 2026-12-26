@@ -125,6 +125,10 @@ body: |-
 
   The prebuilt ClickHouse store builder observes process exit during its readiness polling and
   finishes cleanup when that exit was already read, rather than waiting for the same result twice.
+
+  Companion migration tests keep their exercise deadline separate from historical fixture
+  construction. The asynchronous batch-refusal proof reports worker errors to its test goroutine,
+  and search-at-a-cut scenarios finalize their full text-history fixture once after their writes.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586

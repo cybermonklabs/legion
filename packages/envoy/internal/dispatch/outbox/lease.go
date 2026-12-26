@@ -792,8 +792,7 @@ type scanEnd struct {
 // statement failed also end the batches still running (their context), so a hold that must go to
 // another process is not held by a send waiting out a connection that will not come back; each
 // stops its window there, records what NATS answered before that stop, settles every other send
-// that went out lost and releases it, whatever answer comes after, and releases unsent each send
-// it never made, as a stopping process's batch does (sendChains). It returns why it stopped, once
+// that went out lost and releases it, whatever answer comes after. It returns why it stopped, once
 // every batch it started has returned, each fenced
 // by the hold's deadline itself. A wake it took and did not use is given back (signal), so the
 // scan serve starts next sees it, and so is one spent on a batch that read past the owners the

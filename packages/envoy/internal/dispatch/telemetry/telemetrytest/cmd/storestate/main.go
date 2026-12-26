@@ -131,11 +131,7 @@ func run() error {
 			if time.Now().After(deadline) {
 				return errors.New("the events database did not take DDL within 2 minutes of its restart")
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-tick.C:
-			}
+			<-tick.C
 		}
 		broken, err := admin.Query(ctx, "SELECT name FROM system.databases WHERE name LIKE 'events\\_broken%' FORMAT TabSeparated")
 		if err != nil {
