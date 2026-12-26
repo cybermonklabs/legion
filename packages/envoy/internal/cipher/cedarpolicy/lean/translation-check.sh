@@ -23,7 +23,8 @@ cedargo=${CEDARGO:?set CEDARGO to the cedar-go module directory}
 commit=${COMMIT:-$(sed -n 's/^commit = "\(.*\)"$/\1/p' "$lock")}
 
 unknown() { echo "UNKNOWN: $*" >&2; exit 2; }
-differs() { echo "DIFFERS: $*" >&2; echo differs >"$work/verdict"; }
+differs() { echo "DIFFERS: $*" >&2; echo differs >>"$work/verdict"; }
+mkdir -p "$work"
 : >"$work/verdict"
 
 command -v goose >/dev/null || unknown "goose is not on PATH"
@@ -31,9 +32,14 @@ command -v proofgen >/dev/null || unknown "proofgen is not on PATH"
 [[ -f $lock ]] || unknown "no translation.lock beside this script"
 
 # A digest table of the lock: every `"path" = "sha"` line of the section named by $1.
-section() { sed -n "/^\[$1\]$/,/^\[/p" "$lock" | sed -n 's/^"\(.*\)" = "\(.*\)"$/\2  \1/p'; }
+section() {
+  awk -v want="[$1]" '$0 == want {inside = 1; next} /^\[/ {inside = 0} inside' "$lock" |
+    sed -n 's/^"\(.*\)" = "\(.*\)"$/\2  \1/p'
+}
+# A table that names no file would let every comparison below pass over nothing.
+rows() { local n; n=$(section "$1" | wc -l); [[ $n -gt 0 ]] || unknown "translation.lock has no [$1] rows"; echo "$n"; }
 
-echo "== the Go source"
+echo "== the Go source: $(rows source.sha256) files"
 pkg=$(sed -n 's/^package = "\(.*\)"$/\1/p' "$lock")
 while read -r want path; do
   file=$module/${pkg#packages/envoy/}/$path
@@ -47,7 +53,7 @@ for name in perennial go lean; do
   printf '%s = %s\n' "$name" "$(sed -n "s/^$name = \"\(.*\)\"$/\1/p" "$lock")"
 done
 
-echo "== what they write"
+echo "== what they write: $(rows generated.sha256) files"
 out=$work/out
 rm -rf "$out" && mkdir -p "$out/Envoy/Code" "$out/Envoy/GeneratedProof" \
   "$out/Perennial/Code" "$out/Perennial/GeneratedProof" "$out/cfg/github_com/cedar_policy/cedar_go/x/exp" \
@@ -82,6 +88,8 @@ while read -r want path; do
 done < <(section generated.sha256)
 
 echo "== the sorry declarations proofgen writes"
+[[ $(sed -n '/^\[generated.sorry_declarations\]$/,$p' "$lock" | sed -n 's/^"\(.*\)" = \(.*\)$/\2/p' | wc -l) -gt 0 ]] ||
+  unknown "translation.lock records no sorry counts"
 while read -r want path; do
   [[ -f $out/$path ]] || { differs "$path was not written"; continue; }
   got=$(grep -c 'sorry' "$out/$path")
