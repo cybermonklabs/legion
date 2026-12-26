@@ -1599,7 +1599,7 @@ for (const [name, times, accepted] of [
         replaceArtifact(file, receipt.cases[0].artifacts.driverLog, original);
       });
     }
-  }, 30_000);
+  });
 }
 
 for (const [name, change] of [
@@ -1788,7 +1788,7 @@ test("listing and every refused selector stop before any prerequisite or scratch
   expect(existsSync(sealed.reached)).toBe(false);
   expect(existsSync(env.TMPDIR)).toBe(false);
   expect(existsSync(env.POD_UPDATE_SCHEDULING_EVIDENCE_DIR)).toBe(false);
-}, 30_000);
+});
 
 test("offline CLI prints the complete PASS only for a complete receipt set", () => {
   const { receipts } = evidence();
@@ -1801,7 +1801,7 @@ test("offline CLI prints the complete PASS only for a complete receipt set", () 
   expect(partial.exitCode).toBe(1);
   expect(partial.stdout.toString()).toBe("");
   expect(existsSync(sealed.reached)).toBe(false);
-}, 30_000);
+});
 
 test("build-only builds the selected driver alone and reaches no image or cluster tool", () => {
   const sealed = sealedPath(
@@ -1828,7 +1828,7 @@ test("build-only builds the selected driver alone and reaches no image or cluste
   expect(built[0]).toEndWith("/head.test ./internal/daemon");
   expect(existsSync(sealed.reached)).toBe(false);
   expect(existsSync(join(evidenceDirectory, "head-records", "receipt.json"))).toBe(false);
-}, 30_000);
+});
 
 test("the live case CLI requires established setup for completed controls", () => {
   const { directory } = evidence();
@@ -1863,4 +1863,4 @@ test("the live case CLI requires established setup for completed controls", () =
       }
     }
   }
-}, 30_000);
+});
