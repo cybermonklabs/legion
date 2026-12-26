@@ -7,6 +7,7 @@ import {
   createIssueArtifact,
   createProject,
   editArtifact,
+  quiesceDocuments,
 } from "./api";
 import { documentEditor, markSpan } from "./editor";
 import { expect, test } from "./test";
@@ -134,6 +135,7 @@ Should we ship now?
     { ops: [{ op: "replace", find: "Use HTTP.", with: "Use gRPC." }] },
     { as: "agent" }
   );
+  await quiesceDocuments();
 
   const alice = await asUser(browser, "alice");
   try {
