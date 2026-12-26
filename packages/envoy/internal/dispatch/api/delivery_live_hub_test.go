@@ -644,14 +644,14 @@ func getBody(t *testing.T, handler http.Handler, target string) json.RawMessage 
 	return json.RawMessage(response.Body.Bytes())
 }
 
-func windowTarget(t *testing.T, kind string, body json.RawMessage, query string) string {
+func freshViewBody(t *testing.T, handler http.Handler, database *store.Store, kind string, body json.RawMessage, query string) json.RawMessage {
 	t.Helper()
 	switch kind {
 	case legionBoardView:
 		if query != "" {
 			t.Fatalf("the board's route reads its path alone, so query %q would be read by nothing", query)
 		}
-		return "/api/v1/projects/" + legionBodyProject(t, body) + "/legion/board"
+		return getBody(t, handler, "/api/v1/projects/"+legionBodyProject(t, body)+"/legion/board")
 	case legionIssueView:
 		if query != "" {
 			t.Fatalf("one issue's Legion route reads its path alone, so query %q would be read by nothing", query)
@@ -662,7 +662,7 @@ func windowTarget(t *testing.T, kind string, body json.RawMessage, query string)
 		if err := json.Unmarshal(body, &shape); err != nil {
 			t.Fatalf("read the legion_issue body's issue: %v", err)
 		}
-		return "/api/v1/issues/" + shape.Issue + "/legion"
+		return getBody(t, handler, "/api/v1/issues/"+shape.Issue+"/legion")
 	}
 	var shape struct {
 		Window delivery.DeliveryWindowView `json:"window"`
@@ -670,11 +670,11 @@ func windowTarget(t *testing.T, kind string, body json.RawMessage, query string)
 	if err := json.Unmarshal(body, &shape); err != nil {
 		t.Fatalf("read the body's window: %v", err)
 	}
-	target := "/api/v1/delivery/" + kind + "?from=" + shape.Window.From.Format(time.RFC3339Nano) + "&to=" + shape.Window.To.Format(time.RFC3339Nano)
+	window := "from=" + shape.Window.From.Format(time.RFC3339Nano) + "&to=" + shape.Window.To.Format(time.RFC3339Nano)
 	if query != "" {
-		target += "&" + query
+		window += "&" + query
 	}
-	return target
+	return readDeliveryBody(t, database, kind, window)
 }
 
 func withoutComputedAt(t *testing.T, body json.RawMessage) map[string]any {
@@ -693,16 +693,16 @@ func withoutComputedAt(t *testing.T, body json.RawMessage) map[string]any {
 func requireSameBody(t *testing.T, what string, got, want json.RawMessage) {
 	t.Helper()
 	if g, w := withoutComputedAt(t, got), withoutComputedAt(t, want); !reflect.DeepEqual(g, w) {
-		t.Fatalf("%s: the live body differs from the GET route's:\nlive: %s\nGET:  %s", what, got, want)
+		t.Fatalf("%s: the live body differs from a fresh read's:\nlive:  %s\nfresh: %s", what, got, want)
 	}
 }
 
-func requireLandsOnGET(t *testing.T, handler http.Handler, kind string, held json.RawMessage, delta DeliveryLiveDelta, query string) json.RawMessage {
+func requireLandsOnRead(t *testing.T, handler http.Handler, database *store.Store, kind string, held json.RawMessage, delta DeliveryLiveDelta, query string) json.RawMessage {
 	t.Helper()
 	applied := applyLiveDelta(t, kind, held, delta)
-	want := mustEncodeLive(t, kind, getBody(t, handler, windowTarget(t, kind, applied, query)))
+	want := mustEncodeLive(t, kind, freshViewBody(t, handler, database, kind, applied, query))
 	if got, wantBody := liveComparable(t, mustEncodeLive(t, kind, applied)), liveComparable(t, want); !reflect.DeepEqual(got, wantBody) {
-		t.Fatalf("the delta does not land on the GET route's body:\napplied: %v\nGET:     %v", got, wantBody)
+		t.Fatalf("the delta does not land on a fresh read's body:\napplied: %v\nfresh:   %v", got, wantBody)
 	}
 	return applied
 }
@@ -775,7 +775,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 	if got := liveUpsertIDs(t, delta, "runs"); !slices.Equal(got, []string{"300"}) {
 		t.Fatalf("the job's delta upserts runs %v, want run 300", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
 // TestAPRChecksRunMarksNoView: the timeline reads no PR-checks run, so a write of one recomputes
@@ -822,11 +822,7 @@ func TestASessionGroupEditReachesEveryView(t *testing.T) {
 	rig.settlePastQuiet(t)
 
 	start := rig.mark()
-	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
-		"name": "Night shift", "sessions": []string{"s-1"},
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create the session group: status = %d, body = %s", response.Code, response.Body.String())
-	}
+	createSessionGroup(t, rig.database, "Night shift", "s-1")
 	rig.passQuiet(t)
 	delta := conn.delta(t, "t")
 	if got := liveUpsertIDs(t, delta, "session_groups"); len(got) != 1 {
@@ -867,7 +863,7 @@ func TestAResetChangeLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Contains(got, "acme/widgets#41") {
 		t.Fatalf("after the reset the delta upserts %v, want acme/widgets#41", got)
 	}
-	timeline = requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, timeline, delta, "")
+	timeline = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, timeline, delta, "")
 	rig.waitFor(t, start, "the range view's recompute", func(note deliveryHubNote) bool {
 		return note.what == "recompute begin" && note.view == viewKey(t, elsewhere)
 	})
@@ -877,7 +873,7 @@ func TestAResetChangeLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 
 	upsertPR(t, rig.database, hubPR(42, rig.clock.Now().Add(-50*time.Minute)))
 	rig.passQuiet(t)
-	timeline = requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, timeline, conn.delta(t, "t"), "")
+	timeline = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, timeline, conn.delta(t, "t"), "")
 	if seq := rig.changeCursor(); seq != 2 {
 		t.Fatalf("the hub's change cursor = %d, want 2", seq)
 	}
@@ -896,7 +892,7 @@ func TestAResetChangeLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	if got := slices.Sorted(slices.Values(liveUpsertIDs(t, delta, "prs"))); !slices.Equal(got, []string{"acme/widgets#43", "acme/widgets#44", "acme/widgets#45"}) {
 		t.Fatalf("after the second reset the delta upserts %v, want the three merges", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, timeline, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, timeline, delta, "")
 	rig.waitFor(t, start, "the range view's recompute after the second reset", func(note deliveryHubNote) bool {
 		return note.what == "recompute begin" && note.view == viewKey(t, elsewhere)
 	})
@@ -934,7 +930,7 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2", "acme/widgets#5"}) {
 		t.Fatalf("the resume's delta upserts %v, want the two pull requests that changed", got)
 	}
-	requireLandsOnGET(t, handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, handler, database, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
 // The hub's cursor decides where the first subscribe's snapshot stands, and nothing of the hub
@@ -978,7 +974,7 @@ func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 	}}
 	rig.hub.Subscribe(conn, frame)
 	snapshot := conn.snapshot(t, "t")
-	requireSameBody(t, "a resume from before the kept day", snapshot.Body, getBody(t, rig.handler, windowTarget(t, deliveryLiveTimeline, snapshot.Body, "")))
+	requireSameBody(t, "a resume from before the kept day", snapshot.Body, freshViewBody(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, ""))
 
 	oldest, err := delivery.OldestChangeSeq(t.Context(), rig.database.Pool)
 	if err != nil {
@@ -1092,7 +1088,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#1"}) {
 		t.Fatalf("after the reconnection the delta upserts %v, want the merge it missed", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
 func terminateListener(t *testing.T, database *store.Store, dials *listenerDials) {
@@ -1195,7 +1191,7 @@ func TestAnIssueTitleChangeReachesPagesThatNameTheIssue(t *testing.T) {
 	if got := liveMapValues(t, delta, "issue_titles"); got[named] != "Ship the widgets" {
 		t.Fatalf("the delta's issue_titles = %v, want %s retitled", got, named)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 	rig.requireNothingSentPastQuiet(t, conn, "a title change the other page does not name")
 	if n := rig.count(start, func(note deliveryHubNote) bool {
 		return note.what == "recompute begin" && strings.Contains(note.view, "2024-06-01")
@@ -1223,7 +1219,7 @@ func TestAParentsComponentChangeReachesPagesHoldingItsChildren(t *testing.T) {
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#1"}) {
 		t.Fatalf("the parent's component change upserts %v, want the child's pull request", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
 // TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead: a view's first read finishes before an
@@ -1293,7 +1289,7 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship the widgets" {
 		t.Fatalf("the delta's issue_titles = %v, want %s retitled", got, key)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
 // TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing: a session's event
@@ -1436,7 +1432,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship the widgets" {
 		t.Fatalf("after the event log's reset the delta's issue_titles = %v, want %s retitled", got, key)
 	}
-	held = requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
+	held = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 	rig.waitForEvent(t, firstReset, "the hub's event feed after the reset", func(note deliveryHubNote) bool { return note.what == "events seeded" })
 	firstOfNewLog := eventHead(t, rig.database)
 	horizontest.PollInProcess(t, "the relay's cursor on the reset log's newest event", rig.database, func() bool {
@@ -1461,7 +1457,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship every widget" {
 		t.Fatalf("after the second reset the delta's issue_titles = %v, want %s retitled", got, key)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 }
 
 // TestEventsNoViewReadsRecomputeNothing: 500 events of a type no view reads, written without the
@@ -1586,7 +1582,7 @@ func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the change's delta upserts %v, want acme/widgets#2", got)
 	}
-	held = requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
+	held = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 
 	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship the widgets"})
 	release()
@@ -1595,7 +1591,7 @@ func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship the widgets" {
 		t.Fatalf("after the hold the delta's issue_titles = %v, want %s retitled", got, key)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 }
 
 // TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock: a generation's read of where the delivery
@@ -1825,14 +1821,14 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#" + strconv.Itoa(merges)}) {
 		t.Fatalf("the new generation's merge delta upserts %v, want acme/widgets#%d", got, merges)
 	}
-	held = requireLandsOnGET(t, handler, deliveryLiveTimeline, held, delta, "")
+	held = requireLandsOnRead(t, handler, database, deliveryLiveTimeline, held, delta, "")
 	patchHubIssue(t, handler, key, map[string]any{"title": "Ship every widget"})
 	rig.passQuiet(t)
 	delta = second.eventDelta(t, database, "t")
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship every widget" {
 		t.Fatalf("the new generation's retitle delta has issue_titles %v, want %s retitled", got, key)
 	}
-	requireLandsOnGET(t, handler, deliveryLiveTimeline, held, delta, "")
+	requireLandsOnRead(t, handler, database, deliveryLiveTimeline, held, delta, "")
 }
 
 const handOverRounds = 20
@@ -2046,7 +2042,7 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship the widgets" {
 		t.Fatalf("the delta's issue_titles = %v, want %s retitled by the other task", got, key)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
 func acquires(database *store.Store) int64 { return database.Pool.Stat().AcquireCount() }
@@ -2094,7 +2090,7 @@ func TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase(t
 			if !ok {
 				t.Fatalf("frame before the expiry = %+v, want a delta of a change the snapshot did not hold", frame)
 			}
-			held = requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, earlier, "")
+			held = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, earlier, "")
 		default:
 			drained = true
 		}
@@ -2110,7 +2106,7 @@ func TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase(t
 		t.Fatalf("the expiry's delta removes %v, want acme/widgets#1", got)
 	}
 	rig.requireNothingSent(t, conn, "the expiry's one delta")
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 }
 
 // TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer moves the clock past the
@@ -2190,7 +2186,7 @@ func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testi
 	if got := delta.Items["prs"].Remove; !slices.Equal(got, []string{"acme/widgets#1"}) {
 		t.Fatalf("the expiry's delta removes %v, want acme/widgets#1", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 }
 
 func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
@@ -2266,7 +2262,7 @@ func TestAnUnfetchablePullRequestSendsAFreshnessFrame(t *testing.T) {
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#1"}) {
 		t.Fatalf("the mark's delta upserts %v, want acme/widgets#1", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 	fresh := conn.freshness(t, "the freshness frame carrying the unfetchable count")
 	if fresh.Freshness.UnfetchableCount != 1 {
 		t.Fatalf("the freshness frame's unfetchable_count = %d, want 1", fresh.Freshness.UnfetchableCount)
@@ -2350,7 +2346,7 @@ func TestASubscriberGetsTheGETBodyAsItsSnapshot(t *testing.T) {
 		if i > 0 {
 			conn.freshness(t, "the verdict after the snapshot of "+test.sub)
 		}
-		requireSameBody(t, test.sub, snapshot.Body, getBody(t, rig.handler, windowTarget(t, test.kind, snapshot.Body, test.query)))
+		requireSameBody(t, test.sub, snapshot.Body, freshViewBody(t, rig.handler, rig.database, test.kind, snapshot.Body, test.query))
 		if snapshot.Seq == "" || len(snapshot.Revs.Fields) == 0 {
 			t.Fatalf("%s snapshot seq = %q, revs = %+v; want its change position and every revision", test.sub, snapshot.Seq, snapshot.Revs)
 		}
@@ -2398,7 +2394,7 @@ func TestAMergedPullRequestReachesTheSubscriberAsOneDelta(t *testing.T) {
 	if len(counts) == 0 {
 		t.Fatal("the merge moved no count")
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 	rig.requireNothingSentPastQuiet(t, conn, "the merge's one delta")
 }
 
@@ -2418,6 +2414,7 @@ func TestAReconcilePassThatFindsNothingNewSendsNothing(t *testing.T) {
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "p")
+	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	rig.settlePastQuiet(t)
 
 	for _, pr := range prs {
@@ -2929,7 +2926,7 @@ func TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured(t *testing.T) {
 	seedHubSettings(t, rig.database)
 	rig.passQuiet(t)
 	snapshot := conn.snapshot(t, "p")
-	requireSameBody(t, "the first snapshot once configured", snapshot.Body, getBody(t, rig.handler, windowTarget(t, deliveryLiveTimeline, snapshot.Body, "")))
+	requireSameBody(t, "the first snapshot once configured", snapshot.Body, freshViewBody(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, ""))
 }
 
 func legionView(project string) DeliveryLiveView {
@@ -2962,7 +2959,7 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	rig.hub.Subscribe(conn, subscribeFrame("b", legionView("INFRA")))
 	snapshot := conn.snapshot(t, "b")
 	requireSameBody(t, "the board's first snapshot", snapshot.Body,
-		getBody(t, rig.handler, windowTarget(t, legionBoardView, snapshot.Body, "")))
+		freshViewBody(t, rig.handler, rig.database, legionBoardView, snapshot.Body, ""))
 	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
 	rig.settlePastQuiet(t)
 
@@ -2974,7 +2971,7 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	notifyChannel(t, rig.database, legion.StateChannel, "INFRA")
 	rig.clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(viewQuiet))
 	rig.clock.Advance(viewQuiet)
-	held = requireLandsOnGET(t, rig.handler, legionBoardView, held, conn.delta(t, "b"), "")
+	held = requireLandsOnRead(t, rig.handler, rig.database, legionBoardView, held, conn.delta(t, "b"), "")
 
 	patched := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/INFRA-4",
 		map[string]any{"title": "The reviewer's child"}, "alice")
@@ -2982,7 +2979,7 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 		t.Fatalf("retitle the card's issue: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 	rig.passQuiet(t)
-	held = requireLandsOnGET(t, rig.handler, legionBoardView, held, conn.eventDelta(t, rig.database, "b"), "")
+	held = requireLandsOnRead(t, rig.handler, rig.database, legionBoardView, held, conn.eventDelta(t, rig.database, "b"), "")
 	if !strings.Contains(string(held), "The reviewer's child") {
 		t.Fatalf("the board a page holds after the deltas does not carry the new title: %s", held)
 	}

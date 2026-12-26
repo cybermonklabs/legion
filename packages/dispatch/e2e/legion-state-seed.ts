@@ -16,6 +16,7 @@ export interface LegionStateSeed {
   readonly slot?: number | null;
   readonly waitingOn?: Readonly<Record<string, unknown>> | null;
   readonly claims?: Readonly<Record<string, string>>;
+  readonly inTurn?: Readonly<Record<string, boolean>>;
   readonly admission?: LegionAdmissionSeed | null;
   readonly read?: { readonly ok: true } | { readonly ok: false; readonly error: string };
 }
@@ -35,6 +36,9 @@ export async function seedLegionState(key: string, legion: LegionStateSeed): Pro
     ["waiting_on", legion.waitingOn ?? null],
     ...Object.entries(legion.claims ?? {}).map(
       ([role, state]) => [`claim.${role}`, state] as const
+    ),
+    ...Object.entries(legion.inTurn ?? {}).map(
+      ([role, inTurn]) => [`in_turn.${role}`, inTurn] as const
     ),
   ];
   const found = [

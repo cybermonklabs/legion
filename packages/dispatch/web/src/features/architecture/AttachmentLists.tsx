@@ -9,7 +9,7 @@ import type {
 } from "../../api/types";
 import { returnFromPlaceOf } from "../../components/focus-place";
 import { heldOrDisabled, heldPress } from "../../components/held-press";
-import { StatusPill } from "../../components/Pill";
+import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";

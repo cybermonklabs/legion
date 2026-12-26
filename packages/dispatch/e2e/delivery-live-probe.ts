@@ -71,21 +71,13 @@ export interface ProbeEndLine {
   readonly type: "end";
 }
 
-export interface ProbeIdsComparison {
-  readonly equal: boolean;
-  readonly missing: readonly string[];
-  readonly extra: readonly string[];
-}
-
 export interface ProbeCompareLine {
   readonly at: string;
   readonly type: "compare";
   readonly route: string;
   readonly status: number;
   readonly equal: boolean;
-  readonly prs: ProbeIdsComparison | null;
-  readonly runs: ProbeIdsComparison | null;
-  readonly fields: { readonly equal: boolean; readonly differ: readonly string[] } | null;
+  readonly measures: { readonly equal: boolean; readonly differ: readonly string[] } | null;
   readonly error?: { readonly code: string; readonly message: string };
 }
 
@@ -142,7 +134,7 @@ interface Options {
   readonly minutesMs: number;
   readonly openWithinMs: number;
   readonly readWithinMs: number;
-  readonly compare: boolean;
+  readonly compareProject: string | undefined;
   readonly bodyFile: string | undefined;
   readonly reconnectSpreadMs: number;
 }
@@ -246,7 +238,7 @@ function parseView(text: string): DeliveryLiveView {
     }
     if (!("query" in value) || typeof value.query !== "string") {
       throw new UsageError(
-        `a timeline view's "query" is the GET route's query string without from and to ("" for none)`
+        `a ${kind} view's "query" is its filters as a query string, without from and to ("" for none)`
       );
     }
   } else if (kind === "legion") {
@@ -260,6 +252,13 @@ function parseView(text: string): DeliveryLiveView {
   }
   const view = value as DeliveryLiveView;
   return view;
+}
+
+function comparedProject(view: DeliveryLiveView): string {
+  if (view.kind !== "legion") {
+    throw new UsageError(`--compare takes a legion view, not a ${view.kind} view`);
+  }
+  return view.project;
 }
 
 function parseOptions(argv: readonly string[]): Options {
@@ -289,9 +288,8 @@ function parseOptions(argv: readonly string[]): Options {
         `${MAX_TIMER_DELAY_MS}, not ${rawSpread}`
     );
   }
-  return {
+  const options = {
     bodyFile: values["body-file"],
-    compare: values.compare === true,
     minutesMs: duration("--minutes", required(values.minutes, "--minutes"), "minutes"),
     openWithinMs:
       rawOpenWithin === undefined
@@ -305,6 +303,10 @@ function parseOptions(argv: readonly string[]): Options {
     tokenFile: required(values["token-file"], "--token-file"),
     url,
     view: parseView(required(values.view, "--view")),
+  };
+  return {
+    ...options,
+    compareProject: values.compare === true ? comparedProject(options.view) : undefined,
   };
 }
 
@@ -566,29 +568,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
   return held;
 }
 
-type Checked = Pick<ProbeCompareLine, "prs" | "runs" | "fields">;
-
-interface Read {
-  readonly route: string;
-  readonly check: (answer: unknown) => Checked;
-}
-
-function read<A>(route: string, check: (answer: A) => Checked): Read {
-  return { check: (answer) => check(answer as A), route };
-}
-
-function compareIds(
-  held: readonly (string | number)[],
-  answer: readonly (string | number)[]
-): ProbeIdsComparison {
-  const mine = new Set(held.map(String));
-  const theirs = new Set(answer.map(String));
-  const missing = [...theirs].filter((id) => !mine.has(id)).sort();
-  const extra = [...mine].filter((id) => !theirs.has(id)).sort();
-  return { equal: missing.length === 0 && extra.length === 0, extra, missing };
-}
-
-function differences(a: unknown, b: unknown, path: string): string[] {
+function differences(a: unknown, b: unknown, path: string, tolerance = 0): string[] {
   if (a === b) return [];
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return [path];
@@ -613,7 +593,7 @@ function differences(a: unknown, b: unknown, path: string): string[] {
 export function compareLegionBoards(
   held: LegionBoardResponse,
   answer: LegionBoardResponse
-): NonNullable<Checked["fields"]> {
+): NonNullable<ProbeCompareLine["measures"]> {
   const without = (board: LegionBoardResponse) => {
     const { computed_at: _computed, telemetry, ...rest } = board;
     const { window: _window, ...kept } = telemetry;
@@ -623,70 +603,29 @@ export function compareLegionBoards(
   return { differ, equal: differ.length === 0 };
 }
 
-function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
-  const query = (base: string, window: DeliveryTimelineResponse["window"]) => {
-    const params = new URLSearchParams(base);
-    params.set("from", window.from);
-    params.set("to", window.to);
-    return params.toString();
-  };
-  switch (view.kind) {
-    case "timeline": {
-      if (!isTimeline(body)) throw new Error("the timeline view's snapshot is not a timeline body");
-      return [
-        read<DeliveryTimelineResponse>(
-          `/api/v1/delivery/timeline?${query(view.query, body.window)}`,
-          (answer) => ({
-            fields: null,
-            prs: compareIds(
-              (body.prs ?? []).map((pr) => pr.id),
-              (answer.prs ?? []).map((pr) => pr.id)
-            ),
-            runs: compareIds(
-              (body.runs ?? []).map((run) => run.id),
-              (answer.runs ?? []).map((run) => run.id)
-            ),
-          })
-        ),
-      ];
-    }
-    case "legion": {
-      if (!isLegionBoard(body)) throw new Error("the legion view's snapshot is not a Legion board");
-      return [
-        read<LegionBoardResponse>(
-          `/api/v1/projects/${encodeURIComponent(view.project)}/legion/board`,
-          (answer) => ({ fields: compareLegionBoards(body, answer), prs: null, runs: null })
-        ),
-      ];
-    }
-    default:
-      throw new Error(`the delivery-live probe drives no ${view.kind} view`);
-  }
-}
-
-async function compareRead(
-  base: URL,
+async function compareBoard(
+  options: Options,
   token: string,
-  route: Read,
-  withinMs: number
+  project: string,
+  held: DeliveryLiveBody
 ): Promise<ProbeCompareLine> {
+  if (!isLegionBoard(held)) throw new Error("the legion view's snapshot is not a Legion board");
+  const route = `/api/v1/projects/${encodeURIComponent(project)}/legion/board`;
   const { response, text } = await readUntilSilent(
-    route.route,
+    route,
     (signal) =>
-      fetch(new URL(route.route, base), {
+      fetch(new URL(route, options.url), {
         headers: { Authorization: `Bearer ${token}` },
         signal,
       }),
-    withinMs
+    options.readWithinMs
   );
   const refused = (code: string, reason: string): ProbeCompareLine => ({
     at: now(),
     equal: false,
     error: { code, message: reason },
-    fields: null,
-    prs: null,
-    route: route.route,
-    runs: null,
+    measures: null,
+    route,
     status: response.status,
     type: "compare",
   });
@@ -705,28 +644,15 @@ async function compareRead(
       "error" in answer && typeof answer.error === "string" ? answer.error : text.slice(0, 200)
     );
   }
-  const checked = route.check(answer);
-  const equal = [checked.prs, checked.runs, checked.fields].every(
-    (part) => part === null || part.equal
-  );
+  const measures = compareLegionBoards(held, answer as LegionBoardResponse);
   return {
     at: now(),
-    equal,
-    ...checked,
-    route: route.route,
+    equal: measures.equal,
+    measures,
+    route,
     status: response.status,
     type: "compare",
   };
-}
-
-async function compare(options: Options, token: string, held: ProbeHeld): Promise<boolean> {
-  let equal = true;
-  for (const route of readsFor(options.view, held.body)) {
-    const line = await compareRead(options.url, token, route, options.readWithinMs);
-    write(line);
-    equal &&= line.equal;
-  }
-  return equal;
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -745,12 +671,14 @@ async function main(argv: readonly string[]): Promise<number> {
     if (options.bodyFile !== undefined) {
       writeFileSync(options.bodyFile, `${JSON.stringify(held)}\n`);
     }
-    if (!options.compare) return 0;
+    if (options.compareProject === undefined) return 0;
     if (held === null) {
       console.error("delivery-live-probe: nothing to compare: no snapshot arrived");
       return 1;
     }
-    return (await compare(options, token, held)) ? 0 : 1;
+    const line = await compareBoard(options, token, options.compareProject, held.body);
+    write(line);
+    return line.equal ? 0 : 1;
   } catch (error) {
     console.error(`delivery-live-probe: ${message(error)}`);
     return 1;

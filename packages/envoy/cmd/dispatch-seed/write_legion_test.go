@@ -163,16 +163,19 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 
 	t.Run("the observations are the daemon's fields", func(t *testing.T) {
 		var claims, phases, slots, trees, waits int
-		states := map[string]bool{}
+		words, turns := map[string]bool{}, map[string]bool{}
 		for _, row := range observed {
 			switch field := row[2].(string); {
 			case len(field) > len(legion.ClaimFieldPrefix) && field[:len(legion.ClaimFieldPrefix)] == legion.ClaimFieldPrefix:
 				claims++
-				var state string
-				if err := json.Unmarshal([]byte(row[3].(string)), &state); err != nil {
+				var word string
+				if err := json.Unmarshal([]byte(row[3].(string)), &word); err != nil {
 					t.Fatalf("a claim observation holds %s: %v", row[3], err)
 				}
-				states[state] = true
+				words[word] = true
+			case len(field) > len(legion.InTurnFieldPrefix) && field[:len(legion.InTurnFieldPrefix)] == legion.InTurnFieldPrefix:
+				claims++
+				turns[row[3].(string)] = true
 			case field == legion.FieldPhase:
 				phases++
 			case field == legion.FieldSlot:
@@ -188,13 +191,16 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			t.Errorf("the worked issues hold %d observations, not the sizes' %d", total, want)
 		}
 		if share := float64(claims) / float64(total); share < 0.92 || share > 0.96 {
-			t.Errorf("%.3f of the issues' observations are claim states, not about 94%%", share)
+			t.Errorf("%.3f of the issues' observations are claim words and turns, not about 94%%", share)
 		}
 		if phases == 0 || slots == 0 || trees != len(worked) || waits == 0 {
 			t.Errorf("the issues hold %d phases, %d slots, %d trees and %d waits; want each, and one tree an issue", phases, slots, trees, waits)
 		}
-		if got := slices.Sorted(maps.Keys(states)); !slices.Equal(got, slices.Sorted(slices.Values(legionClaimStates))) {
-			t.Errorf("the claims take the states %v, not the daemon's %v", got, legionClaimStates)
+		if got := slices.Sorted(maps.Keys(words)); !slices.Equal(got, slices.Sorted(slices.Values(legionClaimWords))) {
+			t.Errorf("the claims take the words %v, not the daemon's %v", got, legionClaimWords)
+		}
+		if got := slices.Sorted(maps.Keys(turns)); !slices.Equal(got, []string{"false", "true"}) {
+			t.Errorf("the claims' turns take %v, want false and true", got)
 		}
 	})
 

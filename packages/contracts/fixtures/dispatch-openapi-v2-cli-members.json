@@ -38,7 +38,7 @@
       ]
     }
   },
-  "GET /api/v2/delivery/timeline": {
+  "GET /api/v2/delivery-rank": {
     "x-cli": {
       "bindings": [
         {

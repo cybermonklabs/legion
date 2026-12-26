@@ -146,7 +146,7 @@ func assertSameTree(t *testing.T, what string, got, want map[string]any) {
 // only what the remaining rows name.
 func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	_, database, deps := newTestServer(t, testServerOptions{})
 	settings := seedNarrowingFixture(t, database)
 	s := directServer(deps)
 	ctx := t.Context()
@@ -172,7 +172,7 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 			label := window
 
 			got := deliveryTimelineCompute(settings, timeline.narrowedTo(settings, narrowedFrom), narrowedFrom, narrowedTo)
-			assertSameTree(t, "timeline "+label, asJSONTree(t, got), asJSONTree(t, getRaw(t, handler, "/api/v1/delivery/timeline?"+window)))
+			assertSameTree(t, "timeline "+label, asJSONTree(t, got), asJSONTree(t, readDeliveryBody(t, database, "timeline", window)))
 		}
 	}
 

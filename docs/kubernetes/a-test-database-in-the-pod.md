@@ -71,6 +71,12 @@ Then:
   The grant reaches that one setting: it makes no superuser, reads no file and runs no program.
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
+- The DSN's role, `legion_test`, is granted `SET` on the parameter `deadlock_timeout` (`grant set on parameter deadlock_timeout`), so a test may set how long its own transaction waits before Postgres checks it for a deadlock, for that transaction alone.
+  The version-count fill's deadlock subtest in `packages/envoy/internal/dispatch/store/version_count_test.go` sets it on both transactions of its deadlock, so that Postgres ends the fill's statement whatever the timing, and the broker's `packages/envoy/internal/cipher/requests/withheld_race_test.go` sets it where its role may.
+  Without it the store subtest fails in the pod alone with `permission denied to set parameter "deadlock_timeout"` (SQLSTATE 42501), and the broker's test keeps the server's `deadlock_timeout`.
+  The grant reaches that one setting, and `ensure` also grants it to a server already running without it, with no restart.
+  The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
+
 - The DSN's role, `legion_test`, is granted `USAGE` on schema `pg_toast` in `template1`, which storetest's databases are made from, so that it may name a TOAST table in them.
   Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end, and a detoast in a counted run takes no fresh lock, which would let a reset of the backend's catalog caches land in that run.
   Without the grant those tests fail in the pod alone, with a message that names the grant, and pass in CI, whose login is a superuser.
@@ -109,6 +115,9 @@ Then:
 
 - `legion-testpg ensure` refuses a DSN that carries a password or names a host that is not loopback, so a wrong deployment line logs a refusal instead of starting a server.
   It does not stop a test from using such a DSN; the shared issue prompt does (`packages/daemon/internal/prompts/roles/pod.md`).
+  It also serves a hostless DSN, `postgres://<user>@/<database>?host=<socket directory>`, on that cluster's own socket directory with no TCP listener.
+  A hostless DSN must name `$LEGION_TESTPG_DIR/sockets` and may set only the `host` and `port` query parameters.
+  The launcher's disk tests use one such cluster per rig; these are separate from the launcher's private Bazel PostgreSQL service.
 
 - The server preloads `pg_textsearch`, and `template1` carries the `vector` and `pg_textsearch` extensions, so every database made from it has both.
   The Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).
@@ -191,7 +200,7 @@ Then:
   A pod whose key is off gets no such flag, and runs as it did before this release.
   Setting the key opens no update round, because the shape a pod records (`legion.dev/pod-shape`) does not hold it:
   a running pod keeps its `emptyDir` until it is replaced, and the pod that replaces it gets the disk.
-  Where the key lands with the image move, the move opens no update round either, because the image is drift that drains: a running pod keeps its `emptyDir` until its idle release, and the issue's next pod gets the disk.
+  Where the key lands with the image move, the move opens no update round either, because the image is drift that drains: a running pod keeps its `emptyDir` until the pod ends, and the issue's next pod gets the disk.
 
 - **Upgrading.**
   This release refuses one operator mount the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at `/var/run/legion/testpg.log` (or `/run/legion/testpg.log`, the same path through the image's link), where role-init now binds the server's log.

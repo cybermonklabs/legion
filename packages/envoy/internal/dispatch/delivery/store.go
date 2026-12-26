@@ -917,6 +917,33 @@ type RunsWithJobs struct {
 	Jobs map[int64][]DeliveryRunJob
 }
 
+func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
+	rows, err := q.Query(ctx, `
+		select `+RunColumns+`
+		from delivery_runs
+		where repo = $1 and kind = $2 and started_at >= $3 and started_at < $4
+			and ($5 = '' or head_branch = $5) and ($6 = '' or event = $6)
+		order by started_at, run_id
+		limit $7
+	`, repo, string(kind), from, to, branch, event, maxRunsPerWindow)
+	if err != nil {
+		return nil, err
+	}
+	return collectRuns(rows)
+}
+
+func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
+	runs, err := listRunsStartedIn(ctx, q, repo, kind, branch, event, from, to)
+	if err != nil {
+		return RunsWithJobs{}, err
+	}
+	byRun, err := ListRunJobsForRuns(ctx, q, repo, runIDsOf(runs), names)
+	if err != nil {
+		return RunsWithJobs{}, err
+	}
+	return RunsWithJobs{Runs: runs, Jobs: byRun}, nil
+}
+
 const maxPullRequestsPerWindow = 50_000
 
 func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
