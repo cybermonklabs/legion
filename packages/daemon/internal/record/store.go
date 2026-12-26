@@ -97,7 +97,7 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 }
 
 var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
-	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
+	`coalesce(merge_number, 0), coalesce(merge_head, ''), merge_head_confirmed, coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
@@ -281,7 +281,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt,
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
-		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
+		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.HeadConfirmed, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo,
 		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,

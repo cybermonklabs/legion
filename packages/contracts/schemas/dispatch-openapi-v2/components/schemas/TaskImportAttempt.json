@@ -41,6 +41,9 @@
     "plan_version": {
       "type": "integer"
     },
+    "prepared_placement": {
+      "$ref": "#/components/schemas/Placement"
+    },
     "previous_attempt": {
       "type": "string"
     },

@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestOutsideTaskSourceEventsUseTheExistingIssueWorker(t *testing.T) {
@@ -287,8 +290,10 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 	})
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	applied := make(chan dispatch.WorkflowSnapshot, 4)
+	records, log := record.NewStore(), quietLogger()
 	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, dispatch: client, dispatchProject: r.cfg.Project,
-		projectID: r.project, log: quietLogger(), now: time.Now, life: t.Context()}
+		projectID: r.project, log: log, now: time.Now, life: t.Context(),
+		engine: workflow.New(records, engineConfig(r.cfg, "", nil), log, workflowtest.Core)}
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		select {
 		case applied <- snapshot:

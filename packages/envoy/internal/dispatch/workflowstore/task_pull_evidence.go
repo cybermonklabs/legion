@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,8 +36,10 @@ const taskPullRepositoryJoins = `
 // TaskPullHead holds the current recorded head and whether its repository was verified at that revision.
 type TaskPullHead struct {
 	Repository, Head, Branch, Issue, Author string
+	State                                   string
 	EventAt, FactsAt                        *time.Time
 	InRepository                            *bool
+	AttributionComplete, Ambiguous          bool
 }
 
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
@@ -46,11 +49,15 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+taskPullRepositoryProof+`,
 		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
 		         where lower(d.repo) = lower(h.repo) and d.number = h.number
-		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), '')
+		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
+		       h.state, h.attribution_complete,
+		       exists (select from pull_request_heads other
+		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo)
 		from pull_request_heads h`+taskPullRepositoryJoins+`
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
-		repository, number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue, &current.EventAt, &current.FactsAt, &current.InRepository, &current.Author)
+		strings.ToLower(repository), number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue,
+		&current.EventAt, &current.FactsAt, &current.InRepository, &current.Author, &current.State, &current.AttributionComplete, &current.Ambiguous)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -183,7 +190,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	for rows.Next() {
 		var p TaskPull
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts); err != nil {
+			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts); err != nil {
 			return err
 		}
 		w.PullRequests = append(w.PullRequests, p)
@@ -216,7 +223,15 @@ const taskPullEvidenceQuery = `
 	       array(select c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha
-	               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha))
+	               and not c.joined_withdrawn
+	               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha)),
+	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
+	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
+	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
+	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
+	               and not c.joined_withdrawn and c.landed_sha = h.merge_commit_sha)
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
@@ -225,6 +240,15 @@ const taskPullEvidenceQuery = `
 	left join merge_window_repositories r on r.repo = lower(h.repo)
 	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
 	order by h.repo, h.number`
+
+func (p *TaskPull) HasJoinedApproval(receipt string) bool {
+	return p != nil && slices.Contains(p.joinedReceipts, receipt)
+}
+
+func (p *TaskPull) JoinedDeliveryOwed(receipt *report.Receipt) bool {
+	return p != nil && p.Protected && receipt != nil &&
+		p.HasJoinedApproval(receipt.ID) && !slices.Contains(p.landedReceipts, receipt.ID)
+}
 
 func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer) error {
 	return readTaskRows(ctx, q, w.Issue, `
