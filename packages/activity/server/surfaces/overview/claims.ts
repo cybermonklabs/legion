@@ -264,7 +264,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       .join(" ") || null;
   const notPlaced =
     sources.productionNotKnown && sources.productionNotKnown.merges > 0
-      ? `${count(sources.productionNotKnown.merges)} merges are not known: ${sources.productionNotKnown.reasons
+      ? `Production is answered for the merges of this selection, not read for the rest, so it is not a count for a whole repository. ${count(sources.productionNotKnown.merges)} of this selection's merges are not known: ${sources.productionNotKnown.reasons
           .map((entry) => `${entry.reason} (${count(entry.merges)})`)
           .join("; ")}.`
       : null;
@@ -328,12 +328,10 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       pullLists,
       unknownPulls,
     ]),
-    production: figure(
-      `${pullRequests} and deploy records`,
-      [pulls, deploys],
-      noIssues ?? missing(pulls, pullData) ?? missing(deploys, productionData),
-      [pullLists, productionData, notPlaced]
-    ),
+    production: figure("deploy records", [deploys], noIssues ?? missing(deploys, productionData), [
+      productionData,
+      notPlaced,
+    ]),
     finished: pageRecords,
     records: pageRecords,
     checkpoint: figure(

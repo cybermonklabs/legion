@@ -186,6 +186,7 @@ test("S3+S4 behind: every check-in and work figure is partial with the older dat
       hosts: iso(to),
       agentHours: iso(to),
       merged: iso(to),
+      production: iso(to),
       openPulls: iso(to),
       doneThrough: iso(to),
       notMergedThrough: iso(to),
