@@ -234,11 +234,11 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		}
 	}
 	const (
-		issue = "ACME-1"
+		issue       = "ACME-1"
 		bare        = "ACME-2"
 		secretIssue = "ACME-3"
-		missing   = "00000000-0000-4000-8000-0000000000ff"
-		malformed = "not-a-uuid"
+		missing     = "00000000-0000-4000-8000-0000000000ff"
+		malformed   = "not-a-uuid"
 	)
 	createReferenceProject(t, tx, "ACME")
 	createReferenceIssue(t, tx, issue, "ACME")
@@ -337,7 +337,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	shapes := []struct {
 		name string
 		Target
-		scope string
+		scope    string
 		reserved bool
 	}{
 		{"the spec's version", Target{"artifact", spec}, spec, false},
@@ -601,8 +601,8 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		return held
 	}
 	readers := []struct {
-		name string
-		who  model.Actor
+		name   string
+		who    model.Actor
 		author bool
 	}{
 		{"the author", privateAuthor, true},
