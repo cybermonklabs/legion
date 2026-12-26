@@ -498,6 +498,7 @@ _LONG_CASES = [
 
 _LONG_CASE_CPU = {
     "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt": "cpu:2",
+    "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations": "cpu:4",
 }
 
 # keep

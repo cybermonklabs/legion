@@ -1579,8 +1579,13 @@ func (h *resolutionHold) classified(_ context.Context, sid, cid string, _ uint64
 	}
 }
 
-// during arms h for c on proxy, sends, and then sends on what h held back.
+// during arms h for c on proxy, sends, and then sends on what h held back. It fails the test where
+// proxy is nil: h would hold nothing back, and the send would pass as one under the hold.
 func (h *resolutionHold) during(proxy *testnats.Proxy, c *contextClient, send func() (*native.ContextCommitAnswer, *native.ContextRefusal)) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+	c.t.Helper()
+	if proxy == nil {
+		c.t.Fatal("a resolution hold needs its replica's pinned proxy")
+	}
 	h.mu.Lock()
 	h.proxy, h.sid, h.cid = proxy, c.sid, c.ctx
 	h.mu.Unlock()
