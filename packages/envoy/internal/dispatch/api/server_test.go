@@ -305,6 +305,8 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
+var testServerPeople = []string{"alice", "bob"}
+
 func seedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
@@ -432,7 +434,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
-	seedPeople(t, database, "alice", "bob")
+	seedPeople(t, database, testServerPeople...)
 	var people identity.Identity = headerIdentity(database)
 	if options.identity != nil {
 		people = options.identity

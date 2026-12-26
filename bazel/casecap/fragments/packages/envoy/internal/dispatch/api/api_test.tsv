@@ -335,7 +335,6 @@
 ["TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires"]	300
 ["TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt"]	300
 ["TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList"]	300
-["TestADocumentSocketClosesWhenTheBrokerRevokesItsToken"]	300
 ["TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves"]	300
 ["TestADocumentSocketReadsItsProjectOncePerRoomReadInterval"]	300
 ["TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser"]	300

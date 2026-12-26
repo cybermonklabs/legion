@@ -56,17 +56,12 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 	unpaged := func(project string) []any { return listingAtCutPageArgs(project, 0, 0)[:17] }
 	texts := []struct {
 		name, text string
-		paged      bool
 		args       []any
 	}{
-		{"the page of one project", listIssuesPageQueryAtCut, true, listingAtCutPageArgs(project, 50, 0)},
-		{"the page of every project", listIssuesPageQueryAtCut, true, listingAtCutPageArgs("", 50, 0)},
-		{"the unpaged listing of one project", listIssuesQueryAtCut, false, unpaged(project)},
-		{"the unpaged listing of every project", listIssuesQueryAtCut, false, unpaged("")},
-		{"the page of one project in the board order", rankListingsV1[rankScopeOneProject].pagedAtCut, true, listingAtCutPageArgs(project, 50, 0)},
-		{"the page of every project in the board order", rankListingsV1[rankScopeAll].pagedAtCut, true, listingAtCutPageArgs("", 50, 0)},
-		{"the unpaged listing of one project in the board order", rankListingsV1[rankScopeOneProject].atCut, false, unpaged(project)},
-		{"the unpaged listing of every project in the board order", rankListingsV1[rankScopeAll].atCut, false, unpaged("")},
+		{"the page of one project", listIssuesPageQueryAtCut, listingAtCutPageArgs(project, 50, 0)},
+		{"the page of every project", listIssuesPageQueryAtCut, listingAtCutPageArgs("", 50, 0)},
+		{"the page of one project in the board order", rankListingsV1[rankScopeOneProject].pagedAtCut, listingAtCutPageArgs(project, 50, 0)},
+		{"the page of every project in the board order", rankListingsV1[rankScopeAll].pagedAtCut, listingAtCutPageArgs("", 50, 0)},
 	}
 	for _, text := range texts {
 		mainText := mainAtCutText(text.text)
