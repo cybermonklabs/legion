@@ -340,12 +340,13 @@ A PATCH that moves an issue's rank reads the caller's viewer (`viewerAt` in `wri
 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
 A take sent on its own, including a standalone try or a statement that embeds a take, is timed by the client, from its send to its answer.
+A polled try (`PollTry`) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included (`store.pollSessionKey`).
 A select that embeds a try of `backlink-counts-ask` for each of its rows times, holds and records the key of each ask it answers.
 Each such select, the recount's and the fill's (`refs/kept_counts_worker.go`), applies its try after its other conditions, so it holds only the keys of the rows it answers.
 In each, the try is the only condition of an outer select over a subquery that holds the other conditions, and the subquery's `limit` (the recount's) or `offset 0` (the fill's) keeps Postgres from pulling the subquery up or moving the try down into it.
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
-A take in a batch, including a queued try, is timed on the server's clock instead (`Batch.Send`); every take that waits goes through a batch.
+A take in a batch, including a queued try, is timed on the server's clock instead (`Batch.Send`); every take that waits and that no statement embeds goes through a batch.
 Each part of a batch that holds a take starts with `select clock_timestamp()`, the server's time T0, against S, the client's clock at the start of the write carrying that statement, and a server time T is the client time S + (T - T0).
 S comes from the write clock that `TraceConn` installs with the tracer (`TracePool` through it), never from the time pgx was handed the part.
 The opening query's `pgx.QueryRewriter` arms the clock for this part after any deallocation round trip, without changing its SQL or server arguments, even on a connection without the tracer.
