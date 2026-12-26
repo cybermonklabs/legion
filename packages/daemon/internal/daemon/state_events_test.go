@@ -785,8 +785,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 				r.mirror(t, second, "todo")
 			},
 			change: func(t *testing.T, r *admissionStateRig) {
-				r.apply(t, "dispatch", "rank", intake.DispatchIssue{Key: second, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-					Status: "todo", Title: second, Rank: "0", HandedOver: true})
+				r.apply(t, "dispatch", "rank", intake.RankOrder{Project: "LEGION", Seq: 2, Revision: 1, Keys: []string{second, first}})
 			},
 		},
 		{

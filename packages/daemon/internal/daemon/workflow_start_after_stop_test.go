@@ -320,7 +320,8 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		stored, eventID := events.storeNext(map[string]any{
 			"issue_key": root, "seq": startedAgainSeq + 1, "type": "issue.updated", "notify": true,
 			"payload": map[string]any{"key": root, "status": "todo", "title": root, "rank": root,
-				"parent": nil, "labels": []string{dispatch.LegionLabel}, "resolved_repo": startedAgainRepo},
+				"parent": nil, "labels": []string{dispatch.LegionLabel}, "resolved_repo": startedAgainRepo,
+				"unmet_blockers": []string{}, "eligible": true},
 		})
 		js := workflowJetStream(t, cfg.NatsURLs[0])
 		publishDaemonGrantEnvelope(t, js, "notifications.dispatch.issue."+cfg.Project+"."+root+".issue.updated",

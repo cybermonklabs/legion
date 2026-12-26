@@ -126,7 +126,7 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
+	applyFact(r.t, r.pool, "test", id, reportedByDispatch(fact), r.handlers...)
 }
 
 func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
@@ -136,11 +136,23 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 
 func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.t.Helper()
+	if issue.Eligible == nil {
+		issue.Eligible = new(len(issue.BlockedBy) == 0)
+	}
 	r.dispatch.issue = issue
 	event := intake.OwnStatusWrite(issue, "", "")
 	fact := intake.ObservedIssue(issue)
 	fact.Delivered = &event
 	r.apply(id, fact)
+}
+
+func reportedByDispatch(fact intake.Fact) intake.Fact {
+	issue, isIssue := fact.(intake.DispatchIssue)
+	if !isIssue || issue.Eligible != nil {
+		return fact
+	}
+	issue.Eligible = new(true)
+	return issue
 }
 
 func (r *childArchitectRig) drain() {
@@ -292,6 +304,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		}
 		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
 			Title: doorBlocker, Rank: "Z"})
+		rig.apply("child-eligible", intake.DispatchEligibility{Key: doorChild, Seq: 4, Eligible: true})
 		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
 			t.Fatalf("the child stands at %s once %s is done, want planning", got.Phase, doorBlocker)
 		}

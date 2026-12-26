@@ -157,12 +157,30 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 		return nil
 	})
 	var keyed int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'api' and event_id like $1`,
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'api'
+		and (event_id like $1 or event_id like 'run-report:%')`,
 		"handoff:"+r.key+":%:implementing:a:0:%").Scan(&keyed); err != nil {
 		t.Fatal(err)
 	}
 	if keyed != 1 {
-		return fmt.Errorf("the record holds %d completions of %s's implementing keyed with task a and pass 0, want 1", keyed, r.key)
+		rows, err := r.st.Pool().Query(context.Background(), `select event_id from processed_events
+			where source = 'api' order by event_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var wrote []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			wrote = append(wrote, id)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Errorf("the record holds %d completions of %s's implementing, keyed handoff:…:implementing:a:0 or forwarded to Dispatch as a run-report, want exactly one: the restart keeps the step's report binding and must neither lose nor repeat its completion; the api keyed %v", keyed, r.key, wrote)
 	}
 	return nil
 }
@@ -626,7 +644,7 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 			r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}),
 				issues, config.Project{DefaultSteps: steps})
 			if held {
-				r.restartWith(func() { r.cfg.AdmissionCap = 1 })
+				r.restartWith(func() { r.cfg.AdmissionCap = 2 })
 				r.waitBoots(2)
 			}
 			r.givePlan("implementer", "reviewer")
@@ -908,9 +926,11 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 	}
 	var holders []string
 	if held {
-		holders = []string{r.issues[1].key}
-		if got := slots(); r.cfg.AdmissionCap != 1 || !reflect.DeepEqual(got, holders) {
-			t.Fatalf("held-capacity setup: cap %d, slots %v, want cap 1 full with %v", r.cfg.AdmissionCap, got, holders)
+		holders = []string{r.key, r.issues[1].key}
+		slices.Sort(holders)
+		if got := slots(); r.cfg.AdmissionCap != 2 || !reflect.DeepEqual(got, holders) {
+			t.Fatalf("held-capacity setup: cap %d, slots %v, want cap 2 full with %v: the root keeps its slot while it awaits its children, so the cap the child waits on is the root's and the sibling's",
+				r.cfg.AdmissionCap, got, holders)
 		}
 	}
 	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)

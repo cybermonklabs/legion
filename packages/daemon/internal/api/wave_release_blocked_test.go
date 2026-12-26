@@ -355,7 +355,7 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 
 	response, _ := releaseWave(t, h, architect, alreadyTodo, unreleased)
 
-	want := WaveReleaseResponse{Released: []string{alreadyTodo, unreleased}, Started: []string{unreleased}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{alreadyTodo, unreleased}, Started: []string{alreadyTodo, unreleased}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}

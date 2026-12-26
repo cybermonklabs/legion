@@ -344,8 +344,9 @@ func (r *p0StartLive) inheritedP0WaitsAtTheConfiguredBound() {
 	if line.Place != 1 || priorityText(issue.ResolvedPriority) != "P0" {
 		t.Fatalf("%s is place %d in the line at %s, want place 1 at P0", r.inherited, line.Place, priorityText(issue.ResolvedPriority))
 	}
-	if from := "the priority of " + p0StartAncestor; !strings.Contains(line.Reason, from) {
-		t.Fatalf("%s's waitingLine reason %q, want it to name %q, where Dispatch's priority_from says its P0 comes from", r.inherited, line.Reason, from)
+	if order := "in Dispatch's delivery rank"; !strings.Contains(line.Reason, order) {
+		t.Fatalf("%s's waitingLine reason %q, want it to name %q: the line is ordered by Dispatch's committed order and an issue's priority has no part in it (R48)",
+			r.inherited, line.Reason, order)
 	}
 	r.logged(p0HoldLine, r.inherited, map[string]any{"p0_bound": p0StartBound, "p0_holders": 1, "other_holders": 1, "cap": p0StartCap})
 	r.requireStarts(r.explicit)

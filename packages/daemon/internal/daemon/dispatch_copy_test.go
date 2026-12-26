@@ -51,11 +51,13 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 
 		assertLabelsAndRank(t, pool, key, labels, rank, 5)
 	})
-	t.Run("the turn's re-read of one issue", func(t *testing.T) {
+	t.Run("the turn's re-read of a started parent's open child", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{key: boardIssue(key, "in_progress", 7, labels, rank)}}, 1)
-		seedWaitingRoot(t, pool, "CAPTURE-1", "A")
-		seedTickMirror(t, pool, "CAPTURE-1", "todo", 1, key)
+		w := copyRuntime(t, pool, &copyBoard{listing: []map[string]any{
+			boardSummary(startedParent, "in_progress", 1, []string{"legion"}, "A"),
+			childOf(boardSummary(key, "in_progress", 7, labels, rank), startedParent),
+		}}, 1)
+		seedStartedParent(t, pool, startedParent)
 		seedTickMirror(t, pool, key, "todo", 1)
 
 		w.applyControllerTick(context.Background(), time.Now())
@@ -133,12 +135,13 @@ func TestEachReadingKindWritesDispatchsEligibility(t *testing.T) {
 	})
 	t.Run("the turn's re-read", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{
-			blocker: boardIssue(blocker, "in_progress", 7, []string{"legion"}, "B", other),
+		w := copyRuntime(t, pool, &copyBoard{listing: []map[string]any{
+			boardSummary(startedParent, "in_progress", 1, []string{"legion"}, "A"),
+			childOf(boardSummary(blocker, "in_progress", 7, []string{"legion"}, "B", other), startedParent),
 		}}, 1)
+		seedStartedParent(t, pool, startedParent)
 		seedWaitingRoot(t, pool, waiter, "A")
 		seedTickMirror(t, pool, waiter, "todo", 1, blocker)
-		seedWaitingRoot(t, pool, blocker, "B")
 		seedTickMirror(t, pool, blocker, "todo", 1)
 
 		w.applyControllerTick(context.Background(), time.Now())
@@ -148,9 +151,9 @@ func TestEachReadingKindWritesDispatchsEligibility(t *testing.T) {
 			t.Fatalf("the copy holds %s %q at %d eligible %v at %d, want the turn's reading: in_progress and not eligible while %s is open, both at 7",
 				blocker, got.status, got.statusSeq, got.eligible, got.eligibleSeq, other)
 		}
-		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
-			t.Fatalf("slots = %v, want none: %s waits on %s, in progress, and %s on %s, of which the copy holds no row",
-				slotted, waiter, blocker, blocker, other)
+		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{startedParent}) {
+			t.Fatalf("slots = %v, want %s's alone: %s waits on %s, in progress, and %s on %s, of which the copy holds no row",
+				slotted, startedParent, waiter, blocker, blocker, other)
 		}
 	})
 	t.Run("the release's read", func(t *testing.T) {
@@ -177,8 +180,9 @@ func TestEachReadingKindWritesDispatchsEligibility(t *testing.T) {
 		if got := recordedPhase(t, w, tree); got != phase.AwaitingChildren {
 			t.Fatalf("%s after the adoption = %s, want awaiting_children: %s is its open child", tree, got, waiter)
 		}
-		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
-			t.Fatalf("slots = %v, want none: %s waits on %s, which is in progress, and %s holds no slot in awaiting_children", slotted, waiter, blocker, tree)
+		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{tree}) {
+			t.Fatalf("slots = %v, want %s's alone: %s waits on %s, which is in progress, and %s keeps its slot through the wait on its open child",
+				slotted, tree, waiter, blocker, tree)
 		}
 	})
 }
@@ -297,6 +301,11 @@ func boardIssue(key, status string, seq int64, labels []string, rank string, unm
 	issue := boardSummary(key, status, seq, labels, rank, unmet...)
 	issue["project"] = "CAPTURE"
 	return issue
+}
+
+func childOf(summary map[string]any, parent string) map[string]any {
+	summary["parent"] = parent
+	return summary
 }
 
 type eventEdit struct{ from, to string }
