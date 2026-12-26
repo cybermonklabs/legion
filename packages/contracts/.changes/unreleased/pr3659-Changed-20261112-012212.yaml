@@ -18,6 +18,5 @@ body: |-
   plugin sends, one record per route and contract from contract 193 on. Under the state's
   `settings`, the records hold only the keys a plugin's reader types, which `answers.json` names
   on the state's row with the contracts that type each, so a new `legion.yaml` key is no contract
-  change. A value refuses a reader as a key does, so the daemon serves a value down to a caller
-  whose contract does not admit it: a caller below contract 68 reads an `awaiting_person` root's
-  `waitingOn` without `answeredAt` and `answeredBy` where a person declined to answer the wait.
+  change. A strict reader refuses a value it does not know, so the daemon omits such values or
+  uses an older value the caller's contract admits.

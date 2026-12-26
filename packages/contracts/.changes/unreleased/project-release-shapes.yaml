@@ -3,7 +3,7 @@ body: |-
   The project-release contract adds `LegionProjectReleaseRequest` and
   `LegionProjectReleaseResponse` in `legion-api.ts` for `POST` and `GET /legion/v1/operator/project/release`.
   The state can include `projectRelease`, the project's newest release. The daemon omits it for
-  callers below the entry's contract, including pods whose claims place them below contract 193.
+  callers that state a contract below the entry's number.
   No plugin code reads the release, so every field of it is optional to the reader. Its
   `outcome`, `endedBy` and a stopped claim's `ended` are enums of the words the daemon writes,
   `LEGION_RELEASE_OUTCOMES`, `LEGION_PROJECT_RELEASE_ENDERS` and `LEGION_RELEASED_CLAIM_ENDS`, each

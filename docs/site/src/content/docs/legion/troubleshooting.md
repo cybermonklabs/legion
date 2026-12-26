@@ -438,10 +438,7 @@ starts from, the newest merge of the run in the issue's own repository: an answe
 `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
-`triage`). The daemon serves
-`why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and
-the rest of the line's own members; from an older daemon, or an older pod, read the list that
-follows.
+`triage`). For a daemon release older than contract 85, use the fallback list below.
 
 If `why` names a blocker, check its status in Dispatch.
 By default the issue waits for the blocker to reach `done`.
