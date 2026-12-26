@@ -715,11 +715,12 @@ func nextComparableCheckFixture(t *testing.T, store *telemetrytest.Store) (*time
 	result("TL-51", "16:20", "ses_g", "tester", "unit", "h3")
 	private := result("NEXTPRIV-9", "17:00", "ses_h", "tester", "private", "h3")
 	public := result("TL-51", "17:30", "ses_h", "tester", "unit", "h3")
-	return f, nextComparableCheckIDs{b: b, c: c, tied: min(d1, d2), private: private, public: public}
+	return f, nextComparableCheckIDs{b: b, c: c, tied: [2]string{min(d1, d2), max(d1, d2)}, private: private, public: public}
 }
 
 type nextComparableCheckIDs struct {
-	b, c, tied      string
+	b, c            string
+	tied            [2]string
 	private, public string
 }
 
@@ -768,16 +769,19 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 		exec("GRANT SELECT ON " + controlView + " TO " + login.User)
 		return store.Query(t, login, strings.Replace(query, "%s", controlView, 1))
 	}
+	// Without the ambiguity rule B links one of its two tied successors; which one is the order the
+	// view sorts equal times in, so either passes.
 	for _, control := range []struct {
-		name, what, from, to, want string
+		name, what, from, to string
+		want                 []string
 	}{
 		{"any_head", "takes any head as comparable", "(c.check_issue, c.check, c.commit",
-			"(c.check_issue, c.check, ''", rows("linked\t"+ids.c+"\t12:10", ambiguous, privateLink)},
+			"(c.check_issue, c.check, ''", []string{rows("linked\t"+ids.c+"\t12:10", ambiguous, privateLink)}},
 		{"no_ambiguity", "has no ambiguity", "length(cs) > 1 AND cs[2].at = cs[1].at", "0",
-			rows("linked\t"+ids.tied+"\t13:00", none, privateLink)},
+			[]string{rows("linked\t"+ids.tied[0]+"\t13:00", none, privateLink), rows("linked\t"+ids.tied[1]+"\t13:00", none, privateLink)}},
 	} {
-		if got := readControl("stage_visits", control.name, control.from, control.to, telemetrytest.DispatchReader); got != control.want {
-			t.Errorf("control: events.stage_visits that %s gives:\n got %s\nwant %s", control.what, got, control.want)
+		if got := readControl("stage_visits", control.name, control.from, control.to, telemetrytest.DispatchReader); !slices.Contains(control.want, got) {
+			t.Errorf("control: events.stage_visits that %s gives:\n got %s\nwant one of %s", control.what, got, strings.Join(control.want, "\nor\n"))
 		}
 	}
 	got := readControl("stage_visits_public", "private_successor", "has(public_keys, splitByChar('-', c.check_issue)[1])", "1", telemetrytest.Reader)
