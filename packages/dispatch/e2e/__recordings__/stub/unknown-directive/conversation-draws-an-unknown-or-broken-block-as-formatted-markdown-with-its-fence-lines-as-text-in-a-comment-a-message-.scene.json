@@ -6,7 +6,7 @@
         "A heading",
         "Body text"
       ],
-      "turn": "ask:96eb7293-0f80-4d7e-9673-5788ca37bf43"
+      "turn": "ask:67c2b429-45a6-422e-8975-af53a2016b76"
     },
     {
       "lines": [
@@ -16,17 +16,17 @@
         ":::note",
         "A note line"
       ],
-      "turn": "message:d1be0fd4-8b40-4349-9d5d-1957bab18613"
+      "turn": "message:c23cc81f-0aac-411e-9418-c4ec0236de81"
     }
   ],
   "container": {
-    "ask": "74d09f3b-239b-43e1-b0f2-081adac2c1ab",
-    "comment": "1c56b348-018a-4b62-8ec5-856e979cb313",
-    "message": "5b560ad9-4feb-45b4-b68d-50144d8cebb9"
+    "ask": "4e31824a-bf74-4edc-885e-2995538bdc8b",
+    "comment": "a793a2a1-756d-40d9-b61b-935621ece969",
+    "message": "d563f324-3852-43c7-a6af-ca5531531e8e"
   },
   "issue": "CORE-1",
   "stored": [
-    "93157c5a-e778-43e0-89c7-e2c48800b0bb",
-    "8dbbe70a-d5e1-43b2-af9b-d619edde24cb"
+    "557996e0-0ba8-4769-bde2-993780ec9deb",
+    "6eb60b77-ea1b-4196-86e2-4d8a8b22ffc2"
   ]
 }

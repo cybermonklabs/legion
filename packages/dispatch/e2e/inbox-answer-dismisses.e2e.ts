@@ -3,7 +3,7 @@
  *  their own reply, and lists a dismissed thread again, unread, after someone else writes. The
  *  page re-reads those writes and moves focus after its held Send completes. */
 import { inboxThreadRow } from "@legion/contracts";
-import type { InboxRow, MyRepliesResponse } from "../web/src/api/types";
+import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -39,6 +39,7 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { inboxAnswerAsks, inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { spendPageClock } from "./round-trips";
@@ -105,13 +106,7 @@ function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
     asking = true;
   }, read.reject);
   const listen = (request: Request) => {
-    const url = new URL(request.url());
-    if (
-      asking &&
-      request.method() === "GET" &&
-      url.pathname === "/api/v1/me/replies" &&
-      url.searchParams.get("state") === "inbox"
-    ) {
+    if (asking && request.method() === "GET" && inboxRead(new URL(request.url()))) {
       void request
         .response()
         .then((response) => response?.finished())
@@ -475,12 +470,12 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     const withoutAsk = page.waitForResponse(async (response) => {
       if (
         response.request().method() !== "GET" ||
-        new URL(response.url()).pathname !== "/api/v1/inbox" ||
+        !inboxRead(new URL(response.url())) ||
         !response.ok()
       ) {
         return false;
       }
-      return !((await response.json()) as InboxRow[]).some((row) => row.id === first);
+      return !inboxAnswerAsks(await response.json()).some((row) => row.id === first);
     });
     await page.keyboard.press("Enter");
     await expectHeldWithTheFocus(page, send, "the answer's Send");

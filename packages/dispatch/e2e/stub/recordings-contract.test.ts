@@ -182,10 +182,16 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
 
 const demandedPairs: TreePair[] = [];
 
+const demandedV2Pairs: TreePair[] = [];
+
 const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 for (const contract of contracts) {
-  const demanded = demandingTrees(contract.document, "", contract === v1 ? demandedPairs : []);
+  const demanded = demandingTrees(
+    contract.document,
+    "",
+    contract === v1 ? demandedPairs : demandedV2Pairs
+  );
   withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
   ajv.addSchema({ $id: contract.id, ...contract.document });
 }
@@ -656,6 +662,12 @@ describe("every committed recording answers what the generated contract declares
       ],
       ["a check state's reason word", changed, "payload.reason", true],
       [
+        "an empty check state reason",
+        { ...changed, payload: { reason: "" } },
+        "payload.reason",
+        true,
+      ],
+      [
         "a check state's written reason",
         { ...changed, payload: { reason: "the runner lost its disk" } },
         "payload.reason",
@@ -664,6 +676,12 @@ describe("every committed recording answers what the generated contract declares
       [
         "a check state word on a claim",
         { ...changed, type: "issue.claimed" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a comment",
+        { ...changed, type: "comment.created" },
         "payload.reason",
         false,
       ],
@@ -841,6 +859,7 @@ describe("every committed recording answers the display tree of every stored tex
     expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
       ...TREE_PAIRS,
     ]);
+    expect(demandedV2Pairs.length, "the pairs the v2 document declares").toBeGreaterThan(0);
   });
 
   test("every condition on a demand names a pair the contract declares", () => {

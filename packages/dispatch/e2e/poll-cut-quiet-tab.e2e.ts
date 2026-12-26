@@ -24,15 +24,15 @@ import {
   CREDENTIALS,
   describeReads,
   INBOX,
+  INBOX_COUNT,
   pageNow,
   recordWireReads,
   STATES,
   someAnswers,
-  WAITING_COUNT,
   type WireReads,
 } from "./wire-reads";
 
-const RECORDED = [AGENTS, STATES, INBOX, CREDENTIALS, WAITING_COUNT];
+const RECORDED = [AGENTS, STATES, INBOX, CREDENTIALS, INBOX_COUNT];
 const POLL_MS = 15_000;
 const WAIT_MS = 60_000;
 const HIDDEN_MS = 31_000;
@@ -154,7 +154,7 @@ test("a quiet issue page receives no body: every agents, credential and count re
     await setHidden(page, false);
     await expect
       .poll(() =>
-        Math.min(agentsAnswers(reads, shown).length, reads.answers(WAITING_COUNT, shown).length)
+        Math.min(agentsAnswers(reads, shown).length, reads.answers(INBOX_COUNT, shown).length)
       )
       .toBeGreaterThan(0)
       .catch(() => undefined);
@@ -199,7 +199,7 @@ test("a quiet issue page receives no body: every agents, credential and count re
       "the answers after the first load that are not a 304 of under 1 KB"
     ).toBe("none");
     someAnswers(agentsAnswers(reads, shown), "the agents reads the show started");
-    someAnswers(reads.answers(WAITING_COUNT, shown), "the count read the show started");
+    someAnswers(reads.answers(INBOX_COUNT, shown), "the count read the show started");
   } finally {
     await alice.close();
   }

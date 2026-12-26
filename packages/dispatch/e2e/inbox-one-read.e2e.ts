@@ -1,0 +1,352 @@
+/** @stack real the server decides what the one Inbox read answers for each waiting_on and what
+ *  its counts are; the rows' requests are counted off the browser's own network */
+
+import { setLiveSessions } from "./agents";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  getInbox,
+  patchIssue,
+  requestApproval,
+} from "./api";
+import { decisionBlock } from "./inbox-reading-pane";
+import {
+  agentRowId,
+  asSession,
+  holdReadMarks,
+  replyRowId,
+  seedAgentThread,
+  seedAskThread,
+  seedCommentThread,
+  sidebarInbox,
+  THREAD_SESSION,
+} from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
+import { sql } from "./psql";
+import { expect, type Page, test } from "./test";
+import { expectLoadSettled, watchTraffic } from "./traffic";
+import { asUser } from "./users";
+
+const REPLACED = [
+  /\/api\/v1\/inbox(\?|$)/,
+  /\/api\/v1\/me\/replies\?(.*&)?state=inbox(&|$)/,
+  /\/api\/v1\/me\/replies\?(.*&)?limit=1(&|$)/,
+  /\/me\/asks\/waiting-count/,
+];
+const ONE_READ = /\/api\/v2\/me\/inbox(\?|$)/;
+
+const SHELL_POLLS = [/^\/api\/v1\/agents\/states(\?|$)/, /^\/api\/v1\/credential-requests(\?|$)/];
+
+interface Seeded {
+  readonly question: string;
+  readonly questionReply: string;
+  readonly decision: string;
+  readonly approval: string;
+  readonly bobs: string;
+  readonly carols: string;
+  readonly answeredThread: string;
+  readonly closedThread: string;
+  readonly mention: string;
+  readonly agent: string;
+  readonly otherIssue: string;
+}
+
+async function seed(): Promise<Seeded> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
+  const hers = await createIssue({ project: "CORE", title: "Alice's rollout" }, { login: "alice" });
+  const question = await createAsk(hers.key, { question: "Which rollout flag?" }, asSession());
+  const questionReply = "The flag the canary used last week.";
+  await createComment(hers.key, { ask_id: question.id, body: questionReply }, asSession());
+  const blocked = await createIssue(
+    {
+      project: "CORE",
+      spec: [
+        "# Order",
+        "",
+        ...decisionBlock("order-one", "Which service moves first?", ["Ledger", "Mirror"]),
+      ].join("\n"),
+      title: "Rollout order",
+    },
+    { login: "alice" }
+  );
+  const runbook = await createIssue(
+    { project: "CORE", spec: "# Runbook\n\nThe draft.\n", title: "Runbook" },
+    { login: "alice" }
+  );
+  const approval = await requestApproval(
+    runbook.primary_artifact_id,
+    { summary: "The draft." },
+    asSession()
+  );
+  const his = await createIssue({ project: "CORE", title: "Bob's migration" }, { login: "bob" });
+  const bobs = await createAsk(his.key, { question: "Drop the legacy column?" }, asSession());
+  const theirs = await createIssue({ project: "CORE", title: "Carol's audit" }, { login: "carol" });
+  const carols = await createAsk(theirs.key, { question: "Keep the audit log?" }, asSession());
+  const answeredThread = await seedAskThread(hers.key, "Ship on Friday?", "Shipped.");
+  const closing = await createIssue({ project: "CORE", title: "Clock fix" }, { login: "alice" });
+  const closedThread = await seedCommentThread(closing.key, "Fix the clock test.", "On it.");
+  await patchIssue(closing.key, { status: "done" });
+  await createComment(closing.key, { body: "Green now.", reply_to: closedThread }, asSession());
+  const mentioned = await createIssue(
+    { project: "CORE", title: "Bob's question" },
+    { login: "bob" }
+  );
+  const mention = await createComment(
+    mentioned.key,
+    { body: "[@Alice](dispatch://person/alice), can you check this?" },
+    { login: "bob" }
+  );
+  await sql(`
+    insert into user_threads
+      (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
+    select 'alice', c.id, 'comment', 'CORE', c.issue_key,
+           c.created_at - interval '1 microsecond', c.created_at, c.id
+    from comments c where c.id = '${mention.id}'
+    on conflict (login, thread_id) do nothing
+  `);
+  const agent = await seedAgentThread({ body: "Status of the rollout?", replies: ["Green."] });
+  const other = await createIssue({ project: "CORE", title: "A quiet page" }, { login: "carol" });
+  await expect
+    .poll(async () => {
+      const asks = await getInbox();
+      return {
+        approval: asks.some((ask) => ask.kind === "approval"),
+        decision: asks.some((ask) => ask.block_id != null),
+      };
+    })
+    .toEqual({ approval: true, decision: true });
+  const asks = await getInbox();
+  const decision = asks.find((ask) => ask.block_id != null && ask.issue_key === blocked.key);
+  if (decision === undefined) throw new Error("the decision block's ask was not indexed");
+  return {
+    agent,
+    answeredThread,
+    approval: approval.approval.ask_id ?? "",
+    bobs: bobs.id,
+    carols: carols.id,
+    closedThread,
+    decision: decision.id,
+    mention: mention.id,
+    otherIssue: other.key,
+    question: question.id,
+    questionReply,
+  };
+}
+
+async function railNumber(page: Page): Promise<number | undefined> {
+  const name = (await sidebarInbox(page).textContent()) ?? "";
+  const digits = name.replace(/\D/g, "");
+  return digits === "" ? undefined : Number(digits);
+}
+
+function rowOf(page: Page, id: string) {
+  return page.locator(`[data-inbox-row="${id}"]`);
+}
+
+test("a cold load of the Inbox sends the one read alone, and the rail draws its number", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name === "iphone", "the rail is the desktop's");
+  const seeded = await seed();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 950, width: 1440 });
+    await holdReadMarks(page);
+    const traffic = watchTraffic(page);
+    const sent = traffic.gets;
+    const answered = page.waitForResponse((response) => ONE_READ.test(response.url()));
+    await page.goto("/");
+    const answer = (await (await answered).json()) as { counts: { needs_you: number } };
+    await expect(rowOf(page, seeded.question)).toBeVisible();
+    await expect.poll(() => railNumber(page)).toBe(answer.counts.needs_you);
+    await expectLoadSettled(traffic);
+    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
+      expect.not.stringMatching(/shape=counts/),
+    ]);
+    expect(sent.filter((path) => REPLACED.some((replaced) => replaced.test(path)))).toEqual([]);
+
+    traffic.reset();
+    await page
+      .getByRole("navigation", { name: "Navigation" })
+      .getByRole("link", { name: /^Agents/ })
+      .click();
+    await expect(page).toHaveURL(/\/agents$/);
+    await expectLoadSettled(traffic);
+    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([]);
+    expect(await railNumber(page)).toBe(answer.counts.needs_you);
+  } finally {
+    await context.close();
+  }
+});
+
+test("the drawer opened on an issue page reads the list once and draws its number from it", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name === "iphone", "the drawer opens from the desktop's rail");
+  const seeded = await seed();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 950, width: 1440 });
+    await holdReadMarks(page);
+    await page.goto(`/issues/${seeded.otherIssue}`);
+    await expect.poll(() => railNumber(page)).not.toBeUndefined();
+    const traffic = watchTraffic(page);
+    const sent = traffic.gets;
+    const answered = page.waitForResponse((response) => ONE_READ.test(response.url()));
+    await openInboxDrawer(page);
+    const answer = (await (await answered).json()) as { counts: { needs_you: number } };
+    await expect(
+      page.getByTestId(`ask-${seeded.question}`).or(rowOf(page, seeded.question)).first()
+    ).toBeVisible();
+    await expectLoadSettled(traffic);
+    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
+      expect.not.stringMatching(/shape=counts/),
+    ]);
+    expect(sent.filter((path) => REPLACED.some((replaced) => replaced.test(path)))).toEqual([]);
+    expect(await railNumber(page)).toBe(answer.counts.needs_you);
+  } finally {
+    await context.close();
+  }
+});
+
+test("the rows and the six Type views are the page's own, the mention and the closed issue's thread among the threads", async ({
+  browser,
+}) => {
+  const seeded = await seed();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    for (const id of [seeded.question, seeded.decision, seeded.approval]) {
+      await expect(rowOf(page, id)).toHaveCount(1);
+    }
+    for (const id of [seeded.answeredThread, seeded.closedThread, seeded.mention]) {
+      await expect(rowOf(page, replyRowId(id))).toHaveCount(1);
+    }
+    await expect(rowOf(page, agentRowId(seeded.agent))).toHaveCount(1);
+    await expect(rowOf(page, seeded.bobs)).toHaveCount(0);
+    await expect(rowOf(page, seeded.carols)).toHaveCount(0);
+
+    const views: readonly [string, readonly string[], readonly string[]][] = [
+      ["question", [seeded.question, replyRowId(seeded.answeredThread)], [seeded.decision]],
+      ["decision", [seeded.decision], [seeded.question]],
+      ["approval", [seeded.approval], [seeded.question]],
+      ["comment", [replyRowId(seeded.closedThread), replyRowId(seeded.mention)], [seeded.question]],
+      ["message", [], [seeded.question, replyRowId(seeded.closedThread)]],
+      ["agent", [agentRowId(seeded.agent)], [seeded.question]],
+    ];
+    for (const [type, listed, unlisted] of views) {
+      await page.goto(`/?type=${type}`);
+      for (const id of listed) await expect(rowOf(page, id), `${type} lists ${id}`).toHaveCount(1);
+      for (const id of unlisted)
+        await expect(rowOf(page, id), `${type} leaves out ${id}`).toHaveCount(0);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("Assignee maps onto waiting_on: one person, two people and Everyone, and the number stays", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name === "iphone", "the rail is the desktop's");
+  const seeded = await seed();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 950, width: 1440 });
+    await holdReadMarks(page);
+    const traffic = watchTraffic(page);
+    const sent = traffic.gets;
+    await page.goto("/");
+    await expect(rowOf(page, seeded.question)).toHaveCount(1);
+    await expect.poll(() => railNumber(page)).not.toBeUndefined();
+    const number = await railNumber(page);
+    const ownThreads = [replyRowId(seeded.closedThread), agentRowId(seeded.agent)];
+
+    traffic.reset();
+    await page.goto("/?assignee=bob");
+    await expect(rowOf(page, seeded.bobs)).toHaveCount(1);
+    for (const id of [seeded.question, seeded.carols, ...ownThreads]) {
+      await expect(rowOf(page, id)).toHaveCount(0);
+    }
+    await expectLoadSettled(traffic);
+    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
+      expect.stringContaining("waiting_on=bob"),
+    ]);
+    expect(await railNumber(page)).toBe(number);
+
+    traffic.reset();
+    await page.goto("/?assignee=bob&assignee=carol");
+    await expect(rowOf(page, seeded.bobs)).toHaveCount(1);
+    await expect(rowOf(page, seeded.carols)).toHaveCount(1);
+    for (const id of [seeded.question, seeded.decision, seeded.approval, ...ownThreads]) {
+      await expect(rowOf(page, id)).toHaveCount(0);
+    }
+    await expectLoadSettled(traffic);
+    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
+      expect.stringContaining("waiting_on=anyone"),
+    ]);
+    expect(await railNumber(page)).toBe(number);
+
+    await page.goto("/?assignee=everyone");
+    for (const id of [
+      seeded.question,
+      seeded.decision,
+      seeded.approval,
+      seeded.bobs,
+      seeded.carols,
+      ...ownThreads,
+    ]) {
+      await expect(rowOf(page, id)).toHaveCount(1);
+    }
+    expect(await railNumber(page)).toBe(number);
+  } finally {
+    await context.close();
+  }
+});
+
+test("opening an ask draws its whole thread from the list's answer and sends no read @phone", async ({
+  browser,
+}) => {
+  const seeded = await seed();
+  const phone = test.info().project.name === "iphone";
+  const context = await asUser(
+    browser,
+    "alice",
+    phone ? {} : { viewport: { height: 950, width: 1440 } }
+  );
+  try {
+    const page = await context.newPage();
+    await holdReadMarks(page);
+    const traffic = watchTraffic(page);
+    await page.goto("/");
+    const row = rowOf(page, seeded.question);
+    await expect(row).toHaveCount(1);
+    await expectLoadSettled(traffic);
+    if (phone) {
+      traffic.reset();
+      await row.tap();
+    } else {
+      await page.locator("body").click({ position: { x: 1, y: 1 } });
+      for (let step = 0; step < 20 && !page.url().includes(`item=${seeded.question}`); step++) {
+        await expectLoadSettled(traffic);
+        traffic.reset();
+        await page.keyboard.press("j");
+      }
+      expect(page.url()).toContain(`item=${seeded.question}`);
+    }
+    const card = page.getByTestId(`ask-${seeded.question}`);
+    await expect(card.getByText("Which rollout flag?")).toBeVisible();
+    await expect(card.getByText(seeded.questionReply)).toBeVisible();
+    await expectLoadSettled(traffic);
+    expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

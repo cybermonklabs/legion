@@ -1,9 +1,20 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { type NotifyOnChangeProps, useQuery } from "@tanstack/react-query";
+import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+import {
+  hashKey,
+  type NotifyOnChangeProps,
+  useIsFetching,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useContext, useSyncExternalStore } from "react";
+import { UNSAFE_LocationContext } from "react-router-dom";
 
 import {
-  asksWaitingCountQuery,
-  myRepliesCountQuery,
+  inboxKey,
+  inboxQuery,
+  inboxThreadsQuery,
+  myInboxCountQuery,
   sessionAskCountsQuery,
   whoAmIQuery,
 } from "../../api/queries";
@@ -14,6 +25,8 @@ import {
   credentialPendingQuery,
   credentialRequestsOf,
 } from "../credentials/pending";
+import { routeIsInbox } from "../refs/page-routes";
+import { INBOX_WAITING_ON_ANYONE } from "./one-read";
 
 const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
@@ -22,31 +35,77 @@ export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
 }
 
 export function inboxNumber(
-  waiting: number,
-  credentialRequests: readonly Pick<CredentialPendingRow, "state">[],
-  unread: number
+  needsYou: number,
+  credentialRequests: readonly Pick<CredentialPendingRow, "state">[]
 ): number {
-  return waiting + credentialRequests.filter(awaitsDecision).length + unread;
+  return needsYou + credentialRequests.filter(awaitsDecision).length;
 }
 
 function inboxCountOf(
-  waiting: number | undefined,
-  credentials: CredentialRequests,
-  unread: number | undefined
+  counts: MeInboxCounts | undefined,
+  credentials: CredentialRequests
 ): number | undefined {
-  if (waiting === undefined || credentials.status !== "listed" || unread === undefined) {
-    return undefined;
-  }
-  return inboxNumber(waiting, credentials.requests, unread);
+  if (counts === undefined || credentials.status !== "listed") return undefined;
+  return inboxNumber(counts.needs_you, credentials.requests);
+}
+
+function useInboxListDrawn(): boolean {
+  const client = useQueryClient();
+  const pathname = useContext(UNSAFE_LocationContext)?.location.pathname;
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const watched = new Set([
+        hashKey(inboxThreadsQuery().queryKey),
+        hashKey(inboxQuery().queryKey),
+        hashKey(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey),
+        hashKey(myInboxCountQuery().queryKey),
+      ]);
+      return client.getQueryCache().subscribe((event) => {
+        if (
+          watched.has(event.query.queryHash) &&
+          (event.type === "observerAdded" ||
+            event.type === "observerRemoved" ||
+            event.type === "observerOptionsUpdated" ||
+            event.type === "added" ||
+            event.type === "removed" ||
+            event.type === "updated")
+        ) {
+          onChange();
+        }
+      });
+    },
+    [client]
+  );
+  return useSyncExternalStore(subscribe, () => {
+    const cache = client.getQueryCache();
+    const fetching = (queryKey: readonly unknown[]) =>
+      cache.find({ exact: true, queryKey })?.isActive() === true;
+    if (
+      fetching(inboxThreadsQuery().queryKey) &&
+      (fetching(inboxQuery().queryKey) || fetching(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey))
+    ) {
+      return true;
+    }
+    return (
+      pathname !== undefined &&
+      routeIsInbox(pathname) &&
+      client.getQueryData(myInboxCountQuery().queryKey) === undefined
+    );
+  });
 }
 
 function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
+  const client = useQueryClient();
   const viewer = useQuery({ ...whoAmIQuery(), ...reader });
   const human = isHuman(viewer.data);
-  const waiting = useQuery({ ...asksWaitingCountQuery(), enabled: human, ...reader });
+  const listDrawn = useInboxListDrawn();
+  const counts = useQuery({
+    ...myInboxCountQuery(client),
+    enabled: human && !listDrawn,
+    ...reader,
+  });
   const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
-  const unread = useQuery({ ...myRepliesCountQuery(), enabled: human, ...reader });
-  return { viewer, waiting, credentials, unread };
+  return { counts, credentials, viewer };
 }
 
 export function useInboxCountReads(): void {
@@ -54,14 +113,14 @@ export function useInboxCountReads(): void {
 }
 
 export function useInboxCount(): number | undefined {
-  const { waiting, credentials, unread } = useInboxReads(READER_ONLY);
-  return inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
+  const { counts, credentials } = useInboxReads(READER_ONLY);
+  return inboxCountOf(counts.data, credentialRequestsOf(credentials));
 }
 
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
-  const { viewer, waiting, credentials, unread } = useInboxReads(READER_ONLY);
-  const count = inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
-  const pending =
-    viewer.isFetching || waiting.isFetching || credentials.isFetching || unread.isFetching;
+  const { viewer, counts, credentials } = useInboxReads(READER_ONLY);
+  const listFetching = useIsFetching({ queryKey: inboxKey }) > 0;
+  const count = inboxCountOf(counts.data, credentialRequestsOf(credentials));
+  const pending = viewer.isFetching || counts.isFetching || credentials.isFetching || listFetching;
   return { count, pending };
 }

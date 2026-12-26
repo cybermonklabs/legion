@@ -1,0 +1,261 @@
+import { expect, test } from "bun:test";
+import { DISPATCH_EVENT_TYPES } from "@legion/contracts/dispatch-api-constants";
+import { QueryClient } from "@tanstack/react-query";
+
+import { eventRefreshTargets } from "./event-refresh";
+import { myAsksKey, myRepliesKey } from "./queries";
+import type { RefreshTarget } from "./query-refresh";
+import type { DispatchEvent } from "./types";
+
+const VIEWER = "alice";
+const OTHERS = ["bob", "carol"];
+const DOCUMENT = "11111111-2222-4333-8444-555555555555";
+const ANY_ASK_COUNT = [...myAsksKey, "any"];
+const ANY_THREAD_READ = [...myRepliesKey, "any"];
+const ONE_READ_COUNT = ["me-inbox", "count"];
+const SHAPES = ["issue", "document", "no owner"] as const;
+
+const PAYLOAD_BASE = {
+  ancestors: [],
+  artifact: {
+    id: DOCUMENT,
+    issue_key: "CORE-1",
+    kind: "doc",
+    name: "Spec",
+    project: "CORE",
+    slug: "spec",
+  },
+  artifact_id: DOCUMENT,
+  anchor: null,
+  asked_of: VIEWER,
+  assignee: VIEWER,
+  changed: ["assignee", "status", "priority", "closed_at", "title"],
+  from: VIEWER,
+  id: "ask-1",
+  key: "CORE-1",
+  kind: "question",
+  login: VIEWER,
+  project: "CORE",
+  thread_id: "thread-1",
+  to: VIEWER,
+};
+
+const PAYLOAD = { ...PAYLOAD_BASE, thread_logins: [VIEWER] };
+
+function eventOf(
+  type: DispatchEvent["type"],
+  payload: Record<string, unknown>,
+  owner: { readonly artifact_id?: string; readonly issue_key: string | null } = {
+    issue_key: "CORE-1",
+  }
+): DispatchEvent {
+  return {
+    actor: { id: "bob", kind: "user" },
+    created_at: "2026-12-20T00:00:00Z",
+    id: 1,
+    notify: true,
+    payload,
+    project: "CORE",
+    seq: 1,
+    type,
+    ...owner,
+  } as DispatchEvent;
+}
+
+function eventsOf(type: DispatchEvent["type"]): DispatchEvent[] {
+  return [
+    eventOf(type, PAYLOAD),
+    eventOf(type, PAYLOAD, { artifact_id: DOCUMENT, issue_key: null }),
+    eventOf(type, PAYLOAD, { issue_key: null }),
+  ];
+}
+
+function countCache(): QueryClient {
+  const client = new QueryClient();
+  client.setQueryData(ANY_ASK_COUNT, 3);
+  client.setQueryData(ANY_THREAD_READ, 2);
+  client.setQueryData(ONE_READ_COUNT, {
+    asks_waiting: 3,
+    by_type: {},
+    needs_you: 5,
+    threads_unread: 2,
+  });
+  return client;
+}
+
+function refreshes(
+  client: QueryClient,
+  targets: readonly RefreshTarget[],
+  key: readonly unknown[]
+): boolean {
+  const cache = client.getQueryCache();
+  const [query] = cache.findAll({ exact: true, queryKey: key });
+  if (query === undefined) throw new Error(`no query cached at ${JSON.stringify(key)}`);
+  return targets.some(
+    ({ exact, queryKey, when }) =>
+      cache.findAll({ exact, queryKey }).includes(query) &&
+      (when === undefined || when(query.state.data, query, client))
+  );
+}
+
+function refreshesAskCountsOrThreads(
+  client: QueryClient,
+  targets: readonly RefreshTarget[]
+): boolean {
+  return refreshes(client, targets, ANY_ASK_COUNT) || refreshes(client, targets, ANY_THREAD_READ);
+}
+
+function refreshesInboxList(targets: readonly RefreshTarget[]): boolean {
+  const lists = [["inbox"], [...myRepliesKey, "inbox"]];
+  return targets.some(({ queryKey }) =>
+    lists.some((prefix) =>
+      prefix.every((part, index) => JSON.stringify(queryKey[index]) === JSON.stringify(part))
+    )
+  );
+}
+
+test("an event refreshes the one read's count exactly when a target with no row test reaches the reader's ask counts or thread reads", () => {
+  const client = countCache();
+  const moved: string[] = [];
+  const listOnly: string[] = [];
+  const wrong: string[] = [];
+  for (const type of DISPATCH_EVENT_TYPES) {
+    eventsOf(type).forEach((event, shape) => {
+      let targets: RefreshTarget[];
+      try {
+        targets = eventRefreshTargets(event, VIEWER);
+      } catch (error) {
+        if (
+          error instanceof TypeError ||
+          (error instanceof Error && error.message.includes("is missing its"))
+        ) {
+          return;
+        }
+        throw error;
+      }
+      const name = `${type} (${SHAPES[shape]})`;
+      const counts = refreshesAskCountsOrThreads(client, targets);
+      const oneRead = refreshes(client, targets, ONE_READ_COUNT);
+      if (counts) moved.push(name);
+      else if (refreshesInboxList(targets)) listOnly.push(name);
+      if (counts !== oneRead) {
+        wrong.push(`${name}: ask counts or threads ${counts}, the one read's count ${oneRead}`);
+      }
+    });
+  }
+  expect(moved.length).toBeGreaterThan(20);
+  expect(listOnly.length).toBeGreaterThan(0);
+  expect(wrong).toEqual([]);
+});
+
+test("every event that refreshes the Inbox's asks, the reader's ask counts or their thread reads reads the one read again", () => {
+  const client = countCache();
+  client.setQueryData(["inbox"], []);
+  client.setQueryData([...myRepliesKey, "inbox", "inbox"], { rows: [] });
+  const reached: string[] = [];
+  const missed: string[] = [];
+  for (const type of DISPATCH_EVENT_TYPES) {
+    eventsOf(type).forEach((event, shape) => {
+      let targets: RefreshTarget[];
+      try {
+        targets = eventRefreshTargets(event, VIEWER);
+      } catch (error) {
+        if (
+          error instanceof TypeError ||
+          (error instanceof Error && error.message.includes("is missing its"))
+        ) {
+          return;
+        }
+        throw error;
+      }
+      const asks = refreshes(client, targets, ["inbox"]);
+      if (!asks && !refreshesAskCountsOrThreads(client, targets)) return;
+      const name = `${type} (${SHAPES[shape]})`;
+      reached.push(name);
+      const oneRead =
+        asks ||
+        refreshes(client, targets, [...myRepliesKey, "inbox", "inbox"]) ||
+        refreshes(client, targets, ONE_READ_COUNT);
+      if (!oneRead) missed.push(name);
+    });
+  }
+  expect(reached.length).toBeGreaterThan(20);
+  expect(missed).toEqual([]);
+});
+
+test.each([
+  {
+    name: "an ask opened waiting on the reader",
+    event: eventOf("ask.opened", PAYLOAD),
+  },
+  {
+    name: "an ask answered",
+    event: eventOf("ask.answered", PAYLOAD),
+  },
+  {
+    name: "an ask handed to the reader",
+    event: eventOf("ask.asked_of", { ...PAYLOAD, from: "bob", to: VIEWER }),
+  },
+  {
+    name: "the reader's snooze in another tab",
+    event: eventOf(
+      "user_state.updated",
+      { ...PAYLOAD_BASE, changed: ["snoozed"] },
+      {
+        issue_key: null,
+      }
+    ),
+  },
+  {
+    name: "a reply in a thread the reader wrote in",
+    event: eventOf("comment.created", PAYLOAD),
+  },
+  {
+    name: "the reader's read of a thread in another tab",
+    event: eventOf("user_thread_state.updated", PAYLOAD),
+  },
+  {
+    name: "the reader's read of an agent conversation in another tab",
+    event: eventOf("user_agent_state.updated", PAYLOAD),
+  },
+])("$name reads the count again", ({ event }) => {
+  const targets = eventRefreshTargets(event, VIEWER);
+  expect(refreshes(countCache(), targets, ONE_READ_COUNT)).toBe(true);
+});
+
+test.each([
+  {
+    name: "a title write",
+    event: eventOf("issue.updated", { ...PAYLOAD_BASE, changed: ["title"] }),
+  },
+  {
+    name: "an assignee moved between two other people",
+    event: eventOf("issue.updated", {
+      ...PAYLOAD_BASE,
+      assignee: "carol",
+      changed: ["assignee"],
+      thread_logins: OTHERS,
+    }),
+  },
+  {
+    name: "a project's default moved between two other people",
+    event: eventOf(
+      "settings.project_default_assignee.updated",
+      { ...PAYLOAD_BASE, assignee: "carol", thread_logins: OTHERS },
+      { issue_key: null }
+    ),
+  },
+  {
+    name: "a reply in a thread the reader never wrote in",
+    event: eventOf("comment.created", { ...PAYLOAD_BASE, thread_logins: OTHERS }),
+  },
+  {
+    name: "a message on an issue of somebody else's",
+    event: eventOf("message.created", { ...PAYLOAD_BASE, thread_logins: ["bob"] }),
+  },
+])("$name reads no count", ({ event }) => {
+  const client = countCache();
+  const targets = eventRefreshTargets(event, VIEWER);
+  expect(refreshesAskCountsOrThreads(client, targets)).toBe(false);
+  expect(refreshes(client, targets, ONE_READ_COUNT)).toBe(false);
+});

@@ -22,7 +22,7 @@ import {
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { agentMessagesQuery, inboxKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
@@ -170,7 +170,7 @@ function refreshAfter(
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
     }
-    if (!inInbox) keys.push(inboxQuery().queryKey);
+    if (!inInbox) keys.push(inboxKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
       keys.push(

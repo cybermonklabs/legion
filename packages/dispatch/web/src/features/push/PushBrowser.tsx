@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { api } from "../../api/client";
-import { asksWaitingCountQuery } from "../../api/queries";
+import { myInboxCountQuery } from "../../api/queries";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { pushDeviceQuery } from "./browser-push";
 
@@ -50,7 +50,8 @@ async function closeFinished(
 export function PushBrowser({ login }: { login: string }): null {
   const { data: device } = useQuery(pushDeviceQuery(login));
   const registration = device?.registration;
-  const { data: count, dataUpdatedAt } = useQuery({ ...asksWaitingCountQuery(), enabled: false });
+  const { data: counts, dataUpdatedAt } = useQuery({ ...myInboxCountQuery(), enabled: false });
+  const count = counts?.asks_waiting;
 
   useEffect(() => {
     if (count !== undefined) void navigator.setAppBadge?.(count).catch(() => undefined);

@@ -13,7 +13,7 @@ import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
-import { inboxQuery } from "./queries";
+import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
 import { hearLiveEvent } from "./query-client";
 import {
@@ -23,8 +23,6 @@ import {
   trackQueryFetches,
 } from "./query-refresh";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
-
-const inboxQueryKey = inboxQuery().queryKey;
 
 export interface EventPages {
   pageParams: unknown[];
@@ -75,7 +73,7 @@ export function markAskThreadsSeededByAnInFlightInbox(
   targets: readonly RefreshTarget[],
   issue: string | null
 ): void {
-  if (queryClient.getQueryState(inboxQueryKey)?.fetchStatus !== "fetching") {
+  if (queryClient.isFetching({ queryKey: inboxKey }) === 0) {
     return;
   }
   for (const { queryKey } of targets) {
@@ -225,7 +223,12 @@ export function useEventFeed({
       },
     });
     const stopFocus = focusManager.subscribe((focused) => {
-      if (focused) refreshOnFocus(queryClient, inboxQueryKey, INBOX_FOCUS_WAIT_MS);
+      if (!focused) return;
+      for (const query of queryClient.getQueryCache().findAll({ type: "active" })) {
+        if (query.meta?.inboxListHalf === true) {
+          refreshOnFocus(queryClient, query.queryKey, INBOX_FOCUS_WAIT_MS);
+        }
+      }
     });
 
     return () => {

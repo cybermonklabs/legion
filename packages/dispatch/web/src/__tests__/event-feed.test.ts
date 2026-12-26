@@ -30,7 +30,8 @@ import {
   issueResultsQuery,
   issueStepsQuery,
   listingFirstPageQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
+  myRepliesOwnerQuery,
   prioritiesQuery,
   priorityHistoryQuery,
   prioritySummaryQuery,
@@ -187,7 +188,8 @@ const READS = {
     key: ["reference-targets", ["dispatch://CORE-1/comment/comment-1", "dispatch://CORE-1/spec"]],
   },
   referencesTab: { key: ["issue", "CORE-1", "references"] },
-  replies: { key: myRepliesCountQuery().queryKey },
+  inboxCount: { key: myInboxCountQuery().queryKey },
+  replies: { key: myRepliesOwnerQuery({ artifact: "artifact-replies" }).queryKey },
   results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },
   rootMessage: { key: messageQuery("CORE-1", "message-0").queryKey },
@@ -375,6 +377,25 @@ test("a new question can enter the Inbox, but an edit to an unlisted question ca
   expect(edit).not.toContain("inbox");
 });
 
+function event(
+  type: DispatchEvent["type"],
+  payload: Record<string, unknown> = {},
+  overrides: Partial<DispatchEvent> = {}
+): DispatchEvent {
+  return {
+    actor: { id: "planner", kind: "session" },
+    created_at: "2026-10-26T00:00:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: true,
+    payload,
+    project: "CORE",
+    seq: 4,
+    type,
+    ...overrides,
+  } as DispatchEvent;
+}
+
 test("an ask handed to the viewer can enter an Inbox that did not list it", async () => {
   const viewer = "alice@example.com";
   const entered = issueAsk({ asked_of: viewer, id: "handed-on", waiting_on_person: viewer });
@@ -397,33 +418,14 @@ test("an ask handed to the viewer can enter an Inbox that did not list it", asyn
         viewer
       )
     );
-    expect(read).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(observer.getCurrentResult().data).toEqual([entered]));
+    expect(read).toHaveBeenCalledTimes(1);
   } finally {
     stop();
     client.clear();
     read.mockRestore();
   }
 });
-
-function event(
-  type: DispatchEvent["type"],
-  payload: Record<string, unknown> = {},
-  overrides: Partial<DispatchEvent> = {}
-): DispatchEvent {
-  return {
-    actor: { id: "planner", kind: "session" },
-    created_at: "2026-10-26T00:00:00Z",
-    id: 12,
-    issue_key: "CORE-1",
-    notify: true,
-    payload,
-    project: "CORE",
-    seq: 4,
-    type,
-    ...overrides,
-  } as DispatchEvent;
-}
 
 function issue(fields: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -496,6 +498,7 @@ const rules: Record<string, Rule> = {
         "otherProjectList",
         "projects",
         "replies",
+        "inboxCount",
         "userState",
         "components",
         "message",
@@ -545,6 +548,7 @@ const rules: Record<string, Rule> = {
         "projects",
         "unrelatedDetail",
         "replies",
+        "inboxCount",
         "parentPanel",
         "referencesTab",
         "parentSummary",
@@ -574,6 +578,7 @@ const rules: Record<string, Rule> = {
       "components",
       "architecture",
       "agentsPicker",
+      "inboxCount",
     ],
     spares: ["unrelatedDetail", "replies", "parentPanel", "referencesTab", "parentSummary"],
   },
@@ -589,7 +594,16 @@ const rules: Record<string, Rule> = {
       })
     ),
     page: { inboxHolds: false },
-    refreshes: ["detail", "parent", "summary", "projects", "replies", "agentsPicker", "steps"],
+    refreshes: [
+      "detail",
+      "parent",
+      "summary",
+      "projects",
+      "replies",
+      "inboxCount",
+      "agentsPicker",
+      "steps",
+    ],
     spares: ["inbox", "unrelatedDetail", "otherSteps"],
   },
   "a close that moves someone else's Replies leaves the viewer's alone": {
@@ -603,7 +617,7 @@ const rules: Record<string, Rule> = {
         thread_logins: ["bob"],
       })
     ),
-    refreshes: ["inbox", "projects"],
+    refreshes: ["inbox", "projects", "inboxCount"],
     spares: ["replies"],
   },
   "a reparent refreshes every issue detail and the panels of the old parent and the new": {
@@ -645,6 +659,7 @@ const rules: Record<string, Rule> = {
       "inbox",
       "projects",
       "replies",
+      "inboxCount",
       "inboxThreads",
       "components",
       "architecture",
@@ -719,21 +734,23 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "steps"],
     spares: ["otherSteps", "summary"],
   },
-  "an assignee change naming nobody leaves an Inbox that lists no row of the issue alone": {
-    event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
-    page: { inboxHolds: false },
-    refreshes: ["detail", "replies"],
-    spares: ["inbox", "summary", "pinned"],
-  },
-  "an assignee move naming the viewer leaves an Inbox that lists no row of the issue alone": {
-    event: event(
-      "issue.updated",
-      issue({ ancestors: [], changed: ["assignee"], thread_logins: ["alice"] })
-    ),
-    page: { inboxHolds: false },
-    refreshes: ["detail", "replies"],
-    spares: ["inbox", "summary", "pinned"],
-  },
+  "an assignee change naming nobody refreshes the reader's asks though they list no row of the issue":
+    {
+      event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
+      page: { inboxHolds: false },
+      refreshes: ["detail", "replies", "inboxCount", "inbox"],
+      spares: ["summary", "pinned"],
+    },
+  "an assignee move naming the viewer refreshes the reader's asks though they list no row of the issue":
+    {
+      event: event(
+        "issue.updated",
+        issue({ ancestors: [], changed: ["assignee"], thread_logins: ["alice"] })
+      ),
+      page: { inboxHolds: false },
+      refreshes: ["detail", "replies", "inboxCount", "inbox"],
+      spares: ["summary", "pinned"],
+    },
   "an assignee move between two other people leaves an Inbox that lists no row of the issue alone":
     {
       event: event(
@@ -742,7 +759,7 @@ const rules: Record<string, Rule> = {
       ),
       page: { inboxHolds: false, threadsHold: false },
       refreshes: ["detail"],
-      spares: ["inbox", "replies", "inboxThreads"],
+      spares: ["inbox", "replies", "inboxCount", "inboxThreads"],
     },
   "a blocker change refreshes the detail of each blocker it names, whose Referenced by count moved":
     {
@@ -779,6 +796,7 @@ const rules: Record<string, Rule> = {
         "inbox",
         "inboxThreads",
         "replies",
+        "inboxCount",
         "unrelatedDetail",
         "otherProjectList",
         "summary",
@@ -810,7 +828,15 @@ const rules: Record<string, Rule> = {
         "projectList",
         "parentPanel",
       ],
-      spares: ["unrelatedDetail", "grandparent", "projects", "pinned", "inbox", "replies"],
+      spares: [
+        "unrelatedDetail",
+        "grandparent",
+        "projects",
+        "pinned",
+        "inbox",
+        "replies",
+        "inboxCount",
+      ],
     },
   "a child's status move refreshes its parent's detail alone": {
     event: event(
@@ -854,7 +880,16 @@ const rules: Record<string, Rule> = {
         "projectList",
         "steps",
       ],
-      spares: ["summary", "pinned", "inbox", "projects", "replies", "userState", "unrelatedMap"],
+      spares: [
+        "summary",
+        "pinned",
+        "inbox",
+        "projects",
+        "replies",
+        "inboxCount",
+        "userState",
+        "unrelatedMap",
+      ],
     },
   "a release refreshes the issue's steps, since a role's run ended": {
     event: event("issue.released", { claim: null, key: "CORE-1" }),
@@ -885,7 +920,7 @@ const rules: Record<string, Rule> = {
         to_version: 7,
       }),
       refreshes: ["detail", "log", "projectList"],
-      spares: ["summary", "pinned", "inbox", "projects", "replies", "userState"],
+      spares: ["summary", "pinned", "inbox", "projects", "replies", "inboxCount", "userState"],
     },
   "a recorded handoff refreshes the issue's handoff list, its steps and its log, and no rollup": {
     event: event("handoff.recorded", { handoff_id: "handoff-1", phase: "implement", version: 2 }),
@@ -902,11 +937,20 @@ const rules: Record<string, Rule> = {
       "inbox",
       "projects",
       "replies",
+      "inboxCount",
     ],
   },
   "a message refreshes the issue's message reads, and the Replies of those in its thread": {
     event: event("message.created", { id: "message-2", thread_logins: ["alice"] }),
-    refreshes: ["detail", "log", "message", "rootMessage", "conversationMessages", "replies"],
+    refreshes: [
+      "detail",
+      "log",
+      "message",
+      "rootMessage",
+      "conversationMessages",
+      "replies",
+      "inboxCount",
+    ],
     spares: ["otherIssueMessage", "inbox", "pinned", "projects", "ask", "summary", "userState"],
   },
   "a withdrawal refreshes the stopped session's conversation even for a role-targeted message": {
@@ -918,12 +962,12 @@ const rules: Record<string, Rule> = {
       turn_id: "turn-1",
     }),
     refreshes: ["agentConversation", "conversationMessages", "message", "rootMessage"],
-    spares: ["otherIssueMessage", "inbox", "pinned", "replies", "userState"],
+    spares: ["otherIssueMessage", "inbox", "pinned", "replies", "inboxCount", "userState"],
   },
   "a message in a thread the viewer has no row in leaves the viewer's Replies alone": {
     event: event("message.created", { id: "message-2", thread_logins: ["bob"] }),
     refreshes: ["message"],
-    spares: ["replies"],
+    spares: ["replies", "inboxCount"],
   },
   "the viewer's own message refreshes the viewer's Replies": {
     event: event(
@@ -931,12 +975,12 @@ const rules: Record<string, Rule> = {
       { id: "message-2", thread_logins: [] },
       { actor: { id: "alice", kind: "user" } }
     ),
-    refreshes: ["replies"],
+    refreshes: ["replies", "inboxCount"],
     spares: [],
   },
   "a message that does not say whose Replies it moves refreshes the viewer's": {
     event: event("message.answered", { id: "message-2", in_reply_to: "message-0" }),
-    refreshes: ["replies", "rootMessage"],
+    refreshes: ["replies", "inboxCount", "rootMessage"],
     spares: ["inbox"],
   },
   "a reply refreshes the comment it replies to, and no Inbox row": {
@@ -948,7 +992,7 @@ const rules: Record<string, Rule> = {
       thread_logins: [],
     }),
     refreshes: ["comment", "rootComment", "comments"],
-    spares: ["inbox", "ask", "asks", "answers", "replies", "steps"],
+    spares: ["inbox", "ask", "asks", "answers", "replies", "inboxCount", "steps"],
   },
   "a reply on an ask refreshes the ask, its Inbox row and Done's answers read": {
     event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
@@ -957,7 +1001,7 @@ const rules: Record<string, Rule> = {
   },
   "an ask opening refreshes the Inbox, the project counts and the pinned row": {
     event: event("ask.opened", { anchor: null, id: "ask-1", thread_logins: [] }),
-    refreshes: ["ask", "inbox", "projects", "pinned", "asks", "referencesTab"],
+    refreshes: ["ask", "inbox", "projects", "pinned", "asks", "referencesTab", "inboxCount"],
     spares: ["summary", "unrelatedDetail", "replies"],
   },
   "an ask edit moves its Inbox row and no count": {
@@ -1179,7 +1223,7 @@ const rules: Record<string, Rule> = {
       { changed: ["snoozed"], login: "alice" },
       { issue_key: null }
     ),
-    refreshes: ["userState", "inbox"],
+    refreshes: ["userState", "inbox", "inboxCount"],
     spares: ["pinned", "detail", "replies"],
   },
   "the viewer's snooze refreshes the Inbox reads whatever rows they hold": {
@@ -1376,7 +1420,7 @@ const rules: Record<string, Rule> = {
       { id: "message-2", target: "session:planner", thread_logins: ["alice"] },
       { issue_key: null, project: undefined }
     ),
-    refreshes: ["inboxThreads", "replies"],
+    refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["inbox"],
   },
   "an issue-less message.answered naming the viewer refreshes the Inbox's Agent rows": {
@@ -1385,7 +1429,7 @@ const rules: Record<string, Rule> = {
       { id: "message-2", target: "session:planner", thread_logins: ["alice"] },
       { issue_key: null, project: undefined }
     ),
-    refreshes: ["inboxThreads", "replies"],
+    refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["inbox"],
   },
   "an issue-less message naming somebody else leaves the Inbox's thread rows alone": {
@@ -1395,17 +1439,17 @@ const rules: Record<string, Rule> = {
       { actor: { id: "bob", kind: "user" }, issue_key: null, project: undefined }
     ),
     refreshes: [],
-    spares: ["inboxThreads", "replies"],
+    spares: ["inboxThreads", "replies", "inboxCount"],
   },
   "a user_agent_state.updated naming the viewer refreshes the Inbox's thread rows": {
     event: event("user_agent_state.updated", { login: "alice" }, { issue_key: null }),
-    refreshes: ["inboxThreads", "replies"],
+    refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["inbox"],
   },
   "a user_agent_state.updated naming somebody else refreshes nothing of the viewer's": {
     event: event("user_agent_state.updated", { login: "bob" }, { issue_key: null }),
     refreshes: [],
-    spares: ["inboxThreads", "replies"],
+    spares: ["inboxThreads", "replies", "inboxCount"],
   },
   "a user_thread_state.updated naming no thread - a Mark all read - refreshes the Inbox's thread rows":
     {
@@ -1414,7 +1458,7 @@ const rules: Record<string, Rule> = {
         { login: "alice", project: "CORE" },
         { issue_key: null }
       ),
-      refreshes: ["inboxThreads", "replies"],
+      refreshes: ["inboxThreads", "replies", "inboxCount"],
       spares: ["inbox"],
     },
   "an assignee move naming the viewer refreshes the Inbox's thread rows": {
@@ -1422,7 +1466,7 @@ const rules: Record<string, Rule> = {
       "issue.updated",
       issue({ ancestors: ["CORE-0"], changed: ["assignee"], thread_logins: ["alice"] })
     ),
-    refreshes: ["inboxThreads", "replies"],
+    refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["summary"],
   },
   "an assignee move naming somebody else still refreshes a listed Reply row's issue": {
@@ -1431,7 +1475,7 @@ const rules: Record<string, Rule> = {
       issue({ ancestors: ["CORE-0"], changed: ["assignee"], thread_logins: ["bob"] })
     ),
     refreshes: ["inboxThreads", "inbox"],
-    spares: ["replies", "summary"],
+    spares: ["replies", "inboxCount", "summary"],
   },
   "an assignee move naming somebody else leaves a thread read holding no row of that issue alone": {
     event: event(
@@ -1440,7 +1484,7 @@ const rules: Record<string, Rule> = {
     ),
     page: { threadsHold: false },
     refreshes: ["inbox"],
-    spares: ["inboxThreads", "replies"],
+    spares: ["inboxThreads", "replies", "inboxCount"],
   },
   "an assignee move refreshes the Reply-thread reads of the issue's open questions without explicit recipients":
     {
@@ -1464,7 +1508,7 @@ const rules: Record<string, Rule> = {
         { assignee: "alice", project: "CORE", thread_logins: ["alice", "bob"] },
         { issue_key: null }
       ),
-      refreshes: ["projectDefaultAssignees", "inbox", "inboxThreads", "replies"],
+      refreshes: ["projectDefaultAssignees", "inbox", "inboxThreads", "replies", "inboxCount"],
       spares: ["detail", "projects", "projectList", "summary"],
     },
   "a project's default assignee moving refreshes Done's answers read": {
@@ -1508,7 +1552,7 @@ const rules: Record<string, Rule> = {
         ],
       },
       refreshes: ["projectDefaultAssignees", "inbox"],
-      spares: ["inboxThreads", "replies", "detail"],
+      spares: ["inboxThreads", "replies", "inboxCount", "detail"],
     },
   "a project's default assignee moving between two other people refreshes a reader's Inbox holding a question on one of its documents":
     {
@@ -1529,7 +1573,7 @@ const rules: Record<string, Rule> = {
         ],
       },
       refreshes: ["projectDefaultAssignees", "inbox"],
-      spares: ["inboxThreads", "replies", "detail"],
+      spares: ["inboxThreads", "replies", "inboxCount", "detail"],
     },
   "a project's default assignee moving between two other people leaves alone a reader whose lists hold no question it decides":
     {
@@ -1578,7 +1622,7 @@ const rules: Record<string, Rule> = {
         ],
       },
       refreshes: ["projectDefaultAssignees"],
-      spares: ["inbox", "inboxThreads", "replies", "detail"],
+      spares: ["inbox", "inboxThreads", "replies", "inboxCount", "detail"],
     },
   "a project's default assignee moving refreshes the issue and document ask lists holding a question without an explicit recipient":
     {
@@ -1666,7 +1710,7 @@ const rules: Record<string, Rule> = {
     {
       event: event("message.edited", { id: "message-0", target: null, thread_logins: ["bob"] }),
       refreshes: ["conversationMessages", "messageBlock"],
-      spares: ["inboxThreads", "replies"],
+      spares: ["inboxThreads", "replies", "inboxCount"],
     },
   "a correction of a comment in a thread the viewer has no row in leaves the viewer's Inbox thread rows alone":
     {
@@ -1678,7 +1722,7 @@ const rules: Record<string, Rule> = {
         thread_logins: ["bob"],
       }),
       refreshes: ["comment", "rootComment", "comments"],
-      spares: ["inboxThreads", "replies"],
+      spares: ["inboxThreads", "replies", "inboxCount"],
     },
   "a delete of a comment on no ask leaves Done's answers read and every ask read alone": {
     event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
@@ -1781,7 +1825,7 @@ const correctedReads: readonly (readonly [string, readonly Correction[], readonl
   [
     "the Inbox's thread rows and their count",
     [...commentCorrections, ...messageCorrections],
-    ["inboxThreads", "replies"],
+    ["inboxThreads", "replies", "inboxCount"],
   ],
   ["the issue's References tab", [...commentCorrections, ...messageCorrections], ["referencesTab"]],
   [

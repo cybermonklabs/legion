@@ -1,9 +1,10 @@
+import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { markInboxReadByTypeRequest, markInboxReadRequest } from "../../api/client";
 import {
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   myRepliesKey,
   userAgentStateQuery,
 } from "../../api/queries";
@@ -15,6 +16,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
+import { withUnreadTaken } from "./one-read";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
 
 export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
@@ -57,7 +59,7 @@ export function applyMarkAll(
 }
 
 interface MarkAllRollback {
-  readonly count: number | undefined;
+  readonly count: MeInboxCounts | undefined;
   readonly threads: MyRepliesResponse | undefined;
 }
 
@@ -78,7 +80,7 @@ export function useMarkAllRead({
 }): MarkAllRead {
   const queryClient = useQueryClient();
   const threadsKey = inboxThreadsQuery().queryKey;
-  const countKey = myRepliesCountQuery().queryKey;
+  const countKey = myInboxCountQuery().queryKey;
   const scope = inboxWriteScope(filters);
   const body = asOf === undefined ? undefined : markAllReadBody(filters, asOf);
   const readAgain = () => {
@@ -104,7 +106,7 @@ export function useMarkAllRead({
     },
     onMutate: (input) => {
       const threads = queryClient.getQueryData<MyRepliesResponse>(threadsKey);
-      const count = queryClient.getQueryData<number>(countKey);
+      const count = queryClient.getQueryData(countKey);
       const marked = new Set(
         (threads?.rows ?? [])
           .filter((thread) => marksThread(thread, input))
@@ -118,7 +120,7 @@ export function useMarkAllRead({
         );
       }
       if (count !== undefined) {
-        replaceQueryData(queryClient, countKey, Math.max(0, count - marked.size));
+        replaceQueryData(queryClient, countKey, withUnreadTaken(count, marked.size));
       }
       return { count, threads };
     },
