@@ -314,6 +314,33 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
   });
 });
 
+// Each engine handles direct navigation before the file's frame has been loaded.
+// SLOW(>=2s): navigates to a synthetic file and waits for the download.
+test("a cold page.goto saves the file without drawing it @firefox @webkit", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Cold direct HTML download" });
+  const file = await uploadFixture(issue.key, "dashboard.html");
+  await withAlice(browser, async (page) => {
+    await expect(page.locator('iframe[title="dashboard.html"]')).toHaveCount(0);
+    const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
+    const [download, navigation] = await Promise.allSettled([
+      page.waitForEvent("download", { timeout: 10_000 }),
+      page.goto(new URL(address, baseUrl).href, { timeout: 10_000 }),
+    ]);
+    if (download.status !== "fulfilled") {
+      throw new Error(
+        `cold page.goto emitted no download; navigation=${navigation.status === "fulfilled" ? navigation.value?.status() : String(navigation.reason)}`,
+        { cause: download.reason }
+      );
+    }
+    expect(download.value.suggestedFilename()).toBe("dashboard.html");
+    const path = await download.value.path();
+    if (path === null) throw new Error("cold direct download has no local file");
+    expect(await readFile(path, "utf8")).toBe(fixtureText("dashboard.html"));
+    await expect(page.getByText("Dashboard ready", { exact: true })).toHaveCount(0);
+  });
+});
+
 // Each engine handles a download before the file's frame has been loaded.
 // SLOW(>=2s): opens the issue and saves an attachment.
 test("a cold tab can follow a page address and save the file @firefox @webkit", async ({
@@ -367,112 +394,6 @@ test("a sandboxed HTML file can load and send synthetic data to another site @fi
   } finally {
     await recorder.stop();
   }
-});
-
-// SLOW(>=2s): characterizes two synthetic attachment responses in the real browser.
-test("diagnose a top-level attachment with an opaque sandbox @firefox @webkit", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(90_000);
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Attachment MIME control" });
-  const file = await uploadFixture(issue.key, "dashboard.html");
-  const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
-  type Observation = {
-    bytesMatch: boolean;
-    downloaded: boolean;
-    navigation: string;
-    origin: string;
-    ready: string | null;
-  };
-
-  const probe = async (mode: "cold" | "cold-binary" | "original" | "binary"): Promise<Observation> => {
-    const result = Promise.withResolvers<Observation>();
-    await withAlice(browser, async (page) => {
-      if (mode !== "cold" && mode !== "cold-binary") {
-        await page.goto(filePage(issue.key, file.slug));
-        await expect(page.locator('iframe[title="dashboard.html"]')).toHaveAttribute(
-          "sandbox",
-          "allow-scripts"
-        );
-        await expect(page.frameLocator('iframe[title="dashboard.html"]').locator("#ready")).toHaveText(
-          "Dashboard ready"
-        );
-      }
-      let checked = false;
-      if (mode === "cold") {
-        page.on("response", (answer) => {
-          if (new URL(answer.url()).pathname !== address) return;
-          const headers = answer.headers();
-          expect(answer.status()).toBe(200);
-          expect(headers["content-disposition"]).toMatch(/^attachment;/);
-          expect(headers["content-type"]).toBe("text/html");
-          expect(headers["content-security-policy"]).toBe("sandbox allow-scripts; frame-ancestors 'self'");
-          checked = true;
-        });
-      } else {
-        await page.route(`**${address}`, async (route) => {
-          const answer = await route.fetch();
-          const headers = answer.headers();
-          expect(answer.status()).toBe(200);
-          expect(headers["content-disposition"]).toMatch(/^attachment;/);
-          expect(headers["content-type"]).toBe("text/html");
-          expect(headers["content-security-policy"]).toBe("sandbox allow-scripts; frame-ancestors 'self'");
-          if (mode === "binary" || mode === "cold-binary") {
-            headers["content-type"] = "application/octet-stream";
-          }
-          checked = true;
-          await route.fulfill({ response: answer, headers });
-        });
-      }
-      const [saved, navigation] = await Promise.allSettled([
-        page.waitForEvent("download", { timeout: 8_000 }),
-        page.goto(new URL(address, baseUrl).href, { timeout: 8_000 }),
-      ]);
-      expect(checked, "the control must observe the actual page response").toBe(true);
-      let bytesMatch = false;
-      if (saved.status === "fulfilled") {
-        const path = await saved.value.path();
-        if (path === null) throw new Error("synthetic attachment has no local file");
-        expect(saved.value.suggestedFilename()).toBe("dashboard.html");
-        bytesMatch = (await readFile(path, "utf8")) === fixtureText("dashboard.html");
-      }
-      const state = await page.evaluate(() => ({
-        origin: window.origin,
-        ready: document.querySelector("#ready")?.textContent ?? null,
-      }));
-      if (state.ready !== null) expect(state.origin).toBe("null");
-      result.resolve({
-        bytesMatch,
-        downloaded: saved.status === "fulfilled",
-        navigation: navigation.status === "fulfilled"
-          ? `response ${navigation.value?.status() ?? "none"}`
-          : String(navigation.reason),
-        origin: state.origin,
-        ready: state.ready,
-      });
-    });
-    return result.promise;
-  };
-
-  const cold = testInfo.project.name === "webkit" ? await probe("cold") : null;
-  const coldBinary = testInfo.project.name === "webkit" ? await probe("cold-binary") : null;
-  const original = await probe("original");
-  const binary = await probe("binary");
-  console.log(`synthetic attachment MIME control: ${JSON.stringify({ cold, coldBinary, original, binary })}`);
-  if (testInfo.project.name === "webkit") {
-    if (cold === null) throw new Error("the WebKit cold-context control did not run");
-    expect(cold.downloaded, "the cold-context control must reproduce the WebKit failure").toBe(false);
-    expect(cold.ready, "the cold-context control must render the synthetic page").toBe("Dashboard ready");
-    expect(cold.origin, "the cold-context page must stay opaque").toBe("null");
-    if (coldBinary === null) throw new Error("the WebKit cold binary control did not run");
-    if (coldBinary.downloaded) expect(coldBinary.bytesMatch).toBe(true);
-    expect(original.downloaded, "the unmodified control must reproduce the WebKit failure").toBe(false);
-    expect(original.ready, "the unmodified control must render the synthetic page").toBe("Dashboard ready");
-    expect(original.origin, "the rendered page must stay opaque").toBe("null");
-  }
-  expect(binary.downloaded).toBe(true);
-  expect(binary.bytesMatch).toBe(true);
 });
 
 // SLOW(>=2s): uploads all fixtures and checks the page route against the running server.
