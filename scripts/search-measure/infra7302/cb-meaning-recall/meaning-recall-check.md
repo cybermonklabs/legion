@@ -1,580 +1,127 @@
-**`cb-meaning-recall` v2: the command, when it runs, its pass rule and its expected time.** The check is one command on a counted copy. It opens its own psql sessions, runs Part II v3's guard block G1 first in each, and reads the copy through one exported snapshot, with 16 walk sessions. It measures recall@100 for each of the five kinds in two forms, a search of every project and a search of one project. Each form runs unfiltered and under selective cases of the filters `status`, `author` and `updated_since`. A kind, case and form passes when its judged queries keep a mean recall of at least 0.99 with none below 0.94, and a control at the same search made weaker misses that floor. For documents and comments, a filtered slice above its bound takes spec v33's path: a pass over `search_items` counts the rows that pass, within the kind's budget R; at or below T the check reads their codes exactly; otherwise it walks with a capped scan. A document or comment query whose answer carries the `filter_budget` mark is posted with its recall and mark, not judged; every other query is judged. Each filter keeps a selective case at or below T, in either form; where the copy has no such value, the check posts "no value" with its proof. The queries come only from rows embedded before the freeze. The copy's runs count only once a run of the check ends with `V|pass`. It prints SHAs, counts, recall values, settings and seconds only.
+# `cb-meaning-recall` (INFRA-7302): production-backed Go measurement command
 
-**Its expected time is a formula of T, the cap and R, which scratch runs S1 to S3 will set.** At the stand-in values of prefilter-numbers-md@v1, section 4, the whole check takes about 3.25 to 3.7 hours cold on shape A at the middle pair, and 2.9 to 3.7 hours over the three pairs (section 6). The plan is 3.7 hours, 222 minutes, and the Job bound 4.2 hours (the architect, 05:30Z: dispatch://INFRA-9502/comment/abe337fe-839b-4379-969a-248fa1592ad2). Without a filter with no value, no pair's top passes the plan: the low and middle pairs' tops, about 221 minutes, are 1 minute under it, where a capped walk hands up 4,500 copies more than its cap, as on the scratch fixture. **One comment filter with no value at or below T passes the plan at the middle pair:** it adds 11.5 minutes, which gives a top of 232 minutes, 3.9 hours. The raised-cap round has its own 15-minute guard inside the Job bound. All these times are [INFERENCE]. The final figure comes once S1 to S3 have run; a figure above the plan goes to INFRA-7302's architect before INFRA-9502's first restore.
+This command checks recall@100 of the meaning walks, merges, and keyed reranks against exact full-vector reads over the same readable rows on a marked copy.
+It replaces the four-file psql v2 harness (`bb5bbb55b7d492438d0c2ebf6e73852a469900be`, content digest `722dc76e47c9b74a59b0e3caebae4f9d93ee1eac451519bb9a988c46a5459049`).
+Historical v2 and its receipts stay in Git as historical evidence and are not proof of the current check.
 
-This version follows `cb-meaning-recall` as Verification v57 words it. INFRA-7165's architect approved v55 with spec v33 (dispatch://INFRA-7302/comment/fdb412ec-d234-4b73-a32b-8e8d4c72ea36), and v57 with spec v34 (dispatch://INFRA-7302/comment/345e6785-7345-4aeb-8f1b-832623ff2b4b). v56 kept v55's block word for word; v57 changes only the raised-cap control, which now runs on one marked query per kind, case and form. It also follows these rulings:
+## 1. Why the Go command replaces psql v2
 
-- the answers to INFRA-9502's architect on v1, points 1 to 6: dispatch://INFRA-7302/comment/62fb49a1-f1df-4886-b37e-67f4542c22e0;
-- the agreements with INFRA-9502's architect, (a) to (e): dispatch://INFRA-9502/comment/705a43f6-0abf-4335-a869-7547627ae2d6, and (i) to (iv), the refusal, the Go test's version, inputs and fixes: dispatch://INFRA-9502/comment/d62acda0-5fc4-4589-bcba-477c7ec9bb53;
-- no whole-slice exact read of a filtered document or comment slice: dispatch://INFRA-7302/comment/b9b4695c-b087-4be0-95a1-7528fb36a121;
-- the design that spec v33 states: dispatch://INFRA-7302/comment/3f01ead1-247a-48cb-81bc-5e1d91c1ec66, and the record of its review: dispatch://INFRA-7302/artifact/v33-review-record-md@v1;
-- the floor's exemption is the `filter_budget` mark, not T (spec v33, decision A.1), which the root accepted: dispatch://INFRA-7165/comment/08db3cd6-4b55-441c-82f4-3a59cb1f01d2;
-- the raised-cap control on one marked query per kind, case and form: Verification v57, approved (345e6785);
-- the refusal line, the check's versions and the Go test's inputs: INFRA-9502's three points, relayed by INFRA-7302's architect (Envoy, 2026-12-23T03:29Z); and a stayed raised-cap mark's `no_proof` with its reason in the `K` line, the four verdict words, and a fix's posted time (Envoy, 03:56Z);
-- the plan figure, 3.6 hours or 216 minutes (Envoy, 04:12Z), now 3.7 hours, 222 minutes, with one comment filter with no value, and a Job bound of 4.2 hours (Envoy, 05:30Z; dispatch://INFRA-9502/comment/abe337fe-839b-4379-969a-248fa1592ad2); and a raise posted with its expected time, which bounds INFRA-9502's attempts after it (Envoy, 04:22Z, agreed with INFRA-9502);
-- the raised-cap control's raised pass, its 15-minute wall-clock guard with `raised_cap_cut`, and the pass's cost in section 6 (the architect, Envoy, 05:30Z; abe337fe);
-- the `STOPPED|not_ready|<what>` line and exit 4 where the copy is not ready, in the form INFRA-9502 reads, and a dry run on a head without A28's pass indexes ending that way, which is not the dry run (the architect, Envoy, 05:44Z);
-- the request for this version (Envoy, 2026-12-23T01:37Z): the placement, the 35-hour order, spec v33's path, the cases at and above T, the owner-table read G4, and the time;
-- the guard that admits the neighbour databases: dispatch://INFRA-7302/comment/eb1a92dd-61c4-4178-abb3-cd73e436d412;
-- the cut on the vector's write time: dispatch://INFRA-7302/comment/63d52bc1-af9a-4c37-8b8a-ff3d02980414;
-- "no value" for a filter, the cap from measured visits, and refused inputs: dispatch://INFRA-7302/comment/8c7f36ec-2a9d-4c82-b275-bae7602146ff.
+The published psql v2 command ran a worker pool that claimed different logical searches concurrently, disabled counted statement timeouts, derived pass completion from imported owner row counts, and did not reject an over-allowance required exact case.
+The current check requires counted filtered queries to run one logical search at a time with production `A_f`, deadline shares, admission, and real timeout recovery.
 
-The placement is INFRA-9502's step: dispatch://INFRA-9502/comment/0c349db1-6c1f-4bc4-a46c-fed9abd02fc3. The filtered cases come from the root's ruling, dispatch://INFRA-7165/comment/f809d2ca-6e9a-46f6-a242-f42bb29f4ca6, as spec v33 changes it for documents and comments. INFRA-7302's head does not hold this structure's code yet. So the check follows the B'4 note v3 (dispatch://INFRA-7302/artifact/b4-design-note-md@v3, §2.1 to §2.7 and §2.10), Part II (dispatch://INFRA-7302/artifact/doc-comment-note-md@v2, a.2, a.3, a.7; S.2 as v3 words it) and spec v33. Section 3.3 lists what must match the head when it is built.
+This command stages two measurement-only Go files (`//go:build measure`) into an isolated copy of `packages/envoy/internal/dispatch/api`, builds a standalone test binary outside ordinary test discovery, and executes the head's real `meaningQueue`, `meaningSlots`, `meaningItemArm`, and filtered pass/code/walk helpers directly on one exported snapshot.
 
-## 1\. When and where it runs
+## 2. Files and version digest
 
-- **Once per copy on each dump,** on the first of that copy's head-build runs to end its step 2. It runs at once after step 2, before the run's headroom step (dispatch://INFRA-9502/comment/0c349db1-6c1f-4bc4-a46c-fed9abd02fc3; 62fb49a1, point 4). The run can be a first run, a second run or the head's 2 s-delay control. The base's control never hosts it.
-- **At the head's commit,** which fixes the depths. INFRA-9502 passes `-v <kind>_l`, `_d`, `_one` and `_x`, and the documents' and comments' T, cap and R, from the commit that the counted runs build (62fb49a1, point 2). The check has no defaults for them. A check whose `M` head or whose `K` depths differ from that commit gives no result.
-- **It needs no measured hour, no restart window and no clone.** Dispatch can run or not: every walk, count, code read and exact read uses one snapshot, so a write during the check cannot count as a miss. Dispatch at 0 keeps the timing clean.
-- **It needs `search_items` filled and the pass's indexes built.** Verification v57: "The check runs only once the fill of `search_items` is done on the copy (`searchItemsReady`) and the pass's readiness read finds no pass index missing." So after G1, the input checks and the pgvector check, and before it reads any of the copy's rows, the setup stops while `search_items_fill` is not done, and while its one readiness read over all the pass's indexes finds one missing or not yet valid and ready (section 3.3). Then the wrapper prints exactly one line, `STOPPED|not_ready|<what>`, then its `E` line, and exits 4: the form INFRA-9502 reads. `<what>` is `search_items_fill`, or `pass_index:` and the first such index's columns, for example `STOPPED|not_ready|pass_index:search_items(project_key,kind,issue_key)`. Exit 4 is neither a refused input (3) nor a verdict (0); section 5 says what it means and what follows. A dry run on a head without A28's pass indexes ends this way, as INFRA-7302's architect confirmed (Envoy, 05:44Z).
-- **Rows that the run wrote stay out of the queries.** By step 2 the replay's hour has written rows whose vectors come from the runs' stub embedder. The check picks no query from them (section 3.1).
-- **Warm or cold graphs do not change its result.** The time is planned from a cold start.
-- **The instance does not wait past its 35-hour life** (62fb49a1, point 1). Section 5 says what each result does, and when a rerun runs (705a43f6, (b), (d) and (e)).
-- **A fix is a new version of the check** (03:29Z). A fix that INFRA-7302's architect names makes a new version, and that version runs from then on. Each record names the version it ran: the `M` line ends with `version|<hash>`, and so does the wrapper's `E` line. The hash is the sha256 of the bytes of the four files, read in this order: `meaning-recall-check.md`, `meaning-recall-check.sh`, `meaning-recall-check.sql`, `meaning-recall-worker.sql`. Anyone can compute it again with `cat meaning-recall-check.md meaning-recall-check.sh meaning-recall-check.sql meaning-recall-worker.sql | sha256sum`. A version that takes a new input runs on a counted dump only after a dry run has run it with that input. A campaign at another server commit, or after a raise, with the same version needs no new dry run (dispatch://INFRA-9502/comment/d62acda0-5fc4-4589-bcba-477c7ec9bb53, (ii), for the Go test).
-- **A raise comes with its time** (the architect, 2026-12-23T04:22Z, agreed with INFRA-9502). Each raise of the depths after a miss is posted together with the recall check's expected time at the new depths, as a fix version's time is. INFRA-9502's attempts after a raise are bounded by that time plus 30 minutes.
-- **The psql command runs until a Go test replaces it** (705a43f6, (a)). The Go test takes over only from the first campaign whose server commit carries it. Before that campaign, INFRA-7302 posts:
+The active check consists of four files in this exact order:
 
-  - the Go test's command and its time;
-  - that it prints the command's `M`, `K`, `V` and `E` lines;
-  - that it exits 0 for every verdict, refuses an input as the command does, and stops on a copy that is not ready as the command does, with the `STOPPED` line and exit 4 (below);
-  - that it runs the same guard with the same inputs (`neighbour_prefix`, `instance_prefix`);
-  - that it takes `frozen_at`;
-  - that a dry run has run it.
+1. `meaning-recall-check.md`
+2. `meaning-recall-check.sh`
+3. `api__meaning_recall_check_test.go` (staged to `packages/envoy/internal/dispatch/api/meaning_recall_check_test.go`)
+4. `meaning_recall_contract_test.go.txt` (staged to `packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go`)
 
-  Until then, the command runs. The Go test's terms (d62acda0, (i) to (iv); 03:29Z):
-
-  - **Where it lives.** `packages/envoy/internal/dispatch/api/meaning_recall_check_test.go`, with its fixtures under `packages/envoy/internal/dispatch/api/testdata/meaning_recall_check/`.
-  - **Its version** is the hash of those files, not of package `api`, which also holds server code. A campaign at another server commit, or after a raise, with those files unchanged needs no new dry run.
-  - **Its inputs** come from the environment, each `-v` name of the command upper-cased with the prefix `CB_RECALL_`, plus `CB_RECALL_HEAD_SHA` and `CB_RECALL_MAIN_SHA`. It takes the head and `main` SHAs, the depths, T, R and the cap as inputs, not from its own build. The table below lists every name.
-  - **Its refusal** is the command's: `REFUSED|input|<name>` before any read, then exit 3, where `<name>` is the input's name as the campaign passes it: the `-v` name for the command, the `CB_RECALL_` name for the Go test. Any other exit 3, such as psql stopping on an error, is no result.
-  - **A test-only fix** takes the test's files from the fix's commit into a build of the counted runs' server commit. It runs with that commit's `HEAD_SHA`, depths, T, R and cap, so its `M` and `K` lines match that commit, and its record names both commits and the files' hash. A fixed test that does not build against the runs' commit counts as a server-code fix.
-  - **A server-code fix,** under the command or the Go test, is a new server commit, and every counted run goes again at it, as after a raise. Example: an `invalid` for a graph built otherwise than section 3.3 says, whose fix is in the server's graph build.
-
-  | The command's input | The Go test's environment variable |
-  | --- | --- |
-  | `HEAD_SHA` (environment) | `CB_RECALL_HEAD_SHA` |
-  | `MAIN_SHA` (environment) | `CB_RECALL_MAIN_SHA` |
-  | `-v neighbour_prefix` | `CB_RECALL_NEIGHBOUR_PREFIX` |
-  | `-v instance_prefix` | `CB_RECALL_INSTANCE_PREFIX` |
-  | `-v frozen_at` | `CB_RECALL_FROZEN_AT` |
-  | `-v issue_l`, `issue_d`, `issue_one`, `issue_x` | `CB_RECALL_ISSUE_L`, `CB_RECALL_ISSUE_D`, `CB_RECALL_ISSUE_ONE`, `CB_RECALL_ISSUE_X` |
-  | `-v ask_l`, `ask_d`, `ask_one`, `ask_x` | `CB_RECALL_ASK_L`, `CB_RECALL_ASK_D`, `CB_RECALL_ASK_ONE`, `CB_RECALL_ASK_X` |
-  | `-v message_l`, `message_d`, `message_one`, `message_x` | `CB_RECALL_MESSAGE_L`, `CB_RECALL_MESSAGE_D`, `CB_RECALL_MESSAGE_ONE`, `CB_RECALL_MESSAGE_X` |
-  | `-v document_l`, `document_d`, `document_one`, `document_x` | `CB_RECALL_DOCUMENT_L`, `CB_RECALL_DOCUMENT_D`, `CB_RECALL_DOCUMENT_ONE`, `CB_RECALL_DOCUMENT_X` |
-  | `-v comment_l`, `comment_d`, `comment_one`, `comment_x` | `CB_RECALL_COMMENT_L`, `CB_RECALL_COMMENT_D`, `CB_RECALL_COMMENT_ONE`, `CB_RECALL_COMMENT_X` |
-  | `-v document_t`, `document_cap`, `document_r` | `CB_RECALL_DOCUMENT_T`, `CB_RECALL_DOCUMENT_CAP`, `CB_RECALL_DOCUMENT_R` |
-  | `-v comment_t`, `comment_cap`, `comment_r` | `CB_RECALL_COMMENT_T`, `CB_RECALL_COMMENT_CAP`, `CB_RECALL_COMMENT_R` |
-  | `-v sessions`, `workers`, `filter_share`, `raise_guard` (optional) | `CB_RECALL_SESSIONS`, `CB_RECALL_WORKERS`, `CB_RECALL_FILTER_SHARE`, `CB_RECALL_RAISE_GUARD` |
-
-  d62acda0 names no twin for the command's other environment variables (`COPY_DSN`, `COPY_HOST`, `PROD_ADDRESS`, `COPY_MULTIPLE`); the Go test's own connection and guard settings are for its author to name.
-
-## 2\. The command
+The check version is the SHA-256 of the raw bytes of those four files concatenated in that order:
 
 ```sh
-COPY_DSN='postgres://<the restoring login>@<copy host>:5432/dispatch?sslmode=require' \
-COPY_HOST=<the copy's server IP address> PROD_ADDRESS=<production's Cloud SQL IP address> \
-HEAD_SHA=<the head's commit> MAIN_SHA=<the main commit the head merged> COPY_MULTIPLE=<the copy's multiple> \
-  ./meaning-recall-check.sh \
-    -v neighbour_prefix=<the neighbour load's database name prefix> -v instance_prefix=<the scratch instances' name prefix> \
-    -v frozen_at='<the copy's now() at the freeze>' \
-    -v issue_l=<n> -v issue_d=<n> -v issue_one=<n> -v issue_x=<n> \
-    -v ask_l=<n> ... -v message_l=<n> ... -v document_l=<n> ... -v comment_l=<n> ... \
-    -v document_t=<n> -v document_cap=<n> -v document_r=<n> -v comment_t=<n> -v comment_cap=<n> -v comment_r=<n>
+cat meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt | sha256sum
 ```
 
-- **Files.** `meaning-recall-check.md` (this document), `meaning-recall-check.sh`, `meaning-recall-check.sql` and `meaning-recall-worker.sql`, side by side. The four make the check's version (section 1). Everything runs inside this one command.
-- **The guard.** Every session runs Part II v3's block G1 (S.2) before anything else. G1 passes only when all of these hold (dispatch://INFRA-7302/comment/eb1a92dd-61c4-4178-abb3-cd73e436d412; 62fb49a1, point 5):
+Never hash a Dispatch JSON response envelope.
+The launcher verifies the four-file digest and compiled binary SHA-256 before execution; the Go command verifies that the staged files match the four-file source bytes and records all per-file digests and the executable SHA-256 in `evidence.jsonl`.
+The historical v2 files `meaning-recall-check.sql` and `meaning-recall-worker.sql` are not invoked by `meaning-recall-check.sh` and are excluded from the active version digest.
 
-  - the server's address is `COPY_HOST`, the copy's or the clone's own, and not `PROD_ADDRESS`;
-  - the database is `dispatch`;
-  - the table `copy_scratch.marker` exists;
-  - `-v neighbour_prefix` and `-v instance_prefix` are both set and not empty;
-  - every database other than `dispatch`, `dispatch_rank`, `postgres`, `template0`, `template1` and `cloudsqladmin` has a name that starts with the neighbour prefix, and is admitted only where the marker names an instance whose name starts with the instance prefix.
+## 3. Staging, building, and running
 
-  So the instance prefix is tested only where a neighbour database exists. On a marked copy with no other database, G1 passes whatever the marker's name. Each prefix test is literal, `left(datname, length(p)) = p`, never `LIKE`, so a `_` or `%` in a name matches only itself. Production holds no marker, so G1 refuses it.
-- **The marker.** Part II's step 0a makes `copy_scratch.marker`, which holds the instance's name. It runs once after the restore, before the neighbour databases exist, and only after INFRA-7159's `loadgen copy -check-target` passes. Step 0a refuses if another client session is open, if the login lacks `pg_read_all_stats`, or if the copy is already marked. The multiply's rule check lists only `public`, so the mark stays through it. A clone carries the copy's marker and is not marked again; step 0a would refuse it as already marked.
-- **The sessions it opens.**
-  - One session reads the inputs (the `.sql`'s setup phase) and commits them. Then it opens a repeatable-read transaction, exports its snapshot and holds it open to the end of the walks.
-  - One session imports that snapshot and runs spec v33's pass for each filtered document and comment case (the owners phase, section 3.8). It writes the passing items and the live rows each pass reads to a file in the wrapper's temporary directory.
-  - For each walk round, 16 walk sessions (`meaning-recall-worker.sql`) import the snapshot with `SET TRANSACTION SNAPSHOT`, and read that file inside that transaction. The rounds are the counted walks, the raised-cap controls (section 3.5) and each control step.
-  - One session for each later phase: the raised-cap control's list, read outside the snapshot, which hides the counted walks' rows; the exact passes, which import the same snapshot; each control round's list; the report.
-  - At most 17 connections at once: the holder and 16 walk sessions. A phase session runs only between walk rounds.
-- **Why one snapshot works across sessions.** A snapshot can be imported only into a session on the server that exported it, so the import also ties each session to the server G1 guarded. A transaction on that snapshot does not see rows committed after it was taken, its own session's temporary tables included. So the inputs are committed before the export, and what later phases compute reaches the snapshot's transaction as statement text or as a file of COPY data, not as rows.
-- **Required inputs** (8c7f36ec, item 3; the refusal line, 03:29Z). Before it opens any connection, the wrapper checks every input, in this order: the six environment variables above; both prefixes; `frozen_at`; each kind's four depths, kind by kind (issue, ask, message, document, comment; `_l`, `_d`, `_one`, `_x`); the documents' T, cap and R, then the comments'; then the options `sessions`, `workers`, `filter_share` and `raise_guard`, where given. The first one that is missing, empty or malformed is refused: the wrapper prints exactly one line, `REFUSED|input|<name>`, reads nothing and exits 3. It prints no `E` line then. `COPY_HOST` and `PROD_ADDRESS` must be addresses that Postgres's `inet` reads, since G1 compares the server's address with them as `inet` values: IPv4 with each part at most 255, or IPv6 as groups of 1 to 4 hex digits, eight of them or fewer with one `::`, where the last 32 bits may be written as IPv4 (`::ffff:10.0.0.1`). A host name, `:::` or a second `::` is refused. A depth, cap or R must be a whole number above 0, T a whole number, `frozen_at` a time such as `2026-12-23 00:00:00.123456+00` that `date` can read, `HEAD_SHA` and `MAIN_SHA` 7 to 40 hex characters, and `COPY_MULTIPLE` a number. A refused input is the campaign's to fix; INFRA-9502's dry run proves the inputs before a counted run.
-- **A direct run of the `.sql` is for tests only.** It runs without G1, so it has no guard. Its setup repeats the wrapper's checks of the `-v` inputs and SHAs in the same order and prints the same one line; psql then exits 3 with its error code on standard error. Where the copy is not ready, a direct run prints the `STOPPED` line and psql exits 3; only the wrapper exits 4.
-- **Stand-ins for a dry run** (705a43f6, (c)). A dry run on a head that carries none of these constants passes the values below, and its post names them as stand-ins. A counted campaign passes the head's own values; a missing or malformed input still exits 3. The dry run that counts runs on a head that carries the pass indexes, with these stand-ins; a run on a head without them stops at the setup with exit 4 and is not the dry run (section 5).
+The launcher provides four explicit operations:
 
-  | Kind | `_l` | `_d` | `_one` | `_x` | T | cap | R |
-  | --- | --- | --- | --- | --- | --- | --- | --- |
-  | issue | 150 | 400 | 400 | 5,100 | — | — | — |
-  | ask | 150 | 400 | 400 | 6,590 | — | — | — |
-  | message | 200 | 400 | 1,000 | 11,669 | — | — | — |
-  | document | 1,000 | 3,000 | 1,700 | 10,000 | 9,617 | 6,488 | 9,617 [INFERENCE] |
-  | comment | 3,000 | 3,000 | 3,000 | 10,000 | 9,617 | 6,488 | 9,617 [INFERENCE] |
+- `meaning-recall-check.sh stage <source-checkout> <new-stage-directory>`: verifies `CB_RECALL_HEAD_SHA` matches `HEAD` and `CB_RECALL_MAIN_SHA` is an ancestor of `CB_RECALL_HEAD_SHA`, archives `packages/envoy` from `<source-checkout>` into `<new-stage-directory>`, copies the two measure-tagged Go files into `internal/dispatch/api`, and records the head SHA, main SHA, and four-file version digest.
+- `meaning-recall-check.sh build <stage-directory>`: compiles `<stage-directory>/meaning-recall.test` with `-tags measure` and records its SHA-256 in `<stage-directory>/recall-binary.sha256`.
+- `meaning-recall-check.sh contract <stage-directory>`: runs the non-database contract cases inside `<stage-directory>/meaning-recall.test` with `DISPATCH_TEST_DATABASE_URL`, `DISPATCH_TEST_DATABASE_URL_FROM`, and `LEGION_TEST_PG_DSN` unset so `storetest.RunEager` opens no database.
+- `meaning-recall-check.sh run <stage-directory>`: verifies the staged head, main, version digest, and binary SHA-256, then executes `TestMeaningRecallOnMarkedCopy` with test database variables unset.
 
-  - The depths are v1 §3.3's, spec v32's and v33's: dispatch://INFRA-7302/comment/fbbbd7a3, dispatch://INFRA-7302/comment/571a33cc; Part II a.3; B'4 §2.10.
-  - The bounds `_x` are v1 §3.3's: issues, asks and messages are walked at 5,100, 6,590 and 11,669 copies or more, documents and comments above 10,000 (B'4 §1.1; `store/meaning_vectors_residency.go` at `ec7a3646`).
-  - T and the cap are the middle pair of prefilter-numbers-md@v1, section 4, which section 6's forecast uses: the every-project values at ten times.
-  - R is a stand-in of my own: prefilter-numbers-md@v1 names none. I take R = T [INFERENCE: section 4's bound that a counted row costs as much as an exact row, so a pass of R rows costs as much as an exact read of T rows]. R counts items, and T counts windows, so R = T lets a pass end for about 39.7 × T document windows and 2.5 × T comment windows.
-- **User and database.** The login that restored the dump, which owns every restored table (Part II S.1), on the database `dispatch`. The copy must carry the head's schema, including Part II's `document_bits` and `comment_bits` columns.
-  - It reads `meaning_vectors`, its partitions, `projects`, `pg_stats`, the owner tables `issues`, `asks`, `messages`, `artifacts`, `document_search` and `comments`, `artifact_deletions`, `search_items`, `search_items_fill`, the catalogs' index definitions, and `embeddings`. Of `embeddings` it reads only `embedded_at`, by primary key, for the sampled rows and the queries.
-  - It writes only to a schema of its own, `meaning_recall`, of unlogged tables. The setup drops and creates it, and the report drops it at the end. So the login needs the `CREATE` right on `dispatch` [INFERENCE: the restoring login has it, since it made `copy_scratch`], and the default `TEMP` right. The pass's file is in the wrapper's temporary directory, which the wrapper deletes.
-- **Session settings it sets:** `statement_timeout` (the raised-cap round's guard in the walk sessions, else 0), `idle_in_transaction_session_timeout`, `client_min_messages`, `extra_float_digits` and `max_parallel_workers_per_gather` (0 in the walk sessions); inside its transactions `hnsw.iterative_scan`, `hnsw.ef_search`, `hnsw.max_scan_tuples` (the kind's cap around each capped walk, and 2,147,483,647 around a raised-cap walk), `hnsw.scan_mem_multiplier` (1,000 around a raised-cap walk only), `enable_sort`, `parallel_setup_cost` and `parallel_tuple_cost`; and around the owner-table read, `enable_indexscan`, `enable_indexonlyscan` and `enable_bitmapscan`.
-- **Options,** each as `-v name=value` after the script name. The wrapper passes them to every session:
-  - `sessions`: walk sessions, 16 by default.
-  - `workers`: parallel workers for the three passes over the heap. The default is 8; 0 reads serially.
-  - `filter_share`: the share of a kind's rows that each 5% case aims at, 0.05 by default (section 3.8).
-  - `raise_guard`: the raised-cap round's wall-clock guard, in seconds, 900 by default (section 3.5). A number above 0, decimals allowed, so a test can force a cut.
-- **Exit.** 0 when the check ran to its `V` line, whatever its verdict. 3 with the one `REFUSED` line when an input is missing, empty or malformed, before any connection. 4 with the one `STOPPED|not_ready|<what>` line and the `E` line when the copy is not ready (section 1). psql gives 1 when it cannot start, 2 when it cannot connect, and 3 when it stops on an error, G1's refusals and the pgvector refusal included. The wrapper passes on the first session's failure and stops the others: it sends SIGINT to each walk session's psql, which cancels its running statement, and waits for them. The wrapper itself gives 3 when the snapshot holder ends during a walk round, or ends before the snapshot with status 0. It gives 2 when it cannot find its own folder, when one of the four files is not beside it (with a line on standard error), or when it cannot make its temporary directory, and then prints no `E` line; 2 with an `E` line when it cannot make its FIFO; and 130 when it is interrupted (SIGINT or SIGTERM), after it has stopped its walk sessions the same way. Except after a refused input or an exit 2 with no `E` line, its last line, `E|wall_seconds|<n>|exit|<status>|version|<hash>`, is the wrapper's own.
-- **What to post.** On exit 0, the whole output and the `E` line, beside the run's other step times. On a refused input, the `REFUSED` line. On exit 4, the `STOPPED` line and the `E` line. On another nonzero exit, the `E` line where there is one, and the `ERROR` lines and any line on standard error. Every session runs with `VERBOSITY terse` and `SHOW_CONTEXT never`, so an error prints no statement text. The statement text holds the query rows' keys, ids and vectors.
+## 4. Input contract
 
-## 3\. What the check does
+All inputs come from environment variables.
+Every missing or malformed required input (or present-but-empty optional input) is refused before any database connection opens, printing one line `REFUSED|input|<NAME>` and exiting `3`.
 
-### 3.1 The queries
+| Environment variable | Requirement |
+| --- | --- |
+| `CB_RECALL_COPY_DSN` | Valid PostgreSQL DSN for the marked copy |
+| `CB_RECALL_COPY_HOST` | Valid IP address without zone (`netip.ParseAddr`, `Zone() == ""`) matching `inet_server_addr()` |
+| `CB_RECALL_PROD_ADDRESS` | Valid IP address without zone, must differ from `inet_server_addr()` |
+| `CB_RECALL_HEAD_SHA` | 40-character lowercase hex SHA of the measured search head |
+| `CB_RECALL_MAIN_SHA` | 40-character lowercase hex SHA of the merged `main` ancestor |
+| `CB_RECALL_COPY_MULTIPLE` | Finite positive float |
+| `CB_RECALL_NEIGHBOUR_PREFIX` | Non-empty prefix of admitted neighbour databases |
+| `CB_RECALL_INSTANCE_PREFIX` | Non-empty prefix of `copy_scratch.marker.instance` |
+| `CB_RECALL_FROZEN_AT` | RFC3339 or PostgreSQL timestamp of the copy freeze |
+| `CB_RECALL_<KIND>_L`, `_D`, `_ONE`, `_X` | Exact base-10 integer match to `store.MeaningGraphKinds` for `ISSUE`, `ASK`, `MESSAGE`, `DOCUMENT`, `COMMENT` |
+| `CB_RECALL_DOCUMENT_T`, `_CAP`, `_R` | Exact base-10 integer match to compiled document filtered constants |
+| `CB_RECALL_COMMENT_T`, `_CAP`, `_R` | Exact base-10 integer match to compiled comment filtered constants |
+| `CB_RECALL_OUT` | Absolute path to a mode-0700 output directory for `evidence.jsonl` (created exclusively mode 0600) |
+| `CB_RECALL_FILES` | Absolute path to the four check files (supplied by the launcher) |
+| `CB_RECALL_SESSIONS` | Optional; base-10 integer `1..16` (default `16`); parallel exact reference sessions only |
+| `CB_RECALL_WORKERS` | Optional; base-10 integer `0..8` (default `8`); `max_parallel_workers_per_gather` for exact reference scans |
+| `CB_RECALL_FILTER_SHARE` | Optional; float in `(0, 1)` (default `0.05`) |
+| `CB_RECALL_RAISE_GUARD` | Optional; float seconds in `(0, 14400]` (default `14400`); bounds the isolated diagnostic only |
+| `CB_RECALL_BINARY_SHA256` | Optional; 64-character lowercase hex SHA verified against the running executable |
 
-- **20 queries per kind,** by P4's rule (`P1.sql:9-10`) over the rows of the kind in a project's partition: the first 20 by `(hashtext(id), id, project_key)`. For documents and comments, only rows that are not repeats count (their bits column is not null). P4 picked from all rows of the kind in `embeddings`.
-- **Only rows embedded before the freeze count** (dispatch://INFRA-7302/comment/63d52bc1-af9a-4c37-8b8a-ff3d02980414). A row counts only where its source `embeddings` row, of the same kind and id, has `embedded_at < frozen_at`. `frozen_at` is the copy's own `now()`, which the campaign reads at the freeze.
-  - Why: by step 2 the replay's hour has written rows whose vectors come from the runs' stub embedder, and those vectors have no structure. A query with such a vector can fall under 0.94 for a reason production does not have. That `miss` would void the copy's runs and raise depths that production would keep.
-  - `embedded_at` is set at each embedding write (`embedqueue/queue.go` at `ec7a3646`, `embedded_at = now()`). So the cut also leaves out a row written before the freeze but embedded during the run: a row embedded for the first time, or a row whose edit was embedded again. A row never embedded (`embedded_at` null) is left out too.
-  - The filters' sample follows the same cut (section 3.8). The exact sets stay over every row, so a row that the run wrote still counts where it is a true neighbour.
-  - The `H` line gives, per kind, the rows the cut left out of the pick (rows ahead of the last picked query in the pick's order), the rows it left out of the sample, and the picked queries whose source row has `embedded_at` at or after `frozen_at`, or null. That last number must be 0. If it is not, every form of the kind is `invalid`, and `V` is `invalid` unless some form missed: `V` keeps its order, miss before invalid (section 4).
-- Both forms, every case and every control use the same 20 queries. On the same copy, with the same `frozen_at`, the check picks the same 20 rows each time.
-- One parallel pass over the heap finds them. A hash bound keeps about 4,000 rows of each kind, which also serve as the filters' sample. It changes no pick, since the first 20 by hash always pass it. If a kind has fewer than 20 rows under the bound that pass the cut, the check picks that kind again without the bound.
-- The setup picks them in its own transaction, just before the snapshot is exported. A query is only an input: a vector and the row it leaves out. So this changes no exactness, since every walk, merge and exact read uses the snapshot.
-- Each query is a stored window's vector, as in P4. The query row itself is left out of the walks, the counts, the code reads and the exact read.
+## 5. Execution rules and invariants
 
-### 3.2 The two forms
+- **Copy guard on every connection.** Every connection — the snapshot holder, every pooled queue connection (`AfterConnect`), and every exact-reference, plan-check, and diagnostic connection — runs the G1 copy guard before reading any copy data.
+- **One exported snapshot.** One `REPEATABLE READ` holder transaction exports `pg_export_snapshot()` and stays open for the whole check. No scratch schema is created on the copy.
+- **Readiness stop.** Setup verifies `store.ReadSearchItemsFillDone`, `store.FilteredPassIndexesCurrentSQL`, and `store.ReadMeaningVectorsFillDone`. If any is not ready, the command prints `STOPPED|not_ready|<what>` and `E|...` and exits `4`. Exit `4` is not a verdict and not a qualifying dry run.
+- **Queries and cases.** For each of the five kinds (`issue`, `ask_part`, `message_block`, `document_block`, `comment_block`), setup picks 20 queries ordered by `(hashtext(v.id), v.id, v.project_key)` with `e.embedded_at < frozen_at`, plus selective 5% cases for `status`, `author`, and `updated_since` (`written`). For `document_block` and `comment_block`, setup also searches for one required exact case (`status_t`, `author_t`, `written_t`) per filter across every slice above 10,000 copies and every distinct model present in the 20 queries; if no value passes `1..T` readable rows in any eligible slice, it prints `B|kind|filter|no_value|...` with the smallest positive count per slice.
+- **Serial counted searches with production bounds.** Every counted search runs one logical search at a time (`logical_search_concurrency: 1`) with `meaningSlots.tryFilteredPlace()` verified free beforehand and one shared meaning slot held for the search. Production `SearchStatementBound` (15 s), `meaningShareReserve` (1 s), `meaningQueueHelpers` (4 helpers + conn 0 every-project, 1 helper + conn 0 one-project), `A_f` (`1 s` document / `4 s` comment), `f` (`3/4` / `7/8`), `R`, `T`, and `FilteredScanTuples` (`1`) remain unchanged. No-project exact items stay queued so derived deadline shares match production.
+- **Required exact qualification.** A document or comment filter's required case qualifies only when at least one search shows, for every slice above 10,000 copies in scope, that the production queue took the extended-budget place (`Admitted`), its count pass ended `ok` within `R` (`Ready`), the pass time `P` stayed within the pass deadline, the count is at most `T`, and the slice's `read_codes` statement completed within the slice's recorded allowance. Qualification is never inferred from counts alone.
+- **Independent exact references.** Exact full-vector top-100 reads run in parallel across up to `CB_RECALL_SESSIONS` guarded connections on the same exported snapshot using the production arm joins, `meaningVectorSourceRead`, `arm.live`, `arm.readable`, and `arm.filters`, breaking ties by `(distance, project, id)`.
+- **Negative controls.** Every judged passing form runs a control: for filtered `issue`, `ask_part`, and `message_block`, first `noshort` (`exactWhenShort = false`) at the counted depths, then halving `L` and `D` down to `10`; for all other judged forms, halving `L` and `D` down to `10`. A form whose control never misses the floor (`mean >= 0.99` and `lowest >= 0.94`) becomes `no_proof`.
+- **Isolated marked-query diagnostic.** For each document or comment form that produced at least one `filter_budget` answer, only the first marked query in pick order runs again alone under raised bounds: actual slice copy counts set `FilteredScanTuples`, `hnsw.scan_mem_multiplier` (up to pgvector's 1000 ceiling) and `work_mem` (`256 MB`), `R` above live rows, and search/pass/slice allowances above the remaining 4 h safety guard (capped to PostgreSQL's `int32` millisecond limit). All overrides restore via `defer` and never touch counted or required exact searches. Because pgvector exposes no SQL counter for internal HNSW scan-memory or tuple-visit stops (`EXPLAIN` `Actual Rows` counts returned rows, not HNSW visits), any short diagnostic walk that omits passing rows or retains `filter_budget`, as well as any timeout, guard stop, or remaining bound stop, is recorded as `diagnostic_inconclusive` (`no_proof`) rather than claiming graph exhaustion. Sampled query identity and completed passing, walked, and omitted row lists are retained in `evidence.jsonl` for architect review. Only a completed diagnostic run whose passing-row comparison proves completeness with no mark passes the diagnostic.
 
-- **Every project** (B'4 §2.6, §2.7): each project's slice walked to L, the walk rows merged to D, reranked by the full vector, the top 100. The exact top 100 is over every project's rows of the kind.
-- **One project** (B'4 §2.10): one slice walked to the one-project depth, with L = D, so every walked row is reranked; then the top 100. The exact top 100 is over that project's rows.
-- **The one-project form takes the query row's own project.** That is the search a reader makes: a question about a project's content, asked of that project. Since the hash pick draws queries in proportion to rows, most queries land in the largest projects, whose slices are walked. A query whose project sits below its kind's bound is read exactly, as the head reads it, and scores 1. The `K` line's `queries_walked` counts the queries with at least one walked slice, as in v1; a code read is not a walk.
-- Where fewer than 100 rows qualify in a form's scope, its top k is all of them, and recall is hits ÷ k.
+## 6. Output lines, exit codes, and verdict precedence
 
-### 3.3 The walks, and what must match the head
+- Exit `0`: check completed and printed `V|<verdict>` and `E|wall_seconds|<n>|exit|0|version|<hash>`.
+- Exit `3` with `REFUSED|input|<name>`: refused input before any database read.
+- Exit `4` with `STOPPED|not_ready|<what>` and `E|...|exit|4|...`: copy fill or pass index not ready.
+- Exit `2` or `3` with `ERROR|...` and no `V` line: harness, version, guard, or runtime error (no result).
 
-For each item (a kind, case, form, step and query) and each slice in its scope, the check runs one statement, as B'4's walk item does (§2.1, §2.2; Part II a.3):
+Public stdout prints only SHAs, counts, slice size ranks, recall values, settings, and seconds (`M`, `N`, `H`, `F`, `B`, `R`, `C`, `D`, `K`, `A`, `L`, `Q`, `Z`, `U`, `S`, `T`, `V`, `E`).
+No query text, row ID, or vector is printed to stdout; full row and diagnostic evidence stays in mode-0600 `$CB_RECALL_OUT/evidence.jsonl`.
 
-```sql
--- issue, ask_part, message_block
-select v.project_key, v.id, v.embedding_prefix <=> '<query prefix>'::halfvec(1024)
-  from public.meaning_vectors v
-       -- a filtered case only: join lateral (select <the filter's columns> from <owner tables> where <owner key> = <v's owner> limit 1) o on true
- where v.project_key = '<key>' and v.kind = '<kind>' and v.model = '<query model>'
-   and (v.project_key, v.id) <> ('<query project>', '<query id>')
-       -- a filtered case only: and <the case's test on o>
- order by v.embedding_prefix <=> '<query prefix>'::halfvec(1024)
- limit <L>
-
--- document_block, comment_block: the same, ordered by the kind's bits column
- order by v.document_bits <~> '<query bits>'::bit(1024)        -- comment_bits for comments
-```
-
-A filtered document or comment slice above its bound takes spec v33's path instead (below).
-
-These must match the head:
-
-| Item | What the check uses | Source |
-| --- | --- | --- |
-| The graph | The index named `meaning_vectors_p_<lower key>_<kind>_hnsw`, valid, ready and live. The check also verifies its definition from the catalogs: hnsw on one column; for issues, asks and messages `embedding_prefix` with `halfvec_cosine_ops` and the predicate `kind = '<kind>'`; for documents and comments the kind's bits column with `bit_hamming_ops` and no predicate; `m` 16 and `ef_construction` 64, pgvector's defaults where the options are not stored. A slice that a form walks with no graph, or with a graph that differs, makes that kind and form `invalid` | B'4 §1.1; Part II a.2 |
-| The plan | Each walked slice's plan must read its own graph and hold no sort. Each walk session checks it with `EXPLAIN (FORMAT JSON)` at the counted depths, once per slice and case, before it chooses the slice's path, so a slice read by codes and a form whose answers are all marked are checked too | B'4 §4.1 |
-| Settings | `enable_sort = off` around each walk; `hnsw.ef_search` = min(L, 1,000); `hnsw.iterative_scan = relaxed_order`. `hnsw.max_scan_tuples` keeps the server's value, except the kind's cap around a capped document or comment walk and the slice's copies around a raised-cap walk. `hnsw.scan_mem_multiplier` keeps the server's value, except 1,000 around a raised-cap walk. `work_mem` keeps the server's value. The `S` line prints the server's values; the `K` and `A` lines print the cap | B'4 §2.1, §2.10; Part II a.3; spec v33 |
-| Depths | Passed from the head's commit (62fb49a1, point 2). Spec v32 and v33 give: every project, L 150 for issues and asks, 200 for messages, 1,000 for documents, 3,000 for comments; D 400 for issues, asks and messages, 3,000 for documents and comments. One project, L = D: issues 400, asks 400, messages 1,000, documents 1,700, comments 3,000 | dispatch://INFRA-7302/comment/fbbbd7a3, dispatch://INFRA-7302/comment/571a33cc; Part II a.3; B'4 §2.10; v53 |
-| Which slices are walked | The head's count: the partition's `reltuples` times the kind's share in `pg_stats`, uncapped; with no statistics, the rows up to the bound and one more. Issues, asks and messages are walked at their bound or more (5,100, 6,590 and 11,669 copies in v1's figures), documents and comments above 10,000. Every other slice is read exactly. The bounds come in as `<kind>_x` | B'4 §1.1; `store/meaning_vectors_residency.go` at `ec7a3646` |
-| An exact slice | Every row of the slice that passes the case, ordered by `embedding <=> query`, top 1,000 | B'4 §2.3 |
-| A short walk, issues, asks and messages | A walk that hands up n < L rows is counted against the rows that qualify, at most n + 1. Where more qualify, it gives way to an exact read of its slice. The `R` lines count short walks, and those read exactly | `exactWhenShort`, `api/search_meaning_vector_parts.go:71-78`, `:145-152` at `ec7a3646`; B'4 §2.4; v54, FIXES-10 R8 |
-| A short walk, documents and comments | Never a read of the whole slice (dispatch://INFRA-7302/comment/b9b4695c-b087-4be0-95a1-7528fb36a121). An unfiltered walk keeps its rows, as the head's arms do (`exactWhenShort` false, `:76-77`). A filtered slice above its bound takes spec v33's path | B'4 §1.4; spec v33 |
-| The owner, in a filtered walk | Joined as `join lateral (… limit 1)`, as the head's issue and message arms join theirs; tested inside the walk, before its limit | `api/search_meaning_vector_arms.go:24-76` at `ec7a3646`; B'4 §2.2 |
-| The merge | Walk and code rows sorted by `(walk distance, project, id)`, first D kept. Exact rows do not count against D | B'4 §2.6; spec v33 |
-| The rerank | Each kept row's full vector read by its primary key, `embedding <=> query` (`halfvec(1536)`), the exact rows added, the top 100 by `(distance, project, id)`. B'4 §2.7 orders by distance alone; the check breaks ties the same way on both sides | B'4 §2.7 |
-| Repeats | A document or comment window with null bits is in no graph. The check leaves it out of the exact slices, the counts, the code reads and the exact pass [INFERENCE: the head's exact item also leaves it out] | Part II a.1, a.7 |
-
-**Filtered document and comment slices** (spec v33, "Filtered document and comment slices", approved; its review record, dispatch://INFRA-7302/artifact/v33-review-record-md@v1). For a document or comment slice above its 10,000-copy bound, under a filtered case:
-
-1. **The pass.** For each search, one pass over the search's projects reads `search_items`: the item's project, issue, author and written time. For `status` it reads the project's issues in that status, then their items by `issue_key`. In the head, the pass reads these through indexes that lead with `project_key`: `search_items` over project, kind and the author's id, the written time or `issue_key`, and `issues` over project and status. The pass reads only `search_items` and, for `status`, `issues` (spec v33, "The count"). The check's counts and code reads join the pass's items to a slice's rows only within that slice's project, as those indexes do.
-2. **R, the pass's budget,** is the live rows it may read: `search_items` rows of comments not deleted and of documents with no deletion mark, and for `status` the issue rows. A deleted row's `search_items` row stays; the pass reads it but R does not count it.
-3. **A pass that ends within R** gives every searched slice its exact passing count, after the query row is left out. Deleted items do not count in it, as in R. The count reads no vector.
-4. **At or below T,** after a pass that ended within R, the check reads the `document_bits` or `comment_bits` code of each passing row exactly, and keeps the top L by Hamming distance in the walk's place. The merge keeps the top D and reranks them by key, as it does walk rows. This read needs no graph. Its answer is not marked. It reads deleted items' rows too, as the walks and the exact side do (section 3.7).
-5. **Otherwise** (the count is above T, or the pass reached R), the check walks the slice's graph with the filter inside the walk, before its limit, and with `hnsw.max_scan_tuples` at the kind's cap.
-6. **A short capped walk** keeps its rows. It is not marked only where the pass ended within R and the walk handed up every row that the pass counted for its slice: the check tests rows, not counts (spec v33, "A short walk"). After a pass that reached R, a short walk is always marked. No second count is made.
-7. **The pass's readiness read.** After G1, the input checks, the pgvector check and the fill check, and before any read of the copy's rows, the setup reads once, over all the pass's indexes, by what each covers and not by its name, whether each exists as a btree index with no predicate, valid, ready and live. Verification v57 runs the check only once that read finds no pass index missing, so an index that is missing, or that exists but is not yet valid and ready, stops the setup with `STOPPED|not_ready|pass_index:<columns>` and exit 4, naming the first such index (section 1). After a restore, `BuildSearchIndexes` builds these indexes concurrently after the boot's migrations, so an index can be still building (spec v34). A counted campaign's check therefore reads only with every pass index valid and ready.
-8. **T, the cap and R** are each kind's constants: `-v document_t`, `document_cap`, `document_r`, `comment_t`, `comment_cap` and `comment_r`, from the head's commit. Spec v33 sets them together from scratch runs S1 to S3 and the arm's share of the search's time. The cap is the `hnsw.max_scan_tuples` setting whose measured visits fit (8c7f36ec, item 2): on the fixture, capped walks handed up up to 3.4 times the setting for documents and 3.8 times for comments (section 11).
-
-No such slice is ever read whole. Issues, asks and messages keep `exactWhenShort`; spec v33 does not change them.
-
-- **The exact read's statement, issues, asks and messages.** The check's exact read joins each copy's owner and keeps the top 1,000 passing copies by full distance. The head's (`exactFrom`, `:191-214`) orders every copy by full distance first, then tests the owner. Both return the same rows. Their plans and times differ, so a `Q` line's `exact_read_ms` is the check's statement's time, not the head's [INFERENCE].
-
-### 3.4 The sessions and the snapshot
-
-- **Round 0** walks every kind, case and form at the counted depths: 20 queries for each of 5 kinds × 4 cases × 2 forms, plus up to 2 kinds × 3 cases at T × 2 forms, so up to 1,040 items. **The raise round** runs the raised-cap controls (section 3.5): a phase session lists their slices, and the wrapper passes the list to the walk sessions as text, as it passes each control round's list. **Round n** walks control step n for the forms that still need it.
-- **The sessions share a round's items.** Each session lists the round's items in one order, costliest first (walked slices × L, × 20 when filtered; in the raise round, the largest slice first). It takes an item only when it gets the item's transaction-level advisory lock, which a running session holds until it commits, and when its claim row in `mr_claim` is new. A session that has committed has released its locks, but its claim rows stay, and a second insert of the same key fails at once, though the snapshot does not show the row. So every item is done once, and a session that finishes early takes the next free one.
-- **Each item** walks or reads codes, merges and writes its top 100, short walks, owner probes, counts and plan checks into `meaning_recall`, inside the snapshot's transaction. A filtered issue, ask or message item at the counted depths also merges its first control from the same walks (section 3.5).
-- **Each walk session counts a filtered document or comment case once per slice and model,** where the item's pass ended within R, under the snapshot, and keeps the count for its later items. The other sessions read the same rows from the cache.
-- **The exact passes** run in one session after the raise round, on the same snapshot (section 3.6). Then the forms that need a control step walk in round 1, and so on, until no form needs one. The holder closes the snapshot after the last round, before the report.
-
-### 3.5 The negative controls
-
-Each judged kind, case and form must show that the floor can catch a weaker search. One run of the script gives the whole verdict.
-
-- **The halving control** (v54, FIXES-10 R6). Step n halves both L and D of step n − 1, down to L = D = 10; where L = D, they stay equal. `ef_search` = min(L, 1,000) at each step, as the head would set it. The control stops at the first step whose recall falls below the floor: a mean under 0.99, or any query under 0.94. That step's depth is printed (`K` and `D` lines). With spec v33's depths, the ladders are:
-
-  | Kind, form | Steps (L, D) |
-  | --- | --- |
-  | Issues, asks, every project | (150, 400), (75, 200), (37, 100), (18, 50), (10, 25), (10, 12), (10, 10) |
-  | Messages, every project | (200, 400), (100, 200), (50, 100), (25, 50), (12, 25), (10, 12), (10, 10) |
-  | Documents, every project | (1,000, 3,000), (500, 1,500), (250, 750), (125, 375), (62, 187), (31, 93), (15, 46), (10, 23), (10, 11), (10, 10) |
-  | Issues, asks, one project | (400, 400), (200, 200), (100, 100), (50, 50), (25, 25), (12, 12), (10, 10) |
-  | Messages, one project | (1,000, 1,000), (500, 500), … (15, 15), (10, 10) |
-  | Documents, one project | (1,700, 1,700), (850, 850), … (13, 13), (10, 10) |
-  | Comments, both forms | (3,000, 3,000), (1,500, 1,500), … (11, 11), (10, 10) |
-
-- **A filtered issue, ask or message case's first control** (v54, FIXES-10 R8) is the same search at the counted depths with the short-walk exact read off: each short walk keeps its rows. It needs no new walk; each filtered item merges it from its own walks. If it falls below the floor, it is the control. If it still meets the floor, the halving control applies.
-
-- **Each judged filtered document or comment query,** at or below T, or above T and unmarked, takes the halving control (v56). At or below T each step reads the passing rows' codes again and keeps the top L of that step.
-
-- **The raised-cap control** (Verification v57, approved, 345e6785; the architect, 05:30Z). For each kind, case and form with a marked query, it runs on one query only: the marked query that comes first in the check's own pick order (`hashtext` of the query row's id, then the id). It raises the cap, and it raises R until that query's pass ends, so the pass gives every slice its count of live passing rows. In each slice where that query was marked:
-
-  - where the slice's passing rows are at or below T, the slice is read exactly by codes, not walked. Such an answer is never marked, so the mark is gone; the check records the path (`read_codes`) and does not repeat the read, whose rows cannot bring the mark back;
-  - where they are above T, the slice is walked with no R, with `hnsw.scan_mem_multiplier` at 1,000, its top, and with `hnsw.max_scan_tuples` at 2,147,483,647, the largest value it takes, not at a statistics estimate of the slice's copies, so that only the graph can stop the walk. A raised walk that hands up L rows is no longer short. A short one is tested row by row against the slice's live passing rows; if it handed up every one, it is proven complete. Either way the mark is gone, which shows that it came from the budget;
-  - the count decides the path at T + 1 rows; only behind a short raised walk does the check count every passing row, for the row test.
-
-  A mark that stays means the walk ended on the graph, not on the budget: near-duplicate vectors can exhaust a graph before its limit (the comment on `searchMeaningScan` in `api/search.go` at `ec7a3646`). Then that kind, case and form gives no pass and goes to INFRA-7302's architect: it is `no_proof`, unless it is `invalid` or `miss`, which outrank it; the `K` line's `control` and `reason` fields say `raised_cap`, and the `L` line names the slice, the rows the walk handed up and its passing rows. A mark that the graph caused on a marked query outside the sample goes unchecked; every marked query still keeps its posted recall and its mark, and its answer counts in R1's tail (v57).
-
-- **The raised round's wall-clock guard** (the architect, 05:30Z; dispatch://INFRA-9502/comment/abe337fe-839b-4379-969a-248fa1592ad2). The whole raised round has a guard of 15 minutes (`-v raise_guard`, 900 seconds), inside the Job's 4.2-hour bound. Each walk session's statement timeout for the round is that guard, from the start of its round statement, and the session's own deadline is timed from the same start. A raised count or walk that the guard stops is recorded as cut (`L` path `cut`). The timeout fires once per session, wherever the round then is. Each SQL statement of the round outside an item's own walk runs again once if the timeout cancels it. Once a session has caught a cancel, or its deadline has passed, it cuts every later item that it claims, without a count or a walk; another session goes on under its own guard, timed from its own round statement's start (section 11, run C). The wrapper's own stop cancels the same way: the wrapper starts each walk session as psql itself (`exec`), so its SIGINT reaches psql, which cancels the running statement; the session cuts the rest of its items and ends, psql ends its script with exit 3, and the wrapper's `E` line follows (section 11, "The wrapper's stop"). A timeout in the round's first milliseconds, or between two statements, still stops the walk session with an error and exit 3, which is a no result (section 5; section 11, run E, with a guard of 1 ms). At the 15-minute guard the round spends nearly all its time inside statements [INFERENCE]. A cut leaves that kind, case and form `no_proof`, unless `invalid` or `miss` outranks it, with `raised_cap_cut` in the `K` line's `control` and `reason` fields, and it goes to INFRA-7302's architect like a mark that stayed. Where a form has both a stayed mark and a cut, the fields say `raised_cap`.
-
-- **A form whose control meets the floor all the way down to L = D = 10 gets no pass.** Its verdict is `no_proof`, and it goes to INFRA-7302's architect (v54, FIXES-10 R6).
-
-- **A `no_proof` can come with no defect in the search.** An exact read keeps the top 1,000 whatever L is, so a halving control cannot miss on a slice read exactly. If every judged query of a form was read exactly (projects below the bound, or code reads at or below T), its controls meet the floor at every depth, and the form ends `no_proof`. At ten times this can happen to a one-project 5% document or comment form whose walked queries are all marked [INFERENCE]. Such a `no_proof` goes to the architect like any other; one that the architect rules a pass counts as a pass for the copy's runs (705a43f6, (e)).
-
-### 3.6 The exact passes
-
-- **One pass serves both forms, every control and every step of the unfiltered case.** The exact top 100 does not depend on depth. The one-project form's exact top 100 is over another set of rows, the query's project, but the same pass serves it (below). A second pass serves the filtered cases (section 3.8).
-- **One parallel pass reads every row of the five kinds once,** whenever it was embedded. Each row is compared, inside the scan, with the 20 queries of its kind, so the parallel workers do the comparisons.
-- **The bounds come from the counted runs.** For each query and case, te is the farthest of its every-project run's 100 rows, and tp the farthest of both runs' rows. A row is kept when it lies within te, or within tp if it is in the one-project form's project: the query's own, or for a case at T chosen in one slice, that slice's. The check adds 10⁻⁶ to each bound for rounding between the two computations. Only kept rows leave the scan; a second, small statement matches them to their queries.
-- **Why this is exact.** Each counted run's 100 rows lie within its bound, so at least 100 rows of its set do. The exact top 100 of a set lies no farther than its 100th smallest distance, which is at most the bound. So the exact top 100 over every project is the top 100 of the kept rows within te, and the exact top 100 of the query's project is the top 100 of its kept rows. A control's rows count only where they fall in that exact top 100, so the controls need no bound of their own.
-- **A marked run with fewer than 100 rows** does not bound its exact top 100. For such a query the form's bound opens to 2 + 10⁻⁶, past every cosine distance. The filtered pass then keeps every row that passes the case in the form's scope, so the recall the post gives for that marked query is exact (v56: "the post gives its recall and its mark").
-- **Where fewer than 100 rows qualify,** a counted run is judged only if it held every row that qualifies in its scope (`complete`): every slice read exactly in full, walked or read by codes with all its qualifying rows. Then its rows are the exact set. A query whose scope, read completely, holds no row that passes its case is judged but has no recall: a case at T can pass no row of a query's own project. It counts in `queries`, and the mean and the lowest leave it out.
-- **Why it is one pass.** P4 read every vector once per query. At ten times that is 20 passes over 70M vectors, about 9.6 hours warm, serially [INFERENCE, section 6].
-- **TOAST.** In shape A each of a row's 20 comparisons reads its vector from TOAST again: the first read from disk, the other 19 from shared buffers. On the scratch database each extra comparison cost 2.2 µs (v1's runs). [INFERENCE] In A′ the vector sits in the row, so the comparisons read no TOAST.
-- **The check checks itself.** A counted run's query counts only if the exact pass found all of its rows again and it held k of them, or its bound was open. Otherwise its kind and form is `invalid`.
-
-### 3.7 What the check leaves out, on both sides
-
-- The owner's live, visibility and source-current tests that the head runs inside each walk (B'4 §2.2). The unfiltered case reads no owner at all; the filtered cases read the owner for the filter alone. With a reader of every project, [INFERENCE] nearly every row passes those tests on the copy. `cb-hidden-rows` checks them. The pass's count of live rows against R is the one place where the check tests liveness (section 3.3); the list of passing items keeps deleted ones, as the walks and the exact side do.
-- The cold budget, the deadline and the helper connections (B'4 §3). They change time, not which rows a finished walk returns. Spec v33's marks for a missing, cold or held graph are not checked here; a filtered slice at or below T needs no graph.
-- The asks and comments with no project, and any row in `meaning_vectors_default`. The head reads the first exactly, so they cost no recall. The `K` line counts the default partition's rows.
-
-### 3.8 The filtered cases
-
-- **Three filters:** `status`, `author` and `updated_since` (dispatch://INFRA-7165/comment/f809d2ca-6e9a-46f6-a242-f42bb29f4ca6). Each case runs both forms at the counted depths, with the same 20 queries.
-- **The cases, per kind:**
-  - **A 5% case of each filter, for every kind:** `status`, `author` and `written` (the `updated_since` filter). They are chosen as in v1, below.
-  - **A case at or below T of each filter, for documents and comments only:** `status_t`, `author_t` and `written_t`, where the copy has a value that fits (below). It reads at least one slice above 10,000 copies exactly. The filtered cases above T are run too.
-- **Which queries are judged** (spec v33, decision A.1; Verification v57; the root's acceptance, 08db3cd6). A filtered document or comment query whose counted answer carries `filter_budget` is posted with its recall and mark, not judged, and its answer counts in R1's tail in cb-search-load. Every other query is judged against the floor: one read by codes at or below T, and one whose capped walk filled its limit or that the count showed complete. A form's floor and controls take its judged queries; its marked ones print in an `A` line. A form whose 20 answers all carry the mark has no judged query and prints an `A` line; it prints a `K` line only where it is `invalid` (a picked query of its kind embedded at or after `frozen_at`, a case at T with no search at or below T in either form, or a graph or plan fault), its raised-cap mark stayed, or the guard cut its raised-cap control. On a copy at ten times nearly every 5% document and comment query is marked [INFERENCE: INFRA's documents pass 763,620 rows for the 5% status at ten times, prefilter-numbers-md@v1, section 2.1].
-- **At or below T, or not** (v57: "The required case may be in either form: a one-project search of any project whose slice holds more than 10,000 copies counts"). A search of a document or comment case is at or below T where it read exactly, by codes, every slice above 10,000 copies that it reads: its pass ended within R and its count was at or below T. The walk sessions' passes and counts decide it, under the snapshot. A form is at or below T where at least one of its searches is: in the one-project form, one search whose slice holds more than 10,000 copies and was read by codes is enough. So a case at T gives no pass for its kind and filter only where no search of either form is at or below T; then both forms are `invalid`, and each `K` line's `t_class` says why: `pass_reached_r`, `above_t`, or `no_slice_above_bound` (no slice above the bound in the form's scope). Where one form is at or below T, the other form is judged like any case above T, and its `t_class` still says how it read. The `Q` lines show each search's path in each slice.
-- **Which kinds each filter reaches.** Every filter reads the row's owner, as the head's arms read it (`api/search_meaning_vector_arms.go:24-76` at `ec7a3646`; #9339's document and comment arms, `api/search_meaning_vectors.go:154-171` and `:326-339` at `d1c6e72b`; the tests, `api/search.go:238-263` at `ec7a3646`):
-
-  | Kind | Owner read | `status` | `author` | `updated_since` tests |
-  | --- | --- | --- | --- | --- |
-  | Issues | `issues i` | `i.status` | `i.created_by` | `i.updated_at` |
-  | Asks | `asks k`, its issue `i` where it has one | `i.status` | `k.author` | `coalesce(k.edited_at, k.created_at)` |
-  | Messages | `messages m` and its issue `i` | `i.status` | `m.author` | `coalesce(m.edited_at, m.created_at)` |
-  | Documents | `artifacts a`, its issue `i` where it has one, its project and its `document_search` row | `i.status` | `a.created_by` | `ds.created_at` |
-  | Comments | `comments c`, its issue `i` where it has one | `i.status` | `c.author` | `coalesce(c.edited_at, c.created_at)` |
-
-  `status` reaches every kind through the row's issue. A row with no issue, such as a project document or an ask or comment on one, matches no status (`api/search.go:222-225`). `author` matches the id inside the author's jsonb. `author` and `updated_since` reach every kind. The pass reads the same values from `search_items`: its `author`, its `written_at` (the time `searchRowFilters` reads as the item's written time) and its issue's status.
-- **The walk applies the filter as the head does:** it joins each visited copy's owner and tests the filter inside the walk, before its limit (B'4 §2.2, `<k.filters>`). So the iterative scan goes on until L copies pass, or until it stops at `hnsw.max_scan_tuples` (the cap, for a capped walk) or its memory bound.
-- **The exact side** is the exact top 100 of the rows that pass the same filter through the same owner read.
-- **How each 5% case is chosen.** The pick pass keeps a uniform hash sample of about 4,000 rows of each kind, embedded before `frozen_at`, and the setup reads each sampled row's owner. Per kind:
-
-  - `status`: the status whose share of the sample lies nearest `filter_share`;
-  - `author`: the author id whose share lies nearest;
-  - `updated_since`: the sample's (1 − `filter_share`) quantile of the tested time, so about that share of rows is written at or after it.
-
-  Ties go to the smaller share. The values never print.
-- **How each case at T is chosen** (dispatch://INFRA-7302/comment/8c7f36ec-2a9d-4c82-b275-bae7602146ff, item 1). The value may be at or below T in either form. A one-project search of any project whose slice holds more than 10,000 copies counts, so the every-project form need not hold one. The setup reads the kind's live `search_items` rows once, with their project and their issue's status. A kind with no slice above its bound has no value for any filter (below). Then, per filter:
-
-  - candidates for `status` and `author`: each value whose estimate in some walked slice is at most 2T, the estimate being its items in that slice's project times the slice's copies per item; first those whose estimate is at or below T in every walked slice, largest estimate first, then the others, largest estimate at most 2T first;
-  - candidates for `updated_since`: the written time of the item at rank T ÷ (the kind's copies per item) ÷ 2^j, for j = 0 to 9;
-  - up to 20 candidates are counted, through their items in each slice's own project, up to T + 1 rows in each slice counted. A candidate whose estimate is at or below T everywhere is counted in every walked slice; another only in the slices where it may fit, and only until it fits in one. The first candidate that counts at most T rows in every walked slice, and at least one row in all, is the case, and both forms keep their scopes. Else the first that counts 1 to T rows in some slice is the case, and its one-project form searches the first such slice it found, for all 20 queries (the `F` line's `one_project_slice`); its every-project form reads the other slices above T, as any case does. That floor of one row applies only to choosing the value: under the snapshot, a search whose code read finds 0 rows still counts as at or below T, since v57 asks only that its count be at or below T;
-  - where no candidate fits, each walked slice also counts, in its project, every value of `status`, or the 3 authors with the fewest items; one that fits becomes the case. `updated_since` has no such step.
-
-  The `F` line gives the candidates counted. This choice only picks a value; the walk sessions' passes and counts decide each slice's path under the snapshot.
-- **"No value."** Where no value of a filter passes at most T rows in any slice above 10,000 copies, the filter has no case at T on that copy. The `B` line says `no_value` and gives, for each walked slice, the smallest passing count found among the values counted, as the proof. For `status` every value was counted in each slice, so its proof is each slice's smallest passing count (v57). For `author` the proof counts the candidates and the 3 authors with the fewest items in each slice; an author with more items may have fewer rows, so that proof is not complete [INFERENCE]. Counts stop at T + 1, so T + 1 means more than T. A kind with no slice above its bound prints `no_value` for each filter with an empty list. That alone is not `invalid`. The exact path then never runs for that filter on that copy, and its floor is judged on the unmarked queries of its other cases (8c7f36ec, item 1). [INFERENCE] At ten times the 1% status passes 443,190 of INFRA's document rows, so a status may find a value only in a smaller slice, or none.
-- **The owners phase.** After the export, one session runs, under the snapshot, each filtered document and comment case's pass: one read of each kind's `search_items` rows, and for `status` the issue rows. It writes, as a file of COPY data, the items that pass each case and, per case and project, the live rows the pass reads. The walk sessions read that file inside their snapshot's transaction, and decide each item's pass, count and read codes through it.
-- **The owner-table read (G4).** Before the cases and the walks, the setup reads the owner tables' heaps and primary keys: with `pg_prewarm` where the copy has it, which is the warm path; else by a sequential `count(*)` of each heap. A sequential scan of a large table reads through a small ring buffer, so that fallback warms the operating system's cache but little of `shared_buffers` [INFERENCE]. The `W` lines say which ran; `owner read blocks` gives the tables' size in pages (`relpages`), not the blocks left in memory. It runs on every copy (62fb49a1, point 3).
-- **Per filtered query and slice,** a `Q` line says how the slice was read: `walked`, `walked_short_whole` (short, but it held every qualifying row), `read_exactly_short` (issues, asks and messages: short, read exactly in its place), `read_exactly_bound` (below its bound), `read_codes` (at or below T), `walked_capped` (L rows handed up), `walked_capped_short_whole` (short, and it handed up every row the pass counted, not marked), `walked_capped_filter_budget` (short, marked), `no_graph` or `other_graph`. It gives the walk's or code read's rows, the qualifying rows counted, the owner probes, the exact or code read's time, the count against T, T, the mark, and how the pass ended: `counted` or `reached_r`. A `Z` line sums them per kind, case and form.
-- **Owner-row probes.** A filtered walk's `EXPLAIN (ANALYZE)` counts the copies its graph scan handed up, each one owner-row probe. `O` lines give, per kind, case and form, the probes per search (the sum over the query's walks) and per walk: mean, p95 and max. A code read probes no graph, so it adds no probes.
-- **The filtered exact pass** is one more parallel pass. For each kind, it reads the copies whose owners pass one of the kind's filtered cases, joined to those owners. Each copy is compared only with the queries of the cases it passes, in a test that names the owner, so the comparison runs after the join and only those copies' vectors are read. The bounds and the argument for exactness are 3.6's, per case.
-
-## 4\. Output and the pass rule
-
-The output holds SHAs, counts, recall values, settings and seconds only. No id, text or vector is printed; a slice is named by its rank by size within its kind. psql runs with `-q` and without `-e`, so the generated statements, which hold vector literals, are not echoed.
-
-**What v1 readers keep.** The `D` and `V` lines keep v1's format. The `M` and `E` lines keep v1's fields and add `version|<hash>` at their end. The `K` line keeps its first 25 fields at their places and its verdict values. v2 adds only new fields at the end of a line, new lines under new letters or words, and new values in the `case`, `how`, `phase` and `name` fields. A refused input prints the one `REFUSED|input|<name>` line in place of all output, with exit 3. A copy that is not ready prints the one `STOPPED|not_ready|<what>` line and the `E` line in place of all output, with exit 4. Some fields' values change:
-
-- `K`'s and `D`'s `queries` count the judged queries: 20, less those posted. In v1 every query was judged, so it was 20.
-- A query whose scope holds no passing row (k = 0) counts in `queries` but not in `mean` or `lowest`. In v1 such a query made its form `invalid`.
-- `K`'s `slices_walked`, `walked_without_graph`, `graphs_not_as_specified` and `slices_reading_graph` keep v1's meaning: every walked slice in the form's scope. The verdict now tests only the slices the form walked, since a slice read by codes needs no graph. So `slices_reading_graph < slices_walked` no longer means `invalid` by itself.
-- `queries_walked` keeps v1's meaning: the queries with at least one walked slice. A code read is not a walk.
-- `V` leaves out forms whose 20 answers are all marked. Such a form prints only an `A` line, unless it is `invalid`, its raised-cap mark stayed or the guard cut its control; then it also prints a `K` line.
-- `C` lines leave out marked queries, and a form that the raised-cap control decided prints no `C` lines: its `K` line's `control` says `raised_cap` or `raised_cap_cut` with no depth, and its `L` lines give the slices.
-- `R`'s `rows_within_bound` counts every passing row in scope where a marked query's bound opened (section 3.6).
-- The `T` line for the raised-cap controls comes before the counted walks' line, though that round runs after them.
-- `Z` adds code reads, capped walks and marked walks at its end. Its `walks` and `short_walks` count capped walks too, and its `exact_read_seconds` and `exact_read_ms_max` include the code reads' times.
-- In `Q`, `qualifying_counted` is empty for a capped walk: the pass's count is in `t_count`. `exact_read_ms` holds a code read's time where `how` is `read_codes`.
-- A missing environment variable gave exit 2 and an `E` line in v1. It now gives exit 3 with the one `REFUSED` line and no `E` line, as any refused input does.
-
-New lines and fields:
-
-- new lines: `H` (the cut), `B` (a filter with no value at or below T), `A` (a form's marked queries), `L` (each raised-cap control) and `STOPPED` (the copy not ready);
-- new fields at the end: `M` (2), `E` (2), `F` (4), `R` (2), `K` (4), `Q` (4), `Z` (3), marked + below;
-- new `case` values: `status_t`, `author_t`, `written_t`; so v2 prints up to 12 more `K` lines. A form with some marked answers prints both a `K` and an `A` line;
-- new `how` values in `Q`: `read_codes`, `walked_capped`, `walked_capped_short_whole`, `walked_capped_filter_budget`, `other_graph`;
-- new `T` phases: `owner read`, `cases at T`, `owners`, `raised-cap controls`; new `W` names: `owner read by pg_prewarm`, `owner read blocks`, `owners listed`.
+`V` precedence is fixed: `miss`, then `invalid`, then `no_proof`, then `pass`.
 
 ```
-P|round|kind:case:form,...                the forms that walk in that control round
-M|head|<sha>|main|<sha>|multiple|<n>|+version|<sha256 of the four files>
-N|kind|rows by the partitions' statistics
+M|head|<sha>|main|<sha>|multiple|<n>|version|<sha256 of the four files>
+N|kind|rows_by_partition_stats
 H|kind|rows_cut_from_pick|rows_cut_from_sample|picked_queries_at_or_after_frozen_at
-F|kind|case|sample_rows|sample_rows_passing|+t|+fullest_slice_rows|+candidates_tested|+one_project_slice
-B|kind|filter|no_value|t|values_counted|<slice>:<smallest passing count found>,...   a filter with no value at or below T
-R|kind|case|form|query|hits|k|merge_rows|merge_rows_found|rows_within_bound|short_walks|short_walks_read_exactly|+filter_budget|+code_reads
-C|kind|case|form|control|query|hits|k|merge_rows|short_walks                   the control that decides the verdict
-D|kind|case|form|control|L|D|ef_search|queries|mean|lowest|floor               every control that ran: met or missed
-K|kind|case|form|L|D|ef_search|crossover|slices_walked|slices_exact|walked_without_graph|graphs_not_as_specified|slices_reading_graph|default_rows|queries|queries_walked|mean|lowest|control|ctl_L|ctl_D|ctl_ef_search|ctl_mean|ctl_lowest|verdict|+t|+cap|+t_class|+reason
-A|kind|case|form|L|D|ef_search|t|cap|queries|mean|lowest|queries_marked|fullest_slice_rows|raised_controls|marks_stayed|raised_cut   the form's queries marked filter_budget: posted, not judged
-L|kind|case|form|query|slice|copies|walk_rows|passing_rows|mark_stayed|path   each raised-cap control
-Q|kind|case|form|query|slice|copies|how|walk_rows|qualifying_counted|owner_probes|exact_read_ms|+t_count|+t|+filter_budget|+pass
-Z|kind|case|form|walks|short_walks|short_whole|short_read_exactly|bound_reads|exact_read_seconds|exact_read_ms_max|+code_reads|+capped_walks|+filter_budget_walks
-O|kind|case|form|probes_per_search_mean|p95|max|probes_per_walk_mean|p95|max   filtered walks' owner-row probes
-U|kind|case|form|counted_walk_session_seconds|control_walk_session_seconds
-W|name|n                         workers planned and launched by each heap pass; walk sessions; the owner read; owners listed
+F|kind|case|sample_rows|sample_rows_passing|t||candidates_tested|one_project_slice
+B|kind|filter|no_value|t|values_counted|<slice>:<smallest_passing_count>,...
+R|kind|case|form|query|hits|k|merge_rows|merge_rows_found|rows_within_bound|short_walks|short_walks_read_exactly|filter_budget|code_reads
+C|kind|case|form|control|query|hits|k|merge_rows|short_walks
+D|kind|case|form|control|L|D|ef_search|queries|mean|lowest|floor
+K|kind|case|form|L|D|ef_search|crossover|slices_walked|slices_exact|walked_without_graph|graphs_not_as_specified|slices_reading_graph|default_rows|queries|queries_walked|mean|lowest|control|ctl_L|ctl_D|ctl_ef_search|ctl_mean|ctl_lowest|verdict|t|cap|t_class|reason
+A|kind|case|form|L|D|ef_search|t|cap|queries|mean|lowest|queries_marked|fullest_slice_rows|diagnostic_controls|omitting_diagnostics|inconclusive_diagnostics
+L|kind|case|form|query|slice|copies|walk_rows|passing_rows|mark_stayed|path
+Q|kind|case|form|query|slice|copies|how|walk_rows|||elapsed_ms|t_count|t|filter_budget|pass
+Z|kind|case|form|walks|short_walks|short_whole|short_read_exactly|bound_reads|exact_read_seconds|exact_read_ms_max|code_reads|capped_walks|filter_budget_walks
+U|kind|case|form|counted_walk_session_seconds|control_walk_session_seconds|diagnostic_seconds
 S|hnsw.max_scan_tuples|hnsw.scan_mem_multiplier|work_mem_kb|max_parallel_workers|max_worker_processes|max_connections
-T|phase|seconds                  setup (with owner read and cases at T inside it), owners, counted walks, raised-cap controls, control walks <n>, exact, filtered exact, match, total
+T|phase|seconds   (setup, counted walks, exact references, controls, diagnostics, total)
 V|verdict
-E|wall_seconds|n|exit|status|+version|<sha256>     from the wrapper
-REFUSED|input|<name>             from the wrapper, alone, for a refused input (exit 3)
-STOPPED|not_ready|<what>         from the wrapper, before its E line, for a copy that is not ready (exit 4):
-                                 search_items_fill, or pass_index:<table>(<columns>)
+E|wall_seconds|n|exit|status|version|<sha256>
+REFUSED|input|<name>
+STOPPED|not_ready|<what>
 ```
+Forms whose 20 answers are all marked `filter_budget` print `A` lines and do not enter `V` unless `invalid` or `no_proof` from the diagnostic.
 
-- `case` is `none`, `status`, `author`, `written` (the `updated_since` filter), or for documents and comments `status_t`, `author_t`, `written_t`. `form` is `every` or `one`. `control` is `noshort`, `halving_<n>` or, in `K` only, `raised_cap` or `raised_cap_cut`. `hits` is how many of the case and form's exact top k the run's 100 rows hold. The query's recall@100 is hits ÷ k.
-- `t`, `cap`, `t_count`, `filter_budget`, `code_reads` and `pass` are empty where the kind has no T or the case is `none`. `t_count` is the pass's exact count of live passing rows for the slice, less the query's own row, empty where the pass did not end within R. `pass` is empty for a slice below its bound. `t_class` is `at_or_below_t` (one of the form's searches read every slice above the bound in its scope by codes), else `pass_reached_r`, `above_t` or `no_slice_above_bound`, in that order of the cause found. `reason` is `raised_cap` where a raised-cap control's mark stayed, else `raised_cap_cut` where the guard cut one, and empty otherwise. `fullest_slice_rows` is the largest `t_count` of the case, empty where no pass of the case ended within R. `one_project_slice` is the rank of the slice that a case at T's one-project form searches, where its value fits only some slices; empty otherwise.
-- In `A`, `queries`, `mean` and `lowest` cover the marked queries whose recall was measured: every one, since a marked run with fewer than 100 rows opens its bound (section 3.6). `raised_controls` counts the form's `L` lines, `marks_stayed` those whose mark stayed and `raised_cut` those the guard cut. In `L`, `path` is `read_codes` (the raised pass counted at most T rows), `walked` or `cut`; `passing_rows` is the raised pass's count up to T + 1, or every live passing row behind a short raised walk, and empty for a cut; `walk_rows` is empty unless the slice was walked; `mark_stayed` is empty for a cut.
-- These lines give what v56 asks the post to list: for each kind and form, the query count, the mean and lowest recall and the depths (`K`); the copy's multiple, the head and the merged `main` SHA (`M`); the row counts (`N`); and the walk settings (`S`, and `K`'s `ef_search`). Per filtered query and slice, the passing rows beside T, whether it walked or read exactly, the mark, the exact reads' time and the path's reason (`Q`); for marked queries, their recall and mark (`A`, `R`); for a mark that stays, the query, the rows the walk handed up and its passing rows (`L`).
-- **Per kind, case and form** (v53, the rule P4h was judged by; v54, FIXES-10 R6 and R8; v57). The verdict is one of four words, and no other word is printed as a verdict in any `K` or `V` line:
-  - `pass`: the counted run's judged queries keep a mean of at least 0.99 and none below 0.94, and a control falls below that floor. `K` names the control and its depth.
-  - `miss`: the counted run misses the floor.
-  - `no_proof`: the run keeps the floor, and so does every control down to L = D = 10; or a raised-cap control's mark stayed, or the guard cut one. Where the raised-cap control decides, `K`'s `control` field says `raised_cap` (a mark stayed) or `raised_cap_cut` (a cut, and no mark stayed) with no depth, and its `reason` field says the same. `invalid` and `miss` outrank it: a form that is also invalid, or whose judged queries miss the floor, takes that verdict, and its `reason` still names the raised-cap control. It goes to INFRA-7302's architect.
-  - `invalid`: the check could not judge it. A picked query was embedded at or after `frozen_at`; or a case at T has no search at or below T in either form (section 3.8; each form's `t_class` says why); or a slice that the form walked had no valid graph, or a graph built otherwise than section 3.3 says, or a walk's plan did not read its graph or sorted; or a run or a control step did not judge every one of its 20 queries that is not marked, or a run's row was not found again; or every judged query of a run or a control step had no passing row in its scope (k = 0), so nothing was measured.
-  - A form whose 20 answers all carry `filter_budget` has no judged query and does not enter `V` on that account; it prints an `A` line. It still prints a `K` line, and enters `V`, where it is `invalid`, its raised-cap mark stayed or the guard cut its control.
-  - A filter with no value at or below T prints a `B` line. That alone is not `invalid` (8c7f36ec, item 1).
-- `V` keeps the architect's order with no exception (03:56Z): `miss` if any kind, case and form missed; else `invalid` if any was invalid, a kind whose pick took a row embedded at or after `frozen_at` among them; else `no_proof` if any had no proof; else `pass`.
+## 7. Cold-time forecast and three distinct clocks
 
-## 5\. What the result does
+Three clocks stay separate:
 
-- **The `V` line decides** (62fb49a1, point 1). The copy's runs count only once a run of the check ends with `V|pass` (dispatch://INFRA-9502/comment/0c349db1-6c1f-4bc4-a46c-fed9abd02fc3; v57). `V` is one of four words in a fixed order, with no exception (03:56Z): `miss`, then `invalid`, then `no_proof`, then `pass`. So a form that missed anywhere makes `V|miss`, even beside another form that is `invalid` or has a stayed raised-cap mark. Inside one form, `invalid` comes first: a form of a kind whose pick took a row embedded at or after `frozen_at`, or with a graph or plan fault, is `invalid` even where its judged queries missed the floor, so that miss shows as `invalid`.
-- **`V|miss`:** the copy's runs are void. They wait for INFRA-7302 to raise the depths, L first and then D, in a new commit. Every counted run goes again at that head on the next dump (cb-search-load's rerun rule).
-- **`V|no_proof`:** post the output for INFRA-7302's architect at once, with no rerun. The copy's runs wait for the architect's decision (705a43f6, (e)):
-  - one that the architect rules a pass counts as a pass for the copy's runs, and not toward the two-dump stop;
-  - one answered with a fix takes `invalid`'s route.
-- **`V|invalid`:** post the output for INFRA-7302's architect at once, with no rerun. The check runs again only once the architect names the fix, by (b) below.
-- **A refused input** (`REFUSED|input|<name>`, exit 3): the check read nothing. The input is the campaign's to fix, from the head's commit, before the check runs (section 2, "Required inputs").
-- **A copy that is not ready** (`STOPPED|not_ready|<what>`, exit 4): the check stopped at its setup, after G1 and the input checks and before it read the copy's rows, as v57 requires, and made nothing on the copy. It is not a verdict, not a refused input and not the dry run. `search_items_fill` means the fill had not ended when the check ran; `pass_index:` means the copy's index build had not finished, whether the named index was missing or still building (the architect). The next step is INFRA-9502's rule for exit 4: INFRA-9502 either runs the check again on the host once the build or the fill is done, or counts the run as no result. This document does not choose between them; that choice is INFRA-9502's. A dry run on a head without A28's pass indexes ends this way (the architect, Envoy, 05:44Z); the dry run that counts runs on a head that carries the pass indexes, with the stand-ins of section 2.
-- **No result:** a nonzero exit other than a refused input (3 with its `REFUSED` line) or a copy that is not ready (4 with its `STOPPED` line, which INFRA-9502's rule for exit 4 decides, above), no `V` line, or a Job cut at its 4.2-hour bound (abe337fe). An exit 3 with no `REFUSED` line, such as psql stopping on an error, is no result (d62acda0, (i)); so is a raised round whose guard fired outside a statement the round catches (section 3.5). The check runs once more on the host (62fb49a1, point 1). Its `E` and `ERROR` lines also go to INFRA-7302's architect. A second no result with no other host takes (b).
-- **(b) A fix after `invalid`, or after a second no result with no other host** (705a43f6, (b)). The host goes on to its next step at once. The fixed check runs after the host's last step, with a full 4.2-hour bound, while the instance's life holds that bound. Otherwise it runs on that copy's next head-build run, else on the next dump.
-- **A fix is a new version** (03:29Z; section 1). The fixed check runs from then on, and its `M` and `E` lines name the new version's hash. Each later version that the architect names as a fix is posted with its expected time, as section 6 gives it for this one (the architect, 03:56Z). A version that takes a new input runs on a counted dump only after a dry run has run it with that input. A fix to the check alone needs no new server commit; a fix to server code is a new server commit, and the counted runs go again.
-- **A raise after `V|miss`** is posted with the check's expected time at the new depths, as a fix version's time is, and INFRA-9502's attempts after it are bounded by that time plus 30 minutes (04:22Z; section 1).
-- **(d) Step 4 ends early** where a fix that INFRA-7302's architect named for this host's check would no longer fit after step 5 within the instance's life. It posts a lower bound with that cause, as for the other early ends (705a43f6, (d); dispatch://INFRA-9502/comment/0bd8cd83-d003-48dd-885e-370eb9a96de5).
-- **No pass on two dumps in a row** stops that copy's runs, and goes to INFRA-7302's architect through INFRA-9502's architect (62fb49a1, point 1).
+1. **Counted queries and required exact cases:** production `15 s` search deadline, `A_f` (`1 s` document / `4 s` comment), `f`, and derived shares — never overridden.
+2. **Isolated diagnostic:** bounded by the 4 h (`14,400 s`) Job safety guard — never applied to counted queries.
+3. **Whole-attempt Job bound:** the architect-posted cold forecast plus 30 minutes under INFRA-9502's instance-life fit rule.
 
-## 6\. Expected time at a multiple of 10 [INFERENCE]
-
-Every figure here is an inference from production's measured rates, one cost measured on the scratch database, the copy's sizes and the stand-in costs of prefilter-numbers-md@v1. It is for 16 walk sessions and 8 parallel workers, cold, on shape A. The figure is posted again once S1 to S3 set T, the cap and R.
-
-**The inputs.**
-
-| Input | Value used | Source |
-| --- | --- | --- |
-| Rows at ten times, N | issues 274,940, asks 383,860, messages 842,370, documents 46.19M, comments 22.45M; 70.14M in all | P4's counts and the waste count, times 10 (v1) |
-| Walked slices at ten times, S | documents 23, comments 20 [prefilter-numbers-md@v1, section 4, counts 15 and 12 above 10,000 searchable windows; 23 and 20 give the higher figure] | v1, section 6 (a) |
-| The largest slices | documents INFRA 20.55M, LINUX 12.08M, BET 6.78M, OSSV 5.80M; comments INFRA 10.57M, LINUX 4.67M, BET 3.36M, OSSV 2.43M | A24 §A3 |
-| Windows per item, w | documents 39.7, comments 2.5 | prefilter-numbers-md@v1, section 3, "Cold" |
-| A cold read | 1.2 ms; 16 sessions make about 13,300 a second, inside the disk's 60,000 | B'4 §3.7, item 10; dispatch://INFRA-9502/comment/c211a9d4-024d-4314-afed-a8783a1d5de2 |
-| A cold row read through its owner (count or code read), c | documents 0.5 ms, comments 1.2 ms | prefilter-numbers-md@v1, section 3, "Cold" |
-| Visits a walk needs to hand up L rows at a share s | L ÷ s, so at 5%: 20,000 (documents, every project), 34,000 (documents, one project), 60,000 (comments) | prefilter-numbers-md@v1, section 4 |
-| T and the cap, per kind [stand-ins] | low pair: T 131,358, cap 6,488; middle pair: T 9,617, cap 6,488; high pair: T 2,154, cap 1,173. Each is the every-project value at ten times (A 53.86 ms), the tightest scope a per-kind constant must fit | prefilter-numbers-md@v1, section 4 |
-| R [stand-in] | R = T in each pair [INFERENCE] | section 2, "Stand-ins for a dry run" |
-| The owner rows | about 535 GB at multiple 10, counted as one 8 KiB page a copy, more than A's memory | Part II (plan A25) |
-| `search_items` | its document and comment rows, from the copy's catalog; the figure assumes under 35 GB at ten times [INFERENCE] | — |
-
-**The formula.** The whole check takes U + G + O + C + N + W + Cd + V_cap + V_T + X + X_T + C_R + Y + F + d + e + f, where:
-
-- **U, the unfiltered cases:** 40 to 46 minutes, as v1 gives it (the pick, the counted walks and merges, the exact pass, the halving steps).
-- **G, the owner-table read (G4):** about 535 GB at 1,200 MiB/s, **7.5 minutes**.
-- **O, two reads of `search_items`' document and comment rows** (the cases at T in the setup, and the owners phase), with the status issue rows: each at 1,200 MiB/s, **under 1 minute** for both while those rows are under 35 GB.
-- **C, the cases at T, in the setup's one session:** about Σ over documents and comments of 3 × 2.2 T × c. The setup counts each candidate up to T + 1 rows in each slice it counts, joined within that slice's project. A value that fits the largest slice at T passes about T × N ÷ N_largest rows across all the slices: 2.25 T for documents and 2.12 T for comments [INFERENCE: from the slice sizes above; a status that fits only some slices stops at its first fit, about T rows, so 2.2 T is the larger case]. Each candidate tried before the one that fits adds up to T + 1 rows for each slice it counts.
-- **N, a filter with no value at or below T:** beyond its candidates, the setup counts, in each walked slice, every status value or the 3 authors with the fewest owners, each up to T + 1 rows: V × S × (T + 1) × c for each kind and filter with no value, in the setup's one session, where V is 3 for `author` and the number of status values for `status`. It can happen only where every walked slice holds more than T copies, so not at the low pair, where many walked slices hold fewer than 131,358 copies. At the middle and high pairs `status` always has a value, since its 1% status fits the smaller slices (below), so the `N` row is for `author` [INFERENCE].
-- **W, the counts in the walk sessions,** made only where an item's pass ended within R: Σ over the two kinds of (3 × 2.2 T + 3 Σ\_counted slices 0.05 N_slice) × c ÷ 16. The cases at T add about 3 × 2.2 T, as in C; a case at T whose every-project pass reaches R adds less. A 5% case's pass ends where its searched projects' passing items are at most R, that is in a slice of at most R × w ÷ 0.05 windows for a one-project search; the every-project pass sums every project's items. Each count joins the pass's items to the slice's rows within the slice's project only. The rows are read cold once; the other sessions read them from the cache.
-- **Cd, the code reads at or below T:** at most T rows a slice and query, read warm after the counts; with the pass's file loaded in each walk session, **under 1 minute**.
-- **V_cap, the capped walks of the 5% cases:** 3 cases × 20 queries × Σ over the two kinds of (S′ + 1) × v owner probes, at 13,300 a second. S′ is the walked slices that walk in the every-project form: those whose count is above T, or all of them where that pass reached R. v is the copies a capped walk hands up. `hnsw.max_scan_tuples` bounds a walk only roughly: on the fixture, at `ef_search` 1,000, document walks with the setting at 2,000 handed up 6,690 copies on average and 6,827 at most, and comment walks with it at 1,500 handed up 4,540 on average and 5,638 at most (section 11, run A). So the cap is set from the walk's measured visits, not from the setting's value (8c7f36ec, item 2; spec v33, "T and the cap"): scratch run S3 measures the copies handed up at each setting value, and each kind's cap is the setting whose measured visits fit the arm's time. Until S3 reports, this section shows both readings: v equal to the setting, and v = setting + 4,500, about the fixture's overshoot.
-- **X, the raised-cap controls of the 5% cases** (Verification v57): one marked query per kind, case and form, walked again in each slice where it was marked, until it hands up L rows: Σ over those forms of Σ\_marked slices L ÷ s visits, at 13,300 a second. At the stand-ins every 5% walk needs more visits than the cap, so each 5% form has a marked query, marked in every slice it walks. That is 3 × (S′\_doc × 20,000 + 34,000 + S′\_comment × 60,000 + 60,000) visits. A raised walk that fills L needs no count; a short one is tested against its slice's passing rows once, which is rare at 5% [INFERENCE].
-- **V_T and X_T, the walks and raised-cap controls of the cases at T.** A case at T walks where its every-project pass reaches R, in every slice above the bound, or where its value fits only some slices, in the slices where its count is above T. Its every-project form walks those slices capped, and its first marked query takes a raised-cap control in each slice where it was marked. In the raised pass, R is raised, so the count decides each slice: a slice whose count is at or below T takes a code read, and only a slice whose count is above T takes a raised walk. V_T = 20 queries × Σ over the kinds of S″ × v probes, where S″ is the slices the form walks; X_T = Σ over the kinds of S‴ × L ÷ s visits, where S‴ is the slices whose count is above T; both at 13,300 a second. The raise round's wall time is at least its longest item, one raised walk run serially at about 833 visits a second cold. The figure plans on this \[INFERENCE]:
-  - `author_t` and `written_t` fit every walked slice, and their passes end within R. A value chosen largest first that fits the largest slice passes in all about T × N ÷ N_largest windows: at the middle pair about 21,600 document windows (545 items) and 20,400 comment windows (8,200 items), both within R; at the high pair about 4,840 document windows (122 items) and 4,580 comment windows (1,830 items), within R = 2,154. So they do not walk.
-  - `status_t` fits only some slices: the 1% status passes 443,190 of INFRA's documents at ten times, so a status passes about 1% of rows or more, at a share s of 1%. Its one-project form reads a fitting slice by codes. Its every-project pass holds about 11,600 document items and 89,800 comment items [INFERENCE: 1% of 1.16M and 8.98M]. At the low pair (R 131,358) that pass ends within R, so the form walks only the slices where 1% of the copies is above T: S″ = S‴ = 1 document slice and 0 comment slices. At the middle pair (R 9,617) and the high pair (R 2,154) the pass reaches R, so the form walks every slice above the bound: S″ = S, 23 and 20. Its raised walks run only where 1% of the slice is above T: S‴ is 4 and 4 at the middle pair, and at most 8 and 10 at the high pair, the slices that can hold more than 215,400 copies.
-- **P_R, the raised pass's own cost** (the architect, 05:30Z): each raised query's pass, with R raised until it ends, reads the filter's live passing owner rows across its searched projects: `search_items` rows, and for `status` the issue rows. At the stand-ins that is, per 5% case and kind, every-project about 58,200 document items and 449,000 comment items, and one-project, the first marked query's project, about 25,900 and 211,000; with the status issue rows and `status_t`'s passes, about 2.3M rows in all [INFERENCE: 5% of 1.16M document items and 8.98M comment items; INFRA's 20.55M and 10.57M windows]. This check reads those rows once, in the owners phase's list (O), so P_R adds no read here. A test that runs the head's pass for each raised query reads them again: about 2.9 minutes at 1.2 ms a cold row over 16 sessions, and its longest pass, comments' every-project 449,000 rows, about 9 minutes serially [INFERENCE].
-- **C_R, the raised pass's counts in this check:** in each raised slice, the live passing windows counted up to T + 1 to choose the path, and all of them only behind a short raised walk: Σ over the raised slices of (T + 1) × c ÷ 16 at most. The raised slices are every slice where a first marked query was marked: for each kind, 3 × (S′ + 1) for the 5% cases, plus S″ for `status_t`. X above counts a raised walk in every marked slice; with the raised pass, a slice whose count is at or below T takes a code read instead, so X is an upper bound.
-- **The raised round against its guard:** X + X_T + C_R, at most about 9.1 minutes at the low pair, 10.1 at the middle pair and 11.7 at the high pair, each within the 15-minute guard; the longest single item is a raised walk that reads a whole slice of up to 300,000 copies, about 6 minutes serially [INFERENCE].
-- **Y, the open bounds of short marked queries:** for each marked query whose counted run held fewer than 100 rows, the filtered exact pass keeps every passing row in the form's scope, and matches and ranks them: about 3 µs a kept row [INFERENCE]. A capped walk at a 5% share hands up about v × 0.05 rows, which is at least 100 where v ≥ 2,000. So Y is 0 at the low and middle pairs. At the high pair's cap, 1,173, a one-project 5% walk hands up about 59 rows, so every one-project 5% document and comment query opens its bound: about 60 × 0.6M + 60 × 0.3M = 54M kept rows [INFERENCE: the queries' projects average about 0.6M passing document windows and 0.3M comment windows], **about 2.7 minutes**. Every-project forms merge 20 or more slices, so they hold 100 rows.
-- **F, the issue, ask and message filtered walks,** as v1: owner probes, 3 × 20 × 255,000 = 15.3M, **19 minutes**; their prefix reads from TOAST, 15.3M, **19 minutes**; the one-project message walks that come back short and read their slice exactly, about 0.2M copies a search, 12M in all with their owners, **16 minutes**.
-- **d, the merges:** about 1.5M full vectors by key per counted round (the 5% and T cases of every kind), **2 minutes**.
-- **e, the filtered exact pass:** **6 minutes** in A, as v1 gives it; the cases at T add at most T rows a slice.
-- **f, the halving steps:** issues, asks and messages, at most one counted round of their walks, **up to 40 minutes**, as v1 gives it; the cases at T, their codes warm and up to 0.64M keyed reads, **about 1 minute**. A 5% document or comment form whose answers are all marked runs no halving step.
-
-**The figure at the stand-in values** [INFERENCE]. Where a cell has two figures, the first takes v = cap and the second v = cap + 4,500.
-
-| Term | Low pair | Middle pair | High pair |
-| --- | --- | --- | --- |
-| C, cases at T | 24.1 min | 1.8 min | 0.4 min |
-| W, counts in the walks | 7.3 min (every-project document passes end: 58,000 items ≤ R) | 1.4 min (one-project passes in slices of at most 7.6M document and 0.48M comment windows) | 0.4 min |
-| Cd, code reads | < 1 min | < 1 min | < 1 min |
-| V_cap, capped walks | 12.7 / 21.5 min (S′: 4 document slices; 20 comment slices, whose every-project pass reaches R) | 22.0 / 37.2 min (S′ = S) | 4.0 / 19.2 min (S′ = S) |
-| X, raised-cap controls, 5% cases | 5.2 min (4.12M visits) | 6.6 min (5.26M visits) | 6.6 min |
-| V_T, capped walks of `status_t` | 0.2 / 0.3 min (S″: 1 document slice) | 7.0 / 11.8 min (S″ = S, 23 and 20: the pass reaches R) | 1.3 / 6.1 min (S″ = S) |
-| X_T, raised-cap controls of `status_t` | 0.1 min (0.1M visits; S‴: 1 document slice) | 2.0 min (1.6M visits; S‴: 4 and 4; longest item 300,000 visits, 6 min serially) | 4.8 min (3.8M visits; S‴: at most 8 and 10) |
-| C_R, the raised pass's counts | 3.8 min | 1.5 min | 0.3 min |
-| P_R, the raised pass's owner rows | already read in O | about 2.3M rows, already read in O | already read in O |
-| Y, open bounds | 0 | 0 | 2.7 min |
-| G + O + F + d + e + f | 7.5 + 1 + 54 + 2 + 6 + 41 = 111.5 min | 111.5 min | 111.5 min |
-| **Filtered cases** | **about 166 / 175 min** | **about 155 / 175 min** | **about 133 / 153 min** |
-| U, unfiltered | 40 to 46 min | 40 to 46 min | 40 to 46 min |
-| **The whole check** | **about 206 to 212 min / 215 to 221 min (3.4 to 3.5 h / 3.6 to 3.7 h)** | **about 195 to 201 min / 215 to 221 min (3.25 to 3.35 h / 3.6 to 3.7 h)** | **about 173 to 179 min / 193 to 199 min (2.9 to 3.0 h / 3.2 to 3.3 h)** |
-| N, each kind and filter with no value, beyond the above | cannot happen | `author`: documents + 5.5 min, comments + 11.5 min | `author`: documents + 1.2 min, comments + 2.6 min |
-
-- The plan is 3.7 hours, 222 minutes, and the Job bound is 4.2 hours, 252 minutes (the architect, 05:30Z, abe337fe; 3.6 hours, 216 minutes, before). Without a filter with no value, no pair's top passes the plan: the low and middle pairs' tops, both about 220.8 minutes, are about 1 minute under it, where a capped walk overshoots its cap by 4,500 copies; without that overshoot they are 212 and 201 minutes. All three pairs are within the Job bound.
-- **A comment filter with no value at the middle pair passes the plan.** The 3.7-hour plan allowed for one such filter at a top of 221 minutes, counted before `status_t`'s every-project walks were counted in every slice. The filter adds 11.5 minutes in the setup's one session, so the middle pair's top becomes 232.3 minutes, 3.9 hours: 10 minutes above the plan, and within the Job bound. At the high pair it adds 2.6 minutes, a top of 201.6 minutes; at the low pair it cannot happen. Without the overshoot the middle pair's figure is 212.3 minutes, under the plan. The tops count a raised walk in every marked 5% slice (X, 6.6 minutes), while the raised pass reads by codes the slices whose 5% count is at most T, so the real figure is lower, but not by the 10 minutes [INFERENCE]. This figure goes to INFRA-7302's architect before INFRA-9502's first restore.
-- A larger T raises C, W and N. A larger R lets more passes end, which turns walks into code reads and counts. A larger v raises V_cap and V_T: each 1,000 copies a capped walk hands up adds about 3.4 minutes to V_cap (60 × 45 × 1,000 probes at 13,300 a second, with S′ = S), and 1.1 minutes to V_T where `status_t` walks every slice (20 × 43 × 1,000 probes).
-- With the raised pass, a raised walk runs only where the slice passes more than T rows. At the low and middle pairs T is above L, so such a walk can always fill L and stops there. At the high pair T = 2,154 is below the comments' L = 3,000, so a comment slice that passes 2,155 to 2,999 rows walks until the graph stops it, which can be the whole slice; the slices where a status passes that many hold at most about 300,000 copies, so at most 300,000 visits, about 6 minutes serially [INFERENCE], within the round's 11.7 minutes. A larger slice in that state would read up to its copies, up to 10.57M for INFRA's comments, about 3.5 hours serially; the 15-minute guard then cuts it, and the form is `no_proof` with `raised_cap_cut`.
-- The raised-cap control on every marked query (v56 as written) would add about 140 minutes at the middle pair: 105M visits and about 8 minutes of counts. Verification v57 runs it on one query per form, which is X, X_T and C_R above.
-- The largest terms are not spec v33's: v1's unfiltered cases (U, 40 to 46 minutes), the issue, ask and message walks (F, 54 minutes) and their halving steps (40 minutes) make 134 to 140 minutes of the figure.
-
-**Which figure applies.** After the runs, the `graphs` prewarm has read the graphs, the heap and the btrees, not the full vectors in TOAST, and not every owner row (Part II c.3). So plan on the cold figures in shape A, as above. In A′ the vectors sit in the heap, which the prewarm reads.
-
-**The knobs that bound the time:**
-
-- `sessions`: the walks, counts and exact reads divide across them while the disk and CPUs allow. At 16 sessions cold reads come at about 13,300 a second, inside the disk's 60,000. Each session is one connection, and one CPU while it computes.
-- `workers`, for the passes over the heap, up to the instance's `max_parallel_workers` and `max_worker_processes`. PostgreSQL's defaults are 8 and 8 [INFERENCE: Cloud SQL's defaults are not read here]. The `S` line prints both, and the `W` lines print the workers each pass planned and launched.
-- T, the cap and R, from the head's commit.
-- The disk's IOPS, and whether the owner tables sit in memory.
-- Load on the instance: run the check with Dispatch at 0.
-- The copy's multiple.
-
-For comparison, P4's own form of the exact pass reads every vector once per query. At ten times that is about 9.6 h warm, serially: 46.19M × 23.7 µs × 20 + 22.45M × 25.5 µs × 20 + 1.50M × 36 µs × 20 = 21,894 + 11,450 + 1,080 s.
-
-## 7\. What v1's bounded forms became
-
-- **v1's item (c), a short filtered document or comment walk reading its whole slice, is gone** (dispatch://INFRA-7302/comment/b9b4695c-b087-4be0-95a1-7528fb36a121). It was about 18 of v1's 20 hours. Spec v33's path takes its place (section 3.3).
-- **G4, reading the owner tables before the filtered walks, is in the script** (section 3.8; 62fb49a1, point 3). The time still plans on the disk figure, since A's memory does not hold all the owner rows.
-- **G1 to G3 are dropped:** one shared pass for the short slices' exact reads, a larger `filter_share`, and fewer filtered queries. With (c) gone they are not needed (62fb49a1, point 3).
-
-## 8\. On a miss
-
-- The kind's `K` line says `miss` for that form, and `V` says `miss`. The copy's runs are void (section 5).
-- **The next measured settings, every project** (production, at one times):
-  - issues and asks: L 400 (P4: 1.000, lowest 1.00; dispatch://INFRA-7302/comment/79cb6359);
-  - messages: L 250 (P4b: 0.9995, lowest 0.99; dispatch://INFRA-7302/comment/770b08df);
-  - documents: L 1,700 with D 3,000 (P4h: 0.995, lowest 0.96; dispatch://INFRA-7302/comment/92d6642d);
-  - comments: no L above 3,000 was measured. D 5,000 gave 0.997, lowest 0.96 (P4hc, dispatch://INFRA-7302/comment/f8c0632f).
-- **One project:** no production read measured these depths' recall directly. P2's least depth for 0.99 inside one slice of INFRA's documents was 1,198 to 1,713 (dispatch://INFRA-7302/comment/92d6642d).
-- **A case at T that misses** has read every passing row's code. A miss there comes from the codes' order or from D, not from the walk.
-- **Short walks.** If an unfiltered document or comment form misses with short walks in its `R` lines, the iterative scan stopped before L, under `hnsw.max_scan_tuples` or `hnsw.scan_mem_multiplier` × `work_mem`. A larger L will not help then; those settings are the knob.
-
-## 9\. What the copy's vectors mean for the result
-
-The multiply writes each replica's vector as its source's vector plus a small noise, normalised again (`legion/INFRA-7159` at `7a18325f`, `copy_multiply.go:363-369`; `copy_rules.go:60-64`). The noise is 0.002 times a hash value in each dimension. It depends on the replica's number and the dimension only, so it is the same for every row of one replica. A replica keeps its source's project (`copy_multiply.go:346-348` maps only issue keys).
-
-[INFERENCE] So at a multiple of M, a query's exact top 100 holds about 100 ÷ M source windows, each with its M replicas. The query's own M − 1 replicas sit closest, and both sides find them. P4 measured production, which has no replicas, so the copy's recall is not the same quantity as P4's. v56 notes the same: the floor also rests on the production reads (dispatch://INFRA-7302/comment/92d6642d, dispatch://INFRA-7302/comment/f8c0632f).
-
-## 10\. What is not verified
-
-- **T, the cap and R are stand-ins.** Scratch runs S1 to S3 have not run, so section 6's figure is [INFERENCE] at the stand-in pairs, and R = T is my own stand-in.
-- **A graph-caused mark outside the raised-cap sample goes unchecked** (v57). Only the first marked query of each kind, case and form is raised.
-- **A status case at T may not exist on the copy** [INFERENCE]. At the 1% status, INFRA's documents pass 443,190 rows at ten times and its comments 42,980 (prefilter-numbers-md@v1, section 2.1); smaller slices pass fewer, such as BET's 3,720 documents. If no status passes at most T rows in any walked slice, the `B` line posts "no value" with its proof, and the status floor is judged on the 5% case's unmarked queries, if any.
-- **16 sessions have not run.** The scratch runs used 2 walk sessions and 1 parallel worker, on the pod's 2 CPUs.
-- **G1 has not run on a copy.** It ran on a throwaway local cluster that stood in for one (section 11).
-- **The costs at ten times are not measured on the copy:** the 2.2 µs a comparison, the owner probe's 1.2 ms, the cold rate of a code read, the cost of a kept row, and the size of the owner tables and of `search_items`.
-- **Whether the parallel workers speed up the exact pass.** On the pod's 2 CPUs they did not. [INFERENCE] The copy's 32 or 48 vCPUs leave room for 8.
-- **The head's code for these walks does not exist yet** (section 3.3).
-- **The dry run proves the route, not the floor** (62fb49a1, point 6). The seed's slices are all below 10,000 copies, so they are read exactly, and it cannot show the walked filtered paths, the counts against T or the capped walks. With no slice above the bound, each document and comment filter prints a `B` line with `no_value` and an empty list, and there is no case at T. It proves G1 by refusing the server before step 0a and passing after it. On a head without A28's pass indexes the setup stops with `STOPPED|not_ready|pass_index:…` and exit 4, as v57 requires; that stop is expected and does not count as the dry run. The dry run that counts runs on a head that carries the pass indexes, with the stand-ins of section 2 (the architect, Envoy, 05:44Z).
-- **The 15-minute guard is not measured on a copy.** Section 6 puts the raised round at 9 to 12 minutes [INFERENCE]; on the fixture the round took under a second, a guard of 0.05 seconds cut all 14 of its items, and a guard of 1 ms fired before the round's handlers and ended the run with exit 3 (section 11, runs C and E).
-
-## 11\. The scratch runs
-
-The v2 scripts ran on throwaway PostgreSQL 18.7 clusters in the issue pod, with pgvector 1.0.0 and 2 CPUs shared with other work: one cluster for runs P, A and D and the input and guard tests, a second one for run B after the last change to the `F` line, a third one for runs C and E after the last change to the raised round's handling of its guard, and a fourth one for the stop tests after the change to how the wrapper starts its walk sessions. Each cluster was started for its runs and deleted after them. The times are the pod's, not the check's speed on a copy. The verdicts mean nothing, since the vectors are synthetic, and the graphs are built again with each cluster, so recall values move slightly between clusters while paths, counts and verdicts stay the same. The outputs are in `runs/` beside the scripts.
-
-- **The data.** The database `dispatch` held v1's fixture with these changes:
-
-  - a 1% status (`retro`) and a 1% author (`a-tiny`), so each filter has a value rarer than its 5% case;
-  - an `embeddings` table with each row's `embedded_at`; the first three rows of each kind in the pick's order embedded at 2026-12-23T06:00Z, after the cut, and the fourth never embedded;
-  - `search_items` for documents and comments, as migration 20261201082431 shapes the columns the check reads, `search_items_fill` done, and the pass's indexes: `search_items` over project, kind and the author's id, `written_at` or `issue_key`, and `issues` over project and status;
-  - `comments.deleted_at` and `artifact_deletions`, with 5 comments and 5 documents of the largest project deleted.
-
-  That is 37,600 synthetic rows in three project partitions, plus 50 issues in the default partition. A second database, `nbrload_1`, stood for a neighbour database, and `copy_scratch.marker` named the instance `scratch-copy-1`. Every run used `-v sessions=2 -v workers=1`, spec v33's depths, every `<kind>_x` at 1,000, T 300 and cap 2,000 for documents, and T 150 and cap 1,500 for comments.
-- **Run P, a copy that is not ready** (`runs/run-p.out`). Three cases, each put back before the next:
-
-  - the index `search_items (project_key, kind, issue_key)` dropped: `STOPPED|not_ready|pass_index:search_items(project_key,kind,issue_key)`, then `E|wall_seconds|1|exit|4|…`, exit 4;
-  - the index on `issues (project_key, status)` replaced by a partial index on the same columns: `STOPPED|not_ready|pass_index:issues(project_key,status)`, exit 4;
-  - `search_items_fill` marked not done: `STOPPED|not_ready|search_items_fill`, exit 4.
-
-  Each printed those two lines only.
-- **Run A, R at 100,000 and every pass index** (`runs/run-a.out`), with the cut at 2026-12-23T00:00Z. It ended with exit 0 in 244 s: setup 1.0 s, owners 0.0 s, counted walks 35.9 s, raised-cap controls 0.5 s, seven control rounds of 20.0 to 0.1 s, exact pass 3.1 s, filtered exact pass 1.3 s, match 8.7 s.
-  - The `H` lines read `4|4|0` for every kind, and the `Y` lines `late_rows_picked|0|never_embedded_picked|0`: no picked query was embedded at or after the cut.
-  - A brute-force top 100 (every passing row in scope, by full distance) matched the exact passes' top 100 for every query with a passing row in all 52 kinds, cases and forms (`X|…|top100_identical|20 of 20`, or `19 of 19` in three one-project forms at T whose slice holds no passing row for one query), and every run's and control step's hits matched the brute force's count: 205 steps.
-  - 46 `K` lines: 43 `pass` and 3 `miss`, in the unfiltered runs of documents (both forms) and comments (every project), as in v1's runs. So `V|miss`. The 6 other forms, the 5% document and comment every-project forms, had all 20 answers marked and printed only `A` lines.
-  - The cases at T: their fullest slices passed 164 to 166 live document rows against T 300, and 40 to 95 live comment rows against T 150. All 12 of their forms passed `at_or_below_t`, with `queries_walked` 0, since a code read is not a walk; the halving control missed at steps 3 and 4 for documents and 5 to 7 for comments. For example `K|document_block|status_t|every|…|20|0|1.0000|1.00|halving_3|125|375|125|0.9675|0.92|pass|300|2000|at_or_below_t|`.
-  - The `Q` lines of documents and comments, all with `pass=counted`: 441 code reads, 252 reads below the bound, 48 capped short walks that handed up every row the pass counted, and 219 capped walks marked `filter_budget`. Capped walks handed up 6,690 copies on average and 6,827 at most for documents (setting 2,000), and 4,540 and 5,638 for comments (setting 1,500).
-  - The raised-cap control ran on 14 slices, one marked query per form (`L` lines). Each raised walk handed up every live passing row of its slice, for example `L|document_block|status|every|1|1|8000|380|380|0|walked`, so every mark was gone: `marks_stayed` 0 in every `A` line.
-- **Run B, a small R** (`runs/run-b.out`), on the second cluster. R was 40 for both kinds, with every pass index. It ended with exit 0 in 267 s, `V|miss` from the same three unfiltered forms as run A.
-  - The `Q` lines of documents and comments: 517 capped walks marked `filter_budget` after a pass that reached R (`pass=reached_r`), and with `pass=counted` 171 code reads and 20 capped walks marked; 252 reads below the bound.
-  - **One search at T is enough** (v57). Comments' `status_t`: its every-project form reached R in both walked slices, all 20 answers were marked, and it printed only `A|comment_block|status_t|every|…|20|0.9598|0.92|20||2|0|0`. Its one-project form searched each query's own project: 11 searches in slice 1 reached R and were marked, 8 read slice 2 by codes with a count of 17 against T 150, and 1 read slice 3 below the bound. The form printed `K|comment_block|status_t|one|…|9|11|1.0000|1.00|halving_8|…|pass|150|1500|at_or_below_t|`. Comments' `written_t` did the same, with counts of 49 and 50 in slice 2 (`…|halving_6|…|pass|150|1500|at_or_below_t|`), and comments' `author_t` passed in its one-project form too. None of the three is `invalid`.
-  - Documents' `status_t` was `invalid|300|2000|pass_reached_r` in both forms: every search of either form reached R in both slices above the bound, so no search read by codes. Its `F` line reads `F|document_block|status_t|4001|78|300||1|`: `fullest_slice_rows` is empty, since no pass of the case ended within R.
-  - Four 5% one-project forms kept one judged query each, read exactly below the bound, and ended `no_proof|…|pass_reached_r`: section 3.5's `no_proof` with no defect in the search.
-  - The brute force matched on all 52 combinations and 206 steps. 29 `L` lines: 14 slices read by codes after the raised pass counted at most T rows, and 15 walked; no mark stayed.
-- **Run C, the raised round's guard** (`runs/run-c.out`), on the third cluster. As run A, with `-v raise_guard=0.05`. It ended with exit 0 in 196 s; the raised round took 0.1 s. All 14 items were cut, for example `L|document_block|author|every|1|1|8000||||cut`: once a session had caught the guard's cancel or passed its deadline, it ran no count or walk for a later item. The 12 forms with a cut printed `K|…|raised_cap_cut||||||no_proof|…|raised_cap_cut`, for example `K|document_block|author|every|…|0|20|raised_cap_cut||||||no_proof|300|2000|above_t|raised_cap_cut`, and their `A` lines end with `raised_cut` 1 or 2. `V` stayed `miss`, ahead of `no_proof`.
-- **Run E, a guard of 1 ms** (`runs/run-e.out`), on the third cluster. As run C, with `-v raise_guard=0.001`. Both walk sessions' timeouts fired before the round's handlers took effect: each printed `ERROR:  canceling statement due to statement timeout` at the round's block, and the run ended `E|wall_seconds|33|exit|3|…` with no `V` line, a no result (section 3.5).
-- **The wrapper's stop** (`runs/stop-probe.out`, `runs/stop-old.txt`, `runs/stop-new.txt`, on the fourth cluster).
-  - A probe of the old way: a background shell function that runs `psql -c 'select pg_sleep(30)'`. psql ran as the child of the function's bash subshell (`49424 49423 psql`), the SIGINT sent to the subshell's PID changed nothing, and the wait ended 29,063 ms later, when the sleep did. With a function that runs `exec psql`, the PID was psql's own: psql printed `Cancel request sent` and `ERROR:  canceling statement due to user request`, and the wait ended 12 ms after the SIGINT.
-  - The wrapper at `eb90d6fa`, sent SIGTERM 3 s into its counted walk round while 2 walk sessions were running it: its children were bash subshells (`56142 bash 56143 bash`), and it ended `E|wall_seconds|39|exit|130|…` 32,903 ms after the signal, once the walk sessions had run the rest of the round.
-  - The new wrapper, under the same test: its walk sessions were psql itself (`58085 psql 58086 psql`); each printed `Cancel request sent` and `ERROR:  canceling statement due to user request`, and the wrapper ended `E|wall_seconds|6|exit|130|…` 416 ms after the signal, with no walk session left running.
-  - On the third cluster, a psql script whose `do` block slept 5 s and caught `query_canceled` was sent SIGINT after 1 s: the block's handler ran, and psql ended 0.1 s later with exit 3 without running the script's next statement. That is how a raised-round session ends when the wrapper stops it (section 3.5).
-- **Run D, a stayed mark** (`runs/run-d.out`). As run A, plus a test step before the report that set one raised-cap control's mark to stayed (`stay-row.sql`, `Y|stay_test|document_block|author|every|1`), as if the graph had ended the walk short. It ended with exit 0 in 263 s. That form, whose 20 answers were all marked, printed `K|document_block|author|every|…|raised_cap|…|no_proof|300|2000|above_t|raised_cap` and no `C` lines; its `L` line ended in `363|363|1|walked` and its `A` line in `1|1|0`. `V` stayed `miss`.
-- **No other verdict word.** No `K` or `V` line in any run printed a verdict other than `pass`, `miss`, `no_proof` and `invalid`.
-- **Inputs** (`input-test.sh`, output in `runs/inputs.out`; Postgres's own reading of the addresses in `runs/inet.out`).
-  - Each of the 6 environment variables and 29 required `-v` inputs was left out, then given a malformed value, with every other input good, and each of the 4 options was given a malformed value. `COPY_HOST` was also given 9 malformed addresses (`:::`, `1::2::3`, `1:2:3:4:5:6:7:8:9`, `1:2:3:4:5:6:7`, `:1::2`, `1::2:`, `::ffff:10.0.0.256`, `12345::1`, `1.2.3.4::`). All 83 runs printed exactly one line, `REFUSED|input|<that input>`, and exited 3.
-  - 7 good IPv6 forms of `COPY_HOST` (`::1`, `::`, `2001:db8::1`, `::ffff:10.0.0.1`, `1:2:3:4:5:6:7:8`, `1:2:3:4:5:6:1.2.3.4`, `fe80::1:2:3:4:5:6`), each with `neighbour_prefix` left out, passed the address check and printed `REFUSED|input|neighbour_prefix`, exit 3.
-  - In those 90 runs the server's log gained no connection. Postgres's `inet` cast refused the 9 malformed addresses, `copy-db.internal` and `192.0.2.300`, and read the 7 good ones.
-  - Last, with every input good and `search_items_fill` marked not done: `STOPPED|not_ready|search_items_fill` and the `E` line, exit 4.
-  - In an earlier round, a direct run of the `.sql`'s setup with `document_r` left out printed `REFUSED|input|document_r` and exited 3, as did one with `frozen_at` at `2026-13-45 00:00:00+00`.
-- **The guard** (`guard-test.sh`, output in `runs/guard.out`). It ran the wrapper's own G1 text, then the wrapper, for each case, with the prefixes `nbrload_` and `scratch-`, `COPY_HOST` 127.0.0.1 and `PROD_ADDRESS` 192.0.2.10, a documentation address:
-
-  | Case | G1 alone | The wrapper |
-  | --- | --- | --- |
-  | 1\. A neighbour database on a marked copy whose instance has the prefix | `G1 admitted`, exit 0 | admitted: runs A to D |
-  | 2\. The same without the marker | `refusing: not the marked copy`, exit 3 | the same error and an `E` line with exit 3: no result |
-  | 3\. A marker whose instance, `other-copy-1`, lacks the prefix, with `nbrload_1` present | `refusing: not the marked copy, or an empty prefix`, exit 3 | the same, exit 3 |
-  | 4a, 4b, 4c. An empty neighbour prefix; an empty instance prefix; no neighbour prefix | refused, exit 3 | `REFUSED\|input\|neighbour_prefix`, `REFUSED\|input\|instance_prefix`, `REFUSED\|input\|neighbour_prefix`, exit 3, before any connection |
-  | 5\. Another extra database, `stray_db` | refused, exit 3 | refused, exit 3 |
-  | 6\. A database `nbrloadX1`, which `LIKE 'nbrload_%'` would match | refused, exit 3 | — |
-  | 7\. A marker whose instance lacks the prefix, and no neighbour database | `G1 admitted`, exit 0 | — |
-  | 8\. An admitted copy whose `search_items` fill is not done | — | `STOPPED\|not_ready\|search_items_fill`, then the `E` line, exit 4 |
-  | 9\. The fill not done, and no marker | — | `refusing: not the marked copy` and an `E` line with exit 3: G1 refuses before the readiness read |
-- **The version in these outputs.** Each run printed the hash of the four files as they stood when it started: runs P and A `7e436dd6…`, run D and the two tests `286680c9…`, run B `c1a4d4cf…`, runs C and E `b6fdfa33…`, the old stop test `eb90d6fa…`, the new stop test `ffcae934…`; the files changed between them. This section was written after the runs, so the final files' hash differs from all of them.
-- **Faults found and fixed in these rounds:**
-  - The raised-cap round first found no items: its sessions import the snapshot, which hides the counted walks' rows. Its list now comes from a phase session outside the snapshot, as the control rounds' lists do.
-  - The setup's first count of the cases at T used the alias `c` for comments inside a block whose loop record is also `c`, and stopped with `record "c" is not assigned yet`. The alias is now `cm`.
-  - `F`'s `fullest_slice_rows` printed `0` where no pass of the case ended within R; it is now empty there.
-  - The raised round's timeout was caught only inside an item's walk, so a timeout that fired at the item's claim or at the insert of its result would have stopped the session with exit 3. Each such statement now runs again once if it is cancelled; the residue is the block's start and the gaps between statements (run E).
-  - The raised round's deadline was timed from the session's first clock reading, after the timeout had started, so a session that had caught the timeout could still reach a later item before its deadline and count and walk it with no limit. The deadline now counts from the round statement's start, and every caught cancel sets a flag that cuts each later item the session claims.
-  - The wrapper's stop sent SIGINT to the PID of each walk session's background shell function, a bash subshell that ignores SIGINT, so psql never got it and the `E` line waited for each walk session to end by itself. The wrapper now starts each walk session with `exec psql`, so the PID it keeps is psql's and the stop reaches it.
-- **The databases were dropped** with each cluster after its runs.
+The older psql v2 forecast (`222 min` expected / `252 min` Job bound) does **not** qualify this command because counted logical searches now run serially (`1` search at a time, at most `5` connections every-project / `2` one-project) rather than `16` concurrent logical queries.
+With all six required exact cases present, counted logical searches total `1,040` (`840` filtered).
+A coarse deadline-saturation ceiling for counted searches alone is `1,040 × 15 s = 260 min` before setup, exact references, controls, and diagnostics; actual cold wall time depends on unmeasured 10x copy owner-table/cache residency, serial setup enumeration, control depth steps, and exact-reference worker contention, and is not yet established by runtime measurement.

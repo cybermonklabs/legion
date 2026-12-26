@@ -1,0 +1,225 @@
+//go:build measure
+
+package api
+
+import (
+	"math"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func mrValidEnv() map[string]string {
+	env := map[string]string{
+		"CB_RECALL_COPY_DSN":         "postgres://user@127.0.0.1:5432/dispatch?sslmode=disable",
+		"CB_RECALL_COPY_HOST":        "127.0.0.1",
+		"CB_RECALL_PROD_ADDRESS":     "192.0.2.10",
+		"CB_RECALL_HEAD_SHA":         strings.Repeat("a", 40),
+		"CB_RECALL_MAIN_SHA":         strings.Repeat("b", 40),
+		"CB_RECALL_COPY_MULTIPLE":    "10",
+		"CB_RECALL_NEIGHBOUR_PREFIX": "nbrload_",
+		"CB_RECALL_INSTANCE_PREFIX":  "scratch-",
+		"CB_RECALL_FROZEN_AT":        "2026-12-26T00:00:00Z",
+		"CB_RECALL_OUT":              "/tmp/out",
+		"CB_RECALL_FILES":            "/tmp/files",
+	}
+	for _, kind := range store.MeaningGraphKinds {
+		p := "CB_RECALL_" + strings.ToUpper(kind.Key) + "_"
+		env[p+"L"] = strconv.Itoa(kind.L)
+		env[p+"D"] = strconv.Itoa(kind.D)
+		env[p+"ONE"] = strconv.Itoa(kind.OneProjectDepth)
+		env[p+"X"] = strconv.Itoa(kind.ExactBound)
+		if kind.FilteredExactWindows > 0 {
+			env[p+"T"] = strconv.FormatInt(kind.FilteredExactWindows, 10)
+			env[p+"CAP"] = strconv.Itoa(kind.FilteredScanTuples)
+			env[p+"R"] = strconv.FormatInt(kind.FilteredPassRows, 10)
+		}
+	}
+	return env
+}
+
+func mrLookup(env map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+}
+
+func TestMeaningRecallRejectsInputsBeforeOpening(t *testing.T) {
+	_, name := mrInputs(mrLookup(map[string]string{}))
+	if name != "CB_RECALL_COPY_DSN" {
+		t.Fatalf("first refusal = %q, want CB_RECALL_COPY_DSN", name)
+	}
+	if _, refused := mrInputs(mrLookup(mrValidEnv())); refused != "" {
+		t.Fatalf("valid env refused: %q", refused)
+	}
+	for _, opt := range []string{"CB_RECALL_SESSIONS", "CB_RECALL_WORKERS", "CB_RECALL_FILTER_SHARE", "CB_RECALL_RAISE_GUARD"} {
+		env := mrValidEnv()
+		env[opt] = ""
+		if _, refused := mrInputs(mrLookup(env)); refused != opt {
+			t.Fatalf("present-but-empty %s refused %q, want %s", opt, refused, opt)
+		}
+	}
+	env := mrValidEnv()
+	env["CB_RECALL_COPY_HOST"] = "fe80::1%eth0"
+	if _, refused := mrInputs(mrLookup(env)); refused != "CB_RECALL_COPY_HOST" {
+		t.Fatalf("zoned IPv6 refused %q, want CB_RECALL_COPY_HOST", refused)
+	}
+	env = mrValidEnv()
+	env["CB_RECALL_RAISE_GUARD"] = "14401"
+	if _, refused := mrInputs(mrLookup(env)); refused != "CB_RECALL_RAISE_GUARD" {
+		t.Fatalf("over-4h guard refused %q, want CB_RECALL_RAISE_GUARD", refused)
+	}
+	for _, value := range []string{"", "2026-02-30T00:00:00Z", "not-a-date"} {
+		if _, ok := mrTime(value); ok {
+			t.Fatalf("accepted frozen_at %q", value)
+		}
+	}
+}
+
+func TestMeaningRecallRequiredExactNeedsExecutedPath(t *testing.T) {
+	good := mrSliceResult{
+		Copies:          10001,
+		Pass:            "ok",
+		Count:           2,
+		T:               2,
+		Path:            "read_codes",
+		Completed:       true,
+		AllowanceNS:     int64(time.Second),
+		ElapsedNS:       int64(time.Millisecond),
+		PassAllowanceNS: int64(time.Second),
+		PreparationNS:   int64(time.Millisecond),
+		Ready:           true,
+		Admitted:        true,
+	}
+	if !mrRequiredExact([]mrSliceResult{good}) {
+		t.Fatal("completed bounded exact path did not qualify")
+	}
+	for _, mutate := range []func(*mrSliceResult){
+		func(s *mrSliceResult) { s.Pass = "row_bound" },
+		func(s *mrSliceResult) { s.Pass = "timed_out" },
+		func(s *mrSliceResult) { s.Pass = "indexes_missing" },
+		func(s *mrSliceResult) { s.Path = "walked_capped" },
+		func(s *mrSliceResult) { s.Completed = false },
+		func(s *mrSliceResult) { s.Count++ },
+		func(s *mrSliceResult) { s.ElapsedNS = s.AllowanceNS + 1 },
+		func(s *mrSliceResult) { s.PassAllowanceNS = 0 },
+		func(s *mrSliceResult) { s.PreparationNS = s.PassAllowanceNS + 1 },
+		func(s *mrSliceResult) { s.Ready = false },
+		func(s *mrSliceResult) { s.Admitted = false },
+		func(s *mrSliceResult) { s.Count = -1 },
+	} {
+		bad := good
+		mutate(&bad)
+		if mrRequiredExact([]mrSliceResult{bad}) {
+			t.Fatalf("qualified invalid exact path: %+v", bad)
+		}
+	}
+	if mrRequiredExact(nil) || mrRequiredExact([]mrSliceResult{{Copies: 10000}}) {
+		t.Fatal("qualified without a slice above 10000")
+	}
+}
+
+func TestMeaningRecallDiagnosticDoesNotChangeCountedBounds(t *testing.T) {
+	countedDoc, countedComment := meaningVectorDocumentArm.graph, meaningVectorCommentArm.graph
+	docBudget, commentBudget := meaningFilteredBudgets["document"], meaningFilteredBudgets["comment"]
+	raised := mrRaisedBounds(4*time.Hour, 20000000, 1000000, 100)
+	if raised.Search <= SearchStatementBound || raised.Allowance <= meaningFilteredCommentAllowance ||
+		raised.R <= commentBudget.passRows || raised.Scan <= int64(countedComment.FilteredScanTuples) ||
+		raised.MemoryMultiplier <= 1 {
+		t.Fatalf("diagnostic bounds not raised: %+v", raised)
+	}
+	if raised.Search.Milliseconds() > math.MaxInt32 {
+		t.Fatal("diagnostic deadline exceeds PostgreSQL statement_timeout")
+	}
+	served := &server{}
+	restore := mrApplyDiagnostic(served, raised, mrServerSettings{ScanMemMultiplier: "1", WorkMemRaw: "4MB"})
+	if served.meaningFilteredBudgetOf(&meaningVectorDocumentArm).allowance != raised.Allowance ||
+		meaningVectorDocumentArm.graph.FilteredScanTuples != int(raised.Scan) {
+		t.Fatal("diagnostic did not apply the raised bounds")
+	}
+	restore()
+	if meaningVectorDocumentArm.graph.FilteredScanTuples != countedDoc.FilteredScanTuples ||
+		meaningVectorCommentArm.graph.FilteredScanTuples != countedComment.FilteredScanTuples ||
+		meaningFilteredBudgets["document"] != docBudget || meaningFilteredBudgets["comment"] != commentBudget ||
+		served.meaningFilteredTuning != nil || served.meaningWalkSettings != nil {
+		t.Fatal("diagnostic settings leaked into counted searches")
+	}
+	for _, result := range []mrDiagnostic{
+		{Complete: false},
+		{Complete: true, BoundStop: true},
+		{Complete: true, TimedOut: true},
+		{Complete: true, GuardStop: true},
+		{Complete: true, Missing: 1},
+		{Complete: true, Marked: true},
+		{Complete: true, StopReasons: []string{"short_walk_bound_not_observable"}},
+	} {
+		if result.passes() {
+			t.Fatalf("inconclusive or omitting diagnostic passed: %+v", result)
+		}
+	}
+	if mrDiagnosticShort(9, 10) != "short_walk_bound_not_observable" || mrDiagnosticShort(10, 10) != "" {
+		t.Fatal("short diagnostic did not remain inconclusive")
+	}
+	if !(mrDiagnostic{Complete: true}).passes() {
+		t.Fatal("completed unmarked diagnostic did not pass")
+	}
+}
+
+func TestMeaningRecallReferenceSQLAndSelfAdjustment(t *testing.T) {
+	for _, arm := range meaningVectorArmKinds {
+		owner := mrOwnerOf(arm)
+		if owner.owners == "" || owner.key == "" || owner.status == "" || owner.author == "" || owner.written == "" {
+			t.Fatalf("incomplete owner mapping for %s: %+v", arm.graph.Key, owner)
+		}
+	}
+	if got := mrReferenceBitsSQL(meaningVectorIssueArm, 11); got != "" {
+		t.Fatalf("prefix arm got unexpected bits predicate %q", got)
+	}
+	if got := mrReferenceBitsSQL(&meaningVectorDocumentArm, 11); !strings.Contains(got, "v.document_bits is not null") || !strings.Contains(got, "$11::text[]") {
+		t.Fatalf("document arm bits predicate = %q", got)
+	}
+	valid := map[string]bool{"P1\x00a": true, "P1\x00b": true}
+	queries := []mrQuery{{Project: "P1", ID: "a"}, {Project: "P2", ID: "z"}}
+	minPos, maxCount := mrAdjustForQueries(valid, queries, "P1")
+	if minPos != 1 || maxCount != 2 {
+		t.Fatalf("adjusted counts = (%d, %d), want (1, 2)", minPos, maxCount)
+	}
+}
+
+func TestMeaningRecallRanksTiesByProjectAndID(t *testing.T) {
+	rows := []mrRow{
+		{Project: "B", ID: "b", Distance: 0.1},
+		{Project: "A", ID: "b", Distance: 0.1},
+		{Project: "A", ID: "a", Distance: 0.1},
+		{Project: "A", ID: "c", Distance: 0.2},
+	}
+	var top []mrRow
+	for _, row := range rows {
+		top = mrKeep(top, row, 3)
+	}
+	if len(top) != 3 || top[0].ID != "a" || top[1].ID != "b" || top[2].Project != "B" {
+		t.Fatalf("tie order = %+v", top)
+	}
+	if mean, low, ok := mrFloor([]float64{1, 0.94}); ok || math.Abs(mean-0.97) > 1e-9 || low != 0.94 {
+		t.Fatalf("floor = %v %v %t", mean, low, ok)
+	}
+	if _, _, ok := mrFloor(nil); ok {
+		t.Fatal("empty judged set passed")
+	}
+}
+
+func TestMeaningRecallHalvesToTen(t *testing.T) {
+	l, d := 1000, 3000
+	steps := 0
+	for l > 10 || d > 10 {
+		l, d = mrHalf(l, d)
+		steps++
+		if steps > 10 || l < 10 || d < 10 {
+			t.Fatalf("invalid ladder at (%d,%d)", l, d)
+		}
+	}
+	if steps != 9 {
+		t.Fatalf("document ladder has %d steps, want 9", steps)
+	}
+}
