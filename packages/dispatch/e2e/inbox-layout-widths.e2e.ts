@@ -326,16 +326,32 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       };
       await openReply(firstReply);
       const firstAddress = page.url();
-      await openReply(secondReply);
-      await swipeTo("right", "one right swipe returns to the first seeded reply", firstReply);
-      await expect(page).toHaveURL(firstAddress);
-      await openReply(secondReply);
-      await moveTo(
-        () => strip.getByRole("button", { exact: true, name: "Previous item" }).click(),
-        "one Previous press returns to the first seeded reply",
-        firstReply
-      );
-      await expect(page).toHaveURL(firstAddress);
+      const agentsAddress = new URL("/agents", firstAddress).href;
+      const openSecondAfterAgents = async () => {
+        await page.goto(agentsAddress);
+        await expect(page).toHaveURL(agentsAddress);
+        await openReply(secondReply);
+      };
+      await test.step(`${named}: native Back returns to Agents`, async () => {
+        await openSecondAfterAgents();
+        await page.goBack();
+        await expect(page).toHaveURL(agentsAddress);
+        await expect(view).toHaveCount(0);
+      });
+      await test.step(`${named}: right swipe returns to the first seeded reply`, async () => {
+        await openSecondAfterAgents();
+        await swipeTo("right", "one right swipe returns to the first seeded reply", firstReply);
+        await expect(page).toHaveURL(firstAddress);
+      });
+      await test.step(`${named}: Previous returns to the first seeded reply`, async () => {
+        await openSecondAfterAgents();
+        await moveTo(
+          () => strip.getByRole("button", { exact: true, name: "Previous item" }).click(),
+          "one Previous press returns to the first seeded reply",
+          firstReply
+        );
+        await expect(page).toHaveURL(firstAddress);
+      });
 
       // A thumb's scroll down - 320 px up the screen with the 60 px across its arc carries - moves
       // the item and opens nothing.
