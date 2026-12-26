@@ -1,0 +1,112 @@
+name: Audit Dispatch BUILD file runtime reads
+'on':
+  push:
+    branches: [scratch/dispatch-build-read-audit]
+permissions:
+  contents: read
+jobs:
+  audit:
+    name: Dispatch runtime inputs (${{ matrix.arm }})
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [trace, without]
+    env:
+      ARM: ${{ matrix.arm }}
+      TESTED_SHA: 77476a0e42a115a617b9cc5940194d9187548076
+      LEGION_BASE_KIND: pull-request
+      REGISTRY_MODE: head
+      BAZELISK_SKIP_WRAPPER: '1'
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          filter: blob:none
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Stage the audit files beside the pinned source tree
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$TESTED_SHA" ]]
+          mkdir -p "$RUNNER_TEMP/build-read-audit"
+          git fetch --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          for path in dispatch-build-read-audit.py dispatch-build-read-audit-targets.txt; do
+            git show --no-ext-diff "$GITHUB_SHA:.github/scripts/$path" > "$RUNNER_TEMP/build-read-audit/$path"
+          done
+          base=$(git rev-parse HEAD^1)
+          {
+            printf 'AUDIT_DIR=%s/build-read-audit\n' "$RUNNER_TEMP"
+            printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$TESTED_SHA"
+          } >> "$GITHUB_ENV"
+          if [[ "$ARM" == trace && ! -x /usr/bin/strace ]]; then
+            sudo apt-get -q update
+            sudo apt-get -qy install strace
+          fi
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Stage base snapshots and instrument the runtime boundary
+        run: |
+          set -euo pipefail
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+          printf 'common --noremote_upload_local_results\n' >> "$HOME/.bazelrc"
+          bazel info --config=ci bazel-testlogs > "$AUDIT_DIR/testlogs-path"
+          python3 "$AUDIT_DIR/dispatch-build-read-audit.py" instrument "$ARM"
+          git diff --stat -- bazel/bun/runner.sh packages/dispatch/BUILD.bazel
+      - name: Start isolated test Docker
+        id: docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          [[ -n "$settings" ]]
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?missing test Docker cgroup}" >> "$HOME/.bazelrc"
+      - name: Run all 65 tests without reusing a test result
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          export GITHUB_EVENT_NAME=pull_request
+          [[ $(wc -l < "$AUDIT_DIR/dispatch-build-read-audit-targets.txt") == 65 ]]
+          bazel test --config=ci --remote_download_minimal --build_tests_only --test_tag_filters=-manual \
+            --test_size_filters=small --test_timeout=60,300,900,4200 --nocache_test_results --nozip_undeclared_test_outputs \
+            "--test_env=BUILD_AUDIT_ARM=$ARM" "--target_pattern_file=$AUDIT_DIR/dispatch-build-read-audit-targets.txt" \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND" \
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE" "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA" \
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA" "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+            --jobs=64 --local_test_jobs=4 --build_event_json_file="$AUDIT_DIR/test.json"
+      - name: Stop isolated test Docker
+        if: always() && steps.docker.outcome != 'skipped'
+        run: bash bazel/tools/test-docker.sh stop
+      - name: Report runtime BUILD reads per exact test label
+        if: always()
+        run: |
+          set -euo pipefail
+          logs=$(cat "$AUDIT_DIR/testlogs-path")
+          python3 "$AUDIT_DIR/dispatch-build-read-audit.py" collect "$AUDIT_DIR/dispatch-build-read-audit-targets.txt" \
+            "$AUDIT_DIR/test.json" "$logs" "$ARM" | tee "$AUDIT_DIR/reads.tsv"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: dispatch-build-read-audit-${{ matrix.arm }}
+          path: ${{ runner.temp }}/build-read-audit
+          if-no-files-found: error
+          retention-days: 14
