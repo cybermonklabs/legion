@@ -15,6 +15,12 @@
         "https://snapshot.debian.org/file/e7d17bd5f0b1aa3a918ac96680459e9e05505099"
       ]
     },
+    "gstreamer1.0-plugins-good": {
+      "sha256": "778a9f2c4d24e95208a83d8a9ba4f7ebc78578d310f771bf59e7dbe3b9248330",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/g/gst-plugins-good1.0/gstreamer1.0-plugins-good_1.22.0-5+deb12u4_amd64.deb"
+      ]
+    },
     "libabsl20220623": {
       "sha256": "3fb1a98ff3a1b7b27cd3b2544e033af3bc3419d82f33bbe3f3d5faa07b400eb5",
       "urls": [
