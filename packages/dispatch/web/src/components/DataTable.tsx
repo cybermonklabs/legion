@@ -72,7 +72,7 @@ export interface DataTableNames {
 export interface DataTableOptions<Row> {
   readonly rows: Row[];
   readonly columns: ColumnDef<Row>[];
-  readonly getRowId: (row: Row) => string;
+  readonly getRowId: (row: Row, index: number) => string;
   readonly layout: TableLayoutModel;
   readonly names: DataTableNames;
   readonly state: DataTableState;

@@ -15,7 +15,7 @@ import { readFailedLine, useFileBytes } from "./useFileBytes";
 
 type Format = "csv" | "tsv" | "json";
 type Parsed = { header: string[]; rows: string[][] };
-type Row = { id: string; cells: string[] };
+type Row = readonly string[];
 
 const NAMES: DataTableNames = {
   groupAttribute: "data-file-table-group",
@@ -76,7 +76,7 @@ export function FileTable({ artifact, version, format }: { artifact: Artifact; v
 }
 
 function FileTableGrid({ artifact, table }: { artifact: Artifact; table: Parsed }): ReactNode {
-  const rows = useMemo<Row[]>(() => table.rows.map((cells, index) => ({ id: String(index), cells })), [table]);
+  const rows = table.rows;
   const ids = useMemo(() => table.header.map((_, index) => `column-${index}`), [table]);
   const columns = useMemo<ColumnDef<Row>[]>(() => {
     const numeric = table.header.map(() => true);
@@ -86,13 +86,13 @@ function FileTableGrid({ artifact, table }: { artifact: Artifact; table: Parsed 
     }
     return table.header.map((name, index) => ({
       id: `column-${index}`, header: name,
-      accessorFn: (row: Row) => row.cells[index] ?? "",
+      accessorFn: (row: Row) => row[index] ?? "",
       enableColumnFilter: false,
       sortDescFirst: false,
       meta: { numeric: numeric[index] === true },
       sortingFn: (a, b) => {
-        const left = a.original.cells[index] ?? "";
-        const right = b.original.cells[index] ?? "";
+        const left = a.original[index] ?? "";
+        const right = b.original[index] ?? "";
         return numeric[index] ? Number(left) - Number(right) : left.localeCompare(right);
       },
     }));
@@ -107,7 +107,7 @@ function FileTableGrid({ artifact, table }: { artifact: Artifact; table: Parsed 
   const [openFilter, setOpenFilter] = useState<string>();
   const [drawn, setDrawn] = useState(false);
   const model = useDataTable({
-    rows, columns, getRowId: (row) => row.id, layout, names: NAMES,
+    rows, columns, getRowId: (_row, index) => String(index), layout, names: NAMES,
     state: { sorting, grouping, columnFilters: filters, globalFilter: search, pagination },
     onSortingChange: setSorting, onGroupingChange: setGrouping, onColumnFiltersChange: setFilters,
     onGlobalFilterChange: setSearch, onPaginationChange: setPagination, viewKey: artifact.id,
