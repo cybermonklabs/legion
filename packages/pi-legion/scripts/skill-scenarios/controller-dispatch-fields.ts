@@ -205,6 +205,15 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/issues/{key}/result-carries"],
+      ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
+      ["POST", "/api/v2/issues/{key}/result-carries"],
+      ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
+    ]),
+    fields: exclusions(["carried_from", "commit id, reference to code"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/issues/{key}/results"],
       ["POST", "/api/v1/issues/{key}/results/dry-run"],
       ["POST", "/api/v1/projects/{key}/results"],
@@ -383,6 +392,24 @@ const SCOPED_BODY = [
         "references to other records (the run it follows, and the page, project, issue and block it was asked from)",
       ],
       ["level line mode", "state or routing tags"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/going-requests"]]),
+    fields: exclusions([
+      "context.block context.issue context.path context.project",
+      "references to other records (the page, project, issue and block it was asked from)",
+    ]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
+    fields: exclusions(["reason", "state or routing tags (stopped or superseded)"]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-runs/{id}/plan-review"]]),
+    fields: exclusions(
+      ["decision", "state or routing tags (approve or reject)"],
+      ["version", "plan version identifier"]
     ),
   },
   {

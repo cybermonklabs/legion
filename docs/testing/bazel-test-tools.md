@@ -84,13 +84,17 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
   The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
   Each action zeroes the time field of every Go index entry, which only go's test-result expiry reads, so its output does not depend on when it ran.
-  `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to the packages under `tools/moves` and `go_stdlib_cgo`'s to those under `tools/models`, and `bazel/go/internal/seedcache/BUILD.bazel` makes `seedcache` visible to both; a test elsewhere first widens both.
-  `go_stdlib`'s action runs `go build std` and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
+  `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to its declared consumers, including `//packages/pi-legion:__pkg__`, and `go_stdlib_cgo`'s to the packages under `tools/models`; `bazel/go/internal/seedcache/BUILD.bazel` grants the corresponding access to `seedcache`.
+  A test in another package first widens both visibility lists.
+  `go_stdlib`'s action runs `go build std`, `go build -trimpath encoding/json` for that standard package's dependency closure, and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
   The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`; `GOCACHEPROG` is split by go's `cmd/internal/quoted.Split` rules, so a path holding both quote characters is refused.
   It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
   go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
   The standard-library listing in `tools/moves/internal/transform` keeps this `GOCACHEPROG`, which the wrapper also names in `SEEDCACHE_GOCACHEPROG`, a name without the `LEGION_` prefix because legion-carry's tests remove those variables from go's environment; it strips any other, and runs `go list` again without it on a failure.
   The seed saves only what matches its cache keys: a test still compiles `runtime/cgo`, because that package's key holds the C compiler's path, which is in the test's runfiles, and `CGO_CFLAGS`, to which the models runner adds a define per model build.
+  Of the `packages/pi-legion` targets, only `//packages/pi-legion:bun_test` declares `go_stdlib`.
+  Its six ask-oracle overlay rows each keep an explicit 5,000 ms bound in serial and parallel Bun runs.
+  Both the selected oracle's compilation and the incompatible form's refusal compilation stay inside each row; the seed adds only reusable standard-library entries, not a precompiled oracle or fixture.
 
 - `go_stdlib_cgo`'s action runs `go test -trimpath -count=1` on a small cgo package through `zig-cc.sh`, so it compiles only that test binary's closure, built with cgo: on go1.27.3 for linux/amd64, 131 of the 383 standard packages, without `net`, `os/user`, `net/http` or `crypto/tls`.
   Its seed keeps 130 of them, all but `runtime/cgo`.
@@ -151,6 +155,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `tmux` declares Ubuntu 24.04's tmux with the libevent, libutempter and libtinfo it links.
   `bazel/deb/tmux.lock.json` pins these packages, and `host-runtime.json` identifies the host libraries tmux loads.
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from; tmux publishes no binary of its own.
+
+- `unzip` declares `bazel/tools/unzip`, which runs the `unzip` applet of the pinned static Alpine BusyBox from `@prepush_strace_source//:busybox`.
+  The wrapper sets `LEGION_UNZIP_BUSYBOX` to that binary's runfile path.
 
 - `model_tools` sets `QUINT_HOME` to the runfiles directory containing the pinned Quint evaluator and Apalache.
   The `model_quint_home` target exposes `apalache/lib/apalache.jar` under Apalache's versioned directory as a Bazel symlink to the declared archive member, so the model checker reads it without a second copy.

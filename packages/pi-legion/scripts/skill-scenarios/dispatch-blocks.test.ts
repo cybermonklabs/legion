@@ -220,7 +220,7 @@ for (const layout of ORACLE_LAYOUTS) {
       } finally {
         restore();
       }
-    });
+    }, 5_000);
   }
 }
 

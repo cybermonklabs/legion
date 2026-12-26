@@ -322,7 +322,10 @@ bun_test(
         "go-case-cap",
         "x86_64",
     ],
-    tools = _GO_TOOLS + ["tar"],
+    tools = _GO_TOOLS + [
+        "go_stdlib",
+        "tar",
+    ],
 )
 
 bun_test(
