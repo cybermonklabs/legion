@@ -66,7 +66,7 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 		return rows, missing, extra
 	}
 	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		quadraticView(t, store, view)
+		viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
 		for _, project := range []string{"TL", "MIX"} {
 			rows, missing, extra := differ(t, view, project)
 			t.Logf("events.%s of %s: %d rows; %d of the quadratic view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
@@ -135,7 +135,7 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 			t.Errorf("events.%s of CLM-1 under max_memory_usage %d: %v", view, readLimit, err)
 		}
 		t.Logf("events.%s of CLM-1: %d bytes at its peak", view, memory)
-		quadratic := quadraticView(t, store, view)
+		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
 		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+oneIssue, readLimit)
 		t.Logf("control: the quadratic events.%s of CLM-1: %d bytes at its peak, %v", view, memory, err)
 		if !telemetry.IsCode(err, 241) {
@@ -145,7 +145,7 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 
 	refresh := refreshSelect(t)
 	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		restore := quadraticInPlace(t, store, view)
+		restore := viewInPlace(t, store, view, quadraticMigrations[view])
 		memory, err := readUnder(t, store, telemetrytest.Schema, refresh, refreshLimit)
 		t.Logf("control: the refresh's SELECT of the 20 issues with the quadratic events.%s: %d bytes at its peak, %v", view, memory, err)
 		if !telemetry.IsCode(err, 241) {
@@ -184,13 +184,11 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 // 760 MiB beside it (volumeClickHouseMemory), so the controls stop at their query's limit.
 const linearViewsClickHouseMemory = 4 << 30
 
-// quadraticView makes the view as quadraticMigrations names it, as events.<view>_quadratic, as the
-// schema login, and answers its name; the test's end drops it.
-func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string {
+func viewBeside(t *testing.T, store *telemetrytest.Store, view, file, suffix string) string {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
-	name := "events." + view + "_quadratic"
-	statement := strings.Replace(migrationStatement(t, quadraticMigrations[view], start), start, "CREATE OR REPLACE VIEW "+name+"\n", 1)
+	name := "events." + view + suffix
+	statement := strings.Replace(migrationStatement(t, file, start), start, "CREATE OR REPLACE VIEW "+name+"\n", 1)
 	schema := store.Client(telemetrytest.Schema)
 	if err := schema.Exec(t.Context(), statement); err != nil {
 		t.Fatalf("make %s: %v", name, err)
@@ -206,14 +204,12 @@ func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string
 	return name
 }
 
-// quadraticInPlace makes the store's view as quadraticMigrations names it, as the schema login, so
-// the views that read it read the quadratic one; restore makes it as its newest migration writes it.
-func quadraticInPlace(t *testing.T, store *telemetrytest.Store, view string) (restore func()) {
+func viewInPlace(t *testing.T, store *telemetrytest.Store, view, file string) (restore func()) {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
 	schema := store.Client(telemetrytest.Schema)
-	if err := schema.Exec(t.Context(), migrationStatement(t, quadraticMigrations[view], start)); err != nil {
-		t.Fatalf("make events.%s quadratic: %v", view, err)
+	if err := schema.Exec(t.Context(), migrationStatement(t, file, start)); err != nil {
+		t.Fatalf("make events.%s as %s writes it: %v", view, file, err)
 	}
 	return func() {
 		t.Helper()

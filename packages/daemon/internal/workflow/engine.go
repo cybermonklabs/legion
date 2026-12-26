@@ -64,6 +64,7 @@ type Config struct {
 	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	SlotRule             record.SlotRule
 	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
+	FinalWriteStarted    func(record.LaunchKey) bool
 	WorkspaceDir         WorkspaceDir
 }
 

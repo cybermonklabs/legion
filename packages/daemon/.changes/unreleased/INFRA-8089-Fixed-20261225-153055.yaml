@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A role launcher that answers a generation's stop OK now refuses a later start of that generation
+  or an earlier one, with "generation N was stopped", and starts no child. Before, a stop read when
+  no child ran was answered OK and recorded nothing, so a start of the same generation read after it
+  ran its child, and a repeated stop of that generation got the remembered OK and left the child
+  running. A start of a later generation still runs.
+time: 2026-12-25T15:30:55Z
+custom:
+    Issue: INFRA-8089

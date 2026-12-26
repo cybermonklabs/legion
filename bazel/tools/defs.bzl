@@ -93,6 +93,10 @@ TOOLS = {
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    "dispatch_script_shells": struct(files = {
+        "DISPATCH_TEST_BASH": "@dispatch_script_shells//:bash",
+        "DISPATCH_TEST_BUSYBOX": "@dispatch_script_shells//:root/usr/bin/busybox",
+    }),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
     "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
@@ -182,6 +186,10 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
+    "postgresql16_server": struct(
+        dirs = {"PGBIN": "//bazel/postgres:bin_postgres16"},
+        data = ["//bazel/postgres:postgres16"],
+    ),
     "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
     "pyyaml": struct(
@@ -194,11 +202,16 @@ TOOLS = {
             "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
             "QUINT": "//bazel/tools:quint",
             "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
-            "QUINT_HOME": "//bazel/tools:model_quint_home",
             "QUINT_ROW": "//bazel/tools:quint_row",
         },
-        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
-        data = ["//bazel/tools:temurin_jre_files"],
+        dirs = {
+            "JAVA_HOME": "//bazel/tools:temurin_jre",
+            "QUINT_HOME": "//bazel/tools:model_quint_home_root",
+        },
+        data = [
+            "//bazel/tools:model_quint_home",
+            "//bazel/tools:temurin_jre_files",
+        ],
     ),
     "quint": struct(
         path = ["//bazel/tools:quint"],

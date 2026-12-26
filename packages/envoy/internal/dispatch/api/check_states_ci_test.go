@@ -18,6 +18,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -1098,7 +1100,7 @@ func newLegacyCheckStatesRig(t *testing.T, verification string, currentHeadExpir
 	conn := bustest.Fixture(testnats.Connect(t, uri))
 	testcleanup.Add(t, conn.Close)
 	ctx := testnats.Context(t)
-	listener, err := cistore.Open(ctx, conn, logging.New("listener"), cistore.WithReplicas(1))
+	listener, err := cistore.Open(ctx, conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -1110,7 +1112,7 @@ func newLegacyCheckStatesRig(t *testing.T, verification string, currentHeadExpir
 	if err != nil {
 		t.Fatalf("bind the legacy reader's JetStream: %v", err)
 	}
-	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup())
+	reader, err := cistore.OpenReader(conn, js, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the settler's legacy CI reader: %v", err)
 	}

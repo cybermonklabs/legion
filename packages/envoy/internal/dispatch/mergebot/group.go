@@ -77,7 +77,8 @@ func Build(in Input) Group {
 		case !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1:
 			readiness = notRead(LeftOutFactStack)
 		}
-		stackNotProven := in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
+		stackNotProven := in.Mode == ModeLand && !in.StacksProven && readiness.Reason != LeftOutFromFork &&
+			(pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
 		if !readiness.Ready || stackNotProven {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
 			if out.Reason == LeftOutWaitsForLayer {

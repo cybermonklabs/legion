@@ -6,6 +6,11 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
+single_version_override(
+    module_name = "hermetic_cc_toolchain",
+    patch_strip = 1,
+    patches = ["//bazel/patches:hermetic_cc_toolchain-zig-0.17.1.patch"],
+)
 
 zig_toolchains = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
 use_repo(zig_toolchains, "zig_sdk")
@@ -375,6 +380,13 @@ quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl"
 quality_npm_cache(name = "quality_npm_cache")
 
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+
+deb_package(
+    name = "dispatch_script_shells",
+    executables = {"bash": "usr/bin/bash"},
+    lock = "//bazel/deb:dispatch-script-shells.lock.json",
+    static_executables = ["usr/bin/busybox"],
+)
 
 deb_package(
     name = "bubblewrap",

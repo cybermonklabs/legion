@@ -124,6 +124,17 @@ When lowering or removing an exception, update the public test's `case_caps` fra
 If its last row is gone, remove the fragment and the declaration.
 The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
 A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
+The exception's `from` field records where its cap came from, not where the case runs now.
+For a target configured with `shards`, ask its checker for the case's exact name using the same Bazel configuration as the test:
+
+```sh
+bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderItsOwnKind \
+  //packages/envoy/cmd/dispatch:dispatch_test_shards_test
+```
+
+The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
+Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+
 Remove stale rows when deleting statically enumerated cases.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
 

@@ -22,9 +22,9 @@ do not pin. A .mod file is held to its sum line, or to sum.golang.org where the 
 go alone. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
 writes each .info as {"Version":"<version>"} alone: the proxy's .info also carries a time and the
 module's VCS origin, which no checksum covers and no build reads.
-The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
-certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
-key is a sound key for them.
+The action reads proxy.golang.org (requires-network), so a remote run keeps it on the machine that
+runs Bazel (no-remote-exec). It uses that machine's shell, coreutils and certificate roots, which its
+key does not hold; the bytes it keeps are those the sums pin, so its key is a sound key for them.
 With mode = "sums", the downloader fetches each module version the srcs' go.sum and go.work.sum
 files name, rather than what `go mod download` of their go.mod files fetches: the zip and go.mod of
 each version a line pins with h1:, and the go.mod alone of each other. Its srcs are the files that
@@ -122,7 +122,7 @@ def _go_module_proxy_impl(ctx):
         inputs = depset(ctx.files.srcs + graph_inputs + [ctx.file._pinned, ctx.file._downloader, sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         outputs = [out],
         env = env,
-        execution_requirements = {"requires-network": "1"},
+        execution_requirements = {"no-remote-exec": "1", "requires-network": "1"},
         mnemonic = "GoModuleProxy",
         progress_message = "Downloading the Go modules %{label} names",
     )

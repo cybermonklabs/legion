@@ -1737,6 +1737,7 @@ test("reload mid merge moves current open descendants then records one reason an
       parent: bridge.key,
       title: "New descendant created during interruption",
     });
+    await expect(page.getByRole("region", { name: "Pending changes" })).toContainText("Not saved");
     mode = "through";
     await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
     await expect.poll(() => getIssue(source.key).then((issue) => issue.status)).toBe("done");
