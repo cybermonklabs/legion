@@ -3,153 +3,30 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	c := r.claim(claim.RoleImplementer, supervise.StateSuspended)
-	var run record.Run
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = r.pauses.records.RunOfClaim(ctx, tx, pauseIssue, 1, c.Token)
-		if err == nil && !found {
-			t.Fatal("the fixture has no stored implementer run")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(r.ctx, pauseIssue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{string(c.Token)}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the first release armed %v, want %v", got, want)
-	}
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "wait-a", WaitingOn: "the check result", Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); len(got) != 0 {
-		t.Fatalf("the waiting worker retained or rearmed backstops: %v", got)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.pauses.records.EndRunWait(ctx, tx, run.Ref, "wait-a", "news", "test-news", at.Add(time.Minute))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the ended wait still blocked backstops: %v, want %v", got, want)
-	}
-}
-
-func TestTheIdleViewJudgesADeclaredWaitOnItsIssueTreeAndSession(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	root := podIssueRecord()
-	root.Key, root.Tree = "LEGION-207", "LEGION-207"
-	putOutboxIssue(t, r.pool, r.pauses.records, root)
-	child := podIssueRecord()
-	child.Tree, child.Parent = root.Key, &root.Key
-	putOutboxIssue(t, r.pool, r.pauses.records, child)
-	c := r.claim(claim.RoleImplementer, supervise.StateIdle)
-	c.Tree = root.Key
-	var run record.Run
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = r.pauses.records.RunOfClaim(ctx, tx, pauseIssue, 1, c.Token)
-		if err == nil && !found {
-			t.Fatal("the fixture has no stored implementer run")
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "idle-wait", WaitingOn: "the check result", Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	decision, read := r.idleDecisionWithPastDueReminder(c)
-	if !read.WaitStanding {
-		t.Fatalf("the idle view lost the standing wait on %v under root %s: %+v", run.Ref, root.Key, read)
-	}
-	if !decision.Release {
-		t.Fatalf("the standing wait left the pod held by %s, want released despite the past-due reminder", decision.Hold)
-	}
-
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'done', status = 'done',
-		linger_until = now() + interval '1 hour' where key = $1`, root.Key); err != nil {
-		t.Fatal(err)
-	}
-	if _, read := r.idleDecisionWithPastDueReminder(c); read.WaitStanding {
-		t.Fatalf("the idle view retained the child's wait after root %s closed and lingered", root.Key)
-	}
-	if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'implementing', status = 'in_progress',
-		linger_until = null where key = $1`, root.Key); err != nil {
-		t.Fatal(err)
-	}
-	if _, read := r.idleDecisionWithPastDueReminder(c); !read.WaitStanding {
-		t.Fatal("the idle view lost the unchanged wait after its root returned")
-	}
-
-	c.Session = "fresh-implementer-session"
-	r.putClaim(c)
-	decision, read = r.idleDecisionWithPastDueReminder(c)
-	if read.WaitStanding {
-		t.Fatal("the idle view retained a wait declared by the replaced session")
-	}
-	if decision.Hold != workflow.IdleHoldReminder {
-		t.Fatalf("the fresh session's pod is held by %s, want %s: the old session's wait no longer suppresses its reminder",
-			decision.Hold, workflow.IdleHoldReminder)
-	}
-}
 
 const mergeWindow = "the merge window opens at 09:00 UTC"
 
@@ -208,6 +85,44 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 		r.t.Fatalf("%s after its ready is %s on %q, want a claim that can be prompted on %s", token, got.State, got.Session, session)
 	}
 	return answer.Secret
+}
+
+func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing.T) {
+	t.Parallel()
+	const waitingOn = "the remote check"
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	implementer := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	r.seed(r.root(issue, phase.Implementing), implementer, r.running(issue, claim.RoleArchitect, supervise.StateIdle))
+	r.boot()
+	sh := r.dialShim(pauseRigBootToken(implementer.Token))
+	var run record.Run
+	if err := store.TransactWith(t.Context(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		run, found, err = r.records.RunOfClaim(ctx, tx, issue, 1, implementer.Token)
+		if err == nil && !found {
+			t.Fatalf("%s works no stored run of %s", implementer.Token, issue)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	declared := r.clock.Now().UTC().Add(-time.Minute)
+	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Session: implementer.Session,
+		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute), TakenEntry: run.Entry.Entry})
+
+	prompt := promptWithin(t, sh, 10*time.Second)
+
+	if !strings.Contains(prompt.Message, "The time of your wait live-wait came.") || !strings.Contains(prompt.Message, waitingOn) {
+		t.Fatalf("the live implementer was prompted %q, want its wait's time task naming live-wait and %q", prompt.Message, waitingOn)
+	}
+	if launched := r.rt.launchesOf(implementer.Token); len(launched) != 0 {
+		t.Fatalf("the implementer was launched %+v, want its time task sent to the session that stood idle", launched)
+	}
+	if held := r.claim(implementer.Token); held.Pending == nil || held.Pending.WaitID != "live-wait" {
+		t.Fatalf("the implementer holds the task %+v, want the time task of wait live-wait", held.Pending)
+	}
 }
 
 func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
@@ -276,120 +191,195 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
 }
 
-func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	r.standAt(phase.Merging)
-	records := record.NewStore()
-	recordPullRequest(t, r.pool, records, pauseIssue, "legion/"+pauseIssue, 42, "head", record.PullRequestOpen)
-	c := r.claim(claim.RoleMerger, supervise.StateSuspended)
-	run := mergeRunOf(t, r.pool, records, pauseIssue, c.Token)
-	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
-	r.putClaim(c)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(r.ctx, pauseIssue)
-	if err != nil {
-		t.Fatal(err)
+func promptWithin(t *testing.T, sh *shim, d time.Duration) shimwire.Prompt {
+	t.Helper()
+	if err := sh.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
 	}
-	want := []string{string(c.Token)}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the release of the merger with no wait armed %v, want %v", got, want)
-	}
-	at := time.Now().UTC()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutRunWait(ctx, tx, run.Ref, c.Token, record.RunWait{
-			ID: "merge-window", WaitingOn: mergeWindow, Session: c.Session, TakenEntry: run.Entry.Entry,
-			DeclaredAt: at, WakeAt: at.Add(time.Hour),
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := openBackstopTokens(t, r.pool, pauseIssue); len(got) != 0 {
-		t.Fatalf("the release of the waiting merger kept or armed the backstops %v, want none", got)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.EndRunWait(ctx, tx, run.Ref, "merge-window", "news", "test-news", at.Add(time.Minute))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatal(err)
-	}
-	if got := openBackstopTokens(t, r.pool, pauseIssue); !slices.Equal(got, want) {
-		t.Fatalf("the release after the merger's wait ended armed %v, want %v", got, want)
+	for {
+		line, err := sh.lines.ReadBytes('\n')
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the daemon sent the agent no prompt within %s", d)
+		}
+		if err != nil {
+			t.Fatalf("read a frame from the daemon: %v", err)
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			t.Fatalf("decode %q: %v", line, err)
+		}
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			sh.answerState(f.ID, false)
+		case shimwire.Prompt:
+			return f
+		default:
+			t.Fatalf("the daemon sent %#v, want the prompt", f)
+		}
 	}
 }
 
-func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
+func TestWaitSettlementThroughDaemonEntryPoints(t *testing.T) {
 	t.Parallel()
-	const session = "ses-merger"
-	w, pool, _ := wakeRuntime(t)
-	ctx := context.Background()
-	records := record.NewStore()
-	merging := podIssueRecord()
-	merging.Phase = phase.Merging
-	putOutboxIssue(t, pool, records, merging)
-	recordPullRequest(t, pool, records, pauseIssue, "legion/"+pauseIssue, 42, "head", record.PullRequestOpen)
-	merger := mustClaimToken(t, pauseIssue, claim.RoleMerger)
-	if err := w.idleStore.PutClaim(ctx, supervise.Claim{Token: merger, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
-		Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByReleased, Session: session}); err != nil {
-		t.Fatalf("store the released merger: %v", err)
-	}
-	run := mergeRunOf(t, pool, records, pauseIssue, merger)
-	released := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	if _, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: pauseIssue, Generation: 1,
-		Roles: []string{string(claim.RoleMerger)}, At: released}); err != nil {
-		t.Fatalf("record the pod's release: %v", err)
-	}
-	if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: pauseIssue, Claim: merger,
-		Role: claim.RoleMerger, ArmedAt: released, DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
-		t.Fatalf("arm the backstop: %v", err)
-	}
-	podRecords, err := w.idleStore.PodRecordsOf("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine := workflow.New(projectRecords{Store: records, project: "LEGION", wake: w.wakeOutbox, log: quietLogger()},
-		workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	w.handlers = []intake.Handler{engine}
-	declared := time.Now().UTC().Truncate(time.Microsecond)
-	applyFact(t, pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: merger, Session: session,
-		ID: "merge-window", WaitingOn: mergeWindow, At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry}, engine)
-	starts := func() int {
-		t.Helper()
-		var queued int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`,
-			pauseIssue).Scan(&queued); err != nil {
-			t.Fatalf("count the start rows of %s: %v", pauseIssue, err)
+	t.Run("boot reconciliation", func(t *testing.T) {
+		parent := startedParent
+		client := &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, listing: []dispatch.IssueSummary{
+			{Key: filedChild, Parent: &parent, Status: "triage", LastSeq: 1},
+		}}
+		pool, w := catchUpRig(t, client, 1)
+		w.consumers = bootClaimConsumers(t, pool)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, parent)
+		run := seedDaemonSettlementWait(t, pool, parent, "boot-wait", "boot-session")
+		assertDaemonSettlementWait(t, pool, run, "boot-wait", "")
+
+		if err := w.reconcile(t.Context()); err != nil {
+			t.Fatalf("reconcile the boot listing: %v", err)
 		}
-		return queued
-	}
+		assertDaemonSettlementParentHeld(t, pool, parent, filedChild)
+		assertDaemonSettlementWait(t, pool, run, "boot-wait", "run ended")
+	})
 
-	w.fireDueBackstops(ctx, time.Now().UTC())
+	t.Run("outbox handover drop", func(t *testing.T) {
+		pool, w := catchUpRig(t, nil, 1)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, startedParent)
+		run := seedDaemonSettlementWait(t, pool, startedParent, "outbox-wait", "old-session")
+		const root, member = "CAPTURE-70", "CAPTURE-71"
+		linger := catchUpClock().Add(time.Hour)
+		closed := bootRecord(root, "done", phase.Done)
+		closed.LingerUntil = &linger
+		seedTickIssue(t, pool, *closed)
+		child := bootRecord(member, "in_progress", phase.Admitted)
+		child.Tree, child.Parent = root, new(string(root))
+		seedTickIssue(t, pool, *child)
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			return records.PutHandover(ctx, tx, record.Handover{Issue: member, Tree: root, Generation: 1})
+		})
+		applyFact(t, pool, "test", "outbox-wait-control", intake.ControllerTick{}, workflow.WaitReconciler{Engine: w.engine})
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "")
+		tag, err := pool.Exec(t.Context(), "update claims set session = 'new-session' where token = $1", string(run.Claim))
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("change the claim's session outside intake: %s, %v", tag, err)
+		}
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "")
 
-	if got := openBackstopTokens(t, pool, pauseIssue); !slices.Equal(got, []string{string(merger)}) {
-		t.Fatalf("the backstops of %s after a pass during the merger's wait = %v, want the merger's still armed", pauseIssue, got)
-	}
-	if queued := starts(); queued != 0 {
-		t.Fatalf("a pass during the merger's wait queued %d start rows, want none: no backstop wakes a merger whose wait stands", queued)
-	}
-	applyFact(t, pool, "api", "wait-news:merge-window", intake.WaitNews{Issue: pauseIssue, Claim: merger, Session: session,
-		ID: "merge-window"}, engine)
+		runner := &outbox{pool: pool, records: w.records, handlers: w.handlers}
+		if err := runner.dropHandover(t.Context(), member, record.HandOverStatusWrite("todo", "in_progress", root, 1)); err != nil {
+			t.Fatalf("drop the handover through outbox settlement: %v", err)
+		}
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			kept, err := records.Handover(ctx, tx, member)
+			if err == nil && kept != nil {
+				t.Fatalf("the outbox left the handover in place: %+v", kept)
+			}
+			return err
+		})
+		assertDaemonSettlementWait(t, pool, run, "outbox-wait", "fresh session")
+	})
 
-	w.fireDueBackstops(ctx, time.Now().UTC())
+	t.Run("child issue fact", func(t *testing.T) {
+		pool, w := catchUpRig(t, nil, 1)
+		w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+		seedStartedParent(t, pool, startedParent)
+		child := bootRecord(filedChild, "todo", phase.Admitted)
+		child.Tree, child.Parent, child.LastDispatchSeq = startedParent, new("CAPTURE-62"), 1
+		seedTickIssue(t, pool, *child)
+		run := seedDaemonSettlementWait(t, pool, startedParent, "parent-wait", "parent-session")
+		assertDaemonSettlementWait(t, pool, run, "parent-wait", "")
 
-	if woken := backstopWokeClaim(t, pool); woken != merger {
-		t.Fatalf("the backstop's wake after the wait ended queued a start for %s, want the merger %s", woken, merger)
+		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-moved-under-parent", intake.DispatchIssue{
+			Key: filedChild, Parent: startedParent, Seq: 2, Type: "issue.updated", Status: "todo",
+			Title: filedChild, Rank: "B", ResolvedRepo: "acme/widgets", Blockers: []string{"CAPTURE-63"},
+		}, w.handlers...)
+		if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+			t.Fatalf("apply the child fact: result %+v, error %v", result, err)
+		}
+		if parent := copied(t, pool, filedChild).parent; parent != startedParent {
+			t.Fatalf("the child fact copied parent %q, want %s", parent, startedParent)
+		}
+		assertDaemonSettlementParentHeld(t, pool, startedParent, filedChild)
+		assertDaemonSettlementWait(t, pool, run, "parent-wait", "run ended")
+	})
+
+	t.Run("root of another project", func(t *testing.T) {
+		pool := isolatedOutboxPool(t)
+		seedStartedParent(t, pool, startedParent)
+		const foreignRoot, member = "OTHER-70", "CAPTURE-71"
+		root := bootRecord(foreignRoot, "in_progress", phase.Admitted)
+		root.Project = "OTHER"
+		seedTickIssue(t, pool, *root)
+		child := bootRecord(member, "in_progress", phase.Implementing)
+		child.Tree, child.Parent = foreignRoot, new(string(foreignRoot))
+		seedTickIssue(t, pool, *child)
+		foreign := seedDaemonSettlementWait(t, pool, member, "foreign-root-wait", "foreign-root-session")
+		local := seedDaemonSettlementWait(t, pool, startedParent, "local-root-wait", "local-root-session")
+		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "")
+		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
+
+		engine := workflow.New(ProjectRecords("CAPTURE"), workflow.Config{
+			Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(),
+		}, quietLogger(), workflowtest.Core)
+		applyFact(t, pool, "test", "foreign-root-waits", intake.ControllerTick{}, workflow.WaitReconciler{Engine: engine})
+		assertDaemonSettlementWait(t, pool, foreign, "foreign-root-wait", "tree closed or lingers")
+		assertDaemonSettlementWait(t, pool, local, "local-root-wait", "")
+	})
+}
+
+func seedDaemonSettlementWait(t *testing.T, pool *store.Pool, issue, id, session string) record.Run {
+	t.Helper()
+	at := catchUpClock().Add(-time.Second)
+	var run record.Run
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		var found bool
+		var err error
+		run, found, err = records.LatestRun(ctx, tx, issue, record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 2})
+		if err != nil {
+			return err
+		}
+		if !found || run.Mark != record.RunOpen || run.Role != claim.RoleImplementer {
+			t.Fatalf("seed %s: expected an open implementer run, got %+v", issue, run)
+		}
+		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			select $1, 'capture', tree, key, 'implementer', generation, $2, $3, 'ready', 0, 0, 0, 0
+			from issues where key = $4`, string(run.Claim), session, "/sessions/"+session+".jsonl", issue); err != nil {
+			return err
+		}
+		return records.PutRunWait(ctx, tx, run.Ref, run.Claim, record.RunWait{
+			ID: id, WaitingOn: "the remote check", Session: session, DeclaredAt: at,
+			WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry,
+		})
+	})
+	return run
+}
+
+func assertDaemonSettlementWait(t *testing.T, pool *store.Pool, run record.Run, id, cause string) {
+	t.Helper()
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		read, found, err := records.Run(ctx, tx, run.Ref)
+		if err != nil {
+			return err
+		}
+		if !found || read.Wait == nil || read.Wait.ID != id {
+			t.Fatalf("run of %s lost its wait %s: found=%t, wait=%+v", run.Ref.Issue(), id, found, read.Wait)
+		}
+		if open := read.Wait.EndedAt == nil; open != (cause == "") || read.Wait.EndCause != cause {
+			t.Fatalf("wait %s: open=%t, cause=%q; want open=%t, cause=%q", id, open, read.Wait.EndCause, cause == "", cause)
+		}
+		if read.Wait.EndedAt != nil && read.Wait.EndedAt.Before(read.Wait.DeclaredAt) {
+			t.Fatalf("wait %s ended at %s before it was declared at %s", id, read.Wait.EndedAt, read.Wait.DeclaredAt)
+		}
+		return nil
+	})
+}
+
+func assertDaemonSettlementParentHeld(t *testing.T, pool *store.Pool, parent, child string) {
+	t.Helper()
+	read := recordOf(t, pool, record.NewStore(), parent)
+	if read.Phase != phase.AwaitingChildren || read.ChildrenWait == nil || !slices.Equal(read.ChildrenWait.Children, []string{child}) {
+		t.Fatalf("%s stands at %s with wait %+v, want awaiting_children for %s", parent, read.Phase, read.ChildrenWait, child)
 	}
 }

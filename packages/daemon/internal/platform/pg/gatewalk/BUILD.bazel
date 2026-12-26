@@ -17,6 +17,7 @@ nogo_receipt(
     analyzer = "pggatewalk",
     module = "//packages/daemon:go_validations",
     required = [
+        "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/app/admincmd",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/platform/pg",

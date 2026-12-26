@@ -70,6 +70,9 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	if worker != nil {
 		bot.Builder = worker
 	}
+	if gitHub != nil {
+		bot.OwnCI = reads.OwnCI
+	}
 	return bot
 }
 

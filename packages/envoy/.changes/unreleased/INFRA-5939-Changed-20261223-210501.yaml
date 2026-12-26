@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dashboard reads the evidence its counts use without loading check histories or comparison lists. Verification shows each check's newest and deciding results, and reads its older results when the reader opens them.
+time: 2026-12-23T21:05:01Z
+custom:
+    Issue: INFRA-5939

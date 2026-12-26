@@ -190,7 +190,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 		member podUpdateRole
 		read   func(*podUpdateRig)
 	}{
-		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator),
+		{name: "by the issue", member: queuedRole(claim.RoleImplementer),
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
 			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil {
@@ -382,7 +382,7 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 
 func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
+	member := queuedRole(claim.RoleImplementer)
 	member.round, member.reasons = podUpdateRound, "slots architect, now architect"
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	slot := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}
@@ -412,17 +412,15 @@ func TestABootReadingByIssueGivesAReviewRoleItsReviewCommitsReason(t *testing.T)
 	const critic = claim.Role("critic")
 	made := belowReviewCommits(podUpdatePod)
 	reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
-	member := suspendedRole(critic, supervise.SuspendedByOperator)
+	member := queuedRole(critic)
 	member.round, member.reasons = podUpdateRound, reason.Text
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, member)
 	_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
 	rig.tick()
-	rig.awaitPosted(critic)
-	if c := rig.claimOf(critic); c.UpdateRound != podUpdateRound || c.UpdateReasons != reason.Text {
-		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over %q", c.UpdateRound, c.UpdateReasons, podUpdateRound, reason.Text)
-	}
+	rig.awaitIssueReplacement("the review role's round found open at the boot")
+	rig.awaitRound(critic, "")
 }
 
 func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t *testing.T) {
@@ -497,7 +495,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			}
 			_, groups := rig.sup.podUpdateGroups(claims)
 			group := groups[podUpdateIssue]
-			declined, stands, err := rig.s.podKeepStands(rig.ctx, podUpdateIssue, podUpdatePod, group, time.Time{}, roundClock{now: rig.clock.Now()})
+			declined, stands, err := rig.s.podKeepStands(rig.ctx, podUpdateIssue, podUpdatePod, group, time.Time{}, rig.clock.Now())
 			if err != nil || !stands || !declined.At.Equal(declinedAt) {
 				t.Fatalf("decline = %+v, stands=%t, error=%v; want the standing decline at %s", declined, stands, err, declinedAt)
 			}
@@ -643,9 +641,9 @@ func TestEachReviewHoldEndsWithItsOwnDelivery(t *testing.T) {
 			opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
 	}
 
-	rig.s.reviewRolePods.keepOnly(map[string][]supervise.Claim{podUpdateIssue: {{Token: critic.Token, State: supervise.StateRetired}}})
+	rig.s.reviewRolePods.keepOnly(map[string][]supervise.Claim{podUpdateIssue: {{Token: critic.Token, State: supervise.StateQueued}}})
 	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
-		t.Fatalf("after the claim retired the holds are %+v, want none", holds)
+		t.Fatalf("after the claim's session ended the holds are %+v, want none", holds)
 	}
 }
 
@@ -665,4 +663,17 @@ func TestAPodWaitNoticeNamesTheAgentWhereOneRoleWaitsBothWays(t *testing.T) {
 			t.Errorf("the notice opens %q, want it to name %q", lead, want)
 		}
 	}
+}
+
+const launchKeptLine = "supervise: a launch goes into the pod of an update round that keeps its pod"
+
+func (r *podUpdateRig) launchKeptBecause(role claim.Role) []string {
+	r.t.Helper()
+	var reasons []string
+	for _, line := range loggedLines(r.t, r.logs.String(), launchKeptLine) {
+		if line["claim"] == string(r.tokens[role]) {
+			reasons = append(reasons, fmt.Sprint(line["reason"]))
+		}
+	}
+	return reasons
 }

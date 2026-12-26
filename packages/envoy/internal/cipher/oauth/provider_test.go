@@ -123,6 +123,9 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		provider.Token(w, r, hooks)
 	})
+	mux.HandleFunc("POST /actor-bindings/{id}/renew", func(w http.ResponseWriter, r *http.Request) {
+		provider.RenewActorBinding(w, r, f.url+r.URL.Path, r.PathValue("id"))
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
