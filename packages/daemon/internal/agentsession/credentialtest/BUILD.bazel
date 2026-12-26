@@ -3,6 +3,7 @@ load(":defs.bzl", "CGROUP_PROBE_ENV", "CGROUP_PROBE_IMAGES")
 
 # gazelle:exclude slice_a_test.go
 # gazelle:exclude cgroup_probe_test.go
+# gazelle:resolve go github.com/docker/docker/api/types/container @com_github_docker_docker//api/types/container
 exports_files(
     ["slice_a_test.go"],
     visibility = ["//packages/daemon:__subpackages__"],

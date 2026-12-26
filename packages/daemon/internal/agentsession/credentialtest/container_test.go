@@ -2,6 +2,7 @@ package credentialtest
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
@@ -46,6 +47,10 @@ func TestCredentialContainerIsolationOptions(t *testing.T) {
 				w, ok := r.WaitingFor.(*wait.ExecStrategy)
 				if !ok || !w.ExitCodeMatcher(0) || w.ExitCodeMatcher(1) {
 					t.Fatalf("systemd must wait for a successful is-system-running, got %#v", r.WaitingFor)
+				}
+				if !w.ResponseMatcher(strings.NewReader("running\n")) ||
+					w.ResponseMatcher(strings.NewReader("degraded\n")) {
+					t.Fatal("systemd readiness accepted a degraded manager or refused a running one")
 				}
 			} else if r.WaitingFor != nil {
 				t.Fatal("the default container gained a systemd wait")
