@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -552,10 +553,6 @@ func TestTheBackupAsRendered(t *testing.T) {
 	})
 }
 
-// The restore, run as rendered: it puts a database a later release migrated back to the dump in
-// one transaction, keeping the master's pgvector and the CONNECT grants; a dump it cannot read
-// whole, a restore that fails after the large objects, a dump with no issues table and another
-// role's session on the database each leave the database as it was.
 func TestTheRestoreAsRendered(t *testing.T) {
 	t.Parallel()
 	d := newDataRig(t)
@@ -623,6 +620,108 @@ func TestTheRestoreAsRendered(t *testing.T) {
 		require.Equal(t, dumped, d.state(t))
 		require.Contains(t, dumped, "before the dump [1,2,3]")
 		require.Contains(t, dumped, "| "+masterRole+" |", "the master keeps pgvector")
+	})
+}
+
+func TestTheRestoreKeepsPasswordAndTLSOptionsAsRendered(t *testing.T) {
+	t.Parallel()
+	d := newDataRig(t)
+	d.asService(t, beforeTheHop+`
+CREATE TABLE restore_marks (reason text, app text, zone text, username text, db text, tls boolean);
+CREATE FUNCTION issue_backlink_mark_every_issue(text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('application_name') = 'restore-fail' THEN
+    RAISE EXCEPTION 'restore mark refused';
+  END IF;
+  INSERT INTO restore_marks
+    SELECT $1, current_setting('application_name'), current_setting('TimeZone'),
+      current_user, current_database(), ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();
+END;
+$$;`)
+	code, out := d.backupDump(t, "credentials.dump")
+	require.Zero(t, code, out)
+	d.asService(t, theHop)
+	const password = "not-a-secret'\"\\@/%&= \n"
+	setPassword := d.command(t.Context(), []string{"psql", "-U", "postgres", "-d", "postgres", "--set=ON_ERROR_STOP=1"}, nil)
+	setPassword.Stdin = strings.NewReader("ALTER ROLE " + d.login.username + " PASSWORD '" + strings.ReplaceAll(password, "'", "''") + "';")
+	if _, err := setPassword.CombinedOutput(); err != nil {
+		t.Fatal("setting the fixture password failed")
+	}
+	d.stub(t, "psql", `printf 'client\n' >> /work/restore-clients
+for arg do
+  case "$arg" in *not-a-secret*) echo 'a database password reached client argv' >&2; exit 1 ;; esac
+done
+`+verifiedThroughTestCA("psql"))
+	connectionURL := func(queryPassword, host, sslmode string) string {
+		u := &url.URL{
+			Scheme: "postgresql", User: url.UserPassword(d.login.username, "not-a-secret-overridden"),
+			Host: host + ":" + d.port, Path: "/dispatch", RawPath: "/dis%70atch",
+		}
+		return u.String() + "?application_name=restore%3Dcount&options=-c%20TimeZone%3DAmerica%2FNew_York" +
+			"&pass%77ord=" + strings.ReplaceAll(url.QueryEscape(queryPassword), "+", "%20") + "&sslpass%77ord=&sslmode=" + sslmode +
+			"&sslrootcert=/work/test-ca.pem"
+	}
+	run := func(t *testing.T, at string) (int, string, int) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(d.root, "work/restore-clients"), nil, 0o600))
+		code, output := d.script(t, d.restore, map[string]string{
+			"DATABASE_URL": at, "RESTORE_S3_URI": "s3://credentials.dump",
+		})
+		if strings.Contains(output, "not-a-secret") {
+			t.Fatal("restore output exposes a database credential")
+		}
+		calls, err := os.ReadFile(filepath.Join(d.root, "work/restore-clients"))
+		require.NoError(t, err)
+		return code, output, strings.Count(string(calls), "client\n")
+	}
+	t.Run("wrong password", func(t *testing.T) {
+		before := d.state(t)
+		code, output, clients := run(t, connectionURL("not-a-secret-wrong", "pg", "verify-full"))
+		require.NotZero(t, code)
+		require.Contains(t, output, "password authentication failed")
+		require.Equal(t, 1, clients, "connection refusal stops before restore and mark")
+		require.Equal(t, before, d.state(t))
+	})
+	t.Run("certificate hostname mismatch", func(t *testing.T) {
+		before := d.state(t)
+		code, output, clients := run(t, connectionURL(password, "wrong.example.invalid", "verify-full"))
+		require.NotZero(t, code)
+		require.Contains(t, output, "does not match host name")
+		require.Equal(t, 1, clients)
+		require.Equal(t, before, d.state(t))
+	})
+	t.Run("SSL key password is refused", func(t *testing.T) {
+		before := d.state(t)
+		code, _, clients := run(t, connectionURL(password, "pg", "verify-full")+"&sslpassword=not-a-secret-ssl")
+		require.NotZero(t, code)
+		require.Zero(t, clients, "unsupported SSL key credentials reach no database client")
+		require.Equal(t, before, d.state(t))
+	})
+	t.Run("password and verified TLS", func(t *testing.T) {
+		code, output, clients := run(t, connectionURL(password, "pg", "verify-full"))
+		require.Zero(t, code, output)
+		require.Equal(t, 3, clients, "check, restore and mark each run without a password argument")
+		require.Equal(t, "restore|restore=count|America/New_York|"+d.login.username+"|dispatch|verified",
+			d.sql(t, "dispatch", "SELECT concat_ws('|', reason, app, zone, username, db, CASE WHEN tls THEN 'verified' ELSE 'plaintext' END) FROM restore_marks"))
+		require.NotContains(t, d.state(t), "comments")
+	})
+	t.Run("userinfo password", func(t *testing.T) {
+		at := strings.Replace(connectionURL(password, "pg", "verify-full"),
+			"not-a-secret-overridden", strings.ReplaceAll(url.QueryEscape(password), "+", "%20"), 1)
+		start := strings.Index(at, "&pass%77ord=")
+		end := start + strings.Index(at[start:], "&sslpass%77ord=")
+		at = at[:start] + at[end:]
+		code, output, clients := run(t, at)
+		require.Zero(t, code, output)
+		require.Equal(t, 3, clients)
+		require.Equal(t, "1", d.sql(t, "dispatch", "SELECT count(*) FROM restore_marks"))
+	})
+	t.Run("mark failure", func(t *testing.T) {
+		at := strings.Replace(connectionURL(password, "pg", "verify-full"), "application_name=restore%3Dcount", "application_name=restore-fail", 1)
+		code, _, clients := run(t, at)
+		require.NotZero(t, code)
+		require.Equal(t, 3, clients, "the restore reaches its failing mark")
+		require.Equal(t, "0", d.sql(t, "dispatch", "SELECT count(*) FROM restore_marks"))
 	})
 }
 
