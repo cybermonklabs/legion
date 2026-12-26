@@ -174,7 +174,7 @@ Attempts show the execution model and end time when Dispatch has those facts. An
 When a plan binds an existing child, the parent shows the child's original attempts.
 Steps also shows what currently blocks verified close and the latest recorded close response, when the server provides them.
 If a task was cancelled with a reason, Steps displays the reason from the plan record.
-On the project page, Delivery lists finished issues with their plans, duration, attempts, failures, fixes and any ratings recorded by their retros.
+The project's Finished tab lists closed issues with their plans, duration, attempts, failures, fixes, and authored retrospective ratings.
 `dispatch plans --project <PROJECT>` includes combined counts for task plans.
 
 `dispatch config list` prints each setting with its scope.
