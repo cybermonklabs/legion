@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import { AGENT_STREAM_TRUNCATION_SUFFIX, type AgentStreamFrame } from "@legion/contracts";
 
 import {
   acceptHistoryPage,
@@ -13,7 +13,7 @@ import {
   pauseHistory,
   rejectHistoryPage,
 } from "./agent-history";
-import { applyFrame, EMPTY_CONVERSATION } from "./conversation";
+import { applyFrame, EMPTY_CONVERSATION, mergeHistory } from "./conversation";
 
 function turn(at: number, id = `t${at}`): Extract<AgentStreamFrame, { kind: "message" }> {
   return {
@@ -813,6 +813,84 @@ test.each([true, false])("an empty replay can start the top walk (live anchors: 
   ]);
   expect(complete.history.gaps).toEqual([]);
   expect(historyTopControl(complete.history)).toBeUndefined();
+});
+
+const noticeSource = { text: "Oh My Pi async delivery:", type: "text" } as const;
+const noticePrefix = "Recorded output 🚀\n";
+const noticeTurn = turn(2, "e:omp:retained-notice");
+const wholeNotice = {
+  ...noticeTurn,
+  message: {
+    ...noticeTurn.message,
+    backgroundJobs: [{ durationMs: 123, jobId: "bg_57", status: "completed", toolName: "bash" }],
+    parts: [noticeSource, { text: `${noticePrefix}End of notice.`, type: "text" }],
+  },
+} as const satisfies AgentStreamFrame;
+const clippedNotice = {
+  ...wholeNotice,
+  message: {
+    ...wholeNotice.message,
+    parts: [noticeSource, { text: noticePrefix + AGENT_STREAM_TRUNCATION_SUFFIX, type: "text" }],
+  },
+} as const satisfies AgentStreamFrame;
+
+test("a retained clipped native notice exposes its recovery cursor after reconnect", () => {
+  const opened = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const live = { ...opened, conversation: applyFrame(opened.conversation, clippedNotice) };
+  const reconnected = acceptHistoryReplay(
+    { ...live, history: pauseHistory(live) },
+    [{ kind: "turn", running: true, seq: 3, stoppable: true, v: 1 }],
+    "tail",
+    2,
+    true,
+    undefined
+  );
+  const read = readAtTop(reconnected.history);
+  expect(read.kind).toBe("pending");
+  expect(read.cursor.before).toBe("tail");
+  expect(reconnected.history.run).toBeUndefined();
+
+  const completed = acceptHistoryPage(
+    { ...reconnected, history: beginHistoryPage(reconnected.history, read, "top") },
+    read,
+    [turn(1), wholeNotice],
+    undefined,
+    2
+  );
+  expect(completed.conversation.messages).toEqual([turn(1).message, wholeNotice.message]);
+  expect(historyTopControl(completed.history)).toBeUndefined();
+});
+
+test("a full native replay upgrades its clipped live copy at the same sequence", () => {
+  const opened = acceptHistoryReplay(empty, [], null, 1, true, undefined);
+  const live = { ...opened, conversation: applyFrame(opened.conversation, clippedNotice) };
+  const reconnected = acceptHistoryReplay(
+    { ...live, history: pauseHistory(live) },
+    [wholeNotice],
+    null,
+    2,
+    true,
+    undefined
+  );
+  expect(reconnected.conversation.messages).toEqual([wholeNotice.message]);
+  expect(historyTopControl(reconnected.history)).toBeUndefined();
+});
+
+test("history upgrades a native notice only with the matching full stored text", () => {
+  const live = applyFrame(EMPTY_CONVERSATION, clippedNotice);
+  const otherContent = {
+    ...wholeNotice,
+    message: {
+      ...wholeNotice.message,
+      parts: [noticeSource, { text: "A different result.", type: "text" }],
+    },
+  } as const;
+  const { backgroundJobs: _jobs, ...plainMessage } = wholeNotice.message;
+  expect(mergeHistory(live, [otherContent, { ...wholeNotice, message: plainMessage }])).toBe(live);
+
+  const complete = mergeHistory(live, [wholeNotice]);
+  expect(complete.messages).toEqual([wholeNotice.message]);
+  expect(mergeHistory(complete, [clippedNotice])).toBe(complete);
 });
 
 test("the replacement top cursor marks a newer tail page and still reaches the start", () => {

@@ -3,6 +3,7 @@ import type { AgentStreamMessage } from "@legion/contracts";
 import {
   type AgentConversation,
   compareMessages,
+  isTruncatedBackgroundNotice,
   mergeHistory,
   mergeReplay,
   resetStreamedTurns,
@@ -671,22 +672,25 @@ function directTop(top: HistoryTop): PageableTop | undefined {
 
 export function historyTopControl(history: AgentHistory, hasTurns = false): HistoryTopControl {
   const { top, gaps, pendingGap } = history;
-  if (top.kind === "start") return undefined;
   const direct = directTop(top);
   if (direct !== undefined) {
     return { error: direct.kind === "error", kind: "page", read: { cursor: direct, kind: "top" } };
   }
-  const gap = gaps.find((candidate) => candidate.kind === "gap");
+  const gap = top.kind === "start" ? undefined : gaps.find((candidate) => candidate.kind === "gap");
   if (gap?.kind === "gap") {
     return { error: gap.error, kind: "page", read: { cursor: gap, kind: "gap" } };
   }
-  if (pendingCursor(pendingGap)) {
+  if (
+    pendingCursor(pendingGap) &&
+    (top.kind !== "start" || isTruncatedBackgroundNotice(pendingGap.older))
+  ) {
     return {
       error: pendingGap.error,
       kind: "page",
       read: { cursor: pendingGap, kind: "pending" },
     };
   }
+  if (top.kind === "start") return undefined;
   if (top.kind === "unsupported" || (top.kind === "probe" && top.previous === "unsupported")) {
     return { kind: "unavailable" };
   }
