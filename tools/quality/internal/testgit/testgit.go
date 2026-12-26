@@ -44,6 +44,14 @@ func guarded(key string) bool {
 	return false
 }
 
+func keptByGuard(key string) bool {
+	switch key {
+	case "GITHUB_ACTIONS", "LEGION_DEADLINE_END", "LEGION_ACTION_DEADLINE_MS":
+		return true
+	}
+	return strings.HasPrefix(key, "LEGION_TEST_") || strings.HasPrefix(key, "LEGION_E2E")
+}
+
 var fences = []string{
 	"GIT_ALLOW_PROTOCOL=file",
 	"GIT_TERMINAL_PROMPT=0",
@@ -56,10 +64,14 @@ var fences = []string{
 	"GIT_CONFIG_VALUE_1=" + os.DevNull,
 }
 
+// Guard unsets the process's variables that Env withholds from git commands, other than HOME and
+// the XDG directories, and sets Env's git fences. It keeps GITHUB_ACTIONS, LEGION_TEST_*,
+// LEGION_E2E* and the deadlines the test wrapper hands the binary, LEGION_DEADLINE_END and
+// LEGION_ACTION_DEADLINE_MS, for the tests that Main runs after Guard.
 func Guard() error {
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		if guarded(key) && key != "GITHUB_ACTIONS" && !strings.HasPrefix(key, "LEGION_TEST_") && !strings.HasPrefix(key, "LEGION_E2E") {
+		if guarded(key) && !keptByGuard(key) {
 			if err := os.Unsetenv(key); err != nil {
 				return err
 			}
