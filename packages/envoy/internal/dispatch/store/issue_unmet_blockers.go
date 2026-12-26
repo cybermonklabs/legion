@@ -33,8 +33,15 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // being the pull request the slot's selected result reports (taskBoundPullOf). One bound to a slot
 // that does not merge, or bound to another issue, is proved not to be this issue's planned work,
 // and neither fills nor holds the wait. One attributed to the issue and bound nowhere has unresolved
-// ownership (R51): merged, it fills no planned merge; open, it holds the wait. owed counts the
-// planned merges not delivered and those open unbound pull requests.
+// ownership (R51): merged, it fills no planned merge; open, it holds the wait.
+//
+// A plan task's slot whose merges is null has not been stamped since the column was added (a
+// database that ran the unreleased draft of 20261224235001 holds such slots): whether it merges is
+// unknown, so it holds the wait until its issue's next plan write stamps it. A plan task's slot is
+// one whose task_id is the task's own id and differs from its key; the merger and retro slots
+// SyncTaskPlan generates, and the plan's custody slot (workflowstore.PlanningTaskKey), carry their
+// key as their task_id, are no plan task, and hold nothing whatever their stamp. owed counts the
+// planned merges not delivered, the unstamped plan-task slots, and the open unbound pull requests.
 //
 // close_disposition is the mark Dispatch recorded of a done issue's close at its current close
 // sequence, the newest issue.closed event of the issue at or before its last_seq: verified,
@@ -46,7 +53,7 @@ func IssueBlockerDeliveryJoin(target string) string {
 	return ` left join lateral (
 			select count(*) filter (where delivery_slot.merging) as integrations,
 			       count(*) filter (where delivery_slot.merging and delivery_slot.delivered) as qualified,
-			       count(*) filter (where delivery_slot.merging and not delivery_slot.delivered)
+			       count(*) filter (where delivery_slot.merging and not delivery_slot.delivered or delivery_slot.unstamped)
 			         + (select count(*) from pull_request_heads delivery_open
 			             where delivery_open.issue_key = ` + target + `.key and delivery_open.state = 'open'
 			               and not exists (select from workflow_task_pull_requests delivery_binding
@@ -65,6 +72,8 @@ func IssueBlockerDeliveryJoin(target string) string {
 			         order by delivery_close.seq desc limit 1) as close_disposition
 			  from (
 			    select delivery_planned.merges and not delivery_planned.cancelled as merging,
+			           delivery_planned.merges is null and not delivery_planned.cancelled
+			             and delivery_planned.task_id <> delivery_planned.task_key as unstamped,
 			           delivery_planned.merges and not delivery_planned.cancelled and exists (
 			             select from (
 			               select lower(delivery_binding.repo) as repo, delivery_binding.number
