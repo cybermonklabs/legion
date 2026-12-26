@@ -35,3 +35,45 @@ func SameLegacy() ([]byte, error) {
 func SameModern(ctx context.Context) ([]byte, error) {
 	return Modern[0].GetBytes(ctx, "same")
 }
+
+func ReadHelpersLegacy() ([][]byte, error) {
+	first, err := nestedLegacy(Legacy[0], "link")
+	if err != nil {
+		return nil, err
+	}
+	second, err := nestedLegacy(Legacy[1], "link")
+	return [][]byte{first, second}, err
+}
+
+func ReadHelpersModern(ctx context.Context) ([][]byte, error) {
+	first, err := nestedModern(ctx, Modern[0], "link")
+	if err != nil {
+		return nil, err
+	}
+	second, err := nestedModern(ctx, Modern[1], "link")
+	return [][]byte{first, second}, err
+}
+
+func SameHelpersLegacy() ([]byte, error) {
+	return nestedLegacy(Legacy[0], "same")
+}
+
+func SameHelpersModern(ctx context.Context) ([]byte, error) {
+	return nestedModern(ctx, Modern[0], "same")
+}
+
+func nestedLegacy(store nats.ObjectStore, name string) ([]byte, error) {
+	return readLegacy(store, name)
+}
+
+func nestedModern(ctx context.Context, store jetstream.ObjectStore, name string) ([]byte, error) {
+	return readModern(ctx, store, name)
+}
+
+func readLegacy(store nats.ObjectStore, name string) ([]byte, error) {
+	return store.GetBytes(name)
+}
+
+func readModern(ctx context.Context, store jetstream.ObjectStore, name string) ([]byte, error) {
+	return store.GetBytes(ctx, name)
+}

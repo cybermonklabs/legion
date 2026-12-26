@@ -10,7 +10,9 @@ import (
 	"slices"
 	"testing"
 
-	"golang.org/x/tools/go/analysis/analysistest"
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/checker"
+	"golang.org/x/tools/go/packages"
 
 	"github.com/nats-io/nats.go"
 
@@ -51,15 +53,48 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 			site(root, row.function, row.call, "OBJ_A", 0, register.VerbMsgGet),
 			site(root, row.function, row.call, "OBJ_A", 1, register.VerbInfo, register.VerbMsgGet))
 	}
+	for _, row := range []struct{ function, call string }{
+		{"ReadHelpersLegacy", root + ".nestedLegacy"},
+		{"ReadHelpersModern", root + ".nestedModern"},
+		{"SameHelpersLegacy", root + ".nestedLegacy"},
+		{"SameHelpersModern", root + ".nestedModern"},
+	} {
+		for _, store := range []string{"OBJ_A", "OBJ_B"} {
+			list.Sites = append(list.Sites, site(root, row.function, row.call, store, 0, register.VerbMsgGet))
+			if row.function == "ReadHelpersLegacy" || row.function == "ReadHelpersModern" {
+				list.Sites = append(list.Sites, site(root, row.function, row.call, store, 1, register.VerbMsgGet))
+			}
+		}
+	}
+	for _, row := range []struct{ function, call string }{{"readLegacy", legacy}, {"readModern", modern}} {
+		for _, store := range []string{"OBJ_A", "OBJ_B", "OBJ_C"} {
+			list.Sites = append(list.Sites, site(root, row.function, row.call, store, 0, register.VerbInfo, register.VerbMsgGet))
+		}
+	}
 	module, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := analysistest.Run(t, module, IndexAnalyzer(list, []string{root}), root)
-	if len(results) != 1 || results[0].Result == nil {
-		t.Fatalf("index analysis results: %v", results)
+	loaded, err := packages.Load(&packages.Config{Dir: module, Mode: packages.LoadAllSyntax, Tests: false, Env: append(os.Environ(), "GOPACKAGESDRIVER=off")}, root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	consumer, err := storeaudit.NewAttributor(results[0].Result.(*register.Index))
+	if len(loaded) != 1 || packages.PrintErrors(loaded) != 0 {
+		t.Fatalf("object fixture loading: %v", loaded)
+	}
+	graph, err := checker.Analyze([]*analysis.Analyzer{IndexAnalyzer(list, []string{root})}, loaded, &checker.Options{Sequential: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for action := range graph.All() {
+		if action.Err != nil || len(action.Diagnostics) != 0 {
+			t.Fatalf("object fixture analysis: %v, %v", action.Err, action.Diagnostics)
+		}
+	}
+	if len(graph.Roots) != 1 || graph.Roots[0].Result == nil {
+		t.Fatalf("object fixture results: %v", graph.Roots)
+	}
+	consumer, err := storeaudit.NewAttributor(graph.Roots[0].Result.(*register.Index))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +155,16 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, api := range []string{"legacy", "modern"} {
-		t.Run(api, func(t *testing.T) {
+	for _, mode := range []struct {
+		api     string
+		helpers bool
+	}{{"legacy", false}, {"modern", false}, {"legacy", true}, {"modern", true}} {
+		api, helpers := mode.api, mode.helpers
+		group := api
+		if helpers {
+			group += " helpers"
+		}
+		t.Run(group, func(t *testing.T) {
 			for _, same := range []bool{false, true} {
 				name, function, call := "cross bucket", "ReadLegacy", legacy
 				if api == "modern" {
@@ -133,14 +176,31 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 						function = "SameModern"
 					}
 				}
+				if helpers {
+					function, call = "ReadHelpersLegacy", root+".nestedLegacy"
+					if api == "modern" {
+						function, call = "ReadHelpersModern", root+".nestedModern"
+					}
+					if same {
+						function = "SameHelpersLegacy"
+						if api == "modern" {
+							function = "SameHelpersModern"
+						}
+					}
+				}
 				t.Run(name, func(t *testing.T) {
 					path := filepath.Join(t.TempDir(), "records.jsonl")
 					t.Setenv("ENVOY_STOREAUDIT_SITES", path)
 					if same {
 						var got []byte
-						if api == "legacy" {
+						switch {
+						case helpers && api == "legacy":
+							got, err = objectcausal.SameHelpersLegacy()
+						case helpers:
+							got, err = objectcausal.SameHelpersModern(ctx)
+						case api == "legacy":
 							got, err = objectcausal.SameLegacy()
-						} else {
+						default:
 							got, err = objectcausal.SameModern(ctx)
 						}
 						if err != nil || !bytes.Equal(got, []byte("A")) {
@@ -148,9 +208,14 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 						}
 					} else {
 						var got [][]byte
-						if api == "legacy" {
+						switch {
+						case helpers && api == "legacy":
+							got, err = objectcausal.ReadHelpersLegacy()
+						case helpers:
+							got, err = objectcausal.ReadHelpersModern(ctx)
+						case api == "legacy":
 							got, err = objectcausal.ReadLegacy()
-						} else {
+						default:
 							got, err = objectcausal.ReadModern(ctx)
 						}
 						if err != nil || len(got) != 2 || !bytes.Equal(got[0], []byte("B")) || !bytes.Equal(got[1], []byte("C")) {
@@ -204,13 +269,23 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 					if same {
 						incomplete := records[0]
 						incomplete.Frames = slices.DeleteFunc(slices.Clone(incomplete.Frames), func(frame storeaudit.Frame) bool {
-							return !slices.ContainsFunc([]string{root + ".SameLegacy", root + ".SameModern"}, func(function string) bool { return frame.Function == function })
+							return frame.Function != root+"."+function
 						})
 						if reached, _, err := consumer.Attribute(root, []storeaudit.Record{incomplete}); err == nil || len(reached) != 0 {
 							t.Fatalf("same-bucket record without native causal frames reached %v, error %v", reached, err)
 						}
 					}
 					key := func(store string, ordinal int) register.SiteKey {
+						if helpers {
+							if ordinal%2 == 1 {
+								leaf, native := "readLegacy", legacy
+								if api == "modern" {
+									leaf, native = "readModern", modern
+								}
+								return register.SiteKey{Package: root, Function: leaf, Call: native, Store: store}
+							}
+							ordinal /= 2
+						}
 						return register.SiteKey{Package: root, Function: function, Call: call, Store: store, Ordinal: ordinal}
 					}
 					cases := []struct {
@@ -249,7 +324,7 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 								t.Fatalf("reached %v, unlisted %v, error %v; actual confirmed records: %+v", reached, unlisted, err, selected)
 							}
 							for _, entry := range list.Sites {
-								if entry.Function == function && entry.Call == call && reached[entry.SiteKey] != slices.Contains(row.want, entry.SiteKey) {
+								if reached[entry.SiteKey] != slices.Contains(row.want, entry.SiteKey) {
 									t.Errorf("reached[%s] = %t, want %v", entry.SiteKey, reached[entry.SiteKey], row.want)
 								}
 							}

@@ -9,6 +9,13 @@ type Origin struct {
 	Column int    `json:"column"`
 }
 
+// Source identifies a callable's source origin without changing its register key.
+type Source struct {
+	Package  string `json:"package"`
+	Function string `json:"function"`
+	Origin   Origin `json:"origin"`
+}
+
 // Invocation identifies a typed call that must appear inward of a forwarding frame.
 type Invocation struct {
 	Package  string `json:"package"`
@@ -18,12 +25,50 @@ type Invocation struct {
 	EndLine  int    `json:"end_line"`
 }
 
+// Boolean retains a constant or the source cell that controls a callable alternative.
+type Boolean struct {
+	Package   string `json:"package,omitempty"`
+	Function  string `json:"function,omitempty"`
+	Origin    Origin `json:"origin"`
+	Parameter int    `json:"parameter"`
+	Known     bool   `json:"known,omitempty"`
+	Value     bool   `json:"value,omitempty"`
+	Negated   bool   `json:"negated,omitempty"`
+}
+
+// Guard is one condition on a reaching callable alternative.
+type Guard struct {
+	Boolean Boolean `json:"boolean"`
+	Value   bool    `json:"value"`
+}
+
+// BooleanArgument binds a callee's boolean parameter to its reaching actual value.
+type BooleanArgument struct {
+	Parameter int     `json:"parameter"`
+	Boolean   Boolean `json:"boolean"`
+}
+
+// Call retains a typed call target and its boolean actuals for runtime path substitution.
+type Call struct {
+	At        Invocation        `json:"at"`
+	Package   string            `json:"package"`
+	Function  string            `json:"function"`
+	Arguments []BooleanArgument `json:"arguments,omitempty"`
+	Guards    []Guard           `json:"guards,omitempty"`
+}
+
 // Location is a runtime call span and its required inner callback invocations.
 type Location struct {
-	Path    string       `json:"path"`
-	Line    int          `json:"line"`
-	EndLine int          `json:"end_line"`
-	Invoked []Invocation `json:"invoked,omitempty"`
+	Path      string       `json:"path"`
+	Line      int          `json:"line"`
+	EndLine   int          `json:"end_line"`
+	Invoked   []Invocation `json:"invoked,omitempty"`
+	Callers   []Invocation `json:"callers,omitempty"`
+	Guards    []Guard      `json:"guards,omitempty"`
+	Package   string       `json:"package,omitempty"`
+	Function  string       `json:"function,omitempty"`
+	Binding   *Source      `json:"binding,omitempty"`
+	Uncertain bool         `json:"uncertain,omitempty"`
 }
 
 // Role distinguishes the receiver metadata read from a server-selected linked target.
@@ -38,15 +83,16 @@ const (
 
 // Obligation is one typed discovery, before or after ordinal allocation.
 type Obligation struct {
-	Function string
-	Call     string
-	Store    string
-	Folded   bool
-	Ordinal  int
-	Verbs    []Verb
-	Role     Role
-	Origin   Origin
-	Runtime  []Location
+	Function  string
+	Call      string
+	Store     string
+	Folded    bool
+	Ordinal   int
+	Verbs     []Verb
+	Role      Role
+	NativeAPI string
+	Origin    Origin
+	Runtime   []Location
 }
 
 // Allocate assigns register ordinals to discoveries in source order.

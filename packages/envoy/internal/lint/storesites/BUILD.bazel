@@ -30,6 +30,7 @@ go_analysis_test(
     size = "small",
     srcs = [
         "callback_index_test.go",
+        "execution_index_test.go",
         "index_test.go",
         "object_causal_storeaudit_test.go",
         "storesites_test.go",
@@ -47,6 +48,8 @@ go_analysis_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
+        "@org_golang_x_tools//go/analysis/checker",
+        "@org_golang_x_tools//go/packages",
     ],
 )
 

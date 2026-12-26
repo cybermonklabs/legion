@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "confirmation_storeaudit_test.go",
         "listings_gate_storeaudit_test.go",
+        "nested_request_storeaudit_test.go",
         "siterecord_storeaudit_test.go",
         "siterecord_test.go",
     ],
