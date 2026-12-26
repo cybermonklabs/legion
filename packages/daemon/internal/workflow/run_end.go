@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type runAt struct {
@@ -358,6 +359,13 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		return err
 	}
 	plans := map[runGeneration]*record.StoredPlan{}
+	type ending struct {
+		row  record.Run
+		now  *record.Issue
+		plan *record.StoredPlan
+	}
+	var endings []ending
+	var counted []claim.Token
 	for _, row := range stored {
 		run := runAt{issue: row.Ref.Issue(), generation: row.Ref.Generation(), place: row.Ref.Place()}
 		now, err := read(run.issue)
@@ -375,7 +383,16 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if !ended {
 			continue
 		}
-		if err := e.endOpenRun(ctx, tx, runs, row, now, ranPlan); err != nil {
+		endings = append(endings, ending{row, now, ranPlan})
+		if agent := e.countedRunClaim(row); agent != "" {
+			counted = append(counted, agent)
+		}
+	}
+	if err := store.RequireStepClaimFences(ctx, e.cfg.Project, counted...); err != nil {
+		return err
+	}
+	for _, end := range endings {
+		if err := e.endOpenRun(ctx, tx, runs, end.row, end.now, end.plan); err != nil {
 			return err
 		}
 	}

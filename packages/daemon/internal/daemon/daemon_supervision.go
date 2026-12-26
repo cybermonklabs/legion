@@ -145,8 +145,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
-	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
+	listener, err := stream.Listen(draining, p.stream, sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
+		RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
+		FinalAccepted: sup.finals.accept,
+	})
 	if err != nil {
 		cancel()
 		endDrain()

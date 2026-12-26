@@ -632,6 +632,152 @@ func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
+func TestAStepAwaitsTheFinalQueuedBeforeItsStop(t *testing.T) {
+	r := newStepRecordsRig(t, 1)
+	planner := r.worker(claim.RolePlanner)
+	planner.takeQuietly()
+	first := r.d.claim(planner.token).Generation
+	owner := r.worker(claim.RoleArchitect).token
+
+	started := make(chan uint64, 2)
+	held := map[uint64]chan struct{}{first + 1: make(chan struct{}), first + 2: make(chan struct{})}
+	keepSecond := sync.OnceFunc(func() { close(held[first+1]) })
+	keepThird := sync.OnceFunc(func() { close(held[first+2]) })
+	defer keepSecond()
+	defer keepThird()
+	supervisors := make(chan *supervisor, 1)
+	r.tune = func(o *overrides) {
+		o.bootSupervisor = func(sup *supervisor) { supervisors <- sup }
+		o.beforeKeepFinal = func(final stream.FinalTotals) {
+			if release, ok := held[final.Generation]; final.Claim == planner.token && ok {
+				started <- final.Generation
+				<-release
+			}
+		}
+	}
+	r.restart()
+	sup := testwait.Receive(t, "the restarted supervisor", supervisors)
+	planner.exit(true)
+	r.relaunchTakes(planner)
+	clock := holdReadClock(r)
+
+	sampled, allowSample := make(chan struct{}, 1), make(chan struct{})
+	resumeSample := sync.OnceFunc(func() { close(allowSample) })
+	defer resumeSample()
+	var heldSample, heldReplay atomic.Bool
+	r.onRead(func(_ []claim.Token, reads workflow.FactReads) {
+		key := record.LaunchKey{Claim: planner.token, Generation: first + 1}
+		if _, ok := reads[key]; ok && heldSample.CompareAndSwap(false, true) {
+			sampled <- struct{}{}
+			<-allowSample
+		}
+	})
+	const eventID = "stop-with-a-final-still-in-the-stream-queue"
+	settling, allowSettlement := make(chan struct{}, 1), make(chan struct{})
+	resumeSettlement := sync.OnceFunc(func() { close(allowSettlement) })
+	defer resumeSettlement()
+	restore := intake.UseTestHooks(intake.TestHooks{AfterPullRequestKeys: func(_ context.Context, source, id string, _ intake.Fact) {
+		if source == "test" && id == eventID && heldSample.Load() && heldReplay.CompareAndSwap(false, true) {
+			settling <- struct{}{}
+			<-allowSettlement
+		}
+	}})
+	defer restore()
+	stopped := make(chan error, 1)
+	go func() {
+		result, err := r.apply(t.Context(), "test", eventID, intake.TaskStopped{
+			Issue: r.key, Task: "default", By: owner, Generation: 1,
+		})
+		if err == nil && result.Refusal != nil {
+			err = fmt.Errorf("stop refused: %v", result.Refusal)
+		}
+		stopped <- err
+	}()
+
+	testwait.Receive(t, "the stop sampling launch two", sampled)
+	planner.answer()
+	for _, generation := range []uint64{first + 1, first + 2} {
+		planner.exit(true)
+		if got := testwait.Receive(t, "the superseded launch's held write", started); got != generation {
+			t.Fatalf("launch %d began writing, want launch %d", got, generation)
+		}
+		r.relaunchTakes(planner)
+	}
+	resumeSample()
+	testwait.Receive(t, "the stop entering settlement after the sampler returned", settling)
+
+	r.built.mu.Lock()
+	listener := r.built.conns.(*stream.Listener)
+	r.built.mu.Unlock()
+	conn, connected := listener.Conn(planner.token)
+	if !connected {
+		t.Fatal("the fourth launch has no worker stream")
+	}
+	sup.mu.Lock()
+	resumePump := sync.OnceFunc(sup.mu.Unlock)
+	defer resumePump()
+	drained := listener.Drain(planner.token)
+	planner.mu.Lock()
+	planner.read++
+	totals := planner.totalsLocked()
+	planner.mu.Unlock()
+	planner.send(shimwire.ModelTotalsFinal{Totals: totals})
+	if _, err := conn.GetState(testwait.Context(t)); err != nil {
+		t.Fatalf("read a reply sent after the fourth launch's final: %v", err)
+	}
+
+	var generation int64
+	var live bool
+	var stored []int64
+	if err := r.st.Pool().QueryRow(t.Context(), `select generation, locator is not null,
+		array(select generation from claim_launches where claim = $1 and generation >= $2 and final is not null order by generation)
+		from claims where token = $1`, string(planner.token), int64(first)).Scan(&generation, &live, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if generation != int64(first+3) || !live || !slices.Equal(stored, []int64{int64(first)}) {
+		t.Fatalf("at settlement the current launch is %d, live %t, with stored finals %v, want live launch %d and only final %d",
+			generation, live, stored, first+3, first)
+	}
+	clock.advance(streamDrainBound)
+	if fired := clock.fire(streamDrainBound); fired != 1 {
+		t.Fatalf("the held stop fired %d totals read bounds, want one", fired)
+	}
+	resumeSettlement()
+	if err := testwait.Receive(t, "the stop committing with the pump held", stopped); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-drained:
+		t.Fatal("the pump passed the marker ahead of the fourth final before the stop committed")
+	default:
+	}
+
+	var step string
+	var awaits []int64
+	wantAwaits := []int64{int64(first + 1), int64(first + 2), int64(first + 3)}
+	if err := r.st.Pool().QueryRow(t.Context(), `select id, awaits from step_late_counts where issue = $1 and agent = $2`,
+		r.key, string(planner.token)).Scan(&step, &awaits); err != nil || !slices.Equal(awaits, wantAwaits) {
+		t.Fatalf("the stopped step awaits %v (%v), want all three uncommitted finals %v", awaits, err, wantAwaits)
+	}
+	resumePump()
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the two superseded finals to remain pending", func() bool {
+		var pending []int64
+		err := r.st.Pool().QueryRow(t.Context(), `select awaits from step_late_counts where id = $1`, step).Scan(&pending)
+		return err == nil && slices.Equal(pending, wantAwaits[:2])
+	})
+	keepThird()
+	keepSecond()
+	r.waitStepsOf(r.key, "the stopped step to count the three delayed finals", func(read stepRecordsRead) error {
+		got := read.find("step", 1, 1)
+		if got.ID != step || got.Result != "stopped" || !sameAnswers(got.Answers, answerList(answerOf(stepRecordsModel, 4))) {
+			return fmt.Errorf("the planning step %s ended as %s with answers %s, want stopped step %s with four calls",
+				got.ID, got.Result, answersText(got.Answers), step)
+		}
+		return nil
+	})
+}
+
 func TestABootEnablesStreamPasses(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)

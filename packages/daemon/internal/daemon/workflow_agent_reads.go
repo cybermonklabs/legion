@@ -76,9 +76,9 @@ func storedClaimIn(ctx context.Context, tx pgx.Tx, claims *store.Store, project 
 	return c, found, nil
 }
 
-func (w *workflowRuntime) finalWriteStarted(key record.LaunchKey) bool {
+func (w *workflowRuntime) finalSeen(key record.LaunchKey) bool {
 	r := w.outboxWake.Load()
-	return r != nil && r.supervisor != nil && r.supervisor.finals.started(key)
+	return r != nil && r.supervisor != nil && r.supervisor.finals.seen(key)
 }
 
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"

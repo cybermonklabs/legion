@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,12 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -94,6 +101,315 @@ func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Ti
 	}
 	return workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Pods: tables, Clock: func() time.Time { return at }, WorkerSilence: ownerBound}, quietLogger(), workflowtest.Core)
+}
+
+func TestCountedOwnerSettlementWaitsBeforeWritingTheRun(t *testing.T) {
+	t.Parallel()
+	r, owner, run := newCountedOwnerRun(t)
+	ctx := testwait.Context(t)
+	ownerWriting := make(chan int, 1)
+	releaseOwner := make(chan struct{})
+	resumeOwner := sync.OnceFunc(func() { close(releaseOwner) })
+	defer resumeOwner()
+	deliveries := ownerNoticeRead{Store: r.records, before: func(tx pgx.Tx) {
+		ownerWriting <- int(tx.Conn().PgConn().PID())
+		<-releaseOwner
+	}}
+	delivery := supervise.Delivery{ID: "owner-count-contention", Task: "accept the change", Phase: phase.Accepting,
+		Generation: r.issue.Generation, QueuedAt: r.at, DeliveredAt: r.at, ConfirmedAt: r.at,
+		OwnerStep: &supervise.OwnerStepRun{Task: r.task, Kind: string(run.Ref.Kind()), Place: run.Ref.Position(), Starts: run.Ref.Starts()}}
+	told := make(chan error, 1)
+	go func() {
+		told <- recordingOwnerTold(r.st, deliveries).PutClaimAndDelivery(ctx, owner, delivery)
+	}()
+	holder := testwait.Receive(t, "the owner delivery to write its claim and delivery", ownerWriting)
+
+	engine := ownerCountEngine(r, r.records, nil)
+	ended := make(chan error, 1)
+	go func() {
+		ended <- store.TransactScoped(ctx, r.pool, "settle the owner step", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := r.records.MarkOwnerStepEnded(ctx, tx, run.Ref, r.at); err != nil {
+				return err
+			}
+			return engine.EndRun(engine.OpenFact(ctx), tx, r.issue, run)
+		})
+	}()
+	waitForCountedRunLock(t, r.pool, holder, "settlement waiting for the owner's claim", ended)
+	resumeOwner()
+	if err := testwait.Receive(t, "the owner delivery to mark its real run", told); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the owner's run to settle", ended); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		got, found, err := r.records.Run(ctx, tx, run.Ref)
+		want := record.OwnerTold{Launch: owner.Generation, Session: owner.Session}
+		if err == nil && (!found || got.Mark != record.RunEnded || got.OwnerTold != want) {
+			err = fmt.Errorf("settled run %s has mark %s and told %+v, want ended and told %+v", run.Kept.ID, got.Mark, got.OwnerTold, want)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCountedSettlementFencesAClaimReplacementThroughTheWaiterWrite(t *testing.T) {
+	t.Parallel()
+	r, owner, run := newCountedOwnerRun(t)
+	ctx := testwait.Context(t)
+	var finals pendingFinals
+	finals.accept(owner.Token, owner.Generation)
+	if writes := finals.underWay([]claim.Token{owner.Token}); len(writes) != 0 {
+		t.Fatalf("the queued final counts as %d in-flight writes before the pump starts it, want zero", len(writes))
+	}
+	read := make(chan int, 1)
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	records := countedLaunchRead{Store: r.records, after: func(tx pgx.Tx, launches record.AgentLaunches) {
+		if launches.Generation == owner.Generation && launches.Live {
+			read <- int(tx.Conn().PgConn().PID())
+			<-release
+		}
+	}}
+	engine := ownerCountEngine(r, records, finals.seen)
+	ended := make(chan error, 1)
+	go func() {
+		ended <- store.TransactScoped(ctx, r.pool, "settle before the owner relaunches", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			return engine.EndRun(engine.OpenFact(ctx), tx, r.issue, run)
+		})
+	}()
+	holder := testwait.Receive(t, "settlement to read the live launch before writing the waiter", read)
+	replacement := owner
+	replacement.Generation++
+	locator := *owner.Locator
+	locator.Incarnation = "4242:2"
+	replacement.Locator = &locator
+	replaced := make(chan error, 1)
+	go func() { replaced <- r.st.PutClaim(ctx, replacement) }()
+	waitForCountedRunLock(t, r.pool, holder, "claim replacement waiting for the exact generation read", replaced)
+	resume()
+	if err := testwait.Receive(t, "settlement to write the waiter", ended); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the replacement claim to commit", replaced); err != nil {
+		t.Fatal(err)
+	}
+	var generation int64
+	var awaits []int64
+	if err := r.pool.QueryRow(ctx, `select c.generation, l.awaits from claims c join step_late_counts l on l.agent = c.token
+		where c.token = $1 and l.id = $2`, string(owner.Token), run.Kept.ID).Scan(&generation, &awaits); err != nil ||
+		generation != 2 || !slices.Equal(awaits, []int64{1}) {
+		t.Fatalf("replacement left generation %d and run %s waiting for %v (%v), want generation 2 and waiter [1]", generation, run.Kept.ID, awaits, err)
+	}
+}
+
+func TestCountedComposedSettlementLetsAStartFailureReleaseTheComposition(t *testing.T) {
+	t.Parallel()
+	r, owner, run := newCountedOwnerRun(t)
+	ctx := testwait.Context(t)
+	r.exec(`insert into core_obligation_tables (core, project, state) values ('workflow', $1, '{}')`, r.issue.Project)
+
+	replay, allowReplay := make(chan struct{}), make(chan struct{})
+	resumeReplay := sync.OnceFunc(func() { close(allowReplay) })
+	defer resumeReplay()
+	pool := &countedReplayPool{Pool: r.pool, beforeReplay: func() {
+		close(replay)
+		<-allowReplay
+	}}
+	var events workflowcore.Events
+	engine := workflow.New(r.records, workflow.Config{
+		Project: r.issue.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Clock: func() time.Time { return r.at },
+		OpenTotals: func(context.Context) workflow.TotalsWindow {
+			return workflow.TotalsWindow{}
+		},
+	}, quietLogger(), func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
+		adapter := workflowcore.New(records, engine)
+		events = workflowcore.NewEvents(workflowcore.Runner(r.pool, adapter).WithClock(engine), adapter)
+		return events
+	})
+	settled := make(chan error, 1)
+	const eventKey = "settle-start-beside-a-live-start-failure"
+	go func() {
+		settled <- store.TransactScoped(ctx, pool, "settle a counted run through the composition", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			ctx = engine.OpenFact(ctx)
+			return events.SettleStart(ctx, tx, r.issue.Key, eventKey, r.task, run.Ref.Place().TaskPlace(), 0, "")
+		})
+	}()
+	select {
+	case <-replay:
+	case err := <-settled:
+		t.Fatalf("the composed settlement answered before replaying with a claim fence: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the composed settlement did not reach its claim-fence replay")
+	}
+
+	holding, allowFailure := make(chan int, 1), make(chan struct{})
+	resumeFailure := sync.OnceFunc(func() { close(allowFailure) })
+	defer resumeFailure()
+	failure := make(chan error, 1)
+	identity := supervise.StartObligation{Project: r.issue.Project, Issue: r.issue.Key, Generation: r.issue.Generation,
+		Kind: "step", Subject: r.issue.Key + "/default/5/architect/1", Episode: 1}
+	go func() {
+		failure <- store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			held := startFailureClaimGate{Tx: tx, beforeClaim: func() {
+				holding <- int(tx.Conn().PgConn().PID())
+				<-allowFailure
+			}}
+			written, err := r.records.RecordLiveStartFailure(ctx, held, owner.Token, identity, owner.Generation, "late launcher failure")
+			if err == nil && written {
+				return errors.New("a stale start failure was recorded against the live owner")
+			}
+			return err
+		})
+	}()
+	var holder int
+	select {
+	case holder = <-holding:
+	case err := <-failure:
+		t.Fatalf("the failure answered before locking the composition: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the failure did not lock the composition")
+	}
+	resumeReplay()
+	testwait.Until(t, "the composed settlement to wait on the failure's composition row", func() (bool, bool) {
+		select {
+		case err := <-settled:
+			t.Fatalf("the composed settlement answered before it waited for the composition: %v", err)
+		default:
+		}
+		var blocked bool
+		if err := r.pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and query like '%core_obligation_tables%'
+			and $1::int = any(pg_blocking_pids(pid)))`, holder).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
+	resumeFailure()
+	if err := testwait.Receive(t, "the stale failure to release the composition", failure); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the composed settlement to end the counted run", settled); err != nil {
+		t.Fatal(err)
+	}
+	var mark record.StepRun
+	var applied bool
+	if err := r.pool.QueryRow(ctx, `select s.run, c.now > 0 from step_starts s
+		join core_obligation_tables c on c.core = 'workflow' and c.project = $2
+		where s.issue = $1 and s.generation = $3 and s.task = $4 and s.kind = $5 and s.place = $6 and s.starts = $7`,
+		r.issue.Key, r.issue.Project, int64(run.Ref.Generation()), r.task, run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts()).Scan(&mark, &applied); err != nil ||
+		mark != record.RunEnded || !applied {
+		t.Fatalf("counted run %s has mark %q and composition advanced %t (%v), want ended with the composition advanced", run.Kept.ID, mark, applied, err)
+	}
+}
+
+type countedReplayPool struct {
+	*store.Pool
+	begins       int
+	beforeReplay func()
+}
+
+func (p *countedReplayPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	p.begins++
+	if p.begins == 2 {
+		p.beforeReplay()
+	}
+	return p.Pool.BeginTx(ctx, options)
+}
+
+type startFailureClaimGate struct {
+	pgx.Tx
+	beforeClaim func()
+}
+
+func (tx startFailureClaimGate) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "from claims") {
+		tx.beforeClaim()
+	}
+	return tx.Tx.QueryRow(ctx, sql, args...)
+}
+
+type ownerNoticeRead struct {
+	record.Store
+	before func(pgx.Tx)
+}
+
+func (r ownerNoticeRead) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, notice record.NoticeStep) (record.Run, bool, error) {
+	r.before(tx)
+	return r.Store.RunOfNotice(ctx, tx, issue, notice)
+}
+
+type countedLaunchRead struct {
+	record.Store
+	after func(pgx.Tx, record.AgentLaunches)
+}
+
+func (r countedLaunchRead) AgentLaunches(ctx context.Context, tx pgx.Tx, token claim.Token, since uint64) (record.AgentLaunches, error) {
+	launches, err := r.Store.AgentLaunches(ctx, tx, token, since)
+	if err == nil {
+		r.after(tx, launches)
+	}
+	return launches, err
+}
+
+func newCountedOwnerRun(t *testing.T) (*acceptanceRig, supervise.Claim, record.Run) {
+	t.Helper()
+	r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, started: time.Now().UTC().Add(-time.Minute)})
+	owner, found, err := r.st.ClaimOfProject(t.Context(), "legion", r.token)
+	if err != nil || !found {
+		t.Fatalf("read the owner claim: found %t, error %v", found, err)
+	}
+	owner.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: owner.Token, Incarnation: "4242:1",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+	if err := r.st.PutClaim(t.Context(), owner); err != nil {
+		t.Fatalf("record the owner's live launch: %v", err)
+	}
+	var run record.Run
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		run, found, err = r.records.LatestRun(ctx, tx, r.issue.Key, record.StepPlace{Task: r.task, Kind: record.PlaceStep, Place: 5})
+		if err != nil || !found {
+			return fmt.Errorf("read the open acceptance: found %t, error %v", found, err)
+		}
+		start := record.StartTotals{Generation: 1, Live: true, FromZero: 2,
+			Read: &record.LaunchRead{At: run.StartedAt, Totals: shimwire.Totals{Read: 1}}}
+		if err := r.records.KeepStartTotals(ctx, tx, run.Ref, start); err != nil {
+			return err
+		}
+		run.StartTotals = &start
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return r, owner, run
+}
+
+func ownerCountEngine(r *acceptanceRig, records record.Store, finalSeen func(record.LaunchKey) bool) *workflow.Engine {
+	return workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Clock: func() time.Time { return r.at }, FinalSeen: finalSeen, OpenTotals: func(context.Context) workflow.TotalsWindow {
+			return workflow.TotalsWindow{}
+		}}, quietLogger(), workflowtest.Core)
+}
+
+func waitForCountedRunLock(t *testing.T, pool *store.Pool, holder int, what string, done <-chan error) {
+	t.Helper()
+	testwait.Until(t, what, func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("%s: transaction returned before it blocked: %v", what, err)
+		default:
+		}
+		var blocked bool
+		if err := pool.QueryRow(t.Context(), `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and query like '%claims%'
+			and $1::int = any(pg_blocking_pids(pid)))`, holder).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
 }
 
 func ownerRoot(at phase.Phase, status string) record.Issue {

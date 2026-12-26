@@ -567,6 +567,13 @@ func (e *Engine) endReads(ctx context.Context, run record.Run, now record.AgentL
 	}
 }
 
+func (e *Engine) countedRunClaim(run record.Run) claim.Token {
+	if e.cfg.OpenTotals == nil || run.StartTotals == nil {
+		return ""
+	}
+	return run.Claim
+}
+
 func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, before uint64, write *record.StepRecord) error {
 	agent := run.Claim
 	if agent == "" {
@@ -594,9 +601,9 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 		readEnd = e.endReads(ctx, run, now)
 	}
 	pending := factPending(ctx)
-	if now.Live && e.cfg.FinalWriteStarted != nil {
+	if now.Live && e.cfg.FinalSeen != nil {
 		key := record.LaunchKey{Claim: agent, Generation: now.Generation}
-		if !pending[key] && e.cfg.FinalWriteStarted(key) {
+		if !pending[key] && e.cfg.FinalSeen(key) {
 			refreshed := make(FactPendingFinals, len(pending)+1)
 			maps.Copy(refreshed, pending)
 			refreshed[key] = true
