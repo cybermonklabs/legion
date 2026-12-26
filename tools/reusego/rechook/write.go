@@ -8,10 +8,12 @@ import (
 	"sync/atomic"
 )
 
-// live counts the records of the process that are open. A declaration marked where no record is
-// held while one is open ran during a test, so its line is written at once; after the last test
-// has ended nothing runs that a record could hold.
-var live atomic.Int32
+// started says whether a test of the process has begun. Before the first one, the declarations
+// that run where no record is held are the process's initialization, which are many and which the
+// first test's end writes in one line. Afterwards each one is written as it is first marked,
+// because the test it counts for can be the last of the process and nothing of this package runs
+// as a process ends.
+var started atomic.Bool
 
 // raw is the file this process writes and the packages it numbers, in the order of their bases.
 // dir is set before any other package of the process initializes and never changes.

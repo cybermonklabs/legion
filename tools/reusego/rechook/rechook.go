@@ -9,7 +9,7 @@
 // The process records only where the environment variable LEGION_RECORD_RAW names a directory as
 // the process starts; the directory is made where it is absent. Each process writes one file of
 // its own there, named by its process id and ending in .jsonl, because each process numbers its
-// declarations for itself. A process that ends no test writes no file.
+// declarations for itself. A process that begins no test writes no file.
 //
 // Each line of a file is one JSON object. A pkg line gives one package's declaration table, the
 // index its first declaration holds and how many of its declarations carry no mark; a test line
@@ -24,10 +24,10 @@
 // tests under it, and a subtest runs a body and on a set-up that belong to the tests above it.
 //
 // Nothing of this package runs as a process ends. So a declaration that runs where no record is
-// held is written as it is first marked, while a test is running, and otherwise each time a test
-// ends, before that test's line. Each unattributed line holds the declarations no unattributed
-// line before it held, and a reader unions them. What is first marked after the last test of the
-// process has ended is in no line.
+// held is written as it is first marked, once the first test of the process has begun, and the
+// initialization that runs before that test is written at its end, before its line. Each
+// unattributed line holds the declarations no unattributed line before it held, and a reader
+// unions them.
 //
 // Work that cannot be tied to a test counts for every test. That includes the rest of a test that
 // calls runtime/pprof's Do or SetGoroutineLabels: Do puts back the label set of the context it was
@@ -103,9 +103,9 @@ func (p *Pkg) mark(i int) {
 		return
 	}
 	// Such a mark counts for every test of the file, those that have ended among them, so one made
-	// while a test is running waits for no test to end: with t.Parallel, the test that ends last
-	// can be any of them, and the line a test's end writes comes before that test's own.
-	if p.unheld.set(i) && live.Load() > 0 {
+	// after the first test began waits for no test to end: with t.Parallel the test that ends last
+	// can be any of them, and after the last one has ended no line would ever carry it.
+	if p.unheld.set(i) && started.Load() {
 		reportUnheld(p, i)
 	}
 }
@@ -134,11 +134,10 @@ func Enter(p *Pkg, name string, failed func() bool) func() {
 	r := newRecord(p, name, up)
 	l := newLabels(around, name, r)
 	setProfLabel(unsafe.Pointer(l))
-	live.Add(1)
+	started.Store(true)
 	return func() {
 		l.held.Store(nil)
 		setProfLabel(around)
-		live.Add(-1)
 		result := "pass"
 		if failed() {
 			result = "fail"
