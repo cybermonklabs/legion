@@ -370,11 +370,6 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	return world
 }
 
-// forCaller is the world a mount's request is sent to, and the mount bound to that world's route:
-// its own for every mount but a run's review and its reversal, whose grant a resolver of one kind
-// alone names (goingGrantOf). Those are sent to a server of this world's database and dependencies
-// whose resolver is the kind the caller presents, since the worlds resolve a cookie, an
-// Identity-Aware Proxy assertion and a header sign-in through one reader of all three.
 func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCaller) (*callerWorld, callerMount) {
 	t.Helper()
 	if mount.pattern != "/api/v2/going-runs/{id}/plan-review" && mount.pattern != "/api/v2/going-runs/{id}/reversal" {

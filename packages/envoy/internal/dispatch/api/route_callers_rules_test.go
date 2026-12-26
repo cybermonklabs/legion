@@ -280,9 +280,6 @@ func callerAdminRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmis
 	return callerExpect(call.human && !call.viewer.Restricted && slices.Contains(callerAdmins, call.viewer.Person), true)
 }
 
-// callerSignedRunRule holds the sign-in rules of a run's review and its reversal to the grant
-// they need: only a person at a browser whose sign-in the deployment's own resolver names makes
-// one (goingGrantOf), so a world that resolves a sign-in another way admits nobody.
 func callerSignedRunRule(w *callerWorld, _ callerMount, call callerCall) callerAdmission {
 	allowed := false
 	switch w.deps.Identity.(type) {

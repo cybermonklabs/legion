@@ -25,10 +25,9 @@ import (
 )
 
 type tourRefusal struct {
-	Name   string
-	Change func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
-	Code   apicode.Code
-	// ExplicitResponse requires a response at Code's status, not the operation's default.
+	Name             string
+	Change           func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
+	Code             apicode.Code
 	ExplicitResponse bool
 }
 

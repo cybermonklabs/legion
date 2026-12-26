@@ -65,10 +65,8 @@ type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
 	// as every route does (refuseKeyed).
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread keyedReread
-	// authorizeStoredSuccess may refuse release of a kept 2xx before any replay
-	// headers are sent. It checks the saved body without running the write.
+	refuse                 func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread                 keyedReread
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 }
 
