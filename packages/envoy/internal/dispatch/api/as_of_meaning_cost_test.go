@@ -264,28 +264,43 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-func asOfMigrationIndex(t *testing.T, name string) string {
-	t.Helper()
+var asOfMigrationIndexes = sync.OnceValues(func() (map[string]string, error) {
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
-		t.Fatalf("list the migrations: %v", err)
+		return nil, fmt.Errorf("list the migrations: %w", err)
 	}
 	slices.Sort(files)
 	comment := regexp.MustCompile(`--[^\n]*`)
-	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
-	statement := ""
+	creates := make([]*regexp.Regexp, len(asOfSyntheticVectorIndexes))
+	for i, name := range asOfSyntheticVectorIndexes {
+		creates[i] = regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
+	}
+	statements := make(map[string]string, len(asOfSyntheticVectorIndexes))
 	for _, file := range files {
 		body, err := os.ReadFile(file)
 		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
+			return nil, fmt.Errorf("read %s: %w", file, err)
 		}
 		if pgmigrate.IsBaselineText(string(body)) {
 			continue
 		}
-		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
-			statement = string(found)
+		body = comment.ReplaceAll(body, nil)
+		for i, name := range asOfSyntheticVectorIndexes {
+			if found := creates[i].Find(body); found != nil {
+				statements[name] = string(found)
+			}
 		}
 	}
+	return statements, nil
+})
+
+func asOfMigrationIndex(t *testing.T, name string) string {
+	t.Helper()
+	statements, err := asOfMigrationIndexes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement := statements[name]
 	if statement == "" {
 		t.Fatalf("no migration under ../store/migrations creates the index %s", name)
 	}
