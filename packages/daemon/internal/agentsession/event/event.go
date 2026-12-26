@@ -57,23 +57,31 @@ func (e Event) CheckLayout() error {
 type Kind string
 
 const (
-	KindInput             Kind = "input"
-	KindTurnStarted       Kind = "turn_started"
-	KindModelReply        Kind = "model_reply"
-	KindToolPlanned       Kind = "tool_planned"
-	KindToolStarted       Kind = "tool_started"
-	KindToolResult        Kind = "tool_result"
-	KindCancelRequested   Kind = "cancel_requested"
-	KindCompactRequested  Kind = "compact_requested"
-	KindCloseRequested    Kind = "close_requested"
-	KindWorkspaceSet      Kind = "workspace_set"
-	KindCancelApplied     Kind = "cancel_applied"
-	KindCompactionFailed  Kind = "compaction_failed"
-	KindTurnEnded         Kind = "turn_ended"
-	KindCheckpoint        Kind = "checkpoint"
-	KindDocRevision       Kind = "doc_revision"
-	KindSessionEnded      Kind = "session_ended"
-	KindChildEndPublished Kind = "child_end_published"
+	KindInput            Kind = "input"
+	KindTurnStarted      Kind = "turn_started"
+	KindModelReply       Kind = "model_reply"
+	KindToolPlanned      Kind = "tool_planned"
+	KindToolStarted      Kind = "tool_started"
+	KindToolResult       Kind = "tool_result"
+	KindCancelRequested  Kind = "cancel_requested"
+	KindCompactRequested Kind = "compact_requested"
+	KindWorkspaceSet     Kind = "workspace_set"
+	KindCancelApplied    Kind = "cancel_applied"
+	KindCompactionFailed Kind = "compaction_failed"
+	KindTurnEnded        Kind = "turn_ended"
+	KindCheckpoint       Kind = "checkpoint"
+	KindDocRevision      Kind = "doc_revision"
+	KindStopRequested    Kind = "stop_requested"
+	KindStopChildren     Kind = "stop_children"
+	KindStopComplete     Kind = "stop_complete"
+	KindChildStopped     Kind = "child_stopped"
+	KindHoldSet          Kind = "hold_set"
+	KindHoldReleased     Kind = "hold_released"
+	KindProcessesEnded   Kind = "processes_ended"
+	KindProcessesLost    Kind = "processes_lost"
+	KindEvidenceAsked    Kind = "evidence_asked"
+	KindCallsFenced      Kind = "calls_fenced"
+	KindMigrated         Kind = "migrated"
 	// KindOutputChunk is a slice of a tool's exact output. The log keeps it as an output_chunks row,
 	// not as an entry of the sequence, so it has no seq.
 	KindOutputChunk Kind = "output_chunk"
@@ -83,9 +91,10 @@ const (
 func (k Kind) Valid() bool {
 	switch k {
 	case KindInput, KindTurnStarted, KindModelReply, KindToolPlanned, KindToolStarted, KindToolResult,
-		KindCancelRequested, KindCompactRequested, KindCloseRequested, KindWorkspaceSet, KindCancelApplied,
-		KindCompactionFailed, KindTurnEnded, KindCheckpoint, KindDocRevision, KindSessionEnded, KindChildEndPublished,
-		KindOutputChunk:
+		KindCancelRequested, KindCompactRequested, KindWorkspaceSet, KindCancelApplied,
+		KindCompactionFailed, KindTurnEnded, KindCheckpoint, KindDocRevision, KindOutputChunk,
+		KindStopRequested, KindStopChildren, KindStopComplete, KindChildStopped, KindHoldSet,
+		KindHoldReleased, KindProcessesEnded, KindProcessesLost, KindEvidenceAsked, KindCallsFenced, KindMigrated:
 		return true
 	}
 	return false

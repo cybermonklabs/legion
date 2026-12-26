@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "event",
@@ -14,4 +14,11 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "@com_github_google_uuid//:uuid",
     ],
+)
+
+go_test(
+    name = "event_test",
+    srcs = ["ids_test.go"],
+    embed = [":event"],
+    deps = ["@com_github_google_uuid//:uuid"],
 )

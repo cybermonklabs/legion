@@ -12,7 +12,7 @@ type Action string
 const (
 	Message    Action = "message"
 	Cancel     Action = "cancel"
-	Close      Action = "close"
+	Stop       Action = "stop"
 	Rewind     Action = "rewind"
 	Fork       Action = "fork"
 	Compact    Action = "compact"
@@ -33,13 +33,13 @@ const (
 )
 
 func Actions() []Action {
-	return []Action{Message, Cancel, Close, Rewind, Fork, Compact, Workspace, Read, StartChild}
+	return []Action{Message, Cancel, Stop, Rewind, Fork, Compact, Workspace, Read, StartChild}
 }
 
 var permissions = map[Relation]map[Action]bool{
-	Owner:    {Message: true, Cancel: true, Close: true, Rewind: true, Fork: true, Compact: true, Workspace: true, Read: true, StartChild: true},
-	Operator: {Message: true, Cancel: true, Close: true, Rewind: true, Fork: true, Compact: true, Workspace: true, Read: true, StartChild: true},
-	Ancestor: {Message: true, Cancel: true, Close: true},
+	Owner:    {Message: true, Cancel: true, Stop: true, Rewind: true, Fork: true, Compact: true, Workspace: true, Read: true, StartChild: true},
+	Operator: {Message: true, Cancel: true, Stop: true, Rewind: true, Fork: true, Compact: true, Workspace: true, Read: true, StartChild: true},
+	Ancestor: {Message: true, Cancel: true, Stop: true},
 	Self:     {Message: true, Fork: true, Compact: true, StartChild: true},
 	Other:    {Message: true},
 	None:     {},

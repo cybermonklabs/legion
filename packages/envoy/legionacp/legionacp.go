@@ -51,6 +51,8 @@ const (
 	KeyLoad = Namespace + "/load"
 	// KeyTurnEnded holds a TurnEnded in session/prompt's answer.
 	KeyTurnEnded = Namespace + "/turnEnded"
+	KeyStop      = Namespace + "/stop"
+	KeyStopped   = Namespace + "/stopped"
 	// KeyQuarantineReason is on an accepted close whose session is set aside.
 	KeyQuarantineReason = Namespace + "/quarantineReason"
 
@@ -72,13 +74,14 @@ const ReplayFromCheckpoint = "from-checkpoint"
 
 // The methods and the notification.
 const (
-	MethodSubmit    = "_" + Namespace + "/submit"
-	MethodState     = "_" + Namespace + "/state"
-	MethodCompact   = "_" + Namespace + "/compact"
-	MethodHistory   = "_" + Namespace + "/history"
-	MethodClose     = "_" + Namespace + "/close"
-	MethodWorkspace = "_" + Namespace + "/workspace"
-	MethodTurnEnded = "_" + Namespace + "/turn_ended"
+	MethodSubmit       = "_" + Namespace + "/submit"
+	MethodState        = "_" + Namespace + "/state"
+	MethodCompact      = "_" + Namespace + "/compact"
+	MethodHistory      = "_" + Namespace + "/history"
+	MethodStop         = "_" + Namespace + "/stop"
+	MethodStopComplete = "_" + Namespace + "/stop_complete"
+	MethodWorkspace    = "_" + Namespace + "/workspace"
+	MethodTurnEnded    = "_" + Namespace + "/turn_ended"
 )
 
 // MethodSteering is the steering convention of Claude Code's ACP adapter, Nori and Martty: a
@@ -94,7 +97,7 @@ const (
 )
 
 // Version is the version of the extensions this package names.
-const Version = 1
+const Version = 2
 
 // ExtensionSet is the value of KeyExtensions in initialize's agentCapabilities._meta.
 type ExtensionSet struct {
@@ -117,26 +120,20 @@ func Extensions() ExtensionSet {
 		NewSession:    []string{KeyAgent, KeyAgentDefinition, KeyWorkspace, KeyTools, KeyDeliveryID},
 		LoadSession:   []string{KeyAfterSeq},
 		Update:        []string{KeySeq, KeyDelta, KeyTurn, KeyStep, KeyDeliveryID, KeySource, KeyCheckpoint},
-		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodClose, MethodWorkspace, MethodSteering},
-		Notifications: []string{MethodTurnEnded},
+		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodStop, MethodWorkspace, MethodSteering},
+		Notifications: []string{MethodTurnEnded, MethodStopComplete},
 	}
 }
 
-// ErrorData is the data of every JSON-RPC error the harness's gateway answers. Code names the
-// refusal, so a client tells refusals apart without reading the message; SessionID and State name
-// the session the refusal is about, where there is one; Detail is the reason in words.
+// ErrorData is the data of a gateway JSON-RPC refusal.
 type ErrorData struct {
 	Code      string `json:"code"`
 	SessionID string `json:"sessionId,omitempty"`
-	State     string `json:"state,omitempty"`
 	Detail    string `json:"detail,omitempty"`
 }
 
 // The codes of ErrorData.
 const (
-	// ErrSessionEnded refuses an input to a session that has ended, and answers a prompt whose
-	// session ended before a turn took its input.
-	ErrSessionEnded = "session_ended"
 	// ErrSessionQuarantined means the session is set aside and cannot take a prompt now.
 	ErrSessionQuarantined = "session_quarantined"
 	ErrUnsupportedEvent   = "unsupported_event"
@@ -268,28 +265,51 @@ type SessionParams struct {
 	Meta      acp.Meta `json:"_meta,omitempty"`
 }
 
+type PendingStop struct {
+	RequestSeq     int64  `json:"requestSeq"`
+	DeliveryID     string `json:"deliveryId"`
+	PendingSeconds int64  `json:"pendingSeconds"`
+}
+
+type EvidenceWait struct {
+	ExecutorID  string `json:"executorId"`
+	Incarnation string `json:"incarnation"`
+	HostRef     string `json:"hostRef"`
+	Evidence    string `json:"evidence"`
+	Generation  int64  `json:"generation"`
+	Lost        bool   `json:"lost"`
+}
+
+type WaitingFor struct {
+	OpenCalls        []string       `json:"openCalls"`
+	AwaitingEvidence []EvidenceWait `json:"awaitingEvidence"`
+	Children         []string       `json:"children"`
+}
+
 // StateResult answers MethodState from the session's head row.
 type StateResult struct {
-	SessionID     string        `json:"sessionId"`
-	Owner         string        `json:"owner"`
-	State         string        `json:"state"`
-	Agent         string        `json:"agent"`
-	AgentDigest   string        `json:"agentDigest,omitempty"`
-	Key           string        `json:"key,omitempty"`
-	Workspace     *WorkspaceRef `json:"workspace,omitempty"`
-	Parent        string        `json:"parent,omitempty"`
-	Root          string        `json:"root"`
-	Depth         int           `json:"depth"`
-	HeadSeq       int64         `json:"headSeq"`
-	CheckpointSeq int64         `json:"checkpointSeq"`
-	OpenTurn      int           `json:"openTurn"`
-	PendingInputs []int64       `json:"pendingInputs"`
-	OpenCalls     []string      `json:"openCalls"`
-	LeaseOwner    string        `json:"leaseOwner,omitempty"`
-	LeaseEpoch    int64         `json:"leaseEpoch"`
-	LeaseExpires  *time.Time    `json:"leaseExpiresAt,omitempty"`
-	CreatedAt     time.Time     `json:"createdAt"`
-
+	SessionID        string            `json:"sessionId"`
+	Owner            string            `json:"owner"`
+	Activity         string            `json:"activity"`
+	Stopping         []PendingStop     `json:"stopping"`
+	HeldBy           []string          `json:"heldBy"`
+	WaitingFor       WaitingFor        `json:"waitingFor"`
+	Agent            string            `json:"agent"`
+	AgentDigest      string            `json:"agentDigest,omitempty"`
+	Key              string            `json:"key,omitempty"`
+	Workspace        *WorkspaceRef     `json:"workspace,omitempty"`
+	Parent           string            `json:"parent,omitempty"`
+	Root             string            `json:"root"`
+	Depth            int               `json:"depth"`
+	HeadSeq          int64             `json:"headSeq"`
+	CheckpointSeq    int64             `json:"checkpointSeq"`
+	OpenTurn         int               `json:"openTurn"`
+	PendingInputs    []int64           `json:"pendingInputs"`
+	OpenCalls        []string          `json:"openCalls"`
+	LeaseOwner       string            `json:"leaseOwner,omitempty"`
+	LeaseEpoch       int64             `json:"leaseEpoch"`
+	LeaseExpires     *time.Time        `json:"leaseExpiresAt,omitempty"`
+	CreatedAt        time.Time         `json:"createdAt"`
 	AgentDefinition  *DefinitionSource `json:"agentDefinition,omitempty"`
 	QuarantineReason string            `json:"quarantineReason,omitempty"`
 }
@@ -383,14 +403,27 @@ type SteeringSupported struct {
 	Supported bool `json:"supported"`
 }
 
-// CloseParams is MethodClose's request: end the session. Its driver cancels an open turn, ends the
-// session, and closes the children it did not start detached. A request with no delivery id gets
-// one.
-type CloseParams struct {
-	SessionID  string   `json:"sessionId"`
-	Reason     string   `json:"reason,omitempty"`
-	DeliveryID string   `json:"deliveryId,omitempty"`
-	Meta       acp.Meta `json:"_meta,omitempty"`
+type StopParams struct {
+	SessionID        string   `json:"sessionId"`
+	Reason           string   `json:"reason,omitempty"`
+	DeliveryID       string   `json:"deliveryId,omitempty"`
+	ReleaseWorkspace bool     `json:"releaseWorkspace,omitempty"`
+	Meta             acp.Meta `json:"_meta,omitempty"`
+}
+
+type StopResult struct {
+	Seq         int64 `json:"seq"`
+	Dup         bool  `json:"dup"`
+	CompleteSeq int64 `json:"completeSeq"`
+	Migrated    bool  `json:"migrated"`
+}
+
+type StopComplete struct {
+	SessionID        string  `json:"sessionId"`
+	Seq              int64   `json:"seq"`
+	RequestSeq       int64   `json:"requestSeq"`
+	DeliveryID       string  `json:"deliveryId"`
+	SettledInputSeqs []int64 `json:"settledInputSeqs"`
 }
 
 // WorkspaceParams is MethodWorkspace's request: the session's workspace from now on, nil for none
@@ -410,9 +443,7 @@ const (
 	WorkspacePause   = "pause"
 )
 
-// Committed answers MethodCompact, MethodClose and MethodWorkspace once the request is committed:
-// its seq, and whether its delivery id was already in the log. The session's driver acts on the
-// request when it reads it.
+// Committed answers MethodCompact and MethodWorkspace once the request is committed.
 type Committed struct {
 	Seq              int64  `json:"seq"`
 	Dup              bool   `json:"dup"`

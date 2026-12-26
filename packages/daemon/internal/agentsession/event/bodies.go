@@ -3,6 +3,7 @@ package event
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 
 	"github.com/google/uuid"
 )
@@ -14,6 +15,8 @@ type Input struct {
 	Source     Source `json:"source"`
 	Wake       bool   `json:"wake"`
 	Items      []Item `json:"items"`
+	SourceCall string `json:"source_call,omitempty"`
+	SettledBy  int64  `json:"settled_by,omitempty"`
 }
 
 // Source is where an input came from.
@@ -23,7 +26,7 @@ const (
 	SourceACP              Source = "acp"
 	SourceEnvoy            Source = "envoy"
 	SourceDispatch         Source = "dispatch"
-	SourceChildEnd         Source = "child_end"
+	SourceChildResult      Source = "child_result"
 	SourceChildQuarantined Source = "child_quarantined"
 	// SourceParent is the task a parent's driver gives its child.
 	SourceParent Source = "parent"
@@ -106,13 +109,15 @@ const (
 // ToolStarted records a start before the tool runs. Executor authors must name their live
 // registration and the claimed workspace; a driver starting a compiled tool only names the call.
 type ToolStarted struct {
-	CallID              string `json:"call_id"`
-	ExecutorID          string `json:"executor_id"`
-	PID                 int    `json:"pid"`
-	PGID                int    `json:"pgid"`
-	WorkspaceDir        string `json:"workspace_dir,omitempty"`
-	ExecutorIncarnation string `json:"executor_incarnation,omitempty"`
-	Namespace           bool   `json:"namespace,omitempty"`
+	CallID              string    `json:"call_id"`
+	ExecutorID          string    `json:"executor_id"`
+	PID                 int       `json:"pid"`
+	PGID                int       `json:"pgid"`
+	WorkspaceDir        string    `json:"workspace_dir,omitempty"`
+	ExecutorIncarnation string    `json:"executor_incarnation,omitempty"`
+	Incarnation         uuid.UUID `json:"incarnation"`
+	Generation          int64     `json:"generation"`
+	Namespace           bool      `json:"namespace,omitempty"`
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
@@ -179,6 +184,8 @@ type CompactionFailed struct {
 // after the newest checkpoint.
 const ReasonNothingToCompact = "nothing_to_compact"
 
+const ReasonStopping = "stopping"
+
 // HistoryRecoveryNotice accompanies a checkpoint that replaces a refused window.
 const HistoryRecoveryNotice = "The provider refused the previous context window. The harness compacted it before this request. Earlier history may be summarized or shortened; the original remains in the session log."
 
@@ -196,11 +203,71 @@ type CompactRequested struct {
 	Method     Method `json:"method"`
 }
 
-// CloseRequested is the body of KindCloseRequested: a client, or a closing parent's driver, asks
-// the session to end. Like an input, it is kept once per delivery id.
-type CloseRequested struct {
-	DeliveryID string `json:"delivery_id"`
+type Incarnation struct {
+	ExecutorID  string    `json:"executor_id"`
+	Incarnation uuid.UUID `json:"incarnation"`
+}
+
+type StopRequested struct {
+	DeliveryID       string      `json:"delivery_id"`
+	Reason           string      `json:"reason"`
+	ReleaseWorkspace bool        `json:"release_workspace,omitempty"`
+	Origins          []uuid.UUID `json:"origins,omitempty"`
+	MigratedCut      int64       `json:"migrated_cut,omitempty"`
+}
+
+type ChildAsked struct {
+	Child           uuid.UUID `json:"child"`
+	ChildRequestSeq int64     `json:"child_request_seq"`
+}
+
+type StopChildren struct {
+	RequestSeq int64        `json:"request_seq"`
+	Children   []ChildAsked `json:"children"`
+}
+
+type StopComplete struct {
+	RequestSeq       int64   `json:"request_seq"`
+	DeliveryID       string  `json:"delivery_id"`
+	SettledInputSeqs []int64 `json:"settled_input_seqs"`
+	Migrated         bool    `json:"migrated,omitempty"`
+}
+
+type ChildStopped struct {
+	Child            uuid.UUID `json:"child"`
+	ChildRequestSeq  int64     `json:"child_request_seq"`
+	ChildCompleteSeq int64     `json:"child_complete_seq"`
+}
+
+type HoldSet struct {
+	Origins []uuid.UUID `json:"origins"`
+}
+
+type HoldReleased struct {
+	Origin uuid.UUID `json:"origin"`
+}
+
+type ProcessesEnded struct {
+	Incarnation
+	Generation int64 `json:"generation"`
+	Cutoff     int64 `json:"cutoff"`
+}
+
+type ProcessesLost struct {
+	Incarnation
+	Generation int64  `json:"generation"`
 	Reason     string `json:"reason"`
+}
+
+type EvidenceAsked struct {
+	RequestSeq int64         `json:"request_seq"`
+	Unresolved []Incarnation `json:"unresolved"`
+}
+
+type CallsFenced struct {
+	FenceID int64  `json:"fence_id"`
+	Method  string `json:"method"`
+	Incarnation
 }
 
 // WorkspaceSet is the body of KindWorkspaceSet: the session's workspace from now on, nil for none.
@@ -270,8 +337,6 @@ const (
 	CodeProviderError   TurnCode = "provider_error"
 	CodeRefusedLoop     TurnCode = "refused_loop"
 	CodeHistoryRefused  TurnCode = "history_refused"
-	// CodeClosed ends a session that a close request ended: session_ended's code, never a turn's.
-	CodeClosed TurnCode = "closed"
 )
 
 var turnCodes = []TurnCode{
@@ -282,8 +347,7 @@ var turnCodes = []TurnCode{
 // TurnCodes are the codes a turn_ended may carry, in a copy of the caller's own.
 func TurnCodes() []TurnCode { return slices.Clone(turnCodes) }
 
-// Valid reports whether a turn_ended may carry c: closed, a session's code, and an empty code may
-// not.
+// Valid reports whether a turn_ended may carry c.
 func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 
 // Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's
@@ -305,7 +369,6 @@ type Checkpoint struct {
 	Totals            CheckpointTotals `json:"totals"`
 	Usage             Usage            `json:"usage"`
 	HistoryRefusalSeq int64            `json:"history_refusal_seq,omitempty"`
-	ChildEnd          *SessionEnded    `json:"child_end,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
@@ -382,13 +445,6 @@ type DocRevision struct {
 // DocNotes is the working-memory document.
 const DocNotes = "notes"
 
-// SessionEnded is the body of KindSessionEnded.
-type SessionEnded struct {
-	Code         TurnCode `json:"code"`
-	FinalMessage []Item   `json:"final_message"`
-	Summary      Summary  `json:"summary"`
-}
-
 // Summary is a session's end as recorded facts.
 type Summary struct {
 	Model        string   `json:"model"`
@@ -397,12 +453,14 @@ type Summary struct {
 	ChangedFiles []string `json:"changed_files"`
 }
 
-// ChildEndPublished is the body of KindChildEndPublished, in a child's log: its end reached the
-// parent's log as the input DeliveryID.
-type ChildEndPublished struct {
-	Parent     uuid.UUID `json:"parent"`
-	DeliveryID string    `json:"delivery_id"`
+func ChildResultDeliveryID(child uuid.UUID, callID string) string {
+	return "child-result:" + child.String() + ":" + callID
 }
 
-// ChildEndDeliveryID is the delivery id of the input that carries child's end to its parent.
-func ChildEndDeliveryID(child uuid.UUID) string { return "child-end:" + child.String() }
+func StopTreeDeliveryID(parent uuid.UUID, parentRequestSeq int64) string {
+	return "stop:" + parent.String() + ":" + strconv.FormatInt(parentRequestSeq, 10)
+}
+
+func StopReleaseDeliveryID(requestSeq int64) string {
+	return "stop-release:" + strconv.FormatInt(requestSeq, 10)
+}
