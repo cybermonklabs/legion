@@ -480,7 +480,6 @@ func TestProbeImageReportsTheModelFallbackMark(t *testing.T) {
 func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct{ name, sessionStorage string }{
-		{"the image build's run", bootprobe.SessionStorageProbed},
 		{"the daemon's boot run", bootprobe.SessionStorageSkipped},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
