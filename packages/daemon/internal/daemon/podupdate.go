@@ -1709,6 +1709,17 @@ type podDeparture struct {
 }
 
 func (s *supervision) settleBlockedPodRound(ctx context.Context, issue string, group []supervise.Claim, round string, departure podDeparture) {
+	standing, err := s.supervisor.store.PodReplacementStands(ctx, s.plan.project, issue)
+	if err != nil {
+		s.log.Warn("supervise: the blocked update round stays open because its replacement record could not be read",
+			"issue", issue, "round", round, "error", err)
+		return
+	}
+	if standing {
+		s.log.Info("supervise: the blocked update round stays open until its recorded replacement settles",
+			"issue", issue, "round", round)
+		return
+	}
 	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	switch state := readAdmissionRoundPod(s.runtime, issue, pod); state {
 	case runtime.IssuePodProcessAbsent, runtime.IssuePodProcessUnavailable:
@@ -2957,14 +2968,18 @@ func blockedVolumeRestart(reason string) string {
 func keptDiskLocation(issue, unpushed string, moved repositoryMove) string {
 	if !moved.from.IsZero() {
 		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
-			return fmt.Sprintf("%s is on that volume, in the workspace of `%s` at `%s`.", unpushed, moved.from, old)
+			location := fmt.Sprintf("%[3]s is on that volume, in the workspace of `%[1]s` at `%[2]s`. When you can access the retained volume, read that work at `%[2]s`", moved.from, old, unpushed)
+			if moved.unread() {
+				return location + ". If the issue uses a different repository, put that work on its issue branch and push the issue branch."
+			}
+			return location + fmt.Sprintf(", put it on the issue branch in the workspace of `%s`, and push the issue branch.", moved.to)
 		}
 	}
 	return unpushed + " is on that volume."
 }
 
 func pushedWorkLocation(moved repositoryMove) string {
-	pushed := fmt.Sprintf("Work that each role pushed is on the issue branch of the repository `%s`.", moved.from)
+	pushed := fmt.Sprintf("Work that each role pushed is on the issue branch of the repository `%[1]s`. To see it, read the issue branch of the repository `%[1]s`.", moved.from)
 	if moved.unread() {
 		return pushed + " The daemon could not read the repository that this issue's record holds now."
 	}

@@ -1483,6 +1483,17 @@ func assertScopedOriginalCheckoutFacts(t *testing.T, message string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, guidance := range []string{
+		"When you can access the retained volume",
+		"read that work at `" + oldPath + "`",
+		"issue branch in the workspace of `" + podUpdateCorrectedRepo + "`",
+		"push the issue branch",
+		"read the issue branch of the repository `" + podUpdateRepo + "`",
+	} {
+		if !strings.Contains(message, guidance) {
+			t.Errorf("the blocked report must give conditional recovery guidance %q: %s", guidance, message)
+		}
+	}
 	if !strings.Contains(message, oldPath) || !strings.Contains(message, podUpdateCorrectedRepo) ||
 		!strings.Contains(message, "issue branch of the repository `"+podUpdateRepo+"`") ||
 		strings.Contains(message, "The daemon starts each role again") || strings.Contains(message, "The next pod of this issue mounts the volume") {
