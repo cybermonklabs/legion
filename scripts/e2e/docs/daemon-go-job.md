@@ -1,6 +1,6 @@
 # daemon-go-job.sh
 
-Run named Go tests in a Kubernetes build Job, including tests that need private inputs, an unpushed commit, a local patch, or the worker image.
+Run named Go tests and the e2e scripts of `scripts/e2e` in a Kubernetes build Job, including tests that need private inputs, an unpushed commit, a local patch, or the worker image.
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
@@ -93,7 +93,7 @@ scripts/e2e/daemon-go-job.sh --ref HEAD \
 ```
 
 Repeat `--step` to run steps in order in one pod.
-Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
+Each Go step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`; a script step is `script:scripts/e2e/<name>.sh` ([Script steps](#script-steps)).
 A named step is one argument, which Linux caps at 128 KiB, so a longer explicit list must be split across steps.
 To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api:*'`.
 This form names one package, not a package pattern.
@@ -185,10 +185,12 @@ It prints the server's version, the module it was built from, and the `require` 
 A server that does not build stops the client with exit 2 before it uploads the run's inputs, or the Job before the first step.
 `--patch <file>` applies a patch to the selected commit's working tree and index before the tests.
 `git ls-files` then omits the files the patch deletes.
-`--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
+`--env NAME=value` puts `NAME=value` in the environment of each step and of the fixture preparation for the steps, not in the container's environment, so the Job's bootstrap and the runner's own commands run without it; `run.json` records it.
+`NAME` is upper-case letters, digits and `_`.
 Do not pass credentials through `--env`.
-The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER`, `LEGION_TEST_IMAGE_HELPER_ABSENT` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
+The values are stored in the bucket's input `config.json` and `run.json`, and the output directory's `config.json` and `run.json`.
+The runner owns each name it sets in a step's environment, which `daemon-go-job.sh` lists, each name `daemon-go-job.yaml` sets in a container, such as `HOME` and `TMPDIR`, every `TESTNATS_SERVER_<release>`, and `BUILD_IO_BUCKET`, the bucket the cluster gives the pod.
+`--env` refuses those names and each name a `--build-dispatch` sets.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
@@ -221,9 +223,14 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--dry-run` renders and server-validates the Job without creating it.
 
 `--out` must name a new or empty directory.
-The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
+The client resolves it as the filesystem does: its parent with each symbolic link followed, so `link/..` is the parent of the link's target, then its last name.
+The client keeps its temporary checkout, Bazel output base, packs and the downloaded artifact archive in a directory of its own under `TMPDIR`, or beside `--out` where `TMPDIR` is unset, and removes it at exit; it refuses a run where it cannot make that directory.
+The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`, which holds `step-<n>/evidence.tgz` for each script step.
 The same run data, except the manifest, is copied to the run's bucket.
-The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
+The Job copies a step's `step-<n>.log` and `step-<n>.stderr.log` to the bucket once the step, and for an Envoy step the `database-skips.sh` checker below, have written them, before it reads the step's results.
+When the Job stops sooner, as when Go's output does not parse or Go cannot list a package's tests, it copies them as it exits, so each step it began leaves both logs there.
+The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name of a Go step, `PASS script:<path>` or `FAIL script:<path> exit <status>, its output in <out>/step-<n>.log` for each script step, and a final `VERDICT pass|fail|skip`.
+For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
 `run.json` records nonzero subtest skip counts by step and test.
 For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
 The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
@@ -289,4 +296,70 @@ When the client started the create and holds no Job at exit, it looks for one by
 It deletes or keeps the one Job it finds, as above; it prints the command that deletes the run's Jobs by label when it finds none or cannot list them, and names the Jobs when it finds more than one.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration and a failed render or server check of the first Job, and 4 for a skip verdict.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration, a failed render or server check of the first Job, and a `run.json` that does not record each `--build-dispatch` build with its SHA-256, and 4 for a skip verdict.
+
+## Script steps
+
+`--step 'script:scripts/e2e/<name>.sh'` runs an e2e script of the tested tree (`--ref` with any `--patch`) as one step: `bash scripts/e2e/<name>.sh` from the tree's root.
+Script steps and Go steps mix, and the Job runs them in the order given.
+The guards of Dispatch's results reads run this way: `script:scripts/e2e/verification-results.sh` and `script:scripts/e2e/results-many-heads.sh`.
+`lib/daemon-go-job-script-client-guards.test.sh` checks that the client reads the tools and the cases of each script this doc names in that form.
+The client refuses a path that is not `scripts/e2e/<name>.sh`, a script the tested tree lacks, and a script whose doc, `scripts/e2e/docs/<name>.md` in the tested tree, is missing or has no `Tools:` or no `Cases:` field.
+Each field is one line, outside a code block, that starts with its name and lists backticked names of letters, digits, `_`, `.`, `+` and `-`, separated by commas.
+`Tools:` names the commands the script needs, such as `` Tools: `go`, `bun`, `psql`. ``, and `Cases:` names every case the script reports, such as `` Cases: `c1`, `c2`. ``
+The client refuses a doc with more than one line that starts with either name, an empty one included, or a line that names anything else, such as a path.
+`config.json` records each tool once, in the step's `tools`, and each case once, in its `cases`.
+
+Before the first step, a Job with a script step installs Go and Bun as the tested tree pins them with `lib/pinned-toolchain.sh`, which `dispatch-spec-job.sh` also runs ([The toolchain](dispatch-spec-job.md#the-toolchain)).
+Go is the release of `ARG GO_VERSION` in `packages/daemon/docker/worker.Dockerfile`, checked against `ARG GO_SHA256` beside it.
+Bun is the release of `.bun-version`, checked against the `bun-linux-x64` row of `.github/ci-tools.yaml`.
+The Job then runs `bun install --frozen-lockfile` at the tree's root, as the e2e docs ask, and `run.json` records both releases and their digests in `script_toolchain`.
+A release it cannot install, or an install that fails, stops the Job before the first step.
+
+Before a script runs, the Job looks for each of its tools on the step's `PATH` with `command -v`.
+It installs none: when one is missing, the step fails with exit status 127, its log names each missing tool, and the script does not run.
+Each script runs with these in its environment.
+
+- `DATABASE_URL` names a database of its own, `script_step_<n>`, which the Job creates on its primary PostgreSQL server: `postgres://postgres:ci@localhost:5432/script_step_<n>?sslmode=disable`.
+
+- `TMPDIR` names a directory of its own on the Job's disk.
+
+- The installed Go and Bun come first on `PATH`, and `GOTOOLCHAIN` is `local`.
+
+- Each `--env` value and each `--build-dispatch` binary is there under its own name.
+
+- `LEGION_E2E_CASE_RECEIPTS` names a file of its own, outside its `TMPDIR`, where the script writes the name of each case it reports, one to a line.
+
+- Standard input is empty.
+
+The Go tests' database and NATS variables, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `DISPATCH_PG_STAT_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `JOB_NATS_SERVER`, are not in its environment.
+A script step uses no NATS server of the Job's, so pass `--no-nats` for a Job of script steps alone.
+For a script step the client stages the Go module downloads of `packages/envoy`, which the e2e scripts build.
+`step-<n>.log` holds the script's standard output and error; `step-<n>.stderr.log` holds the Job's own notes on the step.
+After the script, the Job archives what the script left in its `TMPDIR`, where the e2e scripts make their work and evidence directories, as `artifacts/step-<n>/evidence.tgz`; a script that removes its work directory when it passes leaves an archive without it.
+The Job writes the archive under another name and renames it once `tar` succeeds, so an archive that fails leaves none: a missing tool is named in `step-<n>.log` and a failed archive in `step-<n>.stderr.log`, and the client prints `NO-EVIDENCE` for the step.
+The step passes when the script exits 0 and its receipts name every case the step declares.
+A step whose receipts do not name every one of them is UNKNOWN: the Job fails, `step-<n>.log` and `step-<n>.stderr.log` name each case it did not see, and the client exits 3, which it already uses when it cannot obtain the evidence of a run.
+A receipt of a case the doc does not declare, and a step whose configuration declares no case, end the Job the same way.
+A step whose tools are missing keeps its exit status 127, since its script never ran.
+`run.json` records each step's exit status in `step_exit_codes`.
+
+`--build-dispatch NAME=<commit>`, repeatable, builds `envoy-dispatch` from another commit, for a control that runs a script against that commit's server.
+`<commit>` is a whole 40-hex commit, and `NAME` an upper-case variable name that no other `--build-dispatch`, no `--env` and no runner-owned name takes.
+The client refuses it when no step is a script step.
+In the Job, before the first step, it fetches `<commit>` at depth 1 from the tested checkout's `origin` into a directory of its own, and builds it with `go -C <that directory>/packages/envoy build -tags testhooks -o <bin>/<NAME> ./cmd/dispatch` under `GOTOOLCHAIN=auto`, so that the Go that commit's `go.mod` selects builds it.
+It exports `NAME=<bin>/<NAME>` to every script step.
+A commit `origin` lacks, or a build that fails, stops the Job before the first step: `bootstrap.log`, which the client prints, names the commit, and the client exits 3.
+`config.json` names each commit in `build_dispatch`, `run.json` adds the binary's SHA-256 there, and the client prints `BUILD-DISPATCH <NAME> commit <commit> sha256 <sha256>`.
+For example, `verification-results.sh` runs the server `DISPATCH_BIN` names in place of its own build:
+
+```sh
+scripts/e2e/daemon-go-job.sh --ref <a commit> --no-nats \
+  --step 'script:scripts/e2e/verification-results.sh' \
+  --build-dispatch DISPATCH_BIN=<another commit> --out /path/to/evidence
+# → BUILD-DISPATCH DISPATCH_BIN commit <another commit> sha256 <sha256>
+#   PASS script:scripts/e2e/verification-results.sh, or FAIL script:scripts/e2e/verification-results.sh
+#   exit <status>, its output in /path/to/evidence/step-1.log
+```
+
+A control that needs a server change no commit of `origin` holds runs on the tested tree with `--patch` instead, as `verification-results.md`'s negative control does.
