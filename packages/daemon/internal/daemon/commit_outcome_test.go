@@ -315,7 +315,7 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	direct, faulted, fault := faultedPools(t)
 	logged, log := watchedLog()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
+	admission := admit.New(record.NewStore(), engine, 2, "CAPTURE", log)
 	if err := store.Transact(context.Background(), direct, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {
 			if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -330,18 +330,12 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 		t.Fatalf("seed roots: %v", err)
 	}
 	reconcileAdmission(t, direct, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, Eligible: new(true), LastSeq: 2},
-		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, Eligible: new(true), LastSeq: 1},
+		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
+		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
 	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
 	if !admission.Held() {
 		t.Fatal("Held() = false after the reconcile read a record behind Dispatch, want it held")
 	}
-	if _, err := intake.ApplyFact(context.Background(), direct, "dispatch", "order:CAPTURE:1",
-		intake.RankOrder{Project: "CAPTURE", Seq: 1, Revision: 1, Keys: []string{"LEGION-HELD", "LEGION-NEXT"}},
-		engine, admission); err != nil {
-		t.Fatalf("publish the committed order the two roots wait in: %v", err)
-	}
-
 	const id = "dispatch-position:CAPTURE:test-boot:1:1000:0:true"
 	idle := intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: true}
 	fired := fault.Cut(faultMatch, testdb.CutAfterCommitRefusing)
@@ -361,7 +355,9 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 
 	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
 		"the hold to clear once the store says the release committed", func() bool { return !admission.Held() })
-	if lines := releaseLogLines(logged, slotTakenMessage); len(lines) != 1 || !strings.Contains(lines[0], "issue=LEGION-HELD") {
-		t.Fatalf("slot taken lines = %q, want one naming LEGION-HELD: the release admits the root it held, once", lines)
+	if lines := releaseLogLines(logged, slotTakenMessage); len(lines) != 2 ||
+		!strings.Contains(lines[0], "issue=LEGION-NEXT") || !strings.Contains(lines[1], "issue=LEGION-HELD") {
+		t.Fatalf("slot taken lines = %q, want LEGION-NEXT's while the hold stands and then LEGION-HELD's, once: a held root keeps its place while the root behind it takes a free slot, and the release admits the root it held",
+			lines)
 	}
 }
