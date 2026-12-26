@@ -11,9 +11,9 @@ import (
 )
 
 var (
-	_ runtime.IssuePodMergedHeads       = (*Runtime)(nil)
-	_ runtime.IssuePodReviewCommits     = (*Runtime)(nil)
-	_ runtime.IssuePodSHA256ReviewHeads = (*Runtime)(nil)
+	_ runtime.IssuePodMergedHeads   = (*Runtime)(nil)
+	_ runtime.IssuePodReviewCommits = (*Runtime)(nil)
+	_ runtime.PodSHA256ReviewHeads  = (*Runtime)(nil)
 )
 
 const contractAnnotation = "legion.dev/daemon-api-version"
@@ -142,21 +142,16 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 	return pod.Pod, reason, true
 }
 
-// PodLacksSHA256ReviewHeads names the issue's live pod where it was made below the
-// sha256-review-heads entry, so its role-init refuses a review launch at a 64-digit head.
-func (r *Runtime) PodLacksSHA256ReviewHeads(issue string) (string, runtime.DriftReason, bool) {
-	if r.contracts.SHA256ReviewHeads <= 0 {
-		return "", runtime.DriftReason{}, false
+func (r *Runtime) PodLacksSHA256ReviewHeadsFor(k runtime.Known) (runtime.DriftReason, bool) {
+	loc := k.Locator
+	if r.contracts.SHA256ReviewHeads <= 0 || loc == nil || k.Validate() != nil || r.checkLocator(*loc) != nil {
+		return runtime.DriftReason{}, false
 	}
-	pod, live := r.IssuePodContract(issue)
-	if !live {
-		return "", runtime.DriftReason{}, false
+	pod, live := r.podContractOf(loc.Sandbox.Name)
+	if !live || pod.Pod != loc.Sandbox.PodUID {
+		return runtime.DriftReason{}, false
 	}
-	reason, lacks := r.contracts.SHA256ReviewHeadsGap(pod)
-	if !lacks {
-		return "", runtime.DriftReason{}, false
-	}
-	return pod.Pod, reason, true
+	return r.contracts.SHA256ReviewHeadsGap(pod)
 }
 
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
@@ -164,6 +159,10 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 	if err != nil {
 		return PodContract{}, false
 	}
+	return r.podContractOf(name)
+}
+
+func (r *Runtime) podContractOf(name string) (PodContract, bool) {
 	u, err := r.storedObject(name)
 	if err != nil || u == nil {
 		return PodContract{}, false

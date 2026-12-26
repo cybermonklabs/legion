@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -368,6 +369,38 @@ func TestAKeyedPodIsReadAndReplacedByItsIssueUnderItsOwnName(t *testing.T) {
 	}
 	if pod := g.pod(shared.Sandbox.Name); pod == nil || string(pod.UID) != shared.Sandbox.PodUID {
 		t.Errorf("replacement displaced the issue's pod %s", shared.Sandbox.PodUID)
+	}
+}
+
+func TestReviewCapabilityReadsTheExactKeyedPod(t *testing.T) {
+	t.Parallel()
+	g, keyed := keyedPodFixture(t)
+	old, live := g.r.podContractOf(keyed.Sandbox.Name)
+	made, err := strconv.Atoi(old.Recorded)
+	if !live || err != nil {
+		t.Fatalf("read the keyed pod's contract: %+v, live %t, error %v", old, live, err)
+	}
+	g.r.contracts.SHA256ReviewHeads = made + 1
+	g.r.contracts.Daemon = made + 1
+	shared := g.spawn(rootSpec(t))
+	sharedContract, live := g.r.podContractOf(shared.Sandbox.Name)
+	if !live || sharedContract.Recorded != strconv.Itoa(made+1) || shared.Sandbox.PodUID == keyed.Sandbox.PodUID {
+		t.Fatalf("the issue pod must be a distinct, compatible pod: %+v, live %t", sharedContract, live)
+	}
+
+	if reason, lacks := g.r.PodLacksSHA256ReviewHeadsFor(runtime.Known{Claim: keyed.Claim, Locator: &keyed}); !lacks || !strings.Contains(reason.Text, "64-digit") {
+		t.Errorf("the awaited keyed pod's capability = %+v, lacks %t; want the 64-digit gap", reason, lacks)
+	}
+	if reason, lacks := g.r.PodLacksSHA256ReviewHeadsFor(runtime.Known{Claim: shared.Claim, Locator: &shared}); lacks {
+		t.Errorf("the compatible issue pod reports a gap: %+v", reason)
+	}
+	stale := keyed
+	keyedSandbox := *keyed.Sandbox
+	keyedSandbox.PodUID = "replaced-pod"
+	stale.Sandbox = &keyedSandbox
+	stale.Incarnation = runtime.SandboxIncarnation(stale.Sandbox.PodUID, stale.Sandbox.Generation)
+	if reason, lacks := g.r.PodLacksSHA256ReviewHeadsFor(runtime.Known{Claim: stale.Claim, Locator: &stale}); lacks {
+		t.Errorf("the replaced keyed pod's locator acquired a gap from the live pod: %+v", reason)
 	}
 }
 
