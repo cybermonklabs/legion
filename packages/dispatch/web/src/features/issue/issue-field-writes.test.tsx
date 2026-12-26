@@ -61,6 +61,7 @@ import { issuePriority } from "./issue-priority";
 import { RepoControl } from "./RepoControl";
 import { useIssueDueDate } from "./useIssueDueDate";
 import { useIssueFieldWrite } from "./useIssueFieldWrite";
+import { cachedLook } from "./issue-field-looks";
 
 function claimedPick(key: string | undefined) {
   return expect.objectContaining({ claimed: true, key, status: "refused" });
@@ -4175,4 +4176,22 @@ test("a pick that is late and still being tried stays shown over the reads that 
     patchIssue.mockRestore();
     realClock();
   }
+});
+
+// The value a refused edit puts back is the one `cachedLook` saved, so the entry it reads decides
+// whether a page that holds the whole issue gets its own answer back or the one the issue moved past.
+test("the saved look of a page holding both issue reads comes from the shape the page holds", () => {
+  const older = { ...details, priority: 3, updated_at: "2026-09-09T00:00:00Z" };
+  const newer = { ...details, priority: 0, updated_at: "2026-09-09T00:05:00Z" };
+  const narrowKey = ["issue", issue.key] as const;
+  const wholeKey = ["issue", issue.key, "full"] as const;
+  const pick = { field: "priority" as const, issueKey: issue.key, value: 1 as IssuePriority };
+  const both = signedInHolding([narrowKey, older], [wholeKey, newer]);
+  const whole = signedInHolding([wholeKey, newer]);
+  const narrow = signedInHolding([narrowKey, older]);
+  expect(
+    cachedLook(both, pick),
+    "the look came from the narrow entry the issue has moved past"
+  ).toEqual(cachedLook(whole, pick));
+  expect(cachedLook(both, pick)).not.toEqual(cachedLook(narrow, pick));
 });

@@ -157,7 +157,15 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
 }
 
 function routeOf(sent: ApiRequest): string {
-  return `${sent.method} ${sent.route}`;
+  // The shell's reads are matched by route AND by the names of their parameters. A route alone
+  // would let a read of one shape stand for a read of another: the shell's whole-issue read would
+  // hide a narrowed read of the same issue sent in the same window, which is the read this row
+  // exists to catch. Values are left out, so a poll whose cursor moves still matches itself.
+  const at = sent.path.indexOf("?");
+  const names = [...new URLSearchParams(at === -1 ? "" : sent.path.slice(at + 1)).keys()]
+    .sort()
+    .join(",");
+  return `${sent.method} ${sent.route}${names === "" ? "" : `?${names}`}`;
 }
 
 export function shellRoutesOf(shell: ApiRequests): ReadonlySet<string> {

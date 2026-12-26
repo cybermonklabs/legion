@@ -1,7 +1,7 @@
 import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { isPages } from "../../api/corrected-post";
-import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
+import { heldIssueQuery, inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
   Issue,
@@ -169,8 +169,12 @@ export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
+  // The shape the page holds, by the same rule the hover card uses: taking the narrow entry first
+  // would save and restore an answer the issue has moved past, so a refused edit would put an older
+  // field back on a page that holds a newer one.
   const issue =
-    client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
+    client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey) ??
+    listedIssue(client, issueKey);
   return lookOf(
     field,
     issue,
@@ -260,7 +264,9 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
 
 export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
   const [head, second] = queryKey;
-  if (head === "issue" && queryKey.length === 2) return "detail";
+  // The new issue page holds its issue under the whole-issue key, so a field shown before its
+  // write answers has to reach that read as well as the narrow one.
+  if (head === "issue" && (queryKey.length === 2 || queryKey[2] === "full")) return "detail";
   if (head === "issues" && issueLists.includes(second)) return "list";
   return head === inboxKey[0] ? "inbox" : undefined;
 }

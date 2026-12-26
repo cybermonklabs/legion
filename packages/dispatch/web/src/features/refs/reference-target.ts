@@ -29,8 +29,8 @@ import {
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import {
+  heldIssueQuery,
   issueCollaboratorsQuery,
-  issueQuery,
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
@@ -569,7 +569,12 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       void queryClient.prefetchQuery(architectureQuery(route.project));
       return;
     default: {
-      const query = issueQuery(route.key);
+      // The warm starts here, in the hover's delay, whether or not the page holds an answer: a
+      // held answer can be stale, and a card that waits for its mount to refresh draws what the
+      // issue said before.
+      const query = heldIssueQuery(queryClient, route.key);
+      const held = queryClient.getQueryData(query.queryKey);
+      if (held !== undefined) warmText(primarySpec(held), undefined);
       void queryClient
         .prefetchQuery(query)
         .then(() => warmText(primarySpec(queryClient.getQueryData(query.queryKey)), undefined));
