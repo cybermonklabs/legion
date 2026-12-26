@@ -26,6 +26,9 @@ const (
 	heldStream  = "HELD_SEND"
 	expectSeq   = "Nats-Expected-Last-Subject-Sequence"
 	expectOnSub = "Nats-Expected-Last-Subject-Sequence-Subject"
+
+	// A leader change can drop a request, so each read has its own limit.
+	readWait = 2 * time.Second
 )
 
 type heldRig struct {
@@ -100,7 +103,9 @@ func (r heldRig) settle(ctx context.Context, key string, fence uint64) (stored b
 		return false, err
 	}
 	for {
-		held, err := r.stream.GetMsg(ctx, ack.Sequence)
+		one, cancel := context.WithTimeout(ctx, readWait)
+		held, err := r.stream.GetMsg(one, ack.Sequence)
+		cancel()
 		if err == nil {
 			return held.Subject == copyOf(key), nil
 		}
@@ -146,9 +151,11 @@ func (r heldRig) moveLeaders(t *testing.T, stop <-chan struct{}) (moved *atomic.
 	return moved, done
 }
 
+// verdict is what one key's try came to; decided is false where no answer came in time.
 type verdict struct {
-	key    string
-	stored bool
+	key     string
+	stored  bool
+	decided bool
 }
 
 // race runs one try for each key while the leader moves: the copy leaves with no answer read, and
@@ -188,7 +195,7 @@ func (r heldRig) race(t *testing.T, keys int, send func(conn *natsgo.Conn, key s
 				failures <- fmt.Errorf("%s: %w", key, err)
 				return
 			}
-			verdicts[i] = verdict{key: key, stored: stored}
+			verdicts[i] = verdict{key: key, stored: stored, decided: true}
 		})
 	}
 	work.Wait()
@@ -211,6 +218,9 @@ func (r heldRig) race(t *testing.T, keys int, send func(conn *natsgo.Conn, key s
 func judge(t *testing.T, verdicts []verdict, copies map[string]int) (wrong, stored, absent int) {
 	t.Helper()
 	for _, v := range verdicts {
+		if !v.decided {
+			continue
+		}
 		held := copies[copyOf(v.key)]
 		if held > 1 {
 			t.Errorf("%s has %d copies", v.key, held)
@@ -238,8 +248,8 @@ func TestAMarkerSettlesAnUnansweredHeldSendWhileTheLeaderMoves(t *testing.T) {
 	}, r.settle)
 	wrong, stored, absent := judge(t, verdicts, r.copies(t))
 	t.Logf("settled %d as stored and %d as absent, %d wrong", stored, absent, wrong)
-	if wrong != 0 || stored == 0 || absent == 0 {
-		t.Fatalf("%d of %d verdicts are wrong (%d stored, %d absent), want none wrong and both answers seen", wrong, len(verdicts), stored, absent)
+	if wrong != 0 || stored == 0 || absent == 0 || stored+absent != racedKeys {
+		t.Fatalf("%d of %d verdicts are wrong (%d stored, %d absent), want every key decided, none wrong and both answers seen", wrong, len(verdicts), stored, absent)
 	}
 }
 
@@ -250,7 +260,9 @@ func TestAReadAloneMissesALateHeldSend(t *testing.T) {
 		return conn.PublishMsg(&natsgo.Msg{Subject: copyOf(key), Data: []byte("copy"), Reply: natsgo.NewInbox()})
 	}, func(ctx context.Context, key string, _ uint64) (bool, error) {
 		for {
-			_, err := r.stream.GetLastMsgForSubject(ctx, copyOf(key))
+			one, cancel := context.WithTimeout(ctx, readWait)
+			_, err := r.stream.GetLastMsgForSubject(one, copyOf(key))
+			cancel()
 			switch {
 			case err == nil:
 				return true, nil
@@ -326,7 +338,7 @@ func TestAMarkerSettlesAHeldSendCutOffWithItsLeader(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		verdicts = append(verdicts, verdict{key: key, stored: stored})
+		verdicts = append(verdicts, verdict{key: key, stored: stored, decided: true})
 	}
 	time.Sleep(3 * time.Second)
 	wrong, stored, absent := judge(t, verdicts, r.copies(t))
