@@ -178,13 +178,11 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 			var row foldedRow
 			var size int64
 			if err := rows.Scan(&row.version, &row.xmin, &row.contentChanged, &size); err != nil {
-				rows.Close()
 				return fmt.Errorf("scan compacted document update: %w", err)
 			}
 			toFold = append(toFold, row)
 			total += size
 		}
-		rows.Close()
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("list compacted document updates: %w", err)
 		}

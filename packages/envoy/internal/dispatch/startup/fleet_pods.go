@@ -134,11 +134,9 @@ func (a *Announcer) NotifyFleetPod(notice string) {
 	defer p.mu.Unlock()
 	if !now.Before(p.pruneAt) {
 		keepAfter := now.Add(-processes.LiveWindow)
-		for id, previous := range p.reports {
-			if !previous.receivedAt.After(keepAfter) {
-				delete(p.reports, id)
-			}
-		}
+		maps.DeleteFunc(p.reports, func(_ string, previous *podReport) bool {
+			return !previous.receivedAt.After(keepAfter)
+		})
 		p.pruneAt = now.Add(processes.HeartbeatInterval)
 	}
 	if previous := p.reports[report.ID]; previous != nil && !report.At.After(previous.At) {
