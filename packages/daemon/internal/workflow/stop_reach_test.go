@@ -55,7 +55,7 @@ func TestAStopReachesTheMembersAndTheTreesBeneathTheIssueItStops(t *testing.T) {
 			}
 
 			onStored(t, pool, engine, tc.stopped, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-				return engine.leave(ctx, tx, issue, "backlog", "a person")
+				return engine.leaveHolding(ctx, tx, issue, "backlog", "a person", true)
 			})
 
 			for _, key := range tc.reached {

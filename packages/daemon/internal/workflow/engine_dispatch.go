@@ -179,7 +179,7 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return false, nil
 		}
 	}
-	return true, e.leave(ctx, tx, issue, labelRemovedLeave, movedBy(fact))
+	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true)
 }
 
 // resumeStopped ends the stop that holds this issue, when this issue's own status moves to todo.

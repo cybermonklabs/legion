@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
+// leave takes an issue out of the workflow. It names no authority, so it holds nothing beneath the
+// issue: a caller whose mover is a person or the project's controller says so with leaveHolding.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
-	return e.leaveCutting(ctx, tx, issue, status, by, true, true)
+	return e.leaveCutting(ctx, tx, issue, status, by, true, false)
 }
 
 // leaveHolding is leave where the caller knows whether this leave's writer is one whose move holds
@@ -1185,7 +1187,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	if fact.Cause != record.StopLabelRemoved {
 		status = "backlog"
 	}
-	if err := e.leave(ctx, tx, *issue, status, fact.By); err != nil {
+	if err := e.leaveHolding(ctx, tx, *issue, status, fact.By, true); err != nil {
 		return intake.Result{}, err
 	}
 	marked, err := e.store.MarkStopped(ctx, tx, []string{fact.Issue}, fact.By)
