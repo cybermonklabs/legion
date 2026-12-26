@@ -928,6 +928,16 @@ test_suite(
     tests = [":" + name for name, _, _ in _EVENT_STORE_PARTS],
 )
 
+_TWOBUILD_GOTAGS = [
+    SERVER_TAG,
+    "twobuild",
+]
+
+_BASEBUILD_GOTAGS = [
+    SERVER_TAG,
+    "basebuild",
+]
+
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
@@ -939,6 +949,7 @@ go_tagged_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
     ],
+    gotags = _TWOBUILD_GOTAGS,
     tag = "twobuild",
 )
 
@@ -950,6 +961,7 @@ go_tagged_inner(
         "//packages/envoy/internal/dispatch/api:go_files",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     ],
+    gotags = _BASEBUILD_GOTAGS,
     tag = "basebuild",
 )
 
@@ -960,9 +972,18 @@ go_binary(
     name = "dispatch_test_current",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
+    gotags = _TWOBUILD_GOTAGS,
     race = "off",
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
+)
+
+# keep
+go_binary(
+    name = "dispatch_twobuild_plain",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    gotags = _TWOBUILD_GOTAGS,
+    race = "off",
 )
 
 _RANK_CUTOVER_STAMP = "6648664866486648664866486648664866486648"
@@ -972,7 +993,7 @@ go_binary(
     name = "dispatch_test_rank_cutover",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
+    gotags = _TWOBUILD_GOTAGS,
     race = "off",
     x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
 )
@@ -998,7 +1019,7 @@ _CURRENT_ENV = {
                         "-tags",
                         SERVER_TAG,
                     ],
-                    "path": "$(rlocationpath :dispatch_test_plain)",
+                    "path": "$(rlocationpath :dispatch_twobuild_plain)",
                 },
                 {
                     "flags": [
@@ -1029,12 +1050,12 @@ _CURRENT_ENV = {
 
 _CURRENT_DATA = [
     ":dispatch_test_current",
-    ":dispatch_test_plain",
     ":dispatch_test_rank_cutover",
+    ":dispatch_twobuild_plain",
 ]
 
 _CURRENT_DECLARE = {
-    "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd",
+    "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd_twobuild",
     "DISPATCH_CURRENT_CLI": ("//packages/envoy-client:dispatch_cli_bundle", "dispatch.js"),
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
     "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
@@ -1125,7 +1146,7 @@ go_binary(
     name = "dispatch_test_basebuild_head",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
+    gotags = _BASEBUILD_GOTAGS,
     race = "off",
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
