@@ -162,6 +162,8 @@ import {
 } from "@legion/contracts";
 import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
 import {
+  type IssuePullRequestFacts,
+  IssuePullRequestFactsSchema,
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
@@ -1578,6 +1580,19 @@ export class DispatchClient {
       { referenced_by_count: "none" },
       read
     );
+  }
+
+  async issuePullRequests(issue: string): Promise<IssuePullRequestFacts> {
+    const answer = await this.#read(
+      ["api", "v2", "issues", issue],
+      { exclude: "artifacts", include: "pull_request,pull_request_heads" },
+      {}
+    );
+    const parsed = IssuePullRequestFactsSchema.safeParse(answer);
+    if (!parsed.success || parsed.data.key !== issue) {
+      throw new Error(`Dispatch did not answer the pull requests of ${issue}.`);
+    }
+    return parsed.data;
   }
 
   async updateIssue(

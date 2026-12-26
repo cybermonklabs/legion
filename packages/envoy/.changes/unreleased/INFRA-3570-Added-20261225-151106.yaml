@@ -1,0 +1,14 @@
+kind: Added
+body: >-
+  `GET /api/v2/issues/{key}` takes `include=pull_request` and `include=pull_request_heads`,
+  alone or together, read from the pull requests Dispatch credits to the issue from every
+  attribution source. `pull_request` is the issue's selected pull request as `{repo, number,
+  state, url}`, or null: an open one first, then a merged one, the merge into its repository's
+  default branch that the pull request made itself before any other merged one, then a closed one,
+  the newest merge and then the higher number first within each. `pull_request_heads` is each of
+  those pull requests whose head commit (40 or 64 lower-case hex digits) and head branch Dispatch
+  holds, as `{repo, number, state, head_sha, head_ref}`, by repository and number, `[]` for none.
+  Any other include is still `400 INVALID_QUERY`.
+time: 2026-12-25T15:11:06Z
+custom:
+  Issue: INFRA-3570

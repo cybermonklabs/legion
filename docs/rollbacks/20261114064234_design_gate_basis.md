@@ -36,10 +36,15 @@ jq -r --slurpfile listed issues.json '.issues as $I
   (reduce ($listed[0][] | select(.parent != null and open(.))) as $c ({}; .[$c.parent] += [$c.key])) as $open
   | .issues[] | $I[.tree // ""] as $root
   | select((.phase | IN("planning", "implementing", "testing", "reviewing", "accepting")) and live(.)
-      and (.pullRequest.state // "") != "merged" and live($root) and $root.lingerUntil == null
+      and live($root) and $root.lingerUntil == null
       and $open[.key] != null)
   | "\(.key) \(.phase) tree=\(.tree) open=\($open[.key] | join(","))"' state.json
 ```
+
+This filter had an `(.pullRequest.state // "") != "merged"` term. `legion state --json` no longer serves an issue's
+`pullRequest`, so the term read `"" != "merged"`, which is true for every issue: it filtered nothing while reading as though it
+did. It is removed rather than rewritten, because no served key answers it in these phases — `closeWait.pullRequests` is filled
+only in `verifying`. Read GitHub for the pull request's state where that matters.
 
 The read takes each child's status from Dispatch, where the pass takes it from the daemon's copy of Dispatch's issues (`record.Store.DispatchChildren`), which a boot's listing of the project refreshes: a child filed since the daemon last listed is in the read, and reaches the pass once the deploy's boot has listed it.
 

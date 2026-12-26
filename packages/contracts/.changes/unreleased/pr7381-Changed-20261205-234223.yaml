@@ -13,12 +13,11 @@ body: |-
     `state-paused.json`). The new fixture `contracts/20261206033633_working-holder-times.json` adds
     `admission.slots.working.oldest` to the state's record at that entry.
 
-    The state events fixture (`state-events.json`) dates its slot holder on its fixed clock: while
-    the root's architect claim is launching, the slot reads `working` since 2026-11-18T16:02:00Z,
-    when the claim's start began; while it is working, since 16:03:00Z, the start of its turn
-    (`lastTurnStart`); and from the moment it is idle, `idle` since 16:04:00Z, the end of that turn
-    (`lastTurnEnd`). Each count's `oldest` and the slots line follow. No field of the TypeScript
-    mirror is added, removed or retyped.
+    The state events fixture (`state-events.json`) no longer records the whole state for each step.
+    It records the observed view, the one Dispatch's Legion intake reads, which carries an issue's
+    `generation` and none of the slot holder's times: the slot dating this entry first described
+    there, and each count's `oldest` and the slots line with it, is in the state fixtures above and
+    not in this one. No field of the TypeScript mirror is added, removed or retyped.
 time: 2026-12-05T23:42:23Z
 custom:
     Issue: pr7381

@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,12 +223,49 @@ func composedFixture(t *testing.T, path string) State {
 		t.Fatalf("%s does not read back as it was written (run %s): line %d holds %q, and the state read from it writes %q",
 			path, apifixture.StateFixturesRewrite, line, held, read)
 	}
+	withPullRequestFactsOf(t, path, state)
 	for key, issue := range state.Issues {
 		if line := issue.WaitingLine; line != nil && line.RootKey == key {
 			line.LegacyRootRank = line.OwnRank
 		}
 	}
 	return state
+}
+
+func withPullRequestFactsOf(t *testing.T, path string, state State) {
+	t.Helper()
+	sidecar := strings.TrimSuffix(path, ".json") + "-pull-request-facts.json"
+	written, err := os.ReadFile(sidecar)
+	if err != nil {
+		t.Fatalf("read %s, the pull-request facts of %s (run %s): %v", sidecar, path, apifixture.StateFixturesRewrite, err)
+	}
+	var facts map[string]struct {
+		Generation   uint64               `json:"generation"`
+		PullRequest  *PullRequestView     `json:"pullRequest"`
+		PullRequests []SetPullRequestView `json:"pullRequests"`
+		Tasks        []struct {
+			ID          string           `json:"id"`
+			PullRequest *PullRequestView `json:"pullRequest"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(written, &facts); err != nil {
+		t.Fatalf("decode %s: %v", sidecar, err)
+	}
+	for key, fact := range facts {
+		issue, held := state.Issues[key]
+		if !held {
+			t.Fatalf("%s names %s, which %s holds no issue of (run %s)", sidecar, key, path, apifixture.StateFixturesRewrite)
+		}
+		issue.Generation, issue.PullRequest, issue.PullRequests = fact.Generation, fact.PullRequest, fact.PullRequests
+		for _, task := range fact.Tasks {
+			at := slices.IndexFunc(issue.Tasks, func(view TaskView) bool { return view.ID == task.ID })
+			if at < 0 {
+				t.Fatalf("%s names task %s of %s, which %s holds no task of", sidecar, task.ID, key, path)
+			}
+			issue.Tasks[at].PullRequest = task.PullRequest
+		}
+		state.Issues[key] = issue
+	}
 }
 
 func keepNullPriorities(t *testing.T, path string, written []byte, state State) {

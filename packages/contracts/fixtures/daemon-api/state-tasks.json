@@ -82,7 +82,6 @@
   "issues": {
     "LEGION-208": {
       "key": "LEGION-208",
-      "generation": 1,
       "phase": "implementing",
       "status": "in_progress",
       "tree": "LEGION-208",
@@ -91,31 +90,6 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1250,
-        "head": "head-a",
-        "state": "open"
-      },
-      "pullRequests": [
-        {
-          "repo": "acme/widgets",
-          "number": 1250,
-          "head": "head-a",
-          "state": "open",
-          "task": "a",
-          "linked": false
-        },
-        {
-          "repo": "acme/widgets",
-          "number": 1251,
-          "head": "head-b",
-          "state": "open",
-          "mergeState": "draft",
-          "task": "b",
-          "linked": false
-        }
-      ],
       "gatedSteps": [
         {
           "step": "spec",
@@ -150,12 +124,6 @@
           "agent": "implementer",
           "claim": "legion-legion-legion-208-implementer",
           "stoppedReason": "its owner stopped it",
-          "pullRequest": {
-            "repo": "acme/widgets",
-            "number": 1250,
-            "head": "head-a",
-            "state": "open"
-          },
           "counts": {
             "pass": 3
           }
@@ -173,14 +141,6 @@
           "claim": "legion-legion-legion-208-reviewer",
           "phaseEntry": 1,
           "phaseEntryRole": "reviewer",
-          "pullRequest": {
-            "repo": "acme/widgets",
-            "number": 1251,
-            "head": "head-b",
-            "state": "open",
-            "mergeState": "draft",
-            "reviewDecision": "approved"
-          },
           "mergeWait": {
             "waitsOn": "head-b",
             "mergeState": "draft",
@@ -252,7 +212,6 @@
     },
     "LEGION-209": {
       "key": "LEGION-209",
-      "generation": 1,
       "phase": "admitted",
       "status": "todo",
       "tree": "LEGION-209",

@@ -438,9 +438,11 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	bodies := make([]any, 0, len(states))
 	issues := []any{}
 	for _, state := range states {
-		bodies = append(bodies, state)
-		for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
-			issues = append(issues, state.Issues[key])
+		for _, body := range []State{state, shownPullRequestFacts(state)} {
+			bodies = append(bodies, body)
+			for _, key := range slices.Sorted(maps.Keys(body.Issues)) {
+				issues = append(issues, body.Issues[key])
+			}
 		}
 	}
 	older, _ := withoutRepositoriesLive(states[0])

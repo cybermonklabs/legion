@@ -121,6 +121,30 @@ func (r *stateRig) getStateStating(t *testing.T, contract int) []byte {
 	return body
 }
 
+// getObservedState is the answer of GET /legion/v1/state?view=observed, the document Dispatch's
+// Legion intake reads (its client always sets view=observed). Unlike the whole state, it keeps an
+// issue's generation at a daemon-API contract that drops it from the whole state.
+func (r *stateRig) getObservedState(t *testing.T) []byte {
+	t.Helper()
+	ctx, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.stateURL+"/legion/v1/state?view=observed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	response, err := r.stateClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET the observed state: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("GET the observed state = %d %s (%v), want the observed state", response.StatusCode, body, err)
+	}
+	return body
+}
+
 type stateWrite func(ctx context.Context, tx pgx.Tx, records record.Store) error
 
 func (r *stateRig) commitIDs(ctx context.Context, records record.Store, write stateWrite) ([]int64, error) {

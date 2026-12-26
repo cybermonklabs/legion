@@ -291,7 +291,6 @@ const MERGING = {
   issues: {
     [ISSUE]: {
       key: ISSUE,
-      generation: 1,
       phase: "merging",
       status: "in_progress",
       repo: "acme/widgets",

@@ -46,6 +46,138 @@ func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 	return document.Admission
 }
 
+// goldenIssues is each issue of a state document, member by member as the daemon wrote it, so a
+// test reads what the golden carries without going through the decode it is testing.
+func goldenIssues(t *testing.T, body []byte) map[string]map[string]json.RawMessage {
+	t.Helper()
+	var document struct {
+		Issues map[string]map[string]json.RawMessage `json:"issues"`
+	}
+	if err := json.Unmarshal(body, &document); err != nil {
+		t.Fatalf("read the golden's issues: %v", err)
+	}
+	if len(document.Issues) == 0 {
+		t.Fatal("the golden carries no issue, so this test proves nothing")
+	}
+	return document.Issues
+}
+
+// recordedMembers is the issues a read wrote a value for, by observation field, leaving out the
+// `null` of a member the issue carries none of and the project's own rows: the question each
+// member below asks is which issues reached legion_observations with a value.
+func recordedMembers(observations []Observation) map[string]map[string]bool {
+	recorded := map[string]map[string]bool{}
+	for _, observation := range observations {
+		if observation.IssueKey == AdmissionKey || string(observation.Value) == "null" {
+			continue
+		}
+		if recorded[observation.Field] == nil {
+			recorded[observation.Field] = map[string]bool{}
+		}
+		recorded[observation.Field][observation.IssueKey] = true
+	}
+	return recorded
+}
+
+// TestAReadOfTheObservedGoldenRecordsEveryMemberDispatchTakesFromIt: the observed view
+// (`?view=observed`, stateView) is the only document Dispatch's Legion intake reads, and
+// legion_observations is the only place its members reach a reader of Dispatch, so a member the
+// daemon stops serving in that view is a reader of Dispatch left with nothing at all rather than
+// with an older value: an issue's member that is absent decodes as the zero value, and a zero
+// generation or an empty role writes no row (Observations), so nothing in the store says the read
+// found none.
+//
+// Each row below names a member of the view, the field a read writes it under, and the reader
+// that field is owed to. The rows are this test's own, not the golden's, so emptying the member
+// from the daemon's view fails here: that is the whole point of a golden the daemon writes and
+// this side reads. `everyIssue` holds where the daemon serves the member for every issue it
+// reports — its phase, its tree root and its generation, which the daemon numbers from the
+// issue's admission — and the rest are carried by the issues they apply to, of which the golden
+// must hold at least one.
+func TestAReadOfTheObservedGoldenRecordsEveryMemberDispatchTakesFromIt(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile(daemonAPIFixture("observed-state.json"))
+	if err != nil {
+		t.Fatalf("read the daemon's observed state golden: %v", err)
+	}
+	issues := goldenIssues(t, body)
+	server := stateServer(t, string(body))
+
+	state, _, err := New(server.URL).State(t.Context())
+	if err != nil {
+		t.Fatalf("decode the daemon's observed state document: %v", err)
+	}
+	recorded := recordedMembers(state.Observations())
+	for _, member := range []struct {
+		name       string
+		field      string
+		reader     string
+		everyIssue bool
+	}{
+		{name: "phase", field: FieldPhase, reader: "the board's cards and every metric's phase spans", everyIssue: true},
+		{name: "tree", field: FieldTree, reader: "the board's grouping of an issue under its tree root", everyIssue: true},
+		{name: "generation", field: FieldGeneration, everyIssue: true,
+			reader: "`include=blocker_evidence` of Dispatch's issue read, which answers when a blocker's next change began (api/issue_blocker_evidence.go)"},
+		{name: "stepRole", field: FieldStepRole, reader: "metric 2, which puts a step's hours on its role"},
+		{name: "slot", field: FieldSlot, reader: "the metrics' slot waits"},
+		{name: "waitingOn", field: FieldWaitingOn, reader: "the board's card for an issue waiting on a person"},
+	} {
+		t.Run(member.name, func(t *testing.T) {
+			t.Parallel()
+			carried := map[string]bool{}
+			for key, issue := range issues {
+				if raw, held := issue[member.name]; held && string(raw) != "null" {
+					carried[key] = true
+				}
+			}
+			switch {
+			case member.everyIssue && len(carried) != len(issues):
+				t.Fatalf("the observed golden carries %s for %d of its %d issues, want every one: %s reads it",
+					member.name, len(carried), len(issues), member.reader)
+			case len(carried) == 0:
+				t.Fatalf("the observed golden carries %s for no issue, want at least one: %s reads it", member.name, member.reader)
+			}
+			for key := range carried {
+				if !recorded[member.field][key] {
+					t.Errorf("a read of the observed golden writes no %s row for %s, whose %s the golden carries: %s is left with nothing",
+						member.field, key, member.name, member.reader)
+				}
+			}
+			for key := range recorded[member.field] {
+				if !carried[key] {
+					t.Errorf("a read of the observed golden writes a %s row for %s, whose %s the golden carries none of", member.field, key, member.name)
+				}
+			}
+		})
+	}
+	t.Run("claims", func(t *testing.T) {
+		t.Parallel()
+		claimed := map[string]bool{}
+		for key, issue := range issues {
+			var architect json.RawMessage
+			var workers map[string]json.RawMessage
+			if err := json.Unmarshal(issue["workers"], &workers); len(issue["workers"]) > 0 && err != nil {
+				t.Fatalf("read %s's workers %s: %v", key, issue["workers"], err)
+			}
+			architect = issue["architect"]
+			for role := range workers {
+				claimed[ClaimFieldPrefix+role] = true
+			}
+			if len(architect) > 0 {
+				claimed[ClaimFieldPrefix+"architect"] = true
+			}
+		}
+		if len(claimed) == 0 {
+			t.Fatal("the observed golden names no claim of any issue, want at least one: the board's cards and every metric's working time read them")
+		}
+		for field := range claimed {
+			if len(recorded[field]) == 0 {
+				t.Errorf("a read of the observed golden writes no %s row, though the golden names such a claim", field)
+			}
+		}
+	})
+}
+
 // TestTheDecodeReadsTheStateDocumentTheDaemonWrote: a whole read's decode reads the daemon's own
 // goldens of its state document: state.json, the whole state, which
 // `packages/daemon/internal/daemon`'s TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds

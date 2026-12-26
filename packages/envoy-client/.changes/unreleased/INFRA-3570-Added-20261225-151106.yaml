@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  `DispatchClient.issuePullRequests(issue)` reads an issue's selected pull request and the head
+  and branch of each of its pull requests from `GET /api/v2/issues/{key}?exclude=artifacts&include=pull_request,pull_request_heads`,
+  and refuses an answer that is not that issue's.
+time: 2026-12-25T15:11:06Z
+custom:
+  Issue: INFRA-3570

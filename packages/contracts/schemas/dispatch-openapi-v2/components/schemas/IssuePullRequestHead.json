@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "head_ref": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "head_sha": {
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+      "type": "string"
+    },
+    "number": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "merged",
+        "closed"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "state",
+    "head_sha",
+    "head_ref"
+  ],
+  "type": "object"
+}

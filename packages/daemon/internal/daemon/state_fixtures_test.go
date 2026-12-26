@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,8 +138,55 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}
 			testgolden.Check(t, apifixture.Path(tc.file), json.RawMessage(body), *updateStateFixtures, apifixture.StateFixturesRewrite)
+			composed.stated = api.PullRequestFactsFromDispatchVersion() - 1
+			testgolden.Check(t, apifixture.Path(strings.TrimSuffix(tc.file, ".json")+"-pull-request-facts.json"),
+				pullRequestFactsOf(t, s.served(composed)), *updateStateFixtures, apifixture.StateFixturesRewrite)
 		})
 	}
+}
+
+type issuePullRequestFacts struct {
+	Generation   json.RawMessage       `json:"generation"`
+	PullRequest  json.RawMessage       `json:"pullRequest,omitempty"`
+	PullRequests json.RawMessage       `json:"pullRequests,omitempty"`
+	Tasks        []taskPullRequestFact `json:"tasks,omitempty"`
+}
+
+type taskPullRequestFact struct {
+	ID          string          `json:"id"`
+	PullRequest json.RawMessage `json:"pullRequest"`
+}
+
+func pullRequestFactsOf(t *testing.T, body []byte) map[string]issuePullRequestFacts {
+	t.Helper()
+	var served struct {
+		Issues map[string]struct {
+			Generation   json.RawMessage `json:"generation"`
+			PullRequest  json.RawMessage `json:"pullRequest"`
+			PullRequests json.RawMessage `json:"pullRequests"`
+			Tasks        []struct {
+				ID          string          `json:"id"`
+				PullRequest json.RawMessage `json:"pullRequest"`
+			} `json:"tasks"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode the state served below the pull-request-facts entry: %v", err)
+	}
+	facts := make(map[string]issuePullRequestFacts, len(served.Issues))
+	for key, issue := range served.Issues {
+		if issue.Generation == nil {
+			t.Fatalf("%s is served no generation below the pull-request-facts entry, where every issue carries one", key)
+		}
+		fact := issuePullRequestFacts{Generation: issue.Generation, PullRequest: issue.PullRequest, PullRequests: issue.PullRequests}
+		for _, task := range issue.Tasks {
+			if task.PullRequest != nil {
+				fact.Tasks = append(fact.Tasks, taskPullRequestFact{ID: task.ID, PullRequest: task.PullRequest})
+			}
+		}
+		facts[key] = fact
+	}
+	return facts
 }
 
 type composition struct {
@@ -154,6 +202,7 @@ type composition struct {
 	repositories   *repositories
 	consumers      []intake.ConsumerLag
 	armed          bool
+	stated         int
 }
 
 func (s *seeding) served(c composition) []byte {
@@ -209,6 +258,9 @@ func (s *seeding) served(c composition) []byte {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	if c.stated > 0 {
+		request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(c.stated))
+	}
 	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)

@@ -1,0 +1,67 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "generation",
+        "pullRequest",
+        "pullRequest.head",
+        "pullRequest.mergeState",
+        "pullRequest.number",
+        "pullRequest.repo",
+        "pullRequest.reviewDecision",
+        "pullRequest.state",
+        "pullRequests",
+        "pullRequests.*",
+        "pullRequests.*.head",
+        "pullRequests.*.linked",
+        "pullRequests.*.mergeState",
+        "pullRequests.*.number",
+        "pullRequests.*.repo",
+        "pullRequests.*.reviewDecision",
+        "pullRequests.*.state",
+        "pullRequests.*.task",
+        "tasks.*.pullRequest",
+        "tasks.*.pullRequest.head",
+        "tasks.*.pullRequest.mergeState",
+        "tasks.*.pullRequest.number",
+        "tasks.*.pullRequest.repo",
+        "tasks.*.pullRequest.reviewDecision",
+        "tasks.*.pullRequest.state"
+      ]
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.generation",
+        "issues.*.pullRequest",
+        "issues.*.pullRequest.head",
+        "issues.*.pullRequest.mergeState",
+        "issues.*.pullRequest.number",
+        "issues.*.pullRequest.repo",
+        "issues.*.pullRequest.reviewDecision",
+        "issues.*.pullRequest.state",
+        "issues.*.pullRequests",
+        "issues.*.pullRequests.*",
+        "issues.*.pullRequests.*.head",
+        "issues.*.pullRequests.*.linked",
+        "issues.*.pullRequests.*.mergeState",
+        "issues.*.pullRequests.*.number",
+        "issues.*.pullRequests.*.repo",
+        "issues.*.pullRequests.*.reviewDecision",
+        "issues.*.pullRequests.*.state",
+        "issues.*.pullRequests.*.task",
+        "issues.*.tasks.*.pullRequest",
+        "issues.*.tasks.*.pullRequest.head",
+        "issues.*.tasks.*.pullRequest.mergeState",
+        "issues.*.tasks.*.pullRequest.number",
+        "issues.*.tasks.*.pullRequest.repo",
+        "issues.*.tasks.*.pullRequest.reviewDecision",
+        "issues.*.tasks.*.pullRequest.state"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

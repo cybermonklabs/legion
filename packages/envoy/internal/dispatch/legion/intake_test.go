@@ -2518,10 +2518,12 @@ type goldenStep struct {
 // which the daemon's own TestStateEventsGolden writes
 // (packages/daemon/internal/daemon/state_events_golden_test.go): a daemon of project LEGION
 // driven step by step over a seeded store, each step with every message its state lane published,
-// as the Envoy listener's publish route stores the envelope, and the document GET /legion/v1/state
-// served once they were published. It fails unless each step is one message and a state whose
-// stateSeq is that message's last sequence: one committed transaction, and the state a whole read
-// made right after it reads.
+// as the Envoy listener's publish route stores the envelope, and the document
+// GET /legion/v1/state?view=observed served once they were published. The observed view is the
+// one the intake's whole read reads (client.go's stateView), so the field the whole state drops
+// at this contract — an issue's generation — is here for the reads side to write, as the events
+// do. It fails unless each step is one message and a state whose stateSeq is that message's last
+// sequence: one committed transaction, and the state a whole read made right after it reads.
 func readStateEventsGolden(t *testing.T) []goldenStep {
 	t.Helper()
 	raw, err := os.ReadFile(daemonAPIFixture("state-events.json"))
@@ -2645,6 +2647,20 @@ func currentDifference(events, reads map[string]string) []string {
 	return differing
 }
 
+// keysOnlyIn is each "<issue>/<field>" key held by have and not by want, sorted: the legion_current
+// members one project observed and the other did not. It compares the key sets alone, so a field a
+// read stops writing is named here even when every key the two still share holds the same value.
+func keysOnlyIn(have, want map[string]string) []string {
+	var only []string
+	for key := range have {
+		if _, held := want[key]; !held {
+			only = append(only, key)
+		}
+	}
+	slices.Sort(only)
+	return only
+}
+
 // orNone is *value's text, or "none" for nil.
 func orNone[T any](value *T) string {
 	if value == nil {
@@ -2726,7 +2742,16 @@ func TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites(t *testing.T) {
 			t.Fatalf("%s: the whole reads of %s are %v, want a good one at the step's %s", name, reads, last, step.at.Format(time.RFC3339Nano))
 		}
 
-		if differing := currentDifference(currentValues(t, rig.database, events), currentValues(t, rig.database, reads)); len(differing) > 0 {
+		// The two sides must observe the same SET of issue/field keys, not only the same values on
+		// the keys both hold: a member the daemon serves one side but not the other — generation
+		// leaving the whole read while the events keep it (dispatch://INFRA-3570), say — writes a
+		// legion_current row on one side and none on the other. This names such a key whatever its
+		// value, so a field that vanishes from one side's document can never pass as agreement.
+		eventsCurrent, readsCurrent := currentValues(t, rig.database, events), currentValues(t, rig.database, reads)
+		if onlyEvents, onlyReads := keysOnlyIn(eventsCurrent, readsCurrent), keysOnlyIn(readsCurrent, eventsCurrent); len(onlyEvents)+len(onlyReads) > 0 {
+			t.Fatalf("%s: legion_current holds keys on one side only:\nkeys only the events wrote: %v\nkeys only the reads wrote: %v", name, onlyEvents, onlyReads)
+		}
+		if differing := currentDifference(eventsCurrent, readsCurrent); len(differing) > 0 {
 			t.Fatalf("%s: legion_current differs between the events and the reads:\n%s", name, strings.Join(differing, "\n"))
 		}
 		eventsRows, readsRows := observedRows(t, rig.database, events), observedRows(t, rig.database, reads)

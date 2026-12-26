@@ -1636,6 +1636,8 @@ type issueReadParts struct {
 	progress bool
 
 	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+
+	selectedPullRequest, pullRequestHeads bool
 }
 
 type issueArtifactsRead int
@@ -1653,21 +1655,23 @@ var everyIssueReadPart = issueReadParts{
 }
 
 type issueRead struct {
-	issue             model.Issue
-	progress          model.IssueProgress
-	blocks            []string
-	artifacts         []model.Artifact
-	heads             map[string]artifactHead
-	artifactCount     int
-	versionCounts     map[string]int
-	asks              []model.Ask
-	replies           map[string]model.AskLastReply
-	children          []model.IssueChild
-	commentCount      int
-	designGates       []issueDesignGate
-	gatedSteps        []string
-	referencedByCount int
-	pullRequest       *issuePullRequest
+	issue               model.Issue
+	progress            model.IssueProgress
+	blocks              []string
+	artifacts           []model.Artifact
+	heads               map[string]artifactHead
+	artifactCount       int
+	versionCounts       map[string]int
+	asks                []model.Ask
+	replies             map[string]model.AskLastReply
+	children            []model.IssueChild
+	commentCount        int
+	designGates         []issueDesignGate
+	gatedSteps          []string
+	referencedByCount   int
+	pullRequest         *issuePullRequest
+	selectedPullRequest *issuePullRequest
+	pullRequestHeads    []issuePullRequestHead
 }
 
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, requested issueReadParts) (issueDetail, error) {
@@ -1761,6 +1765,23 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 				return nil
 			}
 			read.pullRequest = pullRequest
+			return err
+		})
+	}
+	if parts.selectedPullRequest && !atCut {
+		first.Queue(issueSelectedPullRequestStatement, key).QueryRow(func(row pgx.Row) error {
+			pullRequest, err := scanIssuePullRequest(row)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			read.selectedPullRequest = pullRequest
+			return err
+		})
+	}
+	if parts.pullRequestHeads && !atCut {
+		first.Queue(issuePullRequestHeadsStatement, key).Query(func(rows pgx.Rows) error {
+			heads, err := scanIssuePullRequestHeads(rows)
+			read.pullRequestHeads = heads
 			return err
 		})
 	}

@@ -28,7 +28,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
-			"referenced_by_count, how many references to it stand; and legion, " +
+			"referenced_by_count, how many references to it stand; pull_request, the issue's selected pull request " +
+			"as {repo, number, state, url}, null where it has none, chosen from the pull requests Dispatch credits to " +
+			"it from every attribution source: an open one first, then a merged one, the merge into its repository's " +
+			"default branch that it made itself before any other, then a closed one, the newest merge and then the " +
+			"higher number first within each; pull_request_heads, each of those pull requests whose head commit, 40 " +
+			"or 64 lower-case hex digits, and head branch Dispatch holds, as {repo, number, state, head_sha, " +
+			"head_ref}, by repository and number, [] when none; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
 			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
