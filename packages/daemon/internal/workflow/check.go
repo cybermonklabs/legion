@@ -1017,7 +1017,25 @@ func (e *Engine) resumeChecks(ctx context.Context, tx pgx.Tx, issue record.Issue
 				return err
 			}
 		case check.WakeAt == nil || !check.WakeAt.After(now):
-			check.WakeAt = e.clampWake(*check, now)
+			if check.WakeAt == nil {
+				held, err := e.store.CheckHoldRetryQueued(ctx, tx, *check)
+				if err != nil {
+					return err
+				}
+				if held || check.FailedLooks > 0 && check.RetryNotBefore == nil {
+					// Keep the held recheck, or the final bound if older data has no retry floor.
+					continue
+				}
+			}
+			at := now
+			if check.RetryNotBefore != nil && check.RetryNotBefore.After(at) {
+				at = *check.RetryNotBefore
+			}
+			wake := e.clampWake(*check, at)
+			if wake == nil && check.WakeAt == nil {
+				continue
+			}
+			check.WakeAt = wake
 			if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 				return err
 			}
