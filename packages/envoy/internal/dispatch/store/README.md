@@ -138,12 +138,7 @@ The Deployment's progress deadline reports a failed rollout but does not itself 
 
 The same two-build rule applies to request bodies and routes, query values, socket frames, response members, stored documents, NATS stream and consumer settings and subjects, messages, and settings.
 **Messages:** envelope and payload members are additive.
-Go struct decoders ignore unknown fields, while generic session rendering can retain and display payload members it does not recognize.
-The Legion daemon ignores and acknowledges ordinary Dispatch event types and GitHub `kind`s it does not handle; the delivery intakes do the same for GitHub kinds they do not handle.
-Session plugins can render unknown event types and kinds generically.
-The Legion daemon records a give-up and terminates delivery of a GitHub stream message whose type cipher does not publish.
 A member or a kind is removed only after no running build reads it.
-These consumer paths implement those behaviors: the listener's `listenerDeliveryHandler` and `decodeStoredEnvelope` (`cmd/listener/delivery.go` and `session_relay.go`), the session plugins' `renderInbound` (`packages/envoy-client/src/delivery.ts`), the Legion daemon's intake (`packages/daemon/internal/intake/decode.go`) and the delivery intakes (`internal/dispatch/delivery/intake.go` and `jobs.go`).
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) has the rule for each surface.
 

@@ -41,7 +41,7 @@ The open pull request list the reconcile reads is GitHub's own record of open pu
 The approval check's read filters check suites by the App alone: GitHub's suite filter by name (`CheckSuiteFilter.checkName`) selects a suite by its own name, not by a run's, and on 2026-12-07 it answered no suite at a head of cybermonklabs/legion where the runs' filter by that name (`CheckRunFilter.checkName`) found three runs.
 An App has one check suite at a commit unless it creates more, and the runs' filter answers one run in a suite, so the read asks for two suites and two runs in each (`windowApprovalCheckPage`).
 
-A review GitHub returns without an author, a commit, a nonzero review id or a submission time is no opinion and is left out.
+GitHub can return a review with no author after its account is deleted ([GitHub GraphQL author handling](https://github.com/anthropics/claude-code-action/pull/1490)), so the window cannot attribute that review as an opinion.
 
 GitHub budgets each installation's primary GraphQL points and REST calls apart, and the [shared ledger](/legion/dispatch/server/processes/#running-more-than-one-process) holds reads under that installation's limit before they are sent (`github_rate_limits`).
 GitHub documents a secondary limit of 2,000 GraphQL points a minute and prices a query without a mutation at one point of it ([GitHub's secondary rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#secondary-rate-limits)).

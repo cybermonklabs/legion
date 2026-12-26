@@ -56,29 +56,12 @@ title: Legacy CI reconcile
   It continues with the other installations.
 
 - **A fork's workflow run waiting for approval.**
-  A suite that holds its head is GitHub Actions' or one whose record names no App (`contracts.GithubSuiteCanHold`), and either has not completed, or has completed with the conclusion `action_required` while its `pull_requests` list is empty.
-  Dispatch treats the latter as an approval wait (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`).
-  The record keeps an explicitly empty list from the webhook body or Dispatch's read as the suite's `no_pull_request`.
-  An approval-wait suite can have no check run yet while other workflows on the same head have already run; the hold does not depend on a zero check-run count.
-  The head does not settle while the suite holds it.
-  A completed `action_required` suite that lists a pull request does not trigger this approval-wait hold.
-  Missing suites or runs can still hold settlement (`suiteGaps`).
-  Another App's suite does not trigger the approval-wait hold.
-  A completed check run concluded `action_required` counts as failing; once the head is otherwise ready, that failure is included in its red settlement.
-  The approval-wait predicate can also hold heads for which another read is needed to clear the condition.
-  If GitHub returns an eligible `action_required` suite with an empty pull-request list after close, the record holds that head; read requests of a locally closed head are discarded.
-  Reopening permits reads again (`openHead`), and a later observation that clears the approval-wait condition releases that hold.
-  A fork head also holds if a bot's review starts a wait that meets the same condition after its CI ran.
-  Once the suite is approved, the listener writes its approved CI to an existing held record as the webhooks arrive.
-  If a webhook was missed or there was no held record when it arrived, the next reconcile read can recover the approved CI.
-  Dispatch continues to read an unapproved fork head while its pull request stays open at that commit.
-  Dispatch writes such a suite with the status `waiting` (`approvalWaitStatus`, `recordSuite`), its conclusion `action_required` and its `no_pull_request` kept, so it holds by the first rule; a listener's webhook writes it so too.
+  GitHub can require a maintainer to [approve a fork's workflow run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks) before it runs.
+  That wait is unfinished CI: the workflows already completed on the head do not prove the held workflow ran.
+  Inspect the run on GitHub and, after reviewing its changes, use **Approve workflows to run** if approval is appropriate.
+  An `action_required` result alone does not establish this wait; otherwise a failed action could leave a head unsettled indefinitely.
 
 - A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
-  An older run ID never replaces the newest run of its name.
-  For the same run ID, an earlier valid observation time is refused, and at equal valid times a queued or running state cannot replace completed.
-  A later valid observation time can replace it regardless of status, as can an observation when neither time parses.
-  A valid incoming time also replaces an invalid stored time; an invalid incoming time cannot replace a valid stored time (`observationMayReplace`).
   A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordRuns`), so they land together or not at all; a failed write is named at WARN, `ci reconcile did not record the check runs of a head`.
   A write that would take the record past its bound first drops the commit statuses the record holds, where the runs then fit, with one WARN line, `ci record dropped its commit statuses to keep a check within its bound`; otherwise it is refused whole: the store writes the record as it was, marked Overflowed, so the head never settles.
   Only a completed suite is recorded: a suite that is not completed can hold the head as a queued run does (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`), so one left queued with no run of its own would hold it for ever.
@@ -92,14 +75,11 @@ title: Legacy CI reconcile
   Set Dispatch and the listener to the same verdict App so both accept `tester` and `architect` check runs from the same App.
 
 - **CI record fields across releases.**
-  A record's optional fields are the ones that `cistore.State` and the types it holds tag `omitempty` or `omitzero` (`packages/envoy/internal/cistore/cistore.go`), and a writer of an earlier release drops each one it does not know at its next write of the record.
-  `settled_hash` is the snapshot of a published settlement that Dispatch verified (`cistore.State.SettledHash`).
-  A claim keeps its `id` while it stands.
-  A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot, with two exceptions: a `merge-window` run the listener marks as the merge window's own, in place of no run or of an earlier marked run, is left out of the snapshot (`State.snapshot`), and on a settled head it re-arms the record but keeps the verified `settled_hash`; a `merge-bot` run the listener marks as the merge bot's own, in place of no run or of an earlier marked run, is left out of the snapshot too, and re-arms nothing, a settled head included.
-  Those exceptions apply when the update changes no other snapshot fact: if reconciling other Apps' stored entries changes the snapshot, the record re-arms and clears `settled_hash` as for any snapshot change.
-  Either marked run in place of an unmarked run of its name re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
-  Only the listener marks a run (`ENVOY_MERGE_WINDOW_APP_ID`, `ENVOY_MERGE_BOT_APP_ID`); Dispatch's writer keeps a stored mark and sets none.
-  The listener gives a verify claim a random `id` when it takes the claim (`ClaimSettlement`), and sets `settled_hash` only when it publishes a verified settlement, or settles a verified snapshot again (`MarkSettled`).
+  A writer of an earlier release drops optional fields it does not know when it rewrites the shared CI record.
+  During a roll, do not rely on an optional field surviving until every writer understands it.
+
+  The merge window's and merge bot's own marked checks must not create a new result snapshot merely by reporting on that snapshot: their publications would otherwise make the result they judge stale again.
+  This exclusion does not apply to changes in other Apps' CI facts.
 
 - `ENVOY_CI_VERIFY=on` on the listener turns on the verify read, since a record cannot tell "no more checks" from "their webhooks never reached me".
 
