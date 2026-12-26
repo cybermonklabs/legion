@@ -200,8 +200,23 @@ func (work roomTermsRestoration) require(t *testing.T, tree specFormTree) {
 	}
 	for _, document := range []string{work.issue.PrimaryArtifactID, work.notes.ID} {
 		markdown := documentMarkdown(t, tree.handler, document)
-		if !strings.Contains(markdown, `state="open"`) || !strings.Contains(markdown, "Ship it?") {
-			t.Errorf("restored document %s = %s", document, markdown)
+		rendered, err := pmdoc.ParseRendering(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		pmdoc.Walk(rendered, func(node *pmdoc.Node) bool {
+			if node.ID() != "close-decision" {
+				return true
+			}
+			found = true
+			if state, held := pmdoc.AskOf(node).State(); held && state != pmdoc.AskStateOpen {
+				t.Errorf("restored document %s keeps ask state %q", document, state)
+			}
+			return false
+		})
+		if !found || !strings.Contains(markdown, "Ship it?") {
+			t.Errorf("restored document %s lost its question: %s", document, markdown)
 		}
 		if document == work.notes.ID && !strings.Contains(markdown, `copied_from="`+work.ask+`"`) {
 			t.Errorf("restored copy %s lost its ask source: %s", document, markdown)
@@ -281,16 +296,19 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 			for _, issue := range []formIssue{leaf.issue, ancestor.issue, zero} {
 				setIssueStatus(t, tree.handler, issue.Key, "done")
 			}
-			followWork := leaf
+			followWork := []roomTermsRestoration{leaf, ancestor}
 			selected := append(leaf.rooms(), ancestor.rooms()...)
 			excluded := []string{zero.PrimaryArtifactID, retired.ID, deleted.ID}
 			if door == "boot" {
 				seedExec(t, tree.database, "an open descendant for boot repair", `update issues set status = 'todo', closed_at = null where key = $1`, leaf.issue.Key)
-				followWork = ancestor
+				followWork = []roomTermsRestoration{ancestor}
 				selected = ancestor.rooms()
 				excluded = append(excluded, leaf.rooms()...)
 			}
-			follow := roomTermsFollowingVersion(t, tree, followWork.carry.ID)
+			follows := make([]roomTermsFollow, len(followWork))
+			for index, work := range followWork {
+				follows[index] = roomTermsFollowingVersion(t, tree, work.carry.ID)
+			}
 			holder := roomTermsHold(t, tree.database, tree.root)
 			var pid uint32
 			answered := make(chan *httptest.ResponseRecorder, 1)
@@ -359,7 +377,22 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 			if door != "boot" {
 				leaf.require(t, tree)
 			}
-			follow.require(t, tree)
+			var previousEvent int64
+			for _, follow := range follows {
+				follow.require(t, tree)
+				var eventID int64
+				if err := tree.database.Pool.QueryRow(t.Context(), `
+					select id from events where type = 'artifact.approved'
+					and payload->>'artifact_id' = $1 and (payload->>'version')::int = $2
+				`, follow.artifact, follow.to).Scan(&eventID); err != nil {
+					t.Fatal(err)
+				}
+				if eventID <= previousEvent {
+					t.Errorf("follow of %s recorded event %d after %d, want requested issue before its ancestors",
+						follow.artifact, eventID, previousEvent)
+				}
+				previousEvent = eventID
+			}
 			trace.requireNoLaterRoom(t, pid)
 			if door == "PATCH" && (!browserWritten || !strings.Contains(documentMarkdown(t, tree.handler, ancestor.notes.ID), "Live browser text survives restoration.")) {
 				t.Error("the discovery-time browser append did not run or its content was lost")
@@ -589,13 +622,6 @@ func runRoomTermsDecisionRestore(t *testing.T, retired bool) {
 	}
 	requested := roomTermsSeedVersion(t, tree, decisions, latestText)
 	shared := roomTermsSharedRequest(t, tree, issue.Key, decisions, issue.PrimaryArtifactID)
-	presentBefore := make([]int, len(present))
-	for index, document := range present {
-		presentBefore[index] = latestVersion(t, tree.database, document.ID).Number
-		seedExec(t, tree.database, "the present document's standing approval", `
-			insert into artifact_reviews (artifact_id, version, state, actor)
-			values ($1::uuid, $2, 'approved', '{"kind":"user","id":"alice"}')`, document.ID, presentBefore[index])
-	}
 	for _, document := range present[2:] {
 		if err := service.Evict(t.Context(), document.ID); err != nil {
 			t.Fatal(err)
@@ -612,6 +638,35 @@ func runRoomTermsDecisionRestore(t *testing.T, retired bool) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		stored, err := docs.StoredTreeForTest(t.Context(), tree.database, document.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var selected, answer bool
+		pmdoc.Walk(stored, func(node *pmdoc.Node) bool {
+			if pmdoc.TypeWaitsOnPerson(node.Type) {
+				values, _ := json.Marshal(node.Attrs.Block["selected"])
+				selected = string(values) == `["East"]`
+				answer = node.Attrs.Block["answer"] == "East."
+				return false
+			}
+			return true
+		})
+		if !selected || !answer {
+			t.Fatalf("present document %s lacks the stored selected/answer attributes before restore", document.ID)
+		}
+		markdown, err := pmdoc.Render(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roomTermsSeedVersion(t, tree, document.ID, markdown)
+	}
+	presentBefore := make([]int, len(present))
+	for index, document := range present {
+		presentBefore[index] = latestVersion(t, tree.database, document.ID).Number
+		seedExec(t, tree.database, "the present document's standing approval", `
+			insert into artifact_reviews (artifact_id, version, state, actor)
+			values ($1::uuid, $2, 'approved', '{"kind":"user","id":"alice"}')`, document.ID, presentBefore[index])
 	}
 	selected := []string{issue.PrimaryArtifactID, decisions}
 	for _, document := range present {
