@@ -263,6 +263,21 @@ type Options struct {
 	// in this process alone, and the key every token this pod mints for a minted capability's
 	// grant is bound to. Nil refuses every request to such a host, since no proof can be made.
 	DPoPKey *ecdsa.PrivateKey
+	// WriteCheckLegion is BROKER_GITHUB_WRITE_CHECK_LEGION: the legion binary whose
+	// `leak-check text` the body of each write to GitHubAPIHost goes to before it leaves
+	// (writeRefused). Empty checks no write.
+	WriteCheckLegion string
+	// WriteCheckBound is how long one check may hold a write - the read of its body and legion's
+	// run together - before the write goes on unchecked; zero or less is writeCheckBound.
+	WriteCheckBound time.Duration
+	// WriteCheckMaxBody is the largest body the check reads, in bytes; a longer one goes on
+	// unchecked. Zero or less is maxCheckedWriteBody.
+	WriteCheckMaxBody int
+	// WriteChecks is broker_airlock_github_write_checks_total (NewGitHubWriteChecks), and
+	// WriteCheckSeconds is broker_airlock_github_write_check_seconds
+	// (NewGitHubWriteCheckSeconds). Nil counts nothing.
+	WriteChecks       *metrics.Counter
+	WriteCheckSeconds *metrics.Histogram
 }
 
 // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a
@@ -312,6 +327,9 @@ type Server struct {
 	azureAuthority string
 	// gitHubAPIHost is Options.GitHubAPIHost, or githubname.APIHost if none was given.
 	gitHubAPIHost string
+	// writeCheck is the leak check of a write to the GitHub API host, nil for a proxy given no
+	// legion (Options.WriteCheckLegion).
+	writeCheck *writeCheck
 
 	// outer serves the bound listener: CONNECT and absolute-URL proxy requests. inner serves
 	// what the outer one decrypted, through innerLn.
@@ -467,6 +485,7 @@ func New(o Options) *Server {
 	if s.gitHubAPIHost == "" {
 		s.gitHubAPIHost = githubname.APIHost
 	}
+	s.writeCheck = newWriteCheck(o)
 	s.upstream = &http.Transport{
 		DialContext:         s.dialChecked,
 		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: o.UpstreamRoots},

@@ -48,6 +48,33 @@ WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
+FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS legion
+
+WORKDIR /src
+
+ENV GOPROXY=https://proxy.golang.org|direct
+
+RUN apk add --no-cache git
+
+COPY scripts/go-third-party-notices.sh /usr/local/bin/
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+RUN go-third-party-notices.sh --install
+COPY go.work go.work.sum ./
+COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+COPY tools/go.mod tools/go.sum tools/
+RUN go work edit -dropuse=./packages/envoy/infra && go mod download
+COPY packages/daemon packages/daemon
+COPY packages/envoy packages/envoy
+
+ARG LEGION_COMMIT=
+RUN mkdir -p /out \
+    && cd packages/daemon \
+    && CGO_ENABLED=0 go-third-party-notices.sh /out/legion-notices ./cmd/legion \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -ldflags "-X main.revision=${LEGION_COMMIT}" -o /out/legion ./cmd/legion
+
 FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
 WORKDIR /src
@@ -66,6 +93,7 @@ RUN cd infra && go work init . ..
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
+COPY --from=legion /out/legion-notices /tmp/legion-notices
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
@@ -76,7 +104,8 @@ RUN mkdir -p /out \
       "Go modules compiled into /usr/local/bin/envoy-listener, envoy-probe, envoy-dispatch, envoy-broker, agent-secrets and event-jobs" /tmp/go-notices \
       "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
-      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
+      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE \
+      "Go modules compiled into /opt/legion/bin/legion, the leak check the broker runs on a GitHub write" /tmp/legion-notices
 
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
@@ -112,7 +141,7 @@ FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e790
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \
     && mkdir -p /home/envoy/.local/share/dispatch \
     && chown -R envoy:envoy /home/envoy
@@ -124,6 +153,7 @@ COPY --from=build /out/envoy-broker /usr/local/bin/envoy-broker
 COPY --from=build /out/agent-secrets /usr/local/bin/agent-secrets
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
 COPY --from=build /out/event-jobs /usr/local/bin/event-jobs
+COPY --from=legion /out/legion /opt/legion/bin/legion
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem

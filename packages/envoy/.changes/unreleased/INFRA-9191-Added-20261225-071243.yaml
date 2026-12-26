@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  The airlock's proxy gives the body of each write it carries to the GitHub API host (a POST, PATCH,
+  PUT or DELETE, but a GraphQL request of queries alone) to the shared public leak check before it
+  leaves: `legion leak-check text "github write"`, run from `BROKER_GITHUB_WRITE_CHECK_LEGION`, an
+  absolute path; a value that is not absolute is not run. A write with no body or an empty one has
+  nothing to check. Only a finding refuses: legion's exit 3 answers the command 403
+  `LEAK_CHECK_REFUSED` and GitHub is sent nothing. Every other answer lets the write go on unchecked,
+  byte for byte, to the proxy's other checks and GitHub: no legion, any other exit, legion's own
+  `LEAK CHECK DID NOT FINISH` line, an exit 0 with `LEGION_LEAK_CHECKER_MANIFEST_SHA256` unset, a
+  check past its 10-second bound, which covers the body's read and legion's run together (legion's
+  process group is sent SIGTERM, on which Legion stops the shared check, and killed 3 seconds
+  later), a body over 4 MiB, or a compressed body. Each such write logs one WARN line, `airlock
+  proxy: LEAK CHECK DID NOT FINISH, so a GitHub write goes on unchecked`, with why. A write whose
+  body the check read is held to its grants again before it goes on, so one whose grant ended while
+  the check held it is refused. The check runs before the scan for a placeholder left after the
+  swap, so the trailers of a write it read whole are scanned too, and a chunked body keeps its
+  framing and its trailers. `broker_airlock_github_write_checks_total` counts every check by `answer` (clean,
+  refused, unchecked) and `profile`, and `broker_airlock_github_write_check_seconds` how long each
+  held its write. Legion runs with the broker's PATH, HOME, TMPDIR, XDG_STATE_HOME and its
+  `PUBLIC_LEAK_CHECK*` and `LEGION_LEAK_CHECK*` settings alone, and `LEGION_LEAK_CHECK_DEADLINE` set
+  to the bound for a Legion that reads it. Unset or not absolute, no write is checked, and the
+  broker says so at start. The Envoy image now carries `/opt/legion/bin/legion` and `python3`, which
+  the shared check runs under.
+time: 2026-12-25T07:12:43Z
+custom:
+    Issue: INFRA-9191

@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -548,28 +549,37 @@ func main() {
 			Grants: oauthStore.ResultGrants(), EntryDigest: entryDigest,
 		})
 		proxyServer = proxy.New(proxy.Options{
-			Grants:           reqMachine,
-			Hold:             holdGate,
-			DPoPKey:          podKey,
-			CA:               airlockCA,
-			Idle:             time.Duration(cfg.AirlockIdleSeconds) * time.Second,
-			Log:              slog.Default(),
-			Answers:          answers,
-			ValueEntries:     proxy.NewValueEntries(registry),
-			CarriedCalls:     proxy.NewCarriedCalls(registry),
-			CarriedGrants:    proxy.NewCarriedGrants(registry),
-			GitHubCalls:      proxy.NewGitHubCalls(registry),
-			ClusterRanges:    cfg.AirlockClusterRanges,
-			PrivateUpstreams: proxyDestinations(cfg.ProxyPrivateUpstreams),
-			Resolve:          airlockTestResolver(cfg.AirlockTestResolve),
-			Dial:             proxyTestDial(cfg.ProxyTestDialPorts),
-			UpstreamRoots:    airlockTestUpstreamRoots,
-			DialAllow:        cfg.AirlockTestDialAllow,
-			KeepValues:       cfg.AirlockTestKeepValues,
-			NoKind:           cfg.AirlockTestNoKind,
-			AzureAuthority:   cfg.AirlockTestAzureAuthority,
-			GitHubAPIHost:    cfg.AirlockTestGitHubAPIHost,
+			Grants:            reqMachine,
+			Hold:              holdGate,
+			DPoPKey:           podKey,
+			CA:                airlockCA,
+			Idle:              time.Duration(cfg.AirlockIdleSeconds) * time.Second,
+			Log:               slog.Default(),
+			Answers:           answers,
+			ValueEntries:      proxy.NewValueEntries(registry),
+			CarriedCalls:      proxy.NewCarriedCalls(registry),
+			CarriedGrants:     proxy.NewCarriedGrants(registry),
+			GitHubCalls:       proxy.NewGitHubCalls(registry),
+			ClusterRanges:     cfg.AirlockClusterRanges,
+			PrivateUpstreams:  proxyDestinations(cfg.ProxyPrivateUpstreams),
+			Resolve:           airlockTestResolver(cfg.AirlockTestResolve),
+			Dial:              proxyTestDial(cfg.ProxyTestDialPorts),
+			UpstreamRoots:     airlockTestUpstreamRoots,
+			DialAllow:         cfg.AirlockTestDialAllow,
+			KeepValues:        cfg.AirlockTestKeepValues,
+			NoKind:            cfg.AirlockTestNoKind,
+			AzureAuthority:    cfg.AirlockTestAzureAuthority,
+			GitHubAPIHost:     cfg.AirlockTestGitHubAPIHost,
+			WriteCheckLegion:  cfg.GitHubWriteCheckLegion,
+			WriteChecks:       proxy.NewGitHubWriteChecks(registry),
+			WriteCheckSeconds: proxy.NewGitHubWriteCheckSeconds(registry),
 		})
+		switch {
+		case cfg.GitHubWriteCheckLegion == "":
+			slog.Warn("airlock: no write to the GitHub API host is leak-checked: BROKER_GITHUB_WRITE_CHECK_LEGION is unset")
+		case !filepath.IsAbs(cfg.GitHubWriteCheckLegion):
+			slog.Warn("airlock: no write to the GitHub API host is leak-checked: BROKER_GITHUB_WRITE_CHECK_LEGION names no absolute path")
+		}
 		airlockProxy.Store(proxyServer)
 		reqMachine.AirlockPod = proxyServer
 	}

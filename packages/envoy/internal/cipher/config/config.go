@@ -364,6 +364,14 @@ type Config struct {
 	// command that is gone; a short bound costs a long-polling client its connection, which it
 	// opens again.
 	AirlockIdleSeconds int
+	// BROKER_GITHUB_WRITE_CHECK_LEGION: the absolute path of the legion binary whose `leak-check
+	// text` the airlock's proxy gives the body of each write to the GitHub API host before it
+	// leaves: a POST, PATCH, PUT or DELETE with a body, but a GraphQL request of queries alone.
+	// Legion's exit 3 refuses the write 403; every other answer lets it go on unchecked, with one
+	// line that says so and a count. Unset, no write is checked. A value that is no absolute path
+	// is not run: each write goes on unchecked with that line and count, and the broker says so at
+	// start.
+	GitHubWriteCheckLegion string
 	// BROKER_AIRLOCK_CLUSTER_RANGES: the broker cluster's own Service range, and each of its
 	// pod and node ranges that RFC 1918 does not already make private, as a comma-separated list
 	// of CIDR prefixes, IPv4 or IPv6, such as 34.118.224.0/20. The airlock proxy refuses to dial
@@ -2891,6 +2899,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
+	cfg.GitHubWriteCheckLegion = strings.TrimSpace(getenv("BROKER_GITHUB_WRITE_CHECK_LEGION"))
 	var testSwitchErr error
 	if cfg.AirlockTestKubernetesAddress, testSwitchErr = parseAirlockTestKubernetesAddress(getenv("BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
