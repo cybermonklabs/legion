@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -52,7 +53,11 @@ func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	}
 	assert := func(label, reason string, held bool, names ...string) {
 		t.Helper()
-		reads, err := w.readReviewChecks(t.Context(), pool, &a, &placement, corrected)
+		reads, err := w.readReviewChecks(t.Context(), pool, &a, &placement, corrected,
+			func(ctx context.Context, q store.Queryer, repo, head string) (ReviewCIEvidence, error) {
+				evidence, err := cievents.Read(ctx, q, repo, head)
+				return ReviewCIEvidence{Known: evidence.Known, Runs: evidence.Runs, Statuses: evidence.Statuses}, err
+			})
 		if err != nil {
 			t.Fatal(err)
 		}

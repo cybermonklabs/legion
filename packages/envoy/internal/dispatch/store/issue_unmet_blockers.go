@@ -1,23 +1,24 @@
 package store
 
 // IssueBlockerFact is the fact issue_unmet_blockers (migration 20261225132501) judges for one
-// blocker: target is the alias of the blocker's issues row, delivery the alias of its
-// protected-delivery counts, and dependent the SQL of the key of the issue it blocks. Beside the
-// blocker's status the fact carries how many planned protected integrations it has
-// (integrations), how many of those merged into their repository's protected base (qualified),
-// how many tasks of its selected plan have yet to run (owed), and whether the issue it blocks
-// delegates it, as its own child. IssueBlockerDeliveryJoin(target) answers the counts of the row
-// target.
+// blocker: target is the alias of the blocker's issues row, delivery the alias of its delivery and
+// close evidence, and dependent the SQL of the key of the issue it blocks. Beside the blocker's
+// status the fact carries the disposition Dispatch recorded for its close (close), how many
+// planned protected integrations it has (integrations), how many of those merged into their
+// repository's protected base (qualified), how many of its planned merges have not landed (owed),
+// and whether the issue it blocks delegates it, as its own child. IssueBlockerDeliveryJoin(target)
+// answers all of those for the row target.
 func IssueBlockerFact(target, delivery, dependent string) string {
 	return `jsonb_build_object(
 			'status', ` + target + `.status,
+			'close', ` + delivery + `.close_disposition,
 			'delegated', ` + target + `.parent_key = (` + dependent + `),
 			'integrations', ` + delivery + `.integrations,
 			'qualified', ` + delivery + `.qualified,
 			'owed', ` + delivery + `.owed)`
 }
 
-// IssueBlockerDeliveryJoin joins the protected-delivery evidence of the blocker whose issues row
+// IssueBlockerDeliveryJoin joins the delivery and close evidence of the blocker whose issues row
 // is the alias target, which IssueBlockerFact reads. A planned protected integration of the issue
 // is a pull request Dispatch attributes to it that is not a merge into another base: an open pull
 // request, an attribution Dispatch has not finished and a merge whose base is unknown each count
@@ -27,35 +28,34 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // could never qualify, and an issue that ever merged into an integration branch would block for
 // ever.
 //
-// A task of the issue's selected plan that has run no attempt owes work, so its integration is
-// not open yet. Membership is the plan's own task list (workflowstore.PlanTask.TaskKey over the
-// newest asserted `part_of` plan node of the issue, as workflowstore.NewestPlan picks it), the
-// same walk the task reads use: the merger and retro slots a run generates are no task of that
-// plan and owe it nothing.
+// owed is the issue's planned merges that have not landed: each slot of its selected plan that
+// separately merges, less the integrations that qualified. The slots carry that mark from
+// workflowstore.SyncTaskPlan, which stamps every slot it writes with workflowstore.Plan
+// .SeparatelyMerges and cancels the slot of a task the plan no longer holds, so the rule of which
+// tasks merge keeps its one owner and the generated merger and retro slots a run leaves behind,
+// which are no task of the plan, mark nothing. A task that merges nothing owes no delivery, and a
+// started task whose pull request is not open yet still owes the merge its plan holds.
+//
+// close_disposition is the mark Dispatch recorded of a done issue's close at its current close
+// sequence, the newest issue.closed event of the issue at or before its last_seq: verified,
+// ordinary or cancelled, raw, so a close that carries no mark — one from before Dispatch recorded
+// one — is told from a close it recorded ordinary. The mark of an issue that is not done belongs
+// to a close a reopen undid, and this answers none. issue_unmet_blockers holds what each means
+// for a waiter.
 func IssueBlockerDeliveryJoin(target string) string {
 	return ` left join lateral (
 			select count(*) filter (where not delivery_pull.intermediate) as integrations,
 			       count(*) filter (where delivery_pull.qualified) as qualified,
-			       (select count(*) from workflow_task_slots delivery_slot
-			         where delivery_slot.issue_key = ` + target + `.key and delivery_slot.closed_at is null
-			           and not delivery_slot.cancelled and delivery_slot.attempt is null
-			           and delivery_slot.task_key in (
-			             select coalesce(nullif(delivery_task->>'block_id', ''), 'default/' || (delivery_task->>'id'))
-			             from (
-			               select delivery_plan_node.attributes as plan
-			                 from workflow_tuples delivery_plan_link
-			                 join workflow_nodes delivery_plan_node
-			                   on delivery_plan_node.kind = delivery_plan_link.from_kind
-			                  and delivery_plan_node.id = delivery_plan_link.from_id
-			                where delivery_plan_link.to_kind = 'issue' and delivery_plan_link.to_id = ` + target + `.key
-			                  and delivery_plan_link.kind = 'part_of' and delivery_plan_link.from_kind = 'plan'
-			                  and delivery_plan_link.asserted
-			                order by (delivery_plan_node.attributes->>'generation')::bigint desc nulls last,
-			                         delivery_plan_node.made_at desc, delivery_plan_node.id desc
-			                limit 1
-			             ) delivery_plan,
-			             lateral jsonb_array_elements(coalesce(delivery_plan.plan->'tasks', '[]'::jsonb)) delivery_task
-			           )) as owed
+			       greatest((select count(*) from workflow_task_slots delivery_slot
+			                  where delivery_slot.issue_key = ` + target + `.key
+			                    and delivery_slot.merges and not delivery_slot.cancelled)
+			                - count(*) filter (where delivery_pull.qualified), 0) as owed,
+			       (select delivery_close.payload #>> '{close,disposition}'
+			          from events delivery_close
+			         where ` + target + `.status = 'done' and delivery_close.issue_key = ` + target + `.key
+			           and delivery_close.type = 'issue.closed'
+			           and delivery_close.seq <= ` + target + `.last_seq
+			         order by delivery_close.seq desc limit 1) as close_disposition
 			  from (
 			    select delivery_head.attribution_complete and delivery_head.state = 'merged'
 			             and delivery_head.merge_commit_sha <> ''

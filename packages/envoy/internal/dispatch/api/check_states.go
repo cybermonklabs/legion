@@ -71,6 +71,11 @@ type checkStatesSettler struct {
 	refused           refusedIssues
 }
 
+func readReviewCIEvidence(ctx context.Context, q store.Queryer, repo, head string) (workflowstore.ReviewCIEvidence, error) {
+	held, err := cievents.Read(ctx, q, repo, head)
+	return workflowstore.ReviewCIEvidence{Known: held.Known, Runs: held.Runs, Statuses: held.Statuses}, err
+}
+
 type refusedIssues struct {
 	mu     sync.Mutex
 	issues map[string]bool
@@ -1177,7 +1182,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			if err != nil {
 				return nil, err
 			}
-			reviews, err := workflow.SettleReviewChecks(ctx, tx)
+			reviews, err := workflow.SettleReviewChecks(ctx, tx, readReviewCIEvidence)
 			if err != nil {
 				return nil, err
 			}

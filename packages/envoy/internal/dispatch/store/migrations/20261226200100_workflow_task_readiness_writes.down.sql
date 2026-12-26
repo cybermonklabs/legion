@@ -1,2 +1,0 @@
-drop trigger owe_workflow_task_readiness_write on pull_request_window_facts;
-drop function owe_workflow_task_readiness_write();

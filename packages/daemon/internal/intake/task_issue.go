@@ -157,33 +157,57 @@ func ReadTaskChildClose(ctx context.Context, read taskIssueEventReader, snapshot
 	if !close.Matches(local, result) {
 		return nil, nil
 	}
-	raw, found, err := read(ctx, snapshot.Issue, source.EventID)
-	if err != nil {
+	observed, err := ReadVerifiedTaskChildClosure(ctx, read, snapshot)
+	if err != nil || observed.Event == 0 {
 		return nil, err
 	}
-	if !found {
-		return nil, fmt.Errorf("Dispatch status event %d of %s is unavailable", source.EventID, snapshot.Issue)
-	}
-	var event dispatchEvent
-	if err := json.Unmarshal(raw, &event); err != nil {
-		return nil, fmt.Errorf("decode Dispatch status event %d: %w", source.EventID, err)
-	}
-	if event.ID != source.EventID || event.IssueKey != snapshot.Issue || event.Seq != source.Sequence {
-		return nil, fmt.Errorf("Dispatch status event %d does not match the current workflow of %s", source.EventID, snapshot.Issue)
-	}
-	if event.Type != "issue.closed" || event.Actor.Kind == "" || event.Actor.ID == "" ||
-		event.Actor.Kind != source.Actor.Kind || event.Actor.ID != source.Actor.ID || !event.CreatedAt.Equal(source.At) {
-		return nil, nil
-	}
-	fact, err := taskCloseFactOf(event)
-	if err != nil {
-		return nil, err
-	}
-	closed := fact.(DispatchIssue)
-	if closed.VerifiedCloseAt == nil || closed.Parent != parent.Issue || result.RecordedAt.Before(*closed.VerifiedCloseAt) {
+	closed := observed.Fact.(DispatchIssue)
+	if result.RecordedAt.Before(*closed.VerifiedCloseAt) {
 		return nil, nil
 	}
 	return close, nil
+}
+
+// ReadVerifiedTaskChildClosure verifies the event that established the current child status.
+func ReadVerifiedTaskChildClosure(ctx context.Context, read taskIssueEventReader, snapshot dispatch.WorkflowSnapshot) (TaskCloseObservation, error) {
+	parent := snapshot.Parent
+	if snapshot.Open || snapshot.Status != record.DoneStatus || parent == nil || parent.TaskKey == "" ||
+		parent.Issue == snapshot.Issue || !claim.KeyOfProject(snapshot.Project, parent.Issue) || snapshot.People == nil {
+		return TaskCloseObservation{}, nil
+	}
+	status := snapshot.People.Status
+	source := status.Changed
+	if status.Value != record.DoneStatus || status.IssueRevision != snapshot.Revision || source == nil ||
+		source.EventID <= 0 || source.Sequence <= 0 || source.Sequence > snapshot.Revision {
+		return TaskCloseObservation{}, nil
+	}
+	raw, found, err := read(ctx, snapshot.Issue, source.EventID)
+	if err != nil {
+		return TaskCloseObservation{}, err
+	}
+	if !found {
+		return TaskCloseObservation{}, fmt.Errorf("Dispatch status event %d of %s is unavailable", source.EventID, snapshot.Issue)
+	}
+	var event dispatchEvent
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return TaskCloseObservation{}, fmt.Errorf("decode Dispatch status event %d: %w", source.EventID, err)
+	}
+	if event.ID != source.EventID || event.IssueKey != snapshot.Issue || event.Seq != source.Sequence {
+		return TaskCloseObservation{}, fmt.Errorf("Dispatch status event %d does not match the current workflow of %s", source.EventID, snapshot.Issue)
+	}
+	if event.Type != "issue.closed" || event.Actor.Kind == "" || event.Actor.ID == "" ||
+		event.Actor.Kind != source.Actor.Kind || event.Actor.ID != source.Actor.ID || !event.CreatedAt.Equal(source.At) {
+		return TaskCloseObservation{}, nil
+	}
+	fact, err := taskCloseFactOf(event)
+	if err != nil {
+		return TaskCloseObservation{}, err
+	}
+	closed, ok := fact.(DispatchIssue)
+	if !ok || closed.VerifiedCloseAt == nil || closed.Parent != parent.Issue {
+		return TaskCloseObservation{}, nil
+	}
+	return TaskCloseObservation{Event: event.ID, Fact: closed}, nil
 }
 
 // Matches checks that the proof still names this result and this local child.

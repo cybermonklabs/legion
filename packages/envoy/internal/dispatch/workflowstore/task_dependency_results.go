@@ -519,7 +519,7 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 		result.Repository, result.Revision = strings.ToLower(pull.Repository), pull.Merge
 		return result, nil
 	}
-	if !attempt.PassStands && !attempt.Delivered {
+	if !attempt.PassStands && !attempt.Delivered || !workflow.reviewReadyForSuccessor(attempt) {
 		return nil, nil
 	}
 	if !attempt.Delivered {

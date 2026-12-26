@@ -214,7 +214,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		pull != nil && (pull.State != "open" || !pull.holdsReport(source.Report)) {
 		return nil, false
 	}
-	if pull != nil && w.NeedsJoinedCarry(source, pull) {
+	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
 		return nil, false
 	}
 	included, checks := mergePlanTasks(w.Plan, *task)

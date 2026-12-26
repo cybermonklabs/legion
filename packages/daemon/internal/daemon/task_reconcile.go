@@ -187,6 +187,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
+		if !snapshot.Open && snapshot.Status == record.DoneStatus && snapshot.Parent != nil && !snapshot.PositionalPlan() {
+			if err := q.recoverVerifiedTaskChildClose(ctx, snapshot); err != nil {
+				return err
+			}
+		}
 		switch {
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
@@ -434,6 +439,27 @@ func (q *taskIssueQueue) outsideOfTeam(team string) []string {
 		sources = append(sources, source)
 	}
 	return sources
+}
+
+func (q *taskIssueQueue) recoverVerifiedTaskChildClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if snapshot.People == nil || snapshot.People.Status.Changed == nil || snapshot.Parent.TaskKey == "" {
+		return nil
+	}
+	local, err := store.ReadOnly(ctx, q.work.pool, "read the child before recovering its verified close", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return q.work.records.Issue(ctx, tx, snapshot.Issue)
+	})
+	if err != nil || local == nil {
+		return err
+	}
+	if local.Project != snapshot.Project || local.Parent == nil || *local.Parent != snapshot.Parent.Issue ||
+		local.Outdates(record.EventSeq, snapshot.People.Status.Changed.Sequence) {
+		return nil
+	}
+	closed, err := intake.ReadVerifiedTaskChildClosure(ctx, q.work.dispatch.IssueEvent, snapshot)
+	if err != nil || closed.Event == 0 {
+		return err
+	}
+	return q.applyTaskCloseFact(ctx, snapshot, closed.Event, closed.Fact)
 }
 
 func (q *taskIssueQueue) applyTaskCloseObservation(ctx context.Context, hint intake.IssueHint, snapshot dispatch.WorkflowSnapshot) error {

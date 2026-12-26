@@ -2405,6 +2405,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     issue: "CORE-1",
     reason: "The run was against the wrong commit.",
   }),
+  "result.superseded": event("result.superseded", {
+    result_id: "result-2",
+    supersedes: "result-1",
+    check_block_id: "k1",
+    commit_sha: "1111111111111111111111111111111111111111",
+  }),
   "issue.pull_request_attribution_changed": event("issue.pull_request_attribution_changed", {
     repo: "acme/widgets",
     number: 42,
@@ -2497,6 +2503,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 
 test.each(

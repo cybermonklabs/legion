@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -271,13 +270,13 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 		if pull.GitHubReadiness == nil {
 			continue
 		}
-		if pull.Head != head {
+		if !pull.holdsReport(a.Report) {
 			return false
 		}
 		if pull.State == "merged" && pull.Protected && pull.Merge != "" {
 			continue
 		}
-		if pull.State != "open" || pull.GitHubReadiness.Head != head || pull.GitHubReadiness.State != report.GitHubReadinessYes {
+		if pull.State != "open" || pull.GitHubReadiness.Head != pull.Head || pull.GitHubReadiness.State != report.GitHubReadinessYes {
 			return false
 		}
 	}
@@ -292,18 +291,26 @@ type ReviewCheckReadiness struct {
 	Checks     []string `json:"checks,omitempty"`
 }
 
+type ReviewCIEvidence struct {
+	Known    bool
+	Runs     []cievidence.CheckRun
+	Statuses []cievidence.Status
+}
+
+type ReviewCIEvidenceReader func(context.Context, store.Queryer, string, string) (ReviewCIEvidence, error)
+
 func reviewChecksHold(reads []ReviewCheckReadiness) bool {
 	return slices.ContainsFunc(reads, func(read ReviewCheckReadiness) bool {
 		return read.Reason == "checks_pending" || read.Reason == "checks_unread" || read.Reason == "pull_not_current"
 	})
 }
 
-func (w *TaskWorkflow) ReviewChecksPending(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string) (bool, error) {
-	reads, err := w.readReviewChecks(ctx, q, a, placement, head)
+func (w *TaskWorkflow) ReviewChecksPending(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, evidence ReviewCIEvidenceReader) (bool, error) {
+	reads, err := w.readReviewChecks(ctx, q, a, placement, head, evidence)
 	return reviewChecksHold(reads), err
 }
 
-func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer) error {
+func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer, evidence ReviewCIEvidenceReader) error {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		launch := a.LatestLaunch()
@@ -312,7 +319,7 @@ func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer)
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) {
 			continue
 		}
-		read, err := w.readReviewChecks(ctx, q, a, launch.Placement, a.Report.Commit)
+		read, err := w.readReviewChecks(ctx, q, a, launch.Placement, a.Report.Commit, evidence)
 		if err != nil {
 			return err
 		}
@@ -321,7 +328,7 @@ func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer)
 	return nil
 }
 
-func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string) ([]ReviewCheckReadiness, error) {
+func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, evidence ReviewCIEvidenceReader) ([]ReviewCheckReadiness, error) {
 	if head == "" || head != placement.Revision || !a.Definition.ReviewsWork() {
 		return nil, nil
 	}
@@ -336,7 +343,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 		case pull.Head != head || pull.State == "closed":
 			read.Reason = "pull_not_current"
 		case pull.State == "open" || pull.State == "merged":
-			held, err := cievents.Read(ctx, q, pull.Repository, head)
+			held, err := evidence(ctx, q, pull.Repository, head)
 			if err != nil {
 				return nil, err
 			}
@@ -352,7 +359,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 	return reads, nil
 }
 
-func reviewCheckReason(held cievents.Head) (string, []string) {
+func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
 	if !held.Known {
 		return "checks_unread", nil
 	}
@@ -378,6 +385,15 @@ func reviewCheckReason(held cievents.Head) (string, []string) {
 		}
 		pending = append(pending, run.Name)
 	}
+	for _, status := range held.Statuses {
+		if status.State == cievidence.StatePending {
+			if checknames.DispatchWritten(status.Context) {
+				mergeChecks = append(mergeChecks, status.Context)
+			} else {
+				pending = append(pending, status.Context)
+			}
+		}
+	}
 	if len(pending) > 0 {
 		slices.Sort(pending)
 		return "checks_pending", slices.Compact(pending)
@@ -389,7 +405,7 @@ func reviewCheckReason(held cievents.Head) (string, []string) {
 	return "checks_complete", nil
 }
 
-func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx) ([]string, error) {
+func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, evidence ReviewCIEvidenceReader) ([]string, error) {
 	var changed []string
 	if !w.Open {
 		return changed, nil
@@ -403,7 +419,7 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx) ([]str
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) || !w.InputsCurrent(a) {
 			continue
 		}
-		pending, err := w.ReviewChecksPending(ctx, tx, a, launch.Placement, a.Report.Commit)
+		pending, err := w.ReviewChecksPending(ctx, tx, a, launch.Placement, a.Report.Commit, evidence)
 		if err != nil {
 			return nil, err
 		}

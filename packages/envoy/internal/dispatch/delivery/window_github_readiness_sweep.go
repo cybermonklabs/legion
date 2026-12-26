@@ -26,7 +26,7 @@ const (
 	windowReadinessCheckBatch    = 20
 )
 
-const windowReadinessIdentity = `number state headRefOid baseRefName isDraft mergeable reviewDecision stack{number baseRefName}`
+const windowReadinessIdentity = `number state headRefOid baseRefName isDraft mergeable reviewDecision reviewRequests{totalCount} stack{number baseRefName}`
 
 const windowReadinessSubjectSelection = windowReadinessIdentity +
 	` baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
@@ -194,7 +194,7 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review := windowReviewDecision(p.ReviewDecision)
 	return p.State == "OPEN" && !p.Draft && p.Mergeable != "CONFLICTING" &&
-		(review == "APPROVED" || review == "NONE") && repo.trunk != "" && windowReadinessRulesRef(p) == repo.trunk
+		(review == "APPROVED" || review == "NONE") && windowReadinessRulesRef(p) != ""
 }
 
 type windowReadinessSubject struct {
@@ -203,18 +203,12 @@ type windowReadinessSubject struct {
 }
 
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, cost *windowPassCost) error {
-	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
-	if err != nil {
-		return err
-	}
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}
 	var declared, fields strings.Builder
 	for i, number := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
-		selection := windowReadinessIdentity + windowReadinessSelection
-		if len(reviewFences[number].requests) != 0 {
-			selection += ` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
-		}
+		selection := windowReadinessIdentity + windowReadinessSelection +
+			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
 		vars["n"+strconv.Itoa(i)] = number
 	}
@@ -263,6 +257,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
 				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
 				if !p.ReviewsUnread {
+					observation.HeadApprovals = currentHeadApprovals(p)
 					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 				}
 			}
@@ -283,6 +278,22 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 	}
 	return incomplete
+}
+
+func currentHeadApprovals(p windowGitHubPull) int {
+	approvals := make(map[string]bool)
+	for _, review := range p.Reviews.Nodes {
+		if review.State != "APPROVED" {
+			continue
+		}
+		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
+			return 0
+		}
+		if review.Commit.OID == p.Head {
+			approvals[strings.ToLower(review.Author.Login)] = true
+		}
+	}
+	return len(approvals)
 }
 
 func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
@@ -387,6 +398,17 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	covered := repo.covered(p, o)
 	if fence != nil {
 		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
+	}
+	if o != nil && o.BaseRef != "" && o.Base != "" {
+		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
+		if err != nil {
+			return false, err
+		}
+		if moved {
+			if err := oweWindowTaskReadiness(ctx, tx, repo.full, 0, o.BaseRef); err != nil {
+				return false, err
+			}
+		}
 	}
 	var checksUnchanged bool
 	checkedHead := checkHead
