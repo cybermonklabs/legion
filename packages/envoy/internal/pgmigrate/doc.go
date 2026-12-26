@@ -272,12 +272,16 @@
 // subqueries and PL/pgSQL variable INTO do not become creations. Calls exclude placeholders only
 // in object-name slots proved by statement classification, not by a preceding keyword. Referenced
 // tables remain structured targets of CREATE TABLE and ALTER TABLE column or constraint additions.
-// The generated oracle compares these readings directly with PostgreSQL's parsed targets and calls.
+// Clause recognition distinguishes qualified identifiers, aliases and nested expressions from
+// syntax keywords. Partial expression classification preserves mandatory relation, schema and
+// partition facts; an unread mandatory fact makes the statement Unclassified at every table size.
+// The generated oracle compares mandatory facts even where size classification remains partial.
 // [Overloads.Read] keeps deterministic top-level replacement semantics. [FunctionDefinitions] owns
-// possible executable-body candidates and replaces them only while argument-type bindings are
-// unchanged; dormant declarations contribute none until called. [FunctionBodies.FollowedRetainedCalls]
-// exposes roots a trigger registration retains, allowing the guard to refresh their future effects
-// after later definitions in the run.
+// possible executable-body candidates and type-name moves as an unordered set for each executing
+// piece. A later deterministic definition replaces a candidate only while its argument-type
+// bindings are unchanged; dormant declarations contribute none until called.
+// [FunctionBodies.FollowedRetainedCalls] exposes roots a trigger registration retains, allowing
+// the guard to refresh their future effects after later definitions in the run.
 // [Touches] keeps storage effects separate from changes of relation identity, kind or topology, so
 // touching an ordinary parent's storage does not make its next index build touch descendants.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,

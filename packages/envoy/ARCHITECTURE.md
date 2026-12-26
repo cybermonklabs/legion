@@ -47,6 +47,9 @@ The three share one module, which pins their dependency versions, and one image;
   Every build's overdue check reports an index any build declared (`index_build_declarations`), so a roll back to an earlier build still reports an index only a later build declared.
   The runner's guard measures the relation PostgreSQL resolves for each statement it judges by size right before that statement, and reads that statement's facts from the catalog there; text only classifies statements.
   Its preflight compares possible earlier effects with each measurement's dependencies, keeping relation-only effects apart from partition and inheritance reach, so unrelated statements do not postpone a refusal until earlier migrations have committed.
+  Mandatory confinement and topology facts are complete even when expression classification is partial; a missing mandatory fact refuses the statement at any size.
+  Possible function definitions and type-name moves within one executing piece are unordered, since source order does not establish branch or loop execution order.
+  Database-backed later-index trials resolve named bodies from their own applied catalog, retaining entry definitions only for calls within the same uncertain piece; offline release ordering remains text-only.
   A seeded test template restores its dump only where the migration's structured statements require no state outside its transfer contract.
   Its sidecar preserves original index-attribute names and types with their ordered index and partition-parent structure; the consumer validates that structure and uses supported, collision-safe index-column renames after restore.
   Missing or mismatched metadata fails closed; only a validated topology that cannot support faithful renames uses database-local cached replay.

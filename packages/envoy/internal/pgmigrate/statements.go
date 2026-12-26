@@ -687,14 +687,17 @@ func (b *FunctionBodies) FollowCalls(calls []RelationName, define func(RelationN
 	return followed, err
 }
 
-// FollowExecutedCalls follows calls through b without entering dormant declarations. A trigger
-// registration's future effects are included with Retained set, not as immediate execution.
+// FollowExecutedCalls follows calls through b without entering dormant declarations. Each reached
+// body's possible definitions and type-name moves form one unordered ReadPossible unit. A trigger
+// registration's future effects are included with Retained set; its definitions cannot affect
+// immediate calls.
 func (b *FunctionBodies) FollowExecutedCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
 	followed, _, err := b.follow(calls, define, followExecuted)
 	return followed, err
 }
 
-// FollowRetainedCalls follows the possible future effects of registered trigger functions.
+// FollowRetainedCalls follows the possible future effects of registered trigger functions,
+// applying the same unordered execution-unit contract as FollowExecutedCalls.
 func (b *FunctionBodies) FollowRetainedCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
 	followed, _, err := b.follow(calls, define, followRetained)
 	return followed, err
@@ -729,9 +732,13 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 	read := map[visit]bool{}
 	seenCalls := map[callVisit]bool{}
 	var allCalls []callVisit
-	var local FunctionDefinitions
-	resolve := func(call RelationName) []CreateFunction {
-		return local.define(call, define(call))
+	var local, retained FunctionDefinitions
+	resolve := func(call RelationName, current followMode) []CreateFunction {
+		found := local.define(call, define(call))
+		if current == followRetained {
+			found = retained.define(call, found)
+		}
+		return found
 	}
 	var follow func([]RelationName, followMode) error
 	follow = func(calls []RelationName, current followMode) error {
@@ -744,7 +751,7 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 				seenCalls[key] = true
 				allCalls = append(allCalls, key)
 			}
-			for _, f := range resolve(call) {
+			for _, f := range resolve(call, current) {
 				identity := visit{function: f, mode: current}
 				if read[identity] {
 					continue
@@ -754,13 +761,23 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 				if reading.err != nil {
 					return fmt.Errorf("read the body of %s(%s): %w", f.Name.String(), f.Args, reading.err)
 				}
-				for i, st := range reading.statements {
-					if !reading.dormant[i] {
-						if mode == followAll {
-							local.Read(st)
-						} else {
-							local.ReadPossible(st)
+				if mode != followAll {
+					candidates := func(yield func(Statement) bool) {
+						for i, st := range reading.statements {
+							if !reading.dormant[i] && !yield(st) {
+								return
+							}
 						}
+					}
+					if current == followRetained {
+						retained.readPossible(candidates, 0)
+					} else {
+						local.readPossible(candidates, 0)
+					}
+				}
+				for i, st := range reading.statements {
+					if !reading.dormant[i] && mode == followAll {
+						local.Read(st)
 					}
 					if current != followAll && reading.dormant[i] {
 						continue
@@ -791,16 +808,16 @@ func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) 
 	if err := follow(calls, mode); err != nil {
 		return nil, nil, err
 	}
-	if mode != followAll && len(local.possible) != 0 {
+	if mode != followAll && len(local.possible)+len(retained.possible) != 0 {
 		for {
-			before := len(local.possible)
+			before := len(local.possible) + len(retained.possible)
 			for i := range allCalls {
 				call := allCalls[i]
 				if err := follow([]RelationName{call.name}, call.mode); err != nil {
 					return nil, nil, err
 				}
 			}
-			if len(local.possible) == before {
+			if len(local.possible)+len(retained.possible) == before {
 				break
 			}
 		}
@@ -828,11 +845,11 @@ func (n RelationName) String() string {
 	return n.Name
 }
 
-// DefinedBelow is the define of the text callers (store's later-migrations rule): for a called
-// name, what Overloads gives once it has read each statement of each migration of set below
-// version, in version order. The guard's define reads the catalog and the run's pending text
-// instead. A migration whose text the reader refuses defines nothing here: Postgres refuses that
-// text too, so no database holds what it defines.
+// DefinedBelow is the define of offline text callers, including store's ReleaseOrderRefusals: for
+// a called name, what Overloads gives once it has read each statement of each migration of set below
+// version, in version order. Database-backed checks read catalog definitions instead. A migration
+// whose text the reader refuses defines nothing here: Postgres refuses that text too, so no
+// database holds what it defines.
 func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunction {
 	ordered := slices.Clone(set)
 	slices.SortStableFunc(ordered, func(a, b Migration) int { return a.Version - b.Version })

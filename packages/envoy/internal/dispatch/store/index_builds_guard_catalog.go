@@ -89,13 +89,6 @@ func (o *overloads) read(st pgmigrate.Statement) {
 	o.all.Read(st)
 }
 
-func (o *overloads) readPossible(st pgmigrate.Statement) bool {
-	if f, ok := st.(pgmigrate.CreateFunction); ok && !inPublic(f.Name) {
-		return false
-	}
-	return o.all.ReadPossible(st)
-}
-
 func (o *overloads) define(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
 	if !inPublic(call) {
 		return nil
@@ -245,8 +238,12 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 			p := pieceRead{text: piece.Text, placed: piece.Placed, err: piece.Err}
 			if piece.Err == nil {
 				changed := false
+				var candidates []pgmigrate.Statement
 				candidate := func(st pgmigrate.Statement) {
-					changed = overloads.readPossible(st) || changed
+					if f, ok := st.(pgmigrate.CreateFunction); ok && !inPublic(f.Name) {
+						return
+					}
+					candidates = append(candidates, st)
 				}
 				for _, placed := range piece.Placed {
 					if placed.Function {
@@ -261,13 +258,22 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 					}
 					overloads.read(placed.Statement)
 				}
+				var possible pgmigrate.FunctionDefinitions
+				possible.ReadPossible(candidates...)
+				pieceDefine := func(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
+					if !inPublic(call) {
+						return nil
+					}
+					return possible.Define(call, define(call)...)
+				}
 				var executedErr, rootsErr, retainedErr error
-				p.executed, executedErr = bodies.FollowExecutedCalls(piece.ExecutedCalls, define)
+				p.executed, executedErr = bodies.FollowExecutedCalls(piece.ExecutedCalls, pieceDefine)
 				for _, followed := range p.executed {
 					if !followed.Retained {
 						candidate(followed.Statement)
 					}
 				}
+				changed = overloads.all.ReadPossible(candidates...) || changed
 				roots, rootsErr := bodies.FollowedRetainedCalls(piece.ExecutedCalls, define)
 				var unknown []pgmigrate.RelationName
 				for _, root := range slices.Concat(roots, piece.RetainedCalls) {

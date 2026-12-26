@@ -274,7 +274,6 @@ type laterCheck struct {
 	added                 func(version int) bool
 	retired, noLongerOwed []string
 	builds                []*markedBuild
-	calls                 *callLookup
 	keys                  map[*markedBuild]indexKey
 	declared              map[*markedBuild]declared
 	made                  madeKeys
@@ -296,7 +295,7 @@ type declared struct {
 
 func newLaterCheck(set []pgmigrate.Migration, added func(version int) bool, retired, noLongerOwed []string, made map[uint32]string) *laterCheck {
 	ordered := inVersionOrder(set)
-	return &laterCheck{set: ordered, added: added, retired: retired, noLongerOwed: noLongerOwed, builds: markedBuildsOf(ordered), calls: newCallLookup(ordered),
+	return &laterCheck{set: ordered, added: added, retired: retired, noLongerOwed: noLongerOwed, builds: markedBuildsOf(ordered),
 		keys: map[*markedBuild]indexKey{}, declared: map[*markedBuild]declared{}, made: madeKeys{made: maps.Clone(made), started: true}, failed: map[*markedBuild]bool{}}
 }
 
@@ -537,6 +536,60 @@ func (c *laterCheck) trial(ctx context.Context, conn laterConn, migration pgmigr
 	if err := trial.QueryRow(ctx, `select array(select oid from pg_constraint)`, pgx.QueryExecModeSimpleProtocol).Scan(&before); err != nil {
 		return fmt.Errorf("read the constraints before the trial of %s's statement %d: %w", migration.Name, piece, err)
 	}
+	reading, err := pgmigrate.ReadPieces(p.text)
+	if err != nil {
+		return fmt.Errorf("read the trial of %s's statement %d: %w", migration.Name, piece, err)
+	}
+	var candidates []pgmigrate.Statement
+	for _, part := range reading.Pieces {
+		for _, placed := range part.Placed {
+			if !placed.Function && (placed.InBody || placed.Template) {
+				candidates = append(candidates, placed.Statement)
+			}
+		}
+	}
+	var possible, entry pgmigrate.FunctionDefinitions
+	possible.ReadPossible(candidates...)
+	var failed error
+	readEntry := catalogDefine(ctx, trial, &failed)
+	entryDefine := func(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
+		found := readEntry(call)
+		for _, f := range found {
+			entry.Read(f)
+		}
+		return possible.Define(call, found...)
+	}
+	var bodies pgmigrate.FunctionBodies
+	for _, part := range reading.Pieces {
+		followed, _ := bodies.FollowExecutedCalls(part.ExecutedCalls, entryDefine)
+		if failed != nil {
+			return failed
+		}
+		for _, st := range followed {
+			if !st.Retained {
+				candidates = append(candidates, st.Statement)
+			}
+		}
+	}
+	possible = pgmigrate.FunctionDefinitions{}
+	possible.ReadPossible(candidates...)
+	for _, part := range reading.Pieces {
+		followed, _ := bodies.FollowExecutedCalls(part.ExecutedCalls, entryDefine)
+		if failed != nil {
+			return failed
+		}
+		for _, st := range followed {
+			if !st.Retained {
+				candidates = append(candidates, st.Statement)
+			}
+		}
+		_, _ = bodies.FollowRetainedCalls(part.RetainedCalls, entryDefine)
+		if failed != nil {
+			return failed
+		}
+	}
+	possible = pgmigrate.FunctionDefinitions{}
+	possible.ReadPossible(candidates...)
 	statement, err := trial.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the trial of %s's statement %d: %w", migration.Name, piece, err)
@@ -552,8 +605,18 @@ func (c *laterCheck) trial(ctx context.Context, conn laterConn, migration pgmigr
 	for i, st := range p.statements {
 		statements[i] = st.statement
 	}
-	followed, _ := c.calls.follow(p.calls, migration.Version)
-	for _, st := range slices.Concat(statements, followed) {
+	postDefine := catalogDefine(ctx, trial, &failed)
+	define := func(call pgmigrate.RelationName) []pgmigrate.CreateFunction {
+		return possible.Define(call, entry.Define(call, postDefine(call)...)...)
+	}
+	followed, _ := bodies.FollowCalls(p.calls, define)
+	if failed != nil {
+		return failed
+	}
+	for _, st := range followed {
+		statements = append(statements, st.Statement)
+	}
+	for _, st := range statements {
 		dml, ok := st.(pgmigrate.DML)
 		if !ok {
 			continue

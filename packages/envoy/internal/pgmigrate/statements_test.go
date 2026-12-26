@@ -371,6 +371,51 @@ func TestReadStatementsKeepsTypeNamesApartFromTypeSyntax(t *testing.T) {
 	}
 }
 
+func TestSameReadingsKeepsMandatoryPartialFacts(t *testing.T) {
+	table := RelationName{Name: "ib_child"}
+	parent := RelationName{Name: "ib_parent"}
+	other := RelationName{Schema: "ib_other", Name: "ib_parent"}
+	unknown := RelationName{Name: "ib_parent", Placeholder: "%I", SchemaPlaceholder: "%I"}
+	for _, row := range []struct {
+		name      string
+		got, want Statement
+		equal     bool
+	}{
+		{"creation_target", CreateTable{Table: table, partial: "expression"}, CreateTable{Table: parent}, false},
+		{"creation_qualifier", CreateTable{Table: parent, partial: "expression"}, CreateTable{Table: other}, false},
+		{"creation_schema_placeholder", CreateTable{Table: RelationName{Name: "ib_parent", Placeholder: "%I"}, partial: "expression"}, CreateTable{Table: unknown}, false},
+		{"temporary_creation", CreateTable{Table: table, partial: "expression"}, CreateTable{Table: table, Temporary: true}, false},
+		{"partitioned_creation", CreateTable{Table: table, partial: "expression"}, CreateTable{Table: table, Partitioned: true}, false},
+		{"partition_parent", CreateTable{Table: table, partial: "expression"}, CreateTable{Table: table, PartitionOf: parent}, false},
+		{"partition_parent_qualifier", CreateTable{Table: table, PartitionOf: parent, partial: "expression"}, CreateTable{Table: table, PartitionOf: other}, false},
+		{"inheritance_parent", CreateTable{Table: table, Inherits: []RelationName{parent}, partial: "expression"}, CreateTable{Table: table, Inherits: []RelationName{parent, other}}, false},
+		{"creation_reference", CreateTable{Table: table, partial: "expression"}, CreateTable{Table: table, References: []RelationName{other}}, false},
+		{"column_reference", AddColumn{Table: table, Column: AddedColumn{Name: "d"}, partial: "default"}, AddColumn{Table: table, Column: AddedColumn{Name: "d"}, References: []RelationName{other}}, false},
+		{"column_reference_qualifier", AddColumn{Table: table, References: []RelationName{parent}, partial: "default"}, AddColumn{Table: table, References: []RelationName{other}}, false},
+		{"column_reference_schema_placeholder", AddColumn{Table: table, References: []RelationName{{Name: "ib_parent", Placeholder: "%I"}}, partial: "default"}, AddColumn{Table: table, References: []RelationName{unknown}}, false},
+		{"column_later_reference", AddColumn{Table: table, References: []RelationName{parent}, partial: "default"}, AddColumn{Table: table, References: []RelationName{parent, other}}, false},
+		{"column_table", AddColumn{Table: table, partial: "default"}, AddColumn{Table: other}, false},
+		{"column_name", AddColumn{Table: table, Column: AddedColumn{Name: "d"}, partial: "default"}, AddColumn{Table: table, Column: AddedColumn{Name: "v"}}, false},
+		{"constraint_reference", TableStatement{Kind: TableSafeAlter, Table: table, partial: "constraint"}, TableStatement{Kind: TableSafeAlter, Table: table, References: []RelationName{other}}, false},
+		{"attach_parent", AttachPartition{Table: parent, Partition: table, partial: "bound"}, AttachPartition{Table: other, Partition: table}, false},
+		{"attach_child", AttachPartition{Table: parent, Partition: table, partial: "bound"}, AttachPartition{Table: parent, Partition: other}, false},
+		{"index_table", IndexBuildStatement{Table: table, Index: parent, partial: "expression"}, IndexBuildStatement{Table: other, Index: parent}, false},
+		{"index_name", IndexBuildStatement{Table: table, Index: parent, partial: "expression"}, IndexBuildStatement{Table: table, Index: other}, false},
+		{"type_change_table", AlterColumnType{Table: table, Column: "d", partial: "expression"}, AlterColumnType{Table: other, Column: "d"}, false},
+		{"complete_column_default", AddColumn{Table: table, Column: AddedColumn{Name: "d"}}, AddColumn{Table: table, Column: AddedColumn{Name: "d", DefaultCalls: []RelationName{{Name: "ib_default"}}}}, false},
+		{"partial_creation_same_facts", CreateTable{Table: table, PartitionOf: parent, References: []RelationName{other}, partial: "expression"}, CreateTable{Table: table, PartitionOf: parent, References: []RelationName{other}}, true},
+		{"partial_column_size_only", AddColumn{Table: table, Column: AddedColumn{Name: "d"}, References: []RelationName{parent}, partial: "default"}, AddColumn{Table: table, Column: AddedColumn{Name: "d", Type: "date", TypeSchema: "pg_catalog", Catalog: true, DefaultCalls: []RelationName{{Name: "ib_default"}}}, References: []RelationName{parent}}, true},
+		{"partial_type_size_only", AlterColumnType{Table: table, Column: "d", partial: "expression"}, AlterColumnType{Table: table, Column: "d", Type: "text", TypeSchema: "pg_catalog", Using: true}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			err := sameReadings([]Statement{row.got}, []Statement{row.want}, nil, false)
+			if (err == nil) != row.equal {
+				t.Fatalf("sameReadings(%#v, %#v) = %v; want equal: %v", row.got, row.want, err, row.equal)
+			}
+		})
+	}
+}
+
 func TestReadStatementsReadsBodies(t *testing.T) {
 	t.Parallel()
 	tbl := RelationName{Name: "t"}
@@ -514,7 +559,8 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{sql: inDo(`begin execute format('create index "x" on %I (c)', 't'); end`), want: dynamic},
 		{sql: inDo("begin execute format('select %I()', 'f'); end"), want: dynamic},
 		{sql: inDo("begin execute format('select %L, %L', 'a', 'b'); end"), want: []Statement{DML{}}},
-		{sql: inDo("begin execute format('insert into %I.%I (a) values (1)', 's', 't'); end"), want: []Statement{DML{Writes: []RelationName{{Placeholder: "%I"}}}}},
+		{sql: inDo("begin execute format('insert into %I.%I (a) values (1)', 's', 't'); end"), want: []Statement{DML{Writes: []RelationName{{Placeholder: "%I", SchemaPlaceholder: "%I"}}}}},
+		{sql: inDo("begin execute format('insert into %I.ib_child (a) values (1)', 's'); end"), want: []Statement{DML{Writes: []RelationName{{Name: "ib_child", Placeholder: "%I", SchemaPlaceholder: "%I"}}}}},
 		{sql: inDo(`begin perform E'a\'b', substring('v12' from '(\\d+)'); end`), want: []Statement{DML{}}},
 		{sql: "set local standard_conforming_strings = off;\n" + inDo(`begin perform 'a\'' ; alter table t add constraint j unique (c); --'; end`),
 			want: []Statement{NoTable{}, DynamicSQL{}}, readerOnly: true},

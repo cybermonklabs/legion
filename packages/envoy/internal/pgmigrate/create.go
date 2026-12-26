@@ -134,118 +134,174 @@ func (s *stmt) createTable(i int, temporary bool) {
 	if ifNotExists {
 		i += 3
 	}
-	table := s.object(i)
+	table := s.relationObject(i)
 	if !table.ok {
 		s.unclassified()
 		return
 	}
 	st := CreateTable{Table: table.name, IfNotExists: ifNotExists, Temporary: temporary || table.name.Schema == "pg_temp"}
-	if as := s.find(table.to, "as"); as >= 0 {
-		if st.partial = s.tableQuery(as + 1); st.partial == "" {
-			s.withWrites(s.readQuery(as+1, len(s.toks)))
-		}
-		s.emit(st, s.all(), table.span())
-		return
-	}
-	partial := func(why string) {
-		if st.partial == "" {
-			st.partial = why
-		}
-	}
 	var bound span
+	columns, optionalType, defined := -1, false, false
 	i = table.to
 	switch {
 	case s.punct(i, "("):
-		refs, end, ok := s.tableReferences(i)
-		if !ok {
+		columns, defined = i, true
+		i = s.closing(i) + 1
+	case s.clause(i, "of"):
+		typ := s.name(i + 1)
+		if !typ.ok || len(typ.parts) > 2 || s.punct(typ.to, ".") {
 			s.unclassified()
 			return
 		}
-		st.References = append(st.References, refs...)
-		i = end
-	case s.is(i, "of"):
-		if i = s.name(i + 1).to; s.punct(i, "(") {
-			refs, end, ok := s.tableReferences(i)
-			if !ok {
-				s.unclassified()
-				return
-			}
-			st.References = append(st.References, refs...)
-			i = end
+		i, optionalType, defined = typ.to, true, true
+		if s.punct(i, "(") {
+			columns = i
+			i = s.closing(i) + 1
 		}
-	case s.is(i, "partition", "of"):
-		parent := s.object(i + 2)
+	case s.clause(i, "partition", "of"):
+		parent := s.relationObject(i + 2)
+		if !parent.ok {
+			s.unclassified()
+			return
+		}
 		st.PartitionOf = parent.name
-		if i = parent.to; s.punct(i, "(") {
-			refs, end, ok := s.tableReferences(i)
-			if !ok {
-				s.unclassified()
-				return
-			}
-			st.References = append(st.References, refs...)
-			i = end
+		i, optionalType, defined = parent.to, true, true
+		if s.punct(i, "(") {
+			columns = i
+			i = s.closing(i) + 1
 		}
 		switch end, ok := s.partitionBound(i); {
 		case ok:
 			bound = span{i, end}
 			i = end
-		case s.is(i, "default"):
+		case s.clause(i, "default"):
 			i++
 		default:
-			partial("a partition of whose bound the reader does not read")
+			s.unclassified()
+			return
 		}
-	default:
-		partial("a create table whose columns the reader does not read")
 	}
-	for i < len(s.toks) && st.partial == "" {
+	if i > len(s.toks) {
+		s.unclassified()
+		return
+	}
+	for i < len(s.toks) {
 		switch {
-		case s.is(i, "inherits") && s.punct(i+1, "("):
+		case s.clause(i, "as"):
+			if optionalType {
+				s.unclassified()
+				return
+			}
+			if st.partial = s.tableQuery(i + 1); st.partial == "" {
+				s.withWrites(s.readQuery(i+1, len(s.toks)))
+			}
+			s.emit(st, s.all(), table.span())
+			return
+		case s.clause(i, "inherits") && s.punct(i+1, "("):
 			end := s.closing(i + 1)
+			if end >= len(s.toks) || !s.punct(end, ")") {
+				s.unclassified()
+				return
+			}
 			for _, item := range s.items(i+2, end) {
-				parent := s.object(item.from)
-				if parent.to != item.to {
-					partial("an inherits the reader does not read")
+				parent := s.relationObject(item.from)
+				if !parent.ok || parent.to != item.to {
+					s.unclassified()
+					return
 				}
 				st.Inherits = append(st.Inherits, parent.name)
 			}
 			i = end + 1
-		case s.is(i, "partition", "by") && s.punct(i+3, "("):
+		case s.clause(i, "partition", "by") && s.punct(i+3, "("):
 			st.Partitioned = true
 			i = s.closing(i+3) + 1
-		case s.is(i, "using"), s.is(i, "tablespace"):
-			i = s.name(i + 1).to
-		case s.is(i, "with") && s.punct(i+1, "("):
+		case s.clause(i, "using"), s.clause(i, "tablespace"):
+			n := s.name(i + 1)
+			if !n.ok || s.punct(n.to, ".") {
+				s.unclassified()
+				return
+			}
+			i = n.to
+		case s.clause(i, "with") && s.punct(i+1, "("):
 			i = s.closing(i+1) + 1
-		case s.is(i, "without", "oids"):
+		case s.clause(i, "without", "oids"):
 			i += 2
-		case s.is(i, "on", "commit", "drop"):
+		case s.clause(i, "on", "commit", "drop"):
 			i += 3
-		case s.is(i, "on", "commit", "preserve", "rows"), s.is(i, "on", "commit", "delete", "rows"):
+		case s.clause(i, "on", "commit", "preserve", "rows"), s.clause(i, "on", "commit", "delete", "rows"):
 			i += 4
 		default:
-			partial("a token of a create table the reader does not place: " + s.words(i, i+1))
+			s.unclassified()
+			return
 		}
+	}
+	if !defined || i > len(s.toks) {
+		s.unclassified()
+		return
+	}
+	if columns >= 0 {
+		refs, _, ok := s.tableReferences(columns, optionalType)
+		if !ok {
+			s.unclassified()
+			return
+		}
+		st.References = refs
 	}
 	s.emit(st, s.all(), table.span(), bound)
 }
 
-func (s *stmt) tableReferences(open int) ([]RelationName, int, bool) {
+func (s *stmt) tableReferences(open int, optionalType bool) ([]RelationName, int, bool) {
 	end := s.closing(open)
 	if end >= len(s.toks) || !s.punct(end, ")") {
 		return nil, open, false
 	}
 	var refs []RelationName
-	for j := open + 1; j < end; j++ {
+	for _, item := range s.items(open+1, end) {
+		i := item.from
+		if s.clause(i, "constraint") {
+			if i+1 >= item.to || s.single(i+1) == "" {
+				return nil, i, false
+			}
+			i += 2
+		}
 		switch {
-		case s.punct(j, "("):
-			j = s.closing(j)
-		case s.is(j, "references"):
-			ref, next, ok := s.references(j)
+		case s.clause(i, "like"):
+			if n := s.relationObject(i + 1); !n.ok || n.to > item.to {
+				return nil, i, false
+			}
+		case s.clause(i, "foreign", "key") && s.punct(i+2, "("):
+			i = s.closing(i+2) + 1
+			if i >= item.to || !s.clause(i, "references") {
+				return nil, i, false
+			}
+			ref, _, ok := s.references(i, item.to)
 			if !ok {
-				return nil, j, false
+				return nil, i, false
 			}
 			refs = append(refs, ref)
-			j = next - 1
+		case s.clause(i, "check"), s.clause(i, "unique"), s.clause(i, "primary", "key"),
+			s.clause(i, "exclude") && (s.punct(i+1, "(") || s.clause(i+1, "using")):
+		default:
+			if s.single(i) == "" {
+				return nil, i, false
+			}
+			i++
+			if optionalType {
+				if s.clause(i, "with", "options") {
+					i += 2
+				}
+			} else {
+				_, next, ok := s.typeAt(i)
+				if !ok || next > item.to {
+					return nil, i, false
+				}
+				i = next
+			}
+			columnRefs, ok := s.columnReferences(i, item.to)
+			if !ok {
+				return nil, i, false
+			}
+			refs = append(refs, columnRefs...)
 		}
 	}
 	return refs, end + 1, true

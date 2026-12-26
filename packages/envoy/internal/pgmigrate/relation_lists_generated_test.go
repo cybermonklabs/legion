@@ -500,6 +500,168 @@ func TestReadPiecesPreservesDMLTemplateQualifiers(t *testing.T) {
 	}
 }
 
+func TestReadPiecesDistinguishesKeywordIdentifierClauseRoles(t *testing.T) {
+	for _, query := range []relationSyntaxName{
+		{"into_alias", "select 1 as into"},
+		{"as_alias", "select 1 as as"},
+		{"references_alias", "select 1 as references"},
+		{"qualified_into", "select x.into from public.ib_source x"},
+		{"qualified_as", "select x.as from public.ib_source x"},
+		{"qualified_references", "select x.references from public.ib_source x"},
+		{"qualified_into_alias", "select x.into as into from public.ib_source x"},
+		{"nested_into", "select (select x.into from public.ib_source x) as into"},
+		{"nested_expression", "select coalesce(x.into, 0) as into from public.ib_source x"},
+		{"nested_alias", "select source.into from (select 1 as into) source"},
+		{"cte_alias", "with source as (select 1 as into) select source.into from source"},
+		{"quoted_identifier", `select x."into" as "into" from public.ib_source x`},
+		{"into_type_cast", "select null::public.into as into"},
+		{"as_type_cast", "select cast(null as public.as) as as"},
+		{"references_type_cast", "select null::public.references as references"},
+		{"literal_keywords", "select 'into as partition of inherits references' as into"},
+	} {
+		t.Run("no_creation/"+query.class, func(t *testing.T) {
+			for _, depth := range []int{0, 1, 2} {
+				t.Run(fmt.Sprintf("outer_%d", depth), func(t *testing.T) {
+					sql := strings.Repeat("(", depth) + query.text + strings.Repeat(")", depth)
+					assertRelationSyntax(t, sql, sql, nil, false)
+				})
+			}
+		})
+	}
+	for _, query := range []relationSyntaxName{
+		{"field_before_into", "select x.into k into @target@ from public.ib_source x"},
+		{"alias_before_into", "select 1 as into into @target@"},
+		{"nested_before_into", "select (select x.into from public.ib_source x) as into into @target@"},
+		{"expression_before_into", "select coalesce(x.into, 0) as into into @target@ from public.ib_source x"},
+		{"cte_before_into", "with source as (select 1 as into) select source.into as into into @target@ from source"},
+		{"temporary_into", "select x.into k into temporary @target@ from public.ib_source x"},
+		{"quoted_field_before_into", `select x.into k into @target@ from (values (1)) as x("into")`},
+		{"ctas_keyword_alias", "create table @target@ as select x.as as references from public.ib_source x"},
+		{"ctas_nested_query", "create table @target@ as (select (select x.into from public.ib_source x) as into)"},
+	} {
+		t.Run("creation/"+query.class, func(t *testing.T) {
+			for _, name := range generatedSyntaxNames() {
+				t.Run(name.class, func(t *testing.T) {
+					for _, depth := range []int{0, 2} {
+						if strings.HasPrefix(query.text, "create ") && depth != 0 {
+							continue
+						}
+						t.Run(fmt.Sprintf("outer_%d", depth), func(t *testing.T) {
+							template := strings.Repeat("(", depth) + strings.ReplaceAll(query.text, "@target@", name.text) + strings.Repeat(")", depth)
+							source, concrete, replacements := renderRelationSyntaxFormat(t, template, "plain", "integer")
+							assertRelationSyntax(t, source, concrete, replacements, true)
+							if !strings.Contains(template, "%") {
+								assertRelationSyntax(t, concrete, concrete, nil, false)
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+	for _, keyword := range []string{"into", "as", "references", "partition", "of", "inherits"} {
+		for _, qualifier := range []string{"public", "ib_other", "pg_temp"} {
+			t.Run("target/"+keyword+"/"+qualifier, func(t *testing.T) {
+				sql := "create table " + qualifier + "." + keyword + " (v integer)"
+				assertRelationSyntax(t, sql, sql, nil, false)
+			})
+		}
+		t.Run("type/"+keyword, func(t *testing.T) {
+			for _, sql := range []string{
+				"create table public.ib_child (v public." + keyword + ")",
+				"create table public.ib_child (v public." + keyword + ") partition by list (v)",
+				"create table public.ib_child (v text default ((null::public." + keyword + ")::text))",
+				"alter table public.ib_child add column v public." + keyword,
+			} {
+				t.Run(sql, func(t *testing.T) {
+					assertRelationSyntax(t, sql, sql, nil, false)
+				})
+			}
+		})
+		for _, parent := range []relationSyntaxName{
+			{"public", "public." + keyword},
+			{"non_public", "ib_other." + keyword},
+			{"temporary", "pg_temp." + keyword},
+			{"schema_placeholder", "%I." + keyword},
+		} {
+			t.Run("parent/"+keyword+"/"+parent.class, func(t *testing.T) {
+				for _, form := range []relationSyntaxName{
+					{"partition_of", "create table public.ib_child partition of @parent@ for values in (1)"},
+					{"partition_of_partitioned", "create table public.ib_child partition of @parent@ for values in (1) partition by list (v)"},
+					{"inherits", "create table public.ib_child (v integer) inherits (@parent@)"},
+					{"inherits_list", "create table public.ib_child (v integer) inherits (public.ib_first, @parent@, public.ib_last)"},
+					{"column_reference", "create table public.ib_child (v public.references references @parent@ (v))"},
+					{"table_reference", "create table public.ib_child (v integer, foreign key (v) references @parent@ (v))"},
+					{"added_column_reference", "alter table public.ib_child add column v public.references references @parent@ (v)"},
+					{"added_table_reference", "alter table public.ib_child add constraint ib_fk foreign key (v) references @parent@ (v)"},
+				} {
+					t.Run(form.class, func(t *testing.T) {
+						template := strings.ReplaceAll(form.text, "@parent@", parent.text)
+						source, concrete, replacements := renderRelationSyntaxFormat(t, template, "plain", "integer")
+						assertRelationSyntax(t, source, concrete, replacements, true)
+						if !strings.Contains(template, "%") {
+							assertRelationSyntax(t, concrete, concrete, nil, false)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestReadPiecesPreservesReferencesAfterPartialDefaults(t *testing.T) {
+	for _, expression := range []relationSyntaxName{
+		{"dollar_date", "date $$2026-01-01$$"},
+		{"tagged_dollar_date", "date $ib_date$2026-01-01$ib_date$"},
+		{"plain_date", "date '2026-01-01'"},
+		{"parenthesized_date", "(date $$2026-01-01$$)"},
+		{"nested_date", "coalesce(date $$2026-01-01$$, date $$2026-01-02$$)"},
+	} {
+		t.Run(expression.class, func(t *testing.T) {
+			for _, target := range []relationSyntaxName{
+				{"unqualified", "ib_parent"},
+				{"public", "public.ib_parent"},
+				{"non_public", "ib_other.ib_parent"},
+				{"temporary", "pg_temp.ib_parent"},
+				{"keyword_public", "public.references"},
+				{"keyword_non_public", "ib_other.references"},
+			} {
+				t.Run(target.class, func(t *testing.T) {
+					for _, form := range []relationSyntaxName{
+						{"add_column", "alter table public.ib_child add column d date default @default@ references @parent@ (d)"},
+						{"add_implicit_column", "alter table public.ib_child add d date default @default@ constraint ib_fk references @parent@ (d)"},
+						{"add_after_reference", "alter table public.ib_child add column d date references public.ib_first (d) default @default@ references @parent@ (d)"},
+						{"add_before_check", "alter table public.ib_child add column d date default @default@ check (d is not null) references @parent@ (d)"},
+						{"create_column", "create table public.ib_child (d date default @default@ references @parent@ (d))"},
+					} {
+						t.Run(form.class, func(t *testing.T) {
+							sql := strings.ReplaceAll(strings.ReplaceAll(form.text, "@default@", expression.text), "@parent@", target.text)
+							assertRelationSyntax(t, sql, sql, nil, false)
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestReadStatementsRetainsMandatoryFactsWithPartialExpressions(t *testing.T) {
+	for _, sql := range []string{
+		"alter table public.ib_child add column d date default date $$2026-01-01$$",
+		"alter table public.ib_child add column d date default date $$2026-01-01$$ references public.ib_parent (d)",
+		"alter table public.ib_child add column d date default date $$2026-01-01$$ references ib_other.ib_parent (d)",
+		"alter table public.ib_child add column d date default date $$2026-01-01$$ references pg_temp.ib_parent (d)",
+		"alter table public.ib_child add column d date references public.ib_first (d) default date $$2026-01-01$$ references ib_other.ib_parent (d)",
+		"create table public.ib_child partition of public.as for values in (1)",
+		"create table public.ib_child partition of ib_other.as for values in (1)",
+		"create table public.ib_child (v public.references) inherits (public.as)",
+	} {
+		t.Run(sql, func(t *testing.T) {
+			readsAsLibpgQueryDoes(t, sql)
+		})
+	}
+}
+
 type relationSyntaxName struct {
 	class, text string
 }
@@ -830,11 +992,10 @@ func relationSyntaxLiteral(value string) string {
 }
 
 type relationSyntaxReading struct {
-	statements    []Statement
-	calls         []RelationName
-	mustRefuse    bool
-	unknownCall   bool
-	unknownSchema bool
+	statements  []Statement
+	calls       []RelationName
+	mustRefuse  bool
+	unknownCall bool
 }
 
 func relationSyntaxObjectStart(t *testing.T, concrete string, at int) int {
@@ -877,15 +1038,15 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 		}
 		placeholder := replacements[objectAt]
 		if schemaPlaceholder != "" {
-			placeholder = schemaPlaceholder
-			reading.unknownSchema = true
+			n.Placeholder, n.SchemaPlaceholder = schemaPlaceholder, schemaPlaceholder
 			n.Schema = ""
 		}
 		if n.Schema == "public" {
 			n.Schema = ""
 		}
 		if placeholder != "" {
-			n.Name, n.Placeholder = "", placeholder
+			n.Placeholder = placeholder
+			n.Name = ""
 		}
 		return n
 	}
@@ -918,9 +1079,10 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 		writes = append(writes, relation(target))
 	}
 	create := func(rv *pg_query.RangeVar, ifNotExists bool) {
-		temporary := rv.GetRelpersistence() == "t" || rv.GetSchemaname() == "pg_temp"
+		target := relation(rv)
+		temporary := rv.GetRelpersistence() == "t" || target.Schema == "pg_temp"
 		reading.mustRefuse = reading.mustRefuse || temporary
-		reading.statements = append(reading.statements, CreateTable{Table: relation(rv), Temporary: temporary, IfNotExists: ifNotExists})
+		reading.statements = append(reading.statements, CreateTable{Table: target, Temporary: temporary, IfNotExists: ifNotExists})
 	}
 	if len(writes) != 0 {
 		reading.statements = append(reading.statements, DML{Writes: writes})
@@ -966,9 +1128,16 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 		}
 	case *pg_query.Node_CreateStmt:
 		create(n.CreateStmt.GetRelation(), n.CreateStmt.GetIfNotExists())
-		targets := references(n.CreateStmt.ProtoReflect())
 		created := reading.statements[len(reading.statements)-1].(CreateTable)
-		created.References = targets
+		created.Partitioned = n.CreateStmt.GetPartspec() != nil
+		for _, parent := range n.CreateStmt.GetInhRelations() {
+			if n.CreateStmt.GetPartbound() != nil {
+				created.PartitionOf = relation(parent.GetRangeVar())
+			} else {
+				created.Inherits = append(created.Inherits, relation(parent.GetRangeVar()))
+			}
+		}
+		created.References = references(n.CreateStmt.ProtoReflect())
 		reading.statements[len(reading.statements)-1] = created
 	case *pg_query.Node_AlterTableStmt:
 		table := relation(n.AlterTableStmt.GetRelation())
@@ -1061,10 +1230,12 @@ func assertRelationSyntax(t *testing.T, source, concrete string, replacements ma
 		if want.mustRefuse && !refused {
 			t.Errorf("%s(%q) does not refuse unprovable public-schema confinement or temporary creation; concrete PostgreSQL SQL: %q; placed: %#v", reader, source, concrete, placed)
 		}
-		if refused && allowRefusal {
+		if refused && allowRefusal && (len(got) != len(want.statements) || !slices.EqualFunc(got, want.statements, func(got, want Statement) bool {
+			return reflect.TypeOf(got) == reflect.TypeOf(want)
+		})) {
 			return
 		}
-		if refused {
+		if refused && !allowRefusal {
 			t.Errorf("%s(%q) refuses a supported positive form: %#v", reader, source, placed)
 		}
 		normalize := func(statements []Statement) []Statement {
@@ -1073,17 +1244,17 @@ func assertRelationSyntax(t *testing.T, source, concrete string, replacements ma
 				if role, ok := st.(NoTable); ok {
 					result[i] = NoTable{ChangesRole: role.ChangesRole}
 				} else {
-					result[i] = comparableReading(st, false)
+					result[i] = st
 				}
 			}
 			return result
 		}
-		if !reflect.DeepEqual(normalize(got), normalize(want.statements)) {
-			t.Errorf("%s(%q) = %#v; want PostgreSQL AST statements %#v from %q", reader, source, got, want.statements, concrete)
+		if err := sameReadings(normalize(got), normalize(want.statements), nil, false); err != nil {
+			t.Errorf("%s(%q): %v; concrete PostgreSQL SQL: %q", reader, source, err, concrete)
 		}
 		for _, call := range want.calls {
 			if !slices.ContainsFunc(calls, func(got RelationName) bool {
-				return got == call || want.unknownSchema && call.Placeholder != "" && got.Placeholder == call.Placeholder
+				return got == call
 			}) {
 				t.Errorf("%s(%q) calls %#v; lost PostgreSQL AST call %#v from %q", reader, source, calls, call, concrete)
 			}

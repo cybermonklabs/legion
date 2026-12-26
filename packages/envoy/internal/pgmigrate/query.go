@@ -258,11 +258,25 @@ func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName,
 		switch {
 		case s.punct(i, "("):
 			end := s.closing(i)
+			if end >= b {
+				q.unplaced = true
+				return
+			}
 			s.parenthesised(q, i, end)
 			i = end + 1
-		case s.is(i, "into") && head == "select" && top && !s.pl && !q.into.ok:
-			i = s.selectInto(q, i+1)
-		case s.is(i, "on", "conflict") && head == "insert":
+		case s.punct(i, "["), s.clause(i, "case"):
+			end, _ := s.expressionScope(i, b)
+			if end > b {
+				q.unplaced = true
+				return
+			}
+			s.expression(q, i+1, end-1)
+			i = end
+		case s.clause(i, "as") && i+1 < b && isNamePart(s.toks[i+1].kind):
+			i += 2
+		case s.clause(i, "into") && head == "select" && top && !s.pl && !q.into.ok:
+			i = s.selectInto(q, i+1, b)
+		case s.clause(i, "on", "conflict") && head == "insert":
 			if s.r.template && target.Placeholder != "" {
 				q.conflictPlaceholder = true
 			}
@@ -295,13 +309,17 @@ func (s *stmt) expression(q *queryRead, a, b int) {
 	for i := a; i < b; i++ {
 		if s.punct(i, "(") {
 			end := s.closing(i)
+			if end >= b {
+				q.unplaced = true
+				return
+			}
 			s.parenthesised(q, i, end)
 			i = end
 		}
 	}
 }
 
-func (s *stmt) selectInto(q *queryRead, i int) int {
+func (s *stmt) selectInto(q *queryRead, i, b int) int {
 	for s.is(i, "temporary") || s.is(i, "temp") || s.is(i, "unlogged") || s.is(i, "local") || s.is(i, "global") {
 		q.intoTemporary = q.intoTemporary || s.is(i, "temporary") || s.is(i, "temp")
 		i++
@@ -309,7 +327,8 @@ func (s *stmt) selectInto(q *queryRead, i int) int {
 	if s.is(i, "table") {
 		i++
 	}
-	if q.into = s.object(i); !q.into.ok || len(q.into.parts) > 2 || !s.relationIdentifier(i) || s.punct(q.into.to, ".") {
+	if q.into = s.relationObject(i); !q.into.ok || q.into.to > b {
+		q.into.ok = false
 		q.unplaced = true
 		return len(s.toks)
 	}

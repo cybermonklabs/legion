@@ -202,7 +202,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		}
 		column, refs, partial, ok := s.columnDefinition(i, b)
 		if !ok {
-			unclassified()
+			s.unclassified()
 			return
 		}
 		s.emit(AddColumn{Table: t, Column: column, References: refs, partial: partial}, scope, table.span())
@@ -295,7 +295,11 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		unclassified()
 	case "attach":
 		if s.is(a+1, "partition") {
-			partition := s.name(a + 2)
+			partition := s.relationObject(a + 2)
+			if !partition.ok || partition.to > b {
+				s.unclassified()
+				return
+			}
 			st := AttachPartition{Table: t, Partition: partition.name}
 			end, ok := s.partitionBound(partition.to)
 			if s.is(partition.to, "default") {
@@ -346,13 +350,13 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column str
 		safe("add check", "", s.constraintAttributes(i))
 	case s.is(i, "foreign", "key") && s.punct(i+2, "("):
 		i = s.closing(i+2) + 1
-		if !s.is(i, "references") {
-			safe("add foreign key", "", i)
+		if !s.clause(i, "references") {
+			s.unclassified()
 			return
 		}
-		ref, end, ok := s.references(i)
+		ref, end, ok := s.references(i, b)
 		if !ok {
-			unclassified()
+			s.unclassified()
 			return
 		}
 		withReference(ref)
@@ -381,30 +385,32 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column str
 	}
 }
 
-func (s *stmt) references(i int) (RelationName, int, bool) {
-	n := s.object(i + 1)
-	if !n.ok || len(n.parts) > 2 || !s.relationIdentifier(i+1) || s.punct(n.to, ".") {
+func (s *stmt) references(i, b int) (RelationName, int, bool) {
+	n := s.relationObject(i + 1)
+	if !n.ok || n.to > b {
 		return RelationName{}, i, false
 	}
 	if i = n.to; s.punct(i, "(") {
 		i = s.closing(i) + 1
 	}
-	if s.is(i, "match") {
+	if s.clause(i, "match") {
 		i += 2
 	}
-	for s.is(i, "on", "delete") || s.is(i, "on", "update") {
+	for s.clause(i, "on", "delete") || s.clause(i, "on", "update") {
 		switch i += 2; {
-		case s.is(i, "no", "action"):
+		case s.clause(i, "no", "action"):
 			i += 2
-		case s.is(i, "restrict"), s.is(i, "cascade"):
+		case s.clause(i, "restrict"), s.clause(i, "cascade"):
 			i++
-		case s.is(i, "set", "null"), s.is(i, "set", "default"):
+		case s.clause(i, "set", "null"), s.clause(i, "set", "default"):
 			if i += 2; s.punct(i, "(") {
 				i = s.closing(i) + 1
 			}
+		default:
+			return RelationName{}, i, false
 		}
 	}
-	return n.name, i, true
+	return n.name, i, i <= b
 }
 
 func (s *stmt) constraintAttributes(i int) int {
@@ -524,6 +530,64 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 	}
 }
 
+func (s *stmt) columnReferences(i, b int) ([]RelationName, bool) {
+	var refs []RelationName
+	if s.clause(i, "storage") {
+		if i+1 >= b || s.single(i+1) == "" {
+			return nil, false
+		}
+		i += 2
+	}
+	if s.clause(i, "compression") {
+		if i+1 >= b || s.single(i+1) == "" {
+			return nil, false
+		}
+		i += 2
+	}
+	if s.clause(i, "options") && s.punct(i+1, "(") {
+		i = s.closing(i+1) + 1
+		if i > b {
+			return nil, false
+		}
+	}
+	for i < b {
+		if end, nested := s.expressionScope(i, b); nested {
+			if end > b {
+				return nil, false
+			}
+			i = end
+			continue
+		}
+		switch {
+		case s.clause(i, "constraint"):
+			if i+1 >= b || s.single(i+1) == "" {
+				return nil, false
+			}
+			i += 2
+		case s.clause(i, "collate"), s.clause(i, "using", "index", "tablespace"):
+			at := i + 1
+			if s.clause(i, "using") {
+				at += 2
+			}
+			n := s.name(at)
+			if !n.ok || n.to > b || s.punct(n.to, ".") {
+				return nil, false
+			}
+			i = n.to
+		case s.clause(i, "references"):
+			ref, end, ok := s.references(i, b)
+			if !ok {
+				return nil, false
+			}
+			refs = append(refs, ref)
+			i = end
+		default:
+			i++
+		}
+	}
+	return refs, true
+}
+
 func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, bool) {
 	var refs []RelationName
 	column := AddedColumn{Name: s.single(i)}
@@ -533,6 +597,10 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, 
 	}
 	column.Type, column.TypeSchema, column.Catalog = typ.name(), typ.schema(), typ.catalog()
 	column.TypeArrayDimensions, column.TypeModifiers = typ.dimensions, typ.mods
+	refs, ok = s.columnReferences(next, b)
+	if !ok {
+		return column, refs, "", false
+	}
 	i = next
 	if s.is(i, "storage") {
 		i += 2
@@ -608,11 +676,10 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, []RelationName, string, 
 				i = s.name(i + 3).to
 			}
 		case s.is(i, "references"):
-			ref, end, ok := s.references(i)
+			_, end, ok := s.references(i, b)
 			if !ok {
 				return column, refs, "", false
 			}
-			refs = append(refs, ref)
 			i = end
 		case s.is(i, "collate"):
 			i = s.name(i + 1).to

@@ -42,6 +42,34 @@ func (s *stmt) is(i int, words ...string) bool {
 	return true
 }
 
+func (s *stmt) clause(i int, words ...string) bool {
+	return !s.punct(i-1, ".") && s.is(i, words...)
+}
+
+func (s *stmt) expressionScope(i, b int) (int, bool) {
+	switch {
+	case s.punct(i, "("), s.punct(i, "["):
+		return s.closing(i) + 1, true
+	case s.clause(i, "case"):
+		depth := 1
+		for j := i + 1; j < b; j++ {
+			switch {
+			case s.punct(j, "("), s.punct(j, "["):
+				j = s.closing(j)
+			case s.clause(j, "case"):
+				depth++
+			case s.clause(j, "end"):
+				depth--
+				if depth == 0 {
+					return j + 1, true
+				}
+			}
+		}
+		return b + 1, true
+	}
+	return i, false
+}
+
 func (s *stmt) find(from int, words ...string) int {
 	depth := 0
 	for i := from; i < len(s.toks); i++ {
@@ -50,7 +78,7 @@ func (s *stmt) find(from int, words ...string) int {
 			depth++
 		case s.punct(i, ")"), s.punct(i, "]"):
 			depth--
-		case depth == 0 && s.is(i, words...):
+		case depth == 0 && s.clause(i, words...):
 			return i
 		}
 	}

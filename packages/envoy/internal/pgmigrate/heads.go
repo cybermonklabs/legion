@@ -133,6 +133,12 @@ func (s *stmt) relationIdentifier(i int) bool {
 	return i < len(s.toks) && isNamePart(s.toks[i].kind) && !reservedKeywords[s.word(i)] && !relationNameKeywords[s.word(i)]
 }
 
+func (s *stmt) relationObject(i int) nameRef {
+	n := s.object(i)
+	n.ok = n.ok && len(n.parts) <= 2 && s.relationIdentifier(i) && !s.punct(n.to, ".")
+	return n
+}
+
 func (s *stmt) relationExpr(i int) (relationTarget, int, bool) {
 	only := s.is(i, "only") && !s.punct(i+1, ".")
 	if only {
@@ -142,8 +148,8 @@ func (s *stmt) relationExpr(i int) (relationTarget, int, bool) {
 	if parenthesized {
 		i++
 	}
-	n := s.object(i)
-	if !n.ok || len(n.parts) > 2 || !s.relationIdentifier(i) || s.punct(n.to, ".") {
+	n := s.relationObject(i)
+	if !n.ok {
 		return relationTarget{}, i, false
 	}
 	i = n.to

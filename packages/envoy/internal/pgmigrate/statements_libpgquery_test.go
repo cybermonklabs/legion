@@ -262,7 +262,13 @@ func (w *libpgQueryWalk) name(parts ...string) RelationName {
 	if len(parts) > 1 {
 		n.Schema = parts[len(parts)-2]
 	}
-	if _, unknown := w.placeholders[n.Schema]; unknown || n.Schema == "public" {
+	if kind, unknown := w.placeholders[n.Schema]; unknown {
+		n.SchemaPlaceholder = kind
+		n.Schema = ""
+		if _, objectUnknown := w.placeholders[parts[len(parts)-1]]; !objectUnknown {
+			n.Name = parts[len(parts)-1]
+		}
+	} else if n.Schema == "public" {
 		n.Schema = ""
 	}
 	return n
@@ -1488,6 +1494,17 @@ func comparableReading(st Statement, refusals bool) Statement {
 	return st
 }
 
+func mandatoryPartialReading(st Statement) Statement {
+	switch s := st.(type) {
+	case AddColumn:
+		s.Column = AddedColumn{Name: s.Column.Name}
+		return s
+	case AlterColumnType:
+		return AlterColumnType{Table: s.Table, Column: s.Column}
+	}
+	return st
+}
+
 func sameReadings(got, want []Statement, sqlBodies map[int]bool, refusals bool) error {
 	type indexed struct {
 		st Statement
@@ -1526,7 +1543,7 @@ func sameReadings(got, want []Statement, sqlBodies map[int]bool, refusals bool) 
 			}
 		}
 		if partial && reflect.TypeOf(g) == reflect.TypeOf(l) {
-			continue
+			g, l = mandatoryPartialReading(g), mandatoryPartialReading(l)
 		}
 		if !reflect.DeepEqual(g, l) {
 			return fmt.Errorf("statement %d: the reader reads %#v, libpg_query %#v (the reader's %d statements: %#v; libpg_query's %d: %#v)", i+1, g, l, len(got), got, len(want), want)

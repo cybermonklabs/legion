@@ -90,6 +90,11 @@ body: |-
   slots, so a call after JOIN ON still selects fixture isolation. Moved argument-type bindings keep
   possible function bodies callable, and ordinary-index renames no longer postpone unrelated
   inheritance refusals. Fixture assertions follow independently selected restore or private routes.
+  Keyword-shaped identifiers and aliases no longer hide creation or partition targets, and
+  partial defaults retain later foreign-key references even on small tables. Differential
+  comparisons retain mandatory facts and unknown schema qualifiers. Possible definitions and
+  type-name moves are unordered within an executing piece. Later-index trials resolve named
+  bodies from their applied catalog while preserving same-piece calls of entry definitions.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

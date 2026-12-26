@@ -418,7 +418,9 @@ func textRefusal(st Statement) anySize {
 }
 
 // ReadInPart is why the reader read st only in part, a token of it placed in no part of its form,
-// or "" where it consumed st whole. The guard admits on a table above its bound only a statement
+// or "" where it consumed st whole. Partial readings retain every required relation name, schema
+// qualifier, temporary status and partition-parent input; an unread mandatory fact instead gives
+// a statement AnySizeRefusal refuses. The guard admits on a table above its bound only a statement
 // the reader consumed whole, so a column definition, a default or a constraint it read in part
 // never reaches a large table. The reader reads whole, each token placed, an added column's
 // definition, a column's type change, an attach partition, each alter table subcommand of the

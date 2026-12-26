@@ -87,23 +87,6 @@ func TestAddedMigrationsCallOfAnOverloadATypeCopyDefinedBeforeItsColumnChangedRe
 	})
 }
 
-// PostgreSQL binds a parameter to the type its name denotes when the definition runs, so once a
-// later migration renames the base's composite type, table, domain or the array type of one, and
-// makes a new one under the old name, its harmless definition under that name is a second overload,
-// which leaves the base's ib_f standing under the new name, and a call of it with a value of the
-// renamed type runs the base's body, whose insert … on conflict relies on a marked unique build's
-// key. PostgreSQL gives an array type a free name, _ib_d_1 where a type holds _ib_d, so a parameter
-// whose own name starts with an underscore may name any type's array, and a harmless definition of
-// it after a move of any type name is kept beside the base's too, even where PostgreSQL replaces
-// the base's body. Each control replaces the base's body, so a call of it runs the harmless body:
-// a type of another name renamed and made again, a constraint added to the domain, which moves no
-// name, and a redefinition of an underscore-named parameter with no move between. The rows are
-// typeMoves, which the guard's test reads too, each text naming ib_d the parameter's type and ib_e
-// another. The rows the tester's probe gave follow: the definition of another type's overload after
-// the rename leaves the base's standing too, and a redefinition with no rename replaces it, one of
-// an array spelled by the name PostgreSQL gave it with a suffix among them. The guard reads the
-// catalog's definition of such an array as PostgreSQL writes it, with brackets, so that last control
-// is this rule's alone.
 func TestAddedMigrationsCallOfTheOverloadOfARenamedTypeReliesOnTheMarkedKey(t *testing.T) {
 	t.Parallel()
 	var rows []laterRow
@@ -116,7 +99,10 @@ func TestAddedMigrationsCallOfTheOverloadOfARenamedTypeReliesOnTheMarkedKey(t *t
 			later = fmt.Sprintf(move.between, "ib_d", "ib_e") + ";\n" + later
 		}
 		row := laterRow{name: move.name, laterCase: laterCase{base: base, files: []string{ibBuild, later, "select ib_f(null::" + fmt.Sprintf(move.value, "ib_d") + ")"}}}
-		if move.replaces {
+		if move.catalogReplaces {
+			row.name = strings.TrimSuffix(row.name, ", which could define another overload")
+		}
+		if move.replaces || move.catalogReplaces {
 			row.name = "control: " + row.name
 		} else {
 			row.want, row.words = []wantRefusal{atLine(3, 1, ibIndex)}, saysArbiter

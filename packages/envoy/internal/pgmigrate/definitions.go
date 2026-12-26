@@ -1,11 +1,14 @@
 package pgmigrate
 
-import "slices"
+import (
+	"iter"
+	"slices"
+)
 
 // FunctionDefinitions keeps deterministic overloads and possible executable-body definitions.
 // Read replaces possible definitions only while their argument-type bindings are unchanged.
-// ReadPossible retains every candidate alongside entry definitions. The zero value is empty;
-// it is not safe for concurrent use.
+// ReadPossible retains entry definitions and treats each batch as unordered execution effects.
+// The zero value is empty; it is not safe for concurrent use.
 type FunctionDefinitions struct {
 	overloads Overloads
 	possible  []definedAt
@@ -21,25 +24,37 @@ func (d *FunctionDefinitions) Read(st Statement) {
 	d.overloads.Read(st)
 }
 
-// ReadPossible adds an executable body's possible definition without replacing entry candidates.
-// Other statements update the same type-name move history as Read. It reports a new candidate.
-func (d *FunctionDefinitions) ReadPossible(st Statement) bool {
-	f, ok := st.(CreateFunction)
-	if !ok {
-		d.overloads.Read(st)
-		return false
+// ReadPossible reads one execution unit's possible statements without replacing entry definitions.
+// Every type-name move may precede or follow every definition in the unit, regardless of source
+// order. A later Read replaces a candidate only if no move in or after its unit can change its
+// argument-type binding. It reports whether the unit adds a new candidate.
+func (d *FunctionDefinitions) ReadPossible(statements ...Statement) bool {
+	return d.readPossible(slices.Values(statements), d.overloads.read)
+}
+
+func (d *FunctionDefinitions) readPossible(statements iter.Seq[Statement], at int) bool {
+	changed := false
+	for st := range statements {
+		f, ok := st.(CreateFunction)
+		if !ok || !f.Name.Known() || slices.ContainsFunc(d.possible, func(old definedAt) bool { return old.function == f }) {
+			continue
+		}
+		d.possible = append(d.possible, definedAt{f, at})
+		changed = true
 	}
-	if !f.Name.Known() || slices.ContainsFunc(d.possible, func(old definedAt) bool { return old.function == f }) {
-		return false
+	for st := range statements {
+		if _, ok := st.(CreateFunction); !ok {
+			d.overloads.Read(st)
+		}
 	}
-	d.overloads.read++
-	d.possible = append(d.possible, definedAt{f, d.overloads.read})
-	return true
+	return changed
 }
 
 // Define returns each deterministic or possible definition matching call, without duplicates.
-func (d *FunctionDefinitions) Define(call RelationName) []CreateFunction {
-	return d.define(call, nil)
+// found must already match call and contain no duplicates; it is neither changed nor copied
+// unless this set adds a match.
+func (d *FunctionDefinitions) Define(call RelationName, found ...CreateFunction) []CreateFunction {
+	return d.define(call, found)
 }
 
 func (d *FunctionDefinitions) define(call RelationName, found []CreateFunction) []CreateFunction {
