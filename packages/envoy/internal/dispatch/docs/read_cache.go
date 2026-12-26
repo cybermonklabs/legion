@@ -130,6 +130,19 @@ func (r *documentReads) removeLocked(element *list.Element) {
 	r.bytes -= read.weight
 }
 
+// ForgetColdReads clears renderings whose document stamps can recur after a test restore.
+func (s *Service) ForgetColdReads() {
+	r := s.reads
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = make(map[string]*list.Element)
+	r.order = list.New()
+	r.bytes = 0
+}
+
 const (
 	readEntryOverhead = int64(unsafe.Sizeof(documentRead{})) + 128
 	readPathOverhead  = (int64(unsafe.Sizeof("")+unsafe.Sizeof(pmdoc.BlockPath{})) + 1) * 16 / 7

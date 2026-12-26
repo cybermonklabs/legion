@@ -311,9 +311,18 @@ type sessionRecord struct {
 }
 
 type sessionRecords struct {
-	mu    sync.Mutex
-	order list.List
-	items map[string]*list.Element
+	mu         sync.Mutex
+	order      list.List
+	items      map[string]*list.Element
+	generation uint64
+}
+
+func (records *sessionRecords) clear() {
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	records.generation++
+	clear(records.items)
+	records.order.Init()
 }
 
 func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
@@ -323,6 +332,7 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	session, person := caller.Session, caller.Person
 	records := &s.sessionRecords
 	records.mu.Lock()
+	generation := records.generation
 	var tied string
 	if element, held := records.items[session]; held {
 		records.order.MoveToFront(element)
@@ -337,7 +347,9 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()
-	records.remember(session).person = person
+	if records.generation == generation {
+		records.remember(session).person = person
+	}
 	return nil
 }
 

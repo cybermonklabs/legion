@@ -21,6 +21,7 @@ type versionKey struct {
 	artifactID string
 	version    int
 	schema     int
+	generation uint64
 }
 
 type versionEntry struct {
@@ -29,15 +30,16 @@ type versionEntry struct {
 }
 
 type VersionTexts struct {
-	mu      sync.Mutex
-	entries map[versionKey]*list.Element
-	order   list.List
-	parsing singleflight.Group
-	parses  atomic.Uint64
+	mu         sync.Mutex
+	entries    map[versionKey]*list.Element
+	order      list.List
+	parsing    singleflight.Group
+	parses     atomic.Uint64
+	generation atomic.Uint64
 }
 
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
-	key := versionKey{artifactID: artifactID, version: version, schema: pmdoc.SchemaVersion()}
+	key := versionKey{artifactID: artifactID, version: version, schema: pmdoc.SchemaVersion(), generation: c.generation.Load()}
 	texts, found := c.get(key)
 	if !found {
 		stored, err := versions.Text(ctx, q, artifactID, version)
@@ -54,8 +56,18 @@ func (c *VersionTexts) Parses() uint64 {
 	return c.parses.Load()
 }
 
+// Clear forgets version text and prevents reads already in progress from putting it back.
+func (c *VersionTexts) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation.Add(1)
+	clear(c.entries)
+	c.order.Init()
+}
+
 func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]string {
-	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.Itoa(key.schema), func() (any, error) {
+	flight := key.artifactID + "@" + strconv.Itoa(key.version) + "/" + strconv.Itoa(key.schema) + "/" + strconv.FormatUint(key.generation, 10)
+	parsed, _, _ := c.parsing.Do(flight, func() (any, error) {
 		if texts, found := c.get(key); found {
 			return texts, nil
 		}
@@ -81,6 +93,9 @@ func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
 func (c *VersionTexts) put(key versionKey, texts map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if key.generation != c.generation.Load() {
+		return
+	}
 	if c.entries == nil {
 		c.entries = make(map[versionKey]*list.Element, versionTextsHeld+1)
 	}

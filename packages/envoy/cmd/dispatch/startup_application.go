@@ -38,6 +38,14 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
+	if boot.TestHooksEnabled {
+		built.TestHookProcessID = func() string {
+			if registration := startup.registered.Load(); registration != nil {
+				return registration.ID
+			}
+			return ""
+		}
+	}
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)

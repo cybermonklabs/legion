@@ -155,6 +155,14 @@ func (c *QuestionBlocksCache) dropDocument(doc string) {
 	delete(c.docs, doc)
 }
 
+// Clear removes cached blocks whose document versions can recur after a test restore.
+func (c *QuestionBlocksCache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.docs = map[string]map[int32]cachedVersionBlocks{}
+	c.entries, c.approxBytes = 0, 0
+}
+
 func estimateQuestionBlocksBytes(blocks []pmdoc.QuestionBlock) int64 {
 	total := int64(cachedEntryBaseBytes)
 	for _, block := range blocks {

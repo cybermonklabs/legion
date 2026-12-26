@@ -1,15 +1,25 @@
+import { createHash } from "node:crypto";
+import { connect } from "node:net";
+
 import { resetFakeEnvoy } from "./agents";
-import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
+import type * as ApiModule from "./api";
+import { forgetDatabase, forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { restoreRetiredBuildsBlock } from "./build-retirement";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
+import {
+  dropSnapshots,
+  restoredKeptTables,
+  restoreStatements,
+  snapshotBlock,
+} from "./harness-postgres";
 import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
-import { harnessApplicationName, sql } from "./psql";
+import { harnessApplicationName, sql, sqlHeard } from "./psql";
 import { sqlLiteral } from "./seed";
 
 const tables = [
@@ -265,7 +275,11 @@ const storeDeletes = [
     table: "graph_nodes",
     keep: `kind IN ('supertag', 'attribute', 'lens_kind') OR (kind = 'constraint' AND id IN ${catalogueSources})`,
   },
-].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
+].map(({ table, keep }) => ({
+  scenario: `NOT (${keep})`,
+  table,
+  rows: `${table} WHERE NOT (${keep})`,
+}));
 
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
@@ -380,26 +394,29 @@ const kept: Readonly<Record<string, string>> = {
     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
 };
 
+export const keptTables: readonly string[] = Object.keys(kept);
+
+export function snapshotSetQuery(restored: readonly string[] = restoredKeptTables): string {
+  return `${truncated()}
+        SELECT rel, false AS row_locked, NULL::text AS scenario FROM truncated
+        UNION SELECT unnest(${recordedTables(rewrites.map((entry) => entry.table))}), false, NULL
+${storeDeletes.map((entry) => `        UNION SELECT ${sqlLiteral(entry.table)}::regclass, false, ${sqlLiteral(entry.scenario)}`).join("\n")}
+        UNION SELECT unnest(${recordedTables(rowLocked)}), true, NULL
+        UNION SELECT unnest(${recordedTables(restored)}), false, NULL`;
+}
+
 const slowStatementMs = 1000;
 
 const elapsedMs = "round(1000 * extract(epoch FROM clock_timestamp() - phase_start))";
 
-async function resetDatabaseOnce(): Promise<void> {
-  await sql(
-    `DO $$
+export function exclusiveBlock(
+  name: "reset" | "restore",
+  parts: { readonly declare: string; readonly prelude: string; readonly body: string }
+): string {
+  return `DO $$
       DECLARE
-        targets regclass[];
         locked regclass[];
         target regclass;
-        logging regclass[];
-        refilled boolean;
-        emptied regclass[] := '{}';
-        passes int := 0;
-        deletes text[];
-        sequence_name text;
-        holds_rows boolean;
-        held bigint;
-        counts text[] := '{}';
         contended regclass;
         contended_mode text;
         lock_mode text;
@@ -408,22 +425,16 @@ async function resetDatabaseOnce(): Promise<void> {
         other int;
         ended int[] := '{}';
         tries int := 0;
-        restarted int := 0;
         reset_start timestamptz := clock_timestamp();
         phase_start timestamptz := clock_timestamp();
+        ${parts.declare}
       BEGIN
-        -- No copy of this block after each of its LOG lines (the comment above this function).
-        -- set_config's third argument makes the setting this transaction's alone, and the block
-        -- is one transaction, so the next statement on the session logs as it did before.
         BEGIN
           PERFORM set_config('log_min_error_statement', 'panic', true);
         EXCEPTION WHEN insufficient_privilege THEN
           NULL;
         END;
-        -- No wait of this block has a bound of its own, whatever the session set.
         PERFORM set_config('lock_timeout', '0', true);
-        -- The foreign-key checks below are planned for the tables as they are now, not run on a
-        -- plan an earlier reset left in this session (the comment above this function).
         EXECUTE 'DISCARD PLANS';
         BEGIN
           EXECUTE 'LOAD ''auto_explain''';
@@ -432,43 +443,28 @@ async function resetDatabaseOnce(): Promise<void> {
           PERFORM set_config('auto_explain.log_analyze', 'on', true);
           PERFORM set_config('auto_explain.log_triggers', 'on', true);
         EXCEPTION WHEN insufficient_privilege OR undefined_file THEN
-          RAISE LOG 'reset: no statement plans: %', SQLERRM;
+          RAISE LOG '${name}: no statement plans: %', SQLERRM;
         END;
-        -- The backends an earlier row left running (the comment above this function).
         SELECT coalesce(array_agg(pid), '{}') INTO others FROM pg_stat_activity
           WHERE datname = current_database() AND pid <> pg_backend_pid()
             AND application_name = ${sqlLiteral(harnessApplicationName)};
         FOREACH other IN ARRAY others LOOP
           BEGIN
-            -- False for a pid that ended on its own before the terminate reached it.
             IF pg_terminate_backend(other) THEN
               ended := ended || other;
             END IF;
           EXCEPTION WHEN insufficient_privilege THEN
-            -- Another login's backend under this name: the lock loop names it if it holds a table.
-            RAISE WARNING 'reset: may not end the backend %: %', other, SQLERRM;
+            RAISE WARNING '${name}: may not end the backend %: %', other, SQLERRM;
           END;
         END LOOP;
         IF cardinality(ended) > 0 THEN
-          RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
+          RAISE WARNING '${name}: ended the backends % an earlier row left running', ended;
         END IF;
-        -- The closure the deletes below reach (truncated, above this function).
-        ${truncated()}
-        SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
-        -- Every table this block empties, which is the closure plus the store's own two, and every
-        -- row it writes back: the locks cover what the scoped deletes and the write-backs below
-        -- touch as well, so nothing writes a node or a tuple between the projection's delete and
-        -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
-        -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
-        -- (rowLocked, above this function, says why).
-        locked := targets || ${scopedTables()};
+        ${parts.prelude}
         LOOP
           tries := tries + 1;
-          -- A failed try rolls back this block, releasing every lock it took.
           BEGIN
             IF contended IS NOT NULL THEN
-              -- PostgreSQL checks a wait for a deadlock after deadlock_timeout (1 s by default);
-              -- this wait holds none of the tables' locks, so no cycle can run through it.
               EXECUTE format('LOCK TABLE %s IN %s MODE', contended, contended_mode);
             END IF;
             lock_mode := 'ACCESS EXCLUSIVE';
@@ -484,10 +480,6 @@ async function resetDatabaseOnce(): Promise<void> {
             contended := target;
             contended_mode := lock_mode;
           END;
-          -- Every lock mode conflicts with ACCESS EXCLUSIVE, so each granted lock on the table this
-          -- try met is one that blocked it; on a table of rowLocked the list can also name a lock
-          -- that ROW EXCLUSIVE does not conflict with. A relation's oid names it within its
-          -- database alone.
           SELECT string_agg(DISTINCT format('%s (%s, %s, pid %s, %s)',
                    left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120), l.mode, a.state, a.pid,
                    coalesce(nullif(a.application_name, ''), 'no application name')), '; ')
@@ -495,13 +487,34 @@ async function resetDatabaseOnce(): Promise<void> {
             FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
             WHERE l.granted AND l.pid <> pg_backend_pid() AND l.relation = contended
               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
-          RAISE WARNING 'reset: waiting for % to lock it; held by: %', contended,
+          RAISE WARNING '${name}: waiting for % to lock it; held by: %', contended,
             coalesce(holders, 'a transaction that ended before this read');
         END LOOP;
-        -- The deletes below empty the tables of rowLocked as they empty the closure's.
-        targets := targets || ${recordedTables(rowLocked)};
-        RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
+        RAISE LOG '${name}: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
+${parts.body}
+      END
+    $$`;
+}
+
+async function resetDatabaseOnce(): Promise<void> {
+  await sql(
+    exclusiveBlock("reset", {
+      declare: `targets regclass[];
+        logging regclass[];
+        refilled boolean;
+        emptied regclass[] := '{}';
+        passes int := 0;
+        deletes text[];
+        sequence_name text;
+        holds_rows boolean;
+        held bigint;
+        counts text[] := '{}';
+        restarted int := 0;`,
+      prelude: `${truncated()}
+        SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
+        locked := targets || ${scopedTables()};`,
+      body: `        targets := targets || ${recordedTables(rowLocked)};
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
         -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
@@ -617,9 +630,8 @@ ${rewrites
         -- the words is a change of that script. (This comment does not spell the line the script
         -- matches, so a copy of the block the server writes cannot match it either.)
         RAISE LOG 'reset: people and sessions % ms; the block % ms', ${elapsedMs},
-          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));
-      END
-    $$`,
+          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));`,
+    }),
     `VACUUM ${storeDeletes.map((entry) => entry.table).join(", ")}`
   );
 }
@@ -637,19 +649,195 @@ export async function resetDatabase(): Promise<void> {
         .then(resetDatabaseOnce)
         .then(() => quiesceDocuments())
     ),
-    measured("reset-fakes", async () => {
-      const fakes = await Promise.allSettled([
-        resetFakeEnvoy(),
-        resetFakeBroker(),
-        resetFakeGithub(),
-        resetFakeEmbedder(),
-        resetFakeModel(),
-      ]);
-      for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
-    }),
+    measured("reset-fakes", resetFakes),
   ]);
   for (const reset of resets) if (reset.status === "rejected") throw reset.reason;
   forgetSessions();
+}
+
+async function resetFakes(): Promise<void> {
+  const fakes = await Promise.allSettled([
+    resetFakeEnvoy(),
+    resetFakeBroker(),
+    resetFakeGithub(),
+    resetFakeEmbedder(),
+    resetFakeModel(),
+  ]);
+  for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
+}
+
+export type Api = typeof ApiModule;
+
+export type SeededIds = Readonly<Record<string, unknown>>;
+
+export interface BlockSeed<Ids extends SeededIds = SeededIds> {
+  readonly name: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly run: (api: Api, params: Readonly<Record<string, unknown>>) => Promise<Ids>;
+  fakes?(ids: Ids): Promise<void>;
+}
+
+export interface BlockStateHarness {
+  readonly adopted?: () => Promise<ReadonlyMap<string, SeededIds>>;
+  readonly api: Api;
+  readonly reset: () => Promise<void>;
+  readonly quiesce: () => Promise<unknown>;
+  readonly snapshot: (schema: string) => Promise<void>;
+  readonly restore: (schema: string) => Promise<void>;
+  readonly forget: () => Promise<unknown>;
+  readonly afterRestore: () => Promise<void>;
+  readonly drop: (schemas: readonly string[]) => Promise<void>;
+  readonly step: <T>(title: string, body: () => Promise<T>) => Promise<T>;
+}
+
+export interface BlockStates {
+  state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids>;
+  dispose(): Promise<void>;
+}
+
+export function blockKey(seed: Pick<BlockSeed, "name" | "params">): {
+  schema: string;
+  title: string;
+} {
+  const ordered = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(ordered)
+      : value !== null && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+              .map(([key, entry]) => [key, ordered(entry)])
+          )
+        : value;
+  const hash = createHash("sha256")
+    .update(JSON.stringify([seed.name, ordered(seed.params)]))
+    .digest("hex")
+    .slice(0, 16);
+  return { schema: `e2e_block_${hash}`, title: `${seed.name} ${hash}` };
+}
+
+function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
+  const copy = JSON.parse(JSON.stringify(ids)) as Ids;
+  if (JSON.stringify(copy) !== JSON.stringify(ids) || Array.isArray(copy) || copy === null) {
+    throw new Error(
+      `The seed ${JSON.stringify(seed.name)} returned ids that are not a plain object of ` +
+        "strings, numbers, booleans, arrays and plain objects, so no row can be given a copy."
+    );
+  }
+  return copy;
+}
+
+export function blockStates(harness: BlockStateHarness): BlockStates {
+  const seeded = new Map<string, SeededIds>();
+  const made = new Set<string>();
+  let run: ReadonlyMap<string, SeededIds> | undefined;
+  return {
+    async state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids> {
+      const { schema, title } = blockKey(seed);
+      if (run === undefined && harness.adopted !== undefined) {
+        run = await harness.step("blockState wait for the run's states", harness.adopted);
+      }
+      const adopted = run?.get(schema);
+      if (!seeded.has(schema) && adopted !== undefined) seeded.set(schema, adopted);
+      if (!seeded.has(schema)) {
+        await harness.step(`blockState seed ${title}`, async () => {
+          await harness.reset();
+          const ids = plainCopy(seed, await seed.run(harness.api, seed.params));
+          await harness.step("quiesce", harness.quiesce);
+          await harness.step("snapshot", () => harness.snapshot(schema));
+          made.add(schema);
+          seeded.set(schema, ids);
+          await harness.step("fakes", async () => seed.fakes?.(ids));
+        });
+        return plainCopy(seed, seeded.get(schema) as Ids);
+      }
+      const ids = seeded.get(schema) as Ids;
+      await harness.step(`blockState restore ${title}`, async () => {
+        await harness.step("quiesce", harness.quiesce);
+        await harness.step("restore", () => harness.restore(schema));
+        await harness.step("forget", harness.forget);
+        await harness.step("fakes", async () => {
+          await harness.afterRestore();
+          await seed.fakes?.(ids);
+        });
+      });
+      return plainCopy(seed, ids);
+    },
+    async dispose(): Promise<void> {
+      seeded.clear();
+      const schemas = [...made];
+      made.clear();
+      await harness.drop(schemas);
+    },
+  };
+}
+
+export async function restoreBlock(schema: string, heard?: (line: string) => void): Promise<void> {
+  const parts = restoreStatements(schema, elapsedMs);
+  await sqlHeard(
+    heard,
+    exclusiveBlock("restore", {
+      ...parts,
+      body: `${parts.body}
+        RAISE LOG 'restore: the block % ms',
+          round(1000 * extract(epoch FROM clock_timestamp() - reset_start));`,
+    })
+  );
+}
+
+export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): BlockStates {
+  return blockStates({
+    adopted: process.env[blockStatesVariable] ? runBlockStates : undefined,
+    afterRestore: async () => {
+      await measured("reset-fakes", resetFakes);
+      forgetSessions();
+    },
+    api,
+    drop: dropSnapshots,
+    forget: forgetDatabase,
+    quiesce: quiesceDocuments,
+    reset: resetDatabase,
+    restore: (schema) => restoreBlock(schema),
+    snapshot: (schema) => snapshotBlock(schema, snapshotSetQuery()),
+    step,
+  });
+}
+
+export const blockStatesVariable = "DISPATCH_E2E_BLOCK_STATES";
+
+export type RunStatesAnswer =
+  | { readonly states: Readonly<Record<string, SeededIds>> }
+  | { readonly error: string };
+
+let runStates: Promise<ReadonlyMap<string, SeededIds>> | undefined;
+
+export function runBlockStates(): Promise<ReadonlyMap<string, SeededIds>> {
+  const address = process.env[blockStatesVariable] ?? "";
+  if (address === "") return Promise.resolve(new Map());
+  runStates ??= askRunStates(address, Number(process.env.TEST_PARALLEL_INDEX ?? "0"));
+  return runStates;
+}
+
+export async function askRunStates(
+  address: string,
+  stack: number
+): Promise<ReadonlyMap<string, SeededIds>> {
+  const at = /^(.+):([0-9]+)$/u.exec(address);
+  if (at === null) throw new Error(`${blockStatesVariable} must be <host>:<port>, not ${address}`);
+  const refusal = `The run's block states could not be asked for at ${address} for stack ${stack}`;
+  let text = "";
+  try {
+    const socket = connect({ host: at[1], port: Number(at[2]) });
+    socket.setEncoding("utf8");
+    socket.write(`${stack}\n`);
+    for await (const chunk of socket) text += chunk;
+  } catch (error) {
+    throw new Error(`${refusal}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (text.trim() === "") throw new Error(`${refusal}: the run closed the connection unanswered`);
+  const answer = JSON.parse(text) as RunStatesAnswer;
+  if ("error" in answer) throw new Error(`The run's block states failed: ${answer.error}`);
+  return new Map(Object.entries(answer.states));
 }
 
 export async function tablesTheResetMisses(): Promise<string[]> {

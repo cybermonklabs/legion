@@ -179,6 +179,16 @@ fails the row. `e2e/accessibility.e2e.ts` deals its reading rows into four such 
 each worker of its target. Each row of these two kinds opens a browser context of its own.
 `e2e/task-form.e2e.ts`'s rows are four groups, as its section below says.
 
+Rows that share a seed and write to the database can use `test.use({ seededByBlock: true })` and call `blockState(seed)` before using the seed.
+The fixture copies the seeded tables and sequence values into a snapshot schema in the worker's database.
+Before each later row, it quiesces live document work, restores those tables in place, and clears server caches that depend on the restored data.
+Each row uses its own browser context and replays any fake service state declared by the seed.
+
+To seed once across workers, export `runSeeds` from a `<spec>.seeds.ts` module that the spec imports.
+The runner distributes those snapshots to the worker databases when it has the stacks' PostgreSQL client binaries.
+In that case every row restores the snapshot, including the first.
+`foot-sweep.e2e.ts` uses run-wide seeds, and `block-state.e2e.ts` checks the restore lifecycle.
+
 Run the local harness with its isolated database available:
 
 ```bash
