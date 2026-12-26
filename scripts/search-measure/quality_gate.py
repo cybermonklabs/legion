@@ -291,9 +291,9 @@ def print_comparison(numbers):
     print(f"  Lost first relevant hit, held-out: {losses['held_out']}")
 
 
-def save_record(artifacts, record, *, omit_env=None):
+def save_record(artifacts, record):
     name = DRY_RECORD if record["kind"] == "dry_run" else GATE_RECORD
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / name
         path.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        write_artifact(artifacts.issue, name, path, token=artifacts.file_token(name), omit_env=omit_env)
+        write_artifact(artifacts.issue, name, path, token=artifacts.file_token(name))

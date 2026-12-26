@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `TestListenerFollowsTheInterestRegistryAcrossNATSRestarts` no longer fails when the interest bucket's first read after a NATS restart delivers nothing for 10 s, which ends that read as timed out on the machine's clock. The test now runs `listener_test_held_interest_scan`, a test build of the listener whose interest registry waits 1000 h before it ends such a read, so that read either completes or the test gives up by name. The test still fails for a listener whose first read after a restart always stalls. The listener takes the value from the build variable `main.interestScanIdleBuild`, which no release build sets, and passes it through `store.WithInterestScanIdleTimeout`; unset, the interest registry keeps `kvwatch.ScanIdleTimeout`, 10 s.
+time: 2026-12-25T16:35:00Z
+custom:
+  Issue: INFRA-8444

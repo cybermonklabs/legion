@@ -46,6 +46,8 @@ type modelTransport struct {
 	clock       Clock
 	end         time.Time
 	onWait      func(until time.Time)
+	tools       toolRewrite
+	prompt      *wirePrompt
 }
 
 const filterPeek = 64 << 10
@@ -144,7 +146,22 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
+	if t.prompt != nil {
+		var err error
+		body, err = t.prompt.apply(body)
+		if err != nil {
+			return nil, &ownFailure{err}
+		}
+	}
 	body = t.inFinalOrder(body)
+	body, err := t.tools.apply(body)
+	if err != nil {
+		return nil, &ownFailure{err}
+	}
+	betas, err := t.tools.betas(req.Header)
+	if err != nil {
+		return nil, &ownFailure{err}
+	}
 	ctx := req.Context()
 	unauthorized := false
 	for attempt := 0; ; attempt++ {
@@ -172,6 +189,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			if unauthorized {
 				r.Header.Set("Authorization", "Bearer "+key)
 			}
+		}
+		if betas != "" {
+			r.Header.Set("anthropic-beta", betas)
 		}
 		if t.session != "" {
 			r.Header.Set("X-Litellm-Session-Id", t.session)

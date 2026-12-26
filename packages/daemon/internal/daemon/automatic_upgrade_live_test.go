@@ -745,7 +745,10 @@ func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
 		return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b}}
 	}
 	b.Steps = []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}}
-	c := planmodel.Task{ID: "c", Text: "automatic upgrade proof: the review of the work of " + r.issue, Needs: []string{"a", "b"}, Steps: reviewer}
+	c := planmodel.Task{
+		ID: "c", Text: "automatic upgrade proof: the review of the work of " + r.issue, Needs: []string{"a", "b"},
+		Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}, {Role: string(claim.RoleReviewer)}},
+	}
 	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b, c}}
 }
 

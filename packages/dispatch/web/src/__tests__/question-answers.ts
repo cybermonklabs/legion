@@ -1,4 +1,4 @@
-import { spyOn } from "bun:test";
+import { type Mock, spyOn } from "bun:test";
 
 import { api } from "../api/client";
 import type { AskRead } from "../api/types";
@@ -40,18 +40,25 @@ const namedAsk = {
   route_status_reason: null,
 } as unknown as AskRead;
 
-export function answerQuestionOf(kind: string, id: string): { restore(): void } {
+export const NAMED_DOCUMENT = "the-document";
+const OTHER_DOCUMENT = "another-document";
+
+export function answerQuestionOf(
+  kind: string,
+  id: string
+): { questions: Mock<typeof api.getReferenceQuestions>; restore(): void } {
   const questions = spyOn(api, "getReferenceQuestions").mockImplementation(
     async (asked, askedId) =>
-      (asked === kind && askedId === id) || (asked === "artifact" && askedId === "the-document")
+      (asked === kind && askedId === id) || (asked === "artifact" && askedId === NAMED_DOCUMENT)
         ? {
-            document: "the-document",
+            document: NAMED_DOCUMENT,
             questions: [{ ask: NAMED_ASK_ID, block_id: "q2", reference: NAMED_ASK }],
           }
-        : { document: "another-document", questions: [] }
+        : { document: OTHER_DOCUMENT, questions: [] }
   );
   const ask = spyOn(api, "getAsk").mockResolvedValue(namedAsk);
   return {
+    questions,
     restore: () => {
       questions.mockRestore();
       ask.mockRestore();

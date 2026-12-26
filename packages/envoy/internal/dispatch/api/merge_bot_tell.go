@@ -36,17 +36,25 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 			return false, err
 		}
 	}
+	quiet := left.IssueKey == ""
+	if !quiet && mergeBotForkNotice(left) {
+		if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
+			return false, err
+		}
+	}
 	inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, "")
 	if err != nil || !inserted {
 		return false, err
 	}
-	if left.IssueKey == "" {
+	if quiet {
 		err := tx.Commit(ctx)
 		return err == nil, err
 	}
-	mode, err := mergebotstore.StagingModeTx(ctx, tx, left)
-	if err != nil {
-		return false, err
+	var mode string
+	if left.Reason != mergebot.LeftFromFork {
+		if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
+			return false, err
+		}
 	}
 	body, err := mergeBotTellBody(left, mode)
 	if err != nil {
@@ -78,7 +86,16 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	return true, nil
 }
 
+func mergeBotForkNotice(left mergebot.StagingLeft) bool {
+	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
+}
+
 func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
+	if left.Reason == mergebot.LeftFromFork {
+		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
+			"Reason: its head branch is in a fork, and the merge bot takes only pull requests from branches of %s.\n"+
+			"Run: none (the merge bot does not stage code from a fork)\n", left.Number, left.Head, left.Staging, left.Repo, left.Repo), nil
+	}
 	var reason string
 	switch left.Reason {
 	case mergebot.LeftOwnFailure:

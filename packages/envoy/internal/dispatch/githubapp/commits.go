@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
@@ -153,6 +154,33 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 		}
 	}
 	return holds, nil
+}
+
+// MergeBase is the merge base of base and head in owner/repo, as GitHub's three-dot compare of
+// base...head names it (merge_base_commit), read from the compare's second page of one commit so
+// that the answer carries as few commits and files as GitHub sends. It answers an error where the
+// compare fails, and where GitHub names no whole commit as the merge base.
+func (c *Client) MergeBase(ctx context.Context, token, owner, repo, base, head string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head) + "?per_page=1&page=2"
+	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var comparison struct {
+		MergeBase *struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	if err := json.Unmarshal(body, &comparison); err != nil {
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, base, head, ShownErr(err))
+	}
+	if comparison.MergeBase == nil || !commitid.Valid(comparison.MergeBase.SHA) {
+		return "", fmt.Errorf("the comparison of %s/%s %s...%s names no whole merge base commit", owner, repo, base, head)
+	}
+	return comparison.MergeBase.SHA, nil
 }
 
 func compareNotAvailable(body []byte) bool {

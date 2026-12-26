@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "oauth",
     srcs = [
+        "actor_binding.go",
         "approve.go",
         "clientauth.go",
         "codes.go",
@@ -52,6 +53,7 @@ go_test(
     name = "oauth_test",
     size = "small",  # keep
     srcs = [
+        "actor_binding_test.go",
         "approve_grant_test.go",
         "bounded_reads_test.go",
         "broker_refused_test.go",
@@ -152,7 +154,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/logtest",

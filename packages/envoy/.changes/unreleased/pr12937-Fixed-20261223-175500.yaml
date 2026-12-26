@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The listener separates publish and send callers' storage identifiers from publisher-owned identifiers, so a caller's key cannot suppress Dispatch's forward, kept copy, hand-off or agent wake. Repeating one caller's own key still stores once. The listener reserves agent.takeover. keys and the target session takeover for its own copies. Dispatch's publish takeover copies use publish.takeover.<hex>, which prevents an earlier caller message from suppressing the copy at a host; readers continue to accept the previous form. Dispatch's outbox no longer takes a caller's kept copy under one of its event keys at the head of a role's lane for its own, so its handover no longer forwards that event past the copies waiting before it.
+  ENVOY_LEGION_KEY_POLICY defaults to observe: it records whether the caller's credential may publish a legion- dedupe_key without changing the publish outcome. In enforce mode, only the daemon's own broker token is allowed; every other caller gets a retryable 403 naming dedupe_key. Activation follows evidence that every deployed daemon's actual credential is compatible. Suppression remains possible after the last permissive listener leaves, until the longest role keep of any later listener build, plus the largest age limit and the largest duplicate window the stream held after that departure, plus one hour: 148 hours at this build.
+time: 2026-12-23T17:55:00Z
+custom:
+  Issue: pr12937

@@ -356,6 +356,18 @@ type madeRead struct {
 	method, path, query string
 }
 
+func issueFallbackWarning(message string, from, to madeRead, status string) loggedLine {
+	request := func(read madeRead) string {
+		if read.query != "" {
+			return read.method + " " + read.path + "?" + read.query
+		}
+		return read.method + " " + read.path
+	}
+	return loggedLine{level: slog.LevelWarn, message: message, attrs: map[string]string{
+		"issue": "ACME-1", "refused": request(from) + ": HTTP " + status, "next_read": request(to),
+	}}
+}
+
 type issueRowAnswer struct {
 	status      int
 	contentType string
@@ -411,8 +423,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	row := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts"}
 	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", ""}
 	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
-	warned := func(refused, read string) loggedLine {
-		return loggedLine{level: slog.LevelWarn, message: fallback, attrs: map[string]string{"issue": "ACME-1", "refused": refused, "read": read}}
+	warned := func(from, to madeRead, status string) loggedLine {
+		return issueFallbackWarning(fallback, from, to, status)
 	}
 	refused := func(status int, code string) func(error) bool {
 		return func(err error) bool {
@@ -450,27 +462,27 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	}{
 		{name: "a. a Dispatch with the row read", answers: []issueRowAnswer{rowBody}, requests: []madeRead{row}, want: acme1},
 		{name: "b. a Dispatch without it", answers: []issueRowAnswer{queryKeyUnknown, detailV2Body}, requests: []madeRead{row, detailV2},
-			want: acme1, warns: []loggedLine{warned("400 QUERY_KEY_UNKNOWN", "GET /api/v2/issues/ACME-1")}},
+			want: acme1, warns: []loggedLine{warned(row, detailV2, "400 Bad Request")}},
 		{name: "c. an issue that does not exist", answers: []issueRowAnswer{issueNotFound}, requests: []madeRead{row},
 			fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 		{name: "d. an issue that does not exist, on a Dispatch without the row read", answers: []issueRowAnswer{queryKeyUnknown, issueNotFound},
 			requests: []madeRead{row, detailV2}, fails: refused(http.StatusNotFound, IssueNotFound), missing: true,
-			warns: []loggedLine{warned("400 QUERY_KEY_UNKNOWN", "GET /api/v2/issues/ACME-1")}},
+			warns: []loggedLine{warned(row, detailV2, "400 Bad Request")}},
 		{name: "e. a Dispatch with no /api/v2", answers: []issueRowAnswer{noRouteV1, noRouteV1, detailV1Body},
 			requests: []madeRead{row, detailV2, detailV1}, want: acme1,
-			warns: []loggedLine{warned("404 NOT_FOUND", "GET /api/v2/issues/ACME-1"), warned("404 NOT_FOUND", "GET /api/v1/issues/ACME-1")}},
+			warns: []loggedLine{warned(row, detailV2, "404 Not Found"), warned(detailV2, detailV1, "404 Not Found")}},
 		{name: "f. an issue that does not exist, on a Dispatch with no /api/v2", answers: []issueRowAnswer{noRouteV1, noRouteV1, notFoundV1},
 			requests: []madeRead{row, detailV2, detailV1}, fails: refused(http.StatusNotFound, "NOT_FOUND"), missing: true,
-			warns: []loggedLine{warned("404 NOT_FOUND", "GET /api/v2/issues/ACME-1"), warned("404 NOT_FOUND", "GET /api/v1/issues/ACME-1")}},
+			warns: []loggedLine{warned(row, detailV2, "404 Not Found"), warned(detailV2, detailV1, "404 Not Found")}},
 		{name: "g. a /api/v2 router's 404", answers: []issueRowAnswer{noRouteV2, detailV2Body}, requests: []madeRead{row, detailV2},
-			want: acme1, warns: []loggedLine{warned("404 NO_ROUTE", "GET /api/v2/issues/ACME-1")}},
+			want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
 		{name: "h. a codeless 404 from a proxy",
 			answers:  []issueRowAnswer{{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"}, detailV2Body},
-			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned("404", "GET /api/v2/issues/ACME-1")}},
+			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
 		{name: "i. a credential the row read refuses",
 			answers: []issueRowAnswer{{status: http.StatusForbidden, contentType: "application/json",
 				body: `{"code":"OAUTH_SCOPE_REQUIRED","error":"this read needs a scope the credential does not hold"}`}, detailV2Body},
-			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned("403 OAUTH_SCOPE_REQUIRED", "GET /api/v2/issues/ACME-1")}},
+			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned(row, detailV2, "403 Forbidden")}},
 		{name: "j. an outage", answers: []issueRowAnswer{{status: http.StatusServiceUnavailable, contentType: "application/json", body: `{"error":"maintenance"}`}},
 			requests: []madeRead{row}, fails: refused(http.StatusServiceUnavailable, "")},
 		{name: "k. a rate limit",
@@ -535,6 +547,26 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a wrapped client supplies its own issue row", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("the wrapped client sent an unexpected %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer server.Close()
+		httpClient := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+		client := issueRowOverride{HTTPClient: httpClient}
+
+		got, path, err := ReadIssueRowWithPath(t.Context(), client, "ACME-1")
+		if err != nil || got.Key != "ACME-1" || path != "" {
+			t.Errorf("issue row = %#v, path = %q, error = %v; want the wrapper's row without an HTTP path", got, path, err)
+		}
+	})
+}
+
+type issueRowOverride struct{ *HTTPClient }
+
+func (issueRowOverride) IssueRow(_ context.Context, key string) (Issue, error) {
+	return Issue{Key: key}, nil
 }
 
 func TestTheClientNamesItself(t *testing.T) {

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  GET /api/v1/issues/{key}/results accepts results=standing to return the newest and deciding result rows, or check=<id> to return one check's full history. The standing read with comparisons=none omits the comparison lists without changing the verdict. The default response is unchanged.
+time: 2026-12-23T21:05:01Z
+custom:
+    Issue: INFRA-5939

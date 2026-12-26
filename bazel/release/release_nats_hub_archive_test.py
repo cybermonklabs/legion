@@ -48,7 +48,7 @@ def main():
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error("run as a non-root user so unwritable directory modes cause extraction to fail")
-    workflow = Path(__file__).absolute().parents[2] / ".github/workflows/release-envoy-infra.yaml"
+    workflow = Path(__file__).absolute().parents[2] / ".github/workflows/release.yaml"
     steps = yaml.safe_load(workflow.read_text())["jobs"]["nats_hub_build"]["steps"]
     [archive_step] = [step["run"] for step in steps if step.get("id") == "archive"]
 

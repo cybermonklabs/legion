@@ -10,12 +10,12 @@ import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { EMPTY_CUT } from "../refs/task-comments";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
+import { threadSubjectSource } from "./ThreadTitle";
 
 function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
   const deleted = postDeletion(thread);
@@ -30,7 +30,7 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
         deleted={deleted}
         lines={1}
         markdown={thread.subject}
-        source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
+        source={threadSubjectSource(thread)}
         surface="my-reply-subject"
         tree={thread.subject_tree}
         wholeText={!thread.subject_piece}

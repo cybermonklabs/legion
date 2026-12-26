@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  CI runs `dispatch-modules check` again, as the Bazel test
+  `//packages/envoy/checks/dispatch-modules:check_tree`, on each change to the module notes,
+  Envoy's Go files or the lint markers. A Dispatch Go file that no module note claims, or
+  markers that cover other packages than `write` decides, fails the pull request.
+time: 2026-12-25T20:51:40Z
+custom:
+    Issue: INFRA-6759

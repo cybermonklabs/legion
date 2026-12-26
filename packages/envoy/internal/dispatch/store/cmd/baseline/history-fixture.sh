@@ -20,7 +20,8 @@ export HOME="$work/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_N
 repo=$work/repo
 upstream=$work/upstream
 "$git" init -q --bare --template= "$upstream"
-"$git" -C "$upstream" fetch -q --no-tags --depth="$depth" https://github.com/cybermonklabs/legion.git "$main"
+"$git" -C "$upstream" remote add origin https://github.com/cybermonklabs/legion.git
+"$git" -C "$upstream" fetch -q --no-tags --filter=blob:none --depth="$depth" origin "$main"
 "$git" init -q --bare --template= "$repo"
 
 {
@@ -34,10 +35,23 @@ upstream=$work/upstream
     "$git" -C "$upstream" ls-tree -r -d --object-only "$pin"
     "$git" -C "$upstream" ls-tree --object-only "$pin" -- .gitattributes
     "$git" -C "$upstream" ls-tree --object-only "$pin:packages" -- .gitattributes
-    "$git" -C "$upstream" rev-list --objects --no-object-names "$pin:packages/envoy"
+    "$git" -C "$upstream" rev-parse "$pin:packages/envoy"
+    "$git" -C "$upstream" ls-tree -r -t --format='%(objecttype) %(objectname)' "$pin:packages/envoy" |
+      while read -r type oid; do
+        if [[ $type != commit ]]; then printf '%s\n' "$oid"; fi
+      done
   done
-} | LC_ALL=C sort -u |
-  "$git" -C "$upstream" pack-objects --stdout --threads=1 --no-reuse-object |
+} | LC_ALL=C sort -u > "$work/needed"
+
+# Fetch the archive blobs as one batch; downloading history alone needs only commits and trees.
+"$git" -C "$upstream" cat-file --batch-all-objects --batch-check='%(objectname)' --unordered |
+  LC_ALL=C sort -u > "$work/present"
+LC_ALL=C comm -23 "$work/needed" "$work/present" > "$work/missing"
+if [[ -s "$work/missing" ]]; then
+  "$git" -C "$upstream" -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head \
+    --recurse-submodules=no --filter=blob:none --stdin origin < "$work/missing"
+fi
+GIT_NO_LAZY_FETCH=1 "$git" -C "$upstream" pack-objects --stdout --threads=1 --no-reuse-object < "$work/needed" |
   "$git" -C "$repo" index-pack --stdin
 cp "$upstream/shallow" "$repo/shallow"
 "$git" -C "$repo" update-ref refs/remotes/origin/main "$main"
