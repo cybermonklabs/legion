@@ -10,10 +10,10 @@ The public test runs packages/envoy/scripts/dispatch-build-test.sh, which export
 runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner:
 over the tag's tests (wrapper.sh --tagged), or over one named test, which
 require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
-the go_test of the package compiled with the tag, which go_tagged_inner (//bazel/go:defs.bzl)
-writes, tagged ci-inner and manual, so only a public test runs it. With services, the runner runs
-under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), in the
-sandbox under block-network, composed as every shell service owner's is (service_runner_test,
+the go_test of the package compiled with the tag, which dispatch_build_inner writes, tagged
+ci-inner, so only a public test runs it. With services, the runner runs under a rules_itest
+service_test that starts the servers first (bazel/go/services.bzl), in the sandbox under
+block-network, composed as every shell service owner's is (service_runner_test,
 //bazel/sh:defs.bzl). with-tools.sh readies any declared runtime tools before the runner.
 The deadline bounds service startup and the test run.
 
@@ -43,6 +43,8 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
+load("@rules_go//go:def.bzl", "go_test_binary")
+load("//bazel/go:defs.bzl", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
 load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
@@ -51,12 +53,37 @@ _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
 _CHECK = "//packages/envoy/scripts:require_one_go_test_pass"
 
-_TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
+_TAGGED_TESTS = "//tools/tagged-tests"
 
 _WRAPPER = "//bazel/go:wrapper.sh"
 
 def _is_label(value):
     return value.startswith("//") or value.startswith(":") or value.startswith("@")
+
+def dispatch_build_inner(name, of, gotags, data):
+    """Compile a scenario's inner with the servers' whole build tag set.
+
+    This stays local because editing go_tagged_inner in bazel/go/defs.bzl makes CI select nearly
+    all Go targets.
+    """
+    build = native.existing_rule(of + "_inner")
+    if not build:
+        fail("%s: no inner test rule %s_inner is written before it in this package" % (name, of))
+    go_test_binary(
+        name = name,
+        srcs = build["srcs"],
+        embed = build.get("embed", []),
+        embedsrcs = build.get("embedsrcs", []),
+        deps = build.get("deps", []),
+        data = merge_data(data, [":all_files"]),
+        x_defs = dict(build.get("x_defs", {})),
+        gc_goopts = build.get("gc_goopts", []),
+        gotags = gotags,
+        target_compatible_with = build.get("target_compatible_with", []),
+        tags = ["ci-inner"],
+        testonly = True,
+        visibility = None,
+    )
 
 def dispatch_build_test(
         name,
@@ -68,6 +95,7 @@ def dispatch_build_test(
         deadline = None,
         data = [],
         declare = {},
+        case_caps = None,
         args = [],
         services = [],
         tags = [],
@@ -77,18 +105,19 @@ def dispatch_build_test(
 
     Args:
       name: the scenario's public test.
-      inner: the go_test the scenario runs, a go_tagged_inner of this package compiled with the
-        scenario's build tag; several scenarios may share one.
+      inner: the go_test binary the scenario runs, compiled with the scenario's build tags;
+        several scenarios may share one.
       builds: each variable the tests read a build's directory from, mapped to its Bazel label.
       base: the label of a base release the target holds (dispatch_release_build), whose server
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
         baseRelease reads it.
       tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
-        //tools/bazelci/cmd/tagged-tests prints at test time.
+        //tools/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds for service startup and the test run.
       data: files the tests read beyond the inner test's own data.
+      case_caps: the Go case cap fragment for this scenario, if any.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
@@ -133,8 +162,7 @@ def dispatch_build_test(
     else:
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)
-        inner_args.append("-test.v=test2json")
-    runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
+    runner_args += ["$(rootpath %s)" % inner] + list(args)
 
     for label in data + held + files + runner_tools + [inner, _RUNNER] + _inner_data(inner):
         if label not in files:
@@ -151,13 +179,15 @@ def dispatch_build_test(
         if "env_inherit" in kwargs:
             kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
         runner = "//bazel/tools:with-tools.sh"
+    capped = go_case_cap(name, env, files, case_caps)
+    tags = list(tags) + ["go-case-cap"]
 
     service_runner_test(
         name = name,
         runner = runner,
         args = runner_args,
-        data = files,
-        env = env,
+        data = capped.data,
+        env = capped.env,
         tags = tags,
         deadline = deadline,
         services = services,
@@ -183,6 +213,12 @@ DispatchReleaseSourceInfo = provider(
     doc = "The pinned release inputs for an offline build.",
     fields = {"archive": "The commit's source.tar.", "commit": "The full sha.", "files": "The archive, frozen install and Go proxy files.", "install": "The commit's node_modules.tar."},
 )
+
+def _release_build_resources(_os, _inputs_size):
+    return {"cpu": 3, "memory": 7200}
+
+def _next_release_build_resources(_os, _inputs_size):
+    return {"cpu": 3, "memory": 3600}
 
 def _dispatch_release_inputs_impl(ctx):
     files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
@@ -251,6 +287,7 @@ def _dispatch_release_build_impl(ctx):
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchReleaseBuild",
+        resource_set = _release_build_resources,
         progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
@@ -337,6 +374,7 @@ def _dispatch_next_release_build_impl(ctx):
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchNextReleaseBuild",
+        resource_set = _next_release_build_resources,
         progress_message = "Building release N+1 of this tree for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]

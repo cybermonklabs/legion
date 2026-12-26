@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -164,11 +165,66 @@ func e3ReadFixtures() map[e3ReadKey]any {
 
 func TestE3TranslateDoesNotBypassPersonLookup(t *testing.T) {
 	t.Parallel()
-	denied := errors.New("issue reference not visible to the person")
-	lookups := newE3Lookups(t, map[e3ReadKey]any{{"issue", e3IssueSlug}: denied})
-	calls, err := Translate(e3Context(t), lookups, e3Row("dispatch_claim", `{"issue":"acme/worker#42"}`))
-	if !errors.Is(err, denied) || len(calls) != 0 {
-		t.Fatalf("denied target yielded calls %+v and error %v; want lookup refusal and no call", calls, err)
+	refused := Refusal{Reason: "the target does not exist or is not available to this person"}
+	backend := errors.New("issue reference not visible to the person")
+	for _, tc := range []struct {
+		name, wantRead, wantChange string
+		cause                      error
+		safe, refusal              bool
+	}{
+		{
+			name:       "authored refusal",
+			cause:      refused,
+			wantRead:   `read issue "acme/worker#42": the target does not exist or is not available to this person`,
+			wantChange: `change 2 (dispatch_claim): read issue "acme/worker#42": the target does not exist or is not available to this person`,
+			safe:       true,
+			refusal:    true,
+		},
+		{
+			name:       "backend error",
+			cause:      backend,
+			wantRead:   `read issue "acme/worker#42": issue reference not visible to the person`,
+			wantChange: `change 2 (dispatch_claim): read issue "acme/worker#42": issue reference not visible to the person`,
+		},
+		{
+			name:       "upstream wrapper",
+			cause:      fmt.Errorf("credential-canary: %w", refused),
+			wantRead:   `read issue "acme/worker#42": credential-canary: the target does not exist or is not available to this person`,
+			wantChange: `change 2 (dispatch_claim): read issue "acme/worker#42": credential-canary: the target does not exist or is not available to this person`,
+			refusal:    true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lookups := newE3Lookups(t, map[e3ReadKey]any{{"issue", e3IssueSlug}: tc.cause})
+			calls, err := Translate(e3Context(t), lookups, e3Row("dispatch_claim", `{"issue":"acme/worker#42"}`))
+			if !errors.Is(err, tc.cause) || len(calls) != 0 {
+				t.Fatalf("denied target yielded calls %+v and error %v; want lookup refusal and no call", calls, err)
+			}
+			nested := changeError(2, "dispatch_claim", err)
+			if err.Error() != tc.wantRead || nested.Error() != tc.wantChange {
+				t.Fatalf("read/change errors = %q / %q; want %q / %q", err.Error(), nested.Error(), tc.wantRead, tc.wantChange)
+			}
+			if errors.Unwrap(err) != tc.cause || errors.Unwrap(nested) != err || !errors.Is(nested, tc.cause) {
+				t.Fatalf("read/change errors lost their causes: %v / %v", err, nested)
+			}
+			for _, checked := range []struct {
+				err  error
+				want string
+			}{{err, tc.wantRead}, {nested, tc.wantChange}} {
+				want := ""
+				if tc.safe {
+					want = checked.want
+				}
+				if text, safe := RefusalText(checked.err); text != want || safe != tc.safe {
+					t.Fatalf("RefusalText = (%q, %v); want (%q, %v)", text, safe, want, tc.safe)
+				}
+				var bare Refusal
+				if found := errors.As(checked.err, &bare); found != tc.refusal || (found && bare.Reason != "the target does not exist or is not available to this person") {
+					t.Fatalf("bare refusal = %+v; want found=%v with the authored reason", bare, tc.refusal)
+				}
+			}
+		})
 	}
 }
 

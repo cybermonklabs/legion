@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -190,6 +190,9 @@ func (rig *readRig) endedWithNoRead(t *testing.T) {
 	laddersReturned(t, "the ladder of main's batch that followed the head to return")
 	if got := rig.reads.Load(); got > mark {
 		t.Fatalf("GitHub was read %d times, want no read after the %d before the reads after the ladder ended", got, mark)
+	}
+	if testwait.Holds(2*mergeStateFollowWaits*rig.w.mergeStateWait(), testwait.Poll, func() bool { return rig.reads.Load() > mark }) {
+		t.Fatalf("GitHub was read %d times, want no read after the %d before the reads after the ladder ended", rig.reads.Load(), mark)
 	}
 	if running, waiting := ladders(rig.w); running != 0 || waiting != 0 {
 		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none standing behind the end", waiting, running)
@@ -506,6 +509,9 @@ func TestNoMergeStateIsReadWithoutAnApprovalStanding(t *testing.T) {
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("GitHub was read %d times, want none: no approval stands on the head", got)
 	}
+	if testwait.Holds(20*w.mergeStateRetry, testwait.Poll, func() bool { return reads.Load() != 0 }) {
+		t.Fatalf("GitHub was read %d times, want none: no approval stands on the head", reads.Load())
+	}
 }
 
 func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
@@ -615,6 +621,9 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 	if got := rig.reads.Load(); got != reads {
 		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's answer asks for no climb and no follow", got, reads, why)
 	}
+	if testwait.Holds(2*mergeStateFollowWaits*rig.w.mergeStateWait(), testwait.Poll, func() bool { return rig.reads.Load() != reads }) {
+		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's answer asks for no climb and no follow", rig.reads.Load(), reads, why)
+	}
 	if follows := rig.follows(t); len(follows) != 0 {
 		t.Fatalf("the reads after the ladder logged %v, want none", follows)
 	}
@@ -644,9 +653,6 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 	}
 }
 
-// nowhere. The start reads the head because its record holds `unknown` (holdingUnknown), which
-// owes the start a read. The same push or start over an issue in reviewing climbs and follows the
-// head while GitHub answers `unknown`, so the one read is the merging phase's rule,
 func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -682,8 +688,6 @@ func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	}
 }
 
-// issue more than that. The start reads the head because its record holds `unknown`
-// (holdingUnknown), which owes the start a read.
 func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItOnce(t *testing.T) {
 	t.Parallel()
 	const head = `"base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"}`
@@ -735,10 +739,6 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 	}
 }
 
-// the base's one, which answers `unknown`. The start reads the head because its record holds
-// `unknown` (holdingUnknown), which owes the start a read. The negative control is a
-// startReadFailed that gives every issue to followOnBase. The merging issue is then read again on
-// the follow's waits, as the reviewing case expects.
 func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -880,6 +880,9 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 		laddersReturned(t, "the ladder of main's batch that climbed to return")
 		if got := rig.reads.Load(); got != 2 {
 			t.Fatalf("GitHub was read %d times, want two: the climb's, the second made after the one read was asked, which answers it", got)
+		}
+		if testwait.Holds(2*mergeStateFollowWaits*rig.w.mergeStateWait(), testwait.Poll, func() bool { return rig.reads.Load() != 2 }) {
+			t.Fatalf("GitHub was read %d times, want two: the climb's, the second made after the one read was asked, which answers it", rig.reads.Load())
 		}
 		if follows := rig.follows(t); len(follows) != 0 {
 			t.Fatalf("the reads after the ladder logged %v, want none", follows)

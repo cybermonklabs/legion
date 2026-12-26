@@ -12,8 +12,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -253,7 +253,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("watch the relay subject of %s: %v", session, err)
 		}
-		if err := watch.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the watch of %s: %v", session, err)
 		}
 		return watch, relayed
@@ -376,7 +376,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if err := watch.PublishMsg(&natsgo.Msg{Subject: honest.Subject, Reply: honest.Reply, Header: honest.Header, Data: altered}); err != nil {
 						t.Fatalf("publish the altered replacement: %v", err)
 					}
-					if err := watch.FlushWithContext(testwait.Context(t)); err != nil {
+					if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 						t.Fatalf("flush the altered replacement: %v", err)
 					}
 					frame := client.next(listenerWaitBound(t))

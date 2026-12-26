@@ -82,7 +82,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
@@ -104,6 +104,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "COMMENT_NOT_FOUND": 404,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
@@ -209,7 +210,7 @@
                   "$ref": "#/components/schemas/Problem"
                 },
                 {
-                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 }
               ]
             }
@@ -232,6 +233,7 @@
       "COMMENT_NOT_FOUND": 404,
       "DELEGATION_ONLY_TOKEN": 403,
       "DELETE_CONTENDED": 409,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
@@ -352,7 +354,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
@@ -379,6 +381,7 @@
       "COMMENT_NOT_FOUND": 404,
       "DECISION_BLOCK_IN_BODY": 400,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,

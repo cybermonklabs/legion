@@ -85,8 +85,9 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		}
 		return route
 	}
-	refuse := func(t *testing.T, route apiRoute, request tourRequest, want apicode.Code) {
+	refuse := func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal) {
 		t.Helper()
+		want := refusal.Code
 		response := sendHeld(t, tour, route, request)
 		if code, _ := refusalOf(t, response); code != want.Name() || response.Code != want.Status() {
 			t.Errorf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
@@ -101,7 +102,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		}
 		t.Run(step.name(), func(t *testing.T) {
 			route := rowOf(t, step)
-			setup := step.Setup(t, tour)
+			tour, setup := step.setup(t, tour)
 			t.Run("its own request", func(t *testing.T) {
 				if response := sendHeld(t, tour, route, setup); response.Code != step.Status {
 					t.Errorf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
@@ -134,7 +135,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 			}
 			for _, refusal := range heldRefusals[step.route()] {
 				t.Run(refusal.Name, func(t *testing.T) {
-					refuse(t, route, refusal.Change(t, tour, setup), refusal.Code)
+					refuse(t, tour, route, refusal.Change(t, tour, setup), refusal)
 				})
 			}
 		})
@@ -185,10 +186,6 @@ const tourLegionDaemon = "https://legion-tour.internal"
 
 func infra979Steps() []tourStep {
 	alice := tourPerson("alice")
-	configured := func(t *testing.T, tour *routeTour) tourRequest {
-		tour.deployRun(t)
-		return tourRequest{As: alice}
-	}
 	onProject := func(daemon bool, query url.Values, body any) func(*testing.T, *routeTour) tourRequest {
 		return func(t *testing.T, tour *routeTour) tourRequest {
 			project := tour.project(t)
@@ -199,9 +196,6 @@ func infra979Steps() []tourStep {
 		}
 	}
 	return []tourStep{
-		{Method: http.MethodGet, Pattern: "/delivery/measures", Status: http.StatusOK, Setup: configured},
-		{Method: http.MethodGet, Pattern: "/delivery/pipeline", Status: http.StatusOK, Setup: configured},
-		{Method: http.MethodGet, Pattern: "/delivery/timeline", Status: http.StatusOK, Setup: configured},
 		{Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Status: http.StatusOK, Setup: onProject(true, nil, nil)},
 		{Method: http.MethodDelete, Pattern: "/projects/{key}/legion/daemon", Status: http.StatusNoContent, Setup: onProject(true, nil, nil)},
 		{Method: http.MethodGet, Pattern: "/projects/{key}/legion/daemon", Status: http.StatusOK, Setup: onProject(true, nil, nil)},
@@ -213,7 +207,10 @@ func infra979Steps() []tourStep {
 			Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Status: http.StatusOK,
 			Setup: onProject(false, url.Values{"from": {"2026-01-01T00:00:00Z"}, "to": {"2027-01-01T00:00:00Z"}}, nil),
 		},
-		{Method: http.MethodGet, Pattern: "/settings/delivery", Status: http.StatusOK, Setup: configured},
+		{
+			Method: http.MethodGet, Pattern: "/settings/delivery", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
 		{
 			Method: http.MethodPut, Pattern: "/settings/delivery", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
@@ -238,9 +235,6 @@ var heldRefusals = map[string][]tourRefusal{
 	"GET /api/v2/projects/{key}/exclusion-roster": {
 		{Name: "a person's read", Change: refusalAsBob, Code: apicode.ServiceCallerRequired},
 	},
-	"GET /api/v2/delivery/measures": deliveryReadRefusals("from"),
-	"GET /api/v2/delivery/pipeline": deliveryReadRefusals("at"),
-	"GET /api/v2/delivery/timeline": deliveryReadRefusals("from"),
 	"GET /api/v2/projects/{key}/legion/board": append(legionProjectRefusals(),
 		tourRefusal{Name: "a project that names no daemon", Change: refusalBareProject, Code: apicode.LegionNotConfigured}),
 	"DELETE /api/v2/projects/{key}/legion/daemon": append(legionProjectRefusals(),
@@ -258,13 +252,6 @@ var heldRefusals = map[string][]tourRefusal{
 		tourRefusal{Name: "a deploy_repo that is no owner/name", Change: refusalBody("deploy_repo", "no-slash"), Code: apicode.SourceInput},
 		tourRefusal{Name: "no population author", Change: refusalBody("population_authors", []string{}), Code: apicode.DeliverySettingsInput},
 		tourRefusal{Name: "a repository the App cannot read", Change: refusalBody("deploy_repo", "tour/unreadable"), Code: apicode.DeliverySettingsAccess}),
-}
-
-func deliveryReadRefusals(timeKey string) []tourRefusal {
-	return []tourRefusal{
-		{Name: "a " + timeKey + " that is no time", Change: refusalQuery(timeKey, "not-a-time"), Code: apicode.InvalidQuery},
-		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
-	}
 }
 
 func legionProjectRefusals() []tourRefusal {

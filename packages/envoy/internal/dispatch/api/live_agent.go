@@ -10,7 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,7 +23,7 @@ const (
 	agentEventFrame     = "frame"
 )
 
-func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
+func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *dispatchwire.LiveError) {
 	if !stream.Holds(model.ScopePerson) {
 		refusal := liveRefusal(sub, apicode.OAuthScopeRequired, "this socket's credential does not hold the "+
 			model.ScopePerson+" scope, which watching an agent's conversation requires")

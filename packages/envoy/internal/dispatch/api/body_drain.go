@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
@@ -48,7 +48,8 @@ func (s *server) uploadRefusal(err error) error {
 	return err
 }
 
-var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
+// any layer behind it answers (refuseLimitedToken).
+var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", tokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	form, limit, tooLarge := route.refusalForm(), route.BodyLimit.Bytes, route.BodyLimit.TooLarge
@@ -127,12 +128,12 @@ func (w *drainingWriter) begin(status int) {
 		return
 	}
 	header := w.ResponseWriter.Header()
-	var kept [len(versionHeaders)][]string
-	for index, name := range versionHeaders {
+	var kept [len(drainKeptHeaders)][]string
+	for index, name := range drainKeptHeaders {
 		kept[index] = header[name]
 	}
 	clear(header)
-	for index, name := range versionHeaders {
+	for index, name := range drainKeptHeaders {
 		if kept[index] != nil {
 			header[name] = kept[index]
 		}

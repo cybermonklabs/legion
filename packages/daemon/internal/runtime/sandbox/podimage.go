@@ -18,17 +18,6 @@ var (
 	_ runtime.WorkerImageReader = (*Runtime)(nil)
 )
 
-func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
-	pod := r.liveIssuePod(issue)
-	if pod == nil {
-		return runtime.PodImageUnread
-	}
-	if _, drifted := imageDrift(pod, r.image); drifted {
-		return runtime.PodImageOther
-	}
-	return runtime.PodImageConfigured
-}
-
 func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
 	pod := r.liveIssuePod(issue)
 	if pod == nil {
@@ -43,7 +32,7 @@ func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
 }
 
 func (r *Runtime) liveIssuePod(issue string) *corev1.Pod {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return nil
 	}
@@ -72,7 +61,7 @@ func (r *Runtime) podLiveness(pod *corev1.Pod, uid types.UID, suspended, keptVol
 }
 
 func (r *Runtime) IssueSandbox(issue string) (string, bool) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return "", false
 	}
@@ -93,7 +82,7 @@ func releasedKept(u *unstructured.Unstructured) bool {
 }
 
 func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return false
 	}
@@ -140,7 +129,7 @@ func storedClaimTemplates(u *unstructured.Unstructured) ([]volumeClaimTemplate, 
 }
 
 func (r *Runtime) IssuePod(issue string) (string, bool) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return "", false
 	}

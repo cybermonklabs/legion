@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -88,10 +89,6 @@ type DeliveryLiveItemChanges = live.DeliveryLiveItemChanges
 //go:fix inline
 type DeliveryLiveDelta = live.DeliveryLiveDelta
 
-// DeliveryLiveFreshness goes to every subscriber when the freshness row's verdict changes, and to
-// a subscription right after its first answer, so a page that was not subscribed at a change still
-// learns it; never otherwise. It carries the freshness object and the sources past their threshold
-// ("prs", "runs", "ci", "events").
 type DeliveryLiveFreshness struct {
 	Type      string                         `json:"type"`
 	Freshness delivery.DeliveryFreshnessView `json:"freshness"`
@@ -108,8 +105,6 @@ type LiveEventsStart = live.LiveEventsStart
 //go:fix inline
 type LiveEventFrame = live.LiveEventFrame
 
-// LiveAgentFrame is one message of a session's agent stream: Event names it ("responder",
-// "replay" or "frame"), and Data is the session's own JSON. Only live output gets a relay stamp.
 type LiveAgentFrame struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub"`
@@ -130,11 +125,6 @@ const liveEndedDropped = "dropped"
 func liveEnded(sub, reason string) LiveEnded {
 	return LiveEnded{Type: "ended", Sub: sub, Reason: reason}
 }
-
-// LiveError is live.LiveError: move 20261207223504-dispatch-live-frames put the declaration there.
-//
-//go:fix inline
-type LiveError = live.LiveError
 
 // LiveHeartbeat is live.LiveHeartbeat: move 20261207223504-dispatch-live-frames put the declaration there.
 //
@@ -174,7 +164,7 @@ type deliveryLiveClasses struct {
 
 	reads     viewReads
 	unownedP0 bool
-	parse     func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
+	parse     func(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError
 	read      func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
 }
 

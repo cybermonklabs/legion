@@ -53,8 +53,8 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 		stops[0].Claim != agentClaim(t, root.Key, "impl-a") || stops[0].Reason != stopsBy {
 		t.Fatalf("the step stops of %s = %+v, want the one of a's agent impl-a, naming why", root.Key, stops)
 	}
-	if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
-		t.Fatalf("the stop wrote the suspends %+v, want none: the stopped agent keeps its session", suspends)
+	if ends := superviseRowsOf(t, pool, root.Key, "end_session"); len(ends) != 0 {
+		t.Fatalf("the stop wrote the session ends %+v, want none: the stopped agent keeps its session", ends)
 	}
 	var ends []record.StepRecord
 	for _, write := range stepWrites(t, pool, root.Key)[written:] {
@@ -293,7 +293,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
-		keyed(t, "d", "", []string{"tester:d"}, "c")}
+		keyed(t, "d", "", []string{"implementer:di", "tester:d"}, "c")}
 	for _, held := range []bool{false, true} {
 		t.Run(map[bool]string{false: "c runs", true: "c is held"}[held], func(t *testing.T) {
 			pool := migratedPool(t)
@@ -341,15 +341,11 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	})
 }
 
-func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
-	t.Parallel()
-	t.Run(string(record.TaskHeld), func(t *testing.T) { planBaseChange(t, record.TaskHeld) })
-}
-
-func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
+func TestAVersionCanChangeWhichTaskMergesAfterItsStart(t *testing.T) {
 	t.Parallel()
 	planBaseChange(t, record.TaskWaiting)
 	planBaseChange(t, record.TaskRunning)
+	planBaseChange(t, record.TaskHeld)
 }
 
 func planBaseChange(t *testing.T, state record.TaskState) {
@@ -377,20 +373,13 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 		keyed(t, "b", "", []string{"tester:b"}),
 		keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "a", "b")))
 	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
-	if state == record.TaskWaiting {
-		mustTake(t, "new base of the waiting task", result)
-		if kept {
-			t.Error("accepted plan kept removed task d")
-		}
-		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-		if base, err := stored.BaseOf(root, "c"); err != nil || base != "main" {
-			t.Errorf("base of task c = %q (error: %v), want main", base, err)
-		}
-		return
+	mustTake(t, "c becomes the merging task", result)
+	if kept {
+		t.Error("accepted plan kept removed task d")
 	}
-	want := "task c has started on the base legion/LEGION-208.c.join, and this version would base it on main"
-	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, want) || !kept {
-		t.Fatalf("the version returned refusal %+v, kept d = %t; want %q and the original plan", result.Refusal, kept, want)
+	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if id, ok := stored.MergingTask(); !ok || id != "c" {
+		t.Fatalf("the accepted plan selects %q as the merging task, found %t; want c", id, ok)
 	}
 }
 

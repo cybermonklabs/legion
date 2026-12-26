@@ -194,10 +194,6 @@ func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 	}
 }
 
-// A status that answers a richer refusal (routeShape.Refusals) is answered with writeError's plain
-// body too, by the same handler: an issue PATCH answers 409 ISSUE_CHANGED and ISSUE_CLOSED beside
-// 409 FOREIGN_CHILD_OPEN. The default answer covers only the statuses the document does not name,
-// so such a status must name the plain body itself, beside the rich one, and must not require a
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	documents := map[apiVersion]map[string]any{}
@@ -213,9 +209,16 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 		if route.v2Bound() {
 			mediaType, plain = apirefusal.ProblemContentType, openAPISchemaPrefix+"Problem"
 		}
-		for _, refusal := range shape.Refusals {
+		for _, refusal := range route.richRefusals(shape) {
 			status := fmt.Sprint(refusal.Status)
 			schema := openAPIAt(paths, pattern, strings.ToLower(method), "responses", status, "content", mediaType, "schema")
+			if _, plainOnly := refusal.Body.(errorBody); plainOnly {
+				if schema["$ref"] != plain && !slices.Contains(openAPIAnyOfRefs(schema), plain) {
+					t.Errorf("%s answers %s with %v, want %s", name, status, schema, plain)
+				}
+				checked++
+				continue
+			}
 			if _, isAnyOf := schema["anyOf"].([]any); !isAnyOf {
 				t.Errorf("%s answers %s under %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, mediaType, schema, plain)
 				continue
@@ -690,4 +693,32 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 			t.Errorf("the two roots reflected by one emitter declare %v, want what each declares alone: %v", both, apart)
 		}
 	})
+}
+
+func TestSignedRetroRatingOpenAPI(t *testing.T) {
+	t.Parallel()
+	_, legacy := readOpenAPI(t, apiV1)
+	for _, name := range []string{"Submission", "Receipt"} {
+		if _, exists := legacy.Components.Schemas[name]; exists {
+			t.Errorf("v1 unexpectedly advertises a signed report %s", name)
+		}
+	}
+	_, signed := readOpenAPI(t, apiV2)
+	for _, name := range []string{"Submission", "Receipt"} {
+		var schema struct {
+			Properties map[string]struct {
+				Type any `json:"type"`
+			} `json:"properties"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(signed.Components.Schemas[name], &schema); err != nil {
+			t.Fatalf("v2 %s: %v", name, err)
+		}
+		for field, kind := range map[string]string{"rating": "integer", "rating_reason": "string"} {
+			value := schema.Properties[field].Type
+			if !openAPITypeHolds(value, kind) || !openAPITypeHolds(value, "null") || slices.Contains(schema.Required, field) {
+				t.Errorf("v2 %s.%s type = %v, required = %v, want optional %s or null", name, field, value, schema.Required, kind)
+			}
+		}
+	}
 }

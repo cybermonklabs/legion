@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -27,11 +28,6 @@ github_apps:
 nats_urls: [nats://127.0.0.1:4222]
 `
 
-// or an App key, each of the daemon's own NATS files, the operator bearer, the machine identity
-// token the daemon trades at the secrets broker, the database connection's password file and
-// client key — each the first of the places the driver reads it from, a selected PostgreSQL
-// service's entry among them — the file of that service, the Google credentials file the
-// configured alert route selects, and the daemon's own environment through /proc.
 func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
@@ -258,5 +254,19 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 				t.Errorf("DaemonKeyFiles named %+v, want %s among them", keys, own)
 			}
 		})
+	}
+}
+
+func TestEachKeySaysWhenItIsRequiredInTheFormTheDocsSiteReads(t *testing.T) {
+	form := regexp.MustCompile(`^(yes|no|when .+)$`)
+	for _, key := range ConfigReference() {
+		if !form.MatchString(key.Required) {
+			t.Errorf("%s is required %q, which docs/site/generators/lib/reference.ts refuses", key.Name, key.Required)
+		}
+		for _, nested := range key.Nested {
+			if !form.MatchString(nested.Required) {
+				t.Errorf("%s.%s is required %q, which docs/site/generators/lib/reference.ts refuses", nested.Path, nested.Name, nested.Required)
+			}
+		}
 	}
 }

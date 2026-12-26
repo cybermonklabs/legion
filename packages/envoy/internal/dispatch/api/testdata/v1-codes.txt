@@ -247,13 +247,7 @@ RETRACTION_INPUT 400
 REVIEW_VERSION_MOVED 409
 ROUTE_CHANGED 409
 ROUTE_INVALID 400
-RUN_ID_INPUT 400
-SESSION_GROUP_ID_INPUT 400
-SESSION_GROUP_INPUT 400
-SESSION_GROUP_NAME_IS_SESSION_TITLE 409
-SESSION_GROUP_NAME_TAKEN 409
 SESSION_ID_INPUT 400
-SESSION_IN_GROUP 409
 SESSION_REQUIRED 400
 SESSION_SCOPE 403
 SHUTTING_DOWN 503
@@ -436,6 +430,12 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # PROJECT_UNMAPPED 400 # #4457, every issue create names its project, an import from a repository included
 # REPO_NOT_MAPPED 400 # #3730, an issue's own repository needs no mapping of its project
 # REPO_PROJECT_IN_USE 409 # #3730, a mapping issues name as their repository is moved and deleted like any other
+# RUN_ID_INPUT 400 # #13826, the Delivery page's deploy-run route is gone
+# SESSION_GROUP_ID_INPUT 400 # #13826, the Delivery page's session-group routes are gone
+# SESSION_GROUP_INPUT 400 # #13826, the Delivery page's session-group routes are gone
+# SESSION_GROUP_NAME_IS_SESSION_TITLE 409 # #13826, the Delivery page's session-group routes are gone
+# SESSION_GROUP_NAME_TAKEN 409 # #13826, the Delivery page's session-group routes are gone
+# SESSION_IN_GROUP 409 # #13826, the Delivery page's session-group routes are gone
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT

@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -28,12 +27,17 @@ type tourRefusal struct {
 	Name   string
 	Change func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
 	Code   apicode.Code
+	// ExplicitResponse requires a response at Code's status, not the operation's default.
+	ExplicitResponse bool
 }
 
 var tourRefusals = map[string][]tourRefusal{
-	"GET /api/v2/deploy-runs/{id}": {
-		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
-		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
+	"PUT /api/v2/going-runs/{id}/plan-review": {
+		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+	},
+	"PUT /api/v2/going-runs/{id}/reversal": {
+		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
 	},
 	"GET /api/v2/source-maps/{file}": {
 		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
@@ -103,15 +107,6 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
-	},
-	"POST /api/v2/session-groups": {
-		{Name: "a blank name", Change: refusalBody("name", "  "), Code: apicode.SessionGroupInput},
-	},
-	"DELETE /api/v2/session-groups/{id}": {
-		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SessionGroupNotFound},
-	},
-	"PATCH /api/v2/session-groups/{id}": {
-		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SessionGroupNotFound},
 	},
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
@@ -324,7 +319,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 		}
 		t.Run(step.name(), func(t *testing.T) {
 			route := tour.stepRoute(t, step)
-			setup := step.Setup(t, tour)
+			tour, setup := step.setup(t, tour)
 			t.Run("an undeclared query key", func(t *testing.T) {
 				request := setup
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
@@ -347,13 +342,17 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			}
 		})
 	}
-	tour.walkRefusals(t, "tourRefusals", tourRefusals, first, tour.stepRoute, func(t *testing.T, route apiRoute, request tourRequest, want apicode.Code) {
-		contract.holdRefusal(t, route, tour, request, want)
+	tour.walkRefusals(t, "tourRefusals", tourRefusals, first, tour.stepRoute, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal) {
+		if refusal.ExplicitResponse && openAPIAt(contract.document, "paths", route.Pattern,
+			strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
+			t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
+		}
+		contract.holdRefusal(t, route, tour, request, refusal.Code)
 	})
 }
 
 func (tour *routeTour) walkRefusals(t *testing.T, table string, refusals map[string][]tourRefusal, first map[string]tourStep,
-	routeOf func(*testing.T, tourStep) apiRoute, hold func(t *testing.T, route apiRoute, request tourRequest, want apicode.Code)) {
+	routeOf func(*testing.T, tourStep) apiRoute, hold func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal)) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(refusals)) {
 		step, stepped := first[name]
@@ -364,7 +363,8 @@ func (tour *routeTour) walkRefusals(t *testing.T, table string, refusals map[str
 		for _, refusal := range refusals[name] {
 			t.Run(name+": "+refusal.Name, func(t *testing.T) {
 				route := routeOf(t, step)
-				hold(t, route, refusal.Change(t, tour, step.Setup(t, tour)), refusal.Code)
+				tour, setup := step.setup(t, tour)
+				hold(t, tour, route, refusal.Change(t, tour, setup), refusal)
 			})
 		}
 	}
@@ -397,6 +397,17 @@ func (contract *tourContract) holdRefusalAnswer(t *testing.T, route apiRoute, re
 	}
 }
 
+func refusalCommandPersonalToken(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	request.As = tourBearer(personalTokenOwnedBy(t, tour.database, commandWitnessAlice, model.ScopePerson, model.ScopeApprove))
+	return request
+}
+
+func refusalReversalWithBody(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.Body = map[string]any{}
+	request.Key = "tour-reversal-with-body"
+	return request
+}
 func refusalPath(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Path = maps.Clone(request.Path)
@@ -487,23 +498,6 @@ func refusalWindowOverADay(t *testing.T, tour *routeTour, request tourRequest) t
 	to := time.Now().UTC()
 	request.Query.Set("from", to.Add(-searchRecordsWindowMax-time.Second).Format(time.RFC3339))
 	request.Query.Set("to", to.Format(time.RFC3339))
-	return request
-}
-
-func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
-	t.Helper()
-	settings, err := delivery.GetSettings(t.Context(), tour.database.Pool)
-	if err != nil {
-		t.Fatalf("read the delivery settings: %v", err)
-	}
-	if _, err := tour.database.Pool.Exec(t.Context(), `delete from delivery_settings`); err != nil {
-		t.Fatalf("delete the delivery settings: %v", err)
-	}
-	testcleanup.Add(t, func() {
-		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{Kind: "system", ID: "tour"}); err != nil {
-			t.Errorf("write the delivery settings back: %v", err)
-		}
-	})
 	return request
 }
 

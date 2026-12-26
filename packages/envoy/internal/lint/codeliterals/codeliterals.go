@@ -14,6 +14,7 @@ package codeliterals
 import (
 	"go/ast"
 	"go/token"
+	"go/types"
 	"maps"
 	"path"
 	"path/filepath"
@@ -75,6 +76,33 @@ var wireNames = func() map[string]bool {
 }()
 
 func run(pass *analysis.Pass) (any, error) {
+	if pass.Pkg.Path() == report.ModulePath+"/going/agentwire" {
+		for _, file := range pass.Files {
+			if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+				continue
+			}
+			for _, decl := range file.Decls {
+				group, ok := decl.(*ast.GenDecl)
+				if !ok || group.Tok != token.CONST && group.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range group.Specs {
+					value := spec.(*ast.ValueSpec)
+					for _, name := range value.Names {
+						obj := pass.TypesInfo.Defs[name]
+						if obj == nil || !strings.HasPrefix(name.Name, "Code") {
+							continue
+						}
+						basic, ok := obj.Type().Underlying().(*types.Basic)
+						if ok && basic.Info()&types.IsString != 0 {
+							report.Reportf(pass, name.Pos(), "agentwire.%s declares a refusal code outside apicode: use the apicode.Code that declares it", name.Name)
+						}
+					}
+				}
+			}
+		}
+		return nil, nil
+	}
 	dir, ok := judgedDir(pass.Pkg.Path())
 	if !ok {
 		return nil, nil

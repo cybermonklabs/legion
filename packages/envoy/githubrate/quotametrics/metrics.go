@@ -1,4 +1,3 @@
-// Package quotametrics serves the Prometheus projection of upstream GitHub quota observations.
 package quotametrics
 
 import (
@@ -9,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// Handler serves only GET and HEAD /metrics from a registry containing only GitHub quota gauges.
 func Handler(quota *githubrate.QuotaObserver) http.Handler {
 	registry := metrics.New()
 	Register(registry, quota)
@@ -28,7 +26,6 @@ func Handler(quota *githubrate.QuotaObserver) http.Handler {
 	})
 }
 
-// Register adds the quota gauges to an existing registry. Call it once per registry.
 func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 	const prefix = "github_api_rate_limit_"
 	const (

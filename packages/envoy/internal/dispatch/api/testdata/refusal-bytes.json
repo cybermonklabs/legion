@@ -953,6 +953,26 @@
       "pull_request": 11667
     }
   },
+  "v1/deploys-only-token": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\"}\n"
+  },
+  "v1/deploys-recorder-ownership": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/deploys\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"the deploy token cannot record this repository and program\"}\n"
+  },
   "v1/drain-replaces-refusal": {
     "status": 413,
     "content_type": "application/json",
@@ -1015,7 +1035,7 @@
         "\u003c/api/v2/asks/a0000002\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"candidates\":[{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000001\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000001\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 1?\"},{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000002\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000002\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 2?\"}],\"code\":\"ID_AMBIGUOUS\",\"error\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\"}\n"
+    "body": "{\"candidates\":[{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000001\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000001\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 1?\",\"question_document\":\"f0000100-0000-4000-8000-000000000007\"},{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000002\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000002\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 2?\",\"question_document\":\"f0000100-0000-4000-8000-000000000008\"}],\"code\":\"ID_AMBIGUOUS\",\"error\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\"}\n"
   },
   "v1/issue-claimed": {
     "status": 409,
@@ -2011,6 +2031,18 @@
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"invalid JSON body: unexpected EOF\",\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
   },
+  "v2/deploys-only-token": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\"}\n"
+  },
+  "v2/deploys-recorder-ownership": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"the deploy token cannot record this repository and program\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"the deploy token cannot record this repository and program\"}\n"
+  },
   "v2/drain-too-large": {
     "status": 413,
     "content_type": "application/problem+json",
@@ -2039,25 +2071,13 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#id_ambiguous\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\",\"candidates\":[{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000001\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000001\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 1?\"},{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000002\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000002\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 2?\"}],\"code\":\"ID_AMBIGUOUS\",\"error\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#id_ambiguous\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\",\"candidates\":[{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000001\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000001\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 1?\",\"question_document\":\"f0000100-0000-4000-8000-000000000007\"},{\"kind\":\"ask\",\"id\":\"a0000002-0000-4000-8000-000000000002\",\"ref\":\"dispatch://ACME-1/ask/a0000002-0000-4000-8000-000000000002\",\"issue_key\":\"ACME-1\",\"first_line\":\"Which path 2?\",\"question_document\":\"f0000100-0000-4000-8000-000000000008\"}],\"code\":\"ID_AMBIGUOUS\",\"error\":\"the id prefix \\\"a0000002\\\" names 2 items; write more of the id\"}\n"
   },
   "v2/infra979/as-of-not-served": {
     "status": 400,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"AS_OF_NOT_SERVED\",\"error\":\"as_of: GET /api/v2/delivery/measures holds no history; it answers the present only\"}\n"
-  },
-  "v2/infra979/delivery-measures": {
-    "status": 404,
-    "content_type": "application/json",
-    "headers": {},
-    "body": "{\"code\":\"DELIVERY_NOT_CONFIGURED\",\"error\":\"delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery\"}\n"
-  },
-  "v2/infra979/delivery-pipeline": {
-    "status": 404,
-    "content_type": "application/json",
-    "headers": {},
-    "body": "{\"code\":\"DELIVERY_NOT_CONFIGURED\",\"error\":\"delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery\"}\n"
+    "body": "{\"code\":\"AS_OF_NOT_SERVED\",\"error\":\"as_of: GET /api/v2/settings/delivery holds no history; it answers the present only\"}\n"
   },
   "v2/infra979/delivery-settings-get": {
     "status": 500,
@@ -2070,12 +2090,6 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"DELIVERY_SETTINGS_INPUT\",\"error\":\"population_authors must name at least one author\"}\n"
-  },
-  "v2/infra979/delivery-timeline": {
-    "status": 404,
-    "content_type": "application/json",
-    "headers": {},
-    "body": "{\"code\":\"DELIVERY_NOT_CONFIGURED\",\"error\":\"delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery\"}\n"
   },
   "v2/infra979/drain-replaces-refusal": {
     "status": 413,
@@ -2378,5 +2392,11 @@
       "kind": "fixed message in place of upstream error text",
       "pull_request": 11667
     }
+  },
+  "ws/deploys-only-token": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)\"}\n"
   }
 }

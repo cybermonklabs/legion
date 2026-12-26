@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -445,7 +445,15 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	rows.record(t, "v1/foreign-child-open", "FOREIGN_CHILD_OPEN", 409, rule.send(t, patchOf(foreignParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true})), nil)
 
 	for i := 1; i <= 2; i++ {
-		seedAsk(t, database, parent, chosenID("a0000002", i), fmt.Sprintf("Which path %d?", i))
+		askID, documentID := chosenID("a0000002", i), chosenID("f0000100", i+6)
+		seedExec(t, database, "a question document with a fixed id",
+			`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+			 values ($1::uuid, $2, $3, $4, $5, 'doc', $6::jsonb)`,
+			documentID, parent, ruleProject, fmt.Sprintf("refusal-question-%d-md", i), fmt.Sprintf("refusal-question-%d.md", i), idPrefixAuthor)
+		seedAsk(t, database, parent, askID, fmt.Sprintf("Which path %d?", i))
+		seedExec(t, database, "the ask's fixed question document",
+			`update asks set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`,
+			askID, documentID)
 	}
 	rows.record(t, "v1/id-prefix-candidates", contracts.IDAmbiguous, 409, dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/a0000002", nil, "alice"), nil)
 
@@ -782,13 +790,30 @@ func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 
 func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows) {
 	t.Helper()
-	rig := newApproveOnlyRig(t, testServerOptions{})
-	const results, read = "refusal-results-token", "refusal-read-token"
+	rig := newApproveOnlyRig(t, testServerOptions{
+		deployRecorderRows: mustDeployRecorderRows(t, deploysTokenService+"="+deploysTokenSession+"=acme/widgets=worker"),
+	})
+	const results, read, deploys = "refusal-results-token", "refusal-read-token", "refusal-deploys-token"
 	rig.broker.Says(results, resultsOnlyToken(rig.caller.jkt, resultsTokenProject))
 	rig.broker.Says(read, readOnlyToken(rig.caller.jkt))
+	rig.broker.Says(deploys, deploysOnlyToken(rig.caller.jkt))
 	rows.record(t, "v1/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.send(t, results, http.MethodGet, "/api/v1/issues/NOPE-1", nil), &limitedTokenRoutesNamed)
 	rows.record(t, "v1/approve-only-token", "APPROVE_ONLY_TOKEN", 403, rig.send(t, rig.approveOnly, http.MethodPost, "/api/v1/issues", map[string]any{}), &limitedTokenRoutesNamed)
 	rows.record(t, "v1/read-only-token", "READ_ONLY_TOKEN", 403, rig.send(t, read, http.MethodPost, "/api/v1/issues", map[string]any{}), nil)
+	for _, row := range []struct {
+		name, method, path, message string
+		body                        any
+	}{
+		{"v1/deploys-only-token", http.MethodGet, "/api/v1/issues/NOPE-1", deploysRouteRefusal, nil},
+		{"v2/deploys-only-token", http.MethodGet, "/api/v2/openapi", deploysRouteRefusal, nil},
+		{"ws/deploys-only-token", http.MethodGet, "/ws/live", deploysRouteRefusal, nil},
+		{"v1/deploys-recorder-ownership", http.MethodPost, "/api/v1/deploys", deploysOwnershipRefusal, deployBody("unlisted", afterMergeC1)},
+		{"v2/deploys-recorder-ownership", http.MethodPost, "/api/v2/deploys", deploysOwnershipRefusal, deployBody("unlisted", afterMergeC1)},
+	} {
+		response := rig.send(t, deploys, row.method, row.path, row.body)
+		rows.record(t, row.name, apicode.DeploysOnlyToken.Name(), http.StatusForbidden, response, nil)
+		requireDeploysTokenRefusal(t, row.path, response, row.message)
+	}
 }
 
 func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store) {
@@ -798,9 +823,6 @@ func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 		status                   int
 		body                     any
 	}{
-		{"delivery-measures", http.MethodGet, "/delivery/measures", "DELIVERY_NOT_CONFIGURED", 404, nil},
-		{"delivery-pipeline", http.MethodGet, "/delivery/pipeline", "DELIVERY_NOT_CONFIGURED", 404, nil},
-		{"delivery-timeline", http.MethodGet, "/delivery/timeline", "DELIVERY_NOT_CONFIGURED", 404, nil},
 		{"legion-board", http.MethodGet, "/projects/GOLD/legion/board", "LEGION_NOT_CONFIGURED", 404, nil},
 		{"legion-daemon-get", http.MethodGet, "/projects/NOPE/legion/daemon", "PROJECT_NOT_FOUND", 404, nil},
 		{"legion-daemon-put", http.MethodPut, "/projects/GOLD/legion/daemon", "LEGION_SETTING_INPUT", 400, map[string]any{"state_url": "not-a-url"}},
@@ -817,7 +839,7 @@ func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 
 func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler) {
 	t.Helper()
-	const measures, settings = "/api/v2/delivery/measures", "/api/v2/settings/delivery"
+	const settings = "/api/v2/settings/delivery"
 	send := func(method, target string, body io.Reader, headers ...string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, target, body)
 		request.Header.Set("X-Dispatch-User", "alice")
@@ -828,10 +850,10 @@ func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http
 		return serveRefusalRequest(handler, request)
 	}
 	empty := func() io.Reader { return strings.NewReader("{}") }
-	rows.record(t, "v2/infra979/no-identity", "NO_IDENTITY", 401, dispatchRequest(t, handler, http.MethodGet, measures, nil, ""), nil)
-	rows.record(t, "v2/infra979/token-unknown", "UNAUTHORIZED", 401, tokenRequest(t, handler, http.MethodGet, measures, nil, "no-such-token", ""), nil)
-	rows.record(t, "v2/infra979/nul-in-query", "NUL_CHARACTER", 400, send(http.MethodGet, measures+"?search=%00", nil), nil)
-	rows.record(t, "v2/infra979/as-of-not-served", "AS_OF_NOT_SERVED", 400, send(http.MethodGet, measures+"?as_of=2026-01-01T00:00:00Z", nil), nil)
+	rows.record(t, "v2/infra979/no-identity", "NO_IDENTITY", 401, dispatchRequest(t, handler, http.MethodGet, settings, nil, ""), nil)
+	rows.record(t, "v2/infra979/token-unknown", "UNAUTHORIZED", 401, tokenRequest(t, handler, http.MethodGet, settings, nil, "no-such-token", ""), nil)
+	rows.record(t, "v2/infra979/nul-in-query", "NUL_CHARACTER", 400, send(http.MethodGet, settings+"?search=%00", nil), nil)
+	rows.record(t, "v2/infra979/as-of-not-served", "AS_OF_NOT_SERVED", 400, send(http.MethodGet, settings+"?as_of=2026-01-01T00:00:00Z", nil), nil)
 	rows.record(t, "v2/infra979/login-changed", "LOGIN_CHANGED", 409, send(http.MethodPut, settings, empty(), contracts.DispatchLoginHeader, "bob"), nil)
 	rows.record(t, "v2/infra979/drain-replaces-refusal", "REQUEST_TOO_LARGE", 413,
 		send(http.MethodPut, settings, endlessBody(maxJSONRequestBytes+1), contracts.DispatchLoginHeader, "bob"), nil)
@@ -846,7 +868,7 @@ func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http
 	const results, machine = "infra979-results-token", "infra979-machine-token"
 	rig.broker.Says(results, resultsOnlyToken(rig.caller.jkt, resultsTokenProject))
 	rig.broker.Says(machine, serviceOnlyToken(rig.caller.jkt))
-	rows.record(t, "v2/infra979/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.send(t, results, http.MethodGet, measures, nil), &limitedTokenRoutesNamed)
+	rows.record(t, "v2/infra979/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.send(t, results, http.MethodGet, settings, nil), &limitedTokenRoutesNamed)
 	rows.record(t, "v2/infra979/settings-scope-required", "OAUTH_SCOPE_REQUIRED", 403, rig.send(t, machine, http.MethodPut, settings, map[string]any{}), nil)
 }
 

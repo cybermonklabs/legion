@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -151,7 +153,7 @@ func TestE4AgentStoresOrderedPendingPlanAndOwnerReadsIt(t *testing.T) {
 	different := request
 	different.Proposal = &agentwire.PlanProposal{Summary: "A different proposal for the same step", Changes: request.Proposal.Changes}
 	_, err := client.Call(t.Context(), different)
-	requireAgentCode(t, err, agentwire.CodeCallRefused)
+	requireAgentCode(t, err, apicode.AgentCallRefused.FrameName())
 	var plans, frames int
 	if err := db.Pool.QueryRow(t.Context(), `select
 		(select count(*) from going_plans where run_id = $1),
@@ -230,12 +232,12 @@ func TestE4OwnerReadsRunWithoutPlanOrRawContext(t *testing.T) {
 func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, code string }{
-		{"revoked grant", agentwire.CodeGrantEnded},
-		{"other person's run", agentwire.CodeStaleLease},
-		{"other person's grant", agentwire.CodeGrantEnded},
-		{"forbidden target", agentwire.CodeCallRefused},
-		{"invalid plan route", agentwire.CodeCallRefused},
-		{"unapproved route call", agentwire.CodeWriteNotApproved},
+		{"revoked grant", apicode.AgentGrantEnded.FrameName()},
+		{"other person's run", apicode.AgentStaleLease.FrameName()},
+		{"other person's grant", apicode.AgentGrantEnded.FrameName()},
+		{"forbidden target", apicode.AgentCallRefused.FrameName()},
+		{"invalid plan route", apicode.AgentCallRefused.FrameName()},
+		{"unapproved route call", apicode.AgentWriteNotApproved.FrameName()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{})
@@ -533,7 +535,7 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	fresh := req
 	fresh.Step++
 	freshReply, err := client.Call(ctx, fresh)
-	e4RequirePlanRefusal(t, freshReply, err, agentwire.CodeCallRefused, "")
+	e4RequirePlanRefusal(t, freshReply, err, apicode.AgentCallRefused.FrameName(), "")
 
 	replay, err := client.Call(ctx, req)
 	var answer agentwire.PlanAnswer
@@ -555,7 +557,7 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	e4RequireProjectAccess(t, served, "bob", "TAKE", false)
 	e4RequireProjectAccess(t, served, "alice", "TAKE", true)
 	replay, err = client.Call(ctx, req)
-	e4RequirePlanRefusal(t, replay, err, agentwire.CodeCallRefused, "")
+	e4RequirePlanRefusal(t, replay, err, apicode.AgentCallRefused.FrameName(), "")
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
 	path := commandBarRuns + "/" + id
 	hiddenPlan := dispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
@@ -791,7 +793,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 2, 1})
 				return
 			}
-			e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeGrantEnded, tc.reason)
+			e4RequirePlanRefusal(t, got.answer, got.err, apicode.AgentGrantEnded.FrameName(), tc.reason)
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 		})
 	}
@@ -967,7 +969,7 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 				t.Fatal("call did not answer after final membership resumed")
 			}
 			if tc.revoke {
-				e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeCallRefused, "")
+				e4RequirePlanRefusal(t, got.answer, got.err, apicode.AgentCallRefused.FrameName(), "")
 				if got.err != nil && strings.Contains(got.err.Error(), title) {
 					t.Errorf("the refusal disclosed the private observation: %v", got.err)
 				}
@@ -1001,7 +1003,19 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := testwait.Context(t)
-			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			base := storetest.Open(t)
+			// Waiting for the wall clock can time out the blocked insert before it reaches the lease recheck.
+			seedExec(t, base, "install the plan lease clock", `
+				create schema e4_plan_clock;
+				create table e4_plan_clock.moment (stamp timestamptz not null);
+				insert into e4_plan_clock.moment values (pg_catalog.clock_timestamp());
+				create function e4_plan_clock.clock_timestamp() returns timestamptz language sql stable
+					as $$ select stamp from e4_plan_clock.moment $$;
+			`)
+			timed := storetest.Reopened(t, base, func(config *pgxpool.Config) {
+				config.ConnConfig.RuntimeParams["search_path"] = "e4_plan_clock, pg_catalog, public"
+			})
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{store: timed})
 			first := createTestIssue(t, mux, "OPEN", "First issue in the held proposal")
 			second := createProjectIssue(t, mux, "OPEN", "Second issue in the held proposal", "")
 			id := e4StartRun(t, mux, db, "alice")
@@ -1063,10 +1077,14 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			}
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 			if expire {
-				testwait.Until(t, "the held worker lease's PostgreSQL deadline to pass", func() (bool, bool) {
-					expired := readExpired()
-					return expired, expired
-				})
+				if _, err := db.Pool.Exec(ctx, `update e4_plan_clock.moment set stamp = (
+					select lease_ends_at from going_runs where id=$1 and lease_token=$2 and state='working'
+				)`, id, req.LeaseToken); err != nil {
+					t.Fatalf("advance the clock to the held lease's deadline: %v", err)
+				}
+				if !readExpired() {
+					t.Fatal("lease was still live after the clock reached its deadline")
+				}
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release the plan event insert: %v", err)
@@ -1079,7 +1097,7 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 2, 1})
 				return
 			}
-			e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeStaleLease, "")
+			e4RequirePlanRefusal(t, got.answer, got.err, apicode.AgentStaleLease.FrameName(), "")
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 		})
 	}

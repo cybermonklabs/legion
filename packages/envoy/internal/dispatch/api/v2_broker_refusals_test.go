@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 var v2BrokerCalls = map[string][]brokerCall{
@@ -135,7 +136,7 @@ const brokerRefusalsFile = "packages/envoy/cmd/cipher-refgen/testdata/refusals.j
 
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), filepath.FromSlash(brokerRefusalsFile)))
+	data, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), filepath.FromSlash(brokerRefusalsFile)))
 	if err != nil {
 		t.Fatalf("read the broker's refusals: %v", err)
 	}

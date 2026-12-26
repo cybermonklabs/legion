@@ -1,6 +1,6 @@
-// Package dispatchwire holds the Go types of Dispatch's /api/v2 answers that a client outside the
-// server decodes. It imports the standard library alone, so a client links no package of the
-// server by reading them.
+// Package dispatchwire holds the Go types of Dispatch's /api/v2 answers and live-socket refusals
+// that a client outside the server decodes. It imports the standard library alone, so a client
+// links no package of the server by reading them.
 package dispatchwire
 
 import "strings"

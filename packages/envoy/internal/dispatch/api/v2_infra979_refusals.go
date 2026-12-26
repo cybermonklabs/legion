@@ -3,8 +3,6 @@ package api
 import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 var (
-	deliveryWindowInvalidRefusal        = apicode.Refusal{Condition: apicode.DeliveryWindowInvalid, Code: apicode.InvalidQuery}
-	deliveryAtInvalidRefusal            = apicode.Refusal{Condition: apicode.DeliveryAtInvalid, Code: apicode.InvalidQuery}
 	deliverySettingsInvalidRefusal      = apicode.Refusal{Condition: apicode.DeliverySettingsInvalid, Code: apicode.DeliverySettingsInput}
 	deliveryRepositoryUnreadableRefusal = apicode.Refusal{Condition: apicode.DeliveryRepositoryUnreadable, Code: apicode.DeliverySettingsAccess}
 	pathProjectMalformedRefusal         = apicode.Refusal{Condition: apicode.PathProjectMalformed, Code: apicode.InvalidProject}

@@ -11,13 +11,15 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -46,6 +48,7 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
 	edge                       *edgeGrant
+	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
 	registry                   *store.Registry
@@ -68,6 +71,7 @@ type listenerDeliveryHandlerConfig struct {
 	roleReceipts               *metrics.Counter
 	roleKeptExpiryNotices      *metrics.Counter
 	roleKeptUndecodable        *metrics.Counter
+	handoversPending           *metrics.Counter
 	outcomes                   *deliveryOutcomes
 	roleKeptSweepWalked        *metrics.Counter
 	roleKeptSweepPasses        *metrics.Counter
@@ -382,8 +386,6 @@ type roleLaneClaims struct {
 	clock  clock.Timeouts
 }
 
-// RoleClaim reads role's claim within ctx and listenerClaimReadTimeout (roleHolderReadTimeout in
-// every deployed build), whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
 	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, listenerClaimReadTimeout)
 	defer cancel()
@@ -480,7 +482,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		})
 		return roleForward{}, false
 	}
-	role, _ := roleOfLaneTopic(item.Topic)
+	role, _ := roleframe.RoleOfTopic(item.Topic)
 	resolvedAt := cfg.now()
 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role)
 	if !ok {

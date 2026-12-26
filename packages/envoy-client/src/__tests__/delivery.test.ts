@@ -688,7 +688,7 @@ describe("renderInbound dispatch events", () => {
 
   // If this test fails because it is brittle, delete it.
   test.each([false, true])(
-    "a delivery reply ends at its named minute, after silence alone: %s",
+    "a delivery reply ends at its named minute, after silence alone: %j",
     async (silent) => {
       jest.useFakeTimers();
       const otherFetch = globalThis.fetch;
@@ -3124,6 +3124,16 @@ describe("renderInbound non-dispatch envelopes", () => {
       `  note: body names session ${foreign}; the sender is ${sender}`
     );
   });
+
+  test.each(["dispatch-repair", "legion-daemon"] as const)(
+    "renders the supported %s source without an unrecognised-source warning",
+    (source) => {
+      const rendered = renderInbound(JSON.stringify(envelope({ source })), reader);
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(card.envoy).not.toHaveProperty("unrecognised");
+      expect(rendered.content).toContain("message");
+    }
+  );
 
   test("renders recognized fields without raw unknown data", () => {
     const rendered = renderInbound(

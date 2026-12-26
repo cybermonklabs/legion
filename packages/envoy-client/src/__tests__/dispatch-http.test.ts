@@ -12,6 +12,7 @@ import {
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
 import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -497,6 +498,33 @@ describe("DispatchClient", () => {
       suggestion: { replace_with: "final" },
       actor,
     });
+  });
+
+  test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
+    const { fetchImpl, requests } = fakeFetch(
+      Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))
+    );
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.getReferences({
+      from: "dispatch://ACME/component/web",
+      kind: ["depends_on"],
+      dependencyKind: "runtime",
+    });
+    await client.getReferences({ to: "dispatch://ACME/component/server", dependencyKind: "build" });
+    await client.getReferences({ from: "dispatch://ACME/component/web", kind: ["depends_on"] });
+
+    expect(
+      requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
+    ).toEqual([
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime",
+      "/api/v1/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build",
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on",
+    ]);
   });
   // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
@@ -2347,7 +2375,7 @@ describe("DispatchClient waits out Retry-After", () => {
         }
       );
       const call = client.getIssue("DSP-1").catch((caught: unknown) => caught);
-      await waiting.promise;
+      await settled("the dispatch retry pause to start", waiting.promise);
       controller.abort(reason);
       return { error: await call, requests, pauses };
     }
@@ -3087,6 +3115,24 @@ describe("a broker token Dispatch says is not live", () => {
     const refusedKeys = keysOf(refused.requests);
     expect(refusedKeys[0]).toBeString();
     expect(refusedKeys).toEqual([refusedKeys[0], refusedKeys[0], refusedKeys[0]]);
+  });
+
+  test("a write whose dead token is answered after its last-ask moment is not sent again", async () => {
+    const { state, writeRetry } = fakeClock();
+    const sent = fakeFetch([notLive(), jsonResponse({ id: "message-1" }, 201)]);
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await sent.fetchImpl(input, init);
+      state.at = writeRetry.inFlightWithinMs + 1;
+      return answer;
+    }) as typeof fetch;
+    const traded = brokered(["dead", "fresh"]);
+
+    await expect(
+      new DispatchClient("http://dispatch.test", traded.credential, fetchImpl, {
+        writeRetry,
+      }).message("DSP-1", { body: "Shipped.", actor })
+    ).rejects.toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
+    expect(presented(sent.requests)).toEqual(["DPoP dead"]);
   });
 
   test("a read that meets a dead token and an overload tells the credential once", async () => {

@@ -145,7 +145,7 @@
                   "$ref": "#/components/schemas/Problem"
                 },
                 {
-                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 }
               ]
             }
@@ -188,6 +188,7 @@
       "COMMENT_NOT_FOUND": 404,
       "DECISIONS_ARE_NODES": 409,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_RETIRED": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,

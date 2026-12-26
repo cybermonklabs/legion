@@ -10,14 +10,15 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
+		return agentwire.CallAnswer{}, goingAgentRefusal(apicode.AgentBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
 	var (
 		body []byte
@@ -64,16 +65,14 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		return err
 	})
 	if err != nil {
-		var refused *agentwire.Error
-		var invalid goingplan.Refusal
-		switch {
-		case errors.As(err, &refused):
+		var refused *apirefusal.AgentRefusal
+		if errors.As(err, &refused) {
 			return agentwire.CallAnswer{}, refused
-		case errors.As(err, &invalid):
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
-		default:
-			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
+		if message, local := goingplan.RefusalText(err); local {
+			return agentwire.CallAnswer{}, goingAgentRefusal(apicode.AgentCallRefused, "%s", message)
+		}
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
@@ -90,7 +89,8 @@ func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	Plan *goingplan.Plan `json:"plan,omitempty"`
+	Plan     *goingplan.Plan `json:"plan,omitempty"`
+	Undoable bool            `json:"undoable"`
 }
 
 func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -140,5 +140,13 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
-	return goingRunWithPlan{Run: run, Plan: plan}, true
+	undoable := false
+	if plan != nil && goingrun.Ended(run.State) {
+		undoable, err = goingplan.UndoOf(ctx, pool, id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return goingRunWithPlan{}, false
+		}
+	}
+	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
 }

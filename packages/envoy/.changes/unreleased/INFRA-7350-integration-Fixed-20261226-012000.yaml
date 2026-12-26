@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  Command plan reviews and reversals replay a kept problem response without decoding it as a
+  successful resource receipt. Successful receipts still check the caller's current access.
+  Cancellation and privacy acknowledgements declare their invalid-body refusals, and readiness
+  diagnostics keep structured error fields instead of upstream error text.
+  Command-agent socket refusals and stored row refusals use the shared typed-code constructor
+  without changing their framing or safe stored replay bytes. Generic upstream failures answer
+  a fixed CALL_FAILED message and retain only structured diagnostic fields.
+  Live subscription refusals use that shared writer and the canonical wire type at the library
+  boundary without changing their wire representation.
+  Refusal checks cover serialized subscription addresses and promoted payload fields while leaving
+  non-serialized observation state writable. They preserve nested message, address and log
+  dependencies through wrappers, method values and captures, require each permitted message
+  source to come from its local producer, and keep side effects separate from discarded builders.
+  Generic refusal checks preserve original constraint intersections, repeated method-parameter
+  requirements and exact-versus-underlying membership without expanding shared type graphs.
+  Recursive message projections preserve field order and safe sibling fields through formatting
+  and imported results, while pointer-adapted methods retain their receiver dependencies.
+  Acyclic pure input-coordinate substitutions reuse selected-message paths without expanding
+  redundant call histories, while recursive applications retain distinct selection occurrences.
+  Result carries check current and former pull-request heads through the canonical attributed-head
+  read, retaining one database snapshot.
+time: 2026-12-26T01:20:00Z
+custom:
+    Issue: INFRA-7350

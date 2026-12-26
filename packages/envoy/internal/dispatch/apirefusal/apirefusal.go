@@ -1,16 +1,13 @@
-// Package apirefusal is the one writer of Dispatch's JSON refusals: the name and status of a
-// refusal's code, its Content-Type, its body and the bytes it sends are made here, from an
-// apicode.Code the caller names, so a refusal that names a code which is declared nowhere cannot
-// be written, and a refusal's log line can hold no error's text (LogFields). The errorbody
-// analyzer (internal/lint/errorbody) holds every other package of internal/dispatch to it: a JSON
-// body with a code and an error member is written through Write, WriteAt or WriteBody, and
-// ErrorBody has one literal, in this package.
+// Package apirefusal constructs Dispatch's JSON refusals from declared apicode.Code values.
+// HTTP writers own the response status, Content-Type and refusal access-log code; Form selects
+// the version's names and response shape without reading a mount. Socket refusals use their own
+// declared code names and compact wire representations, with no HTTP statuses or RFC 9457 members.
 //
-// It imports no package that writes a refusal, so every package that writes one, those package api
-// imports among them, writes it through this one. Each writer notes the name it wrote on the
-// writer it writes to (accesslog.NoteRefusal), before it writes a byte, so a request's access-log
-// line names the refusal the request is sent and none written into an answer it is not sent. The
-// form a refusal is written in is the caller's to name (Form), since this package reads no mount.
+// This package imports no refusal-producing package. The errorbody and codeliterals analyzers
+// require callers to use its constructors and declared codes. LogFields records an error's
+// structured facts in place of its text.
+// Only HTTP answers actually sent contribute a refusal code to their request's access-log line;
+// a refusal inside a buffered answer or a member of another response does not.
 package apirefusal
 
 import (
@@ -80,10 +77,26 @@ type ErrorBody struct {
 // CodeRecorder is a response writer that keeps the refusal written to it as the code and the
 // call status the writer rendered (RenderCode), so a layer that answers the refusal again, as the
 // status-change route's does, writes the same code at the same status without reading the code's
-// name back from the body. A writer hands the recording to the writer it was given, if that
-// implements this interface, before it writes the refusal's first byte.
+// name back from the body. The recording follows transparent Unwrap layers to the first recorder,
+// stopping at a part, a refusal holder or an opaque writer before the refusal's first byte.
 type CodeRecorder interface {
 	RecordRefusalCode(code apicode.Code, callStatus int)
+}
+
+func recordCode(w http.ResponseWriter, code apicode.Code, callStatus int) {
+	for {
+		switch layer := w.(type) {
+		case CodeRecorder:
+			layer.RecordRefusalCode(code, callStatus)
+			return
+		case accesslog.Part, accesslog.RefusalHolder:
+			return
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = layer.Unwrap()
+		default:
+			return
+		}
+	}
 }
 
 // internalMessage is the message of a refusal the writer replaces with INTERNAL, which names no
@@ -165,9 +178,7 @@ func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 	}
 	checkDeclared(r, rendered)
 	accesslog.NoteRefusal(w, name)
-	if recorder, ok := w.(CodeRecorder); ok {
-		recorder.RecordRefusalCode(rendered, renderedCallStatus)
-	}
+	recordCode(w, rendered, renderedCallStatus)
 	w.Header().Set("Content-Type", form.ContentType())
 	w.WriteHeader(status)
 	if _, err := w.Write(sent); err != nil {

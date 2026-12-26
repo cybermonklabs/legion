@@ -82,7 +82,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
@@ -103,6 +103,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "ENVOY_UNAVAILABLE": 503,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
@@ -206,7 +207,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
@@ -231,6 +232,7 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DELETE_CONTENDED": 409,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
@@ -348,7 +350,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
@@ -374,6 +376,7 @@
       "CAP_EXCEEDED": 400,
       "DECISION_BLOCK_IN_BODY": 400,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,

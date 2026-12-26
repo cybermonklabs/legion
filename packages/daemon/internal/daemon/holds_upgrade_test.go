@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -64,7 +63,10 @@ func heldEntryRecovery(t *testing.T, existingDebt, existingStart bool) {
 		}
 		row.Attempts, row.LastError = 2, "retry later"
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().EnqueueStart(ctx, tx, row)
+			_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+				values ('supervise', $1, $2::jsonb, $3, $4, $5, now(), '', null)`,
+				row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError)
+			return err
 		}); err != nil {
 			t.Fatalf("queue the predecessor's matching start: %v", err)
 		}
@@ -132,9 +134,6 @@ func heldEntryRecovery(t *testing.T, existingDebt, existingStart bool) {
 	}
 }
 
-// An earlier writer kept a held member's phases row beside its open run. A row not yet completed
-// holds completed_at's zero default (0026_phase_completed_at), so only a later time means the
-// member is done (hosted run 50861786879: a held implementer at step 2 got no start).
 func TestHeldEntryWithPhasesRowThroughMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -214,13 +213,7 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 	}); err != nil {
 		t.Fatalf("load the predecessor's held implementing step: %v", err)
 	}
-	failed := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
-		Role: role, Generation: 1, ServingGeneration: generation, GivenEntry: entry, ServedEntry: entry,
-		State: supervise.StateFailed, Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
-		FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
-	if err := st.PutClaim(ctx, failed); err != nil {
-		t.Fatalf("record the failed implementing claim: %v", err)
-	}
+	putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: role, generation: int64(generation), given: int64(entry)}, now)
 
 	var state, from, taskState, reason, kind string
 	var position, rows int
@@ -297,10 +290,6 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 	assertHeldUpgradeEpisode(t, pool, key, generation, wantSubject, start.OwedEffect)
 }
 
-// An earlier release stopped task a of an issue for its owner and held its task b for a failed
-// claim of b's tester. The issue's copy is held from whichever of the two that release ranked
-// first. The migration releases b, so the copy follows b where b runs, whichever hold the copy
-// named; where no released task runs, the copy keeps the owner's stop.
 func TestStoppedTaskCopyThroughMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -396,13 +385,7 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 		t.Fatalf("load the predecessor's stopped and held tasks: %v", err)
 	}
 	if bAtStep {
-		failed := supervise.Claim{Token: tester, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
-			Role: claim.RoleTester, Generation: 1, ServingGeneration: generation, State: supervise.StateFailed,
-			Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
-			FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
-		if err := st.PutClaim(ctx, failed); err != nil {
-			t.Fatalf("record the failed testing claim: %v", err)
-		}
+		putFailedClaimAsMain(t, pool, failedClaimAsMain{token: tester, key: key, role: claim.RoleTester, generation: int64(generation)}, now)
 	}
 	read := func(when string) ([3]string, string, string) {
 		t.Helper()
@@ -447,11 +430,6 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 	}
 }
 
-// An earlier release held task b of an issue for a failed claim before b's first step, ranked it
-// first in the issue's copy, and its owner had stopped task a before a's first step. The
-// migration releases b to wait at no act, so the copy stands held for a's stop, from the phase
-// record.TaskStanding gives a stopped task at no act: admitted where the record knows its hold's
-// origin, and no phase where it does not (record.PlanTask.HoldOriginUnknown).
 func TestStoppedTaskAtNoActCopyThroughMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -559,7 +537,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var snapshot string
-	if err := pool.QueryRow(t.Context(), `select to_jsonb(o)::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
+	if err := pool.QueryRow(t.Context(), `select (to_jsonb(o) - 'write_mark')::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
 		t.Fatalf("read start %d: %v", id, err)
 	}
 	return snapshot
@@ -607,12 +585,6 @@ func seedHeldUpgradeDebt(t *testing.T, pool *store.Pool, run record.Run, subject
 	}
 }
 
-// An earlier release held a task before any entry reached its step: held from that step's phase
-// for a failed claim, with no run at its place, no phases row and no start saved. The migration
-// holds the step's fresh start for its agent, and after the boot, with the obligation points that
-// fell due by then delivered as the outbox's first sweep delivers them, the step starts once: the
-// start a retry of a step no run entered owes (core/workflow's retryJudge, enterFresh). A task held
-// at its first step and one held at a later step are each read.
 func TestUnenteredHeldStepStartsOnceAfterTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -737,17 +709,6 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 	}
 }
 
-// An earlier release held a step's task for a failed claim while the step waited for its agent at
-// a new visit (plan_tasks.step_wait 'agent'), after the visit before had run that step and
-// completed it: the tester's run at step 2 ended and its phases row completed. Migration
-// 20261218200127_legacy_agent_waits gave the core's held start only to running tasks, so the wait
-// reaches this migration with none behind it (agent_wait_effect 0). A step held before its start
-// has no run of the visit the wait stands for, so the migration reads neither the earlier run nor
-// its completed phases row: it gives the wait the core's held start (agent_wait_effect, the open
-// start obligation <issue>/<task>/<place>/<role>/agent-wait and its three points) and queues no
-// start. After the boot, at the held start's work point, the free agent's step starts once. Before,
-// the earlier visit's completed phases row passed over the place, and the task was released to
-// running with a wait for which the workflow core's loader builds no waiter (agent_wait_effect 0).
 func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t *testing.T) {
 	t.Parallel()
 	const key, task, role = "LEGION-419", "default", claim.RoleTester
@@ -855,13 +816,6 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	}
 }
 
-// The migration's resend of a held entry of an issue on its next change, on the issue's own branch,
-// tells the role where its working copy starts (record.StartAt): the issue's branch and the base of
-// the merge the next change starts from. It copies no merged head into that start, though the
-// issue's record names one (issues.next_change_start_head). No mark of a start at the branch is kept
-// any more (store migration 20261222013829_branch_start_mark_removed), so the migration reads none.
-// The control, not_a_next_change, is the same held entry of an issue on no next change: its resend
-// names no start. Before, the resend's start named the merged head too.
 func TestAHeldEntryOfANextChangeIsResentWithItsStartThroughTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

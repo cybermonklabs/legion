@@ -16,7 +16,8 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -38,7 +39,7 @@ func (k *fakeLiveKind) kind(resumes bool) liveKind {
 	return liveKind{resumes: resumes, start: k.start}
 }
 
-func (k *fakeLiveKind) start(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *LiveError) {
+func (k *fakeLiveKind) start(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *dispatchwire.LiveError) {
 	ctx, cancel := context.WithCancel(ctx)
 	running := &fakeLiveSubscription{
 		sub: sub, view: view, resume: resume, holdsPerson: stream.Holds(model.ScopePerson), cancel: cancel,
@@ -211,7 +212,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	client.read()
 	for {
 		frame := decodeSocketFrame(t, client.take(t, "the hub's answer for x"))
-		if refusal, ok := frame.(LiveError); ok {
+		if refusal, ok := frame.(dispatchwire.LiveError); ok {
 			if refusal.Sub != "x" || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
 				t.Fatalf("refusal = %+v, want DELIVERY_NOT_CONFIGURED for x", refusal)
 			}
@@ -285,7 +286,7 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 		if event, ok := first.(LiveEventFrame); ok {
 			t.Fatalf("round %d: the first event of the events subscription that took %s (%+v) went out before the hub's answer to the delivery view it replaced", round, sub, event)
 		}
-		if refusal, ok := first.(LiveError); !ok || refusal.Sub != sub || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
+		if refusal, ok := first.(dispatchwire.LiveError); !ok || refusal.Sub != sub || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
 			t.Fatalf("round %d: the first frame for %s = %+v, want DELIVERY_NOT_CONFIGURED", round, sub, first)
 		}
 		client.event(t, sub)
@@ -615,7 +616,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			started := make(chan *contextBoundSubscription, 1)
 			release := make(chan struct{})
-			bound := liveKind{resumes: true, start: func(ctx context.Context, _ liveStreamer, _ string, _ LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
+			bound := liveKind{resumes: true, start: func(ctx context.Context, _ liveStreamer, _ string, _ LiveView, _ *EventsLiveResume) (liveSubscription, *dispatchwire.LiveError) {
 				running := &contextBoundSubscription{done: make(chan struct{})}
 				go func() {
 					defer close(running.done)

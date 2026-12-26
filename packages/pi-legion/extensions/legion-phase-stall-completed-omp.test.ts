@@ -7,9 +7,11 @@ import { ACTIVITY_ROUTE } from "../test/activity-wakes";
 import {
   COLD_PANE_GUARD_MS,
   COMPLETE,
+  expectOwedAnswers,
   expectRemindedOfNothing,
   NEVER,
   OWES_NOTHING,
+  PANE_ROW_GUARD_MS,
   QUICK_LIMITS,
   SETTLED_WITH_NO_WAKE,
   STALL_WORK,
@@ -19,7 +21,6 @@ import {
   userText,
 } from "../test/phase-stall-pane";
 
-const TWO_LIFE_GUARD_MS = 360_000;
 const { skip, setup, stallPane } = usePhaseStallPane();
 
 function relaunched(cause: string): string {
@@ -41,7 +42,7 @@ const UPDATE_ASK = [
   "",
   "This message can arrive while you are in a turn. Do these three steps now:",
   "",
-  "1. Push every commit that you want to keep to this issue's branch.",
+  "1. Push every commit that you want to keep to the branch of the working copy that holds it.",
   `2. Call the \`legion\` tool with op: "ready_for_update" and round: "${UPDATE_ROUND}".`,
   "3. End your turn.",
   "",
@@ -59,10 +60,8 @@ const UPDATE_ASK = [
 ].join("\n");
 
 const ROLE_MESSAGE_WAKE =
-  "Your issue's pod had been released while it was idle, and this wake brought it back. " +
-  "Your session, your workspace and any work you had not pushed are as you left them. " +
-  "The wake is a message somebody published to your role topic (legion-stall-stall-2-implementer) " +
-  "while your pod was gone. Envoy keeps a role message for one hour: a message kept for your role " +
+  "The wake is a message somebody published to your role topic (legion-stall-stall-2-implementer). " +
+  "Envoy keeps a role message for one hour: a message kept for your role " +
   "reaches this session as an Envoy card that shows kept_at, possibly before this task, unless its " +
   "hour ended before you came back, and Envoy tells its sender when it drops one. " +
   "A message sent with keep: false is not kept, and its sender sends it again.";
@@ -70,7 +69,7 @@ const ROLE_MESSAGE_WAKE =
 test.skipIf(skip)(
   "a finished role relaunched over its transcript is reminded of nothing",
   async () => {
-    useRowGuard(TWO_LIFE_GUARD_MS);
+    useRowGuard(PANE_ROW_GUARD_MS);
     const record: StallRecord = { phase: "planning", completionPhase: "planning" };
     const pane = await stallPane(
       setup(),
@@ -102,13 +101,13 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  TWO_LIFE_GUARD_MS
+  60_000
 );
 
 test.skipIf(skip)(
   "a role that answered an update round in a phase that is not current runs in the replacement process with no reminder, and its architect gets no notice",
   async () => {
-    useRowGuard(TWO_LIFE_GUARD_MS);
+    useRowGuard(PANE_ROW_GUARD_MS);
     const pane = await stallPane(
       setup(),
       [
@@ -148,7 +147,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  TWO_LIFE_GUARD_MS
+  60_000
 );
 
 test.skipIf(skip)(
@@ -316,7 +315,7 @@ test.skipIf(skip)(
       ],
       {
         record,
-        env: FRESH_LIMITS,
+        env: { ...FRESH_LIMITS, LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: SETTLED_WITH_NO_WAKE,
         answer: boot.answer,
         prompt: [() => boot.asked()],
@@ -330,7 +329,11 @@ test.skipIf(skip)(
     );
     expect(userText(turns[0] as Request)).toContain("repeats at the end of every turn");
     expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
-    expect(pane.owedAnswers()).toEqual([owed, owed, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      0: { firstTimerRead: owed },
+      1: { turnEnd: [], firstTimerRead: owed },
+      3: { turnEnd: [OWES_NOTHING] },
+    });
     expect(pane.completions()).toHaveLength(1);
     expect(record.phase).toBe("testing");
     expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([1, 2]);

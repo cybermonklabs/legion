@@ -16,9 +16,9 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -143,7 +143,8 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller, ok := brokerCaller(r)
-	if !ok {
+	expires, timed := brokerTokenExpires(r)
+	if !ok || !timed {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
@@ -153,11 +154,6 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if !slices.Contains(websocket.Subprotocols(r), relaySubprotocol) {
 		writeJSONError(w, http.StatusBadRequest, "the relay socket speaks the subprotocol "+relaySubprotocol)
-		return
-	}
-	_, expires, err := s.brokers.verifier.Load().LiveUntil(r.Context(), r)
-	if err != nil {
-		refuseBrokerToken(w, s.logger, r, s.brokers, nil, err)
 		return
 	}
 	socket := &relaySocket{

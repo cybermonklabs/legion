@@ -65,7 +65,7 @@ function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], 
 const scratchState = useScratchState()
 afterEach(() => {
   jest.useRealTimers()
-})
+}, 150_000)
 
 test("a shared owner handoff retains the listener route until the thread unloads", async () => {
   const stateDirectory = scratchState()

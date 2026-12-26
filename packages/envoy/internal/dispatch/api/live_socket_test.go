@@ -19,7 +19,8 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -90,6 +91,10 @@ type socketClient struct {
 	database *store.Store
 }
 
+func newSocketClient(conn *gws.Conn) *socketClient {
+	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
+}
+
 func (rig *liveSocketRig) open(t *testing.T, dialer *gws.Dialer, header http.Header) *socketClient {
 	t.Helper()
 	return openLiveSocketAt(t, dialer, rig.url, header).servedBy(rig.database)
@@ -111,7 +116,7 @@ func openLiveSocketAt(t *testing.T, dialer *gws.Dialer, url string, header http.
 		t.Fatalf("open %s: %v (%s)", url, err, status)
 	}
 	testcleanup.Add(t, func() { _ = conn.Close() })
-	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
+	return newSocketClient(conn)
 }
 
 func dialLive(t *testing.T, dialer *gws.Dialer, url string, header http.Header) (*gws.Conn, *http.Response, error) {
@@ -323,10 +328,10 @@ func (c *socketClient) delta(t *testing.T, sub string) DeliveryLiveDelta {
 	return delta
 }
 
-func (c *socketClient) refusal(t *testing.T, sub, code string) LiveError {
+func (c *socketClient) refusal(t *testing.T, sub, code string) dispatchwire.LiveError {
 	t.Helper()
 	frame := c.next(t, code+" for "+strconv.Quote(sub))
-	refusal, ok := frame.(LiveError)
+	refusal, ok := frame.(dispatchwire.LiveError)
 	if !ok || refusal.Sub != sub || refusal.Code != code {
 		t.Fatalf("frame = %+v, want %s for %q", frame, code, sub)
 	}
@@ -342,7 +347,7 @@ func (c *socketClient) refusals(t *testing.T, code string, subs ...string) {
 	for len(waiting) > 0 {
 		switch frame := decodeSocketFrame(t, c.take(t, code+" for each of "+strings.Join(subs, ", "))).(type) {
 		case LiveHeartbeat:
-		case LiveError:
+		case dispatchwire.LiveError:
 			if frame.Code != code || !waiting[frame.Sub] {
 				t.Fatalf("frame = %+v, want %s for one of %v not yet refused", frame, code, subs)
 			}
@@ -449,7 +454,7 @@ func decodeSocketFrame(t *testing.T, data []byte) any {
 	case "freshness":
 		return decodeSocketFrameAs[DeliveryLiveFreshness](t, data)
 	case "error":
-		return decodeSocketFrameAs[LiveError](t, data)
+		return decodeSocketFrameAs[dispatchwire.LiveError](t, data)
 	case "heartbeat":
 		return decodeSocketFrameAs[LiveHeartbeat](t, data)
 	case "events_start":
@@ -644,8 +649,8 @@ func (c *closeFrameConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// A delivery subscribe answers the GET route's snapshot, and a merge after it reaches the page as
-// a delta that lands on the GET route's body, even when the initial event feed arrives after the
+// A delivery subscribe answers a fresh read's snapshot, and a merge after it reaches the page as
+// a delta that lands on a fresh read's body, even when the initial event feed arrives after the
 // merge's change mark. passQuiet settles that feed and every mark before the one clock move, so no
 // feed mark can postpone the recompute past it. The hub shares the server's fake through
 // fakeHubClock, whose arm and move take the same lock, so the move cannot split a timer's read and arm.
@@ -663,7 +668,7 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.send(t, deliverySubscribe("t", timelineRange(now.Add(-48*time.Hour), now, "")))
 	snapshot := client.snapshot(t, "t")
-	requireSameBody(t, "the socket's snapshot", snapshot.Body, getBody(t, rig.handler, windowTarget(t, deliveryLiveTimeline, snapshot.Body, "")))
+	requireSameBody(t, "the socket's snapshot", snapshot.Body, freshViewBody(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, ""))
 	if _, ok := snapshot.Revs.Items["prs"]["acme/widgets#1"]; !ok {
 		t.Fatalf("the snapshot's revisions %v hold no revision of acme/widgets#1", snapshot.Revs.Items)
 	}
@@ -683,7 +688,7 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the merge's delta upserts %v, want acme/widgets#2", got)
 	}
-	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
+	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
 func TestAnUnauthenticatedUpgradeIsRefused(t *testing.T) {
@@ -1008,25 +1013,6 @@ func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
 	if len(drawn) < 990 {
 		t.Fatalf("1,000 sockets drew %d distinct ages, want them drawn at random", len(drawn))
 	}
-	fixed := &server{deps: Deps{LiveSocketAge: func() time.Duration { return time.Minute }}}
-	if age := fixed.liveSocketAge(); age != time.Minute {
-		t.Fatalf("with Deps.LiveSocketAge set, a socket's age is %s, want its %s", age, time.Minute)
-	}
-}
-
-func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
-	t.Parallel()
-	t.Run("without test hooks", func(t *testing.T) {
-		rig := newLiveSocketRig(t, testServerOptions{}, nil)
-		client := rig.dialBuild(t, "dev", asUser("alice"))
-		for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
-			if response := dispatchRequest(t, rig.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusNotFound {
-				t.Fatalf("POST %s without DISPATCH_TEST_HOOKS: status=%d, want 404", hook, response.Code)
-			}
-		}
-		client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
-		client.refusal(t, "", "INVALID_FRAME")
-	})
 }
 
 // An events subscription that keeps the stream queue full while its writer is held neither holds
@@ -1061,10 +1047,10 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 
 	held.release()
 	client.read()
-	var first LiveError
+	var first dispatchwire.LiveError
 	for {
 		frame := decodeSocketFrame(t, client.take(t, "the first hub frame"))
-		if refusal, ok := frame.(LiveError); ok {
+		if refusal, ok := frame.(dispatchwire.LiveError); ok {
 			first = refusal
 			break
 		}

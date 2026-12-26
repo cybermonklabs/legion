@@ -132,13 +132,6 @@ func TestConflictRowsStayWithTheirOwnSameRoleRun(t *testing.T) {
 	}
 }
 
-// TestMergeQueueReadDoneJudgesTheIssuesMergingPhase pins the merge-queue rule of MergingAt, which
-// the producer (mergeQueueReadDone) and the outbox consumer both read: the issue works its merge
-// while it stands in merging, at the pull request the merge run names, ended or not
-// (record.Store.MergeRunPullRequestRow), or at a pull request the issue links. No task's run is
-// read: a merge beside another task's implementation is not worked, because the issue stands in
-// implementing; a merge whose run ended still is, because the issue still stands in merging; and
-// a linked pull request counts on any task's branch.
 func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

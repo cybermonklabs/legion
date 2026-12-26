@@ -1,38 +1,3 @@
-// legion_board.go serves GET /api/v1/projects/{key}/legion/board, served at the same path under
-// /api/v2 too as a row of the INFRA-979 tree (OfINFRA979), one project's Legion board from
-// what Dispatch recorded of its daemon (dispatch://INFRA-1077, dispatch://INFRA-3931), and the
-// body the `legion` live view kind sends (live_frames.go's legionBoardView). No dashboard page
-// draws it: the routes and the live view kind are all there is of it.
-//
-// The current state is read from what Dispatch holds, never from the daemon: the Legion intake
-// (internal/dispatch/legion) records each value that moved, from the daemon's state events and
-// from a whole read where the events cannot carry the state, and this reads the newest value of
-// each field it recorded and when that value began (legion_current), the read of the daemon that
-// readDaemonRead picks from legion_reads, and the project's issues. A board that called the daemon
-// would read its whole state once per open page and once per event burst.
-//
-// Every flow number the board shows is a number of the event store's views, read through the
-// server's telemetry reader (Deps.Telemetry) and never computed here: the segments and the stage
-// visits of each issue a card shows, and the project's stage figures and issue-type summaries of
-// the last seven days (legionBoardTelemetry). Each read is one project's, for the caller's projects
-// (telemetry.Scope), so a card of a project the caller does not see carries no number. A
-// deployment with no reader shows the current state alone and says "telemetry not configured"
-// where the numbers would be; a read that fails says so in the same place, and the rest of the
-// board is served.
-//
-// Two disciplines:
-//
-//   - The daemon's state is read loosely. Every fact here is a field legion/state.go observes, and
-//     a field a daemon does not send is a field the board has no observation of. Nothing takes a
-//     slot holder for a root: a card's tree is the daemon's own `tree` where a read carried one
-//     (dispatch://INFRA-980 adds it) and the parent chain otherwise.
-//   - The columns are the spec's, with Waiting on children for the phase dispatch://INFRA-3320
-//     added and Verifying for the phase a merged issue waits in for its checks, in one ordered
-//     list (legion.Columns), and a phase maps to exactly one of them. The board draws the columns
-//     in that order and places a card through the waiting line's column rule (legion.WaitingLine,
-//     legion.ColumnOf), which reads legion.PhaseColumns, itself read off it. The ids and that table
-//     are the legion package's; the labels here are the view's. `verifying`, `awaiting_children`,
-//     `awaiting_person` and `held` each have a column of their own here.
 package api
 
 import (

@@ -4,6 +4,7 @@ go_library(
     name = "errorbody",
     srcs = [
         "errorbody.go",
+        "identity.go",
         "writes.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/errorbody",

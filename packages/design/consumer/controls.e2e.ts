@@ -13,6 +13,11 @@ const ROWS = [...CONTROL_ROWS, "labels"] as const;
 
 const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 
+const LONG_NAME = "Nightly release pipeline on the shared build cluster";
+const SHORT_NAME = "Laptop";
+
+const textButtons = (page: Page) => page.getByRole("region", { name: "Text buttons" });
+
 interface Item {
   readonly name: string;
   readonly height: number;
@@ -139,6 +144,7 @@ const FOCUSABLE = [
   "Live",
   "Low",
   "Details",
+  LONG_NAME,
   "Assign",
 ];
 
@@ -210,6 +216,41 @@ test.describe("with a touch screen", () => {
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
     await measureTargets(page);
   });
+
+  test("a text button keeps a 44 px target", async ({ page }) => {
+    await open(page, 1440);
+    const media = await pointers(page);
+    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    for (const name of [LONG_NAME, SHORT_NAME]) {
+      const target = await textButtons(page)
+        .getByRole("button", { name, exact: true })
+        .evaluate((button) => {
+          button.scrollIntoView({ block: "center" });
+          const face = button.getBoundingClientRect();
+          const before = getComputedStyle(button, "::before");
+          let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+          if (before.position === "absolute") {
+            const width = Number.parseFloat(before.width);
+            const height = Number.parseFloat(before.height);
+            const x = face.left + face.width / 2;
+            const y = face.top + face.height / 2;
+            left = Math.min(left, x - width / 2);
+            right = Math.max(right, x + width / 2);
+            top = Math.min(top, y - height / 2);
+            bottom = Math.max(bottom, y + height / 2);
+          }
+          const hit = document.elementFromPoint(face.left + face.width / 2, top + 1);
+          return {
+            width: right - left,
+            height: bottom - top,
+            hits: hit !== null && button.contains(hit),
+          };
+        });
+      expect(target.width, `${name} target width`).toBeGreaterThanOrEqual(44);
+      expect(target.height, `${name} target height`).toBeGreaterThanOrEqual(44);
+      expect(target.hits, `${name} receives input at the top of its target`).toBe(true);
+    }
+  });
 });
 
 test("a checkbox, radio and switch change by keyboard and pointer", async ({ page }) => {
@@ -269,6 +310,50 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Merge" })).toHaveAccessibleDescription(
     "Checks have not passed"
   );
+});
+
+test("a text button takes the rest of its line and cuts a long label with an ellipsis", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  for (const [name, cut] of [
+    [LONG_NAME, true],
+    [SHORT_NAME, false],
+  ] as const) {
+    const line = await textButtons(page)
+      .getByRole("button", { name, exact: true })
+      .evaluate((button) => {
+        const label = button.firstElementChild;
+        const sibling = button.nextElementSibling;
+        const frame = button.parentElement;
+        if (label === null || sibling === null || frame === null) {
+          throw new Error("A text button needs its label, a sibling and a line");
+        }
+        const face = button.getBoundingClientRect();
+        const next = sibling.getBoundingClientRect();
+        return {
+          text: label.textContent,
+          overflow: getComputedStyle(label).textOverflow,
+          overflows: label.scrollWidth > label.clientWidth,
+          right: face.right,
+          middle: face.top + face.height / 2,
+          sibling: { left: next.left, right: next.right, top: next.top, bottom: next.bottom },
+          lineRight: frame.getBoundingClientRect().right,
+        };
+      });
+    expect(line.text, `${name} label`).toBe(name);
+    expect(line.overflows, `${name} overflows its label`).toBe(cut);
+    if (cut) expect(line.overflow, `${name} text-overflow`).toBe("ellipsis");
+    expect(line.right, `${name} ends before its sibling`).toBeLessThanOrEqual(
+      line.sibling.left + 0.5
+    );
+    expect(line.sibling.right, `${name}'s sibling ends at the end of the line`).toBeCloseTo(
+      line.lineRight,
+      0
+    );
+    expect(line.middle, `${name}'s sibling shares its line`).toBeGreaterThan(line.sibling.top);
+    expect(line.middle, `${name}'s sibling shares its line`).toBeLessThan(line.sibling.bottom);
+  }
 });
 
 test("the tooltip has its role and description link on hover and on keyboard focus", async ({

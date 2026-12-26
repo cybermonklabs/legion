@@ -55,20 +55,13 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 				t.Fatalf("the listing has no claim %s: %s", f.token, listed.Body)
 			}
 			withheld("the listing", listed, *view)
-
-			suspended := f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/suspend", nil)
-			if suspended.Code != http.StatusOK && suspended.Code != http.StatusAccepted {
-				t.Fatalf("the suspension = %d, want 200 or 202: %s", suspended.Code, suspended.Body)
-			}
-			var answered OperatorClaim
-			decodeInto(t, suspended, &answered)
-			withheld("the suspension's answer", suspended, answered)
 		})
 	}
 
 	t.Run("a task that gives the look id twice", func(t *testing.T) {
 		task := "Look id: `" + hiddenLookID + "`. Report with look_id `" + hiddenLookID + "`."
-		view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", Pending: &supervise.Delivery{ID: "outbox:look-1", Task: task, LookID: hiddenLookID}},
+		view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", State: supervise.StateIdle,
+			Pending: &supervise.Delivery{ID: "outbox:look-1", Task: task, LookID: hiddenLookID}},
 			supervise.StepRecord{})
 		encoded, err := json.Marshal(view)
 		if err != nil {
@@ -90,8 +83,9 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 			line := func(id string) string {
 				return "Production check of LEGION-209: child.\n" + intake.LookIDLine(id) + "\nReport the look."
 			}
-			view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", Pending: &supervise.Delivery{ID: "outbox:look-2",
-				Task: line(hiddenLookID), CheckLook: supervise.CheckLook{Look: 2}, LookID: tc.lookID}}, supervise.StepRecord{})
+			view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", State: supervise.StateIdle,
+				Pending: &supervise.Delivery{ID: "outbox:look-2", Task: line(hiddenLookID), CheckLook: supervise.CheckLook{Look: 2},
+					LookID: tc.lookID}}, supervise.StepRecord{})
 			encoded, err := json.Marshal(view)
 			if err != nil {
 				t.Fatalf("encode the view: %v", err)

@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A live fact the store refuses for a schema the binary is ahead of (42703, an undefined column)
-// is the store's failure, not the fact's (storeFailure): it stops the daemon (w.failed), as every
-// failed fact did before, so the next boot's migrate and replay settle it. It is not left
-// unapplied as the fact's own failure, held back or alerted. The control is the same refusal read
-// as the fact's own (settleLive's store case removed), under which it is left unapplied instead.
 func TestALiveFactTheStoreRefusesForItsSchemaStopsTheDaemon(t *testing.T) {
 	t.Parallel()
 	w, _, logged := terminalUnappliedRuntime(t, "LEGION-1", &pgconn.PgError{Severity: "ERROR", Code: "42703", Message: `column "x" does not exist`})

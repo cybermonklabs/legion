@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -39,7 +39,7 @@ var v2RichRows = map[string]any{
 	"v2/map-too-large":          issueMapTooLarge{},
 	"v2/agent-no-answer":        agentInterruptNoAnswerResponse{},
 	"v2/artifact-deleted":       artifactDeletedBody{},
-	"v2/id-prefix-candidates":   idAmbiguousBody{},
+	"v2/id-prefix-candidates":   ambiguousIDError{},
 }
 
 func v2RichRow(name string) (any, bool) {
@@ -79,9 +79,9 @@ func requireV2Rows(t *testing.T, rows apiRefusalRows, served *server) {
 		if !route.v2Bound() {
 			continue
 		}
-		for _, refusal := range route.shape().Refusals {
-			if refusal.Body != nil {
-				declared[reflect.TypeOf(refusal.Body)] = route.Method + " " + route.Pattern
+		for _, refusal := range route.richRefusals(route.shape()) {
+			if body := reflect.TypeOf(refusal.Body); body != nil && body != reflect.TypeFor[errorBody]() {
+				declared[body] = route.Method + " " + route.Pattern
 			}
 		}
 	}

@@ -80,7 +80,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/IdAmbiguousBodyProblem"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 },
                 {
                   "$ref": "#/components/schemas/Problem"
@@ -126,6 +126,7 @@
       "BROKER_UNAVAILABLE": 503,
       "DECISIONS_ARE_NODES": 409,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_DELETED_SINCE_READ": 409,
       "DOCUMENT_LIVE": 409,
       "DOCUMENT_LOADS": 409,

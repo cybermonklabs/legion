@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -49,8 +50,7 @@ var shotWriteChannels = map[string]map[string]string{
 		"text_trees": "the display-tree cache a read with Dispatch-Trees: 1 fills, built from what Dispatch holds",
 	},
 	shotLiveChannel: {
-		"event_horizon":         "the event log's shared safe horizon the event feed reads up to, persisted at most once an interval: a cursor, which no page draws",
-		"delivery_run_warnings": "the once-a-run record that a deploy run held no production job, which decides which process logs it: no page draws it",
+		"event_horizon": "the event log's shared safe horizon the event feed reads up to, persisted at most once an interval: a cursor, which no page draws",
 	},
 	shotAuthChannel: {},
 	shotRoomChannel: {},
@@ -223,6 +223,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
 		"/api/v2/me":                                  "/api/v2/me",
+		"/api/v2/me/push":                             "/api/v2/me/push",
 	}
 }
 
@@ -409,7 +410,7 @@ func liveAnswer(t *testing.T, client *socketClient, sub string) {
 			if frame.Sub == sub {
 				return
 			}
-		case LiveError:
+		case dispatchwire.LiveError:
 			if frame.Sub == sub || frame.Sub == "" {
 				t.Fatalf("the live view %s was refused: %s %s", sub, frame.Code, frame.Message)
 			}

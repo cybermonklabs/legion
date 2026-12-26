@@ -19,13 +19,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 type Server struct {
@@ -62,7 +62,16 @@ func (s *Server) exchangeBound() time.Duration {
 	return DefaultExchangeBound
 }
 
-func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
+// UnixListener is where Serve takes its connections from. *net.UnixListener is one.
+// agent-secrets-helper hands Serve a listener that moves to the socket it binds again
+// when the path is swept out from under it, so one Serve, with one count of the calls
+// it owes answers, spans every socket the helper listens on.
+type UnixListener interface {
+	AcceptUnix() (*net.UnixConn, error)
+	Close() error
+}
+
+func (s *Server) Serve(ctx context.Context, ln UnixListener) error {
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()

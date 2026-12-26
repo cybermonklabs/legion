@@ -392,6 +392,10 @@ func (w *recordingWriter) Write(body []byte) (int, error) {
 	return w.ResponseRecorder.Write(body)
 }
 
+type transparentRefusalWriter struct{ http.ResponseWriter }
+
+func (w transparentRefusalWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func TestARecordedRefusalKeepsItsCodeAndCallStatus(t *testing.T) {
 	// Not parallel: it swaps the default logger (recordLogs, logtest.SetDefault).
 	for _, row := range []struct {
@@ -414,7 +418,7 @@ func TestARecordedRefusalKeepsItsCodeAndCallStatus(t *testing.T) {
 			recordLogs(t)
 			first := &recordingWriter{ResponseRecorder: httptest.NewRecorder()}
 			request := httptest.NewRequest(http.MethodGet, "/api/scratch", nil)
-			apirefusal.WriteAt(first, request, row.version, row.code, row.callStatus, "m")
+			apirefusal.WriteAt(transparentRefusalWriter{first}, request, row.version, row.code, row.callStatus, "m")
 			if first.code != row.wantCode {
 				t.Errorf("recorded the code %s, want %s", first.code, row.wantCode)
 			}

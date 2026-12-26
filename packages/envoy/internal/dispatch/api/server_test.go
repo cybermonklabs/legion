@@ -29,10 +29,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -70,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	sharedwait "github.com/sjawhar/envoy/testwait"
 )
 
 const apiTestParallelism = 8
@@ -224,6 +224,7 @@ type testServerOptions struct {
 	oidc                     ServiceTokenVerifier
 	admins                   []string
 	accessAccounts           []ServiceSubject
+	privacyStores            PrivacyStores
 	brokerTokens             func(*store.Store) *ciphertoken.Verifier
 	agentSecretsURL          string
 	identity                 identity.Identity
@@ -242,12 +243,12 @@ type testServerOptions struct {
 	embedder                 embed.Embedder
 	answerer                 Answerer
 	answerModel              string
-	goingFrozenSearch        *GoingFrozenSearch
 	files                    files.Store
 	largeFileStorage         string
 	lifetime                 context.Context
 	clock                    clock.Clock
 	credentialCheck          time.Duration
+	noCompactionQueue        bool
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
@@ -271,6 +272,7 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
@@ -283,6 +285,7 @@ type testServerOptions struct {
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
 	exclusionRosterReaders       map[string]string
@@ -440,12 +443,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue: options.noCompactionQueue,
+		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
+		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
 	seedPeople(t, database, "alice", "bob")
 	var people identity.Identity = headerIdentity(database)
@@ -505,6 +507,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OIDC:                     options.oidc,
 		Admins:                   options.admins,
 		AccessAccounts:           options.accessAccounts,
+		PrivacyStores:            options.privacyStores,
 		BrokerTokens:             brokerTokens,
 		AgentSecretsURL:          options.agentSecretsURL,
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
@@ -513,7 +516,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
-		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
 		PodView:                  options.podView,
 		LargeFileStorage:         options.largeFileStorage,
@@ -527,10 +529,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
+		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
+		SearchAddedIssues:        options.searchAddedIssues,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
@@ -593,7 +597,17 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
 	served.withRelatedBound(options.relatedBound)
 	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
-	atEnd(func() { waitBackgroundOf(t, served) })
+	atEnd(func() {
+		if _, isTest := t.(*testing.T); !isTest {
+			waitBackgroundOf(t, served)
+			return
+		}
+		releaseHeld(t)
+		finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
+			served.waitBackground()
+			return nil
+		})
+	})
 	if relaying {
 		notices.runUntil(test, atEnd)
 		publisher := options.outboxPublisher
@@ -670,6 +684,42 @@ func (h testServerHandler) WithGroup(name string) slog.Handler {
 		output: h.output,
 		own:    h.own.WithGroup(name),
 		derive: func(handler slog.Handler) slog.Handler { return h.derive(handler).WithGroup(name) },
+	}
+}
+
+func finishTestServerCleanup(t testing.TB, what string, finish func(context.Context) error) {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		if err := finish(context.Background()); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		return
+	}
+	began := time.Now()
+	share := testwait.CleanupShare()
+	deadline := testwait.DeadlineGivingUpAt(end)
+	if late := began.Add(share); late.After(end) {
+		end = late
+	}
+	report := share / 2
+	if latest := deadline.Add(-share - report); latest.Before(end) {
+		end = latest
+	}
+	waitEnd := end.Add(report)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- finish(ctx) }()
+	err, answered := testwait.Within(finished, time.Until(waitEnd))
+	if !answered {
+		sharedwait.Fail(t, fmt.Sprintf("testwait: %s: %s did not return within its cleanup allowance", t.Name(), what),
+			sharedwait.Wait{What: what, Began: began, End: waitEnd,
+				EndDescription: sharedwait.DeadlineLess(deadline.Sub(waitEnd))})
+		return
+	}
+	if err != nil {
+		t.Errorf("%s: %v", what, err)
 	}
 }
 
@@ -1799,23 +1849,26 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 
-	for _, target := range []string{
-		"/api/v1/projects",
-		"/api/v1/issues",
-		"/api/v1/issues/resolve?ref=" + issue.Key,
-		"/api/v1/issues/" + issue.Key,
-		"/api/v1/issues/" + issue.Key + "/events",
-		"/api/v1/issues/" + issue.Key + "/artifacts",
-		"/api/v1/asks/" + ask.ID,
-		"/api/v1/issues/" + issue.Key + "/comments",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID,
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1",
+	for _, read := range []struct {
+		name   string
+		target string
+	}{
+		{name: "the project list", target: "/api/v1/projects"},
+		{name: "the issue list", target: "/api/v1/issues"},
+		{name: "the issue reference lookup", target: "/api/v1/issues/resolve?ref=" + issue.Key},
+		{name: "the issue", target: "/api/v1/issues/" + issue.Key},
+		{name: "the issue's events", target: "/api/v1/issues/" + issue.Key + "/events"},
+		{name: "the issue's artifacts", target: "/api/v1/issues/" + issue.Key + "/artifacts"},
+		{name: "the ask", target: "/api/v1/asks/" + ask.ID},
+		{name: "the issue's comments", target: "/api/v1/issues/" + issue.Key + "/comments"},
+		{name: "the primary document", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
+		{name: "the primary document's text", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
+		{name: "the primary document's first version", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
 	} {
-		t.Run(target, func(t *testing.T) {
-			response := agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		t.Run(read.name, func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodGet, read.target, nil, "agent-token")
 			if response.Code != http.StatusOK {
-				t.Fatalf("bearer read: status=%d body=%s", response.Code, response.Body.String())
+				t.Fatalf("bearer read %s: status=%d body=%s", read.target, response.Code, response.Body.String())
 			}
 		})
 	}
@@ -2559,15 +2612,6 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 				t.Fatalf("upload version = %#v, want named version with summary", upload.Version)
 			}
 		})
-	}
-}
-
-func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
 	}
 }
 

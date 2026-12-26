@@ -12,8 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -80,7 +82,7 @@ func runSubscription(ctx context.Context, life func(ctx context.Context)) *runni
 
 type liveKind struct {
 	resumes bool
-	start   func(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *LiveError)
+	start   func(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *dispatchwire.LiveError)
 }
 
 type liveSub struct {
@@ -204,7 +206,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
 		}
 		if err != nil {
-			slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
+			slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)
 			socket.Send(liveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees"))
 			return
 		}
@@ -222,7 +224,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	}
 	ctx, err := poolguard.ForConcurrentRead(socket.ctx)
 	if err != nil {
-		slog.Error("dispatch: live socket could not mark a subscription's context for the pool", "error", err)
+		slog.Error("dispatch: live socket could not mark a subscription's context for the pool", apirefusal.LogFields(err)...)
 		socket.Send(liveRefusal(sub, apicode.InternalError, "the subscription could not start"))
 		return
 	}

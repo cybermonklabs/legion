@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -302,12 +302,12 @@ func durableUnbound(info *nats.ConsumerInfo, client *bus.Client) bool {
 
 const durableProbeConfirm = 250 * time.Millisecond
 
-func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
+func durableProbe(ctx context.Context, client *bus.Client, consumer string, onBound ...func(*nats.ConsumerInfo, time.Time)) error {
 	for read := range 2 {
 		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
-		info, err := durableInfo(ctx, client, consumer)
+		info, at, err := durableInfoWithTime(ctx, client, consumer)
 		if err != nil {
 			if errors.Is(err, nats.ErrConsumerNotFound) {
 				return err
@@ -315,6 +315,12 @@ func durableProbe(ctx context.Context, client *bus.Client, consumer string) erro
 			return nil
 		}
 		if !durableUnbound(info, client) {
+			if ctx.Err() != nil {
+				return nil
+			}
+			for _, bound := range onBound {
+				bound(info, at)
+			}
 			return nil
 		}
 	}
@@ -428,13 +434,15 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 //
 // Every other copy is acknowledged with no count when the cached interest row names another
 // listener, which decides it itself (session.AgentOwnedElsewhere), and delivered otherwise, to
-// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it.
+// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it. A row
+// with no topics, which an emptying removal leaves, names no listener (store.Interest.Owner).
 func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if heldForConsumer {
 		return durableHoldForConsumer, 0
 	}
 	interest, cached := cfg.registry.CachedInterest(sessionID)
-	ours := !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID
+	owner := interest.Owner()
+	ours := !cached || owner == "" || owner == cfg.machineID
 	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
 		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
 			return durableHoldForConsumer, 0

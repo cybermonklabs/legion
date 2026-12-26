@@ -14,5 +14,6 @@ go_library(
 go_test(
     name = "checkapply_test",
     srcs = ["checkapply_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/checkapply/checkapply_test.tsv",
     embed = [":checkapply"],
 )

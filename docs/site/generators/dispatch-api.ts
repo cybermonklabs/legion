@@ -16,9 +16,14 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
     meaning: "an agent's bearer token; a browser session is refused.",
   },
   browser: {
-    label: "Human only",
+    label: "Browser sign-in only",
     meaning:
       "a signed-in human's browser session; a bearer token is refused `403 BROWSER_SIGN_IN_REQUIRED`.",
+  },
+  "sign-in": {
+    label: "Current sign-in only",
+    meaning:
+      "a human's current sign-in. Agent credentials, including personal and broker-issued tokens, are refused.",
   },
 };
 

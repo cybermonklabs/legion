@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
-import { processStarted } from "../session-identity"
+import { processStarted } from "./codex-process-reads"
 
 const COPIED = ["dist", "package.json"] as const
 const LEASE_RENEW_MS = 60 * 60 * 1000

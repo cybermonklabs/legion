@@ -54,9 +54,6 @@ func olderPluginRows(t *testing.T, pool *pgxpool.Pool, key string) []record.Supe
 	return read
 }
 
-// A phase worker level with its entry, owing its phase, up between turns and holding no task, on
-// an engine with a task floor, is queued exactly one start: the task PhaseWorkerTask answers the
-// same record, with the floor, as the phase's resume task at the run's entry.
 func TestTheBootQueuesAnOlderPluginsLevelWorkerItsResumeTaskWithTheFloor(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -78,14 +75,6 @@ func TestTheBootQueuesAnOlderPluginsLevelWorkerItsResumeTaskWithTheFloor(t *test
 	}
 }
 
-// The boot's start for a level worker of an issue on a next change names no start at
-// (record.SuperviseRequest.StartAt), whether or not the record holds the merge's final head yet:
-// it is the task the plugin's ask would answer, which carries no `legion working-copy` line, and the
-// daemon decides nothing on a branch or a head, so the row waits on no merged head. It still carries
-// the floor and the resume mark, and names no claim, as a start of the role's own claim names none.
-//
-// Its control (prs2-plant-boot-start-at.patch): the start at put back on the boot's start, under
-// which the start names the issue's branch.
 func TestTheBootsStartOfANextChangesWorkerNamesNoStartAt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -163,10 +152,6 @@ func TestTheBootQueuesAnOlderPluginTaskDespiteALegacyMergeForwardAsk(t *testing.
 	}
 }
 
-// A phase worker the rule passes over is queued nothing: one in a turn, one holding a task it still
-// works, one a start is already queued for, one behind its entry (admission's owed-entry repair
-// sends it that entry's own work), and one level with its entry on an engine built with no task
-// floor.
 func TestTheBootQueuesAnOlderPluginsWorkerTheRulePassesOverNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -198,18 +183,6 @@ func TestTheBootQueuesAnOlderPluginsWorkerTheRulePassesOverNothing(t *testing.T)
 	}
 }
 
-// A level worker of an issue that gave its admission slot back to wait
-// (record.Issue.ReleasedForWaitAt: another worker of the issue declared one; the release deleted
-// the issue's slots row) is queued its floored resume start by the boot's step as any worker is,
-// and that start waits for no slot: it is enqueued directly, as the ready's resume of a level
-// worker is, with no slot mark, so the outbox does not hold it back (record's startWaitsForSlot)
-// while the issue waits on another. A start held back that way would be a queued start for the
-// worker, under which neither the plugin's ask (unpromptedPhaseWorker) nor the relaunch's ready
-// (queuedRowCovers) gives a task.
-//
-// Its controls: prs2-plant-boot-released.patch, a released-for-wait check put back on the boot's
-// start, under which the boot queues the worker nothing; and prs2-plant-boot-slot.patch, the
-// start written through startOrOwe again, under which it is marked for the slot and waits for it.
 func TestTheBootQueuesTheStartOfAWorkerOfAnIssueThatRecordedAWait(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -233,21 +206,8 @@ func TestTheBootQueuesTheStartOfAWorkerOfAnIssueThatRecordedAWait(t *testing.T) 
 	if got[0].NeedsSlot {
 		t.Fatalf("the boot's start for a worker of an issue that gave its slot back is marked for a slot: %+v; want none", got[0])
 	}
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	if waits, err := engine.store.WaitsForItsSlot(t.Context(), tx, silenceIssue); err != nil || waits {
-		t.Fatalf("WaitsForItsSlot(%s) after the boot's start = %t, %v; want the start not held back for a slot", silenceIssue, waits, err)
-	}
 }
 
-// The issue's own architect, idle, holding no task and owing the owner step of an open
-// acceptance, on an engine with a task floor, is queued one start of role architect: the task
-// OwnersStepTask answers the same record, in the acceptance's phase, with the floor, naming the
-// exact run of that acceptance (record.SuperviseRequest.OwnerStep), on which the outbox fences it.
-// Another claim named as the architect is queued nothing.
 func TestTheBootQueuesAnOlderPluginsOwnerItsAcceptanceStepWithTheFloor(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

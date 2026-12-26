@@ -1,0 +1,5 @@
+kind: Fixed
+body: Pull-request CI rejects new daemon migration stamps below the comparison base's highest version and names the file to rename.
+time: 2026-12-26T17:51:40Z
+custom:
+  Issue: INFRA-3570

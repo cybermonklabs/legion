@@ -8,10 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError) {
+func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *dispatchwire.LiveError) {
 	classes, known := deliveryLiveKinds[view.Kind]
 	if !known {
 		return deliveryLiveSpec{}, invalidLiveView(apicode.InvalidFrame, "view.kind must be timeline, measures, pipeline, legion or legion_issue")
@@ -26,12 +27,12 @@ func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError)
 	return spec, nil
 }
 
-func invalidLiveView(code apicode.Code, message string) *LiveError {
+func invalidLiveView(code apicode.Code, message string) *dispatchwire.LiveError {
 	refusal := liveRefusal("", code, message)
 	return &refusal
 }
 
-func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
+func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError {
 	if view.At != nil {
 		return invalidLiveView(apicode.InvalidFrame, "a "+view.Kind+" view names a window, not an at")
 	}
@@ -56,7 +57,7 @@ func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *Liv
 	return nil
 }
 
-func parsePipelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
+func parsePipelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError {
 	if view.Window != nil || view.Query != nil {
 		return invalidLiveView(apicode.InvalidFrame, "a pipeline view names at most an at")
 	}
@@ -73,7 +74,7 @@ func parsePipelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveE
 	return nil
 }
 
-func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
+func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError {
 	if view.Window != nil || view.At != nil || view.Query != nil {
 		return invalidLiveView(apicode.InvalidFrame, "a legion view names a project, not a window, an at or a query")
 	}
@@ -89,7 +90,7 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 	return nil
 }
 
-func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
+func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError {
 	if view.Project != nil || view.Window != nil || view.At != nil || view.Query != nil {
 		return invalidLiveView(apicode.InvalidFrame, "a legion_issue view names an issue, not a project, a window, an at or a query")
 	}
@@ -103,8 +104,8 @@ func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *Li
 	return nil
 }
 
-func (spec *deliveryLiveSpec) readWindow(window *DeliveryLiveWindow) (string, *LiveError) {
-	refuse := func(code apicode.Code, message string) (string, *LiveError) {
+func (spec *deliveryLiveSpec) readWindow(window *DeliveryLiveWindow) (string, *dispatchwire.LiveError) {
+	refuse := func(code apicode.Code, message string) (string, *dispatchwire.LiveError) {
 		refusal := liveRefusal("", code, message)
 		return "", &refusal
 	}

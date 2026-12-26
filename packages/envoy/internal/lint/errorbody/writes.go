@@ -83,6 +83,15 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 			return false
 		case *ast.AssignStmt:
 			assign(n.Lhs, n.Rhs)
+			if pkg != report.APIRefusalPackage {
+				for _, lhs := range n.Lhs {
+					if field, ok := ast.Unparen(lhs).(*ast.SelectorExpr); ok {
+						if shape := socketRefusalMutation(pass, field); shape != "" {
+							reportSocketRefusal(pass, field.Pos(), shape)
+						}
+					}
+				}
+			}
 		case *ast.ValueSpec:
 			if len(n.Values) != 0 {
 				lhs := make([]ast.Expr, len(n.Names))
@@ -94,6 +103,13 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 		case *ast.CompositeLit:
 			if pkg != report.APIRefusalPackage && !builder && isRefusalMap(pass, n) {
 				report.Reportf(pass, n.Pos(), "a map with code and error keys outside apirefusal: build the refusal with WriteBody")
+			}
+			if pkg != report.APIRefusalPackage {
+				if shape := socketRefusal(pass.TypesInfo.TypeOf(n)); shape != "" {
+					reportSocketRefusal(pass, n.Pos(), shape)
+				} else if socketRefusalMap(pass, n) {
+					reportSocketRefusal(pass, n.Pos(), "a map with code and message keys")
+				}
 			}
 		case *ast.CallExpr:
 			callsInBody = append(callsInBody, n)
@@ -135,6 +151,21 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 		}
 		if pkg == report.APIRefusalPackage {
 			continue
+		}
+		if len(call.Args) > 0 && (calls(pass, call, "encoding/json", "Marshal") || calls(pass, call, "encoding/json", "MarshalIndent") || calls(pass, call, "encoding/json", "Encode")) {
+			body := origin(call.Args[0])
+			if pointer, ok := body.(*ast.UnaryExpr); ok && pointer.Op == token.AND {
+				body = ast.Unparen(pointer.X)
+			}
+			if _, literal := body.(*ast.CompositeLit); !literal {
+				shape := socketRefusal(pass.TypesInfo.TypeOf(call.Args[0]))
+				if shape == "" {
+					shape = socketRefusal(pass.TypesInfo.TypeOf(body))
+				}
+				if shape != "" {
+					reportSocketRefusal(pass, call.Pos(), shape)
+				}
+			}
 		}
 		if writer := jsonWriter(pass, call); writer != "" && len(call.Args) == 3 {
 			if !writesCallersStatus && proof.refusal(call.Args[1]) && transportOf(pass, function) == "" {

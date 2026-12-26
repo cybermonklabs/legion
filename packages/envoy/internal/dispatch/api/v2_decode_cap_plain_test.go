@@ -58,8 +58,8 @@ func TestAV2WritePastTheDecodeCapAnswersTheRefusalItsRowDeclares(t *testing.T) {
 			first[step.route()] = step
 		}
 	}
-	tour.walkRefusals(t, "decodeCapRefusals", decodeCapRefusals, first, tour.stepRoute, func(t *testing.T, route apiRoute, request tourRequest, want apicode.Code) {
-		contract.holdRefusalAnswer(t, route, sendHeld(t, tour, route, request), want)
+	tour.walkRefusals(t, "decodeCapRefusals", decodeCapRefusals, first, tour.stepRoute, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal) {
+		contract.holdRefusalAnswer(t, route, sendHeld(t, tour, route, request), refusal.Code)
 	})
 }
 

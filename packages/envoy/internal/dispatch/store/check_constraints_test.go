@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -89,6 +91,7 @@ var checkKinds = map[string]checkClass{
 	"ci_loss_recovery.ci_loss_recovery_phase_check":                words("the phases the CI loss cursor writes", func() []string { return []string{"waiting", "ready", "finished", "unknown"} }, false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("the outcomes the CI reconcile wrote while it ran", func() []string { return []string{"complete", "deadline", "rate_limit", "cancelled"} }, true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"component_depends.component_depends_kind_check":               words("notes.Build and notes.Runtime (notes.Parse)", func() []string { return []string{string(notes.Build), string(notes.Runtime)} }, true),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
 	"delivery_intents.delivery_intents_post_kind_check":            words("model.IntentPostKinds", goWords(&model.IntentPostKinds), false),
@@ -277,6 +280,7 @@ var checkKinds = map[string]checkClass{
 	"core_outage_effects.core_outage_effects_operation_check":                         onlySQL("api.postLegionOutage's switch accepts only the actions join and end and writes the action as the operation; no Go set names the two"),
 	"core_outage_items.core_outage_items_item_check":                                  onlySQL("api.postLegionOutage refuses a nonpositive item inline before it writes; no standalone Go predicate checks the stored value"),
 	"definitions.definitions_one_subject":                                             rowInvariant,
+	"delivery_owed_envelopes.delivery_owed_envelopes_delivery_guid_check":             canonicalText,
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,
 	"delivery_settings.delivery_settings_production_job_names_check":                  onlySQL("settings normalize names and supply a default; no Go validator checks cardinality and NULL elements of the stored array together"),
@@ -302,7 +306,10 @@ var checkKinds = map[string]checkClass{
 	"github_repository_generations.github_repository_generations_generation_check":    numericInvariant,
 	"github_snippet_files.github_snippet_files_charge_check":                          onlySQL("GitHubSnippets.Publish charges each kept file the lengths of its repository, commit, path and content plus GitHubSnippetEntryBytes, positive by construction; no Go predicate rechecks the stored charge"),
 	"going_events.going_events_sequence_check":                                        numericInvariant,
+	"going_plan_landings.going_plan_landings_call_check":                              numericInvariant,
+	"going_plan_landings.going_plan_landings_step_check":                              numericInvariant,
 	"going_plan_rows.going_plan_rows_row_check":                                       numericInvariant,
+	"going_plans.going_plans_approver_check":                                          rowInvariant,
 	"going_plans.going_plans_plan_check":                                              numericInvariant,
 	"going_plans.going_plans_step_check":                                              numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
@@ -321,6 +328,7 @@ var checkKinds = map[string]checkClass{
 	"issue_sessions_fill.issue_sessions_fill_singleton_check":                         singleton,
 	"issues.issues_claim_complete":                                                    rowInvariant,
 	"issues.issues_task_progress_complete":                                            rowInvariant,
+	"item_person_mentions.item_person_mentions_check":                                 rowInvariant,
 	"legion_event_cursors.legion_event_cursors_check":                                 rowInvariant,
 	"legion_reads.legion_reads_bytes_check":                                           numericInvariant,
 	"legion_reads.legion_reads_check":                                                 rowInvariant,
@@ -381,6 +389,9 @@ var checkKinds = map[string]checkClass{
 	"project_access.project_access_principal_check":                                   canonicalText,
 	"project_controllers.project_controllers_publication_revision_check":              numericInvariant,
 	"project_controllers.project_controllers_session_check":                           canonicalText,
+	"project_privacy_acks.project_privacy_acks_held_check":                            onlySQL("the acknowledgement handler checks the two hold values inline; no standalone Go validator governs the stored column"),
+	"project_privacy_preparations.project_privacy_preparations_revision_check":        numericInvariant,
+	"project_privacy_preparations.project_privacy_preparations_state_check":           onlySQL("stored preparation states include cancelled and committed; the API exposes a different set of states"),
 	"projects.projects_default_assignee_check":                                        canonicalText,
 	"projects.projects_default_repo_check":                                            canonicalText,
 	"projects.projects_owner_check":                                                   canonicalText,
@@ -389,6 +400,7 @@ var checkKinds = map[string]checkClass{
 	"pull_request_closes.pull_request_closes_check2":                                  rowInvariant,
 	"pull_request_reads_owed.pull_request_reads_owed_reason_check":                    onlySQL("the reconciliation statements write their own reason literals"),
 	"pull_request_reviews.pull_request_reviews_state_check":                           onlySQL("the intake maps GitHub review events and states; it has no separate Go closed set for the stored states"),
+	"push_subscriptions.push_subscriptions_device_label_check":                        onlySQL("api.postPushSubscription refuses a label past contracts.PushDeviceLabelMaxRunes characters inline before it writes; no standalone Go predicate checks the stored length"),
 	"question_owner_revisions.question_owner_revisions_one_owner":                     rowInvariant,
 	"refs_decisions_forms_owed.refs_decisions_forms_owed_kind_check":                  sourceQueueKinds,
 	"refs_decisions_forms_seed_owed.refs_decisions_forms_seed_owed_kind_check":        onlySQL("the seed migration supplies the kinds. Go drains the queue"),
@@ -410,6 +422,7 @@ var checkKinds = map[string]checkClass{
 	"request_keys.request_keys_check1":                                                rowInvariant,
 	"route_roster.route_roster_id_check":                                              singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
+	"search_builtin_ranking.search_builtin_ranking_singleton_check":                   singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
 	"search_items_bm25_terms.search_items_bm25_terms_elements":                        rowInvariant,
 	"search_items_bm25_terms_fill.search_items_bm25_terms_fill_singleton_check":       singleton,
@@ -442,6 +455,14 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_verdict":                                           rowInvariant,
 	"word_questions.word_questions_verdict_check":                                     onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
 	"word_records_cursor.word_records_cursor_singleton_check":                         singleton,
+	"workflow_run_launches.workflow_run_launches_launch_check":                        numericInvariant,
+	"workflow_run_launches.workflow_run_launches_place_check":                         numericInvariant,
+	"workflow_run_launches.workflow_run_launches_session_check":                       canonicalText,
+	"workflow_run_launches.workflow_run_launches_start_no_check":                      numericInvariant,
+	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                numericInvariant,
+	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
+	"workflow_run_reports.workflow_run_reports_rating_pair":                           rowInvariant,
+	"workflow_run_reports.workflow_run_reports_state_check":                           words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,

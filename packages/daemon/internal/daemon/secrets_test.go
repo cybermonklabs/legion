@@ -85,8 +85,8 @@ type releaseStore struct {
 	err error
 }
 
-func (s releaseStore) ReleaseHolds(context.Context, supervise.Claim, []supervise.Hold) ([]supervise.Hold, error) {
-	return nil, s.err
+func (s releaseStore) ReleaseHolds(context.Context, supervise.Claim, []supervise.Hold) ([]supervise.Hold, bool, error) {
+	return nil, false, s.err
 }
 
 func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
@@ -99,7 +99,7 @@ func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	ctx := context.Background()
 
 	refused := pruningStore{Store: releaseStore{err: errors.New("the database refused the claim write")}, dir: runtime.SecretsDir(stateDir), log: quietLogger()}
-	if _, err := refused.ReleaseHolds(ctx, supervise.Claim{Token: ended}, nil); err == nil {
+	if _, _, err := refused.ReleaseHolds(ctx, supervise.Claim{Token: ended}, nil); err == nil {
 		t.Fatal("the refused release answered no error")
 	}
 	if got := secretEntries(t, stateDir); !slices.Equal(got, held) {
@@ -107,7 +107,7 @@ func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	}
 
 	taken := pruningStore{Store: releaseStore{}, dir: runtime.SecretsDir(stateDir), log: quietLogger()}
-	if _, err := taken.ReleaseHolds(ctx, supervise.Claim{Token: ended}, nil); err != nil {
+	if _, _, err := taken.ReleaseHolds(ctx, supervise.Claim{Token: ended}, nil); err != nil {
 		t.Fatalf("the release = %v", err)
 	}
 	if got := secretEntries(t, stateDir); len(got) != 0 {
@@ -149,12 +149,6 @@ func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 	}
 }
 
-// A tmux pane's agent-secrets directory under dispatch_token_broker,
-// `<state_dir>/secrets/<claim>-agent_secrets` (runtime.AgentSecretsDir: the pane's key and the
-// record of its registration at the secrets broker), is one of its claim's secret files, as the gh
-// directory is: the claim's write with no process takes it whole, boot's prune takes a claim's with
-// no process, and both keep a live claim's, whose pane's `dispatch` proves every trade with that
-// key and whose registration a restarted daemon reads back from that record.
 func TestTheClaimPrunesTakeAPanesAgentSecretsDirectoryWithItsClaim(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()

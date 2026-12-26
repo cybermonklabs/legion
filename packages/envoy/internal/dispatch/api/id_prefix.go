@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-type idAmbiguousBody struct {
-	Candidates []refs.Candidate `json:"candidates"`
-	Code       string           `json:"code"`
-	Error      string           `json:"error"`
-}
-
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
@@ -33,7 +28,16 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 		}
 	})
 	writeBody(w, r, apicode.IDAmbiguous, 0, func(name string) any {
-		return idAmbiguousBody{Candidates: candidates, Code: name, Error: ambiguous.Error()}
+		return ambiguousIDError{Candidates: candidates, Code: name, Error: ambiguous.Error()}
+	})
+}
+
+func (route apiRoute) answersAmbiguousID() bool {
+	if route.IDs != nil && route.IDs.resolves() {
+		return true
+	}
+	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
+		return refusal.Code == apicode.IDAmbiguous
 	})
 }
 
@@ -82,7 +86,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true}
 		if !resolved || viewerSeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}

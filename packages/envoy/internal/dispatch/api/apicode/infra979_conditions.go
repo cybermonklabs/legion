@@ -1,13 +1,6 @@
 package apicode
 
 var (
-	// DeliveryWindowInvalid is a delivery read's from or to that is no RFC3339 time, a window whose
-	// from is not before its to, or one that spans more than 84 days: GET /api/v2/delivery/timeline
-	// and /delivery/measures.
-	DeliveryWindowInvalid = Condition{"delivery window invalid"}
-	// DeliveryAtInvalid is the Pipeline read's at that is no RFC3339 time: GET
-	// /api/v2/delivery/pipeline.
-	DeliveryAtInvalid = Condition{"delivery at invalid"}
 	// DeliverySettingsInvalid is delivery settings with a blank workflow path, no population
 	// author, or no production job name, a blank one or one named twice.
 	DeliverySettingsInvalid = Condition{"delivery settings input invalid"}
