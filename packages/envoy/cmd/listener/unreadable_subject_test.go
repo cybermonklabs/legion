@@ -909,7 +909,7 @@ func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
 	reads, harness, met, logs := unreadableOwnerHarness(t)
 	const sessionID = "ses_caller_known_wake"
 	project := wakeProject{token: wakeRowProject}
-	key := agentWakeID(sessionID, id.New())
+	key := agentWakeID(sessionID, bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}))
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID}
 	reportLogs := &lockedBuffer{}
 	logger := logging.NewWithWriter("wake-owner-test", reportLogs)

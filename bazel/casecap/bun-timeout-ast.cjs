@@ -42,8 +42,7 @@ function scan(file, text) {
       expr &&
       ts.isCallExpression(expr) &&
       expr.arguments.length === 1 &&
-      (expr.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        simple(expr.expression) === "require")
+      expr.expression.kind === ts.SyntaxKind.ImportKeyword
     ) {
       return simple(expr.arguments[0]);
     }
@@ -62,7 +61,7 @@ function scan(file, text) {
     }
     if (ts.isCallExpression(expr)) return callee(expr.expression);
     if (ts.isParenthesizedExpression(expr)) return callee(expr.expression);
-    return directModule(expr) === "bun:test" ? "*" : undefined;
+    return undefined;
   }
   function collect(node) {
     if (ts.isImportDeclaration(node)) {
@@ -112,22 +111,16 @@ function scan(file, text) {
     ts.forEachChild(node, collect);
   }
   collect(source);
-  for (let updated = true; updated; ) {
-    updated = false;
-    for (const node of binds) {
-      const value = callee(node.initializer);
-      if (!value) continue;
-      for (const [name, key] of ts.isObjectBindingPattern(node.name)
-        ? node.name.elements.map((item) => [
-            item.name,
-            value === "*"
-              ? simple(item.propertyName ?? item.name)
-              : `${value}.${simple(item.propertyName ?? item.name)}`,
-          ])
-        : [[node.name, value]]) {
-        if (!ts.isIdentifier(name) || aliases.has(symbol(name))) continue;
-        aliases.set(symbol(name), key);
-        updated = true;
+  for (const node of binds) {
+    const value = callee(node.initializer);
+    if (!value) continue;
+    if (ts.isIdentifier(node.name)) {
+      aliases.set(symbol(node.name), value);
+    } else if (ts.isObjectBindingPattern(node.name)) {
+      for (const item of node.name.elements) {
+        if (!ts.isIdentifier(item.name)) continue;
+        const property = simple(item.propertyName ?? item.name);
+        aliases.set(symbol(item.name), value === "*" ? property : `${value}.${property}`);
       }
     }
   }
