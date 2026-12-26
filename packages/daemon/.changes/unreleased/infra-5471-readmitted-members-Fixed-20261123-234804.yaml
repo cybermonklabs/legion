@@ -5,7 +5,7 @@ body: |-
     generation: at its promotion from the waiting line, as before, or at the admission pass that
     finds its tree running first because its architect registered a design a person had already
     approved while the root still waited in the line. Before, such a tree's members stayed
-    suspended until a daemon boot or an operator's resume. Until a re-admitted root's promotion
+    suspended until a daemon boot. Until a re-admitted root's promotion
     opens its tree, no member of that tree takes a place in the waiting line, including a member
     that still owes a start from before the tree left the workflow. A re-admitted root whose tree's
     lifecycle is not open (its cleanup reserved after the linger ended) stays in the line whatever

@@ -243,14 +243,14 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, Draft: true}
+	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, LastEditedAt: &edited, Draft: true}
 	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
 	check(true, "")
 
 	failedEdit := edited.Add(time.Second)
-	next.UpdatedAt = &failedEdit
+	next.UpdatedAt, next.LastEditedAt = &failedEdit, &failedEdit
 	fake.mu.Lock()
 	fake.restRefused = true
 	fake.mu.Unlock()
@@ -300,7 +300,7 @@ func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited}
+	next := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main", UpdatedAt: &edited, LastEditedAt: &edited}
 	if err := r.headRow(ctx, windowRepo, next, true, true, new(windowPassCost)); err != nil {
 		t.Fatal(err)
 	}
