@@ -3,10 +3,15 @@ package api
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +30,7 @@ const searchAtCutQuery = "wibbleflorp"
 
 func fillTextVersions(t *testing.T, database *store.Store) {
 	t.Helper()
+	defer cutPhaseBegin(t, "keyword_fill_paced", false).end()
 	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
@@ -40,6 +46,7 @@ func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	fillTextVersionsPastWith(t, database, cut, func() {
+		defer cutPhaseBegin(t, "keyword_fill_offline", false).end()
 		if err := textversions.FillToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("fill the keyword table: %v", err)
 		}
@@ -48,7 +55,10 @@ func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.C
 
 func fillTextVersionsPastWith(t *testing.T, database *store.Store, cut asof.Cut, fill func()) {
 	t.Helper()
+	defer cutPhaseBegin(t, "keyword_fill_and_reach", false).end()
+	wait := cutPhaseBegin(t, "keyword_reach_clock_wait", false)
 	awaitDatabasePast(t, database, cut.Time().Add(cmp.Or(database.TextVersionsReachMargin, time.Second)))
+	wait.end()
 	testwait.Until(t, "the keyword table's fill to store a reach at or past the cut "+cut.String()+" (the reach it stored)", func() (string, bool) {
 		fill()
 		var stored *time.Time
@@ -618,4 +628,347 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 			t.Errorf("the search at the cut for %q answers %+v (total %d): a query that matched nothing at the cut answers no result", q.Encode(), at.Results, at.Total)
 		}
 	}
+}
+
+type cutPhaseSpan struct {
+	t       *testing.T
+	id      uint64
+	parent  uint64
+	test    string
+	search  string
+	phase   string
+	start   time.Time
+	coarse  bool
+	backend uint32
+	outcome string
+}
+
+type cutPhaseCounter struct {
+	Known bool   `json:"known"`
+	Value string `json:"value,omitempty"`
+	Error string `json:"unknown,omitempty"`
+}
+
+type cutPhaseSnapshot struct {
+	StartNS int64                      `json:"start_ns"`
+	EndNS   int64                      `json:"end_ns"`
+	Values  map[string]cutPhaseCounter `json:"values"`
+}
+
+type cutPhaseRecord struct {
+	Event     string            `json:"event"`
+	PID       int               `json:"pid"`
+	Span      uint64            `json:"span"`
+	Parent    uint64            `json:"parent"`
+	Test      string            `json:"test"`
+	Scenario  string            `json:"scenario,omitempty"`
+	Reader    string            `json:"reader,omitempty"`
+	Search    string            `json:"search,omitempty"`
+	Phase     string            `json:"phase"`
+	OffsetNS  int64             `json:"offset_ns"`
+	StartNS   int64             `json:"start_ns"`
+	ElapsedNS int64             `json:"elapsed_ns"`
+	Wall      string            `json:"wall"`
+	Complete  bool              `json:"complete"`
+	Outcome   string            `json:"outcome,omitempty"`
+	Backend   uint32            `json:"backend_pid,omitempty"`
+	Snapshot  *cutPhaseSnapshot `json:"snapshot,omitempty"`
+	File      string            `json:"file,omitempty"`
+	Sample    string            `json:"sample,omitempty"`
+	Run       int               `json:"run,omitempty"`
+}
+
+var cutPhaseEpoch = time.Now()
+
+var cutPhaseState = struct {
+	sync.Mutex
+	next   uint64
+	active map[string][]*cutPhaseSpan
+}{active: make(map[string][]*cutPhaseSpan)}
+
+var cutPhaseCgroups = sync.OnceValue(func() map[string]string {
+	paths := make(map[string]string)
+	groups, groupErr := os.ReadFile("/proc/self/cgroup")
+	mounts, mountErr := os.ReadFile("/proc/self/mountinfo")
+	if groupErr != nil || mountErr != nil {
+		return paths
+	}
+	for _, group := range strings.Split(string(groups), "\n") {
+		parts := strings.SplitN(group, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		for _, mount := range strings.Split(string(mounts), "\n") {
+			before, after, ok := strings.Cut(mount, " - ")
+			fields, filesystem := strings.Fields(before), strings.Fields(after)
+			if !ok || len(fields) < 5 || len(filesystem) < 3 {
+				continue
+			}
+			unified := parts[1] == "" && filesystem[0] == "cgroup2"
+			cpu := cutPhaseHasController(parts[1], "cpu") && filesystem[0] == "cgroup" && cutPhaseHasController(filesystem[2], "cpu")
+			accounting := cutPhaseHasController(parts[1], "cpuacct") && filesystem[0] == "cgroup" && cutPhaseHasController(filesystem[2], "cpuacct")
+			if !unified && !cpu && !accounting {
+				continue
+			}
+			root, member := filepath.Clean(fields[3]), filepath.Clean(parts[2])
+			if member != root && root != "/" && !strings.HasPrefix(member, root+"/") {
+				continue
+			}
+			directory := filepath.Join(fields[4], strings.TrimPrefix(strings.TrimPrefix(member, root), "/"))
+			if unified || cpu {
+				paths["cgroup_cpu_stat"] = filepath.Join(directory, "cpu.stat")
+			}
+			if unified {
+				paths["cgroup_cpu_max"] = filepath.Join(directory, "cpu.max")
+				paths["cgroup_cpu_pressure"] = filepath.Join(directory, "cpu.pressure")
+			}
+			if cpu {
+				paths["cgroup_cpu_quota_us"] = filepath.Join(directory, "cpu.cfs_quota_us")
+				paths["cgroup_cpu_period_us"] = filepath.Join(directory, "cpu.cfs_period_us")
+			}
+			if accounting {
+				paths["cgroup_cpu_usage_ns"] = filepath.Join(directory, "cpuacct.usage")
+			}
+		}
+	}
+	return paths
+})
+
+func cutPhaseHasController(controllers, want string) bool {
+	for controller := range strings.SplitSeq(controllers, ",") {
+		if controller == want {
+			return true
+		}
+	}
+	return false
+}
+
+func cutPhaseEnabled(name string) bool {
+	root, _, _ := strings.Cut(name, "/")
+	return root == "TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges" ||
+		root == "TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges"
+}
+
+func cutPhaseBegin(t *testing.T, phase string, coarse bool) *cutPhaseSpan {
+	return cutPhaseBeginFor(t, t.Name(), phase, coarse, 0)
+}
+
+func cutPhaseBeginFor(t *testing.T, name, phase string, coarse bool, backend uint32) *cutPhaseSpan {
+	if !cutPhaseEnabled(name) {
+		return nil
+	}
+	span := &cutPhaseSpan{t: t, test: name, phase: phase, start: time.Now(), coarse: coarse, backend: backend}
+	var snapshot *cutPhaseSnapshot
+	if coarse {
+		snapshot = cutPhaseTakeSnapshot(backend)
+	}
+	cutPhaseState.Lock()
+	defer cutPhaseState.Unlock()
+	cutPhaseState.next++
+	span.id = cutPhaseState.next
+	for owner := name; owner != ""; {
+		if stack := cutPhaseState.active[owner]; len(stack) > 0 {
+			span.search = stack[len(stack)-1].search
+			span.parent = stack[len(stack)-1].id
+			break
+		}
+		at := strings.LastIndexByte(owner, '/')
+		if at < 0 {
+			break
+		}
+		owner = owner[:at]
+	}
+	if phase == "search_naming_the_project" {
+		span.search = "naming_the_project"
+	}
+	cutPhaseState.active[name] = append(cutPhaseState.active[name], span)
+	record := span.record("start", span.start)
+	record.Snapshot = snapshot
+	cutPhaseWrite(t, record)
+	return span
+}
+
+func (span *cutPhaseSpan) end() {
+	if span == nil {
+		return
+	}
+	failure := recover()
+	now := time.Now()
+	var snapshot *cutPhaseSnapshot
+	if span.coarse {
+		snapshot = cutPhaseTakeSnapshot(span.backend)
+	}
+	cutPhaseState.Lock()
+	stack := cutPhaseState.active[span.test]
+	at := len(stack) - 1
+	for at >= 0 && stack[at] != span {
+		at--
+	}
+	if at >= 0 {
+		for pending := len(stack) - 1; pending > at; pending-- {
+			record := stack[pending].record("end", now)
+			record.Outcome = "interrupted"
+			if span.phase == "reader_full_lifetime" && stack[pending].phase == "reader_synchronous_cleanup" {
+				record.Complete, record.Outcome = true, "returned"
+				record.Snapshot = snapshot
+				if span.t.Failed() {
+					record.Outcome = "test_failed"
+				}
+			}
+			cutPhaseWrite(span.t, record)
+		}
+		record := span.record("end", now)
+		record.Complete, record.Outcome = failure == nil, "returned"
+		if span.t.Failed() {
+			record.Outcome = "test_failed"
+		}
+		if span.outcome != "" {
+			record.Outcome = span.outcome
+		}
+		if failure != nil {
+			record.Complete = false
+			record.Outcome = "panic"
+		}
+		record.Snapshot = snapshot
+		cutPhaseWrite(span.t, record)
+		cutPhaseState.active[span.test] = stack[:at]
+	}
+	cutPhaseState.Unlock()
+	if failure != nil {
+		panic(failure)
+	}
+}
+
+func (span *cutPhaseSpan) record(event string, now time.Time) cutPhaseRecord {
+	record := cutPhaseRecord{Event: event, PID: os.Getpid(), Span: span.id, Parent: span.parent,
+		Test: span.test, Phase: span.phase, OffsetNS: now.Sub(cutPhaseEpoch).Nanoseconds(),
+		StartNS: span.start.Sub(cutPhaseEpoch).Nanoseconds(), ElapsedNS: now.Sub(span.start).Nanoseconds(),
+		Wall: now.UTC().Format(time.RFC3339Nano), Backend: span.backend}
+	record.Search = span.search
+	parts := strings.Split(span.test, "/")
+	if len(parts) > 1 {
+		record.Scenario = parts[1]
+	}
+	if len(parts) > 3 {
+		record.Reader = parts[3]
+	}
+	if len(parts) > 4 {
+		record.Search = strings.Join(parts[4:], "/")
+	}
+	return record
+}
+
+func cutPhaseBracketCleanup(t *testing.T) func() {
+	return func() {
+		if cutPhaseEnabled(t.Name()) {
+			t.Cleanup(func() { cutPhaseBegin(t, "reader_synchronous_cleanup", true) })
+		}
+	}
+}
+
+func cutPhaseWrite(t *testing.T, record cutPhaseRecord) {
+	line, err := json.Marshal(record)
+	if err != nil {
+		t.Errorf("encode search phase: %v", err)
+		return
+	}
+	directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if directory == "" {
+		t.Logf("SEARCH_PHASE %s", line)
+		return
+	}
+	path := filepath.Join(directory, fmt.Sprintf("search-cut-phases-%d.jsonl", os.Getpid()))
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Errorf("open search phase ledger: %v", err)
+		return
+	}
+	_, err = file.Write(append(line, '\n'))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Errorf("write search phase ledger: %v", err)
+	}
+}
+
+func cutPhaseReadCounter(path string) cutPhaseCounter {
+	value, err := os.ReadFile(path)
+	if err != nil {
+		return cutPhaseCounter{Error: err.Error()}
+	}
+	return cutPhaseCounter{Known: true, Value: strings.TrimSpace(string(value))}
+}
+
+func cutPhaseProcessCounters(values map[string]cutPhaseCounter, prefix, process string) {
+	stat := cutPhaseReadCounter(filepath.Join("/proc", process, "stat"))
+	if stat.Error != "" {
+		values[prefix+"_stat"] = stat
+		return
+	}
+	open, close := strings.IndexByte(stat.Value, '('), strings.LastIndex(stat.Value, ") ")
+	if open < 0 || close <= open {
+		values[prefix+"_stat"] = cutPhaseCounter{Error: "unrecognized process stat"}
+		return
+	}
+	fields := strings.Fields(stat.Value[close+2:])
+	if len(fields) < 20 {
+		values[prefix+"_stat"] = cutPhaseCounter{Error: "short process stat"}
+		return
+	}
+	values[prefix+"_comm"] = cutPhaseCounter{Known: true, Value: stat.Value[open+1 : close]}
+	for name, at := range map[string]int{"state": 0, "user_ticks": 11, "system_ticks": 12, "threads": 17, "start_ticks": 19} {
+		values[prefix+"_"+name] = cutPhaseCounter{Known: true, Value: fields[at]}
+	}
+	if prefix == "backend" {
+		values["backend_proc_correlation"] = cutPhaseCounter{Error: "PID candidate only; server host and PID namespace are not established"}
+		if stat.Value[open+1:close] == "postgres" {
+			values["backend_schedstat_cpu_delay_timeslices"] = cutPhaseReadCounter(filepath.Join("/proc", process, "schedstat"))
+		} else {
+			values["backend_schedstat_cpu_delay_timeslices"] = cutPhaseCounter{Error: "PID candidate is not named postgres"}
+		}
+	}
+}
+
+func cutPhaseTakeSnapshot(backend uint32) *cutPhaseSnapshot {
+	snapshot := &cutPhaseSnapshot{StartNS: time.Since(cutPhaseEpoch).Nanoseconds(), Values: make(map[string]cutPhaseCounter)}
+	cutPhaseProcessCounters(snapshot.Values, "go_process", "self")
+	snapshot.Values["node_cpu_pressure"] = cutPhaseReadCounter("/proc/pressure/cpu")
+	paths := cutPhaseCgroups()
+	for _, name := range []string{"cgroup_cpu_stat", "cgroup_cpu_max", "cgroup_cpu_pressure", "cgroup_cpu_quota_us", "cgroup_cpu_period_us", "cgroup_cpu_usage_ns"} {
+		if path, ok := paths[name]; ok {
+			snapshot.Values[name] = cutPhaseReadCounter(path)
+			snapshot.Values[name+"_path"] = cutPhaseCounter{Known: true, Value: path}
+		} else {
+			snapshot.Values[name] = cutPhaseCounter{Error: "counter is not resolved from this process's cgroup mounts"}
+		}
+	}
+	if backend != 0 {
+		cutPhaseProcessCounters(snapshot.Values, "backend", strconv.FormatUint(uint64(backend), 10))
+	}
+	snapshot.EndNS = time.Since(cutPhaseEpoch).Nanoseconds()
+	return snapshot
+}
+
+func (span *cutPhaseSpan) retainSample(sample string, run int, original []byte) {
+	if span == nil {
+		return
+	}
+	cutPhaseState.Lock()
+	defer cutPhaseState.Unlock()
+	record := span.record("sample", time.Now())
+	record.Sample, record.Run = sample, run
+	record.Complete = true
+	directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if directory == "" {
+		span.t.Logf("SEARCH_EXPLAIN span=%d sample=%s run=%d original=%s", span.id, sample, run, original)
+	} else {
+		record.File = fmt.Sprintf("search-cut-explain-%d-%d-%s-%d.json", os.Getpid(), span.id, sample, run)
+		if err := os.WriteFile(filepath.Join(directory, record.File), original, 0o644); err != nil {
+			span.t.Errorf("retain original search EXPLAIN JSON: %v", err)
+			record.Complete = false
+			record.Outcome = "write_failed"
+		}
+	}
+	cutPhaseWrite(span.t, record)
 }

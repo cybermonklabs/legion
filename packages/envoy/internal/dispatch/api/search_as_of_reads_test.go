@@ -475,6 +475,7 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
 		Fill: func(_ context.Context, database *store.Store) error {
+			defer cutPhaseBegin(t, "corpus_fill_callback", true).end()
 			buildCutReadsCorpus(t, database, counts, ties)
 			return nil
 		},
@@ -503,13 +504,21 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
+	defer cutPhaseBegin(t, "corpus_build", false).end()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
+	generation := cutPhaseBegin(t, "corpus_event_generation", false)
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
+	generation.end()
+	copying := cutPhaseBegin(t, "corpus_event_copy", false)
 	corpus.copyEvents(t, database)
+	copying.end()
+	deriving := cutPhaseBegin(t, "corpus_derive_and_maintenance", false)
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
+	deriving.end()
+	setup := cutPhaseBegin(t, "corpus_window_setup", false)
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
@@ -517,7 +526,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
+	setup.end()
+	windows := cutPhaseBegin(t, "corpus_window_load", false)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
+	windows.end()
+	tied := cutPhaseBegin(t, "corpus_tie_updates", false)
 	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
@@ -529,9 +542,12 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
-	// Nothing serves the template while it fills, so the production rest would protect no readers.
+	tied.end()
 	fillOfflineTextVersionsPast(t, database, cut)
+	finishing := cutPhaseBegin(t, "corpus_synthetic_finish", false)
 	asOfSyntheticFinish(t, database, "128MB", 0)
+	finishing.end()
+	finalizing := cutPhaseBegin(t, "corpus_finalize", false)
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
 		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
@@ -554,9 +570,12 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
+	finalizing.end()
+	maintenance := cutPhaseBegin(t, "corpus_final_maintenance", false)
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
+	maintenance.end()
 }
 
 var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}
@@ -716,6 +735,8 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 
 func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, inputsHeld bool) (json.RawMessage, []int64) {
 	t.Helper()
+	defer cutPhaseBegin(t, "sampler_lifetime", false).end()
+	setup := cutPhaseBegin(t, "sampler_setup", false)
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -728,6 +749,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 		t.Fatalf("begin the transaction the %s is explained in: %v", what, err)
 	}
 	defer func() {
+		defer cutPhaseBegin(t, "sampler_synchronous_cleanup", false).end()
 		cleanup := context.WithoutCancel(ctx)
 		_ = tx.Rollback(cleanup)
 		if err := connection.Conn().Deallocate(cleanup, explainSearchStatement); err != nil {
@@ -745,11 +767,15 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 		}
 	}
 	if countedRuns > 1 && !inputsHeld {
+		fencing := cutPhaseBegin(t, "sampler_planner_fence", false)
 		explainHoldPlannerInputs(t, tx, what)
+		fencing.end()
 	}
 	var fence explainFence
 	if fenced {
+		fencing := cutPhaseBegin(t, "sampler_catalog_fence", false)
 		fence = newExplainFence(t, tx, what)
+		fencing.end()
 	}
 	prepare, execute := "prepare "+explainSearchStatement, "execute "+explainSearchStatement
 	if len(types) > 0 {
@@ -784,12 +810,32 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			reads = append(reads, send(fence.catalogBlocks))
 		}
 	}
+	setup.end()
+	messagePhase := cutPhaseBeginFor(t, t.Name(), "sampler_single_message", true, tx.Conn().PgConn().PID())
 	results, err := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
+	if messagePhase != nil && err != nil {
+		messagePhase.outcome = "query_error"
+	}
+	messagePhase.end()
 	if err != nil {
 		t.Fatalf("run the message the %s is explained in: %v", what, err)
 	}
 	if len(results) != len(message) {
 		t.Fatalf("the message the %s is explained in answered %d of its %d statements", what, len(results), len(message))
+	}
+	if messagePhase != nil {
+		retention := cutPhaseBegin(t, "sampler_original_json", false)
+		for run := range warmups {
+			at := run
+			if fenced {
+				at += 3
+			}
+			messagePhase.retainSample("warmup", run+1, explainMessageValue(t, results[at], what))
+		}
+		for run, at := range explained {
+			messagePhase.retainSample("counted", run+1, explainMessageValue(t, results[at], what))
+		}
+		retention.end()
 	}
 	var catalogReads []int64
 	if fenced {
@@ -967,6 +1013,7 @@ type cutReadsSampler struct {
 
 func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
+	defer cutPhaseBegin(t, "sampler_arm_blocks", false).end()
 	const warmups, countedRuns = 1, 2
 	database := sampler.database
 	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, searchMeaningScan, "analyze, buffers, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
