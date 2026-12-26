@@ -440,17 +440,20 @@ func TestAProtectedMergeTellsEachOpenDependentItsEligibility(t *testing.T) {
 		t.Fatalf("the merge told %s itself %+v, want nothing: it waits on nobody", blocker, own)
 	}
 
-	reopened := merged.Add(time.Hour)
-	head.State, head.MergeCommitSHA, head.MergedAt, head.EventAt, head.Reopened = "open", "", nil, &reopened, true
-	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
-		t.Fatalf("reopen the pull request of %s: %v", blocker, err)
+	// A merged row never moves back to a non-merged state (headWriteKeepsMerge), so the evidence
+	// goes away here as the writer does take it away: the pull request is credited to nobody.
+	moved := merged.Add(time.Hour)
+	away := attributedHeadRow(160, nil, sourceNone)
+	away.State, away.MergeCommitSHA, away.MergedAt, away.EventAt = "merged", strings.Repeat("a", 40), &merged, &moved
+	if err := UpsertPullRequestHead(ctx, pool, broker, away); err != nil {
+		t.Fatalf("credit the pull request of %s to nobody: %v", blocker, err)
 	}
 	back := eligibilityNotices(t, ctx, pool, dependent)
 	if len(back) != 2 {
-		t.Fatalf("the reopen told %s %+v, want a second issue.eligibility_changed", dependent, back)
+		t.Fatalf("taking the merge away from %s told %s %+v, want a second issue.eligibility_changed", blocker, dependent, back)
 	}
 	if back[1].Payload.Eligible == nil || *back[1].Payload.Eligible ||
 		len(back[1].Payload.UnmetBlockers) != 1 || back[1].Payload.UnmetBlockers[0] != blocker {
-		t.Fatalf("the notice of the reopen on %s is %+v, want it waiting on %s again", dependent, back[1], blocker)
+		t.Fatalf("the notice of the uncredited merge on %s is %+v, want it waiting on %s again", dependent, back[1], blocker)
 	}
 }
