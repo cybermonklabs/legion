@@ -60,8 +60,9 @@ Each rule that fails makes the result not verifiable, with its own reason.
 ## Git mirror
 
 No request calls GitHub.
-Each refresh fetches a treeless bare mirror (`git clone --bare --filter=tree:0`) of each repository in `ACTIVITY_CHANGE_EFFECT_REPOSITORIES` and each configured case into `change-effect-mirrors/<owner>/<name>.git` next to `ACTIVITY_DB_PATH`.
+Each refresh fetches a blobless bare mirror (`git clone --bare --filter=blob:none`) of each repository in `ACTIVITY_CHANGE_EFFECT_REPOSITORIES` and each configured case into `change-effect-mirrors/<owner>/<name>.git` next to `ACTIVITY_DB_PATH`.
 It fetches every branch and every pull request head (`refs/pull/*/head`), so a head stays reachable after its branch is deleted.
+The mirror holds every commit and every tree, and no file content, so a reader can list a commit's changed paths and a tree's entries locally; a read of file content is never possible and is never needed.
 Git runs with `GIT_NO_LAZY_FETCH=1`, so a commit the mirror lacks is never fetched on demand, and with `GIT_HTTP_LOW_SPEED_LIMIT=1000` and `GIT_HTTP_LOW_SPEED_TIME=60`, so a transfer slower than 1 kB/s for a minute stops.
 The whole refresh of one repository, first clone included, must finish within 15 minutes, and the Change effect step as a whole within the surface step budget (60 s, preparation and write together); a mirror that fails or runs out of time records the error and keeps its last tables, and the rest of the refresh publishes as usual. A step stopped by the budget writes nothing in that refresh, so its mirror line shows the reason, and a first clone longer than the budget is tried again at each refresh.
 So does a failed read of the run heads from the store.
