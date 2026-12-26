@@ -96,7 +96,12 @@ export function FileView({
     case "video":
       return (
         <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
-          <MediaView key={`${artifact.id}:${version.number}`} artifact={artifact} kind={kind} version={version} />
+          <MediaView
+            key={`${artifact.id}:${version.number}`}
+            artifact={artifact}
+            kind={kind}
+            version={version}
+          />
         </Suspense>
       );
     case "text":

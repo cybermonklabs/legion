@@ -16,6 +16,7 @@ import {
 } from "./api";
 import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { blockId } from "./editor";
+import { uploadFixture } from "./file-kinds";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
 import type { ReviewSeed, SeededReadMarks } from "./review-routes";
@@ -600,6 +601,10 @@ export async function seedReviewRoutes({
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
 
+  const video = await uploadFixture(issue, "clip.webm");
+  if (video.slug !== "clip-webm") {
+    throw new Error(`seedReviewRoutes: unexpected video slug ${video.slug}`);
+  }
   await seedDeliveryFixture();
   await seedPipelineRows();
 

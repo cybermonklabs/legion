@@ -19,15 +19,23 @@ test("a video can be sought and played @firefox", async ({ browser }) => {
     await expect(video).toBeVisible();
     await expect(video).toHaveAttribute("controls", "");
     await expect(video).toHaveAttribute("data-file-view-drawn", "");
-    expect(Math.abs((await video.evaluate((element: HTMLVideoElement) => element.duration)) - 1)).toBeLessThanOrEqual(0.1);
-    await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 0.8; });
-    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.7);
+    expect(
+      Math.abs((await video.evaluate((element: HTMLVideoElement) => element.duration)) - 1)
+    ).toBeLessThanOrEqual(0.1);
+    await video.evaluate((element: HTMLVideoElement) => {
+      element.currentTime = 0.8;
+    });
+    await expect
+      .poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime))
+      .toBeGreaterThan(0.7);
     await video.evaluate(async (element: HTMLVideoElement) => {
       element.currentTime = 0;
       element.muted = true;
       await element.play();
     });
-    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.3);
+    await expect
+      .poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime))
+      .toBeGreaterThan(0.3);
   });
 });
 
@@ -52,7 +60,10 @@ test("a generated test tone can play @firefox @webkit", async ({ browser }, test
   wav.write("data", 36);
   wav.writeUInt32LE(samples * 2, 40);
   for (let index = 0; index < samples; index += 1) {
-    wav.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * index) / rate) * 16_000), 44 + index * 2);
+    wav.writeInt16LE(
+      Math.round(Math.sin((2 * Math.PI * 440 * index) / rate) * 16_000),
+      44 + index * 2
+    );
   }
   const path = testInfo.outputPath("tone.wav");
   await writeFile(path, wav);
@@ -67,9 +78,16 @@ test("a generated test tone can play @firefox @webkit", async ({ browser }, test
     await expect(audio).toBeVisible();
     await expect(audio).toHaveAttribute("controls", "");
     await expect(audio).toHaveAttribute("data-file-view-drawn", "");
-    expect(Math.abs((await audio.evaluate((element: HTMLAudioElement) => element.duration)) - 0.5)).toBeLessThanOrEqual(0.1);
-    await audio.evaluate(async (element: HTMLAudioElement) => { element.muted = true; await element.play(); });
-    await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0.1);
+    expect(
+      Math.abs((await audio.evaluate((element: HTMLAudioElement) => element.duration)) - 0.5)
+    ).toBeLessThanOrEqual(0.1);
+    await audio.evaluate(async (element: HTMLAudioElement) => {
+      element.muted = true;
+      await element.play();
+    });
+    await expect
+      .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
+      .toBeGreaterThan(0.1);
   });
 });
 
@@ -81,23 +99,31 @@ test("undecodable media shows the error line @firefox @webkit", async ({ browser
   const file = await uploadFixture(issue.key, "garbage.mp4");
   await withAlice(browser, async (page) => {
     await page.addInitScript(() => {
-      document.addEventListener("error", (event) => {
-        if (event.target instanceof HTMLMediaElement) {
-          Reflect.set(window, "syntheticMediaError", event.target.error?.code ?? 0);
-        }
-      }, true);
+      document.addEventListener(
+        "error",
+        (event) => {
+          if (event.target instanceof HTMLMediaElement) {
+            Reflect.set(window, "syntheticMediaError", event.target.error?.code ?? 0);
+          }
+        },
+        true
+      );
     });
     await page.goto(filePage(issue.key, file.slug));
     const view = page.getByRole("region", { name: "garbage.mp4 version 1" });
     await expect(view.getByText(unplayable, { exact: true })).toBeVisible();
-    await expect.poll(() => page.evaluate(() => Reflect.get(window, "syntheticMediaError"))).toBeGreaterThan(0);
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "syntheticMediaError")))
+      .toBeGreaterThan(0);
     await expect(view.locator("video")).toHaveCount(0);
   });
 });
 
 // Each engine must release the old media object when the selected version changes.
 // SLOW(>=2s): opens two versions and waits for the decoder.
-test("switching media versions releases the previous object @firefox @webkit", async ({ browser }) => {
+test("switching media versions releases the previous object @firefox @webkit", async ({
+  browser,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Media versions" });
   const wav = Buffer.alloc(8_044);

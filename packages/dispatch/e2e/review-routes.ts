@@ -202,6 +202,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    layers: ["scan"],
+    name: "issue-file-video",
+    path: (seed) => `/issues/${seed.issue}/artifacts/clip-webm`,
+    pattern: "/issues/:key/*",
+    ready: (page) => [page.locator("video[data-file-view-drawn]")],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "issue-activity",
     path: (seed) => `/issues/${seed.issue}/activity`,

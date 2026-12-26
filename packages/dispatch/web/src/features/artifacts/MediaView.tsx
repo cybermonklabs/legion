@@ -37,7 +37,9 @@ export function MediaView({
   const bytes = useFileBytes(artifact, version, { enabled: true });
   const blob = bytes.data?.blob;
   const extension = nameExtension(artifact.name);
-  const type = (Object.hasOwn(MEDIA_TYPE, extension) ? MEDIA_TYPE[extension] : undefined) ?? storedType(version);
+  const type =
+    (Object.hasOwn(MEDIA_TYPE, extension) ? MEDIA_TYPE[extension] : undefined) ??
+    storedType(version);
   const [source, setSource] = useState<{ blob: Blob; type: string; url: string }>();
   const [failed, setFailed] = useState<string>();
   const [ready, setReady] = useState<string>();
@@ -49,9 +51,11 @@ export function MediaView({
     return () => URL.revokeObjectURL(url);
   }, [blob, type]);
 
-  const url = source !== undefined && source.blob === blob && source.type === type ? source.url : undefined;
+  const url =
+    source !== undefined && source.blob === blob && source.type === type ? source.url : undefined;
   if (url === undefined) {
-    if (bytes.isError && blob === undefined) return <FileLine failed words={readFailedLine(bytes.error)} />;
+    if (bytes.isError && blob === undefined)
+      return <FileLine failed words={readFailedLine(bytes.error)} />;
     return <FileLine words={loading(artifact.name)} />;
   }
   if (failed === url) return <FileLine words={unplayable} />;

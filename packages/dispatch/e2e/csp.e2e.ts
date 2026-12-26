@@ -118,6 +118,36 @@ for (const route of reviewedRoutes) {
   });
 }
 
+// SLOW(>=2s): seeds the review corpus and waits for the video decoder.
+test("the video view holds under the enforced page policy", async ({ browser }) => {
+  const route = reviewedRoutes.find((entry) => entry.name === "issue-file-video");
+  if (route === undefined) throw new Error("the reviewed video route is missing");
+  const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+  await withAlice(browser, async (page) => {
+    await page.addInitScript(recordViolations);
+    await page.route("**/*", async (request) => {
+      if (request.request().resourceType() !== "document") return request.continue();
+      const response = await request.fetch();
+      const headers = response.headers();
+      const policy = headers["content-security-policy-report-only"];
+      if (policy !== undefined) headers["content-security-policy"] = policy;
+      await request.fulfill({ response, headers });
+    });
+    const response = await page.goto(route.path(seed));
+    expect(response?.headers()["content-security-policy"]).toBeDefined();
+    await waitForRouteSettled(page, route, listedRequests(page));
+    await page.locator("video").evaluate(async (video: HTMLVideoElement) => {
+      video.muted = true;
+      await video.play();
+    });
+    await expect
+      .poll(() => page.locator("video").evaluate((video: HTMLVideoElement) => video.currentTime))
+      .toBeGreaterThan(0.1);
+    const violations = await page.evaluate(() => window.__cspViolations ?? []);
+    expect(violations).toEqual([]);
+  });
+});
+
 test.afterAll(() => {
   const stale = knownReports
     .filter((report) => visitedHere.has(report.route) && !matchedHere.has(knownKey(report)))
