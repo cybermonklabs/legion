@@ -137,12 +137,15 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     return connection;
   };
   const createEditor: CreateEditor = async (root, options) => {
-    let schema = viewSchemas.get(options.blockSchema);
-    if (schema === undefined) {
-      schema = createDisplaySchema({ blockSchema: options.blockSchema });
-      viewSchemas.set(options.blockSchema, schema);
+    let viewSchema: Schema | undefined;
+    if (options.onConstructed === undefined) {
+      let schema = viewSchemas.get(options.blockSchema);
+      if (schema === undefined) {
+        schema = createDisplaySchema({ blockSchema: options.blockSchema });
+        viewSchemas.set(options.blockSchema, schema);
+      }
+      viewSchema = await schema;
     }
-    const viewSchema = await schema;
     root.style.setProperty("display", "none");
     for (const [name, value] of Object.entries(editorAttributes)) {
       root.setAttribute(name, value);

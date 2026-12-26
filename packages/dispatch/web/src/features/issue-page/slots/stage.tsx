@@ -58,7 +58,9 @@ export function StageSlot({
   const press = useViewPress(following);
   const address = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
   const saved =
-    address.version === undefined || address.document === undefined
+    props.route.kind !== "artifact" ||
+    address.version === undefined ||
+    address.document === undefined
       ? undefined
       : artifactAtAddress(props.issue.artifacts, address.document);
   const preset = press?.preset ?? address.preset;

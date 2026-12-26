@@ -730,7 +730,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
           "href",
           pin.summaryRead === refused
             ? `/issues/${pin.key}/spec#b-${pin.id}`
-            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
         );
       }
       expect(view.getByLabelText(marginId)).toHaveTextContent("Beside the specs.");
@@ -743,7 +743,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
         expect(link(pin.reference)?.textContent).toBe(pin.pinned);
         expect(link(pin.reference)).toHaveAttribute(
           "href",
-          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
         );
       }
     });

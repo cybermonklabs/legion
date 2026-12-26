@@ -160,6 +160,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
           },
           composer: {
             anchor: { artifact: specArtifact.id, mark_id: "mark-1", quote: "selected" },
+            artifact: specArtifact.id,
             kind: "comment",
             owner: { artifactId: specArtifact.id, kind: "artifact", project: "CORE" },
             seq: 1,
