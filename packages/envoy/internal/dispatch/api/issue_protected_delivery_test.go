@@ -204,15 +204,15 @@ func TestABlockerIsMetByItsPlannedProtectedIntegrationsWhileItsIssueIsOpen(t *te
 	team := uuid.NewString()
 	reportTaskPull(t, rig, "first", team, worker, 70)
 	reportTaskPull(t, rig, "second", team, worker, 71)
-	for _, generated := range []struct{ key, id string }{
-		{"generated/merger/2/" + blocker + "/spec#first@1", "merger"},
-		{"generated/merger/2/" + blocker + "/spec#second@1", "merger"},
-		{"generated/retro/2/" + blocker + "/spec#first@1", "retro"},
-		{"generated/retro/2/" + blocker + "/spec#second@1", "retro"},
+	for _, generated := range []string{
+		"generated/merger/2/" + blocker + "/spec#first@1",
+		"generated/merger/2/" + blocker + "/spec#second@1",
+		"generated/retro/2/" + blocker + "/spec#first@1",
+		"generated/retro/2/" + blocker + "/spec#second@1",
 	} {
-		seedExec(t, rig.database, "the generated slot "+generated.key, `
-			insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $3)`,
-			blocker, generated.key, generated.id)
+		seedExec(t, rig.database, "the generated slot "+generated, `
+			insert into workflow_task_slots (issue_key, task_key, task_id, merges) values ($1, $2, $2, false)`,
+			blocker, generated)
 	}
 	storeDeliveryHead(t, rig, blocker, 70, "main", "merged")
 	storeDeliveryHead(t, rig, blocker, 71, "main", "merged")
@@ -538,4 +538,100 @@ func TestALegacyCloseWithNoMarkStillMeetsItsWaiter(t *testing.T) {
 	seedExec(t, database, "the close of "+blocker+" as a release before the mark wrote it", `
 		update events set payload = payload - 'close' where issue_key = $1 and type = 'issue.closed'`, blocker)
 	requireListedEligibility(t, handler, "with "+blocker+" done by a close that carries no mark", dependent, true, []string{})
+}
+
+// countPlanTaskSlotsUnstamped answers how many live slots of the issue's plan tasks carry merges
+// null, and how many plan-task slots it has: a plan task's slot is the one whose task_id is the
+// task's id, never its key, which the generated merger and retro slots and the custody slot carry.
+func countPlanTaskSlotsUnstamped(t *testing.T, database *store.Store, issue string) (unstamped, planTasks int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where merges is null), count(*) from workflow_task_slots
+		where issue_key = $1 and not cancelled and task_id <> task_key`, issue).Scan(&unstamped, &planTasks); err != nil {
+		t.Fatalf("read the plan-task slots of %s: %v", issue, err)
+	}
+	return unstamped, planTasks
+}
+
+// A slot whose merges no plan write has stamped — one that stood before the column was added, on
+// a database that ran the unreleased draft of 20261224235001 — may be a planned merge, so it holds
+// the waiter beside a delivered planned merge, and the issue's next plan write stamps it through
+// SyncTaskPlan, which releases the waiter.
+func TestAnUnstampedPlanTaskHoldsItsWaiterUntilThePlanIsWrittenAgain(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.issue.Key
+	tasks := []map[string]any{
+		{"id": "first", "role": "implementer", "merges": true},
+		{"id": "notes", "role": "implementer", "merges": false},
+	}
+	rig.setPlan(t, tasks...)
+	team := uuid.NewString()
+	reportTaskPull(t, rig, "first", team, worker, 1)
+	rig.take(t, "notes", team)
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	seedExec(t, rig.database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+	requireListedEligibility(t, rig.handler, "with the planned merge on main and every slot stamped", dependent, true, []string{})
+
+	seedExec(t, rig.database, "unstamp the notes slot as the draft migration left it", `
+		update workflow_task_slots set merges = null where issue_key = $1 and task_id = 'notes'`, blocker)
+	requireDeliveryCounts(t, rig.database, "with the notes slot unstamped", blocker, 1, 1, 1)
+	requireListedEligibility(t, rig.handler, "with the notes slot unstamped", dependent, false, []string{blocker})
+
+	wantStatus(t, "write the plan again", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": tasks,
+	}), http.StatusOK)
+	requireSlotMerges(t, rig.database, blocker, map[string]bool{"first": true, "notes": false})
+	requireDeliveryCounts(t, rig.database, "with the plan written again", blocker, 1, 1, 0)
+	requireListedEligibility(t, rig.handler, "with the notes slot stamped by the plan write", dependent, true, []string{})
+}
+
+// The merger and retro slots the engine generates, and the plan's custody slot, are no plan task,
+// so an unstamped one holds nothing: a delivered plan releases its waiter whatever their stamp.
+func TestAnUnstampedGeneratedSlotHoldsNothing(t *testing.T) {
+	rig, worker := newDeliveryRig(t)
+	blocker := rig.issue.Key
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	reportTaskPull(t, rig, "work", uuid.NewString(), worker, 1)
+	storeDeliveryHead(t, rig, blocker, 1, "main", "merged")
+	seedExec(t, rig.database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+	dependent := newDeliveryWaiter(t, rig, blocker)
+
+	var generated int
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		with unstamped as (
+			update workflow_task_slots set merges = null where issue_key = $1 and task_id = task_key returning 1
+		) select count(*) from unstamped`, blocker).Scan(&generated); err != nil {
+		t.Fatalf("unstamp the generated slots of %s: %v", blocker, err)
+	}
+	if generated == 0 {
+		t.Fatalf("%s has no generated slot to unstamp, so the case proves nothing", blocker)
+	}
+	requireDeliveryCounts(t, rig.database, fmt.Sprintf("with %d generated slots unstamped", generated), blocker, 1, 1, 0)
+	requireListedEligibility(t, rig.handler, "with "+blocker+"'s generated slots unstamped", dependent, true, []string{})
+}
+
+// Production never holds an unstamped plan-task slot: every plan write stamps each slot of the
+// selected plan's tasks, those it creates and those it rewrites.
+func TestAPlanWriteStampsEveryPlanTaskSlot(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	blocker := rig.issue.Key
+	rig.setPlan(t,
+		map[string]any{"id": "first", "role": "implementer"},
+		map[string]any{"id": "second", "role": "implementer", "needs": []string{"first"}},
+		map[string]any{"id": "notes", "role": "implementer", "merges": false})
+	if unstamped, planTasks := countPlanTaskSlotsUnstamped(t, rig.database, blocker); unstamped != 0 || planTasks != 3 {
+		t.Fatalf("after the first plan write %s has %d of %d plan-task slots unstamped, want 0 of 3", blocker, unstamped, planTasks)
+	}
+	wantStatus(t, "write a plan that adds a task", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": []map[string]any{
+			{"id": "first", "role": "implementer"},
+			{"id": "second", "role": "implementer", "needs": []string{"first"}},
+			{"id": "notes", "role": "implementer", "merges": false},
+			{"id": "docs", "role": "implementer"},
+		},
+	}), http.StatusOK)
+	if unstamped, planTasks := countPlanTaskSlotsUnstamped(t, rig.database, blocker); unstamped != 0 || planTasks != 4 {
+		t.Fatalf("after the second plan write %s has %d of %d plan-task slots unstamped, want 0 of 4", blocker, unstamped, planTasks)
+	}
 }
