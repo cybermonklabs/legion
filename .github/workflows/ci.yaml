@@ -302,7 +302,15 @@ jobs:
           set -euo pipefail
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
-          # The runner discards this worktree and its output base after the job.
+          cleanup() {
+            local status=$?
+            trap - EXIT
+            chmod -R u+w -- "$scratch" 2>/dev/null || true
+            rm -rf -- "$scratch" || true
+            git worktree prune || true
+            return "$status"
+          }
+          trap cleanup EXIT
           # A batch query needs no server cleanup before the head build can start.
           selected="$RUNNER_TEMP/affected-targets.txt"
           # Bazel's graph does not see these, and a change to one changes how every target builds or
