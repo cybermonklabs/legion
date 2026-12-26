@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A launch whose `Stage started` comment the farm runner posted late, after the launcher's own post
+  failed, now starts its stage visit at the launch its `Launched at:` line states, not at the late
+  post. In production, 874 VLX launches were posted that way on 2026-12-21, up to 76 hours late, so
+  850 of their visits started after the hand-offs that should have ended them and stayed open. Two
+  `Stage started` comments of one launch and one session now make one visit. Migration
+  `20261226070000_stage_visits_recovered_launch`, which Dispatch applies at boot, makes
+  `events.stage_visits` again; the stored rows of the issues holding a recovery post are computed
+  again once, by the statement in the telemetry REFERENCE.md.
+time: 2026-12-26T07:00:00Z
+custom:
+  Issue: INFRA-979
