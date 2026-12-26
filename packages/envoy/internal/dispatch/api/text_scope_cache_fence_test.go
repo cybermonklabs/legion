@@ -401,6 +401,10 @@ func pendingScopeControl(t *testing.T,fault string) {
 		drainScopeCache(t,f.server.database,manifest)
 	}
 	if fault=="omit temporal phase" || fault=="reuse saved quoted scope" {
+		if fault=="reuse saved quoted scope" {
+			seedExec(t,f.server.database,"a quoted holder's session distinct from its reply's own scope",`
+				update comments set reply_to=null,anchor=jsonb_build_object('artifact_id',(select id::text from artifacts where issue_key=$2 and is_primary)) where id=$1::uuid`,f.quoted,f.issue)
+		}
 		scopeGrant(t, f)
 		seedExec(t,f.server.database,"the expiry control roster",`
 			insert into route_roster(answered,sessions,sent_at,expires_at) values(true,jsonb_build_array(jsonb_build_object('session_id',$1::text,'projects',jsonb_build_array('DYN'))),now(),now()+interval '1 hour')`,dynamicScopeSession)

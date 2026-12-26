@@ -238,9 +238,9 @@ begin
   if tg_table_name = 'route_roster_session_projects' then
     select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array('session', listed.key)), '[]'::jsonb) into notes
     from (
-      select pg_catalog.jsonb_object_keys(coalesce(before_row->'projects', '{}'::jsonb)) as key
+      select pg_catalog.jsonb_object_keys(case when pg_catalog.jsonb_typeof(before_row->'projects') = 'object' then before_row->'projects' else '{}'::jsonb end) as key
       union
-      select pg_catalog.jsonb_object_keys(coalesce(after_row->'projects', '{}'::jsonb)) as key
+      select pg_catalog.jsonb_object_keys(case when pg_catalog.jsonb_typeof(after_row->'projects') = 'object' then after_row->'projects' else '{}'::jsonb end) as key
     ) listed
     where before_row->'projects'->listed.key is distinct from after_row->'projects'->listed.key;
     perform public.scope_cache_note(notes);

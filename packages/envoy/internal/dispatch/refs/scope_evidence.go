@@ -46,6 +46,9 @@ func sourceEvidence(kind string) string {
 // the scope reader beside it and invalidate on project and session-access changes, including
 // time-dependent listener grants. Artifact sources keep their request-supplied identity.
 func ScopeEvidence(kind, id string, viewer ...string) string {
+	if kind != "artifact" && kind != "ask" && kind != "comment" && kind != "message" {
+		return `null::text`
+	}
 	reader := ""
 	if len(viewer) > 0 {
 		reader = viewer[0]

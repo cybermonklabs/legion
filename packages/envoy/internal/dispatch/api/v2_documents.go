@@ -638,7 +638,10 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, _ := viewerFrom(ctx)
+	viewer := *model.ServerViewer
+	if current, held := viewerFrom(ctx); held {
+		viewer = current
+	}
 	var admitted bool
 	if err := tx.QueryRow(ctx, sightArtifactStatement, artifact.ID, access.VisibilityArgument(viewer)).Scan(&admitted); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -668,9 +671,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	etag = s.artifactCommentsV2ETag(scopeCacheReader(ctx, who), artifact.ID, basis, query, trees)
 	w.Header().Set("ETag", etag)
-	kept = listAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
 	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, "", query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
