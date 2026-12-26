@@ -228,7 +228,7 @@ class CaseGraphTests(unittest.TestCase):
 
         def census(argv, *, input, **kwargs):
             return "".join(
-                json.dumps(runs[json.loads(line)["Label"]]) + "\n"
+                json.dumps({"Label": json.loads(line)["Label"], "Names": runs[json.loads(line)["Label"]]}) + "\n"
                 for line in input.splitlines()
             )
 
@@ -280,7 +280,7 @@ class CaseGraphTests(unittest.TestCase):
                 with (
                     self.subTest(names=names),
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["a/a_test.go"]}),
-                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps(names) + "\n") * 2),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps({"Label": A, "Names": names}) + "\n") * 2),
                 ):
                     problems, warnings = [], []
                     stale.check_go(
@@ -313,7 +313,7 @@ class CaseGraphTests(unittest.TestCase):
                 problems, warnings = [], []
                 with (
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["b/b_test.go"]}),
-                    mock.patch.object(stale.subprocess, "check_output", return_value='["TestKept"]\n' * 2),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * 2),
                 ):
                     stale.check_go(
                         RuleGraph([test_rule(A)]), root, retained,
@@ -335,7 +335,7 @@ class CaseGraphTests(unittest.TestCase):
                 mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": [exported]}),
                 mock.patch.object(
                     stale.subprocess, "check_output",
-                    lambda argv, *, input, **kwargs: '["TestKept"]\n' * len(input.splitlines()),
+                    lambda argv, *, input, **kwargs: (json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * len(input.splitlines()),
                 ),
             ):
                 stale.check_go(

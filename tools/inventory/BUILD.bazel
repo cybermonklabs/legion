@@ -1,0 +1,101 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+_MODULES = [
+    "build",
+    "cli",
+    "compare",
+    "evidence",
+    "plan",
+]
+
+# build_test runs the pinned TypeScript syntax tree reader, so it is a tool_harness_test below.
+_TEST_MODULES = [
+    "cli",
+    "compare",
+    "evidence",
+    "plan",
+]
+
+_SOURCES = [module + ".py" for module in _MODULES]
+
+_CASECAP = [
+    "//bazel:bazel_patterns.py",
+    "//bazel/casecap:bun_timeouts.py",
+    "//bazel/casecap:go_census.py",
+    "//bazel/casecap:graph.py",
+    "//bazel/casecap:stale.py",
+]
+
+_DATA = _SOURCES + _CASECAP + [
+    "collect.test.sh",
+    "//bazel/casecap/census",
+    "//packages/envoy/scripts:reads_inventory",
+    "//tools/inventory/cases:census_testdata",
+]
+
+_ENV = {
+    "LEGION_INVENTORY_CENSUS": "$(rootpath //bazel/casecap/census)",
+    "PYTHONPATH": "../bazel",
+}
+
+exports_files(
+    [
+        "cli.py",
+        "collect.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+[
+    harness_test(
+        name = module + "_test",
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            "tools",
+            "inventory." + module + "_test",
+        ],
+        data = _DATA + [module + "_test.py"],
+        env = _ENV,
+    )
+    for module in _TEST_MODULES
+]
+
+# Its Bun fixture is held to the parser that wrote it, which reads the sources of
+# //packages/contracts:bun_test with the pinned TypeScript syntax tree reader, under node.
+tool_harness_test(
+    name = "build_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools",
+        "inventory.build_test",
+    ],
+    data = _DATA + [
+        "build_test.py",
+        "//bazel/bun:typescript",
+        "//bazel/casecap:bun-timeout-ast.cjs",
+        "//packages/contracts:src/dispatch-api-sessions.test.ts",
+        "//packages/contracts:src/sha256.test.ts",
+    ],
+    env = _ENV | {"BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)"},
+    tools = ["node"],
+)
+
+tool_harness_test(
+    name = "collect_test",
+    size = "small",
+    src = "collect.test.sh",
+    data = [
+        "collect.sh",
+        "unreported-cases.tsv",
+        "//bazel:bazel_patterns.py",
+        "//bazel/casecap:graph.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["git"],
+)
+
+all_files()

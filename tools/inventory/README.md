@@ -1,0 +1,118 @@
+# The inventory
+
+The inventory gives the expected tests of each public Bazel test target, and compares a run's observations with that list.
+
+It makes the expected list without the test selector, without a changed runner and without a job's target selection, so a check of what ran is judged against a list that the thing under test did not write.
+The expected tests of a Go target are the names that `-test.list` gives for its unchanged test binary and the subtests that an unchanged, uncached run reports, mapped to the arguments, tags and shards of the public target.
+The expected tests of a Bun test file are those that an unchanged, uncached `bun test` reports, and each literal test name in the file.
+The mapping from a public target to its test binary and its variant is `bazel/casecap`, which the inventory reuses rather than writing a second one.
+
+A check that reads the inventory has one of three results: pass, fail or incomplete.
+Only pass satisfies a check.
+
+## The commands
+
+`cli.py` has four commands.
+Each exits 0 for pass, 1 for fail and 2 for incomplete or UNKNOWN, and names on stdout every item a non-pass result is about.
+
+### `plan`
+
+The rule graph gives one plan entry for each public test target: its runner, its inner Go test binary and the variant of that binary, or the Bun files it runs.
+
+```
+python3 tools/inventory/cli.py plan --rules out/rules.jsonl --out out/plan.json //packages/envoy/internal/dispatch/api:api_test
+```
+
+It needs the rule graph, which it loads from the file `--rules` names, or asks Bazel for once and saves there (`bazel query //... --output=streamed_jsonproto`).
+
+### `build`
+
+The plan, the static census of the sources and the evidence of one uncached run give the inventory: the expected tests of each target, each with the evidence that names it.
+
+```
+python3 tools/inventory/cli.py build --plan out/plan.json --root . --census out/census.jsonl --cases out/cases.jsonl --bun-rows out/bun-rows.json --lists out/lists --shard-lists out/shard-lists --run-lists out/run-lists --labels out/labels.tsv --testlogs out/testlogs --skips packages/envoy/scripts/database-skips.sh --hand tools/inventory/unreported-cases.tsv --commit "$(git rev-parse HEAD)" --out out/inventory.json
+```
+
+It needs everything `collect.sh` gathers: the lists the test binaries declare, the reports of the run, the constant case names of the sources, the Bun rows, the configured skips the repository already declares and the hand-written list of computed names.
+
+### `observe`
+
+The build event file and the reports of a run give what that run did: for each target, whether its result came from a cache, and the result of each test the binary itself reported, each with the test action that reported it.
+
+```
+python3 tools/inventory/cli.py observe --bep out/bep.json --testlogs out/testlogs --plan out/plan.json --commit "$(git rev-parse HEAD)" --configuration "bazel test --config=ci --nocache_test_results" --role under-test --run-id nightly-2026-12-26 --out out/observations.json
+```
+
+It needs the build event file of the run and the reports the run wrote.
+A report of the test selector or of the runner is not evidence that a test ran: the events of the test binary are.
+
+Each run also names what no later reader can derive from its files: the commit it tested, the configuration it ran in, and its role, which is `reference`, `under-test`, `decision` or `control`.
+A run whose events name another commit than `--commit`, or that names none of these, is UNKNOWN.
+Each result names the attempt that produced it, read from the test action whose `test.xml` the report is, so a retry of one test action is told from two reports of one attempt.
+A report is matched to its action by the path the run wrote it to, which ties bytes to a path and not to a producer, so `collect.sh` leaves the run's own invocation in `testlogs/INVOCATION`: a tree that names another run, or none, is UNKNOWN rather than read as this run's.
+The observations also hold the invocation the run's events carry and the options Bazel parsed that decide which tests ran, how many times and what wraps them; the value of a `--test_env` is dropped, since the name is what selects and a value is where a credential would sit.
+Where the events record no option at all, the run says nothing about whether it left tests out by name, and that is UNKNOWN.
+
+### `compare`
+
+The inventory and one or more observation files give the verdict.
+
+```
+python3 tools/inventory/cli.py compare --inventory out/inventory.json --reference out/reference-a/observations.json --reference out/reference-b/observations.json --observed out/observations.json
+```
+
+It judges each observation file against the inventory, so two runs that agree with each other and both lack an expected test are incomplete, not a pass.
+A skipped test whose inventory entry says in which configuration it really runs is reported as a skip with that configuration.
+A skipped test that nothing declares is a fail: a later isolation check must never read such a skip as a pass.
+A test reported twice by one test action, or by two shards of one run, is a fail, whether or not the two results agree; the attempts of one shard are its retries, of which the last stands.
+An observation of another commit than the inventory, or one that names no commit, no configuration or no role, is incomplete.
+
+`--reference` names the unchanged uncached runs the inventory was derived from, and takes more than one.
+Every name a reference ended in a pass or a failure must be in the inventory, so a name taken out of it by hand is caught by the run that executed the test.
+A reference is judged before it is believed: one that enumerated nothing, that came from a cache, that names an unread item, that is of another commit, that left tests out by name, that does not call itself a reference, or that is the very run under test holds the inventory to nothing, and the comparison says which.
+What left tests out by name is read from the options the run's own events record as well as from the configuration it was given, and covers every spelling this repository can produce: `-test.run` and `-test.skip` in either dash form, `--test_filter`, a `--test_env` that sets `TESTBRIDGE_TEST_ONLY`, and Bun's `-t` and `--test-name-pattern`.
+A run read a second time under another name is the same run, which the invocation its events carry says where its id does not.
+A target no reference ended a test of is held to nothing either, and is named: a reference of one target says nothing about the names of another.
+Where two references ran the same target, a name one ended and the other did not is a disagreement: the comparison names it and is incomplete, rather than falling back to a count.
+
+## What UNKNOWN means
+
+UNKNOWN is the answer where a list is empty or could not be made, where an expected test has no evidence, or where a run, a report or a scan does not say which items it examined.
+
+UNKNOWN is not a pass.
+A check that enumerated nothing has not passed, and an empty answer that reads as a clean one is the failure this tool exists to prevent.
+Every UNKNOWN names the item it is about, so a reader can see what was not read rather than what was not found.
+
+A target the inventory could not read whole is UNKNOWN, and the tests it did enumerate are still compared: ignorance about one file of a target does not excuse the run from the cases that target enumerated, and the verdict is incomplete either way.
+
+## Gathering the evidence of a run
+
+`collect.sh` gathers everything the inventory needs from one uncached run, at the repository root.
+
+```
+tools/inventory/collect.sh --out <directory> [--test-arg <arg>]... [--run-id <name>] [--role reference|under-test|decision|control] [--rules <saved query answer>] <public test label>...
+```
+
+It writes the rule graph, the plan, the build event file and the whole output of the run, the reports, the lists each test binary declares (by its own `-test.list`, and again as the shard the wrapper runs), the lists the run itself left in its undeclared outputs, the static census of the sources, the Bun rows, the inventory and the observations, with `unknown.txt` naming every item it could not read and `labels.tsv` mapping each mangled file name back to its label.
+
+A `-test.run` or `-test.skip` test argument does not narrow the target's own filter: Go's flag parsing takes the last value of a flag, so the run executes another set of tests than the public target does, and `unknown.txt` says so. A `-t` or `--test-name-pattern` leaves Bun tests out by name in the same way. Such a run is no reference.
+
+It keeps both routes to a target's declared tests, the binary's own listing and the lists the run left, because the two disagreeing is a finding the inventory must see.
+
+It exits 0 only where the inventory and the observations were both complete, and 2 where either reported UNKNOWN, where an item is unknown or where the run gathered nothing.
+
+The run is heavy, so it belongs in a build Job rather than on a session's machine.
+
+```
+/opt/legion-remote-test/legion-remote-test.sh --owner sami --project infra --script tools/inventory/collect.sh --out=/tmp/inventory --run-id=api-shards //packages/envoy/internal/dispatch/api:api_test
+```
+
+Each flag takes a one word form as well as two words, and after `--script` it needs it: the build Job runner passes the rest of the line to the script, and refuses any word there that is one of its own options, which `--out` and `--test-arg` both are.
+
+## The hand-written list
+
+`unreported-cases.tsv` names each subtest whose name the code computes at run time and which is an expected test all the same.
+
+A row is three tab-separated columns: the target, the case and the reason, which names the configuration or the code that computes the name.
+A row with an empty reason is malformed.
+A computed name is an expected test only where this list names it; every other computed name is reported with its site, so a reader sees what the enumeration could not name.
