@@ -98,6 +98,42 @@ func TestStopAtTheFirstArchitectProcessGateRefusesSpawn(t *testing.T) {
 	testFreshGrantAfterDispatchChange(t, parkBeforeProcess)
 }
 
+func TestStoppedArchitectRetryRequiresOwnResume(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	w := &workflowRuntime{pool: pool, records: record.NewStore()}
+	for _, tc := range []struct {
+		name, issue, status, stoppedBy string
+	}{
+		{name: "stopped by its own issue", issue: "LEGION-901", status: "backlog", stoppedBy: "LEGION-901"},
+		{name: "stopped by its ancestor", issue: "LEGION-902", status: "backlog", stoppedBy: "LEGION-900"},
+		{name: "its stop was cleared", issue: "LEGION-903", status: "in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			if _, err := pool.Exec(ctx, `insert into issues
+				(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
+				values ($1, $1, 'LEGION', 'Architect retry', 'done', 1, $2, 'A', 10, $3)`,
+				tc.issue, tc.status, tc.stoppedBy); err != nil {
+				t.Fatal(err)
+			}
+			start := supervise.Claim{
+				Token: mustClaimToken(t, tc.issue, claim.RoleArchitect), Project: "legion",
+				Tree: tc.issue, Issue: tc.issue, Role: claim.RoleArchitect,
+				Generation: 3, State: supervise.StateLaunching,
+			}
+			err := w.checkArchitectProcessStart(ctx, start)
+			if tc.stoppedBy != "" {
+				if !errors.Is(err, supervise.ErrLaunchWaits) {
+					t.Fatalf("new architect process returned %v while the stop from %s still holds", err, tc.stoppedBy)
+				}
+			} else if err != nil {
+				t.Fatalf("the cleared stop still refuses the architect process: %v", err)
+			}
+		})
+	}
+}
+
 func TestRevokedNativeSlotRefusesTheQueuedArchitectAtProcessStart(t *testing.T) {
 	testFreshGrantAfterDispatchChange(t, revokeBeforeProcess)
 }
