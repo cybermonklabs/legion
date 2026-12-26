@@ -332,6 +332,60 @@ func TestACompletedPodReadsRoleLogsOnlyWithoutItsOwnEndEvidence(t *testing.T) {
 	}
 }
 
+func TestRoundReplacementKeepsOnlyItsOriginalPodsOutOfMemoryLog(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		captured     bool
+		podReplaced  func(logReads int) bool
+		wantLog      bool
+		wantLogReads int
+	}{
+		{name: "pending replacement", wantLog: true, wantLogReads: 1},
+		{name: "recorded replacement", captured: true, wantLog: true, wantLogReads: 1},
+		{name: "name reused before the log request", podReplaced: func(int) bool { return true }},
+		{name: "name reused during the log request", podReplaced: func(reads int) bool { return reads > 0 }, wantLogReads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const marker = "last words of the memory-limited container"
+			g := runningIssuePod(t)
+			loc := rolesLocator(workerToken, recorded)
+			pod := g.pod(loc.Sandbox.Name).DeepCopy()
+			pod.Status = oneContainerStatus(corev1.PodFailed, endedContainer(workerContainer, corev1.ContainerStateTerminated{
+				Reason: "OOMKilled", ExitCode: 137, ContainerID: "containerd://old",
+			}))
+			r := g.r
+			r.meanToEndPod(recorded, roundReplacementAct)
+			if err := r.pods.GetStore().Update(pod); err != nil {
+				t.Fatal(err)
+			}
+			if tc.captured {
+				r.notify(pod, false)
+			}
+			logReads := 0
+			g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+				if action.GetSubresource() == "log" {
+					logReads++
+					return true, &k8sruntime.Unknown{Raw: []byte("tester: starting\ntester: " + marker + "\n")}, nil
+				}
+				now := pod.DeepCopy()
+				if tc.podReplaced != nil && tc.podReplaced(logReads) {
+					now.UID = "replacement-uid"
+				}
+				return true, now, nil
+			})
+			obs := g.observed(loc)
+			if obs.Kind != runtime.Gone || !obs.OutOfMemory || !strings.Contains(obs.Detail, "OOMKilled, exit code 137") {
+				t.Fatalf("the original pod's observation lost its terminal status: %+v", obs)
+			}
+			if got := strings.Contains(obs.Detail, marker); got != tc.wantLog || logReads != tc.wantLogReads {
+				t.Errorf("log present=%t reads=%d, want present=%t reads=%d: %s", got, logReads, tc.wantLog, tc.wantLogReads, obs.Detail)
+			}
+		})
+	}
+}
+
 func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 	t.Parallel()
 	t.Run("a suspending patch of the sandbox", func(t *testing.T) {

@@ -599,9 +599,39 @@ const containerLinesHeader = "the container's own last lines, no role's:"
 
 func (r *Runtime) roleEndLog(ctx context.Context, pod *corev1.Pod, container string, role claim.Role) string {
 	if r.roundReplacementRecorded(string(pod.UID)) {
-		return ""
+		return r.roundMemoryExitLog(ctx, pod, container, role)
 	}
 	return fmt.Sprintf("; last lines of %s:\n%s", role, r.roleLog(ctx, pod.Name, container, role, builtRoles(pod.Spec)))
+}
+
+func (r *Runtime) roundMemoryExitLog(ctx context.Context, pod *corev1.Pod, container string, role claim.Role) string {
+	id := memoryExitContainerID(pod, container)
+	if id == "" {
+		return ""
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	matches := func() bool {
+		current, err := r.apiPod(ctx, pod.Name)
+		return err == nil && current != nil && current.UID == pod.UID && memoryExitContainerID(current, container) == id
+	}
+	// The log endpoint addresses a pod by name. Check the old pod and
+	// terminated container on both sides of the read before quoting it.
+	if !matches() {
+		return ""
+	}
+	tail := r.roleLog(ctx, pod.Name, container, role, builtRoles(pod.Spec))
+	if !matches() {
+		return ""
+	}
+	return fmt.Sprintf("; last lines of %s:\n%s", role, tail)
+}
+
+func memoryExitContainerID(pod *corev1.Pod, container string) string {
+	if status := containerStatus(pod, container); status != nil && outOfMemory(container, status.State.Terminated) {
+		return status.State.Terminated.ContainerID
+	}
+	return ""
 }
 
 func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim.Role, built []claim.Role) string {
