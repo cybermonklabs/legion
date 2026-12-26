@@ -12,5 +12,8 @@ go_test(
     name = "rectest_test",
     size = "small",
     srcs = ["rectest_test.go"],
-    embed = [":rectest"],
+    deps = [
+        ":rectest",
+        "//tools/reusego/rechook",
+    ],
 )

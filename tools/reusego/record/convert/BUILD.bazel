@@ -16,4 +16,5 @@ go_test(
     size = "small",
     srcs = ["convert_test.go"],
     embed = [":convert"],
+    deps = ["//tools/reuse"],
 )
