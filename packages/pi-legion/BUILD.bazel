@@ -318,7 +318,10 @@ bun_test(
         "postgres_bun",
     ],
     tags = ["x86_64"],
-    tools = _GO_TOOLS + ["loopback_libpq", "postgresql"],
+    tools = _GO_TOOLS + [
+        "loopback_libpq",
+        "postgresql",
+    ],
 )
 
 bun_test(
