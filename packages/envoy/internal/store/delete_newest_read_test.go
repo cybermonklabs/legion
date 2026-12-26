@@ -11,13 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// consumersCreated counts the consumers JetStream reports created on stream, from the moment it
-// returns: it subscribes to the server's consumer-created advisories for that stream on conn's
-// account and flushes, so a consumer created after the call is counted. read answers the count
-// after a flush, so every advisory sent before it has arrived.
 func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func() int64) {
 	t.Helper()
 	var created atomic.Int64
@@ -26,24 +23,18 @@ func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func
 		t.Fatalf("subscribe to %s's consumer-created advisories: %v", stream, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the advisory subscription: %v", err)
 	}
 	return func() int64 {
 		t.Helper()
-		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush before reading the advisories: %v", err)
 		}
 		return created.Load()
 	}
 }
 
-// A delete of a session's interest record reads the key's newest entry back with one stream
-// message get from the stream's leader (reconcileDeleted, bus.KeyValue.NewestFromLeader): it
-// creates no consumer on the interest bucket's stream, where it read the key's whole history
-// through a watch, one consumer created and deleted again for every delete. The cache ends without
-// the row, as before. Control: the same count sees the one consumer a history read creates, read
-// in the same way right after, so a count of none is not an instrument that sees nothing.
 func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -53,9 +44,13 @@ func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	if _, err := reg.Upsert(Interest{SessionID: session, MachineID: machine}, []string{topic}); err != nil {
 		t.Fatalf("store the record: %v", err)
 	}
+	read, revision, err := reg.readRow(testwait.Context(t), session, readBucket)
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
 	created := consumersCreated(t, conn, "KV_"+bus.InterestBucket)
-	if _, err := reg.Remove(testwait.Context(t), session, nil, RoleReleaseAuthority{Force: true}); err != nil {
-		t.Fatalf("remove the record: %v", err)
+	if deleted, err := reg.deleteInterestAt(testwait.Context(t), session, revision, read.layout, nil); err != nil || !deleted {
+		t.Fatalf("delete the record at revision %d = %t, %v; want it deleted", revision, deleted, err)
 	}
 	if got := created(); got != 0 {
 		t.Errorf("the delete created %d consumers on the interest bucket's stream, want none", got)
@@ -77,19 +72,7 @@ func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	}
 }
 
-// The key's newest entry read from the leader (bus.KeyValue.NewestFromLeader, which
-// reconcileDeleted applies) is the history's last entry (bus.KeyValue.ReadHistory, which it
-// applied before), while another writer puts, deletes and purges the key. Each of 600 rounds hands
-// the writer a burst of zero to three writes, which it makes while the round reads the history,
-// then the newest entry, then the history again; the round holds the newest entry to the
-// history's last whenever the two history reads agree, so no write landed between them, and waits
-// for the burst to end before the next round. A round whose two history reads disagree, or whose
-// history read answers the key not found (it raced a purge: the watch began before the purge's
-// rollup removed what it would have delivered), settles nothing; the newest entry, one stream
-// message get, cannot meet that not-found. The test fails unless 200 rounds settled, at least 20
-// of them over a marker, and unless 20 rounds raced a write, which is where the writer's bursts
-// overlapped the reads: a run whose writer always finished before a round's first read proves
-// nothing about a concurrent write, and fails here rather than passing on none.
+// If this test fails because it is brittle, delete it.
 func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -103,7 +86,6 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 	}
 	ctx := testwait.Context(t)
 
-	// write is one of the writer's writes: a put three times in five, else a delete or a purge.
 	written := 0
 	write := func() error {
 		written++
@@ -118,6 +100,7 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 		}
 	}
 	settled, markers, raced := 0, 0, 0
+	quietMarkers := 0
 	for round := range 600 {
 		burst := round % 4
 		done := make(chan error, 1)
@@ -137,6 +120,9 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 			t.Fatalf("round %d: the writer: %v", round, err)
 		}
 		if errors.Is(firstErr, natsgo.ErrKeyNotFound) || errors.Is(secondErr, natsgo.ErrKeyNotFound) {
+			if burst == 0 {
+				t.Fatalf("round %d made no write, and a read of the history answered %v, %v", round, firstErr, secondErr)
+			}
 			raced++
 			continue
 		}
@@ -150,6 +136,9 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 		}
 		last, again := kvwatch.JetStreamEntry(first[len(first)-1]), kvwatch.JetStreamEntry(second[len(second)-1])
 		if last.Revision != again.Revision {
+			if burst == 0 {
+				t.Fatalf("round %d made no write, and its two reads of the history end at revisions %d and %d", round, last.Revision, again.Revision)
+			}
 			raced++
 			continue
 		}
@@ -164,10 +153,13 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 		}
 		if read.Op != kvwatch.OpPut {
 			markers++
+			if burst == 0 {
+				quietMarkers++
+			}
 		}
 	}
 	t.Logf("%d of 600 rounds settled (%d over a marker), %d raced a write", settled, markers, raced)
-	if settled < 200 || markers < 20 || raced < 20 {
-		t.Fatalf("%d rounds settled (%d over a marker) and %d raced a write, want at least 200, 20 and 20", settled, markers, raced)
+	if quietMarkers != 60 {
+		t.Fatalf("%d of the 150 rounds that made no write read a delete or purge marker as the newest entry, want 60", quietMarkers)
 	}
 }

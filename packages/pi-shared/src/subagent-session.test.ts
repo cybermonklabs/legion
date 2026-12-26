@@ -33,10 +33,10 @@ function session(sessionFile: string): {
 }
 
 describe("on a host without the agent registry module", () => {
-  test("the module loads with no roster, and the subagent check answers from the transcript", async () => {
+  test("the module loads with an empty roster, and the subagent check answers from the transcript", async () => {
     const registry = "@oh-my-pi/pi-coding-agent/registry/agent-registry";
     expect(() => Bun.resolveSync(registry, import.meta.dir)).toThrow();
-    expect(hostAgentRoster()).toBeUndefined();
+    expect(hostAgentRoster()).toEqual([]);
 
     // Oh My Pi's file layout: a subagent's transcript sits in a directory named after its
     // parent's transcript, less the `.jsonl`.

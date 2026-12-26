@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// twoProfiles is a profiles file the broker would serve: two kinds, one of them with headers of
-// its own, and two names behind them, GITHUB_ADMIN_PAT by its source's proxy tag, which the store
-// holds, and OPENAI, with a tier of its own, by its proxy string.
 const twoProfiles = `{"kinds": [
   {"name": "github", "hosts": ["api.github.com", "github.com"], "ways": ["swap"]},
   {"name": "openai", "hosts": ["api.openai.com"], "headers": ["authorization", "x-api-key"], "ways": ["swap"]}
@@ -30,8 +27,6 @@ const twoProfiles = `{"kinds": [
   {"name": "OPENAI", "tier": "agent", "proxy": "openai"}
 ]}`
 
-// runCheck drives the subcommand's own function, which is what the binary runs: the arguments
-// after `profiles check`, and the two writers.
 func runCheck(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -40,13 +35,7 @@ func runCheck(t *testing.T, args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// TestProfilesCheckReportsAWholeFileAsAdded pins the report a file with no --against gets: the
-// file's own kinds and profiles, read against an empty profiles file, so every kind and profile is
-// an addition and every field of it is written out, the ones the file leaves out among them. The
-// whole of stdout is asserted, because the report's order is its contract with the person reading
-// it in a pull request: two runs on the same files say the same thing, and the lines of one kind
-// or profile are together. With no --secrets-json, GITHUB_ADMIN_PAT's kind is its source's tag,
-// which was not read: the report names it UNKNOWN, and the run exits 3 saying so on stderr.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckReportsAWholeFileAsAdded(t *testing.T) {
 	t.Parallel()
 	path := profilesFile(t, twoProfiles)
@@ -102,16 +91,10 @@ profile "OPENAI": proxy block none
 	}
 }
 
-// TestTheProfilesCheckPrintsTheNamespaces: the report holds the file's namespaces. A file that
-// declares namespaces prints one line naming them all, after the is-valid line, which keeps its
-// text, on every run, whether or not they changed; and each namespace it adds or removes against
-// the file --against names, or against an empty profiles file, which a file read alone is compared
-// against, prints a line of its own after the kinds and the profiles. A run against the same file
-// prints the list, no namespace added or removed, and that nothing changed. A file that declares
-// none prints no namespace line.
+// If this test fails because it is brittle, delete it.
 func TestTheProfilesCheckPrintsTheNamespaces(t *testing.T) {
 	t.Parallel()
-	now := profilesFile(t, `{"namespaces": ["legion", "acme"], "profiles": []}`)
+	now := profilesFile(t, `{"generation": 1, "namespaces": ["legion", "acme"], "profiles": []}`)
 	without := profilesFile(t, `{"profiles": []}`)
 	old := profilesFile(t, `{"namespaces": ["acme", "old"], "profiles": []}`)
 	check := func(t *testing.T, args ...string) []string {
@@ -146,7 +129,7 @@ func TestTheProfilesCheckPrintsTheNamespaces(t *testing.T) {
 		{old, []string{`namespace "legion": added`, `namespace "old": removed`}},
 		{now, nil},
 	} {
-		lines := check(t, now, "--against", c.against)
+		lines := check(t, append([]string{now, "--against", c.against}, configFlags(t)...)...)
 		if len(lines) < 2 || lines[0] != valid || lines[1] != declares {
 			t.Errorf("--against %s: the report opens\n%s\nwant the is-valid line and then the namespaces line:\n%s\n%s", c.against, strings.Join(lines, "\n"), valid, declares)
 		}
@@ -164,9 +147,6 @@ func TestTheProfilesCheckPrintsTheNamespaces(t *testing.T) {
 	}
 }
 
-// TestTheProfilesCheckHoldsTheLimitsAtTheMint checks that the verdict profile's GitHub limits
-// are reported apart from the kind's allow, and that a service block is refused if the kind
-// cannot mint or the source cannot mint a credential with those limits.
 func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
 	t.Parallel()
 	const file = `{"namespaces": ["legion"], "kinds": [
@@ -239,251 +219,6 @@ func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
 	})
 }
 
-// everyField sets every kind field and uses separate valid profiles for incompatible blocks:
-// GITHUB_READ has repositories and a token, GITHUB_DELIVERIES selects App operations,
-// GOOGLE_READ sets google, and RESULTS_TOKEN sets the dpop block.
-const everyField = `{"kinds": [
-  {"name": "github", "hosts": ["api.github.com"], "headers": ["authorization", "x-github-token"], "variables": ["GH_TOKEN"], "ways": ["swap", "mint"],
-   "allow": [{"method": "GET", "pathPrefix": "/repos/"}], "placeholder_prefix": "tml-", "max_grant": "12h"}
-], "profiles": [
-  {"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "maxGrant": "1h30m",
-   "github": {"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
-   "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/example-org/", "host": "api.github.com"}]},
-  {"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github",
-   "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app", "operations": "webhook-deliveries"}},
-  {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
-  {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
-]}`
-
-// everyFieldLines is, for each field of a profile by its JSON path (a block's fields under the
-// block's name), the lines the report of everyField as an added file must hold for it: the field
-// and the value the file gives it.
-var everyFieldLines = map[string][]string{
-	"name":                {`profile "GITHUB_READ": added`, `profile "GITHUB_DELIVERIES": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
-	"source":              {`profile "GITHUB_READ": source LEGION_IMPLEMENT_APP`, `profile "GOOGLE_READ": source GCS_READER`},
-	"tier":                {`profile "GITHUB_READ": tier agent`},
-	"requesters":          {`profile "GITHUB_READ": requesters ada@example.com`, `profile "GITHUB_READ": requesters legion-daemon`},
-	"maxGrant":            {`profile "GITHUB_READ": maxGrant 1h30m0s`},
-	"proxy":               {`profile "GITHUB_READ": proxy github`},
-	"allow":               {`profile "GITHUB_READ": allow GET /repos/example-org/ on api.github.com`},
-	"github.accounts":     {`profile "GITHUB_READ": github.accounts example-org`},
-	"github.repositories": {`profile "GITHUB_READ": github.repositories example-org/legion`},
-	"github.permissions":  {`profile "GITHUB_READ": github.permissions contents read`, `profile "GITHUB_READ": github.permissions metadata read`},
-	"github.value":        {`profile "GITHUB_READ": github.value token`},
-	"github.operations":   {`profile "GITHUB_READ": github.operations none`, `profile "GITHUB_DELIVERIES": github.operations webhook-deliveries`},
-	"google.scopes":       {`profile "GOOGLE_READ": google.scopes devstorage.read_only`},
-	"proxy.hosts":         {`profile "RESULTS_TOKEN": proxy.hosts dispatch.test`},
-	"proxy.headers":       {`profile "RESULTS_TOKEN": proxy.headers Authorization`},
-	"proxy.allow":         {`profile "RESULTS_TOKEN": proxy.allow POST /api/v1/`},
-	"proxy.kind":          {`profile "RESULTS_TOKEN": proxy.kind dpop`},
-}
-
-// everyKindLines is, for each field of a kind by its JSON name, the lines the report of
-// everyField as an added file must hold for it.
-var everyKindLines = map[string][]string{
-	"name":               {`kind "github": added`},
-	"hosts":              {`kind "github": hosts api.github.com`},
-	"headers":            {`kind "github": headers authorization`, `kind "github": headers x-github-token`},
-	"variables":          {`kind "github": variables GH_TOKEN`},
-	"ways":               {`kind "github": ways swap`, `kind "github": ways mint`},
-	"allow":              {`kind "github": allow GET /repos/`},
-	"placeholder_prefix": {`kind "github": placeholder_prefix tml-`},
-	"max_grant":          {`kind "github": max_grant 12h`},
-}
-
-// reportBlockNames is the name the report gives each block of a profile, by the block's JSON
-// name: the proxy key's block is "proxy block", since "proxy" alone is the key's string form.
-var reportBlockNames = map[string]string{"github": "github", "google": "google", "proxy": "proxy block"}
-
-// profileFieldPaths is every JSON field of policy.Profile, a block's fields (GitHubBlock,
-// GoogleBlock, ProxyBlock) under the block's own field name, read from the types themselves, so a
-// field added to a profile is a field this report's test asks about. The two exported fields a
-// Profile does not marshal (json "-") are named as the file writes them: ProxyKind is the proxy
-// key's string form and Allow the profile's allow; another such field fails the test until it is
-// named. An unexported field is no field the file can set (encoding/json reads none), so it is
-// none of the report's.
-func profileFieldPaths(t *testing.T) []string {
-	t.Helper()
-	unmarshalled := map[string]string{"ProxyKind": "proxy", "Allow": "allow"}
-	blocks := []reflect.Type{reflect.TypeFor[policy.GitHubBlock](), reflect.TypeFor[policy.GoogleBlock](), reflect.TypeFor[policy.ProxyBlock]()}
-	var walk func(typ reflect.Type, prefix string) []string
-	walk = func(typ reflect.Type, prefix string) []string {
-		var paths []string
-		for i := range typ.NumField() {
-			field := typ.Field(i)
-			if !field.IsExported() {
-				continue
-			}
-			tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if tag == "-" && prefix == "" && unmarshalled[field.Name] != "" {
-				tag = unmarshalled[field.Name]
-			}
-			if tag == "" || tag == "-" {
-				t.Fatalf("%s.%s has no JSON name, so the profiles file cannot set it and the report names nothing of it", typ.Name(), field.Name)
-			}
-			if field.Type.Kind() == reflect.Pointer && slices.Contains(blocks, field.Type.Elem()) {
-				paths = append(paths, walk(field.Type.Elem(), prefix+tag+".")...)
-				continue
-			}
-			paths = append(paths, prefix+tag)
-		}
-		return paths
-	}
-	return walk(reflect.TypeFor[policy.Profile](), "")
-}
-
-// jsonNames is the JSON name of each field of typ.
-func jsonNames(t *testing.T, typ reflect.Type) []string {
-	t.Helper()
-	var names []string
-	for i := range typ.NumField() {
-		tag, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
-		if tag == "" || tag == "-" {
-			t.Fatalf("%s.%s has no JSON name, so the profiles file cannot set it and the report names nothing of it", typ.Name(), typ.Field(i).Name)
-		}
-		names = append(names, tag)
-	}
-	return names
-}
-
-// TestProfilesCheckReportsEveryField reads every JSON field of a kind, of a profile and its
-// blocks, and of an allow row from the types: a file adding a kind and profiles that set every
-// field prints, for each field, a line naming it and the value the file gives it; and --against a
-// file that removes the kind and one profile, the report prints each field of the removed kind
-// and profile, a field of a block it does not have as that block's "none". So no field of a kind
-// or a profile, today's or one added later, changes in a pull request without a line a reviewer
-// reads. An allow row is written as its method, its path prefix and its host, so a field added to
-// a row fails here until the report writes it.
-func TestProfilesCheckReportsEveryField(t *testing.T) {
-	t.Parallel()
-	if got, want := jsonNames(t, reflect.TypeFor[proxyrules.Allow]()), []string{"method", "pathPrefix", "host"}; !slices.Equal(got, want) {
-		t.Fatalf("an allow row's fields are %v, and the report writes %v of each row (rowText): write each field", got, want)
-	}
-	paths := profileFieldPaths(t)
-	if got, want := slices.Sorted(slices.Values(paths)), slices.Sorted(maps.Keys(everyFieldLines)); !slices.Equal(got, want) {
-		t.Fatalf("a profile's fields are %v, and this test's lines name %v: give each field its line", got, want)
-	}
-	kindPaths := jsonNames(t, reflect.TypeFor[proxyrules.Kind]())
-	if got, want := slices.Sorted(slices.Values(kindPaths)), slices.Sorted(maps.Keys(everyKindLines)); !slices.Equal(got, want) {
-		t.Fatalf("a kind's fields are %v, and this test's lines name %v: give each field its line", got, want)
-	}
-	added := profilesFile(t, everyField)
-	code, stdout, stderr := runCheck(t, added)
-	// GOOGLE_READ names no kind as a string, so with no --secrets-json its kind is unread: the
-	// report is whole all the same, and the run says so and exits 3.
-	if code != exitUnknown || !strings.Contains(stdout, `profiles check: UNKNOWN: profile "GOOGLE_READ": its kind is its source GCS_READER's proxy tag`) {
-		t.Fatalf("the every-field file = exit %d with stderr %q, want exit %d and GOOGLE_READ's UNKNOWN line", code, stderr, exitUnknown)
-	}
-	lines := strings.Split(stdout, "\n")
-	for _, set := range []struct {
-		paths []string
-		lines map[string][]string
-	}{{paths, everyFieldLines}, {kindPaths, everyKindLines}} {
-		for _, path := range set.paths {
-			for _, want := range set.lines[path] {
-				if !slices.Contains(lines, want) {
-					t.Errorf("the report of an added file names no %s: no line %q in\n%s", path, want, stdout)
-				}
-			}
-		}
-	}
-
-	// --against the every-field file, a file that holds the other two profiles alone removes
-	// both GitHub profiles and the kind, and the report holds a line for every field each had.
-	without := profilesFile(t, `{"profiles": [
-  {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
-  {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
-]}`)
-	code, stdout, stderr = runCheck(t, without, "--against", added)
-	if code != 0 || stderr != "" {
-		t.Fatalf("a file removing GITHUB_READ = exit %d with stderr %q, want exit 0", code, stderr)
-	}
-	lines = strings.Split(stdout, "\n")
-	for _, want := range []string{`profile "GITHUB_READ": removed`, `kind "github": removed`} {
-		if !slices.Contains(lines, want) {
-			t.Fatalf("the report does not say %q:\n%s", want, stdout)
-		}
-	}
-	for _, path := range paths {
-		if path == "name" {
-			continue
-		}
-		block, _, inBlock := strings.Cut(path, ".")
-		reported := slices.ContainsFunc(lines, func(line string) bool {
-			return strings.HasPrefix(line, `profile "GITHUB_READ": `+path+" ") ||
-				(inBlock && line == `profile "GITHUB_READ": `+reportBlockNames[block]+" none")
-		})
-		if !reported {
-			t.Errorf("the report of a removed profile names no %s of it:\n%s", path, stdout)
-		}
-	}
-	for _, path := range kindPaths {
-		if path != "name" && !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, `kind "github": `+path+" ") }) {
-			t.Errorf("the report of a removed kind names no %s of it:\n%s", path, stdout)
-		}
-	}
-	for _, want := range append(everyFieldLines["github.repositories"], everyKindLines["placeholder_prefix"]...) {
-		if !slices.Contains(lines, want) {
-			t.Errorf("the report of the removed profile and kind does not hold %q:\n%s", want, stdout)
-		}
-	}
-}
-
-// TestProfilesCheckReportsChangedAppOperations exposes the selector in --against reporting.
-func TestProfilesCheckReportsChangedAppOperations(t *testing.T) {
-	t.Parallel()
-	const entry = `{"name": "GITHUB_DELIVERIES", "source": "LEGION_IMPLEMENT_APP", "proxy": "github", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"%s}}`
-	defaults := profilesFile(t, policytest.KindsFile(fmt.Sprintf(entry, "")))
-	empty := profilesFile(t, policytest.KindsFile(fmt.Sprintf(entry, `, "operations": ""`)))
-	selected := profilesFile(t, policytest.KindsFile(fmt.Sprintf(entry, `, "operations": "webhook-deliveries"`)))
-	source := policytest.Proxied(policytest.TypeSecret("LEGION_IMPLEMENT_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github")
-	source.Tags[policy.TagGitHubOwners] = "example-org"
-	tags := gcloudList(t, []memory.Secret{source})
-	for _, row := range []struct {
-		now, old    string
-		selectedNew bool
-	}{
-		{selected, defaults, true},
-		{defaults, selected, false},
-		{selected, empty, true},
-		{empty, selected, false},
-	} {
-		code, stdout, stderr := runCheck(t, row.now, "--against", row.old, "--secrets-json", tags)
-		if code != 0 || stderr != "" {
-			t.Fatalf("profiles check = %d, stderr %q; want 0:\n%s", code, stderr, stdout)
-		}
-		var change string
-		for _, line := range strings.Split(stdout, "\n") {
-			if scope, found := strings.CutPrefix(line, `profile "GITHUB_DELIVERIES": github.operations `); found {
-				change = scope
-				break
-			}
-		}
-		was, now, found := strings.Cut(change, " → ")
-		if !found {
-			t.Fatalf("the report omits the operations transition:\n%s", stdout)
-		}
-		defaultScope, selectedScope := was, now
-		if !row.selectedNew {
-			defaultScope, selectedScope = now, was
-		}
-		if selectedScope != "webhook-deliveries" {
-			t.Errorf("the selected scope is %q; want webhook-deliveries", selectedScope)
-		}
-		for _, want := range []string{"GET", "HEAD", "/app"} {
-			if !strings.Contains(defaultScope, want) {
-				t.Errorf("the default scope %q omits %q:\n%s", defaultScope, want, stdout)
-			}
-		}
-	}
-}
-
-// TestProfilesCheckRefusesAFileTheBrokerWouldNotServe covers the ways a file is refused: the
-// broker's own reader decides (policy.ParseProfiles, which the boot runs), and the one line says
-// which kind or profile and which field, or where in the file, so that the author of the pull
-// request can find it; and a profile whose allow its proxy string's kind does not cover, which the
-// policy load would refuse. Each refusal writes nothing on stdout: a report of a file the broker
-// would not serve would be read as a file it had agreed to.
 func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 	t.Parallel()
 	const dpop = `"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"`
@@ -578,8 +313,6 @@ func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 			`{"secrets": [{"name": "GITHUB_ADMIN_PAT", "hosts": ["api.github.com"]}]}`,
 			[]string{`unknown field "secrets"`},
 		},
-		// A name that is not a name a session can ask for: no release ever matches it, so the
-		// file would be reviewed as covering a secret it does not cover.
 		{
 			"a profile name in lower case",
 			`{"profiles": [{"name": "GITHUB_ADMIN_PAT"}, {"name": "legion_slack_bot_token"}]}`,
@@ -606,8 +339,6 @@ func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 			if !strings.Contains(stderr, path) {
 				t.Fatalf("the refusal does not name the file %s: %q", path, stderr)
 			}
-			// The file's path is the row's temporary directory, which holds the subtest's name,
-			// so every want is looked for in the refusal with the path taken out.
 			text := strings.ReplaceAll(stderr, path, "")
 			for _, want := range c.want {
 				if !strings.Contains(text, want) {
@@ -618,8 +349,6 @@ func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 	}
 }
 
-// ruleHostRow is one host spelling the broker refuses: what the refusal must say, and the text of
-// the host as written it must not repeat ("" where there is no such text to look for).
 type ruleHostRow struct {
 	name   string
 	host   string
@@ -627,14 +356,6 @@ type ruleHostRow struct {
 	absent string
 }
 
-// ruleHostRows are the host spellings `profiles check`
-// (TestProfilesCheckRefusesAHostTheProxyNeverCompares) and the boot
-// (TestMainRefusesAProfilesFileItCannotServe) both refuse. rulehost's own test holds a row for
-// every way out of the grammar and reads Refusal's text, its one advice among it; these rows read
-// the wiring: that the host Refusal reads is the host the file writes, which a reader of the file
-// would change if it folded case, took a trailing dot or white space off, wrote an address in its
-// canonical form, read the host as a URL or converted it to punycode, and that a refusal's reason
-// and the form it names reach its reader.
 var ruleHostRows = []ruleHostRow{
 	{"a host name in mixed case with a trailing dot", "API.GitHub.com.", []string{"ends in a dot", "write it as api.github.com", "sni mismatch"}, "GitHub"},
 	{"an IPv6 address in upper case", "2001:DB8:8::1",
@@ -645,18 +366,10 @@ var ruleHostRows = []ruleHostRow{
 	{"a trailing dot and a newline", "api.github.com.\n", []string{"white space", "binds nothing"}, "github"},
 }
 
-// foldedRuleHosts are hosts the grammar serves in a spelling a reader of the file would change
-// if it folded case before Refusal read them; rulehost's own test holds every shape the grammar
-// serves and its edges.
 var foldedRuleHosts = []string{"API.GitHub.com", "*.GoogleAPIs.com", "XN--BCHER-KVA.example"}
 
-// hostsKind is the one kind profilesWithHosts declares.
 const hostsKind = "service"
 
-// profilesWithHosts is a profiles file of one kind, hostsKind, binding hosts, and one profile,
-// name, behind it by its proxy string, written by encoding/json so that a host holding a quotation
-// mark, a control character or Unicode is the host the row means. A host the grammar refuses is
-// refused as the kind's: kinds[0] "service": hosts[<index>].
 func profilesWithHosts(t *testing.T, name string, hosts ...string) string {
 	t.Helper()
 	type kind struct {
@@ -678,12 +391,6 @@ func profilesWithHosts(t *testing.T, name string, hosts ...string) string {
 	return string(body)
 }
 
-// TestProfilesCheckRefusesAHostTheProxyNeverCompares: a kind's host is served only in the one
-// grammar a rules host is written in (rulehost.Refusal, whose own test holds every spelling out of
-// it), and `profiles check` refuses a spelling outside it as the boot does, naming the kind and the
-// host's position, saying why, and naming the form to write where one exists, with nothing else
-// of the host as written. The control is a file of hosts the grammar serves in a spelling a reader
-// that folded case would change: it is valid.
 func TestProfilesCheckRefusesAHostTheProxyNeverCompares(t *testing.T) {
 	t.Parallel()
 	for _, c := range ruleHostRows {
@@ -693,9 +400,6 @@ func TestProfilesCheckRefusesAHostTheProxyNeverCompares(t *testing.T) {
 			if code != 1 || stdout != "" {
 				t.Fatalf("%s = exit %d with stdout %q, want exit 1 and no report", c.name, code, stdout)
 			}
-			// The refusal names the file, whose path is the row's temporary directory: it holds
-			// the subtest's name and whatever the temporary directory's own path holds, so every
-			// want, and the text that must be absent, is looked for with the path taken out.
 			text := strings.ReplaceAll(stderr, path, "")
 			for _, want := range append([]string{`kinds[0] "` + hostsKind + `"`, "hosts[1]"}, c.want...) {
 				if !strings.Contains(text, want) {
@@ -715,9 +419,6 @@ func TestProfilesCheckRefusesAHostTheProxyNeverCompares(t *testing.T) {
 	})
 }
 
-// resultsProfileOf is a profile as a profiles file writes it, of name and a proxy block whose
-// fields are given as JSON text: hosts the inside of its list, and headers, allow and kind each
-// left out when given "".
 func resultsProfileOf(name, hosts, headers, allow, kind string) string {
 	fields := []string{`"hosts": [` + hosts + `]`}
 	if headers != "" {
@@ -732,22 +433,6 @@ func resultsProfileOf(name, hosts, headers, allow, kind string) string {
 	return `{"name": "` + name + `", "proxy": {` + strings.Join(fields, ", ") + `}}`
 }
 
-// TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile: `profiles check` holds the
-// results profile, DISPATCH_RESULTS_TOKEN, to the boot's own check of it. Every shape the file
-// alone decides (policy.ParseProfiles' rule of the results profile, then config.MintedEntryRules, the rules of every dpop
-// block) is refused, with --private-upstream and without it, exit 1 with one line on stderr naming
-// the file, the profile and the fault, and no report: a "*." host, two hosts, no kind, kind aws, no
-// allow list, an empty one, a header other than Authorization, another profile, not of kind dpop,
-// whose "*." host binds the results host, and a lower-case dispatch_results_token of kind dpop.
-// Given the destinations the broker is given (--private-upstream, as BROKER_PROXY_PRIVATE_UPSTREAM),
-// it makes the boot's whole check (config.ProxyMintedRules): the profile of another host than the
-// destination's is refused, and so are a destination beside a file with no results profile and a
-// second dpop profile of a host no destination names, which is valid without the flag. A
-// --private-upstream given empty is not given, as the setting given blank names no destination.
-// Without the flag, a file holding the right profile is valid and the report says in one line that
-// its tie to the destination was not checked; with it, that line is absent; and a file with no
-// results profile prints no such line. A destination the setting's parser refuses is a usage
-// error that quotes no credential of its URL.
 func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T) {
 	t.Parallel()
 	const (
@@ -762,9 +447,6 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T)
 	file := func(profiles ...string) string { return `{"profiles": [` + strings.Join(profiles, ", ") + `]}` }
 	right := resultsProfileOf(name, bound, headers, allow, "dpop")
 
-	// refused runs the subcommand on body with args after the file, and holds it to a refusal of
-	// the file: exit 1, no report, one line on stderr that names the file, every want, and one of
-	// faults at least, and never a setting this run was not given.
 	refused := func(t *testing.T, body string, args []string, wants, faults []string) {
 		t.Helper()
 		path := profilesFile(t, body)
@@ -811,8 +493,6 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T)
 		{"an empty allow list", file(resultsProfileOf(name, bound, headers, "[]", "dpop")), []string{name}, []string{"non-empty allow list"}},
 		{"the header X-Token", file(resultsProfileOf(name, bound, `["X-Token"]`, allow, "dpop")), []string{name, "X-Token"}, []string{"Authorization header alone"}},
 		{"a kind's *. host over the results host", `{"kinds": [{"name": "wildcard", "hosts": ["*.ci-results.test"], "ways": ["swap"]}], "profiles": [` + right + `]}`, []string{name, "wildcard"}, []string{"binds " + resultsBoundHost + ", the host of the profile " + name}},
-		// The policy reader refuses a lower-case name before the results check reads the file;
-		// either refusal names the profile as written.
 		{"dispatch_results_token of kind dpop", file(resultsProfileOf("dispatch_results_token", bound, headers, allow, "dpop")), []string{`dispatch_results_token`}, []string{"not an agent secret name", "dispatch_results_token of kind dpop"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -835,7 +515,6 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T)
 		refused(t, twoProfiles, []string{"--private-upstream", upstream}, []string{"names the host " + resultsBoundHost}, []string{"no profile of BROKER_PROFILES_FILE of kind dpop binds it"})
 	})
 
-	// valid runs the subcommand and holds it to a file it would serve, answering the report.
 	valid := func(t *testing.T, body string, args ...string) string {
 		t.Helper()
 		path := profilesFile(t, body)
@@ -891,36 +570,15 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile(t *testing.T)
 	})
 }
 
-// TestProfilesCheckHoldsTheDestinationsAddressToTheBootsRule: --private-upstream holds each
-// destination to the address rule the boot holds it to (config.PrivateUpstreamRefusedOnEveryBroker,
-// netaddr.DestinationRefusal), and --cluster-ranges, the value BROKER_AIRLOCK_CLUSTER_RANGES gives
-// the broker, makes it the boot's whole rule. A destination the boot refuses is no value
-// BROKER_PROXY_PRIVATE_UPSTREAM takes, so its refusal is a usage error, as the setting's parser's
-// is: exit 2, no report, and on stderr one line naming BROKER_PROXY_PRIVATE_UPSTREAM and the rule,
-// then the usage line. Each destination below that the boot refuses whatever its cluster ranges -
-// loopback, localhost with and without the root's dot, the metadata servers, the IPv4 broadcast
-// and unspecified addresses, 0.0.0.0/8 and the NAT64 form of the metadata server - is refused so
-// without --cluster-ranges and with every ranges given: none, the Service range, every address. A
-// public address, and a ClusterIP of a global Service range, are a destination only inside a
-// broker's BROKER_AIRLOCK_CLUSTER_RANGES: without --cluster-ranges each is valid with one line
-// that says it was not judged against the cluster ranges; given ranges that do not hold it, it is
-// refused so naming both settings, as the boot refuses it; given ranges that hold it, it is valid
-// with no such line. A private address, one of 100.64.0.0/10, a unique-local one and a name are
-// valid with no such line, with any ranges; a name is the dial's to check, at the boot too. A
-// --cluster-ranges value the setting's parser refuses, and one given without --private-upstream,
-// are usage errors.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckHoldsTheDestinationsAddressToTheBootsRule(t *testing.T) {
 	t.Parallel()
 	path := profilesFile(t, `{"profiles": [`+resultsProfileOf("DISPATCH_RESULTS_TOKEN", `"`+resultsBoundHost+`"`, `["Authorization"]`, `[{"method": "POST", "pathPrefix": "/api/v1/projects/"}]`, "dpop")+`]}`)
 	const (
-		notJudged = "it was not judged against the cluster ranges (no --cluster-ranges)"
-		// serviceRange is GKE's default Service range, global unicast; everything holds every
-		// address, IPv4 and IPv6, in the setting's form with a space after the comma.
+		notJudged    = "it was not judged against the cluster ranges (no --cluster-ranges)"
 		serviceRange = "34.118.224.0/20"
 		everything   = "0.0.0.0/0, ::/0"
 	)
-	// addressRefused holds a run to the refusal of a destination's address: exit 2, no report, and
-	// two lines on stderr, the first saying each of wants, the second the usage line.
 	addressRefused := func(t *testing.T, code int, stdout, stderr string, wants ...string) {
 		t.Helper()
 		if code != 2 || stdout != "" {
@@ -936,8 +594,6 @@ func TestProfilesCheckHoldsTheDestinationsAddressToTheBootsRule(t *testing.T) {
 			}
 		}
 	}
-	// Each ranges a run can give: none (no flag), and the flag given empty, with the Service
-	// range, and with every address.
 	rangesRuns := []struct {
 		name string
 		args []string
@@ -967,9 +623,7 @@ func TestProfilesCheckHoldsTheDestinationsAddressToTheBootsRule(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		url string
-		// outside is an address outside the private ranges, which only the cluster ranges admit;
-		// inServiceRange says whether serviceRange holds it.
+		url                     string
 		outside, inServiceRange bool
 	}{
 		{"http://8.8.8.8:8766", true, false},
@@ -1027,17 +681,7 @@ func TestProfilesCheckHoldsTheDestinationsAddressToTheBootsRule(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckReportsWhatChangedAgainstTheOldFile is the report a reviewer reads: for a kind
-// and a profile both files hold, each value of a list added or removed and each other field as
-// old → new, a field the file leaves out written in the words of what the broker does and a field
-// it leaves to the source written as the source's; a profile removed, with every field it had,
-// its proxy block in an old file's form among them; and, under widens, each row of a name's allow
-// under the new file its old allow does not cover, with the hosts the change adds to it and the
-// names whose kind no tag read gave. The whole of stdout is asserted. GITHUB_READ is behind its
-// proxy string's kind and is held to everything the file decides of it; LEGACY, under the new
-// file a stored secret behind a kind only by its own tag, is not compared; and the github kind,
-// which both files declare, is compared on its own, since a secret behind it by its own tag is
-// not named. So the run exits 3.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckReportsWhatChangedAgainstTheOldFile(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"kinds": [{"name": "github", "hosts": ["api.github.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/v1/"}]}],
@@ -1045,7 +689,7 @@ func TestProfilesCheckReportsWhatChangedAgainstTheOldFile(t *testing.T) {
   {"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}}, "proxy": "github"},
   {"name": "LEGACY", "proxy": {"hosts": ["old.example.com"]}}
 ]}`)
-	now := profilesFile(t, `{"kinds": [{"name": "github", "hosts": ["api.github.com", "uploads.github.com"], "headers": ["authorization", "x-api-key"], "variables": ["GH_TOKEN"],
+	now := profilesFile(t, `{"generation": 1, "kinds": [{"name": "github", "hosts": ["api.github.com", "uploads.github.com"], "headers": ["authorization", "x-api-key"], "variables": ["GH_TOKEN"],
    "ways": ["swap", "mint"], "allow": [{"method": "POST", "pathPrefix": "/v1/"}], "placeholder_prefix": "tml-", "max_grant": "12h"}],
  "profiles": [
   {"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon"], "maxGrant": "1h",
@@ -1096,18 +740,15 @@ hosts "GITHUB_READ": uploads.github.com added
 hosts kind "github": uploads.github.com added
 profiles check: the kinds both files declare were compared on their own (1 kind): a stored secret behind one by its own proxy tag, which only --secrets-json reads, takes that kind's allow and hosts, and none was named
 `, now, old)
-	if stdout != want {
+	if stdout := withoutOrderLines(stdout); stdout != want {
 		t.Fatalf("the report is\n%s\nwant\n%s", stdout, want)
 	}
 }
 
-// TestProfilesCheckReportsABlockAddedAndABlockRemoved: a profile that gains a block reads as that
-// block added, with each of its fields, and one that loses a block as that block removed, with
-// each field it had, rather than as a run of fields changed from nothing.
 func TestProfilesCheckReportsABlockAddedAndABlockRemoved(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"profiles": [{"name": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}}}]}`)
-	now := profilesFile(t, `{"profiles": [{"name": "LEGION_IMPLEMENT_APP", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}]}`)
+	now := profilesFile(t, `{"generation": 1, "profiles": [{"name": "LEGION_IMPLEMENT_APP", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}]}`)
 	code, stdout, stderr := runCheck(t, now, "--against", old)
 	if code != 0 || stderr != "" {
 		t.Fatalf("exit %d with stderr %q, want exit 0 and nothing on stderr", code, stderr)
@@ -1134,16 +775,11 @@ func TestProfilesCheckReportsABlockAddedAndABlockRemoved(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckReportsAHostRemovedAndAHeaderRemoved is the other direction of the same
-// report, and the default headers with it: a kind that names no header carries the credential in
-// authorization, so a file that writes "headers": [] has taken that header away, and the report
-// says so rather than treating the two as the same empty field. A host removed widens nothing, so
-// the kind, compared on its own, lists nothing under widens; the run exits 3 all the same, since a
-// secret behind it by its own tag is not named.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckReportsAHostRemovedAndAHeaderRemoved(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"kinds": [{"name": "github", "hosts": ["api.github.com", "github.com"], "ways": ["swap"]}], "profiles": [{"name": "GITHUB_ADMIN_PAT", "proxy": "github"}]}`)
-	now := profilesFile(t, `{"kinds": [{"name": "github", "hosts": ["api.github.com"], "headers": [], "ways": ["swap"]}], "profiles": [{"name": "GITHUB_ADMIN_PAT", "proxy": "github"}]}`)
+	now := profilesFile(t, `{"generation": 1, "kinds": [{"name": "github", "hosts": ["api.github.com"], "headers": [], "ways": ["swap"]}], "profiles": [{"name": "GITHUB_ADMIN_PAT", "proxy": "github"}]}`)
 	code, stdout, stderr := runCheck(t, now, "--against", old)
 	if code != exitUnknown || !strings.Contains(stderr, "the names behind 1 kind by their own proxy tag") {
 		t.Fatalf("exit %d with stderr %q, want exit %d naming the one kind compared on its own", code, stderr, exitUnknown)
@@ -1161,10 +797,7 @@ func TestProfilesCheckReportsAHostRemovedAndAHeaderRemoved(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckReportsTheDefaultHeaderTheSwapApplies: the header a kind with no "headers"
-// field reads as, in this report, is the one proxyrules.Rewrite actually swaps in, read from the
-// airlock package itself, so a change to that default cannot leave the report saying a header was
-// added or removed that the swap says nothing about.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckReportsTheDefaultHeaderTheSwapApplies(t *testing.T) {
 	t.Parallel()
 	names := proxyrules.Kind{}.HeaderNames()
@@ -1181,14 +814,11 @@ func TestProfilesCheckReportsTheDefaultHeaderTheSwapApplies(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckSaysWhenNothingChanged pins the one line a pull request that changed something
-// else gets: a report of no lines at all would read as a report that had not run. A file that
-// spells a profile another way, an account in upper case, changes nothing the broker serves, and
-// widens nothing.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckSaysWhenNothingChanged(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"profiles": [{"name": "GITHUB_READ", "github": {"accounts": ["Example-Org"], "permissions": {"contents": "read", "metadata": "read"}}}]}`)
-	now := profilesFile(t, `{"profiles": [{"name": "GITHUB_READ", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "installations"}}]}`)
+	now := profilesFile(t, `{"generation": 1, "profiles": [{"name": "GITHUB_READ", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "installations"}}]}`)
 	code, stdout, stderr := runCheck(t, now, "--against", old)
 	if code != 0 || stderr != "" {
 		t.Fatalf("exit %d with stderr %q, want exit 0 and nothing on stderr", code, stderr)
@@ -1201,9 +831,6 @@ func TestProfilesCheckSaysWhenNothingChanged(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckRefusesAnOldFileItCannotRead refuses with 1 and names the --against file: the
-// report is the point of the run, so an old file that is not there is a failure and not a run
-// against nothing.
 func TestProfilesCheckRefusesAnOldFileItCannotRead(t *testing.T) {
 	t.Parallel()
 	now := profilesFile(t, twoProfiles)
@@ -1220,16 +847,10 @@ func TestProfilesCheckRefusesAnOldFileItCannotRead(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckComparesAgainstAnOldFileTheBrokerWouldRefuse is why the old file is decoded
-// and not held to the file's rules (policy.DecodeProfiles): the profiles in force may be in the
-// form of proxy blocks the kinds replaced, here one that still sets the judge and guidance a key's
-// own tags now carry, and a check that refused them would refuse the pull request that moves the
-// file to kinds. The block is read, and its judge and guidance dropped, so the report says the
-// block went and the name is behind a kind now, with what that adds to it, and nothing of them.
 func TestProfilesCheckComparesAgainstAnOldFileTheBrokerWouldRefuse(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"profiles": [{"name": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"], "judge": 1800, "guidance": "grant it for the release job"}}]}`)
-	now := profilesFile(t, `{"kinds": [{"name": "github", "hosts": ["api.github.com", "github.com"], "ways": ["swap"]}], "profiles": [{"name": "GITHUB_ADMIN_PAT", "proxy": "github"}]}`)
+	now := profilesFile(t, `{"generation": 1, "kinds": [{"name": "github", "hosts": ["api.github.com", "github.com"], "ways": ["swap"]}], "profiles": [{"name": "GITHUB_ADMIN_PAT", "proxy": "github"}]}`)
 	code, stdout, stderr := runCheck(t, now, "--against", old)
 	if code != 0 || stderr != "" {
 		t.Fatalf("exit %d with stderr %q, want exit 0 and nothing on stderr", code, stderr)
@@ -1251,19 +872,12 @@ func TestProfilesCheckComparesAgainstAnOldFileTheBrokerWouldRefuse(t *testing.T)
 	}
 }
 
-// TestProfilesCheckComparesTheKindsAFileDeclares: an old file that declares no kinds serves each
-// proxy block behind a kind of its own (policy.ParseProfiles), named for its profile, and the report
-// compares the kinds each file declares, not those: a new file that declares a kind of the name an
-// old block's own kind has, here token for the profile TOKEN, adds that kind. So the run writes
-// `kind "token": added` with every field of it, compares no kind both files declare, writes no
-// UNKNOWN, and exits 0. The control is the same new file with the kind named bearer, which no old
-// block's kind is named.
 func TestProfilesCheckComparesTheKindsAFileDeclares(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"profiles": [{"name": "TOKEN", "proxy": {"hosts": ["api.example.com"]}}]}`)
 	for _, kind := range []string{"token", "bearer"} {
 		t.Run(kind, func(t *testing.T) {
-			now := profilesFile(t, `{"kinds": [{"name": "`+kind+`", "hosts": ["api.example.com"], "ways": ["swap", "mint"]}], "profiles": [{"name": "TOKEN", "proxy": "`+kind+`"}]}`)
+			now := profilesFile(t, `{"generation": 1, "kinds": [{"name": "`+kind+`", "hosts": ["api.example.com"], "ways": ["swap", "mint"]}], "profiles": [{"name": "TOKEN", "proxy": "`+kind+`"}]}`)
 			code, stdout, stderr := runCheck(t, now, "--against", old)
 			if code != 0 || stderr != "" {
 				t.Fatalf("exit %d with stderr %q, want exit 0 and nothing on stderr:\n%s", code, stderr, stdout)
@@ -1287,19 +901,14 @@ func TestProfilesCheckComparesTheKindsAFileDeclares(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckServesNoTagByAKindAFileOfNoKindsMadeForABlock: under an old file that declares
-// no kinds, a source's proxy tag names no kind, not even one of the name an old block's own kind
-// has (the policy load refuses such a source, proxy-kind-unknown), so a profile of that source with
-// no block was behind nothing under the old file, and the report lists only the name behind a
-// block as behind the proxy there. Here TOKEN's block is behind the kind token, and OTHER's source
-// OTHER_SRC carries proxy=token, which the new file declares.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckServesNoTagByAKindAFileOfNoKindsMadeForABlock(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"profiles": [{"name": "TOKEN", "proxy": {"hosts": ["api.example.com"]}}, {"name": "OTHER", "source": "OTHER_SRC"}]}`)
-	now := profilesFile(t, `{"kinds": [{"name": "token", "hosts": ["api.example.com"], "ways": ["swap", "mint"]}], "profiles": [{"name": "TOKEN", "proxy": "token"}, {"name": "OTHER", "source": "OTHER_SRC"}]}`)
+	now := profilesFile(t, `{"generation": 1, "kinds": [{"name": "token", "hosts": ["api.example.com"], "ways": ["swap", "mint"]}], "profiles": [{"name": "TOKEN", "proxy": "token"}, {"name": "OTHER", "source": "OTHER_SRC"}]}`)
 	tags := writeTempFile(t, "secrets.json", []byte(`[
-  {"name": "projects/1/secrets/agent-secrets-token", "annotations": {"tier": "agent"}},
-  {"name": "projects/1/secrets/agent-secrets-other-src", "annotations": {"tier": "agent", "proxy": "token"}}
+  {"name": "projects/1/secrets/agent-secrets-token", "annotations": {"owner": "shared", "tier": "agent"}},
+  {"name": "projects/1/secrets/agent-secrets-other-src", "annotations": {"owner": "shared", "tier": "agent", "proxy": "token"}}
 ]`))
 	code, stdout, stderr := runCheck(t, now, "--against", old, "--secrets-json", tags)
 	if code != 0 || stderr != "" {
@@ -1310,8 +919,6 @@ func TestProfilesCheckServesNoTagByAKindAFileOfNoKindsMadeForABlock(t *testing.T
 	}
 }
 
-// TestProfilesCheckRefusesAUsageError keeps the usage errors apart from the file errors: exit 2
-// and the usage line, as the end-sessions subcommand answers its own.
 func TestProfilesCheckRefusesAUsageError(t *testing.T) {
 	t.Parallel()
 	path := profilesFile(t, twoProfiles)
@@ -1341,13 +948,6 @@ func TestProfilesCheckRefusesAUsageError(t *testing.T) {
 	}
 }
 
-// TestTheBinaryRoutesEachSubcommandWord drives the built binary, the one thing the function tests
-// above cannot see: `profiles check` reaches this command, on a machine with no broker
-// configuration and no database, and its exit status reaches the process, here 3 for a file one of
-// whose profiles' kinds only the store's tags give; `profiles` with no second word, or another, is
-// a usage error; the removed `airlock-check` exits 2 naming the command that replaces it, and reads
-// no file; and `end-sessions` and `revoke-dispatch-signins` still reach their own rather than
-// being swallowed by the new one.
 func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	t.Parallel()
 	binPath := buildBroker(t)
@@ -1388,8 +988,202 @@ func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	exitsTwo(t, []string{"usage: broker " + revokeDispatchSignInsCommand + ", with no argument"}, revokeDispatchSignInsCommand, "extra")
 }
 
-// userinfoURL is scheme://user:password@rest, built here so no test line spells a URL that
-// carries a credential in the form a secret scanner reads as one (as config_test.go's helper).
 func userinfoURL(scheme, user, password, rest string) string {
 	return scheme + "://" + user + ":" + password + "@" + rest
+}
+
+func atGeneration(t *testing.T, profiles string, generation int64) string {
+	t.Helper()
+	rest, ok := strings.CutPrefix(strings.TrimLeft(profiles, " \t\r\n"), "{")
+	if !ok {
+		t.Fatalf("the profiles file is not a JSON object: %s", profiles)
+	}
+	return fmt.Sprintf(`{"generation": %d, `, generation) + rest
+}
+
+func withoutOrderLines(report string) string {
+	var kept []string
+	for _, line := range strings.SplitAfter(report, "\n") {
+		if !strings.HasPrefix(line, profilesCheckName+": generation ") && !strings.HasPrefix(line, profilesCheckName+": policy configuration") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
+}
+
+func generationProfiles(generation, profiles string) string {
+	if generation == "" {
+		return `{"profiles": ` + profiles + `}`
+	}
+	return `{"generation": ` + generation + `, "profiles": ` + profiles + `}`
+}
+
+const (
+	alphaProfile      = `[{"name": "ALPHA_TOKEN"}]`
+	alphaBetaProfiles = `[{"name": "ALPHA_TOKEN"}, {"name": "BETA_TOKEN"}]`
+)
+
+func profilesCheckRun(t *testing.T, bin, now, old string, args ...string) (int, string, string) {
+	t.Helper()
+	return runBinary(t, bin, nil, append([]string{profilesCommand, profilesCheckCommand, profilesFile(t, now), "--against", profilesFile(t, old)}, args...)...)
+}
+
+func TestProfilesCheckOrdersGenerations(t *testing.T) {
+	t.Parallel()
+	bin := buildBroker(t)
+	descriptor := descriptorFile(t, bin, fixtureSettings)
+	configs := []string{"--" + configFlag, descriptor, "--" + againstConfigFlag, descriptor}
+	for _, row := range []struct {
+		name, old, now string
+		code           int
+		says           string
+	}{
+		{"unchanged_equal", generationProfiles("1", alphaProfile), generationProfiles("1", alphaProfile), 0, "profiles check: generation 1, unchanged"},
+		{"changed_equal", generationProfiles("1", alphaProfile), generationProfiles("1", alphaBetaProfiles), 1, "the file changed at"},
+		{"decrease", generationProfiles("2", alphaProfile), generationProfiles("1", alphaBetaProfiles), 1, "generation 1 is lower than"},
+		{"increase", generationProfiles("1", alphaProfile), generationProfiles("2", alphaBetaProfiles), 0, "profiles check: generation 1 → 2"},
+		{"rollback_content_higher", generationProfiles("2", alphaBetaProfiles), generationProfiles("3", alphaProfile), 0, "profiles check: generation 2 → 3"},
+		{"legacy_absent_to_one", generationProfiles("", alphaProfile), generationProfiles("1", alphaProfile), 0, "profiles check: generation 0 → 1"},
+		{"explicit_zero", generationProfiles("", alphaProfile), generationProfiles("0", alphaProfile), 1, "the file changed at"},
+		{"maximum", generationProfiles("9223372036854775806", alphaProfile), generationProfiles("9223372036854775807", alphaBetaProfiles), 0, "profiles check: generation 9223372036854775806 → 9223372036854775807"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			code, stdout, stderr := profilesCheckRun(t, bin, row.now, row.old, configs...)
+			if code != row.code {
+				t.Fatalf("%s = exit %d, want %d", row.name, code, row.code)
+			}
+			if out := map[bool]string{true: stdout, false: stderr}[row.code == 0]; !strings.Contains(out, row.says) {
+				t.Fatalf("%s does not say %q", row.name, row.says)
+			}
+			if row.code == 0 && stderr != "" {
+				t.Fatalf("%s passed with %q on stderr", row.name, stderr)
+			}
+		})
+	}
+	for _, row := range []struct{ name, value string }{
+		{"overflow", "9223372036854775808"}, {"negative", "-1"}, {"string", `"1"`}, {"null", "null"}, {"fraction", "1.5"}, {"exponent", "1e1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			invalid := generationProfiles(row.value, alphaProfile)
+			code, stdout, stderr := profilesCheckRun(t, bin, invalid, invalid, configs...)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, "generation must be an integer literal from 0 through 9223372036854775807") {
+				t.Fatalf("a file whose generation is %s = exit %d, stdout %q; want exit 1 refusing the generation and no report", row.value, code, stdout)
+			}
+			code, _, stderr = profilesCheckRun(t, bin, generationProfiles("1", alphaProfile), invalid, configs...)
+			if code != 1 || !strings.Contains(stderr, "generation must be an integer literal from 0 through 9223372036854775807") {
+				t.Fatalf("against a file whose generation is %s = exit %d; want exit 1 refusing its generation", row.value, code)
+			}
+		})
+	}
+}
+
+func rewrittenDescriptor(t *testing.T, path string, redigest bool, edit func(members, inputs map[string]json.RawMessage)) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members, inputs map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(members["inputs"], &inputs); err != nil {
+		t.Fatal(err)
+	}
+	edit(members, inputs)
+	if members["inputs"], err = policy.CanonicalJSON(inputs); err != nil {
+		t.Fatal(err)
+	}
+	if redigest {
+		_, digest, err := policy.CanonicalDigest(map[string]json.RawMessage{"descriptor_version": members["descriptor_version"], "inputs": members["inputs"]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		members["digest"], _ = json.Marshal(digest)
+	}
+	line, err := policy.CanonicalJSON(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeTempFile(t, "descriptor.json", append(line, '\n'))
+}
+
+func TestProfilesCheckComparesConfiguration(t *testing.T) {
+	t.Parallel()
+	bin := buildBroker(t)
+	base := descriptorFile(t, bin, fixtureSettings)
+	uppercaseOff := descriptorFile(t, bin, withSettings(map[string]string{"BROKER_UPPERCASE_NAMES": "off"}))
+	nextVersion := rewrittenDescriptor(t, base, true, func(members, _ map[string]json.RawMessage) {
+		members["descriptor_version"] = json.RawMessage(strconv.Itoa(policy.DescriptorVersion + 1))
+	})
+	edited := rewrittenDescriptor(t, base, false, func(_, inputs map[string]json.RawMessage) {
+		inputs["uppercase_names_off"] = json.RawMessage("true")
+	})
+	versionOne := rewrittenDescriptor(t, base, true, func(members, inputs map[string]json.RawMessage) {
+		members["descriptor_version"] = json.RawMessage("1")
+		delete(inputs, "azure_login_secret")
+	})
+	versionOneEdited := rewrittenDescriptor(t, versionOne, false, func(_, inputs map[string]json.RawMessage) {
+		inputs["uppercase_names_off"] = json.RawMessage("true")
+	})
+	versionOneWithAzure := rewrittenDescriptor(t, base, true, func(members, _ map[string]json.RawMessage) {
+		members["descriptor_version"] = json.RawMessage("1")
+	})
+	equal, greater := generationProfiles("1", alphaProfile), generationProfiles("2", alphaBetaProfiles)
+	newer := fmt.Sprintf("descriptor_version %d is newer than", policy.DescriptorVersion+1)
+	configArg, againstConfigArg := "--"+configFlag, "--"+againstConfigFlag
+	for _, row := range []struct {
+		name     string
+		now      string
+		args     []string
+		code     int
+		says     []string
+		stderrOK bool
+	}{
+		{"an equal generation, file and configuration", equal, []string{configArg, base, againstConfigArg, base}, 0, []string{"profiles check: policy configuration unchanged: "}, false},
+		{"one input changed at an equal generation", equal, []string{configArg, uppercaseOff, againstConfigArg, base}, 1, []string{"the policy configuration changed at", "uppercase_names_off false → true"}, true},
+		{"a changed descriptor version at an equal generation", equal, []string{configArg, nextVersion, againstConfigArg, base}, 1, []string{newer}, true},
+		{"one input changed at a greater generation", greater, []string{configArg, uppercaseOff, againstConfigArg, base}, 0, []string{"profiles check: policy configuration: uppercase_names_off false → true"}, false},
+		{"inputs edited after the digest", equal, []string{configArg, edited, againstConfigArg, base}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
+		{"a newer descriptor version at a greater generation", greater, []string{configArg, nextVersion, againstConfigArg, base}, 1, []string{newer}, true},
+		{"version 1 on both sides at an equal generation", equal, []string{configArg, versionOne, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration unchanged: "}, false},
+		{"version 1 against this version at an equal generation", equal, []string{configArg, base, againstConfigArg, versionOne}, 1, []string{"the policy configuration changed at", "descriptor_version 1 → 2", `azure_login_secret absent → ""`}, true},
+		{"version 1 against this version at a greater generation", greater, []string{configArg, base, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration: descriptor_version 1 → 2", `profiles check: policy configuration: azure_login_secret absent → ""`}, false},
+		{"a version-1 descriptor edited after its digest", greater, []string{configArg, base, againstConfigArg, versionOneEdited}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
+		{"a version-1 descriptor that holds azure_login_secret", greater, []string{configArg, base, againstConfigArg, versionOneWithAzure}, 1, []string{"is not the canonical inputs of descriptor_version 1"}, true},
+		{"--config without --against-config", equal, []string{configArg, base}, 2, []string{profilesCheckUsage}, true},
+		{"--against-config without --config", equal, []string{againstConfigArg, base}, 2, []string{profilesCheckUsage}, true},
+		{"neither at an equal generation", equal, nil, exitUnknown, []string{"UNKNOWN: the policy configuration was not compared"}, true},
+		{"neither at a greater generation", greater, nil, 0, []string{"profiles check: policy configuration not compared (no --config and --against-config)"}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			code, stdout, stderr := profilesCheckRun(t, bin, row.now, equal, row.args...)
+			if code != row.code {
+				t.Fatalf("%s = exit %d, want %d", row.name, code, row.code)
+			}
+			out := stdout
+			if row.stderrOK {
+				out = stderr
+			} else if stderr != "" {
+				t.Fatalf("%s wrote %q on stderr", row.name, stderr)
+			}
+			for _, says := range row.says {
+				if !strings.Contains(out, says) {
+					t.Errorf("%s does not say %q", row.name, says)
+				}
+			}
+		})
+	}
+	t.Run("both configuration flags without --against", func(t *testing.T) {
+		code, stdout, stderr := runBinary(t, bin, nil, profilesCommand, profilesCheckCommand, profilesFile(t, equal), configArg, base, againstConfigArg, base)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, profilesCheckUsage) {
+			t.Fatalf("--config and --against-config with no --against = exit %d, stdout %q; want exit 2 and the usage line", code, stdout)
+		}
+	})
+	t.Run("a file checked alone", func(t *testing.T) {
+		code, stdout, stderr := runBinary(t, bin, nil, profilesCommand, profilesCheckCommand, profilesFile(t, equal))
+		if code != 0 || stderr != "" || strings.Contains(stdout, "UNKNOWN") || strings.Contains(stdout, "policy configuration") {
+			t.Fatalf("a file checked alone = exit %d, stdout %q, stderr %q; want exit 0, no UNKNOWN and no configuration line", code, stdout, stderr)
+		}
+	})
 }

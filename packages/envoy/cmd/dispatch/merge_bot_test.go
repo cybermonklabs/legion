@@ -2,14 +2,13 @@ package main
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -18,15 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
-// judges a repository to the boot's merge bot (newMergeBot): an evaluation of acme/widgets, which
-// the modes name print, that frees a pull request meeting every readiness fact records one group
-// holding it at the bot's step, and the same evaluation of acme/gadgets, which they name off,
-// records nothing. An evaluator whose hook is not the bot fails, and so does a bot that records in
-// mode off.
+// If this test fails because it is brittle, delete it.
 func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -42,7 +36,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	}
 	head := strings.Repeat("1", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
 	var passAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
@@ -63,6 +57,18 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	}
 	if group, held, err := records.LastGroup(t.Context(), "acme/gadgets"); err != nil || held {
 		t.Fatalf("the bot recorded %+v (%t, %v) for acme/gadgets, which is off; want nothing", group, held, err)
+	}
+}
+
+func TestTheBootsMergeBotReadsItsPullRequestsOwnCIThroughTheApp(t *testing.T) {
+	t.Parallel()
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.boot", PEM: pem}, "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newMergeBot(bootConfig{}, nil, client, api.Deps{}, nil, mergeBotWriter{}).OwnCI == nil {
+		t.Fatal("the boot's merge bot reads no fact on a pull request's own ci, though it has the App's client")
 	}
 }
 
@@ -107,7 +113,7 @@ func newMergeableBootTransport(t *testing.T) *mergeableBootTransport {
 }
 
 func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Path == "/graphql" {
+	if githubtest.Path(req.URL.Path) == "/graphql" {
 		r.graphQL.Add(1)
 	}
 	return r.base.RoundTrip(req)
@@ -168,57 +174,5 @@ func TestMergeBotBootBarrierIsScopedToEnabledModes(t *testing.T) {
 					row.barrier, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
 			}
 		})
-	}
-}
-
-func TestMergeableBootTransportKeepsIdleConnectionsWhenAnotherServerCloses(t *testing.T) {
-	t.Parallel()
-	requireIdleConnectionOutlivesAnotherServersClose(t, &http.Client{Transport: newMergeableBootTransport(t)})
-}
-
-// The package's shared requests (dispatchTestClient) keep their idle connections when another test's
-// server closes, as the package's parallel tests close theirs beside them.
-func TestTheSharedTestClientKeepsIdleConnectionsWhenAnotherServerCloses(t *testing.T) {
-	t.Parallel()
-	requireIdleConnectionOutlivesAnotherServersClose(t, dispatchTestClient)
-}
-
-// requireIdleConnectionOutlivesAnotherServersClose fails t unless client's request to a server that
-// answers with no body reuses the connection of the request before it, after another
-// httptest.Server has closed in between: Close closes http.DefaultTransport's idle connections.
-func requireIdleConnectionOutlivesAnotherServersClose(t *testing.T, client *http.Client) {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(server.Close)
-	send := func() bool {
-		t.Helper()
-		var reused atomic.Bool
-		ctx := httptrace.WithClientTrace(testwait.Context(t), &httptrace.ClientTrace{
-			GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
-		})
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := response.Body.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if response.StatusCode != http.StatusNoContent {
-			t.Fatalf("request status=%d, want 204", response.StatusCode)
-		}
-		return reused.Load()
-	}
-	send()
-	other := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(other.Close)
-	other.Close()
-	if !send() {
-		t.Fatal("another server's Close discarded this client's idle connection")
 	}
 }

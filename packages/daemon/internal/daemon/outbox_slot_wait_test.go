@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// agentClaimToken is the claim token of agent on issue of the rig's project, legion.
 func agentClaimToken(t *testing.T, issue string, agent claim.Agent) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, agent)
@@ -27,12 +26,6 @@ func agentClaimToken(t *testing.T, issue string, agent claim.Agent) claim.Token 
 	return token
 }
 
-// The start of a second agent of one role, `…-implementer-2` on step 3 of `implementer reviewer
-// implementer`, waits on its row where the issue's pod lacks the slot of that agent's name, though
-// the pod holds the role implementer: a launch would go into a pod with no slot of that name, and
-// no start ends another agent's process to make room. It makes no claim, the runtime is asked for
-// nothing, and the agent `…-implementer`, whose slot the pod holds, runs on. Once the pod holds the
-// slot (its update round replaced it), the same row creates the claim and spawns it.
 func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 	t.Parallel()
 	lacks := map[claim.Role]string{"implementer-2": "pod-1"}
@@ -58,7 +51,7 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 	if _, found := sup.Machine(second); found {
 		t.Errorf("the start made the claim %s, want none while it waits", second)
 	}
-	if spawns, resumes, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Resume"), rt.CallsOf("Suspend"); len(spawns) != 1 || len(resumes)+len(suspends) > 0 {
+	if spawns, resumes, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Resume"), rt.CallsOf("Stop"); len(spawns) != 1 || len(resumes)+len(suspends) > 0 {
 		t.Errorf("the runtime was asked %d spawns, %d resumes and %d suspends, want the implementer's one spawn alone", len(spawns), len(resumes), len(suspends))
 	}
 	if _, found := sup.Machine(implementer); !found {
@@ -79,14 +72,6 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 	})
 }
 
-// A supervise row that names a claim of the row's own issue but of another project than the
-// daemon's is refused by the executor before it looks up a machine or admits a claim: the record's
-// decode cannot know the daemon's project, so it passes such a claim, and supervise's one read of
-// the claim (claim.ResolveSlot) checks it against the daemon's own and refuses it
-// before any path acts. The fault is one per case: a start would make a claim under the daemon's
-// project with the foreign token; a left-tree suspend would read a machine in stopInLeftTree; and a
-// tree_close of the issue's own lingering tree would let reservedTreeClose reserve the tree's
-// cleanup, where supervise reads the claim before reservedTreeClose reserves it.
 func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -95,7 +80,7 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 		linger bool
 	}{
 		{name: "a start", row: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: "Build it."}},
-		{name: "a left-tree suspend", row: record.SuperviseRequest{Op: "suspend", Role: claim.RoleImplementer, Tree: "LEGION-777", Reason: "left tree"}},
+		{name: "a left-tree suspend", row: record.SuperviseRequest{Op: "end_session", Role: claim.RoleImplementer, Tree: "LEGION-777", Reason: "left tree"}},
 		{name: "a tree_close of its own lingering tree", row: record.SuperviseRequest{Op: "tree_close", Role: claim.RoleImplementer, Linger: 1}, linger: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,7 +106,7 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 			if _, found := sup.Machine(foreign); found {
 				t.Errorf("%s made the claim %s, want none", tc.name, foreign)
 			}
-			if spawns, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Suspend"); len(spawns) > 0 || len(suspends) > 0 {
+			if spawns, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Stop"); len(spawns) > 0 || len(suspends) > 0 {
 				t.Errorf("the runtime was asked %d spawns and %d suspends, want none", len(spawns), len(suspends))
 			}
 			if tc.linger {

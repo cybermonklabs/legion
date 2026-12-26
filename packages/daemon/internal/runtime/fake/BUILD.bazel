@@ -18,13 +18,13 @@ go_library(
 
 go_test(
     name = "fake_test",
-    srcs = ["fake_test.go"],
-    deadline = 900,  # keep
+    size = "small",
+    timeout = "short",
+    srcs = ["probe_stopped_test.go"],
     embed = [":fake"],
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",
-        "//packages/daemon/internal/shimwire",
     ],
 )

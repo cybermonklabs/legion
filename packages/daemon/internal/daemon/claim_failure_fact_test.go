@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// claimFailures is a workflow handler that keeps every failure fact applied through it, so a test
-// reads the fact the daemon built rather than the notice the engine writes from it.
 type claimFailures struct {
 	mu   sync.Mutex
 	seen []intake.ClaimFailed
@@ -37,18 +35,7 @@ func (h *claimFailures) applied() []intake.ClaimFailed {
 	return append([]intake.ClaimFailed(nil), h.seen...)
 }
 
-// A notice of a failed claim can only name what the fact carries, and the workflow engine holds
-// neither the claim nor the deployment's limits: it reads both off the fact alone. So the fact a
-// real machine's failure applies must carry the cause the site that failed the claim chose, the
-// four counters that failure left on it and the three limits those counters run out against, not
-// the sentence alone.
-//
-// The failure here is a real one: an agent that registers on a plugin contract this daemon does
-// not speak is relaunched onto the current plugin, and the relaunches run out (supervise's
-// staleRegistration), which fails the claim under stale_plugin with its launch failures at the
-// limit. The hook the fact travels is the daemon's own, as the boot's attach wires it
-// (claimDurableState, applyTerminal), limits included.
-func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
+func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
@@ -65,8 +52,8 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +61,6 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
-	// The first stale registration is relaunched uncharged, the second charges one launch
-	// failure, and the third reaches the limit of two and fails the claim. Each is refused, which
-	// is what the agent is told and no part of what the daemon applies.
 	for range 3 {
 		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: machine.Claim().Generation,
 			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1}); err == nil {
@@ -100,5 +84,56 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 	})
 	if len(applied) != 1 || applied[0] != want {
 		t.Fatalf("the workflow was told %+v, want exactly %+v: the cause, the counters the failure left and the limits they ran out against travel with the sentence", applied, want)
+	}
+}
+
+func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	ctx := context.Background()
+	limits := supervise.Limits{LaunchFailures: 2, PromptFailures: 3, PromptRetires: 2}
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.PluginRelaunchable = true
+	sup.deps.Limits = limits
+	facts := &claimFailures{}
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), handlers: []intake.Handler{facts}, log: quietLogger()}
+	w.attach(&supervision{supervisor: sup, log: quietLogger()})
+
+	const issue = "LEGION-208"
+	planner, err := claim.NewToken("legion", issue, claim.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RolePlanner, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+		t.Fatalf("spawn the planner: %v", err)
+	}
+	for range 3 {
+		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: machine.Claim().Generation,
+			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1}); err == nil {
+			t.Fatal("a registration on a contract this daemon does not speak was taken, want it refused")
+		}
+	}
+	if state := machine.Claim().State; state != supervise.StateFailed {
+		t.Fatalf("the planner is %s after its launches failed to the limit, want %s: the case proves nothing", state, supervise.StateFailed)
+	}
+	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool { return len(facts.applied()) > 0 })
+
+	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: planner}); err != nil {
+		t.Fatalf("the workflow's retry of the failed planner: %v", err)
+	}
+	if wake := machine.WaitingWake(); wake == nil || wake.Kind != supervise.WakeLaunchHeld {
+		t.Fatalf("the retried planner waits on %+v, want its launch held for its failed launches (%s)", wake, supervise.WakeLaunchHeld)
+	}
+	if state := machine.Claim().State; state == supervise.StateFailed {
+		t.Fatalf("the held planner is %s, want it waiting to launch: the hold fails nothing", state)
+	}
+	if got := facts.applied(); len(got) != 1 {
+		t.Fatalf("the workflow was told %d failures of the planner, want one: the hold at the bound tells no one more", len(got))
 	}
 }

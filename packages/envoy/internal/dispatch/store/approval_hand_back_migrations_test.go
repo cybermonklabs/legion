@@ -2,42 +2,32 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// waitForQueuedLock waits until some session is queued, not yet granted, for mode on relation: a
-// migration the test started, which the test then holds up or races. Its one bound is the test
-// binary's deadline less testwait's margin (testwait.Until).
-func waitForQueuedLock(t *testing.T, store *Store, relation, mode string) {
+func waitForQueuedLock(t *testing.T, store *Store, relation, mode string) uint32 {
 	t.Helper()
 	ctx := context.Background()
-	testwait.Until(t, fmt.Sprintf("a session to queue for %s's %s", relation, mode), func() (bool, bool) {
-		var waiting bool
+	return testwait.Until(t, fmt.Sprintf("the runner's backend to queue for %s's %s", relation, mode), func() (uint32, bool) {
+		var pid int32
 		if err := store.Pool.QueryRow(ctx, `
-			select exists(select 1 from pg_locks where relation = $1::regclass and mode = $2 and not granted
-				and database = (select oid from pg_database where datname = current_database()))
-		`, relation, mode).Scan(&waiting); err != nil {
+			select coalesce((select pid from pg_locks where relation = $2::regclass and mode = $3 and not granted
+				and database = (select oid from pg_database where datname = current_database())
+				and pid in (`+runnerBackend+`) limit 1), 0)
+		`, migrationLockKey, relation, mode).Scan(&pid); err != nil {
 			t.Fatalf("read pg_locks: %v", err)
 		}
-		return waiting, waiting
+		return uint32(pid), pid != 0
 	})
 }
 
-// 0064 backfills the version every existing approval request was shown to, then keeps an older
-// binary's approval insert valid by adding requested_version from version before the check runs. A
-// moved request may advance version while preserving this value, which is how ask reads distinguish
-// a human-ready request from one an agent still owns. Its handed_back_reply_id starts null on every
-// row and names a reply in the comments table (0066's key, validated), on an approval ask only.
-// From 0065 a comment that names no created_at is stamped when its insert runs, so two comments
-// one transaction inserts are ordered as they were written.
 func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -84,7 +74,6 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 	if requestedVersion == nil || *requestedVersion != 8 {
 		t.Fatalf("older requested_version = %v, want 8", requestedVersion)
 	}
-	var refusal *pgconn.PgError
 	for _, requested := range []string{"0", "8.5", `"8"`, "9", "10000000000"} {
 		_, err := store.Pool.Exec(ctx, `
 			insert into asks (issue_key, author, question, options, kind, approval)
@@ -98,7 +87,8 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 				)
 			)
 		`, requested)
-		if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "asks_approval_kind_check" {
+		state := ReadSQLState(err)
+		if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "asks_approval_kind_check" {
 			t.Fatalf("requested_version %s error = %v, want asks_approval_kind_check", requested, err)
 		}
 	}
@@ -133,18 +123,17 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 	}{
 		{"a question ask", `insert into asks (issue_key, author, question, handed_back_reply_id)
 			values ('CORE-1', '{"kind":"session","id":"s"}', 'Which?', '` + replyID + `')`,
-			"23514", "asks_handed_back_reply_approval"},
+			pgerrcode.CheckViolation, "asks_handed_back_reply_approval"},
 		{"a reply that does not exist", `update asks set handed_back_reply_id = gen_random_uuid()
 			where question = 'Approve spec.md (version 7)?'`,
-			"23503", "asks_handed_back_reply_id_fkey"},
+			pgerrcode.ForeignKeyViolation, "asks_handed_back_reply_id_fkey"},
 	} {
 		_, err := store.Pool.Exec(ctx, refused.sql)
-		if !errors.As(err, &refusal) || refusal.Code != refused.code || refusal.ConstraintName != refused.constraint {
+		state := ReadSQLState(err)
+		if !state.Is(refused.code) || state.PgError().ConstraintName != refused.constraint {
 			t.Fatalf("handed_back_reply_id on %s: error = %v, want %s", refused.name, err, refused.constraint)
 		}
 	}
-	// Two comments one transaction inserts with no created_at: the default stamps each when it is
-	// inserted, where now() gave both the transaction's start.
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -164,16 +153,8 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 	}
 }
 
-// 0066 bounds its own lock wait below deadlock_timeout. A comment write that goes on to write asks
-// while 0066 waits for comments closes a cycle with it, and 0066 gives up first, applying nothing,
-// before Postgres's deadlock check runs on either side: the write commits, and the runner's next
-// attempt applies 0066. Under the runner's five-second bound that cycle aborts one side with 40P01.
-//
-// The store runs under production's Timeout on a fake clock: 0066 sets its own 500 ms, and the
-// runner's pause before its next attempt runs on the store's clock, which the test moves past once
-// the runner has armed it (movePastThePause) and the write has committed.
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when 0066 gives up its first attempt.
 func TestMigrate0066GivesUpBeforeACommentWriteThatWritesAsksDeadlocks(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when 0066 gives up its first attempt.
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 65)
 	fake := underLocking(store, 0)
@@ -204,12 +185,6 @@ func TestMigrate0066GivesUpBeforeACommentWriteThatWritesAsksDeadlocks(t *testing
 	`, askID); err != nil {
 		t.Fatalf("insert the reply: %v", err)
 	}
-	// The runner is given the set up to 0066, the migration under test, and not the whole
-	// set: this database is seeded at 0065, older than `people`, so the backfill at the end
-	// of the set (20261111210103) would refuse CORE, whose default assignee nothing here can
-	// name. It is the runner's own path either way (Store.Migrate is migrate over every
-	// embedded file), so the lock timeout, the retry and the log line it is read for are the
-	// same.
 	through0066 := migrationsThrough(t, 66)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, through0066) }()

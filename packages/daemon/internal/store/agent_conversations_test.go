@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +22,6 @@ func testerConversation(session string, started time.Time) AgentConversation {
 	}
 }
 
-// sameConversation compares two rows field by field, with the times compared as instants.
 func sameConversation(t *testing.T, got, want AgentConversation) {
 	t.Helper()
 	if !got.StartedAt.Equal(want.StartedAt) || !got.RecordedAt.Equal(want.RecordedAt) {
@@ -32,16 +33,13 @@ func sameConversation(t *testing.T, got, want AgentConversation) {
 	}
 }
 
-// A registration records its conversation; the session registering again rewrites where it lives
-// and keeps the first registration's start; a close that forgets the claim's session and a
-// suspension that keeps it leave the row as it was.
 func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := migratedStore(t)
 	c := tmuxClaim(testerToken)
 	c.Role, c.Session = claim.RoleTester, "ses-tester"
-	if err := s.PutClaim(ctx, c); err != nil {
+	if _, err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	first := testerConversation("ses-tester", at(1))
@@ -63,17 +61,17 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	}
 	sameConversation(t, got, want)
 
-	suspended := c
-	suspended.State, suspended.SuspendedBy, suspended.Locator = supervise.StateSuspended, supervise.SuspendedByDaemon, nil
-	closed := suspended
-	closed.State, closed.SuspendedBy, closed.Session, closed.SessionFile = supervise.StateRetired, "", "", ""
-	for _, put := range []supervise.Claim{suspended, closed} {
-		if err := s.PutClaim(ctx, put); err != nil {
+	ended := c
+	ended.State, ended.Locator = supervise.StateQueued, nil
+	fresh := ended
+	fresh.Session, fresh.SessionFile = "", ""
+	for _, put := range []supervise.Claim{ended, fresh} {
+		if _, err := s.PutClaim(ctx, put); err != nil {
 			t.Fatal(err)
 		}
 		got, ok, err := s.AgentConversation(ctx, "ses-tester")
 		if err != nil || !ok {
-			t.Fatalf("AgentConversation after the claim went %s = %t, %v; want the row kept", put.State, ok, err)
+			t.Fatalf("AgentConversation after the claim went %s with session %q = %t, %v; want the row kept", put.State, put.Session, ok, err)
 		}
 		sameConversation(t, got, want)
 	}
@@ -82,9 +80,6 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	}
 }
 
-// A scan records a session no row holds and never rewrites one: a registered row stays as the
-// registration wrote it, and a scanned one as the first scan did. A registration of a scanned
-// session makes it a registered one, started at the registration.
 func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -95,8 +90,8 @@ func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 	}
 	scanOfRegistered := testerConversation("ses-registered", at(2))
 	scanOfRegistered.Location = "/elsewhere.jsonl"
-	if recorded, err := s.ScanConversation(ctx, scanOfRegistered); err != nil || recorded {
-		t.Fatalf("a scan of a registered session = %t, %v; want nothing recorded", recorded, err)
+	if recorded, err := s.ScanConversations(ctx, []AgentConversation{scanOfRegistered}); err != nil || recorded != 0 {
+		t.Fatalf("a scan of a registered session recorded %d, %v; want nothing recorded", recorded, err)
 	}
 	registered.Source = ConversationRegistered
 	got, ok, err := s.AgentConversation(ctx, "ses-registered")
@@ -106,11 +101,11 @@ func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 	sameConversation(t, got, registered)
 
 	scanned := testerConversation("ses-scanned", at(3))
-	if recorded, err := s.ScanConversation(ctx, scanned); err != nil || !recorded {
-		t.Fatalf("a scan of an unrecorded session = %t, %v; want it recorded", recorded, err)
+	if recorded, err := s.ScanConversations(ctx, []AgentConversation{scanned, testerConversation("ses-scanned", at(6))}); err != nil || recorded != 1 {
+		t.Fatalf("a scan of an unrecorded session, twice in one scan, recorded %d, %v; want the first recorded", recorded, err)
 	}
-	if recorded, err := s.ScanConversation(ctx, testerConversation("ses-scanned", at(4))); err != nil || recorded {
-		t.Fatalf("a second scan = %t, %v; want nothing recorded", recorded, err)
+	if recorded, err := s.ScanConversations(ctx, []AgentConversation{testerConversation("ses-scanned", at(4))}); err != nil || recorded != 0 {
+		t.Fatalf("a second scan recorded %d, %v; want nothing recorded", recorded, err)
 	}
 	scanned.Source = ConversationScanned
 	got, ok, err = s.AgentConversation(ctx, "ses-scanned")
@@ -131,10 +126,6 @@ func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 	sameConversation(t, got, resumed)
 }
 
-// A role's conversations read newest first, every registered one before every scanned one, so a
-// conversation found by its title never reads as the role's newest over a registered one; another
-// role's and another project's are not among them, and the project's whole list reads oldest
-// first.
 func TestRoleConversationsAreNewestFirstWithRegisteredBeforeScanned(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -144,10 +135,8 @@ func TestRoleConversationsAreNewestFirstWithRegisteredBeforeScanned(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	for _, c := range []AgentConversation{testerConversation("old-scanned", at(0)), testerConversation("late-scanned", at(7))} {
-		if _, err := s.ScanConversation(ctx, c); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := s.ScanConversations(ctx, []AgentConversation{testerConversation("old-scanned", at(0)), testerConversation("late-scanned", at(7))}); err != nil {
+		t.Fatal(err)
 	}
 	other := testerConversation("reviewer", at(9))
 	other.Role, other.Token = claim.RoleReviewer, "legion-legion-legion-209-reviewer"
@@ -172,6 +161,33 @@ func TestRoleConversationsAreNewestFirstWithRegisteredBeforeScanned(t *testing.T
 	}
 	if got, want := sessionsOf(all), []string{"old-scanned", "old-registered", "new-registered", "late-scanned", "reviewer"}; !slices.Equal(got, want) {
 		t.Errorf("AgentConversations = %v, want %v", got, want)
+	}
+}
+
+func TestAScanOfAProjectOfProductionSizeIsOneStatement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedStore(t)
+	cs := make([]AgentConversation, 0, productionClaims+productionClaims/2)
+	for n := range cap(cs) {
+		cs = append(cs, testerConversation(fmt.Sprintf("ses-%05d", n), at(n%60)))
+	}
+	sent := &sentStatements{}
+	recorded, err := statementTracedStore(t, s, sent).ScanConversations(ctx, cs)
+	if err != nil || recorded != len(cs) {
+		t.Fatalf("the scan recorded %d of %d conversations, %v; want every one", recorded, len(cs), err)
+	}
+	var inserts, transaction []string
+	for _, statement := range sent.statements() {
+		if strings.Contains(statement, "insert into agent_conversations") {
+			inserts = append(inserts, statement)
+		} else {
+			transaction = append(transaction, statement)
+		}
+	}
+	t.Logf("the scan's transaction sent %q besides its inserts", transaction)
+	if len(inserts) != 1 || len(transaction) > 3 {
+		t.Fatalf("the scan of %d conversations sent %d inserts and %d other statements %q; want one insert in one transaction", len(cs), len(inserts), len(transaction), transaction)
 	}
 }
 

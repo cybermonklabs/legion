@@ -13,7 +13,7 @@
 // tool call, an error answer) is not driven here, and its schemas stay lazy.
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { SessionAnswer } from "@legion/contracts";
+import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import { builtByImporting, usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
@@ -64,26 +64,9 @@ describe("envoy OMP extension", () => {
       process.env.ENVOY_SESSION_ROLE = ROLE;
       process.env.ENVOY_SESSION_ROLE_SESSION = SESSION;
       const earlier = Date.now() - 60_000;
-      const answer: SessionAnswer = {
-        kind: "answer",
-        relation: "answered_your_ask",
-        id: "ask_1",
-        at: new Date(earlier).toISOString(),
-        author: { kind: "user", id: "alice" },
-        text: "Go the second way.",
-        ask: { id: "ask_1", question: "Which way?" },
-        owner: { issue: { key: "CORE-1", title: "The work" } },
-        ref: "dispatch://CORE-1/ask/ask_1",
-        href: "/issues/CORE-1#ask-ask_1",
-      };
-      const requests: string[] = [];
       let claims = 0;
       globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
-        requests.push(`${init?.method ?? "GET"} ${url.host}${url.pathname}`);
-        if (url.host === "dispatch.test" && url.pathname === `/api/v1/agents/${SESSION}/answers`) {
-          return response({ session_id: SESSION, since: answer.at, total: 1, items: [answer] });
-        }
         if (url.pathname === "/v1/roles/set") {
           claims += 1;
           return claimGranted(SESSION, ROLE);
@@ -170,8 +153,7 @@ describe("envoy OMP extension", () => {
           await emit("agent_end", { messages: [prompt, reply] });
           await settle();
 
-          expect(requests).toContain(`GET dispatch.test/api/v1/agents/${SESSION}/answers`);
-          expect(JSON.stringify(requested)).toContain("Go the second way.");
+          expect(JSON.stringify(requested)).toContain(DISPATCH_FIRST_MARKER);
         } finally {
           await shutdown();
         }

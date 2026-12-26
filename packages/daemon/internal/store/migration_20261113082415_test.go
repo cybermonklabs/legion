@@ -11,16 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// endedWorkVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const endedWorkVersion = 20261113082415
 
-// What a relaunch ended is recorded on the claim's own row (supervise.Claim.EndedWork), because the
-// prompt that tells the next process can be a relaunch, a wake and a daemon restart away. The round
-// trip is the column through putClaim and scanClaim; the read the machine records the background
-// work from is the activity report of the launch it lets go, and of no other (ClaimActivity); and
-// the migration is read back under both: every row the table already holds takes null.
-// A death's kind round-trips with the record (EndedWork.Death): the out-of-memory note reads it.
 func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 	t.Parallel()
 	t.Run("the record round-trips with the claim, and its absence is null", func(t *testing.T) {
@@ -33,22 +25,20 @@ func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 			Death: runtime.DeathMemoryLimit, Generation: 3, Turn: true, TaskTurn: true, Background: true,
 			Kinds: []string{"subagent", "async-job"}, Reported: true,
 		}
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the claim with its record: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 
-		// A record whose process left no report says so, and one that has been told says that.
 		want.EndedWork.Background, want.EndedWork.Kinds, want.EndedWork.Reported = false, nil, false
 		want.EndedWork.Told = true
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the claim with its told record: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 
-		// A claim that records none writes null, not an empty record.
 		want.EndedWork = supervise.EndedWork{}
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the claim with no record: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
@@ -62,13 +52,6 @@ func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 		}
 	})
 
-	// Each judgement of a launch's end types its record (supervise.EndedWork's FromOutside, Died,
-	// Displaced and Outlived, with SentAgain, the task a running read sends again, TookBack, the
-	// id the take-back of a death whose record joined an earlier launch's gave the task, and
-	// Earlier, that earlier launch's record, still untold, which a running read puts back), and
-	// the judgement a later report or a restarted daemon routes by is that type: so the cause the
-	// role is told and the type the launch was judged under go into the column with the rest of
-	// the record and come back from it as they went in.
 	const memory = "the pod's roles container, which runs every role of this issue, was killed because it used " +
 		`more than its 8 GiB memory limit. The runtime's detail: "gone: OOMKilled"`
 	for _, row := range []struct {
@@ -96,7 +79,7 @@ func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 			store := migratedStore(t)
 			want := tmuxClaim("legion-LEGION-209-implementer")
 			want.EndedWork = row.ended
-			if err := store.PutClaim(ctx, want); err != nil {
+			if _, err := store.PutClaim(ctx, want); err != nil {
 				t.Fatalf("put the claim with its record: %v", err)
 			}
 			got := onlyClaim(t, store)
@@ -116,7 +99,7 @@ func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 		ctx := context.Background()
 		store := migratedStore(t)
 		c := tmuxClaim("legion-LEGION-210-implementer")
-		if err := store.PutClaim(ctx, c); err != nil {
+		if _, err := store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put claim: %v", err)
 		}
 		if report, held, err := store.ClaimActivity(ctx, c.Token, c.Generation); err != nil || held {
@@ -138,11 +121,9 @@ func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 			t.Fatalf("an earlier launch reads %+v, %t, %v; want no report: the row's report is its own launch's", report, held, err)
 		}
 
-		// The launch that replaces the process moves the generation and clears the report, so
-		// neither launch reads one any more.
 		c.Generation++
 		c.State = supervise.StateLaunching
-		if err := store.PutClaim(ctx, c); err != nil {
+		if _, err := store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("record the launch: %v", err)
 		}
 		for _, generation := range []uint64{c.Generation - 1, c.Generation} {

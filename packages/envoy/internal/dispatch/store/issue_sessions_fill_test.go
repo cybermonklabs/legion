@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -59,7 +60,8 @@ func RequireSameIssueSessionsForTest(t *testing.T, what string, got, want map[Is
 
 // FakeClockForTest gives s a clocktest.Fake as the clock of the store's own timers (Store.clk,
 // s.locking.Clock), the fill's retry pause among them, and returns it: it moves only where the
-// test moves it. s must have migrated already, since the runner's pauses would run on it too.
+// test moves it. Where s has not migrated yet, the runner's pauses for the migration key run on the
+// fake too, as TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld means them to.
 func FakeClockForTest(s *Store) *clocktest.Fake {
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	s.locking.Clock = fake
@@ -86,14 +88,11 @@ func FillRetryPauseForTest(fake *clocktest.Fake, move bool) bool {
 	return armed
 }
 
-// readIssueSessions reads every row of issue_sessions into a map keyed by (issue_key, session_id).
 func readIssueSessions(t *testing.T, ctx context.Context, s *Store) map[issueSessionKey]time.Time {
 	t.Helper()
 	return readPairs(t, ctx, s, `select issue_key, session_id, first_at from issue_sessions`)
 }
 
-// readMainIssueSessions reads main's group-by answer directly from events under legion's
-// `sessionWrote` predicate (legion.sessionWrote).
 func readMainIssueSessions(t *testing.T, ctx context.Context, s *Store) map[issueSessionKey]time.Time {
 	t.Helper()
 	return readPairs(t, ctx, s, `
@@ -104,8 +103,6 @@ func readMainIssueSessions(t *testing.T, ctx context.Context, s *Store) map[issu
 	`)
 }
 
-// readPairs reads the (issue_key, session_id, first_at) rows query answers into a map keyed by
-// (issue_key, session_id).
 func readPairs(t *testing.T, ctx context.Context, s *Store, query string) map[issueSessionKey]time.Time {
 	t.Helper()
 	rows, err := s.Pool.Query(ctx, query)
@@ -135,8 +132,6 @@ func requireSameIssueSessions(t *testing.T, what string, got, want map[issueSess
 	}
 }
 
-// sameIssueSessions reports whether got and want hold the exact same (issue_key, session_id)
-// pairs and first_at instants, and describes the first difference when they do not.
 func sameIssueSessions(got, want map[issueSessionKey]time.Time) (bool, string) {
 	if len(got) != len(want) {
 		return false, fmt.Sprintf("got %d pairs %v, want %d pairs %v", len(got), got, len(want), want)
@@ -155,40 +150,6 @@ func sameIssueSessions(got, want map[issueSessionKey]time.Time) (bool, string) {
 
 func SameIssueSessionsForTest(got, want map[IssueSessionKey]time.Time) (bool, string) {
 	return sameIssueSessions(got, want)
-}
-
-// waitingBehindHolderQuery matches storetest.WaitForLockWaiters's recursive CTE (storetest cannot
-// be imported from package store without cycling).
-const waitingBehindHolderQuery = `
-	with recursive waiting(pid) as (
-		select pid from pg_locks
-		where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-		union
-		select blocked.pid from pg_locks blocked, waiting
-		where not blocked.granted and waiting.pid = any(pg_blocking_pids(blocked.pid))
-	)
-`
-
-func waitForLockWaiters(t *testing.T, holder pgx.Tx, want int) int {
-	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%d backends to queue behind the held lock (the count last read)", want), func() (int, bool) {
-		var count int
-		if err := holder.QueryRow(context.Background(), waitingBehindHolderQuery+`select count(*) from waiting`).Scan(&count); err != nil {
-			t.Fatalf("inspect database locks: %v", err)
-		}
-		return count, count >= want
-	})
-}
-
-func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("backend %d to queue behind the held lock", pid), func() (bool, bool) {
-		var queued bool
-		if err := holder.QueryRow(context.Background(), waitingBehindHolderQuery+`select exists (select 1 from waiting where pid = $1)`, pid).Scan(&queued); err != nil {
-			t.Fatalf("inspect database locks for pid %d: %v", pid, err)
-		}
-		return queued, queued
-	})
 }
 
 // TestTheFillResumesAndFinishesOnce seeds pre-trigger events on a database migrated through the
@@ -216,12 +177,6 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 	base := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
 	at := func(mins int) time.Time { return base.Add(time.Duration(mins) * time.Minute) }
 
-	// Seed pre-trigger events spanning several issues and batches (at batch size 3):
-	//   - FILL-1 seq 1..4: batch 1 takes (FILL-1, 1..3); (FILL-1, 4) falls in batch 2 and carries an
-	//     earlier created_at for ses_a than seq 1, exercising the upsert guard across batches.
-	//   - FILL-2 seq 1..3: all non-session events, so a batch that writes 0 rows still advances.
-	//   - FILL-3 seq 1..3: session with empty id '', session with missing id (ignored), normal session.
-	//   - One project event with null issue_key (ignored by the fill).
 	type seedEvent struct {
 		issueKey   *string
 		projectKey *string
@@ -256,7 +211,6 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 		t.Fatalf("migrate to head: %v", err)
 	}
 
-	// Before the fill, issue_sessions is empty and issue_sessions_fill holds one unstarted row.
 	if got := readIssueSessions(t, ctx, database); len(got) != 0 {
 		t.Fatalf("issue_sessions before fill = %v, want empty", got)
 	}
@@ -271,7 +225,6 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 
 	database.IssueSessionsFillRows = 3
 
-	// Stop after the first batch by running one batch directly and observing the persisted cursor.
 	firstRows, firstFinished, _, err := database.fillIssueSessionsBatch(ctx, database.IssueSessionsFillRows)
 	if err != nil {
 		t.Fatalf("first fill batch: %v", err)
@@ -293,13 +246,10 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 		t.Fatalf("after batch 1, (FILL-1, ses_a) first_at = %s, want %s before batch 2 lowers it", got, at(30))
 	}
 
-	// Resume from the persisted cursor and finish the fill.
 	resumedRows, err := database.FillIssueSessions(ctx)
 	if err != nil {
 		t.Fatalf("resume FillIssueSessions: %v", err)
 	}
-	// Batch 2 lowers (FILL-1, ses_a) to at(15) (1 row), batch 3 reads FILL-2/FILL-3 (1 row: ses '' on FILL-3),
-	// batch 4 reads remaining FILL-3 (1 row: ses_c on FILL-3) -> 3 rows written after batch 1.
 	if resumedRows != 3 {
 		t.Fatalf("resumed FillIssueSessions wrote %d rows, want 3", resumedRows)
 	}
@@ -318,7 +268,6 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 	}
 	requireSameIssueSessions(t, "issue_sessions after resumed fill", readIssueSessions(t, ctx, database), want)
 
-	// A second run finds no progress row and writes nothing.
 	again, err := database.FillIssueSessions(ctx)
 	if err != nil {
 		t.Fatalf("second FillIssueSessions: %v", err)
@@ -334,13 +283,14 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 // transaction holds issue_sessions in ACCESS EXCLUSIVE mode, because it reads the committed
 // absence of the progress row before it locks anything.
 //
-// The call runs on a goroutine of its own, on a store whose own timers run on a fake clock that
-// nothing moves, and the test waits (testwait.Until) for the first of three facts: the call
-// returned; the fill armed its retry pause, which it does only once a batch's nowait lock failed
-// with 55P03 behind the helper (FillRetryPauseForTest); or a backend of the store waits on the
-// helper's backend (pg_blocking_pids), as a fill that took a table lock without nowait would. The
-// ended database must have returned (0, nil) with no pause armed and no backend waiting on the
-// helper; a fill that took either lock path fails the test naming it. No verdict reads a clock.
+// The call runs on a goroutine of its own, on a connection of its own (singleConnection) of a store
+// whose own timers run on a fake clock that nothing moves, and the test waits (testwait.Until) for
+// the first of three facts: the call returned; the fill armed its retry pause, which it does only
+// once a batch's nowait lock failed with 55P03 behind the helper (FillRetryPauseForTest); or the
+// fill's backend waits on the helper's backend (pg_blocking_pids), as a fill that took a table
+// lock without nowait would. The ended database must have returned (0, nil) with no pause armed
+// and the fill's backend waiting on nothing the helper holds; a fill that took either lock path
+// fails the test naming it. No verdict reads a clock.
 //
 // Negative control: a database that still owes its fill (its progress row present), under the
 // same held lock, takes a lock path (it arms its retry pause, or waits on the helper) and has not
@@ -349,8 +299,6 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 
-	// owing answers a database given one session event before the issue_sessions migrations and
-	// then migrated to head, so its progress row is present and its fill owed.
 	owing := func(t *testing.T) *Store {
 		t.Helper()
 		db := openMigratedTestStore(t, migrationBefore(t, issueSessionsTable))
@@ -369,30 +317,21 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 		return db
 	}
 
-	// fillResult is what one call of FillIssueSessions returned.
 	type fillResult struct {
 		rows int64
 		err  error
 	}
 
-	// heldFill is one reading of a FillIssueSessions beside the held lock: whether the call has
-	// returned, and what it returned; whether the fill has armed its retry pause; and the
-	// backends of the store that wait on the helper's backend.
 	type heldFill struct {
 		returned bool
 		result   fillResult
 		paused   bool
-		waiting  []int32
+		waits    bool
 	}
 
-	// fillBesideHeldLock holds issue_sessions in ACCESS EXCLUSIVE mode in a helper transaction
-	// until t ends, gives db a fake clock that nothing moves, starts FillIssueSessions on db on a
-	// goroutine of its own under a context the test cancels, and waits for the first reading in
-	// which the call returned, the fill armed its retry pause, or a backend of the store waits on
-	// the helper's backend. It answers that reading, the cancel of the call's context, and the
-	// channel the call's result comes on (empty where the reading took it).
 	fillBesideHeldLock := func(t *testing.T, db *Store) (heldFill, context.CancelFunc, <-chan fillResult) {
 		t.Helper()
+		filling, fillPID := singleConnection(t, db)
 		holder, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the helper transaction: %v", err)
@@ -406,22 +345,20 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 			t.Fatalf("read the helper's backend: %v", err)
 		}
 
-		fake := FakeClockForTest(db)
+		fake := FakeClockForTest(filling)
 		fillCtx, cancel := context.WithCancel(ctx)
 		done := make(chan fillResult, 1)
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			rows, err := db.FillIssueSessions(fillCtx)
+			rows, err := filling.FillIssueSessions(fillCtx)
 			done <- fillResult{rows: rows, err: err}
 		})
-		// Registered after the helper's rollback, so it runs first: the call's context ends, the
-		// call returns, and only then does the helper let its lock go.
 		t.Cleanup(func() {
 			cancel()
 			wg.Wait()
 		})
 
-		reading := testwait.Until(t, "FillIssueSessions beside the held lock of issue_sessions to return, to arm its retry pause (a batch's nowait lock failed with 55P03), or to wait on the helper's backend", func() (heldFill, bool) {
+		reading := testwait.Until(t, "FillIssueSessions beside the held lock of issue_sessions to return, to arm its retry pause (a batch's nowait lock failed with "+pgerrcode.LockNotAvailable+"), or to wait on the helper's backend", func() (heldFill, bool) {
 			var r heldFill
 			select {
 			case r.result = <-done:
@@ -429,14 +366,10 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 			default:
 			}
 			r.paused = FillRetryPauseForTest(fake, false)
-			if err := db.Pool.QueryRow(ctx, `
-				select coalesce(array_agg(pid order by pid), '{}')
-				  from pg_stat_activity
-				 where datname = current_database() and $1 = any(pg_blocking_pids(pid))
-			`, holderPID).Scan(&r.waiting); err != nil {
-				t.Fatalf("read the backends that wait on the helper's backend %d: %v", holderPID, err)
+			if err := db.Pool.QueryRow(ctx, `select $1 = any(pg_blocking_pids($2))`, holderPID, int32(fillPID)).Scan(&r.waits); err != nil {
+				t.Fatalf("read whether the fill's backend %d waits on the helper's backend %d: %v", fillPID, holderPID, err)
 			}
-			return r, r.returned || r.paused || len(r.waiting) > 0
+			return r, r.returned || r.paused || r.waits
 		})
 		return reading, cancel, done
 	}
@@ -448,17 +381,16 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 	reading, _, _ := fillBesideHeldLock(t, ended)
 	switch {
 	case reading.paused:
-		t.Fatalf("FillIssueSessions after the fill ended armed its retry pause beside a held lock of issue_sessions: a batch tried a table lock (nowait, 55P03) where the fill should lock nothing; reading %+v", reading)
-	case len(reading.waiting) > 0:
-		t.Fatalf("backends %v of the store wait on the helper that holds issue_sessions: FillIssueSessions after the fill ended waits for a table lock where it should lock nothing; reading %+v", reading.waiting, reading)
+		t.Fatalf("FillIssueSessions after the fill ended armed its retry pause beside a held lock of issue_sessions: a batch tried a table lock (nowait, "+pgerrcode.LockNotAvailable+") where the fill should lock nothing; reading %+v", reading)
+	case reading.waits:
+		t.Fatalf("the fill's backend waits on the helper that holds issue_sessions: FillIssueSessions after the fill ended waits for a table lock where it should lock nothing; reading %+v", reading)
 	case !reading.returned || reading.result.err != nil || reading.result.rows != 0:
 		t.Fatalf("FillIssueSessions after the fill ended, beside a held lock of issue_sessions = %+v, want (0, nil)", reading)
 	}
 
-	// Negative control: the fill still owed takes the table lock it cannot get.
 	reading, cancel, done := fillBesideHeldLock(t, owing(t))
-	if reading.returned || (!reading.paused && len(reading.waiting) == 0) {
-		t.Fatalf("control: FillIssueSessions on a database that owes its fill, beside a held lock of issue_sessions = %+v, want its retry pause armed or a backend waiting on the helper, and no return", reading)
+	if reading.returned || (!reading.paused && !reading.waits) {
+		t.Fatalf("control: FillIssueSessions on a database that owes its fill, beside a held lock of issue_sessions = %+v, want its retry pause armed or the fill's backend waiting on the helper, and no return", reading)
 	}
 	cancel()
 	result := testwait.Receive(t, "control: FillIssueSessions to return once its context is cancelled", done)
@@ -531,7 +463,6 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 			t.Fatalf("update event to 10:00: %v", err)
 		}
 
-		// While updater holds ROW EXCLUSIVE on issue_sessions, a fill batch's nowait fails (55P03).
 		_, _, locked, err := db.tryFillIssueSessionsBatch(ctx, db.IssueSessionsFillRows)
 		if err != nil {
 			t.Fatalf("tryFillIssueSessionsBatch while updater open: %v", err)
@@ -540,9 +471,6 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 			t.Fatal("tryFillIssueSessionsBatch acquired table lock while updater held ROW EXCLUSIVE")
 		}
 
-		// Start the real FillIssueSessions in the background, its retry pause on the store's fake
-		// clock: it retries on 55P03 while updater holds the lock and runs once updater commits and
-		// the test moves the clock past its pause.
 		fake := FakeClockForTest(db)
 		fillCtx, cancelFill := context.WithCancel(ctx)
 		fillDone := make(chan error, 1)
@@ -552,15 +480,11 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 			fillDone <- err
 		})
 		defer wg.Wait()
-		// Deferred after wg.Wait, so it runs first: after a failure nothing moves the clock again,
-		// and the cancel ends the fill's pause.
 		defer cancelFill()
 
-		// Confirm FillIssueSessions has not finished while updater is still open: it tried the lock
-		// behind updater's ROW EXCLUSIVE, got 55P03 and armed its retry pause.
 		var fillErr error
 		finished := false
-		testwait.Until(t, "FillIssueSessions to arm its retry pause behind updater's ROW EXCLUSIVE (a batch's nowait failed with 55P03), or to return", func() (string, bool) {
+		testwait.Until(t, "FillIssueSessions to arm its retry pause behind updater's ROW EXCLUSIVE (a batch's nowait failed with "+pgerrcode.LockNotAvailable+"), or to return", func() (string, bool) {
 			select {
 			case fillErr = <-fillDone:
 				finished = true
@@ -607,8 +531,6 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := seedPreTrigger(t)
 
-		// Hold the progress row for update so batch 1 stalls at its cursor update after doing its
-		// upsert work and before committing.
 		holder, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin holder: %v", err)
@@ -620,15 +542,16 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 			t.Fatalf("lock progress row: %v", err)
 		}
 
+		filling, fillPID := singleConnection(t, db)
 		fillDone := make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			_, err := db.FillIssueSessions(ctx)
+			_, err := filling.FillIssueSessions(ctx)
 			fillDone <- err
 		})
 		defer wg.Wait()
 
-		waitForLockWaiters(t, holder, 1)
+		waitForPIDQueuedBehind(t, holder, int32(fillPID))
 
 		updater, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -649,10 +572,9 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 			updateDone <- err
 		})
 
-		waitForLockWaiters(t, holder, 2)
+		waitForPIDQueuedBehind(t, holder, int32(fillPID))
 		waitForPIDQueuedBehind(t, holder, updaterPID)
 
-		// Release the progress row so batch 1 commits and releases EXCLUSIVE on issue_sessions.
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release progress row: %v", err)
 		}
@@ -691,14 +613,15 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 			t.Fatalf("update event to 10:00: %v", err)
 		}
 
-		// Negative control: run the batch statement with no EXCLUSIVE table lock on issue_sessions.
-		// Its snapshot sees 09:00 from events, blocks on the pair's row that updater locked, and
-		// once updater commits writes 09:00 over 10:00.
 		ctrlTx, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin control batch: %v", err)
 		}
 		defer ctrlTx.Rollback(context.Background())
+		var ctrlPID int32
+		if err := ctrlTx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&ctrlPID); err != nil {
+			t.Fatalf("control batch pid: %v", err)
+		}
 		ctrlDone := make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Go(func() {
@@ -710,7 +633,7 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 		})
 		defer wg.Wait()
 
-		waitForLockWaiters(t, updater, 1)
+		waitForPIDQueuedBehind(t, updater, ctrlPID)
 
 		if err := updater.Commit(ctx); err != nil {
 			t.Fatalf("commit updater: %v", err)
@@ -741,7 +664,8 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 //     an insert, an update and a delete of a session event each wait at their trigger for
 //     RowExclusiveLock on issue_sessions, and a truncate of events waits for AccessExclusiveLock on
 //     events before its trigger runs; verified from pg_locks (relation::regclass, mode, not granted)
-//     beside waitForLockWaiters.
+//     beside waitForPIDQueuedBehind, which reads the backend of the fill, run on a connection of its
+//     own (singleConnection), and of each writer.
 //   - (ii) while a writer's trigger waits for a batch, and while a writer's trigger holds its lock,
 //     a second batch's `lock table issue_sessions in exclusive mode nowait` fails with 55P03.
 //   - (iii) reads of issue_sessions (ACCESS SHARE) run while a batch holds EXCLUSIVE.
@@ -796,12 +720,12 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 		t.Helper()
 		probe, err := db.Pool.Begin(ctx)
 		if err != nil {
-			t.Fatalf("begin 55P03 probe (%s): %v", why, err)
+			t.Fatalf("begin %s probe (%s): %v", pgerrcode.LockNotAvailable, why, err)
 		}
 		defer probe.Rollback(context.Background())
 		_, err = probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`)
-		if !isLockNotAvailable(err) {
-			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE 55P03", why, err)
+		if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE %s", why, err, pgerrcode.LockNotAvailable)
 		}
 	}
 
@@ -810,7 +734,6 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := seedPreTrigger(t)
 
-		// Stall batch 1 of the real FillIssueSessions by holding issue_sessions_fill for update.
 		holder, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin holder: %v", err)
@@ -822,24 +745,21 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 			t.Fatalf("lock progress row: %v", err)
 		}
 
+		filling, fillPID := singleConnection(t, db)
 		fillDone := make(chan error, 1)
 		var fillWG sync.WaitGroup
 		fillWG.Go(func() {
-			_, err := db.FillIssueSessions(ctx)
+			_, err := filling.FillIssueSessions(ctx)
 			fillDone <- err
 		})
 		defer fillWG.Wait()
 
-		// Wait for batch 1 to take ACCESS SHARE on events and EXCLUSIVE on issue_sessions and stall
-		// on holder's row lock on issue_sessions_fill.
-		waitForLockWaiters(t, holder, 1)
+		waitForPIDQueuedBehind(t, holder, int32(fillPID))
 
-		// (iii) Reads of issue_sessions (ACCESS SHARE) run while the batch holds EXCLUSIVE.
 		if _, err := db.Pool.Exec(ctx, `select count(*) from issue_sessions`); err != nil {
 			t.Fatalf("ACCESS SHARE read of issue_sessions while batch holds EXCLUSIVE: %v", err)
 		}
 
-		// (i) Each trigger waits for the expected relation and lock mode.
 		cases := []struct {
 			name     string
 			setupSQL string
@@ -918,7 +838,7 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 				done <- err
 			})
 
-			waitForLockWaiters(t, holder, 2)
+			waitForPIDQueuedBehind(t, holder, int32(fillPID))
 			waitForPIDQueuedBehind(t, holder, wPID)
 			gotRel, gotMode := readWaitingLock(t, holder, wPID)
 			if gotRel != tc.wantRel || gotMode != tc.wantMode {
@@ -929,7 +849,6 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 			}
 
 			if tc.keepOpen {
-				// (ii) While a writer's trigger waits for batch 1, a second batch's nowait fails with 55P03.
 				assertNowaitRefused(t, ctx, db, "while writer waits for batch 1")
 				keptWriter = wTx
 				keptDone = done
@@ -940,22 +859,16 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 				break
 			}
 
-			// Cancel and roll back this waiter before moving to the next case.
 			wCancel()
 			<-done
 			wg.Wait()
 			_ = wTx.Rollback(context.Background())
-			testwait.Until(t, tc.name+" waiter to clear", func() (int, bool) {
-				var count int
-				if err := holder.QueryRow(context.Background(), waitingBehindHolderQuery+`select count(*) from waiting`).Scan(&count); err != nil {
-					t.Fatalf("count waiters after cancel: %v", err)
-				}
-				return count, count == 1
+			testwait.Until(t, tc.name+" waiter to clear, the fill's batch still queued behind the holder", func() (string, bool) {
+				writer, fill := pidQueuedBehind(t, holder, wPID), pidQueuedBehind(t, holder, int32(fillPID))
+				return fmt.Sprintf("the writer queued %t, the fill's batch queued %t", writer, fill), !writer && fill
 			})
 		}
 
-		// Release batch 1: batch 1 commits and Postgres grants ROW EXCLUSIVE to the waiting insert
-		// writer, whose statement now completes while its transaction stays open.
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release holder: %v", err)
 		}
@@ -963,8 +876,6 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 			t.Fatalf("insert writer after batch 1 commits: %v", err)
 		}
 
-		// (ii) While the writer's trigger holds ROW EXCLUSIVE on issue_sessions, a second batch's
-		// `lock table issue_sessions in exclusive mode nowait` fails with 55P03.
 		assertNowaitRefused(t, ctx, db, "while writer holds ROW EXCLUSIVE after batch 1")
 
 		if err := keptWriter.Commit(ctx); err != nil {
@@ -983,8 +894,6 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := seedPreTrigger(t)
 
-		// Negative control: a batch taking ROW EXCLUSIVE instead of EXCLUSIVE on issue_sessions
-		// does NOT block the insert, update or delete triggers, letting all three run beside it.
 		ctrlBatch, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin control batch: %v", err)

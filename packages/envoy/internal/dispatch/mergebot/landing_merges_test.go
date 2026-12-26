@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// A unit every layer of which merged at its tested head, but not as the bot's merge lands it, is
-// not journalled as the bot's merge when its landing ends: a member found merged onto a parent
-// other than the commit the bot read, or a stack whose layers another token merged out of stack
-// order. Its row records the failure, with each layer's commit, and no confirmation.
 func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.T) {
 	t.Run("merged onto another parent", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -55,9 +51,47 @@ func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.
 	})
 }
 
-// The bot's own merge that GitHub made onto another commit than the one the bot read, after a push
-// moved main between the bot's read and its merge call, is the bot's merge, and the group stops
-// there: no later member merges onto that untested base.
+func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing.T) {
+	for _, tc := range []string{"a refused merge another token made", "a merge GitHub applied after the bot read it unmerged"} {
+		t.Run(tc, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			g.commits["same-tree"] = mergebot.Commit{Tree: "base-tree", Parents: []string{"base"}}
+			g.main = "same-tree"
+			if tc == "a refused merge another token made" {
+				g.refuse[1] = "Base branch was modified. Review and try the merge again."
+				g.failPostFor["failure"] = true
+			} else {
+				g.fail[1] = true
+			}
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.pulls[1].merged || landingFailure(t, r) != "" {
+				t.Fatalf("setup: merges=%v merged=%t failure=%q", got, g.pulls[1].merged, landingFailure(t, r))
+			}
+			delete(g.refuse, 1)
+			delete(g.failPostFor, "failure")
+			g.mergeOutside(1)
+			r.step(t)
+			if !landed(t, r) {
+				t.Fatalf("setup: the group did not land: failure=%q journal=\n%s", landingFailure(t, r), strings.Join(journal(t, r), "\n"))
+			}
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(rows, func(a mergebot.MergeAction) bool {
+				return !a.ConfirmedAt.IsZero() && len(a.Layers) > 0 && a.Layers[0].Number == 1
+			})
+			if i < 0 {
+				t.Fatalf("no confirmed row of #1: journal=\n%s", strings.Join(journal(t, r), "\n"))
+			}
+			commit := g.commits[rows[i].Layers[0].Commit]
+			if rows[i].Main != "same-tree" || len(commit.Parents) != 1 || commit.Parents[0] != rows[i].Main {
+				t.Fatalf("#1's confirmed row names main_before %q, want same-tree, the parent %v of its merge %s", rows[i].Main, commit.Parents, rows[i].Layers[0].Commit)
+			}
+		})
+	}
+}
+
 func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testing.T) {
 	r, g := newLandingRig(t)
 	moved := false
@@ -82,9 +116,6 @@ func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testi
 	}
 }
 
-// Land merges no GitHub stack in a repository whose stack route is not proven (Bot.Stacks),
-// whatever group its staging came from: the landing stops at the stack's unit, before any post on
-// its heads, and the units before it stay merged.
 func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Stacks = nil
@@ -98,15 +129,11 @@ func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	}
 }
 
-// Land starts no staging from a group another mode recorded, built at that mode's size and with the
-// stacks stage takes whatever their route: it waits for the window's next pass to record the land
-// group.
 func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
 	r := newStagingRig(t)
 	wireLandingGitHub(r)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
-	// A staging step with no window pass before it: the last group is the one stage recorded.
 	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, r.group.PassAt
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
@@ -119,8 +146,6 @@ func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
 	}
 }
 
-// Each merge-bot failure the bot posts says why the pull request did not merge and what it waits
-// for: a later group's test, before which no success stands on its head.
 func TestMergeBotJustInTimeCheckFailureSaysWhatThePullRequestWaitsFor(t *testing.T) {
 	const next = "tested again in a later group"
 	t.Run("a refused merge", func(t *testing.T) {

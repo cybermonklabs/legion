@@ -16,40 +16,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// verifiedHistoryFile is where the cache keeps, on its own volume beside lastRepackFile and outside
-// the clone, so /tar never streams it, the last snapshot of its clone whose history it checked
-// whole (verifiedHistory, as JSON): a cache pod is replaced at every image change, and a record
-// kept in memory alone would cost each new pod a whole `git fsck` before its first stream could be
-// vouched for.
 const verifiedHistoryFile = ".legion-verified-history"
 
-// historyCheckPrefix begins the name of the directory, on the cache's volume beside the clone, that
-// holds the repository each check of the history runs in (streamedRepository). A process killed
-// during a check leaves one, which the next process removes before it serves (loadVerified).
 const historyCheckPrefix = ".legion-history-check-"
 
-// verifyTimeout bounds one check of the clone's history, in place of the runner's five-minute
-// slow-command budget: a whole `git fsck --connectivity-only` follows the history's size, as a
-// repack does.
+const verifiedSnapshotPrefix = ".legion-verified-snapshot-"
+
 var verifyTimeout = 2 * time.Hour
 
-// verifiedHistory is one snapshot of the clone whose history the cache checked whole: every object
-// the refs /tar streams reach is in the packs /tar streams. Digest is the snapshot's
-// workspace.HistoryDigest, which /tar sends in workspace.VerifiedHistoryHeader on a stream of
-// exactly that snapshot; HashSize is the length of the clone's object names, which the checksums
-// Digest reads have; Packs is each of its packs, as "<name> <trailing checksum>", and Tips the
-// object each of its refs names, which the next check starts from where the clone still holds
-// every one of those packs, by name and trailing checksum (historyChecked).
 type verifiedHistory struct {
 	Digest   string   `json:"digest"`
 	HashSize int      `json:"hashSize"`
 	Packs    []string `json:"packs"`
 	Tips     []string `json:"tips"`
+	dir      string
 }
 
-// check is why v, read back from verifiedHistoryFile, is not a record keepVerified writes, or nil
-// when it is: a hash size of 20 or 32, a "sha256:" digest of 64 hex digits, each tip an object name
-// of that hash, and each pack "<pack name> <its checksum>".
 func (v verifiedHistory) check() error {
 	hexOf := func(text string, size int) bool {
 		return len(text) == 2*size && strings.Trim(text, "0123456789abcdef") == ""
@@ -74,13 +56,7 @@ func (v verifiedHistory) check() error {
 	return nil
 }
 
-// loadVerified reads verifiedHistoryFile into verified, and removes each check directory a killed
-// process left (historyCheckPrefix), which Serve does before its listener serves. A record it
-// cannot read or parse is logged and ignored, so the next check reads the clone's whole history; no
-// file is no record.
-func (c *cache) loadVerified() {
-	// The root is listed, not globbed: a root whose name holds a pattern's characters (cache[1])
-	// would otherwise match a sibling and miss its own.
+func (c *cache) loadVerified(ctx context.Context) {
 	entries, _ := os.ReadDir(c.opts.Root)
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), historyCheckPrefix) {
@@ -91,9 +67,46 @@ func (c *cache) loadVerified() {
 			c.opts.Log("remove the history check a killed process left at " + dir + ": " + oneLine(err))
 		}
 	}
+	record, err := c.readVerified()
+	if err != nil {
+		c.opts.Log("read the verified history, ignoring it: " + oneLine(err))
+	}
+	kept := ""
+	if record != nil {
+		kept = c.keptDir(record.Digest)
+	}
+	for _, entry := range entries {
+		dir := filepath.Join(c.opts.Root, entry.Name())
+		if !strings.HasPrefix(entry.Name(), verifiedSnapshotPrefix) || dir == kept {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			c.opts.Log("remove the snapshot kept at " + dir + ", which no record names: " + oneLine(err))
+		}
+	}
+	if record == nil {
+		return
+	}
+	gitDir := filepath.Join(kept, "repo.git")
+	if err := sameHistory(gitDir, *record); err == nil {
+		record.dir = gitDir
+	} else {
+		if !errors.Is(err, fs.ErrNotExist) {
+			c.opts.Log("the snapshot kept at " + kept + " is not the one recorded, so it is removed: " + oneLine(err))
+		}
+		c.removeKept(gitDir)
+		record.dir = c.keepClone(ctx, *record)
+	}
+	c.verified.Store(record)
+	if present, err := pathExists(c.dir); err != nil || present {
+		c.removeKept(c.dropUnreachedLocked(ctx))
+	}
+}
+
+func (c *cache) readVerified() (*verifiedHistory, error) {
 	body, err := os.ReadFile(filepath.Join(c.opts.Root, verifiedHistoryFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return
+		return nil, nil
 	}
 	var record verifiedHistory
 	if err == nil {
@@ -103,17 +116,11 @@ func (c *cache) loadVerified() {
 		err = record.check()
 	}
 	if err != nil {
-		c.opts.Log("read the verified history, ignoring it: " + oneLine(err))
-		return
+		return nil, err
 	}
-	c.verified.Store(&record)
+	return &record, nil
 }
 
-// checkHistory runs verifyHistory holding maint, so no fetch or repack changes the clone while it
-// reads and checks it, and reaps what git left as refresh does. Serve runs it after each refresh,
-// and after the first refresh has published the clone, so a check of the whole history, which
-// takes minutes on a large clone, never holds back the cache's readiness: until it ends, /tar
-// vouches for no history and each issue pod checks the history itself.
 func (c *cache) checkHistory(ctx context.Context) {
 	c.maint.Lock()
 	defer c.maint.Unlock()
@@ -121,14 +128,6 @@ func (c *cache) checkHistory(ctx context.Context) {
 	c.verifyHistory(ctx)
 }
 
-// verifyHistory checks that every object the refs /tar streams reach is in the packs /tar streams,
-// and records the snapshot it checked (verifiedHistory), whose streams /tar then vouches for. Its
-// caller holds maint; it holds no lock a tar takes while git runs. A snapshot already recorded
-// needs no check. Any other is checked in a repository of exactly the files /tar streams
-// (streamedRepository), so no loose object of the clone and no ref /tar leaves out can make a
-// history whole that a pod would receive broken. A check that fails drops the record, so /tar
-// vouches for nothing and each issue pod checks the history itself, and it is logged; so is a check
-// that succeeds. One the cache's end cut short changes no record.
 func (c *cache) verifyHistory(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -141,43 +140,42 @@ func (c *cache) verifyHistory(ctx context.Context) {
 	}
 	recorded := c.verified.Load()
 	started := time.Now()
-	snapshot, how, err := c.historyChecked(ctx, recorded)
+	snapshot, how, checked, err := c.historyChecked(ctx, recorded)
 	if err != nil {
 		if ctx.Err() == nil {
-			c.opts.Log(fmt.Sprintf("the history of %s is not checked whole, so /tar vouches for none: %s", c.dir, oneLine(err)))
-			c.dropVerified()
+			serves := "vouches for none"
+			if recorded != nil && recorded.dir != "" {
+				serves = "keeps streaming the snapshot checked before, " + recorded.Digest
+			}
+			c.opts.Log(fmt.Sprintf("the history of %s is not checked whole, so /tar %s: %s", c.dir, serves, oneLine(err)))
 		}
 		return
 	}
 	if how == "" {
+		if recorded.dir != "" {
+			if err := sameHistory(recorded.dir, *recorded); err != nil {
+				c.keepCloneAgain(ctx, *recorded, err)
+			}
+		}
 		return
 	}
-	c.keepVerified(snapshot)
-	c.opts.Log(fmt.Sprintf("checked the history of %s whole (%s) in %s: %s", c.dir, how, time.Since(started).Round(time.Millisecond), snapshot.Digest))
+	if c.keepVerified(snapshot, checked) {
+		c.opts.Log(fmt.Sprintf("checked the history of %s whole (%s) in %s: %s", c.dir, how, time.Since(started).Round(time.Millisecond), snapshot.Digest))
+	}
 }
 
-// historyChecked answers the snapshot of what /tar streams of the clone, checked whole, and how it
-// was checked: "" where it is the recorded one and needed no check. Where the repository of what
-// /tar streams holds every pack of the recorded snapshot, by name and trailing checksum, the check
-// is `git rev-list --objects` from its refs with the recorded refs' history taken as there: it
-// reads every object the new refs reach and the recorded ones do not, and fails on the first that
-// is missing, as git's own check of a fetch does: "since <digest>". Otherwise, or where that check
-// fails, `git fsck --connectivity-only` checks the whole history, as an issue pod does: "the whole
-// history".
-func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (verifiedHistory, string, error) {
+func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (verifiedHistory, string, string, error) {
 	hash, err := workspace.ObjectHash(ctx, c.opts.Run, c.dir)
 	if err != nil {
-		return verifiedHistory{}, "", err
+		return verifiedHistory{}, "", "", err
 	}
 	snapshot := verifiedHistory{HashSize: hash().Size()}
-	// The clone's streamed files (HistoryOf walks them as /tar does) are the snapshot; the repository
-	// the check runs in holds exactly those files, and no fetch or repack runs while maint is held.
 	files, err := workspace.HistoryOf(c.dir, snapshot.HashSize)
 	if err != nil {
-		return verifiedHistory{}, "", err
+		return verifiedHistory{}, "", "", err
 	}
 	if snapshot.Digest = workspace.HistoryDigest(files); recorded != nil && recorded.Digest == snapshot.Digest {
-		return *recorded, "", nil
+		return *recorded, "", "", nil
 	}
 	for _, file := range files {
 		if workspace.IsPackEntry(file.Name) && strings.HasSuffix(file.Name, ".pack") {
@@ -186,16 +184,20 @@ func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (
 	}
 	dir, gitDir, err := c.streamedRepository(ctx, snapshot.HashSize)
 	if err != nil {
-		return verifiedHistory{}, "", err
+		return verifiedHistory{}, "", "", err
 	}
+	checked := ""
 	defer func() {
+		if checked != "" {
+			return
+		}
 		if err := os.RemoveAll(dir); err != nil {
 			c.opts.Log("remove the history check at " + dir + ": " + oneLine(err))
 		}
 	}()
 	listed, err := workspace.CacheGit(ctx, c.opts.Run, gitDir, "for-each-ref", "--format=%(refname) %(objectname)")
 	if err != nil {
-		return verifiedHistory{}, "", err
+		return verifiedHistory{}, "", "", err
 	}
 	resolved := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(listed.Stdout), "\n") {
@@ -204,33 +206,31 @@ func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (
 			snapshot.Tips = append(snapshot.Tips, tip)
 		}
 	}
-	// for-each-ref leaves out a ref it cannot resolve (a symbolic ref to a ref that is not there), so
-	// a check from its tips alone would pass a ref git fsck refuses: such a history is checked whole.
 	names, err := refNames(gitDir)
 	if err != nil {
-		return verifiedHistory{}, "", err
+		return verifiedHistory{}, "", "", err
 	}
 	unresolved := slices.ContainsFunc(names, func(name string) bool { return !resolved[name] })
 	if recorded != nil && !unresolved && containsAll(snapshot.Packs, recorded.Packs) {
-		// Each recorded tip is read from the volume: --end-of-options and its ^ keep any one of them
-		// from reading as an option.
 		args := slices.Concat([]string{"rev-list", "--objects", "--quiet", "--end-of-options"}, snapshot.Tips)
 		for _, tip := range recorded.Tips {
 			args = append(args, "^"+tip)
 		}
 		_, err := workspace.CacheGitWithin(ctx, c.opts.Run, gitDir, verifyTimeout, args...)
 		if err == nil {
-			return snapshot, "since " + recorded.Digest, nil
+			checked = dir
+			return snapshot, "since " + recorded.Digest, checked, nil
 		}
 		if ctx.Err() != nil {
-			return verifiedHistory{}, "", err
+			return verifiedHistory{}, "", "", err
 		}
 		c.opts.Log("the check of the history of " + c.dir + " since the one checked before failed, so it is checked whole: " + oneLine(err))
 	}
 	if _, err := workspace.CacheGitWithin(ctx, c.opts.Run, gitDir, verifyTimeout, "fsck", "--connectivity-only", "--no-dangling", "--no-progress"); err != nil {
-		return verifiedHistory{}, "", err
+		return verifiedHistory{}, "", "", err
 	}
-	return snapshot, "the whole history", nil
+	checked = dir
+	return snapshot, "the whole history", checked, nil
 }
 
 func containsAll(packs, of []string) bool {
@@ -242,8 +242,6 @@ func containsAll(packs, of []string) bool {
 	return true
 }
 
-// refNames is the name of every ref the git directory gitDir holds: each regular file under refs and
-// each ref packed-refs names.
 func refNames(gitDir string) ([]string, error) {
 	var names []string
 	err := filepath.WalkDir(filepath.Join(gitDir, "refs"), func(file string, entry fs.DirEntry, err error) error {
@@ -274,11 +272,6 @@ func refNames(gitDir string) ([]string, error) {
 	return names, nil
 }
 
-// streamedRepository makes, in a directory of its own on the cache's volume beside the clone
-// (historyCheckPrefix), a bare repository of exactly the files /tar streams of the clone (walk):
-// each ref, HEAD and packed-refs copied, and each pack and index linked, since a pack never
-// changes once written. It answers that directory, which the caller removes, and the repository in
-// it, whose object names are hashSize bytes long.
 func (c *cache) streamedRepository(ctx context.Context, hashSize int) (string, string, error) {
 	format := "sha1"
 	if hashSize == 32 {
@@ -300,7 +293,6 @@ func (c *cache) streamedRepository(ctx context.Context, hashSize int) (string, s
 			case entry.IsDir():
 				return os.MkdirAll(target, 0o755)
 			case workspace.IsPackEntry(name):
-				// A volume that takes no hard link takes a symbolic one, which git follows.
 				if err := os.Link(source, target); err != nil {
 					return os.Symlink(source, target)
 				}
@@ -320,36 +312,192 @@ func (c *cache) streamedRepository(ctx context.Context, hashSize int) (string, s
 	return dir, gitDir, nil
 }
 
-// keepVerified records snapshot as the clone's checked history, in memory and in
-// verifiedHistoryFile, logging a write that fails: a lost or torn record costs the next pod of the
-// cache one whole check (loadVerified).
-func (c *cache) keepVerified(snapshot verifiedHistory) {
-	c.verified.Store(&snapshot)
-	body, err := json.Marshal(snapshot)
-	if err == nil {
-		err = os.WriteFile(filepath.Join(c.opts.Root, verifiedHistoryFile), body, 0o644)
+func (c *cache) keepVerified(snapshot verifiedHistory, checked string) bool {
+	snapshot.dir = c.keepRepository(checked, snapshot)
+	if err := c.writeVerified(snapshot); err != nil {
+		c.opts.Log(fmt.Sprintf("record the verified history %s, so /tar keeps streaming the snapshot checked before and the next check checks it again: %s", snapshot.Digest, oneLine(err)))
+		c.removeKept(snapshot.dir)
+		return false
 	}
-	if err != nil {
-		c.opts.Log("record the verified history: " + oneLine(err))
+	c.lock.Lock()
+	previous := c.verified.Swap(&snapshot)
+	c.lock.Unlock()
+	if previous != nil && previous.dir != snapshot.dir {
+		c.removeKept(previous.dir)
+	}
+	return true
+}
+
+func (c *cache) keepCloneAgain(ctx context.Context, recorded verifiedHistory, why error) {
+	c.opts.Log("the snapshot kept at " + filepath.Dir(recorded.dir) + " is not the one recorded, so the clone's files are kept again: " + oneLine(why))
+	unkept := recorded
+	unkept.dir = ""
+	c.lock.Lock()
+	c.verified.Store(&unkept)
+	c.lock.Unlock()
+	c.removeKept(recorded.dir)
+	if dir := c.keepClone(ctx, unkept); dir != "" {
+		kept := unkept
+		kept.dir = dir
+		c.lock.Lock()
+		c.verified.Store(&kept)
+		c.lock.Unlock()
 	}
 }
 
-// dropVerified forgets the clone's checked history, in memory and in verifiedHistoryFile, logging a
-// removal that fails other than for a file that is not there.
-func (c *cache) dropVerified() {
-	c.verified.Store(nil)
+func (c *cache) keepRepository(checked string, snapshot verifiedHistory) string {
+	kept := c.keptDir(snapshot.Digest)
+	err := linkedPacks(filepath.Join(checked, "repo.git"))
+	if err == nil {
+		err = sameHistory(filepath.Join(checked, "repo.git"), snapshot)
+	}
+	if err == nil {
+		err = os.Rename(checked, kept)
+	}
+	if err != nil {
+		c.opts.Log(fmt.Sprintf("keep the snapshot of %s checked whole, so /tar streams the clone itself and vouches for it only while it is %s: %s", c.dir, snapshot.Digest, oneLine(err)))
+		if err := os.RemoveAll(checked); err != nil {
+			c.opts.Log("remove the history check at " + checked + ": " + oneLine(err))
+		}
+		return ""
+	}
+	return filepath.Join(kept, "repo.git")
+}
+
+func (c *cache) keepClone(ctx context.Context, record verifiedHistory) string {
+	if sameHistory(c.dir, record) != nil {
+		return ""
+	}
+	checked, _, err := c.streamedRepository(ctx, record.HashSize)
+	if err != nil {
+		c.opts.Log(fmt.Sprintf("keep the snapshot of %s checked whole, so /tar streams the clone itself and vouches for it only while it is %s: %s", c.dir, record.Digest, oneLine(err)))
+		return ""
+	}
+	return c.keepRepository(checked, record)
+}
+
+func sameHistory(gitDir string, snapshot verifiedHistory) error {
+	files, err := workspace.HistoryOf(gitDir, snapshot.HashSize)
+	if err != nil {
+		return err
+	}
+	if digest := workspace.HistoryDigest(files); digest != snapshot.Digest {
+		return fmt.Errorf("%s holds the history %s", gitDir, digest)
+	}
+	return nil
+}
+
+func linkedPacks(gitDir string) error {
+	entries, err := os.ReadDir(filepath.Join(gitDir, "objects", "pack"))
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		switch {
+		case entry.Type()&fs.ModeSymlink != 0:
+			return fmt.Errorf("the volume took no hard link, so objects/pack/%s is a symbolic link to the clone's, which a repack of the clone would break", entry.Name())
+		case !entry.Type().IsRegular():
+			return fmt.Errorf("objects/pack/%s is no regular file", entry.Name())
+		}
+	}
+	return nil
+}
+
+func (c *cache) keptDir(digest string) string {
+	return filepath.Join(c.opts.Root, verifiedSnapshotPrefix+strings.TrimPrefix(digest, "sha256:"))
+}
+
+func (c *cache) writeVerified(snapshot verifiedHistory) error {
+	body, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(c.opts.Root, verifiedHistoryFile+".tmp-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(body)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(file.Name(), filepath.Join(c.opts.Root, verifiedHistoryFile))
+	}
+	return err
+}
+
+func (c *cache) removeKept(gitDir string) {
+	if gitDir == "" {
+		return
+	}
+	if err := os.RemoveAll(filepath.Dir(gitDir)); err != nil {
+		c.opts.Log("remove the snapshot kept at " + filepath.Dir(gitDir) + ": " + oneLine(err))
+	}
+}
+
+const (
+	dropRewritten  = "rewritten"
+	dropUnreadable = "unreadable"
+	dropOutOfSpace = "out-of-space"
+	dropUnheld     = "unheld"
+)
+
+func (c *cache) dropVerifiedLocked(rule, why string) string {
+	previous := c.verified.Swap(nil)
+	if previous == nil {
+		return ""
+	}
 	if err := os.Remove(filepath.Join(c.opts.Root, verifiedHistoryFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		c.opts.Log("remove the verified history: " + oneLine(err))
 	}
+	c.opts.Log(fmt.Sprintf("dropped the snapshot of %s checked whole, %s, by the %s rule, since %s: /tar vouches for none until a check passes", c.dir, previous.Digest, rule, why))
+	return previous.dir
 }
 
-// vouchedHistory is the digest /tar sends in workspace.VerifiedHistoryHeader on a stream of
-// entries: the recorded snapshot's, where entries are exactly that snapshot, and "" otherwise. It
-// reads the refs' bytes the snapshot holds and the checksum at the end of each pack and index it
-// opened, so it describes the bytes the stream sends, whatever a repack did to the clone after the
-// snapshot was taken.
-func (c *cache) vouchedHistory(entries []tarEntry) string {
+func (c *cache) dropUnreachedLocked(ctx context.Context) string {
 	recorded := c.verified.Load()
+	if recorded == nil {
+		return ""
+	}
+	args := slices.Concat([]string{"rev-list", "--max-count=1", "--end-of-options"}, recorded.Tips, []string{"^HEAD"})
+	unreached, err := workspace.CacheGit(ctx, c.opts.Run, c.dir, args...)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		c.verified.Store(nil)
+		return ""
+	case err != nil:
+		return c.dropVerifiedLocked(dropUnreadable, "the clone's default branch cannot be read against it: "+oneLine(err))
+	case strings.TrimSpace(unreached.Stdout) != "":
+		return c.dropVerifiedLocked(dropRewritten, "the clone's default branch no longer reaches it")
+	}
+	return ""
+}
+
+func (c *cache) dropUnheldLocked() string {
+	recorded := c.verified.Load()
+	if recorded == nil || recorded.dir == "" {
+		return ""
+	}
+	kept := filepath.Join(recorded.dir, "objects", "pack")
+	entries, err := os.ReadDir(kept)
+	if err != nil {
+		return c.dropVerifiedLocked(dropUnheld, "its packs cannot be read: "+oneLine(err))
+	}
+	for _, entry := range entries {
+		ours, err := os.Lstat(filepath.Join(kept, entry.Name()))
+		if err != nil {
+			return c.dropVerifiedLocked(dropUnheld, "its packs cannot be read: "+oneLine(err))
+		}
+		clones, err := os.Lstat(filepath.Join(c.dir, "objects", "pack", entry.Name()))
+		if err != nil || !os.SameFile(ours, clones) {
+			return c.dropVerifiedLocked(dropUnheld, "it holds objects/pack/"+entry.Name()+", which the clone does not, so it holds room on the volume beside the clone's packs")
+		}
+	}
+	return ""
+}
+
+func vouchedHistory(entries []tarEntry, recorded *verifiedHistory) string {
 	if recorded == nil {
 		return ""
 	}

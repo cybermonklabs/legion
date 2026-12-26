@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "memory_test",
+    size = "small",  # keep
     srcs = [
         "backend_test.go",
         "broker_writer_test.go",
@@ -33,15 +34,48 @@ go_test(
         "file_bounds_test.go",
         "file_test.go",
         "lock_other_test.go",
-        "memory_test.go",
         "shown_test.go",
         "write_failure_unix_test.go",
         "write_unix_test.go",
         "writer_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":memory",
         "//packages/envoy/internal/cipher/secretstore",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "//conditions:default": [],
+    }),
 )

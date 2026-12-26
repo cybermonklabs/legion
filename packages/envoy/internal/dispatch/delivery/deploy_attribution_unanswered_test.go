@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// TestADeployWhoseCommitTheRepositoryDoesNotHoldStallsNoPullRequest: a route deploy can be
-// recorded at a commit the repository does not hold, since the route refuses only a proof of
-// absence and records the deploy when its read of GitHub fails (recordDeploy). GitHub's compare
-// of that commit answers 404 on every pass, and the repository proves the commit absent (422 No
-// commit found for SHA). Neither the pull request merged before that deploy nor one merged after
-// it may wait for ever: each is deployed by the first deploy whose commit holds its merge, here the
-// later deploy.
 func TestADeployWhoseCommitTheRepositoryDoesNotHoldStallsNoPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

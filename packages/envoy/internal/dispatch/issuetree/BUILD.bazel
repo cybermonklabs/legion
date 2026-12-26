@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "issuetree",
+    srcs = [
+        "page.go",
+        "plan.go",
+        "source.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/issuetree",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "issuetree_test",
+    size = "small",
+    srcs = [
+        "fixtures_test.go",
+        "page_test.go",
+    ],
+    data = [
+        "//:go_work",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
+    embed = [":issuetree"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

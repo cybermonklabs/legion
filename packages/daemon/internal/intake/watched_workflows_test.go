@@ -22,15 +22,14 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/api/option"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// watchedRunEnvelope is Envoy's envelope of a completed workflow run, as its own normalizer wrote
-// one from a real sjawhar/legion release.yaml push run on main (the workflow-run-completed
-// golden), with each of fields put in place of the golden's own.
 func watchedRunEnvelope(t *testing.T, id string, fields map[string]any) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "workflow-run-completed.json"))
@@ -51,7 +50,6 @@ func watchedRunEnvelope(t *testing.T, id string, fields map[string]any) []byte {
 	return envelopeJSON(t, id, "github", string(payload))
 }
 
-// alertLines is each entry of logs, a JSON log, whose message is the alert line's.
 func alertLines(t *testing.T, logs string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -70,15 +68,12 @@ func alertLines(t *testing.T, logs string) []map[string]any {
 	return lines
 }
 
-// withRunFields is base with each of fields put in place of its own.
 func withRunFields(base, fields map[string]any) map[string]any {
 	run := maps.Clone(base)
 	maps.Copy(run, fields)
 	return run
 }
 
-// alertTopic is a stand-in for Pub/Sub's REST API: it counts each publish, refuses the first
-// refuse of them, and keeps the program notification each publish it takes carries, decoded.
 type alertTopic struct {
 	mu       sync.Mutex
 	refuse   int
@@ -123,7 +118,6 @@ func (a *alertTopic) state() (int, []map[string]string) {
 	return a.attempts, append([]map[string]string(nil), a.taken...)
 }
 
-// alertRoute is CAPTURE's alert route to topic's stand-in, logging to logger.
 func alertRoute(t *testing.T, logger *slog.Logger, topic *alertTopic) *alertline.Route {
 	t.Helper()
 	server := httptest.NewServer(topic)
@@ -136,16 +130,6 @@ func alertRoute(t *testing.T, logger *slog.Logger, topic *alertTopic) *alertline
 	return route
 }
 
-// The GitHub consumer hears a watched workflow of a repository it hears nothing else of on that
-// workflow's default-branch subject alone, and a failed run there is one alert: one alert line,
-// and one program notification published to the deployment's alert topic, keyed by the run and
-// its attempt, with the project, the kind and the run's link, and no fact, so nothing of it
-// reaches a handler or, through one, the controller. Every other delivery is quiet: the same
-// workflow's successful run, its failed run on another branch, a failed run of another workflow
-// or of another event of that repository, a payload on the watched subject that names another
-// workflow, and, of a repository the consumer hears, a watched workflow's failed run on another
-// branch, its successful default-branch run and another workflow's failed default-branch run. The
-// one alert is the control: a log or a topic the test could not read would show none.
 func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -160,13 +144,13 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
 		{Repository: ghrepo.MustParse("sjawhar/legion"), File: "release.yaml", Events: []string{"push"}},
 	}
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	nightly := "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule"
 	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects,
-		[]string{"notifications.github.sjawhar.legion.>", nightly}; !slices.Equal(got, want) {
+		append(githubFilters([]ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}), nightly); !slices.Equal(got, want) {
 		t.Fatalf("GitHub consumer filters = %v, want %v: the heard repository's, and the one watched subject of a repository it hears nothing else of", got, want)
 	}
 	stop := runConsumers(t, consumers, writeHandler("github", nil))
@@ -192,8 +176,6 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 			withRunFields(withRunFields(legion, feature), map[string]any{"run_id": "41000000007"})},
 		{"notifications.github.sjawhar.legion.default_branch.workflow.release_yaml.completed.push",
 			withRunFields(legion, map[string]any{"run_id": "41000000008", "conclusion": "success"})},
-		// The last delivery is on a subject of the repository the consumer hears, so its
-		// acknowledgement says that every delivery the consumer takes before it was handled.
 		{"notifications.github.sjawhar.legion.default_branch.workflow.ci_yaml.completed.push",
 			withRunFields(legion, map[string]any{"run_id": "41000000009", "path": ".github/workflows/ci.yaml"})},
 	}
@@ -237,9 +219,6 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	}
 }
 
-// A failed run whose alert the topic refuses is naked and delivered again, and the alert reaches
-// the topic once the topic takes it: the run is not acknowledged while its alert reached nobody.
-// The control is the topic's count of refused publishes, which the redelivery passes.
 func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -268,14 +247,6 @@ func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	}
 }
 
-// A failed run whose alert has no topic to go to (a rebuilt project's daemon started with no
-// alert topic, alertline.ErrNoTopic) is acknowledged at its first delivery: no redelivery reaches a
-// person while the daemon runs with no topic, and a give-up would queue an intake-gave-up notice,
-// which is a wake the controller is told. The route writes the run's alert line and its line at
-// ERROR; no failure is recorded and nothing is given up, though the bound here gives a message up
-// at its second failed delivery and the project's controller is registered, so a nak would show
-// as a give-up notice. The control is TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain, whose
-// refused publish is naked and delivered again.
 func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -312,12 +283,6 @@ func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.
 	}
 }
 
-// The GitHub consumer filters each watched subject exactly where it hears no other subject of
-// that subject's repository, each subject once, whatever repositories it hears: JetStream refuses
-// a consumer whose filters overlap, so each SetRepositories below would fail if a watched subject
-// stayed beside its repository's filter. Two entries whose repositories differ only where a
-// subject writes `_` for a dot have one subject, filtered once. A consumer that hears no
-// repository filters its watched subjects alone.
 func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOfItsRepository(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
@@ -327,7 +292,7 @@ func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOf
 		{Repository: ghrepo.MustParse("acme/x.y"), File: "a.yml", Events: []string{"schedule"}},
 		{Repository: ghrepo.MustParse("acme/x_y"), File: "a.yml", Events: []string{"schedule"}},
 	}
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -341,12 +306,12 @@ func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOf
 		heard []ghrepo.Repository
 		want  []string
 	}{
-		{"the boot's repository", nil, []string{"notifications.github.sjawhar.legion.>", schedule, dispatched, dotted}},
+		{"the boot's repository", nil, append(githubFilters([]ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}), schedule, dispatched, dotted)},
 		{"no repository", []ghrepo.Repository{}, []string{schedule, dispatched, dotted}},
 		{"the watched workflow's repository", []ghrepo.Repository{ghrepo.MustParse("acme/gadgets")},
-			[]string{"notifications.github.acme.gadgets.>", dotted}},
+			append(githubFilters([]ghrepo.Repository{ghrepo.MustParse("acme/gadgets")}), dotted)},
 		{"the dotted repository", []ghrepo.Repository{ghrepo.MustParse("acme/x.y")},
-			[]string{"notifications.github.acme.x_y.>", schedule, dispatched}},
+			append(githubFilters([]ghrepo.Repository{ghrepo.MustParse("acme/x.y")}), schedule, dispatched)},
 	} {
 		if row.heard != nil {
 			if err := consumers.SetRepositories(context.Background(), row.heard); err != nil {
@@ -359,11 +324,6 @@ func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOf
 	}
 }
 
-// A completed run of a watched workflow is a failed run only for a conclusion that is a failure:
-// failure, timed_out, startup_failure and cancelled. The other conclusions GitHub gives, and a
-// payload whose conclusion is no word at all, are none, and nor is an envelope of another source.
-// A run whose payload gives no run number is still one, its alert naming that and keyed by its
-// envelope's event.
 func TestOnlyAFailedConclusionOfAWatchedRunAlerts(t *testing.T) {
 	t.Parallel()
 	watched := newWatchedRuns([]config.WatchedWorkflow{
@@ -375,39 +335,37 @@ func TestOnlyAFailedConclusionOfAWatchedRunAlerts(t *testing.T) {
 		"failure": true, "timed_out": true, "startup_failure": true, "cancelled": true,
 		"success": false, "neutral": false, "skipped": false, "action_required": false, "stale": false, "": false,
 	} {
-		failed, ok := watched.failedRun(subject, watchedRunEnvelope(t, "run-"+conclusion, withRunFields(run, map[string]any{"conclusion": conclusion})))
-		if ok != fails {
-			t.Errorf("a run that ended %q is a failed run: %t, want %t", conclusion, ok, fails)
+		completed, ok := watched.completedRun(subject, watchedRunEnvelope(t, "run-"+conclusion, withRunFields(run, map[string]any{"conclusion": conclusion})))
+		if !ok || completed.Conclusion != conclusion {
+			t.Errorf("a run that ended %q is a completed run %t ending %q, want one ending %q", conclusion, ok, completed.Conclusion, conclusion)
 			continue
 		}
-		if !ok {
+		if completed.failed() != fails {
+			t.Errorf("a run that ended %q is a failed run: %t, want %t", conclusion, completed.failed(), fails)
 			continue
 		}
-		alert := failed.alert("ACME", "")
+		if !fails {
+			continue
+		}
+		alert := completed.alert("ACME", "")
 		if want := "acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended " + conclusion +
 			": https://github.com/acme/gadgets/actions/runs/7"; alert.Text != want || alert.Key != "run/acme/gadgets/7/1" {
 			t.Errorf("the alert of a run that ended %q reads %q keyed %q, want %q keyed run/acme/gadgets/7/1", conclusion, alert.Text, alert.Key, want)
 		}
 	}
 	unnumbered := withRunFields(run, map[string]any{"conclusion": "failure", "run_id": nil})
-	failed, ok := watched.failedRun(subject, watchedRunEnvelope(t, "run-unnumbered", unnumbered))
-	if alert := failed.alert("ACME", ""); !ok ||
+	failed, ok := watched.completedRun(subject, watchedRunEnvelope(t, "run-unnumbered", unnumbered))
+	if alert := failed.alert("ACME", ""); !ok || !failed.failed() ||
 		alert.Text != "acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure; the event gives no run number" ||
 		alert.Key != "event/run-unnumbered" {
 		t.Errorf("a failed run with no run number is %t with %q keyed %q, want the alert naming no run number keyed by its event", ok, alert.Text, alert.Key)
 	}
 	agent := envelopeJSON(t, "agent-run", "agent", `{"kind":"workflow","action":"completed","repo":"acme/gadgets","path":".github/workflows/nightly.yaml","event":"schedule","conclusion":"failure","run_id":"8"}`)
-	if _, ok := watched.failedRun(subject, agent); ok {
-		t.Error("an envelope whose source is an agent's is a failed run, want none: only GitHub's own event is a run")
+	if _, ok := watched.completedRun(subject, agent); ok {
+		t.Error("an envelope whose source is an agent's is a completed run, want none: only GitHub's own event is a run")
 	}
 }
 
-// A cancelled run of a watched workflow alerts unless a newer run of the same workflow on the
-// default branch, from an event the entry names, started before the cancelled run ended: that
-// newer run's own completion then decides, so the cancelled run is quiet.
-// The daemon asks WatchedRunReplaced with the run's entry, events, branch, number and end.
-// A read that fails, or a daemon with no reader, alerts all the same, naming that the read was not
-// made, so no failed run is lost to a read. A run that failed in any other way alerts with no read.
 func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 	t.Parallel()
 	watched := newWatchedRuns([]config.WatchedWorkflow{
@@ -419,9 +377,9 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 		return watchedRunEnvelope(t, "run-"+conclusion, map[string]any{"repo": "acme/gadgets", "path": ".github/workflows/nightly.yaml",
 			"event": "schedule", "conclusion": conclusion, "run_id": "70", "branch": "main", "head_branch": "main", "updated_at": ended})
 	}
-	cancelled, ok := watched.failedRun(subject, envelope("cancelled"))
+	cancelled, ok := watched.completedRun(subject, envelope("cancelled"))
 	if !ok {
-		t.Fatal("the cancelled run is no failed run")
+		t.Fatal("the cancelled run is no completed run")
 	}
 	const base = "acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended cancelled: https://github.com/acme/gadgets/actions/runs/70"
 	for _, tc := range []struct {
@@ -434,10 +392,12 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 		{"replaced", true, nil, false, ""},
 		{"not replaced", false, nil, true, base},
 		{"read failed", false, errors.New("GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"), true,
-			base + "; whether a newer run replaced it was not read: GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"},
+			base + "; could not determine whether a newer run replaced it: GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"},
+		{"deadline while waiting to recheck", false, fmt.Errorf("wait to read the runs of acme/gadgets/nightly.yaml on main again: %w", context.DeadlineExceeded), true,
+			base + "; could not determine whether a newer run replaced it: wait to read the runs of acme/gadgets/nightly.yaml on main again: context deadline exceeded"},
 	} {
 		var asked []WatchedRun
-		spec := ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), WatchedRunReplaced: func(ctx context.Context, run WatchedRun) (bool, error) {
+		spec := ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Clock: newUnreadClock(t), WatchedRunReplaced: func(ctx context.Context, run WatchedRun) (bool, error) {
 			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
 				t.Errorf("%s: the replacement read has deadline %v, present %t; want a bound of at most 20 seconds", tc.name, deadline, ok)
 			}
@@ -454,12 +414,12 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 			t.Errorf("%s: WatchedRunReplaced was asked %+v, want once for run 70 on main, ended %s, of the entry's two events", tc.name, asked, ended)
 		}
 	}
-	if alert, alerts := watchedRunAlert(context.Background(), ConsumerSpec{Project: "ACME"}, cancelled); !alerts ||
+	if alert, alerts := watchedRunAlert(context.Background(), ConsumerSpec{Project: "ACME", Clock: newUnreadClock(t)}, cancelled); !alerts ||
 		alert.Text != base+"; whether a newer run replaced it was not read: this daemon reads no newer run" {
 		t.Errorf("with no reader the cancelled run alerts %t with %q, want the alert naming the read not made", alerts, alert.Text)
 	}
-	failure, _ := watched.failedRun(subject, envelope("failure"))
-	spec := ConsumerSpec{Project: "ACME", WatchedRunReplaced: func(context.Context, WatchedRun) (bool, error) {
+	failure, _ := watched.completedRun(subject, envelope("failure"))
+	spec := ConsumerSpec{Project: "ACME", Clock: newUnreadClock(t), WatchedRunReplaced: func(context.Context, WatchedRun) (bool, error) {
 		t.Error("a run that ended failure asked whether a newer run replaced it")
 		return true, nil
 	}}
@@ -468,9 +428,229 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 	}
 }
 
-// A failed watched run's notification names the repository and workflow in its subject and uses
-// the run's GitHub URL as its link when the event carries a run number, or the Alerts docs page
-// when the event gives no run number.
+func foldedRun(workflow config.WatchedWorkflow, id int, conclusion string, after time.Duration) WatchedRun {
+	return WatchedRun{Workflow: workflow, Event: "schedule", Conclusion: conclusion, RunID: id, Attempt: 1, Branch: "main",
+		EndedAt: time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC).Add(after), EventID: fmt.Sprintf("run-%d", id)}
+}
+
+func foldSpec(t *testing.T, replaced func(context.Context, WatchedRun) (bool, error), workflows ...config.WatchedWorkflow) ConsumerSpec {
+	t.Helper()
+	return ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), watched: newWatchedRuns(workflows),
+		WatchedRunReplaced: replaced, Clock: newUnreadClock(t)}
+}
+
+type unreadClock struct {
+	*clocktest.Fake
+	t *testing.T
+}
+
+func newUnreadClock(t *testing.T) unreadClock {
+	return unreadClock{Fake: clocktest.New(time.Time{}), t: t}
+}
+
+func (c unreadClock) Now() time.Time {
+	c.t.Error("the fold read the clock for a run that names its end")
+	return c.Fake.Now()
+}
+
+func foldedText(run WatchedRun, count int, since, newest string) string {
+	return run.alert("ACME", "").Text + fmt.Sprintf("; %d failed runs of the workflow since %s share this alert, %s", count, since, newest)
+}
+
+const thisNewest = "this run the newest"
+
+func runLink(run WatchedRun) string {
+	return fmt.Sprintf("https://github.com/%s/actions/runs/%d", run.Workflow.Repository.String(), run.RunID)
+}
+
+type foldStep struct {
+	run  WatchedRun
+	key  string
+	text string
+	link string
+}
+
+func assertFolds(t *testing.T, spec ConsumerSpec, steps []foldStep) {
+	t.Helper()
+	for _, step := range steps {
+		alert, alerts := watchedRunAlert(context.Background(), spec, step.run)
+		link := step.link
+		if link == "" {
+			link = runLink(step.run)
+		}
+		if !alerts || alert.Key != step.key || alert.Text != step.text || alert.URL != link {
+			t.Errorf("run %d alerts %t keyed %q linking %q with %q; want keyed %q linking %q with %q",
+				step.run.RunID, alerts, alert.Key, alert.URL, alert.Text, step.key, link, step.text)
+		}
+	}
+}
+
+func TestFailedRunsOfAWatchedWorkflowWithinFifteenMinutesAreOneAlert(t *testing.T) {
+	t.Parallel()
+	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
+	first := foldedRun(nightly, 71, "failure", 0)
+	second := foldedRun(nightly, 72, "timed_out", 7*time.Minute)
+	third := foldedRun(nightly, 73, "startup_failure", 15*time.Minute-time.Second)
+	late := foldedRun(nightly, 74, "failure", 15*time.Minute)
+	after := foldedRun(nightly, 75, "failure", 16*time.Minute)
+	assertFolds(t, foldSpec(t, nil, nightly), []foldStep{
+		{first, "run/acme/gadgets/71/1",
+			"acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure: https://github.com/acme/gadgets/actions/runs/71", ""},
+		{second, "run/acme/gadgets/71/1",
+			"acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended timed_out: https://github.com/acme/gadgets/actions/runs/72; " +
+				"2 failed runs of the workflow since 2026-11-30T05:00:00Z share this alert, this run the newest", ""},
+		{third, "run/acme/gadgets/71/1", foldedText(third, 3, "2026-11-30T05:00:00Z", thisNewest), ""},
+		{second, "run/acme/gadgets/71/1",
+			foldedText(second, 3, "2026-11-30T05:00:00Z", "the newest https://github.com/acme/gadgets/actions/runs/73"), runLink(third)},
+		{late, "run/acme/gadgets/74/1", late.alert("ACME", "").Text, ""},
+		{after, "run/acme/gadgets/74/1", foldedText(after, 2, "2026-11-30T05:15:00Z", thisNewest), ""},
+	})
+}
+
+func TestAWatchedRunDeliveredAgainKeepsTheAlertItShared(t *testing.T) {
+	t.Parallel()
+	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
+	first := foldedRun(nightly, 71, "failure", 0)
+	next := foldedRun(nightly, 72, "failure", 16*time.Minute)
+	following := foldedRun(nightly, 73, "failure", 17*time.Minute)
+	earlier := foldedRun(nightly, 70, "failure", -time.Minute)
+	assertFolds(t, foldSpec(t, nil, nightly), []foldStep{
+		{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text, ""},
+		{next, "run/acme/gadgets/72/1", next.alert("ACME", "").Text, ""},
+		{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text, ""},
+		{following, "run/acme/gadgets/72/1", foldedText(following, 2, "2026-11-30T05:16:00Z", thisNewest), ""},
+		{earlier, "run/acme/gadgets/70/1", earlier.alert("ACME", "").Text, ""},
+	})
+
+	unended := func(id int) WatchedRun {
+		run := foldedRun(nightly, id, "failure", 0)
+		run.EndedAt = time.Time{}
+		return run
+	}
+	clock := clocktest.New(time.Date(2026, 11, 30, 6, 0, 0, 0, time.UTC))
+	spec := foldSpec(t, nil, nightly)
+	spec.Clock = clock
+	assertFolds(t, spec, []foldStep{{unended(81), "run/acme/gadgets/81/1", unended(81).alert("ACME", "").Text, ""}})
+	clock.Advance(20 * time.Minute)
+	assertFolds(t, spec, []foldStep{{unended(81), "run/acme/gadgets/81/1", unended(81).alert("ACME", "").Text, ""}})
+	clock.Advance(time.Minute)
+	assertFolds(t, spec, []foldStep{{unended(82), "run/acme/gadgets/82/1", unended(82).alert("ACME", "").Text, ""}})
+}
+
+func TestFailedRunsOfTwoWatchedWorkflowsAreTwoAlerts(t *testing.T) {
+	t.Parallel()
+	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
+	deploy := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "deploy.yaml", Events: []string{"schedule"}}
+	widgets := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/widgets"), File: "nightly.yaml", Events: []string{"schedule"}}
+	nightlyRun := foldedRun(nightly, 71, "failure", 0)
+	deployRun := foldedRun(deploy, 81, "failure", time.Minute)
+	widgetsRun := foldedRun(widgets, 91, "failure", 2*time.Minute)
+	again := foldedRun(nightly, 72, "failure", 3*time.Minute)
+	assertFolds(t, foldSpec(t, nil, nightly, deploy, widgets), []foldStep{
+		{nightlyRun, "run/acme/gadgets/71/1", nightlyRun.alert("ACME", "").Text, ""},
+		{deployRun, "run/acme/gadgets/81/1", deployRun.alert("ACME", "").Text, ""},
+		{widgetsRun, "run/acme/widgets/91/1", widgetsRun.alert("ACME", "").Text, ""},
+		{again, "run/acme/gadgets/71/1", foldedText(again, 2, "2026-11-30T05:00:00Z", thisNewest), ""},
+	})
+}
+
+func TestASuccessfulRunEndsItsWatchedWorkflowsAlert(t *testing.T) {
+	t.Parallel()
+	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
+	deploy := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "deploy.yaml", Events: []string{"schedule"}}
+	spec := foldSpec(t, nil, nightly, deploy)
+	first := foldedRun(nightly, 71, "failure", 0)
+	delayed := foldedRun(nightly, 73, "failure", 2*time.Minute)
+	reopened := foldedRun(nightly, 74, "failure", 5*time.Minute)
+	shared := foldedRun(nightly, 75, "failure", 7*time.Minute)
+	stillShared := foldedRun(nightly, 76, "failure", 8*time.Minute)
+	assertFolds(t, spec, []foldStep{{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text, ""}})
+	spec.watched.folds.end(foldedRun(nightly, 72, "success", 4*time.Minute), spec.Clock.Now)
+	assertFolds(t, spec, []foldStep{
+		{delayed, "run/acme/gadgets/71/1", foldedText(delayed, 2, "2026-11-30T05:00:00Z", thisNewest), ""},
+		{reopened, "run/acme/gadgets/74/1", reopened.alert("ACME", "").Text, ""},
+	})
+	spec.watched.folds.end(foldedRun(deploy, 82, "success", 6*time.Minute), spec.Clock.Now)
+	assertFolds(t, spec, []foldStep{{shared, "run/acme/gadgets/74/1", foldedText(shared, 2, "2026-11-30T05:05:00Z", thisNewest), ""}})
+	spec.watched.folds.end(foldedRun(nightly, 70, "success", -time.Minute), spec.Clock.Now)
+	assertFolds(t, spec, []foldStep{{stillShared, "run/acme/gadgets/74/1", foldedText(stillShared, 3, "2026-11-30T05:05:00Z", thisNewest), ""}})
+
+	deployFirst := foldedRun(deploy, 83, "failure", 10*time.Minute)
+	deployNext := foldedRun(deploy, 85, "failure", 11*time.Minute)
+	assertFolds(t, spec, []foldStep{{deployFirst, "run/acme/gadgets/83/1", deployFirst.alert("ACME", "").Text, ""}})
+	spec.watched.folds.end(foldedRun(deploy, 84, "success", 10*time.Minute), spec.Clock.Now)
+	assertFolds(t, spec, []foldStep{{deployNext, "run/acme/gadgets/85/1", deployNext.alert("ACME", "").Text, ""}})
+}
+
+func TestACancelledRunANewerRunReplacedCountsInNoSharedAlert(t *testing.T) {
+	t.Parallel()
+	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
+	spec := foldSpec(t, func(_ context.Context, run WatchedRun) (bool, error) {
+		return run.RunID == 72, nil
+	}, nightly)
+	first := foldedRun(nightly, 71, "failure", 0)
+	assertFolds(t, spec, []foldStep{{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text, ""}})
+	if alert, alerts := watchedRunAlert(context.Background(), spec, foldedRun(nightly, 72, "cancelled", time.Minute)); alerts {
+		t.Errorf("the cancelled run a newer run replaced alerts keyed %q with %q, want it quiet", alert.Key, alert.Text)
+	}
+	second := foldedRun(nightly, 73, "failure", 2*time.Minute)
+	kept := foldedRun(nightly, 74, "cancelled", 3*time.Minute)
+	assertFolds(t, spec, []foldStep{
+		{second, "run/acme/gadgets/71/1", foldedText(second, 2, "2026-11-30T05:00:00Z", thisNewest), ""},
+		{kept, "run/acme/gadgets/71/1", foldedText(kept, 3, "2026-11-30T05:00:00Z", thisNewest), ""},
+	})
+}
+
+func TestAWatchedWorkflowsFailedRunsAreOneAlertUntilItSucceeds(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	var logs lockedBuffer
+	spec := consumerSpec(&logs)
+	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	topic := &alertTopic{}
+	spec.Alerts = alertRoute(t, spec.Logger, topic)
+	spec.WatchedWorkflows = []config.WatchedWorkflow{
+		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
+	}
+	stop := startConsume(t, js, spec, pool)
+	defer stop()
+	nightly := "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule"
+	gadgets := map[string]any{"repo": "acme/gadgets", "path": ".github/workflows/nightly.yaml", "event": "schedule"}
+	var last *jetstream.PubAck
+	for i, run := range []map[string]any{
+		{"run_id": "91", "conclusion": "failure", "updated_at": "2026-11-30T05:00:00Z"},
+		{"run_id": "92", "conclusion": "failure", "updated_at": "2026-11-30T05:05:00Z"},
+		{"run_id": "93", "conclusion": "success", "updated_at": "2026-11-30T05:06:00Z"},
+		{"run_id": "94", "conclusion": "failure", "updated_at": "2026-11-30T05:07:00Z"},
+	} {
+		last = publish(t, js, nightly, watchedRunEnvelope(t, fmt.Sprintf("watched-fold-%d", i), withRunFields(gadgets, run)))
+	}
+	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
+
+	const runs = "https://github.com/acme/gadgets/actions/runs/"
+	const ended = "acme/gadgets/nightly.yaml: a schedule run on the repository's default branch ended failure: " + runs
+	want := []struct{ key, url, text string }{
+		{"run/acme/gadgets/91/1", runs + "91", ended + "91"},
+		{"run/acme/gadgets/91/1", runs + "92", ended + "92; 2 failed runs of the workflow since 2026-11-30T05:00:00Z share this alert, this run the newest"},
+		{"run/acme/gadgets/94/1", runs + "94", ended + "94"},
+	}
+	alerts := alertLines(t, logs.String())
+	_, taken := topic.state()
+	if len(alerts) != len(want) || len(taken) != len(want) {
+		t.Fatalf("the runs wrote the alert lines %v and published %v, want one of each for each failed run", alerts, taken)
+	}
+	for i, w := range want {
+		if alerts[i]["key"] != w.key || alerts[i]["text"] != w.text {
+			t.Errorf("alert line %d is keyed %v with %v, want keyed %q with %q", i, alerts[i]["key"], alerts[i]["text"], w.key, w.text)
+		}
+		if taken[i]["key"] != "legion/CAPTURE/"+w.key || taken[i]["url"] != w.url || taken[i]["instructions"] != w.text {
+			t.Errorf("publish %d is keyed %q linking %q with %q, want keyed %q linking %q with %q",
+				i, taken[i]["key"], taken[i]["url"], taken[i]["instructions"], "legion/CAPTURE/"+w.key, w.url, w.text)
+		}
+	}
+}
+
 func TestAWatchedRunsNotificationNamesTheWorkflowAndRunLink(t *testing.T) {
 	t.Parallel()
 	topic := &alertTopic{}

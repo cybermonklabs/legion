@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/buildjob"
+	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
 const matrixLean = `{"id":"lean","kind":"lean","dir":"model","code":[],"owner":"DEMO-1","protocol":"A proof.",
@@ -48,15 +52,6 @@ func TestSelectEmitsMatrixInManifestOrder(t *testing.T) {
 	command(t, root, []string{"select", "--depth", "ci", "--model", "nope"}, 2, "", "select: unknown model nope\n")
 }
 
-func TestSelectRequiresDepth(t *testing.T) {
-	command(t, t.TempDir(), []string{"select"}, 2, "", "select: --depth must be ci or deep\n")
-}
-
-func TestSelectRefusesAllWithModelBeforeLoadingCatalog(t *testing.T) {
-	args := []string{"select", "--depth", "ci", "--all", "--model", "lock"}
-	command(t, t.TempDir(), args, 2, "", "select: use --all or --model, not both\n")
-}
-
 func stubGit(t *testing.T, script string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -85,94 +80,145 @@ esac
 	command(t, root, args, 0, "[]\n", "")
 }
 
-func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
-	// The deadline counts the entry's transpile and the fault tree's, 10s each, with the checks.
-	catalog := strings.Replace(ciCatalog(), `"heap":"1G"`, `"heap":"1G","timeouts":{"hold":"2m","witness":"50s500ms","fault":"30s","transpile":"10s"}`, 1)
-	catalog = strings.Replace(catalog, `{"name":"mutex","kind":"hold"}`, `{"name":"mutex","kind":"hold"},{"name":"reached","kind":"witness"}`, 1)
-	catalog = strings.Replace(catalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
-	root := ciRepo(t, catalog)
-	const source = "module lock { invariant mutex = true; val reached = false }"
-	for name, data := range map[string]string{
-		"model/lock.qnt":    source + "\n",
-		"model/fault.patch": "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n-" + source + "\n+" + strings.Replace(source, "true", "false", 1) + "\n",
+// The runner flags describe the machine a deep leg landed on, so they come together, and only
+// with --lists at deep, where they route each leg; each refusal comes before the catalog loads.
+func TestSelectRouteFlagsTogether(t *testing.T) {
+	runner := []string{"--runner-memory-gib", "15", "--runner-cpus", "4", "--runner-minutes", "360"}
+	deep := []string{"select", "--depth", "deep", "--lists"}
+	together := "select: give --runner-memory-gib, --runner-cpus and --runner-minutes together, or none\n"
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{append(slices.Clone(deep), runner[:2]...), together},
+		{append(slices.Clone(deep), runner[2:]...), together},
+		{[]string{"select", "--depth", "ci", "--lists"}, "select: --lists needs --depth deep\n"},
+		{append([]string{"select", "--depth", "ci"}, runner...), "select: the runner flags need --lists, at --depth deep\n"},
+		{append([]string{"select", "--depth", "deep"}, runner...), "select: the runner flags need --lists, at --depth deep\n"},
+		{append(slices.Clone(deep), "--runner-memory-gib", "0", "--runner-cpus", "4", "--runner-minutes", "360"), "select: --runner-memory-gib, --runner-cpus and --runner-minutes must be positive\n"},
 	} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		command(t, t.TempDir(), tc.args, 2, "", tc.want)
 	}
-	git, err := exec.LookPath("git")
+	root := ciRepo(t, ciCatalog())
+	reason := "needs PostgreSQL, which the hosted runner profile does not supply; use a Bazel target that declares those dependencies"
+	leg := `[{"id":"lean","model":"lean","leg":"","route":"job","jobs":0,"java":false,"lean":true,` +
+		`"properties":[{"name":"verified","check":"lean-deep-verified"},{"name":"agrees","check":"lean-deep-agrees"}],"reason":"` + reason + `"}]` + "\n"
+	command(t, root, append(slices.Clone(deep), "--model", "lean"), 0, leg, "")
+	command(t, root, append(append(slices.Clone(deep), runner...), "--model", "lean"), 0, leg, "")
+}
+
+func repositoryFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", filepath.FromSlash(name)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sha := strings.Repeat("a", 40)
-	stubGit(t, "if [ \"$*\" = 'rev-parse HEAD' ]; then echo "+sha+"; else exec \""+git+"\" \"$@\"; fi\n")
-	args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image}
-	var stdout, stderr bytes.Buffer
-	placement := []string{"--node-selector", "pool=first", "--node-selector", "pool=build", "--runtime-class", "gvisor", "--label", "purpose=verify"}
-	if code := execute(root, append(slices.Clone(args), placement...), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
-		t.Fatalf("exit %d: %s", code, &stderr)
-	}
-	type object = map[string]any
-	var job object
-	if err := json.Unmarshal(stdout.Bytes(), &job); err != nil {
-		t.Fatal(err)
-	}
-	spec := job["spec"].(object)
-	template := spec["template"].(object)
-	pod := template["spec"].(object)
-	container := pod["containers"].([]any)[0].(object)
-	if job["apiVersion"] != "batch/v1" || job["kind"] != "Job" || job["metadata"].(object)["generateName"] != "model-lock-" ||
-		spec["activeDeadlineSeconds"] != 2021.0 || pod["activeDeadlineSeconds"] != 2021.0 || pod["automountServiceAccountToken"] != false ||
-		pod["serviceAccountName"] != nil || pod["nodeSelector"].(object)["pool"] != "build" || pod["runtimeClassName"] != "gvisor" ||
-		template["metadata"].(object)["labels"].(object)["purpose"] != "verify" || container["image"] != buildjob.Image ||
-		!slices.Equal(container["args"].([]any), []any{sha, "lock", "ci"}) || container["env"].([]any)[0].(object)["value"] != "1" {
-		t.Fatal(stdout.String())
-	}
-	script := container["command"].([]any)[2].(string)
-	if strings.Contains(script, "--enforce-limit") {
-		t.Fatalf("Job must not enforce the model limit: %s", script)
-	}
-	for _, want := range []string{
-		"apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq\n",
-		".github/scripts/go-install-archive.sh tools/go.mod",
-		"set -a; . /scratch/go.env; set +a\n",
-		`export PATH="$(cat /scratch/go.path):$PATH" GOWORK=off`,
-		"go -C tools build -o /scratch/models ./models/cmd/models",
-		`exec /scratch/models run "$2" --depth "$3" --stage exhaustive --jobs 1`,
-	} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("script lacks %q: %s", want, script)
-		}
-	}
-	for _, commit := range []string{"abc", ""} {
-		command(t, t.TempDir(), append(slices.Clone(args), "--commit", commit), 2, "", "job: --commit must be a full commit SHA\n")
-	}
-	command(t, root, append(slices.Clone(args), "--label", "=wrong"), 2, "", "job: --label: expected KEY=VALUE, got \"=wrong\"\n")
-	for _, commit := range []string{strings.Repeat("b", 40), strings.Repeat("A", 64)} {
-		stdout.Reset()
-		if code := execute(root, append(slices.Clone(args), "--commit", commit), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), commit) {
-			t.Fatalf("exit %d: %s", code, &stderr)
-		}
-	}
+	return data
 }
 
-func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
-	catalog := strings.Replace(ciCatalog(), `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
-	sha := strings.Repeat("a", 40)
-	for _, tc := range []struct {
-		name, catalog string
-	}{
-		{"without exhaustive profile", catalog},
-		{"with exhaustive profile", strings.Replace(catalog, `"deep":{"simulate":{"samples":1,"steps":1}}`, `"deep":{"exhaustive":{"workers":1,"heap":"1G"}}`, 1)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := ciRepo(t, tc.catalog)
-			args := []string{"job", "lock", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", sha, "--depth"}
-			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in ci-results.yaml's formal-models job at the depth deep (its daily schedule on main, for each model a check of .dispatch/spec names)\n")
-			var stdout, stderr bytes.Buffer
-			if code := execute(root, append(args, "ci"), &stdout, &stderr); code != 0 || stderr.Len() != 0 || !json.Valid(stdout.Bytes()) {
-				t.Fatalf("ci = (%d, %q, %q)", code, &stdout, &stderr)
+type specNode struct {
+	Type           string   `yaml:"type"`
+	ID             string   `yaml:"id"`
+	Kind           string   `yaml:"kind"`
+	Text           []string `yaml:"text"`
+	Serves         string   `yaml:"serves"`
+	Subject        string   `yaml:"subject"`
+	Procedure      string   `yaml:"procedure"`
+	TimeLimit      string   `yaml:"time_limit"`
+	Claim          string   `yaml:"claim"`
+	ProcedureText  []string `yaml:"procedure_text"`
+	FailingExample []string `yaml:"failing_example"`
+	Test           *struct {
+		Runner   string `yaml:"runner"`
+		Selector string `yaml:"selector"`
+		Job      string `yaml:"job"`
+	} `yaml:"test"`
+}
+
+// The spec lists the deep checks of Airlock and AgentSession. Each check names a real selector and
+// each planted fault of that property.
+func TestDeepSpecChecksMatchManifest(t *testing.T) {
+	const requirement = "formal-models-deep-checks-pass"
+	var raw struct {
+		Models []json.RawMessage `json:"models"`
+	}
+	if err := json.Unmarshal(repositoryFile(t, manifest.Path), &raw); err != nil {
+		t.Fatal(err)
+	}
+	type wanted struct{ selector, model, property string }
+	want := map[string]wanted{}
+	planted := map[string][]string{}
+	covered := map[string]bool{"airlock": false, "agentsession": false}
+	for _, entry := range raw.Models {
+		m, err := manifest.ModelOf(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := covered[m.ID]; !ok {
+			continue
+		}
+		covered[m.ID] = true
+		for _, c := range selection.DeepChecks([]manifest.Model{m}) {
+			want[c.Check] = wanted{m.ID + " " + c.Name, m.ID, c.Name}
+			for _, f := range m.Faults {
+				if f.Violates == c.Name {
+					planted[c.Check] = append(planted[c.Check], f.Name)
+				}
 			}
-		})
+		}
+	}
+	for model, found := range covered {
+		if !found {
+			t.Errorf("the spec's model %s is missing from the manifest", model)
+		}
+	}
+	if len(want) == 0 {
+		t.Fatal("the manifest gives no deep property: the test would compare nothing")
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(repositoryFile(t, ".dispatch/spec/models.yaml")))
+	var requirements []string
+	seen := map[string]bool{}
+	for {
+		var node specNode
+		if err := decoder.Decode(&node); err != nil {
+			if !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+			break
+		}
+		switch node.Type {
+		case "requirement":
+			requirements = append(requirements, node.ID)
+		case "check":
+			w, ok := want[node.ID]
+			if !ok || seen[node.ID] {
+				t.Errorf("check %s: no deep property of the manifest, or a second check of one", node.ID)
+				continue
+			}
+			seen[node.ID] = true
+			if node.Serves != requirement || node.Subject != "code" || node.Procedure != "program" || node.TimeLimit != "48h0m0s" ||
+				node.Test == nil || node.Test.Runner != "models" || node.Test.Selector != w.selector || node.Test.Job != "formal-models-deep / formal-models-deep" {
+				t.Errorf("check %s: %+v, want it to serve %s, a program over code, models selector %q, job %q and a 48h0m0s limit",
+					node.ID, node, requirement, w.selector, "formal-models-deep / formal-models-deep")
+			}
+			if node.Claim == "" || len(node.ProcedureText) == 0 || len(node.FailingExample) == 0 {
+				t.Errorf("check %s: no claim, procedure or failing example", node.ID)
+			}
+			for _, fault := range planted[node.ID] {
+				if !strings.Contains(strings.Join(node.FailingExample, "\n"), fault) {
+					t.Errorf("check %s: the failing example does not name the planted fault %s", node.ID, fault)
+				}
+			}
+		default:
+			t.Errorf("a %s node %s: the file holds the deep requirement and its checks", node.Type, node.ID)
+		}
+	}
+	if !slices.Equal(requirements, []string{requirement}) {
+		t.Errorf("requirements %v, want %s alone", requirements, requirement)
+	}
+	for id, w := range want {
+		if !seen[id] {
+			t.Errorf("no check %s for %s's deep property %s", id, w.model, w.property)
+		}
 	}
 }

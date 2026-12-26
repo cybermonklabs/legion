@@ -1,0 +1,255 @@
+package workflowcore
+
+import (
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+type line struct {
+	task      record.PlanTask
+	planned   bool
+	steps     []record.PlanStep
+	phases    []phase.Phase
+	overNamed bool
+}
+
+func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task string, position int, row record.PhaseRow, role claim.Role, verdict string, failed []string) (map[string]string, bool) {
+	state := workflow.State{Attests: stored.TaskAttestations, Tasks: make([]workflow.Task, 0, len(stored.Tasks))}
+	var reporting workflow.Task
+	for _, l := range linesOf(stored) {
+		t := l.inputTask(issue, false)
+		t.Line = make([]workflow.LineStep, len(l.steps))
+		for i, step := range l.steps {
+			t.Line[i] = workflow.LineStep{Implements: step.Type == plan.TypeImplementation, Attests: record.AttestingStep(step)}
+		}
+		state.Tasks = append(state.Tasks, t)
+		if t.ID == task {
+			reporting = t
+		}
+	}
+	if reporting.ID == "" {
+		return nil, false
+	}
+	var reportRow workflow.Row
+	if row.Decision != nil {
+		reportRow.Decision.State = row.Decision.State
+	}
+	inputs, ready := workflow.SharedReturnReadInputs(state, reporting, int64(position), reportRow, workflow.Report{
+		Role: string(role), Verdict: verdict, FailedTasks: failed,
+	})
+	if !ready {
+		return nil, false
+	}
+	return headsOf(inputs), true
+}
+
+func (l line) inputTask(issue record.Issue, merged bool) workflow.Task {
+	t := workflow.Task{ID: l.task.Task, At: l.at(issue), State: l.state(issue, merged), Pass: int64(l.task.Counts.Pass)}
+	if l.planned {
+		t.Needs = slices.Clone(l.task.Needs)
+		t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
+		t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
+		t.EndedUnmerged = l.task.EndedUnmerged
+	}
+	return t
+}
+
+func linesOf(stored *record.StoredPlan) []line {
+	if stored == nil {
+		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
+	}
+	merging, one := stored.MergingTask()
+	named := slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.VerifyingOver })
+	lines := make([]line, len(stored.Tasks))
+	for i, task := range stored.Tasks {
+		steps := stored.Steps[task.Task]
+		merges := task.Task == merging || task.VerifyingOver ||
+			!one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro)
+		phases := record.Line(steps, merges)
+		if merges && stored.RetroBesideMerge {
+			phases = append(record.Line(steps, false), phase.Merging)
+		}
+		lines[i] = line{task: task, planned: true, steps: steps, phases: phases, overNamed: named}
+	}
+	return lines
+}
+
+func lineOf(lines []line, task string) (line, bool) {
+	for _, l := range lines {
+		if l.task.Task == task {
+			return l, true
+		}
+	}
+	return line{}, false
+}
+
+func (l line) runTask() string {
+	if !l.planned {
+		return plan.DefaultTask
+	}
+	return l.task.Task
+}
+
+func lineOfRun(lines []line, task string) (line, bool) {
+	for _, l := range lines {
+		if l.runTask() == task {
+			return l, true
+		}
+	}
+	return line{}, false
+}
+
+func (l line) place(tp record.TaskPlace) int64 {
+	switch tp.Kind {
+	case record.PlaceStep:
+		if tp.Position >= 1 && tp.Position <= len(l.steps) {
+			return int64(tp.Position)
+		}
+	case record.PlaceRetro:
+		return l.after(phase.Retro)
+	case record.PlaceMerge:
+		return l.after(phase.Merging)
+	}
+	return 0
+}
+
+func (l line) after(p phase.Phase) int64 {
+	for i := len(l.steps); i < len(l.phases); i++ {
+		if l.phases[i] == p {
+			return int64(i + 1)
+		}
+	}
+	return 0
+}
+
+func (l line) taskPlace(p int64) record.TaskPlace {
+	switch {
+	case p <= 0 || p > int64(len(l.phases)):
+		return record.TaskPlace{}
+	case p <= int64(len(l.steps)):
+		return record.TaskPlace{Kind: record.PlaceStep, Position: int(p)}
+	case l.phases[p-1] == phase.Retro:
+		return record.TaskPlace{Kind: record.PlaceRetro}
+	}
+	return record.TaskPlace{Kind: record.PlaceMerge}
+}
+
+func (l line) role(p int64) claim.Role {
+	return record.PlaceRoleAt(l.steps, l.taskPlace(p))
+}
+
+func (l line) placeOfRole(role claim.Role) int64 {
+	for p := int64(1); p <= int64(len(l.phases)); p++ {
+		if l.role(p) == role {
+			return p
+		}
+	}
+	return 0
+}
+
+func (l line) rowPlace(row record.PhaseRow) int64 {
+	switch {
+	case !l.planned:
+		return l.placeOfRole(row.Role)
+	case row.StepPlace >= 1:
+		return l.place(record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace})
+	case row.Role == claim.RoleImplementer:
+		return l.place(record.TaskPlace{Kind: record.PlaceRetro})
+	case row.Role == claim.RoleMerger:
+		return l.place(record.TaskPlace{Kind: record.PlaceMerge})
+	}
+	return 0
+}
+
+func (l line) rowKey(p int64) (string, int) {
+	if !l.planned {
+		return "", 0
+	}
+	return l.task.Task, l.taskPlace(p).Position
+}
+
+func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
+	steps := make([]workflow.LineStep, len(l.phases))
+	for i := range l.phases {
+		p := int64(i + 1)
+		tp := l.taskPlace(p)
+		role := l.role(p)
+		step, found := record.StepOfPlace(l.steps, tp)
+		token, err := record.StepRunClaim(project, issue, role, step, found && l.planned)
+		if err != nil {
+			return nil, err
+		}
+		agent, claimAgent := record.PlaceAgents(step, found && l.planned, role)
+		read := workflow.LineStep{Phase: workflow.Phase(l.phases[i]), Role: string(role), Claim: string(token),
+			Agent: string(agent), ClaimAgent: string(claimAgent),
+			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
+		if tp.Kind == record.PlaceStep && found {
+			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
+			read.Key = step.AgentKey
+		}
+		steps[i] = read
+	}
+	return steps, nil
+}
+
+func (l line) state(issue record.Issue, merged bool) workflow.TaskState {
+	if !l.planned {
+		switch issue.OwnState {
+		case record.IssueDone:
+			return workflow.TaskDone
+		case record.IssueVerifying:
+			return workflow.TaskVerifying
+		}
+		return workflow.TaskRunning
+	}
+	switch l.task.State {
+	case record.TaskStopped:
+		return workflow.TaskStopped
+	case record.TaskPassed:
+		return workflow.TaskPassed
+	case record.TaskDone:
+		if issue.OwnState == record.IssueVerifying && l.verifiesOver(merged) {
+			return workflow.TaskVerifying
+		}
+		return workflow.TaskDone
+	case record.TaskLeft:
+		return workflow.TaskDone
+	}
+	if at := l.place(l.task.Place); at != 0 && issue.WaitHolds(l.task, l.phases[at-1]) {
+		return workflow.TaskAwaitingChildren
+	}
+	return workflow.TaskRunning
+}
+
+func (l line) verifiesOver(merged bool) bool {
+	return l.task.VerifyingOver || merged || l.task.Place.Kind == record.PlaceMerge ||
+		!l.overNamed && l.after(phase.Merging) != 0
+}
+
+func (l line) at(issue record.Issue) int64 {
+	if l.planned {
+		return l.place(l.task.Place)
+	}
+	stands := issue.Phase
+	for i, p := range l.phases {
+		if p == stands {
+			return int64(i + 1)
+		}
+	}
+	return 0
+}
+
+func recordState(state workflow.TaskState) record.TaskState {
+	switch state {
+	case workflow.TaskDone:
+		return record.TaskDone
+	case workflow.TaskPassed:
+		return record.TaskPassed
+	}
+	return record.TaskRunning
+}

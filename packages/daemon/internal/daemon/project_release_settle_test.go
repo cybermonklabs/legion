@@ -1,0 +1,388 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const roundReleasePod = "legion-legion-legion-484"
+
+const releaseForgotLine = "project release: forgot the record of a replacement of the issue's pod that took nothing, before it deletes the pod"
+
+type roundPods struct {
+	*releasePods
+	rt *fake.Runtime
+}
+
+func (p *roundPods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
+	return p.rt.EndIssuePod(ctx, issue, authorize, settle...)
+}
+
+func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	return p.rt.PodWorkspaceWork(ctx, issue, mergedHeads)
+}
+
+func (r *podUpdateRig) roundReleaser(ctx context.Context, mark *projectRelease) *projectReleaser {
+	listed := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: roundReleasePod, Kind: runtime.ProjectSandboxIssue,
+		Issue: podUpdateIssue, Tree: podUpdateIssue, PodUID: podUpdatePod, ConfiguredImage: true}}}
+	release := testReleaser(ctx, mark, releasingStore{r.st}, r.sup, listed)
+	release.pods, release.log = &roundPods{releasePods: listed, rt: r.rt}, r.log
+	return release
+}
+
+func (r *podUpdateRig) releaseRoundPod(mark *projectRelease) api.ReleasedSandbox {
+	r.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	r.t.Cleanup(cancel)
+	if _, started, err := r.roundReleaser(ctx, mark).Start(ctx, time.Second, false); err != nil || !started {
+		r.t.Fatalf("Start = started %v, %v; want the release recorded", started, err)
+	}
+	return r.roundReleaseLine()
+}
+
+func (r *podUpdateRig) roundReleaseLine() api.ReleasedSandbox {
+	r.t.Helper()
+	var finished store.ProjectRelease
+	testwait.Eventually(r.t, "the project release finished", func() bool {
+		got, found, err := r.st.ReadProjectRelease(context.Background(), podUpdateProject)
+		finished = got
+		return err == nil && found && !got.FinishedAt.IsZero()
+	})
+	view, err := api.ProjectReleaseResponseOf(finished)
+	if err != nil {
+		r.t.Fatalf("read the finished release: %v", err)
+	}
+	return releaseLine(r.t, view, roundReleasePod)
+}
+
+func (r *podUpdateRig) standingOperation() string {
+	r.t.Helper()
+	standing, err := r.st.PodReplacements(r.ctx, podUpdateProject)
+	if err != nil {
+		r.t.Fatalf("read the records of pod replacements: %v", err)
+	}
+	standing = slices.DeleteFunc(standing, func(recorded store.PodReplacement) bool { return recorded.Issue != podUpdateIssue })
+	if len(standing) != 1 {
+		r.t.Fatalf("the store holds %d records of a replacement of %s's pod (%+v), want exactly one", len(standing), podUpdateIssue, standing)
+	}
+	return standing[0].Operation
+}
+
+func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
+	r.t.Helper()
+	operation := r.standingOperation()
+	line := r.releaseRoundPod(mark)
+	if records := r.replacementRecords(); records != 0 {
+		r.t.Errorf("the store holds %d pod_replacements record(s) of %s after the release deleted its pod, want none: the release forgets a record whose act was not made before its delete",
+			records, podUpdateIssue)
+	}
+	if forgot := loggedLines(r.t, r.logs.String(), releaseForgotLine); len(forgot) != 1 || forgot[0]["issue"] != podUpdateIssue ||
+		forgot[0]["pod"] != podUpdatePod || forgot[0]["operation"] != operation {
+		r.t.Errorf("the release logged %v for the records it forgot, want one line naming %s, pod %s and operation %s", forgot, podUpdateIssue, podUpdatePod, operation)
+	}
+	if line.Outcome != api.ReleaseDeletedLost || line.Commits == nil || *line.Commits != roundUnpushed.Count || line.Reason != releaseLauncherRead {
+		r.t.Errorf("the pod's line is %s, want deleted_lost with the %d commit its launcher read, and that read as its reason", lineJSON(line), roundUnpushed.Count)
+	}
+	if ended := r.rt.CallsOf("EndIssuePod"); len(ended) != 1 || ended[0].Issue != podUpdateIssue {
+		r.t.Errorf("the release ended the pods %+v, want %s's once", ended, podUpdateIssue)
+	}
+	r.wantNoNoticeAtTheNextBoot()
+}
+
+func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
+	r.t.Helper()
+	next := r.restart()
+	next.rt.ScriptIssuePod(podUpdateIssue, "")
+	claims, _, err := next.s.sweepClaims(next.ctx)
+	if err != nil {
+		r.t.Fatalf("read the claims at the next boot: %v", err)
+	}
+	if _, err := next.s.finishReplacements(next.ctx, claims); err != nil {
+		r.t.Fatalf("the next boot's finish of the standing records: %v", err)
+	}
+	if told := next.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
+		r.t.Errorf("the next boot told the architect %+v, want no notice: no recorded replacement took the pod the release deleted", told)
+	}
+	if records := next.replacementRecords(); records != 0 {
+		r.t.Errorf("the store holds %d pod_replacements record(s) after the next boot's walk, want none", records)
+	}
+}
+
+func TestProjectReleaseSettlesTheRecordOfALaunchRefusedAfterRoundPodEnds(t *testing.T) {
+	t.Parallel()
+	rig := podlessBreakingRound(t)
+	mark := &projectRelease{}
+	rig.s.plan.release = mark
+	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil || !ends {
+		t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
+	}
+	if records := rig.replacementRecords(); records != 1 {
+		t.Fatalf("the store holds %d records once the launch's reading answered, want the launch's", records)
+	}
+	if _, kept := rig.s.launchReplaced(podUpdateIssue, podUpdateRound); !kept {
+		t.Fatal("the daemon keeps no replacement at the launch in memory, or this case proves nothing")
+	}
+	rig.wantSettledByTheRelease(mark)
+}
+
+func TestProjectReleaseSettlesTheRecordOfARoundCallThatRanOut(t *testing.T) {
+	t.Parallel()
+	rig := podlessBreakingRound(t)
+	rig.rt.FailReplaceIssuePod(context.DeadlineExceeded)
+	rig.tick()
+	if asked := rig.byIssueAsks(); len(asked) != 1 {
+		t.Fatalf("the replacement by issue was asked %+v, want once", asked)
+	}
+	if records := rig.replacementRecords(); records != 1 {
+		t.Fatalf("the store holds %d records once the round's call ran out, want the round's", records)
+	}
+	rig.rt.FailReplaceIssuePod(nil)
+	mark := &projectRelease{}
+	rig.s.plan.release = mark
+	rig.wantSettledByTheRelease(mark)
+}
+
+func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T) {
+	t.Parallel()
+	notMade := store.PodReplacement{Operation: "op-not-made", Issue: "LEGION-208", PodUID: "uid-208", Act: runtime.PodAct("uid-208")}
+	made := store.PodReplacement{Operation: "op-made", Issue: "LEGION-208", PodUID: "uid-207", Act: runtime.PodAct("uid-207")}
+	uncertain := store.PodReplacement{Operation: "op-uncertain", Issue: "LEGION-208", PodUID: "uid-208", Act: runtime.VolumeAct("uid-sandbox-208")}
+	another := store.PodReplacement{Operation: "op-another-issue", Issue: "LEGION-209", PodUID: "uid-209", Act: runtime.PodAct("uid-209")}
+	acts := map[runtime.RecordedAct]runtime.ActState{notMade.Act: runtime.ActNotMade, made.Act: runtime.ActMade, uncertain.Act: runtime.ActUncertain}
+	for _, tc := range []struct {
+		name                            string
+		standing                        []store.PodReplacement
+		actErr, replacementsErr, forget error
+		forgot, stands                  []string
+		says                            []string
+		stopped                         bool
+	}{
+		{name: "a record whose act was made stands, and one not made is forgotten", standing: []store.PodReplacement{notMade, made, another},
+			forgot: []string{"op-not-made"}, stands: []string{"op-made", "op-another-issue"}},
+		{name: "a record that reads uncertain leaves the pod", standing: []store.PodReplacement{notMade, uncertain},
+			stands: []string{"op-not-made", "op-uncertain"}, says: []string{"the runtime cannot say whether the recorded replacement op-uncertain"}, stopped: true},
+		{name: "a read of an act that fails leaves the pod", standing: []store.PodReplacement{notMade},
+			actErr: errors.New("read sandbox legion-legion-legion-208: the API server answered 503"),
+			stands: []string{"op-not-made"}, says: []string{"op-not-made", "the API server answered 503"}},
+		{name: "a store that cannot read the records leaves the pod", replacementsErr: errors.New("the store did not answer"),
+			says: []string{"the records of the replacements of its pod could not be read", "the store did not answer"}},
+		{name: "a forget that fails leaves the pod", standing: []store.PodReplacement{notMade}, forget: errors.New("the store refused the delete"),
+			stands: []string{"op-not-made"}, says: []string{"op-not-made", "the store refused the delete"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
+				replacements: slices.Clone(tc.standing), replacementsErr: tc.replacementsErr, forgetErr: tc.forget}
+			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+			if tc.stopped {
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued, ProjectReleaseStopped: true}); err != nil {
+					t.Fatal(err)
+				}
+				records.stop = []store.ProjectReleaseClaim{{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
+					Session: "ses_implementer", State: supervise.StateQueued}}
+			}
+			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: launcherReadPod, Kind: runtime.ProjectSandboxIssue,
+				Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}},
+				acts: acts, actErr: tc.actErr, launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Head: passedOverHead}}}}
+			release := api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods)}
+			line := releaseLine(t, release, launcherReadPod)
+			pods.mu.Lock()
+			deleted := slices.Clone(pods.deleted)
+			pods.mu.Unlock()
+			if tc.says == nil {
+				if line.Outcome != api.ReleaseDeletedClean || !slices.Equal(deleted, []string{"LEGION-208"}) {
+					t.Errorf("the pod's line is %s and the release deleted the pods of %v, want LEGION-208's deleted_clean", lineJSON(line), deleted)
+				}
+			} else {
+				if line.Outcome != api.ReleaseLeft || len(deleted) != 0 {
+					t.Errorf("the pod's line is %s and the release deleted the pods of %v, want the pod left: the release does not delete over a record it cannot settle",
+						lineJSON(line), deleted)
+				}
+				for _, said := range tc.says {
+					if !strings.Contains(line.Reason, said) {
+						t.Errorf("the left pod's reason is %q, want it to say %q", line.Reason, said)
+					}
+				}
+			}
+			records.mu.Lock()
+			forgot, stands := slices.Clone(records.forgot), make([]string, 0, len(records.replacements))
+			for _, r := range records.replacements {
+				stands = append(stands, r.Operation)
+			}
+			records.mu.Unlock()
+			if !slices.Equal(forgot, tc.forgot) || !slices.Equal(stands, tc.stands) {
+				t.Errorf("the release forgot %v and left %v standing, want %v forgotten and %v standing", forgot, stands, tc.forgot, tc.stands)
+			}
+			if !tc.stopped {
+				return
+			}
+			if ended := releaseClaimLine(t, release, token); ended.Ended != api.ReleasedClaimEnd(supervise.StateQueued) || ended.BootStarts {
+				t.Errorf("the stopped claim's line is %+v, want it ended queued, which the next boot does not start: the release stops each claim of a pod it leaves with the daemon's stop, which clears its mark",
+					ended)
+			}
+			stored, ok, err := records.ReadClaim(context.Background(), token)
+			if err != nil || !ok || stored.State != supervise.StateQueued || stored.ProjectReleaseStopped {
+				t.Errorf("the stopped claim is stored %s with the release mark %t (%t, %v), want queued with no mark", stored.State, stored.ProjectReleaseStopped, ok, err)
+			}
+		})
+	}
+}
+
+const sweepInFlightWindow = 2 * time.Second
+
+func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
+	t.Parallel()
+	rig := podlessBreakingRound(t)
+	mark := &projectRelease{}
+	rig.s.plan.release = mark
+	rig.rt.FailReplaceIssuePod(runtime.ErrProjectReleased)
+
+	letGo := rig.holdRecordWrites()
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
+	}()
+	t.Cleanup(func() { letGo(); <-swept })
+	rig.awaitRecordWriteHeld()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	started := make(chan error, 1)
+	go func() {
+		_, ok, err := rig.roundReleaser(ctx, mark).Start(ctx, time.Second, false)
+		if err == nil && !ok {
+			err = errors.New("the start answered without recording a release")
+		}
+		started <- err
+	}()
+	testwait.Eventually(t, "the release to set its mark", mark.held)
+	if testwait.Holds(sweepInFlightWindow, testwait.Poll, func() bool { return len(started) > 0 || len(rig.rt.CallsOf("EndIssuePod")) > 0 }) {
+		t.Errorf("the release recorded itself or deleted the pod while a pass of the sweep that read its mark clear was still in flight, want it to wait for that pass")
+	}
+	letGo()
+	testwait.Receive(t, "the pass of the sweep to end", swept)
+	if err := testwait.Receive(t, "the release's start to answer", started); err != nil {
+		t.Fatalf("Start = %v; want the release recorded", err)
+	}
+	line := rig.roundReleaseLine()
+
+	if line.Outcome != api.ReleaseDeletedLost {
+		t.Errorf("the pod's line is %s, want deleted_lost by what its launcher read", lineJSON(line))
+	}
+	methods := rig.rt.Methods()
+	replaced := slices.IndexFunc(methods, func(method string) bool { return strings.HasPrefix(method, "ReplaceIssuePod") })
+	if ended := slices.Index(methods, "EndIssuePod"); replaced < 0 || ended < 0 || replaced > ended {
+		t.Errorf("the runtime was called %v, want the round's replacement by issue asked before the release's delete of the pod", methods)
+	}
+	if records := rig.replacementRecords(); records != 0 {
+		t.Errorf("the store holds %d pod_replacements record(s) once the release deleted the pod, want none", records)
+	}
+	if told := rig.rows(record.OutboxKindNotice); len(told) != 0 {
+		t.Errorf("the outbox holds the notices %+v, want none: no replacement took the pod the release deleted", told)
+	}
+	rig.wantNoNoticeAtTheNextBoot()
+}
+
+func TestProjectReleaseCancelsItsWaitForASweepInFlight(t *testing.T) {
+	t.Parallel()
+	rig := podlessBreakingRound(t)
+	mark := &projectRelease{}
+	rig.s.plan.release = mark
+
+	letGo := rig.holdRecordWrites()
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
+	}()
+	t.Cleanup(func() { letGo(); <-swept })
+	rig.awaitRecordWriteHeld()
+
+	releaseCtx, cancelRelease := context.WithCancel(context.Background())
+	t.Cleanup(cancelRelease)
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	t.Cleanup(cancelReq)
+	type startAnswer struct {
+		started bool
+		err     error
+	}
+	answered := make(chan startAnswer, 1)
+	go func() {
+		_, ok, err := rig.roundReleaser(releaseCtx, mark).Start(reqCtx, time.Second, false)
+		answered <- startAnswer{started: ok, err: err}
+	}()
+	testwait.Eventually(t, "the release to set its mark", mark.held)
+
+	cancelReq()
+	got := testwait.Receive(t, "the cancelled start to answer while the pass of the sweep stays held", answered)
+	if got.started || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("Start = started %t, %v; want started false, %v", got.started, got.err, context.Canceled)
+	}
+	if mark.held() {
+		t.Errorf("the project release mark stayed held after the cancelled start answered, want it cleared")
+	}
+
+	letGo()
+	testwait.Receive(t, "the held pass of the sweep to end", swept)
+	rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
+	if reconciled := len(rig.rt.CallsOf("ReconcileOrphans")); reconciled != 2 {
+		t.Errorf("the sweep called ReconcileOrphans %d time(s) across the held pass and the pass after, want 2: the cancelled start clears the mark", reconciled)
+	}
+	if _, found, err := rig.st.ReadProjectRelease(context.Background(), podUpdateProject); err != nil || found {
+		t.Errorf("ReadProjectRelease = found %t, %v; want no release recorded", found, err)
+	}
+	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
+		t.Errorf("the cancelled release ended pods %+v, want none", ended)
+	}
+}
+
+func TestProjectReleaseConfirmsSettlementOfAnEvictedClaim(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	for _, tc := range []struct {
+		name       string
+		state      supervise.ClaimState
+		wantReason string
+	}{
+		{name: "durably stopped", state: supervise.StateQueued},
+		{name: "still working", state: supervise.StateWorking, wantReason: "the store holds it working"},
+		{name: "missing record", wantReason: "the store holds no record of it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := map[claim.Token]supervise.Claim{}
+			if tc.state != "" {
+				claims[token] = supervise.Claim{Token: token, State: tc.state}
+			}
+			release := projectReleaser{machines: sup, store: &releaseRecord{claims: &outboxClaimStore{claims: claims}}}
+			refused := release.endClaims(t.Context(), &releaseRun{}, []claim.Token{token}, supervise.RequestEnd{ProjectRelease: true}, newRefusals())
+			got := release.awaitSettled(t.Context(), []claim.Token{token}, stopSettled, time.Time{}, refused)
+			if tc.wantReason == "" {
+				if len(got) != 0 {
+					t.Fatalf("settlement = %v, want the durably stopped claim accepted", got)
+				}
+			} else if want := releaseNoMachine + "; " + tc.wantReason; len(got) != 1 || got[token] != want {
+				t.Fatalf("settlement = %v, want %s: %s", got, token, want)
+			}
+		})
+	}
+}

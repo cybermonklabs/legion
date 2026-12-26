@@ -4,25 +4,15 @@ import (
 	"context"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The decisions of one task read that task's own standing, not the issue's phase, which names the
-// least finished task of a plan of several (issuePhaseOfTasks). Each case runs task a ahead of
-// task b, which keeps the issue at b's phase.
-
-// aheadOfB is the root holding tasks a and b, each `implementer reviewer` with agents of its
-// own (a: implementer-2 and reviewer-2, b: implementer-3 and reviewer-3), each running at its
-// implementer's step, and c, needing both, waiting. a's own pull request is #44, on the branch the
-// first start gives it; stepRoot's #42 is gone, so #44 is the one row of a's branch.
 func aheadOfB(t *testing.T) (*Engine, record.Issue, *pgxpool.Pool) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -38,11 +28,6 @@ func aheadOfB(t *testing.T) (*Engine, record.Issue, *pgxpool.Pool) {
 	return returnEngine(), root, pool
 }
 
-// A start of a's reviewer while b still implements names the agent of a's reviewer step
-// (record.SuperviseRequest.Agent), so the claim it reaches starts that agent in a session of its
-// own. The fault: the start read the step at the issue's phase, implementing, which a's walk does
-// not stand in, and named no agent, so the claim kept a session another agent may hold (its
-// control: stepAgent reading record.StandsAt of the issue).
 func TestTheStartOfATaskAheadOfAnotherNamesItsStepsAgent(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)
@@ -58,10 +43,6 @@ func TestTheStartOfATaskAheadOfAnotherNamesItsStepsAgent(t *testing.T) {
 	assertStartAgent(t, pool, root.Key, claim.RoleReviewer, want)
 }
 
-// A confirmed conflict on a's pull request while a reviews and b implements is told to the agent
-// of a's reviewer step, at reviewing, the phase a stands in. The fault: the notice read the
-// issue's phase, implementing, and went to the implementer's claim at implementing, a step a no
-// longer stands at (its control: tellConfirmedConflict reading record.StandsAt of the issue).
 func TestAConflictOfATaskAheadOfAnotherIsToldToThatTasksStep(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)
@@ -94,14 +75,6 @@ func TestAConflictOfATaskAheadOfAnotherIsToldToThatTasksStep(t *testing.T) {
 	}
 }
 
-// A confirmed conflict on a pull request the issue links, which no task holds, while a and b
-// implement is read on the scope of c, the task that merges, whose agent works the issue's links
-// (ofAgentTask), and is told where c stands: c waits for a and b at no act, in admitted, which the
-// architect works, so the notice goes to the architect that owns the issue, at admitted. The fault:
-// the notice of a link read the issue's phase, implementing, where a and b stand, and went to the
-// worker of c's implementer step at implementing, a step c has not started, whose claim then falls
-// back to the implementer's own token (its control: conflictAt reading record.StandsAt of the issue
-// for a pull request no task holds).
 func TestAConflictOfALinkIsToldWhereTheTaskThatMergesStands(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)
@@ -145,12 +118,6 @@ func TestAConflictOfALinkIsToldWhereTheTaskThatMergesStands(t *testing.T) {
 	}
 }
 
-// While the parent waits in awaiting_children for the start of b, the wait's owner, and no task
-// runs, the owner's stop of a, a waiting task that is not the owner, stops a and leaves the wait
-// standing; the stop of b, the owner, is still refused WAITING_ON_CHILDREN, since the wait holds
-// it and no hold is from awaiting_children. The fault: the stop read the parent's phase, and
-// refused every task's stop with a reason false for a (its control: taskStopped refusing every
-// stop while issue.Phase is awaiting_children).
 func TestAStopOfATaskThatIsNotTheWaitsOwnerIsTakenInAwaitingChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -175,156 +142,5 @@ func TestAStopOfATaskThatIsNotTheWaitsOwnerIsTakenInAwaitingChildren(t *testing.
 	refusedWith(t, apply("stop-b", ownersStop(t, root, "b")), waitingOnChildren)
 	if b := tasksOf(t, pool, engine, root.Key)["b"]; b.State != record.TaskRunning {
 		t.Fatalf("task b after its refused stop is %s, want running", b.State)
-	}
-}
-
-// The expiry of a deferred review on task b's reviewer step tells the architect of b's stuck round
-// while task a, behind it, implements and keeps the issue in implementing: the due rows are read
-// of every issue of the project, and each row's task is judged where it stands. The fault: the
-// due rows were read only of issues whose phase is reviewing, so b's stuck review was not read
-// until a reached its review too (its control: dueReviewRows keeping `member.phase =
-// 'reviewing'`).
-func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(1), record.TaskRunning)
-	})
-	standAsRows(t, pool, "LEGION-208")
-	if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Implementing {
-		t.Fatalf("UNKNOWN: LEGION-208 stands in %s once a is back at its implementer, want implementing: the case's premise", issue.Phase)
-	}
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: agentClaim(t, "LEGION-208", "rev-b"),
-		StepTask: "b", StepPlace: 3, Entry: 1, CompletedAt: engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
-		HandoffRecord: "review-b", HandoffVersion: 1, Decision: &record.ReviewDecision{State: "approved", Head: ownTaskHeadB,
-			DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1}}})
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		return engine.expireDeferredReviews(t.Context(), tx)
-	}); err != nil {
-		t.Fatalf("expireDeferredReviews: %v", err)
-	}
-	if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 1 {
-		t.Fatalf("the review-stuck notices = %+v, want one of b's stuck round", notices)
-	}
-}
-
-// The wait of a deferred review outlives a hold of its task from reviewing, on a plan of two tasks
-// (b held while a still reviews) and on a plan of one: while the task is held the entry sweep's
-// gate reads no due review, so the hold runs no sweep each period, the expiry sends no notice and
-// the wait stands; once the task's release puts it back at its review, the gate reads it due again
-// and the next expiry tells the architect of the stuck round. A row that names no task is read on
-// the task where the issue stands (standingScopeOn), which no row of the plan names for the gate,
-// so the gate reads it due through the hold, and the expiry still keeps its wait. The fault: the
-// expiry cleared the wait of every row whose task stood outside reviewing, a held task's at held
-// among them, so the release found no wait and the round's review-stuck notice was lost (its
-// controls: dueReviewRows reading the row of a held task, and expireDeferredReviews clearing a row
-// whose task's standing is held); and the gate read a held task's row due, which kept the sweep
-// running for the whole hold.
-func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
-	t.Parallel()
-	oneTask := func(t *testing.T, pool *pgxpool.Pool) (*Engine, func()) {
-		root := stepRoot(t, pool, phase.Held)
-		root.Hold = &record.Hold{From: phase.Reviewing}
-		seedAt(t, pool, root, phase.Held)
-		return returnEngine(), func() {
-			root.Hold = nil
-			seedAt(t, pool, root, phase.Reviewing)
-		}
-	}
-	for _, tc := range []struct {
-		name string
-		// seed seeds the plan with task held from reviewing and the open pull request number at
-		// head, and answers the engine and the release of task's hold.
-		seed       func(t *testing.T, pool *pgxpool.Pool) (engine *Engine, release func())
-		task, head string
-		number     int
-		place      int
-	}{
-		{
-			name: "a plan of two tasks", task: "b", head: ownTaskHeadB, number: 45, place: 3,
-			seed: func(t *testing.T, pool *pgxpool.Pool) (*Engine, func()) {
-				engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
-				onB := func(act func(ctx context.Context, tx pgx.Tx, records record.Store, b record.TaskID) error) {
-					seedRecord(t, pool, func(tx pgx.Tx) error {
-						records := record.NewStore()
-						return act(t.Context(), tx, records, storedTaskID(t, tx, records, "LEGION-208", 1, "b"))
-					})
-					standAsRows(t, pool, "LEGION-208")
-				}
-				onB(func(ctx context.Context, tx pgx.Tx, records record.Store, b record.TaskID) error {
-					return records.HoldTask(ctx, tx, b, "")
-				})
-				if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Reviewing {
-					t.Fatalf("UNKNOWN: LEGION-208 stands in %s while a reviews and b is held, want reviewing: the case's premise", issue.Phase)
-				}
-				return engine, func() {
-					onB(func(ctx context.Context, tx pgx.Tx, records record.Store, b record.TaskID) error {
-						return records.ReleaseTask(ctx, tx, b)
-					})
-				}
-			},
-		},
-		{name: "a plan of one task", task: "default", head: "head", number: 42, place: 4, seed: oneTask},
-		{name: "a row that names no task, on a plan of one task", head: "head", number: 42, seed: oneTask},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine, release := tc.seed(t, pool)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleReviewer),
-				StepTask: tc.task, StepPlace: tc.place, Entry: 1, CompletedAt: engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
-				HandoffRecord: "review-held", HandoffVersion: 1, Decision: &record.ReviewDecision{State: "approved", Head: tc.head,
-					DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: tc.number, Head: tc.head, HandoffRecord: "review-held", HandoffVersion: 1}}})
-			expire := func() {
-				t.Helper()
-				if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-					return engine.expireDeferredReviews(t.Context(), tx)
-				}); err != nil {
-					t.Fatalf("expireDeferredReviews: %v", err)
-				}
-			}
-			due := func() bool {
-				t.Helper()
-				var owed bool
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					var err error
-					owed, err = HasDeferredReviewDue(t.Context(), tx, record.NewStore(), engine.cfg.Project, engine.now())
-					return err
-				})
-				return owed
-			}
-
-			if tc.task != "" && due() {
-				t.Fatalf("the entry sweep's gate reads a due review while %s is held, want none", tc.task)
-			}
-			expire()
-			if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 0 {
-				t.Fatalf("the review-stuck notices while the task is held = %+v, want none", notices)
-			}
-			var waits bool
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				rows, err := record.NewStore().Phases(t.Context(), tx, "LEGION-208")
-				for _, row := range rows {
-					if row.Role == claim.RoleReviewer && row.StepTask == tc.task && row.StepPlace == tc.place {
-						waits = row.Decision != nil && row.Decision.DeferredStuck != nil
-					}
-				}
-				return err
-			})
-			if !waits {
-				t.Fatalf("the expiry while the task is held from reviewing cleared the wait of its deferred review, want it kept")
-			}
-
-			release()
-			if tc.task != "" && !due() {
-				t.Fatalf("the entry sweep's gate reads no due review once %s's hold is released, want its stuck round", tc.task)
-			}
-			expire()
-			if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 1 {
-				t.Fatalf("the review-stuck notices once the task's hold is released = %+v, want one of its stuck round", notices)
-			}
-		})
 	}
 }

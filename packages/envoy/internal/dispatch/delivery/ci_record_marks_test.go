@@ -17,6 +17,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -26,9 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The heads of the record watch's rows: whole commits, one per row that needs a record of its own.
 var (
 	watchH1 = sha("1")
 	watchH2 = sha("2")
@@ -36,11 +38,6 @@ var (
 	watchH4 = sha("4")
 )
 
-// The pull requests of the record watch's rows, all of acme/tools but the last: #70, open at
-// watchH1, attributed to ACME-1 and linked by ACME-2; #77, open at watchH1 and attributed to
-// ACME-1, which the write between a watch's start and its mark writes; #79, open and attributed to
-// WATCH-SENTINEL, whose writes are the rows' barrier; and other/repo#80, open and held by no
-// issue.
 const (
 	watchedPull   = 70
 	betweenPull   = 77
@@ -49,10 +46,6 @@ const (
 	watchSentinel = "WATCH-SENTINEL"
 )
 
-// recordWatchRig is a database of its own holding the issues and pull requests above, the
-// listener's own CI store on a NATS server (an account of the package's shared one, or a server
-// of the row's own), opened when the row makes the bucket (openBucket), and the count of the
-// watch's attaches (recordWatchAttached).
 type recordWatchRig struct {
 	t        *testing.T
 	ctx      context.Context
@@ -61,10 +54,8 @@ type recordWatchRig struct {
 	listener *cistore.Store
 	conn     *natsgo.Conn
 	attaches atomic.Int64
-	// barriers numbers the sentinel's runs, so each barrier writes a run of its own.
 	barriers atomic.Uint64
-	// between, when set, runs at the next attach, between the watch's start and its mark.
-	between atomic.Pointer[func()]
+	between  atomic.Pointer[func()]
 }
 
 func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
@@ -93,13 +84,12 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 	return r
 }
 
-// openBucket makes envoy_ci_state as a test fixture does, by opening the listener's store
-// (cistore.Open) on a fixture's connection (bustest.Fixture), with an hour's MaxAge.
-func (r *recordWatchRig) openBucket() {
+func (r *recordWatchRig) openBucket(opts ...cistore.Option) {
 	r.t.Helper()
 	r.conn = testnats.Connect(r.t, r.url)
 	r.t.Cleanup(r.conn.Close)
-	listener, err := cistore.Open(r.ctx, bustest.Fixture(r.conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	opts = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)
+	listener, err := cistore.Open(r.ctx, bustest.Fixture(r.conn), logging.New("listener"), opts...)
 	if err != nil {
 		r.t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -110,19 +100,16 @@ func (r *recordWatchRig) openBucket() {
 	r.listener = listener
 }
 
-// record writes a run of acme/tools' pull request number at sha as the listener's webhook route
-// does (cistore.Store.Record).
 func (r *recordWatchRig) record(number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
+	observed := time.Now().UTC().Format(time.RFC3339)
 	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
 		SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
-		Status: status, Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
 		r.t.Fatalf("record run %d of acme/tools#%d at %.7s: %v", id, number, sha, err)
 	}
 }
 
-// overflow writes runs of acme/tools' pull request number at sha through the listener's store until
-// the store refuses one past the record's bound and writes the record overflowed.
 func (r *recordWatchRig) overflow(number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
@@ -142,8 +129,6 @@ func (r *recordWatchRig) overflow(number int, sha string) {
 	r.t.Fatalf("200 runs of acme/tools#%d fit the record, want one refused past its bound", number)
 }
 
-// bucket is the CI bucket through jetstream, for a read of a record and a put no writer of this
-// module makes.
 func (r *recordWatchRig) bucket() jetstream.KeyValue {
 	r.t.Helper()
 	js, err := jetstream.New(r.conn)
@@ -161,7 +146,6 @@ func watchKey(number int, sha string) string {
 	return cistore.Key("acme", "tools", strconv.Itoa(number), sha)
 }
 
-// state is the record of acme/tools' pull request number at sha as the bucket holds it.
 func (r *recordWatchRig) state(number int, sha string) cistore.State {
 	r.t.Helper()
 	entry, err := r.bucket().Get(testnats.Context(r.t), watchKey(number, sha))
@@ -175,8 +159,6 @@ func (r *recordWatchRig) state(number int, sha string) cistore.State {
 	return st
 }
 
-// put writes st as the record of acme/tools' pull request number at sha, for a write of the
-// listener's that no exported call of its store makes.
 func (r *recordWatchRig) put(number int, sha string, st cistore.State) {
 	r.t.Helper()
 	value, err := json.Marshal(st)
@@ -188,8 +170,6 @@ func (r *recordWatchRig) put(number int, sha string, st cistore.State) {
 	}
 }
 
-// claim claims the settlement of the record of acme/tools' pull request number at sha as the
-// summary loop does (cistore.Store.ClaimSettlement), for its current generation.
 func (r *recordWatchRig) claim(number int, sha string) cistore.State {
 	r.t.Helper()
 	st := r.state(number, sha)
@@ -200,8 +180,6 @@ func (r *recordWatchRig) claim(number int, sha string) cistore.State {
 	return claimed
 }
 
-// settle marks the record's claimed state settled, as the summary loop does once it has
-// published the settlement (cistore.Store.MarkSettled).
 func (r *recordWatchRig) settle(number int, sha string, claimed cistore.State) {
 	r.t.Helper()
 	if marked, err := r.listener.MarkSettled(watchKey(number, sha), claimed); err != nil || !marked {
@@ -209,9 +187,6 @@ func (r *recordWatchRig) settle(number int, sha string, claimed cistore.State) {
 	}
 }
 
-// barrier writes a run of #79 at its current head and waits until the watch has applied that put,
-// which moves #79's expiry later: the watch applies puts in order, so every put before the barrier
-// has been applied, and every mark it made is in, by then.
 func (r *recordWatchRig) barrier() {
 	r.t.Helper()
 	before, _ := r.expiresAt(sentinelPull)
@@ -224,7 +199,6 @@ func (r *recordWatchRig) barrier() {
 	})
 }
 
-// holders is the marks of the two issues holding #70, after a barrier.
 func (r *recordWatchRig) holders() (attributed, linked int) {
 	r.t.Helper()
 	r.barrier()
@@ -232,8 +206,6 @@ func (r *recordWatchRig) holders() (attributed, linked int) {
 	return marks[marksIssue], marks[marksLinked]
 }
 
-// awaitAttaches waits until the watch has attached n times, and its mark of that attach is in:
-// the barrier comes after it.
 func (r *recordWatchRig) awaitAttaches(n int64) {
 	r.t.Helper()
 	waitFor(r.t, func() bool { return r.attaches.Load() >= n }, func() string {
@@ -242,9 +214,6 @@ func (r *recordWatchRig) awaitAttaches(n int64) {
 	r.barrier()
 }
 
-// row runs what as one row: it clears the marks, runs write, and fails unless both issues holding
-// #70 hold marks exactly when marked says so, and ACME-OTHER, which holds no pull request a row
-// writes, holds none.
 func (r *recordWatchRig) row(what string, marked bool, write func()) {
 	r.t.Helper()
 	clearMarks(r.t, r.ctx, r.pool)
@@ -258,8 +227,6 @@ func (r *recordWatchRig) row(what string, marked bool, write func()) {
 	}
 }
 
-// expiresAt is the ci_record_expires_at of acme/tools' pull request number, and false where it is
-// null.
 func (r *recordWatchRig) expiresAt(number int) (time.Time, bool) {
 	r.t.Helper()
 	var at *time.Time
@@ -272,8 +239,6 @@ func (r *recordWatchRig) expiresAt(number int) (time.Time, bool) {
 	return *at, true
 }
 
-// startKeyedIntake runs the delivery intake with the App key on the rig's database and NATS, its
-// client named as StartIntakes names it.
 func (r *recordWatchRig) startKeyedIntake() *bus.Client {
 	r.t.Helper()
 	client, err := bus.ConnectOwningStream([]string{r.url}, bus.WithName(intakeConnectionName))
@@ -286,8 +251,6 @@ func (r *recordWatchRig) startKeyedIntake() *bus.Client {
 	return client
 }
 
-// startWatchOnly runs StartIntakes with no GitHub App key on the rig's database, connecting to url,
-// and answers the CI record watch's client.
 func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Client {
 	r.t.Helper()
 	var client *bus.Client
@@ -308,41 +271,12 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Clien
 	return client
 }
 
-// TestTheRecordWatchMarksAWriteThatBringsNoSettlement: the CI record has no table, so its writes
-// mark the issues holding a pull request through the settlement the intake reads
-// (handleChecksEnvelope) and through the watch of the record's keys (recordWatch), with every
-// record written by the listener's own store (cistore.Store) on a NATS server:
-//
-//   - With the App key (the keyed intake runs the watch, markAll false): a write that leaves a job
-//     running beside one that ended, an overflowed write and a write of a verification the
-//     listener gave up on this very snapshot mark the attributed and the linked holder of #70; the
-//     write that makes the record ready, the listener's claim of it, MarkVerified's write and a
-//     settled record's write mark nothing, since the settlement is the intake's to mark; a write of
-//     a pull request no issue holds marks nothing; each put of the current head keeps its expiry;
-//     the watch's filter leaves the read and verify request keys out; and a write made after the
-//     watch started and before its mark is applied by the watch.
-//   - With the App key and no envoy_ci_state at the start, so the watch never attaches: the
-//     take-over alone marks each issue holding an open attributed or linked head once, before it
-//     binds the durable; a `pull_request` envelope is handled at once while the watch waits for
-//     the bucket; once the listener makes it and writes a record, the watch attaches first and
-//     marks every issue with an open head second.
-//   - With no App key (StartIntakes, markAll true): the write that makes the record ready, a
-//     post-settlement overflow, an in-progress rerun while the claim of an older generation is
-//     attached, and a completed rerun under such a claim all mark; the claim of the current
-//     generation and the settled write do not.
-//   - With no App key, a connection the client replaces while the watch's hold stays held: a
-//     terminal success written in the gap, before the replacement watch starts, is marked by the
-//     mark the watch makes once it attaches again, with no restart and no new take of the hold.
-//
-// It fails at main, which has no record watch.
 func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	t.Parallel()
 	t.Run("with the App key, a write that brings no settlement marks", func(t *testing.T) {
 		t.Parallel()
 		r := newRecordWatchRig(t, testnats.URL(t))
 		r.openBucket()
-		// A write between the watch's start and its first mark: the watch, started first, applies
-		// it, which the head's expiry it keeps shows.
 		between := func() { r.record(betweenPull, watchH1, "acme-unit", 770, "in_progress", "") }
 		r.between.Store(&between)
 		r.startKeyedIntake()
@@ -350,13 +284,10 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		if _, kept := r.expiresAt(betweenPull); !kept {
 			t.Fatal("a write made after the watch started and before its mark was not applied: #77 keeps no expiry")
 		}
-		// The between write marked ACME-1 through the watch, beside the take-over's and the
-		// attach's own marks; its expiry above is what shows the watch applied it.
 
 		r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "")
 		r.barrier()
 		r.row("job A ended while job B runs", true, func() {
-			// r.row cleared B's processed mark before A's completion is written.
 			r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
 		})
 		r.row("job B ended, which makes the record ready", false, func() {
@@ -381,7 +312,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				t.Fatal(err)
 			}
 			logger := logging.New("verify-writer")
-			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
+			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -397,9 +328,6 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if attributed, _ := r.holders(); attributed != 0 {
 				t.Fatalf("the ready write before the give-up marked ACME-1 %d times, want none", attributed)
 			}
-			// A consumer-boundary fixture, not a summary-loop run: no public Store/Writer
-			// operation writes VerifyStopped. Only stopVerify, after five summary timeouts, does.
-			// The API verification-exhaustion test drives that real producer path.
 			stopped := r.state(watchedPull, watchH3)
 			stopped.VerifyStopped, stopped.VerifyStops = stopped.Hash(), 1
 			r.put(watchedPull, watchH3, stopped)
@@ -410,8 +338,6 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				t.Fatalf("record a run of other/repo#80: %v", err)
 			}
 		})
-		// The listener's own copy of the bucket watches every key; the record watch is the other
-		// consumer, on the four-token record keys alone.
 		consumers := r.bucketConsumers()
 		slices.Sort(consumers)
 		if want := []string{"$KV." + bus.CIStateBucket + ".*.*.*.*", "$KV." + bus.CIStateBucket + ".>"}; !slices.Equal(consumers, want) {
@@ -425,7 +351,6 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		clearMarks(t, r.ctx, r.pool)
 		client := r.startKeyedIntake()
 		awaitBoundDurable(t, client)
-		// ACME-1 holds two open heads, #70 and #77, and is marked once all the same.
 		if marks := marksByIssue(t, r.ctx, r.pool); len(marks) != 3 || marks[marksIssue] != 1 || marks[marksLinked] != 1 || marks[watchSentinel] != 1 {
 			t.Fatalf("the take-over with no watch attached left the marks %v, want one of each issue holding an open head: ACME-1, ACME-2 and %s", marks, watchSentinel)
 		}
@@ -479,7 +404,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				t.Fatal(err)
 			}
 			logger := logging.New("overflow-writer")
-			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
+			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -546,10 +471,6 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	})
 }
 
-// bucketConsumers is the filter subject of each consumer of the CI bucket's stream, each consumer
-// once: bus.ListConsumers lists it so, where nats.go's lister answers a consumer twice when another
-// closes while the server reads the page, as a watch's consumer does when a replaced connection
-// attaches the watch again.
 func (r *recordWatchRig) bucketConsumers() []string {
 	r.t.Helper()
 	infos, err := bus.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+bus.CIStateBucket)
@@ -567,7 +488,6 @@ func (r *recordWatchRig) bucketConsumers() []string {
 	return filters
 }
 
-// watchHolder is the holder of the CI record watch's hold, "" while none holds it.
 func (r *recordWatchRig) watchHolder() string {
 	r.t.Helper()
 	var holder string
@@ -581,11 +501,6 @@ func (r *recordWatchRig) watchHolder() string {
 	return holder
 }
 
-// TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery: a process with no GitHub App key
-// runs the CI record watch under a hold of its own (ciRecordWatchHoldName). Started first, it takes
-// that hold; a process with the key, started after it on the same database and NATS, still takes
-// the delivery durable's hold and delivers a `synchronize` and a `closed` envelope at once. It
-// fails where the watch-only process holds the delivery durable's hold.
 func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -634,5 +549,72 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 		if head != watchH2 || state != event["state"] {
 			t.Fatalf("after the %s envelope acme/tools#91 is %s at %.7s, want %s at %.7s", event["action"], state, head, event["state"], watchH2)
 		}
+	}
+}
+
+type recordWaitOn struct {
+	clock.Clock
+	waits *clocktest.Fake
+	armed atomic.Bool
+}
+
+func (c *recordWaitOn) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == cistore.RecordWait && c.armed.CompareAndSwap(false, true) {
+		return c.waits.WithTimeout(ctx, d)
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	r := newRecordWatchRig(t, hold.URL())
+	start := time.Now()
+	waits := clocktest.New(start)
+	r.openBucket(cistore.WithClock(&recordWaitOn{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()), waits: waits}))
+	key := watchKey(watchedPull, watchH1)
+	ctx := testnats.Context(t)
+	watcher, err := r.bucket().Watch(ctx, key, jetstream.UpdatesOnly())
+	if err != nil {
+		t.Fatalf("watch the record's key: %v", err)
+	}
+	t.Cleanup(func() { _ = watcher.Stop() })
+	held := hold.Hold("$KV." + bus.CIStateBucket + "." + key)
+	run := contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1, CheckName: "job-a",
+		CheckRunID: 901, URL: "https://github.com/acme/tools/runs/901", Status: "in_progress", ObservedAt: start.UTC().Format(time.RFC3339)}
+	lost := make(chan error, 1)
+	go func() { lost <- r.listener.Record(ctx, run) }()
+	select {
+	case <-held.Withheld():
+	case err := <-lost:
+		t.Fatalf("the write ended (%v) before the hold kept an answer to a put on the record's key, so nothing was given up and written again", err)
+	case <-ctx.Done():
+		t.Fatalf("the hold kept no answer to a put on the record's key before the test gave up: %v", ctx.Err())
+	}
+	hold.Release()
+	waits.AwaitArmedAt(t, "the record wait of the write whose answer is withheld", start.Add(cistore.RecordWait))
+	waits.Advance(cistore.RecordWait)
+	if err := testwait.Receive(t, "the write whose answer is withheld to give up at its record wait", lost); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the write whose answer is withheld ended with %v, want it given up at the record wait", err)
+	}
+	if err := r.listener.Record(ctx, run); err != nil {
+		t.Fatalf("write run 901 of acme/tools#%d again: %v", watchedPull, err)
+	}
+	final, err := r.bucket().Get(ctx, key)
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
+	writes := 0
+	for entry := range watcher.Updates() {
+		if entry == nil {
+			continue
+		}
+		writes++
+		if entry.Revision() >= final.Revision() {
+			break
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("the record of acme/tools#%d was written %d times, want once: the write made again after the one whose answer was lost replaced it", watchedPull, writes)
 	}
 }

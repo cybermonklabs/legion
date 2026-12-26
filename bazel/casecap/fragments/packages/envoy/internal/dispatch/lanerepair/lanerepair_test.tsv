@@ -1,0 +1,4 @@
+["TestEveryPublishedCheckRunLeavesOutItsOutputText"]	300
+["TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs"]	300
+["TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast"]	300
+["TestTheRepairPublisherPublishesEachReadUnderItsOwnID"]	300

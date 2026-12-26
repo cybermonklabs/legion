@@ -20,17 +20,6 @@ import type { PictureType, ToolImage } from "./dispatch-pictures";
 import { writeAtomically } from "./dispatch-session-directory";
 import { hasErrnoCode, messageFor } from "./errors";
 
-/**
- * The `dispatch` CLI's state, one directory per host session under `<root>/sessions/<session id>`
- * (`dispatch-session-directory.ts` names it): what a long-lived host kept in memory across calls
- * (the triage lines and pictures already shown, the asks whose follow notice was printed) in
- * `state.json`, a ledger of every spec command's result in `results.jsonl`, and the pictures and
- * long results the CLI wrote for the agent to open. The state names issue keys and picture
- * addresses, so every file is the owner's alone.
- *
- * Two calls racing in one session can lose a memory entry; that costs one repeated line.
- */
-
 export interface ResultEntry {
   readonly at: string;
   readonly tool: string;
@@ -61,7 +50,6 @@ function ensureDirectory(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR });
 }
 
-/** A file's text, or undefined when it is not there. */
 function readIfPresent(path: string): string | undefined {
   try {
     return readFileSync(path, "utf-8");
@@ -77,11 +65,6 @@ function stringList(value: unknown): string[] {
     : [];
 }
 
-/**
- * Reads `state.json`, seeds the advice and picture memories the library consults, and returns the
- * asks this session already printed a follow notice for. A missing file is an empty memory; one
- * that is not JSON throws, naming it.
- */
 export function loadSessionMemory(dir: string, sessionId: string): Set<string> {
   const path = join(dir, "state.json");
   const text = readIfPresent(path);
@@ -101,7 +84,6 @@ export function loadSessionMemory(dir: string, sessionId: string): Set<string> {
   return new Set(stringList(state.follows));
 }
 
-/** Writes the advice and picture memories and `follows` back to `state.json`. */
 export function saveSessionMemory(dir: string, sessionId: string, follows: Set<string>): void {
   ensureDirectory(dir);
   writeMemory(dir, sessionId, follows);
@@ -116,10 +98,8 @@ function writeMemory(dir: string, sessionId: string, follows: Set<string>): void
   writeAtomically(join(dir, "state.json"), `${JSON.stringify(state)}\n`);
 }
 
-/** What one call leaves in the ledger, before `at` is added. */
 export type ResultInput = Omit<ResultEntry, "at">;
 
-/** Appends one call's result, with `at` added, to the ledger as one JSON line. */
 export function appendResult(dir: string, entry: ResultInput): void {
   ensureDirectory(dir);
   writeResult(dir, entry);
@@ -130,7 +110,6 @@ function writeResult(dir: string, entry: ResultInput): void {
   appendFileSync(join(dir, "results.jsonl"), `${JSON.stringify(line)}\n`, { mode: PRIVATE_FILE });
 }
 
-/** What one call leaves behind: its ledger line, then the session's memory. */
 export function recordOutcome(
   dir: string,
   sessionId: string,
@@ -142,12 +121,6 @@ export function recordOutcome(
   writeMemory(dir, sessionId, follows);
 }
 
-/**
- * The ledger entries appended after byte `offset`, and the offset that follows them. A trailing
- * line still being written is left for the next read. A complete line that is not JSON (two
- * processes' appends interleaved, a truncated write) is skipped and named to `onMalformed` with the
- * file and its line number, and the offset moves past it, so one bad line never stalls a reader.
- */
 export function readResultsSince(
   dir: string,
   offset: number,
@@ -176,7 +149,6 @@ export function readResultsSince(
       try {
         entries.push(JSON.parse(line) as ResultEntry);
       } catch (error) {
-        // Counted only for a line to name, through the descriptor already open.
         firstLine ??= linesBefore(fd, offset) + 1;
         onMalformed(
           `${path}:${firstLine + index}: skipped a ledger line that is not JSON (${messageFor(error)})`
@@ -189,7 +161,6 @@ export function readResultsSince(
   return { entries, offset: offset + complete };
 }
 
-/** How many lines of the open file end before byte `offset`. */
 function linesBefore(fd: number, offset: number): number {
   const prefix = Buffer.alloc(offset);
   readSync(fd, prefix, 0, offset, 0);
@@ -198,7 +169,6 @@ function linesBefore(fd: number, offset: number): number {
   return count;
 }
 
-/** The ledger's size in bytes, 0 when there is none: a reader starting there sees only later calls. */
 export function resultsEnd(dir: string): number {
   try {
     return statSync(join(dir, "results.jsonl")).size;
@@ -208,7 +178,6 @@ export function resultsEnd(dir: string): number {
   }
 }
 
-/** Writes a picture under `pictures/<sha256 first 16 hex>.<ext>`, once; returns its path and size. */
 export function writePicture(dir: string, image: ToolImage): { path: string; bytes: number } {
   const bytes = Buffer.from(image.data, "base64");
   const name = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
@@ -218,13 +187,11 @@ export function writePicture(dir: string, image: ToolImage): { path: string; byt
   try {
     writeFileSync(path, bytes, { mode: PRIVATE_FILE, flag: "wx" });
   } catch (error) {
-    // The same bytes, already written under their hash.
     if (!hasErrnoCode(error, "EEXIST")) throw error;
   }
   return { path, bytes: bytes.length };
 }
 
-/** Writes a result too long for the host to show to `out/<timestamp>.md`; returns the path. */
 export function writeLongOutput(dir: string, text: string): string {
   const out = join(dir, "out");
   ensureDirectory(out);
@@ -233,21 +200,15 @@ export function writeLongOutput(dir: string, text: string): string {
   return path;
 }
 
-/** Writes the session's title to `title`, atomically: a concurrent read sees the old or the new. */
 export function writeSessionTitle(dir: string, title: string): void {
   ensureDirectory(dir);
   writeAtomically(join(dir, "title"), title);
 }
 
-/** The session's title, or undefined when the file is missing or empty. */
 export function readSessionTitle(dir: string): string | undefined {
   return readIfPresent(join(dir, "title")) || undefined;
 }
 
-/**
- * Removes the session directories nobody touched for 14 days, at most once a day: the root's
- * `.pruned` stamp records the last pass.
- */
 export function pruneSessions(root: string, now: number): void {
   const stamp = join(root, PRUNED_STAMP);
   try {
@@ -270,7 +231,6 @@ export function pruneSessions(root: string, now: number): void {
         rmSync(dir, { recursive: true, force: true });
       }
     } catch (error) {
-      // Another process removed it since the listing.
       if (!hasErrnoCode(error, "ENOENT")) throw error;
     }
   }

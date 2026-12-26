@@ -59,9 +59,12 @@ type Profiles struct {
 	// file that declares none. A dotted name's namespace the file does not declare is a person's
 	// (namespaceFault).
 	namespaces []string
-	// fileDigest is the SHA-256, in hex, of the file's bytes as ParseProfiles read them, and ""
-	// for the zero Profiles and for DecodeProfiles' answer. ProfilesAppliedMessage writes it.
+	// fileDigest is FileDigest: the SHA-256, in hex, of the exact bytes either reader read, and ""
+	// for the zero Profiles alone, a deployment with no file. ProfilesAppliedMessage writes it.
 	fileDigest string
+	// generation is Generation: the file's generation, zero for a file that writes none and for
+	// the zero Profiles.
+	generation int64
 }
 
 // Profile is one entry of the profiles file. A field the file leaves out is the source's: Source
@@ -79,6 +82,11 @@ type Profile struct {
 	MaxGrant time.Duration `json:"maxGrant,omitempty"`
 	GitHub   *GitHubBlock  `json:"github,omitempty"`
 	Google   *GoogleBlock  `json:"google,omitempty"`
+	// LoginAlias makes the profile a second name of its source, a person's own slack-login or
+	// google-login secret served by its own name and behind no kind (Profiles.ProxyFaults). The
+	// alias sets no policy of its own and takes all of it from the source: its tier, requesters,
+	// owner, approver and maximum grant. The source stays served by its own name beside it.
+	LoginAlias bool `json:"loginAlias,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
@@ -108,50 +116,18 @@ type Profile struct {
 	block     *ProxyBlock
 }
 
-// GitHubBlock is a GitHub App profile's scope: its installations, repositories and permissions,
-// or the operations the proxy admits for the App's own token.
+// GitHubBlock is a GitHub App profile's scope: the installations its token is minted on, the
+// repositories it is cut to, and the permissions it asks GitHub for.
 type GitHubBlock struct {
 	// Accounts are GitHub logins, lowercased, as GitHub compares them, and sorted.
 	Accounts []string `json:"accounts"`
-	// Repositories are "account/name", the account lowercased, sorted and each once; nil is
-	// every repository the installation reaches, or, with project, the ones each request names.
+	// Repositories are "account/name", sorted and each once; nil means the entire installation.
 	Repositories []string `json:"repositories,omitempty"`
 	// Permissions maps each GitHub App permission to its level: read, write or admin.
 	Permissions map[string]string `json:"permissions"`
 	// Value is githubname.ValueInstallations, the default, githubname.ValueToken, or
 	// githubname.ValueApp, the App's own JSON Web Token.
 	Value string `json:"value"`
-	// Operations selects githubname.OperationsWebhookDeliveries for an app value in place of
-	// the default GET and HEAD scope under /app. Empty keeps that default.
-	Operations string `json:"operations,omitempty"`
-	// project is github.repositories written as RepositoriesProject (ProjectRepositories).
-	project bool
-}
-
-// RepositoriesProject is github.repositories written as a string in place of a list: the
-// repositories of the profile's accounts that each request names in its target, each one a
-// repository the issues of a project the requesting credential names resolve to, as Dispatch
-// answers it at the request, at its approval and at each release (requests' gitHubScope).
-const RepositoriesProject = "project"
-
-// ProjectRepositories reports whether the block's repositories are RepositoriesProject.
-func (b *GitHubBlock) ProjectRepositories() bool {
-	return b.project
-}
-
-// MarshalJSON writes the block as the profiles file writes it: repositories as the string
-// RepositoriesProject for a block of that form, and every other block as encoding/json writes its
-// fields, byte for byte, so a block of a list, or of none, keeps the fingerprint it had before the
-// form existed (digestOf) and no grant made under it ends.
-func (b GitHubBlock) MarshalJSON() ([]byte, error) {
-	type plain GitHubBlock
-	if !b.project {
-		return json.Marshal(plain(b))
-	}
-	return json.Marshal(struct {
-		plain
-		Repositories string `json:"repositories"`
-	}{plain(b), RepositoriesProject})
 }
 
 // GoogleBlock is a google-service-account profile's scope: the scopes its token carries, each the
@@ -207,6 +183,11 @@ type profileEntry struct {
 	Google     *GoogleBlock       `json:"google"`
 	Proxy      *proxyField        `json:"proxy"`
 	Allow      []proxyrules.Allow `json:"allow"`
+	LoginAlias bool               `json:"loginAlias"`
+	// written is the name of each member the file writes for the profile, as written, whatever
+	// its value (writtenMembers). A null reads as no value into the fields above, so only this
+	// tells a member written null from one left out.
+	written []string
 }
 
 // ParseProfiles reads a profiles file and refuses one the broker would not serve. It decodes the
@@ -222,7 +203,9 @@ type profileEntry struct {
 // scope names; never both; the minted shape (checkMinted): the results capability's profile,
 // oauthwire.AirlockResultsName, held to a proxy block of kind dpop in every file, and no source,
 // tier, requesters, maxGrant, github, google or allow on a profile whose proxy block is of kind
-// dpop; and a proxy key that names one of the file's kinds, or is a proxy block of kind dpop whose
+// dpop; a login alias (loginAlias) with a source of another name, which writes none of
+// aliasOverrides, whatever the value, an empty one or a null included; and a proxy key that
+// names one of the file's kinds, or is a proxy block of kind dpop whose
 // hosts are in the one grammar a rules host is written in (rulehost.Refusal), which
 // proxyrules.Validate, the Lean model's answer, accepts, and which sets no judge and no guidance.
 // A proxy block of another kind is refused, naming kinds, which replaced it, in a file that
@@ -237,10 +220,11 @@ type profileEntry struct {
 // with no proxy string is its source's tag. Nor does it read the deployment's services:
 // CheckRequesters does, at the boot.
 func ParseProfiles(data []byte) (Profiles, error) {
-	kinds, entries, namespaces, err := decodeProfiles(data)
+	file, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
+	kinds, entries, namespaces := file.Kinds, *file.Profiles, file.Namespaces
 	if err := checkKinds(kinds); err != nil {
 		return Profiles{}, err
 	}
@@ -258,8 +242,7 @@ func ParseProfiles(data []byte) (Profiles, error) {
 	if err != nil {
 		return Profiles{}, err
 	}
-	sum := sha256.Sum256(data)
-	profiles.fileDigest = hex.EncodeToString(sum[:])
+	profiles.fileRead(data, file)
 	return profiles, nil
 }
 
@@ -271,14 +254,36 @@ func ParseProfiles(data []byte) (Profiles, error) {
 // proxy block's judge and guidance, which a file written before they became the source key's tags
 // still sets, and drops them; and it reads each namespace as written, a label or not. It still
 // refuses a file that is not JSON or holds a field the broker does not know, and a maxGrant that is
-// no duration, since such a file has no profiles to compare.
+// no duration, since such a file has no profiles to compare. It keeps the file's generation and
+// digest as ParseProfiles does, which profiles check orders the change by.
 func DecodeProfiles(data []byte) (Profiles, error) {
-	kinds, entries, namespaces, err := decodeProfiles(data)
+	file, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
-	return readProfiles(kinds, entries, namespaces)
+	profiles, err := readProfiles(file.Kinds, *file.Profiles, file.Namespaces)
+	if err != nil {
+		return Profiles{}, err
+	}
+	profiles.fileRead(data, file)
+	return profiles, nil
 }
+
+// fileRead keeps what both readers keep of the file as a whole: the SHA-256 of its exact bytes and
+// its generation.
+func (p *Profiles) fileRead(data []byte, file *profilesFile) {
+	sum := sha256.Sum256(data)
+	p.fileDigest = hex.EncodeToString(sum[:])
+	p.generation = file.generation
+}
+
+// Generation is the file's activation generation, which orders the profiles files a deployment
+// activates: zero for a file that writes none, the legacy baseline, and for no file. It activates
+// nothing by itself; profiles check holds a changed file to a greater one.
+func (p Profiles) Generation() int64 { return p.generation }
+
+// FileDigest is the SHA-256, in bare hex, of the exact bytes of the file, and "" with no file.
+func (p Profiles) FileDigest() string { return p.fileDigest }
 
 // checkNamespaces holds the file's namespaces list to the form a namespace has, the second label
 // of a dotted name (labelPattern), and to each namespace once, each refusal naming the namespace
@@ -318,6 +323,7 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 			GitHub:     e.GitHub.read(),
 			Google:     e.Google.read(),
 			Allow:      e.Allow,
+			LoginAlias: e.LoginAlias,
 		}
 		switch {
 		case e.Proxy == nil:
@@ -410,15 +416,12 @@ func (p *Profiles) register(i int) {
 	}
 }
 
-// read is a github block in the form the broker serves: logins lowercased and sorted, each
-// repository's account lowercased, the repositories sorted and each once, the project form kept,
-// and the value's default written out. A login ParseGitHubLogin refuses is kept as written, for
-// DecodeProfiles.
+// read normalizes accounts and repositories and fills in the value's default.
 func (b *GitHubBlock) read() *GitHubBlock {
 	if b == nil {
 		return nil
 	}
-	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations), Operations: b.Operations, project: b.project}
+	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations)}
 	for _, account := range b.Accounts {
 		read.Accounts = append(read.Accounts, loginOrAsWritten(account))
 	}
@@ -472,6 +475,17 @@ func refusal(i int, name, field, why string) error {
 	return fmt.Errorf("profiles[%d] %q: %s %s", i, name, field, why)
 }
 
+// aliasOverrides are the profile fields that set a profile's policy. A login alias takes its
+// whole policy from its source, so ParseProfiles refuses an alias that writes any of them.
+var aliasOverrides = []string{"tier", "requesters", "maxGrant", "github", "google", "proxy", "allow"}
+
+// writes reports whether the file writes field for e, whatever its value, a null included. It
+// matches the name without regard to case, as the file's read matches a member to its field
+// (decodeProfiles).
+func (e profileEntry) writes(field string) bool {
+	return slices.ContainsFunc(e.written, func(name string) bool { return strings.EqualFold(name, field) })
+}
+
 // check holds the entry at index i to the file's shape (ParseProfiles), with seen the index of
 // each name an earlier entry holds and kinds the file's kinds, which a proxy string names one of.
 // It reads the fields in the file's order and answers the first refusal.
@@ -489,6 +503,16 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	if e.Source != "" {
 		if _, err := NameToSlug(e.Source); err != nil {
 			return refuse("source", fmt.Sprintf("%q is %v, so it names no stored secret", e.Source, err))
+		}
+	}
+	if e.LoginAlias {
+		if e.Source == "" || e.Source == e.Name {
+			return refuse("loginAlias", "needs a source of another name: the alias is a second name of that stored secret")
+		}
+		for _, field := range aliasOverrides {
+			if e.writes(field) {
+				return refuse(field, "is written on a login alias, which takes its source's policy and accepts no profile overrides, an empty or null one included")
+			}
 		}
 	}
 	if e.Tier != "" && e.Tier != TierAgent && e.Tier != TierHuman {
@@ -514,7 +538,16 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	if err := e.checkMinted(refuse); err != nil {
 		return err
 	}
-	return e.checkProxy(kinds, refuse)
+	if err := e.checkProxy(kinds, refuse); err != nil {
+		return err
+	}
+	for j, row := range e.Allow {
+		// A row's operation, which the decision does not read and the proxy holds the body to.
+		if err := proxyrules.CheckRow(row); err != nil {
+			return refuse(fmt.Sprintf("allow[%d]", j), strings.TrimPrefix(err.Error(), "allow row "))
+		}
+	}
+	return nil
 }
 
 // checkKinds holds the file's kinds to what the proxy serves, each refusal naming the kind by its
@@ -670,9 +703,7 @@ func (e profileEntry) checkRequesters(refuse func(field, why string) error) erro
 // githubname.MaxNarrowedRepositories, each account/name of an account the block names, and at
 // least one of each account it names; permissions, at least one, each a permission's name at a
 // level GitHub gives it, and metadata at read among them (githubname.MetadataPermission); and a
-// value of one of the three forms, where an app value names no repositories, as a list or as
-// RepositoriesProject, since the App's JSON Web Token is the whole App's and reaches no repository
-// of its own.
+// value of one of the three forms; an app value names no repositories.
 func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 	if b == nil {
 		return nil
@@ -719,19 +750,11 @@ func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 	switch b.Value {
 	case "", githubname.ValueInstallations, githubname.ValueToken:
 	case githubname.ValueApp:
-		if b.Repositories != nil || b.project {
+		if b.Repositories != nil {
 			return refuse("github.repositories", "is refused beside the value app: the App's JSON Web Token is the whole App's and reaches no repository of its own")
 		}
 	default:
 		return refuse("github.value", fmt.Sprintf("%q is none of %s, %s and %s", b.Value, githubname.ValueInstallations, githubname.ValueToken, githubname.ValueApp))
-	}
-	if b.Operations != "" {
-		if b.Operations != githubname.OperationsWebhookDeliveries {
-			return refuse("github.operations", fmt.Sprintf("%q is unknown: the only selector is %s", b.Operations, githubname.OperationsWebhookDeliveries))
-		}
-		if b.Value != githubname.ValueApp {
-			return refuse("github.operations", "requires github.value app")
-		}
 	}
 	return nil
 }
@@ -949,10 +972,18 @@ func (p Profiles) SourceOf(name string) (string, bool) {
 // Of is the names of the profiles of other names made from source, in the file's order, whether
 // the broker serves or refuses them, and nil for a source no profile of another name uses: a
 // source only a profile of its own name uses, a profile's name, which is never a source, and a
-// name p holds nothing of. Such a source is served only through them (Set.ProfilesOf). The answer
-// is p's own and is never changed.
+// name p holds nothing of. The answer is p's own and is never changed.
 func (p Profiles) Of(source string) []string {
 	return p.of[source]
+}
+
+// ReplacesSource reports whether a profile of another name that is no login alias uses source,
+// so the stored secret source is served through such profiles and not by its own name. A login
+// alias leaves its source served by its own name.
+func (p Profiles) ReplacesSource(source string) bool {
+	return slices.ContainsFunc(p.Of(source), func(name string) bool {
+		return !p.Lookup(name).LoginAlias
+	})
 }
 
 // Names is each profile's name in the file's order. It exists for `profiles check`, whose report
@@ -1097,7 +1128,7 @@ func allowForm(allow []proxyrules.Allow) string {
 	}
 	rows := slices.Clone(allow)
 	slices.SortFunc(rows, func(a, b proxyrules.Allow) int {
-		return cmp.Or(strings.Compare(a.Method, b.Method), strings.Compare(a.PathPrefix, b.PathPrefix), strings.Compare(a.Host, b.Host))
+		return cmp.Or(strings.Compare(a.Method, b.Method), strings.Compare(a.PathPrefix, b.PathPrefix), strings.Compare(a.Host, b.Host), strings.Compare(a.Operation, b.Operation))
 	})
 	// Marshal cannot fail for a slice of proxyrules.Allow, a struct of strings.
 	encoded, _ := json.Marshal(rows)

@@ -11,6 +11,10 @@
   },
   "admission": {
     "cap": 7,
+    "flow": {
+      "repositories": [],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": 4,
@@ -60,7 +64,6 @@
   "issues": {},
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 0,
   "lastPause": {
@@ -252,6 +255,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",
@@ -281,10 +285,6 @@
             "ephemeral_storage": "2Gi",
             "ephemeral_storage_request": "1Gi"
           }
-        },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
         },
         "memory_guard": {
           "issue_pods": {
@@ -404,14 +404,15 @@
     "production_check_hours": 240,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,
+    "goal_check_interval_minutes": 60,
     "worker_silence_minutes": 45,
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
-    "review_round_cap": 4,
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"

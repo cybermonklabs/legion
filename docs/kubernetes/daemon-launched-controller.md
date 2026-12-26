@@ -38,14 +38,17 @@ With it the shim makes itself the child subreaper of everything it starts and re
 Every child the shim waits for itself (Oh My Pi, the secrets keygen and renewer) starts through one guard that this reaper passes over (`internal/subreaper`), so no such child's exit is taken from its own wait.
 The memory guard of this pod tells the shim's own children from the orphans the shim adopts, and may end an adopted orphan as it may end one that PID 1 adopted ([The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod)).
 In a microVM its launcher is also given `--microvm` and, where the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, the metadata endpoint's two flags, and then serves that endpoint from the projected token it mounts at `/var/run/legion/workload-identity` ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
-Its role Secret, `legion-<project>-controller-controller-boot`, holds the launcher's token and its gh bundle (each owner's `github-hosts-<owner>` and `github-config-<owner>`, the review App's read-only `hosts.yml` and `config.yml` for every owner that App is installed on and for an owner a configured rename moved a repository away from, each token reaching every repository that owner's installation holds, `github-renames`, the bundle's configured renames, `prepush-repositories`, the deployment's trusted list, and `github-default`, the first owner), refreshed every minute as every role's are, and is the only Secret its launch writes:
+Its role Secret, `legion-<project>-controller-controller-boot`, holds the launcher's token and a read-only gh bundle for the review App's installed owners, including configured rename aliases.
+It also holds `github-renames`, `prepush-repositories`, and `github-default`; the daemon refreshes the tokens every minute:
 there is no provisioning `-boot` Secret.
 Its Sandbox owns a volume of its own, where an issue's owns none (`issue-legion-<project>-controller`, from its one `issue` claim template, of `runtime.kubernetes.issue_volume` and `storage_class`), mounted at `/legion`, which is the working root the controller runs in, so what one of its pods leaves there the next one finds;
 its session is a row in the session database like every other, not anything on that volume.
 An issue's Sandbox owns a volume only where a microVM pod keeps its volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 It provisions no workspace and carries no provisioning token.
 Its `gh` bundle, projected read-only at `/var/run/legion/gh` by a `gh-controller` volume, acts as the review App, refreshed every minute as every role's is;
-a failed review-App mint fails the launch naming the role, and the keeper relaunches it.
+a review-App mint GitHub refuses holds the launch, and one that meets GitHub's own trouble waits, each charged no launch failure, as an issue pod's launch is ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)), until its first try at or after an hour from its first hold or wait, since no start's work raised the controller's launch; any other failed mint fails the launch naming the role, and once the claim fails the keeper relaunches it.
+A pod the Agent Sandbox controller makes again outside a launch, after an eviction or a node loss, keeps the role Secret of the pod before it, and so its `github-default`.
+Where the controller's bundle no longer holds that owner's directory (the review App left it, or is installed on no owner), the next launch replaces the pod rather than start the controller on a directory nothing refreshes: the Sandbox and its volume stay, and the new pod's Secret records the bundle's first owner, or none where the review App is installed on no owner (`controllerDefaultUnserved` in `ghcredential.go`).
 A project whose review App is installed on no account has no GitHub owner to mint for, and starts the controller anyway with `gh` acting as nobody, as `legion controller start` does there, its addressing telling it so (`Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.`):
 its role Secret records an empty `github-default`, its `gh-controller` volume is an empty directory, and it holds owners from its next pod on.
 It runs no init container (`controllerPod.initContainers`): nothing on its volume needs preparing before the launcher starts.
@@ -114,7 +117,7 @@ A writer audience added, dropped or changed is a moved session store (`movedSess
 
 The Sandbox is the claim's alone, where an issue's is its tree's.
 A release of the claim (a switch back, or `legion claims stop`) deletes it, and its role Secret and volume with it.
-The orphan sweep keeps it while the controller's claim is not retired, running or suspended, so a suspended controller's session survives, and deletes it once the claim is retired.
+The orphan sweep keeps it while the controller's claim row stands, since that claim is never over and a queued claim is known to the sweep with no process, and deletes it once the row is gone.
 The sweep reads the claim from the store again under the pod's launch turn, so a controller launched after the sweep read the daemon's claims keeps its Sandbox.
 Either delete runs under the pod's launch turn and only at the version of the Sandbox it was decided on:
 a controller relaunched into the Sandbox since has written it, so the delete is refused, the daemon logs `sandbox runtime: kept a sandbox written since its
@@ -130,13 +133,13 @@ Wakes reach it as they reach the operator's controller: the daemon publishes eac
 
 **Switching back.**
 To hand the controller back to a person, set `controller: operator` (or drop the key), drop `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account`, which the daemon refuses at boot unless `controller: daemon`, and restart the daemon.
-At boot, before it re-adopts or relaunches anything, that daemon stops the controller's claim the earlier boot left, unless it is retired already:
-its Sandbox is released and the claim retires, logged as `controller: stopping the controller an earlier boot under controller: daemon launched; this daemon
+At boot, before it re-adopts or relaunches anything, that daemon stops the controller's claim the earlier boot left, unless it stands queued already:
+its Sandbox is released and the claim stands queued with its session kept, logged as `controller: stopping the controller an earlier boot under controller: daemon launched; this daemon
 leaves the controller to its operator`.
-Then, whether it stopped the claim at this boot or found it retired, it ends the controller record's registration while the record still names that claim's session, minting it a capability nobody holds, logged as `controller: ending the registration of the
+Then, whether it stopped the claim at this boot or found it queued, it ends the controller record's registration while the record still names that claim's session, minting it a capability nobody holds, logged as `controller: ending the registration of the
 controller an earlier boot under controller: daemon launched; this daemon leaves the controller to
 its operator`; a record naming another session, the operator's controller's once it has registered, or none, is left as it is.
-An unfiltered `legion claims list` does not show a retired controller, because that claim has no tree.
+An unfiltered `legion claims list` shows the controller's claim, which is never over; the token-keyed read answers it alone.
 To read it, set `DAEMON_URL` to the daemon's reachable URL, `OPERATOR_TOKEN_FILE` to the operator-token file, and `PROJECT_TOKEN` to the project token.
 With shell tracing off, send the token-keyed request:
 
@@ -150,7 +153,7 @@ The file store left a residual here — a controller whose session died with its
 — and the table closes it: a session outlives the pod and the volume it ran on, so the claim this daemon stops still records the session the record names.
 A daemon that cannot stop the claim refuses to boot, naming it (`stop legion-<project>-controller, …`), with the record untouched;
 one that stopped it but cannot end its registration refuses naming it too (`end the registration of
-legion-<project>-controller, …`), and the next boot, finding the claim retired, ends it.
+legion-<project>-controller, …`), and the next boot, finding the claim queued, ends it.
 The claim route refuses a launch of that claim on such a daemon (409, `legion-<project>-controller is a
 launch of the daemon's own controller, and this daemon leaves the controller to its operator
 (controller: operator)`), and the token of an earlier launch is an invalid boot token, so no pod of the daemon's can replace the operator's registration.
@@ -163,7 +166,7 @@ A `legion claims stop` of the controller under `controller: daemon` releases it 
 **Rolling back the image.**
 A daemon built before LEGION-592 cannot run against a database a `controller: daemon` daemon used:
 it lists the controller's claim as an issue keyed `""`, which every agent's plugin refuses.
-Nothing deletes a claim row, and a switch back only retires this one, while that release lists every claim of its project whatever its state or role.
+Nothing deletes a claim row, and a switch back only stops this one, while that release lists every claim of its project whatever its state or role.
 With the row present, every agent's `read_record` fails, and the operator's controller cannot claim, since its boot check reads the project from `GET /healthz` before it registers and that release answers that route without a `project` (`packages/pi-legion/src/controller-session.ts`).
 So the fallback from `controller: daemon` is `controller: operator` on this release, never the previous image.
 A revert that cannot be avoided goes in this order:
@@ -173,15 +176,15 @@ A revert that cannot be avoided goes in this order:
    Restart this release with that file and let it boot once.
    Do not skip this boot: only this release ends the stopped controller's registration.
    It also releases the controller's Sandbox and volume itself, which the earlier release's orphan sweep would otherwise do at its first boot:
-   that sweep counts no retired claim as known, so it takes a retired claim's Sandbox as readily as one whose row is gone.
-   The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `retired`.
+   once step 3 below has deleted the claim's row, that sweep takes its Sandbox as one whose row is gone.
+   The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `queued`.
    If the boot is refused, stop here and follow the refusal's entry in troubleshooting.
 
-2. Stop that daemon: the earlier release must not run beside it for the same project, and while it runs it still holds the claim in memory, so any write of that claim would put the row back.
+2. Stop that daemon before modifying the row: the earlier release must not run beside it for the same project, and a running daemon may reload and write the claim.
 
 3. Read the row, then delete it.
    `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`.
-   Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `retired`.
+   Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `queued`, or `retired` once the way back of migration `20261225235304_claims_over` has run.
    Then run `delete from claims where token = 'legion-<project>-controller';` and check it answers `DELETE 1`;
    its pending delivery, if any, goes with it (`on delete cascade`).
    Delete by token, never by role: several projects' daemons can share the database.

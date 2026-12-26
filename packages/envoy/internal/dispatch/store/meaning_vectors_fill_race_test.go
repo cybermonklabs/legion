@@ -6,18 +6,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// syncKeyLock is the writer's shared owner lock from migration 20261212052520.
 const syncKeyLock = `perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));`
 
-// dropSyncKeyLock removes the writer's lock from the per-row sync and the statement-level
-// delete and clear triggers, so the control can race the fill's copy without blocking on its key.
 func dropSyncKeyLock(t *testing.T, db *Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -31,7 +28,6 @@ func dropSyncKeyLock(t *testing.T, db *Store) {
 	if _, err := db.Pool.Exec(ctx, strings.Replace(definition, syncKeyLock, "", 1)); err != nil {
 		t.Fatal(err)
 	}
-	// The statement-level triggers take the key in their first loop; drop that loop.
 	for _, function := range []string{"meaning_vectors_embedding_delete_stmt()", "meaning_vectors_embedding_clear_stmt()"} {
 		var stmtDef string
 		if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef($1::regprocedure)`, "public."+function).Scan(&stmtDef); err != nil {
@@ -54,10 +50,6 @@ func dropSyncKeyLock(t *testing.T, db *Store) {
 	}
 }
 
-// The fill copies a source without locking its row. It tries the owner's key exclusively;
-// a writer takes the same key shared. A concurrent delete, vector clear or re-embed therefore
-// either makes the fill retry or waits for the copy and then corrects it. The control removes
-// the writer's key lock and leaves a stale copy.
 func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 	t.Parallel()
 	const second = `('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector`
@@ -157,20 +149,15 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					t.Fatal(err)
 				}
 				if control {
+					filling, fillPID := singleConnection(t, db)
 					filled := make(chan error, 1)
 					go func() {
-						_, err := db.FillMeaningVectorsBatch(context.Background())
+						_, err := filling.FillMeaningVectorsBatch(context.Background())
 						filled <- err
 					}()
-					testwait.Eventually(t, "the fill to wait for the re-embed's uncommitted copy", func() bool {
-						var waiting bool
-						if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
-							where datname = current_database() and query like '%meaning_vectors_fill_batch%'
-							  and pid <> pg_backend_pid() and `+lockwaittest.WaitingOn("transactionid")+`)`).Scan(&waiting); err != nil {
-							t.Fatal(err)
-						}
-						return waiting
-					})
+					if err, early := awaitBlockedBy(t, db, uint32(writerPID), fillPID, filled); early {
+						t.Fatalf("control: the fill answered (%v) before it waited for the re-embed's uncommitted copy", err)
+					}
 					if err := reembed.Commit(ctx); err != nil {
 						t.Fatal(err)
 					}
@@ -183,9 +170,8 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					return
 				}
 				_, err = db.FillMeaningVectorsBatch(ctx)
-				var pgErr *pgconn.PgError
-				if !errors.Is(err, ErrMeaningVectorsFillPaused) || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-					t.Fatalf("a batch over a key the re-embed holds returned %v, want the retry sentinel with 55P03 at once", err)
+				if !errors.Is(err, ErrMeaningVectorsFillPaused) || !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					t.Fatalf("a batch over a key the re-embed holds returned %v, want the retry sentinel with SQLSTATE %s at once", err, pgerrcode.LockNotAvailable)
 				}
 				if err := reembed.Commit(ctx); err != nil {
 					t.Fatal(err)
@@ -203,17 +189,10 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 	}
 }
 
-// The fill reads its source rows without marking them, so the pages of embeddings a freezing
-// vacuum left all-frozen stay all-frozen and no tuple carries a lock: the next vacuum has none of
-// them to read again. The control locks the same rows FOR SHARE, as the fill once did, and the
-// pages lose their all-frozen bit.
 func TestMeaningVectorFillLeavesEmbeddingsFrozen(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
-	// The seed commits with synchronous_commit on: under CI's off, a vacuum right after an
-	// asynchronous commit may not set the hint bits of its tuples, and leaves their pages
-	// unmarked, which would leave this test nothing to keep.
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 		for _, sql := range []string{
 			`set local synchronous_commit = on`,
@@ -236,8 +215,6 @@ func TestMeaningVectorFillLeavesEmbeddingsFrozen(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `create extension if not exists pg_visibility`); err != nil {
 		t.Fatal(err)
 	}
-	// frozen reads the pages of embeddings that hold the fill's source rows, how many of them the
-	// visibility map marks all-frozen, and how many tuples carry a lock.
 	frozen := func() (pages, frozenPages, marked int64) {
 		t.Helper()
 		if err := db.Pool.QueryRow(ctx, `with source as (
@@ -249,9 +226,6 @@ func TestMeaningVectorFillLeavesEmbeddingsFrozen(t *testing.T) {
 		}
 		return pages, frozenPages, marked
 	}
-	// A freezing vacuum leaves a page unmarked while a tuple on it is not yet visible to every
-	// snapshot or its commit's hint bit cannot yet be set, so the vacuum runs again until it marks
-	// every source page.
 	var pages int64
 	testwait.Eventually(t, "a freezing vacuum to leave every source page all-frozen and no tuple marked", func() bool {
 		if _, err := db.Pool.Exec(ctx, `vacuum (freeze) embeddings`); err != nil {
@@ -281,7 +255,6 @@ func TestMeaningVectorFillLeavesEmbeddingsFrozen(t *testing.T) {
 	}
 	t.Logf("the fill wrote %d copies and left all %d pages holding their sources all-frozen", written, pages)
 
-	// Control: a share lock of the same rows, the old fill's, clears the bits it was to keep.
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `select 1 from embeddings where kind = 'issue' for share`)
 		return err

@@ -18,22 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The confirmation routes of an issue pod that no path can read (the workspace-release-confirmation
-// entry): the controller's under a controller grant, and the operator's under the operator's
-// bearer, each over the harness's store, whose runtime names the pod of each issue a test scripts
-// (fake.Runtime.ScriptIssuePod).
-
-// podReleaseConfirmationRoute and operatorPodReleaseConfirmationRoute are the two confirmation
-// routes, and podReleaseRecordsRoute the read of an issue's records.
 const (
 	podReleaseConfirmationRoute         = "/legion/v1/issues/pod-release-confirmation"
 	operatorPodReleaseConfirmationRoute = "/legion/v1/operator/issues/pod-release-confirmation"
 	podReleaseRecordsRoute              = "/legion/v1/issues/pod-release-records"
 )
 
-// newPodReleaseHarness is a daemon of the harness's project that records confirmations in the
-// harness's store (Options.PodReleases) and holds them to the pods the harness's fake runtime names
-// (Options.IssuePods), logging to the harness's serverLog.
 func newPodReleaseHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -46,9 +36,6 @@ func newPodReleaseHarness(t *testing.T) *harness {
 	return h
 }
 
-// declinePod records a decline of issue's pod pod by a left pod's close at at, of reason, as the
-// daemon's workspace check records one: a decline of a pod no path can read carries its observation
-// and the two notices the daemon writes for it, of kind workspace-no-reader.
 func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Time) {
 	t.Helper()
 	decline := store.IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: reason, PodUID: pod}
@@ -75,7 +62,6 @@ func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Tim
 	}
 }
 
-// confirmed requires a 200 of recorder and answers the records it carries.
 func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseRecordsView {
 	t.Helper()
 	if recorder.Code != http.StatusOK {
@@ -86,21 +72,8 @@ func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseReco
 	return view
 }
 
-// The controller and the operator each record a person's confirmation of the release of an issue
-// pod that no path can read, and no other caller does. A phase worker's grant and an architect's
-// are refused CONTROLLER_REQUIRED. The controller's request with no person or no reference is
-// refused MISSING_FIELD. Each of these is refused and records nothing: a pod no read found
-// unreadable; a pod that is not the issue's pod in the runtime now; a request the runtime cannot
-// answer; a pod whose decline on record is a read that found work, or an ordinary failed read; a
-// pod whose read found no reader after those, whose decline keeps the work the earlier read found
-// (POD_NOT_NO_READER); and, once a read found that work gone and the next found no reader, a
-// request while a role of the issue is in a turn (POD_IN_TURN). The controller's confirmation of
-// the issue's current pod is recorded with its session, the person and the reference, at the
-// daemon's clock, and the log names them. The same request again, and the operator's at the same
-// fence, answer that first record, its actor and moment kept. After a turn of the issue's claims,
-// the operator's confirmation is a record of its own, which names `operator` as the person. None
-// stops a role.
 func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *testing.T) {
+	t.Parallel()
 	h := newPodReleaseHarness(t)
 	const issue = "LEGION-208"
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -160,18 +133,13 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceUnread, at.Add(2*time.Minute))
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
-	// The read that finds no reader keeps the work the read before the failed one found, so a
-	// person's word cannot delete it.
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(3*time.Minute))
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
 
-	// A read finds the work gone, and the next one finds no reader.
 	if err := h.store.ForgetIdleDecline(context.Background(), testProject, issue); err != nil {
 		t.Fatalf("forget the decline of %s: %v", issue, err)
 	}
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(4*time.Minute))
-	// The architect is in the turn of its task, which can write to the disk after the person's
-	// word: the confirmation is refused until that turn ends.
 	if text := refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podInTurn); !strings.Contains(text, "in a turn") {
 		t.Errorf("the refusal while the architect is in a turn says %q, want it to say a role is in a turn", text)
 	}
@@ -207,8 +175,6 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 			t.Fatalf("%s answered %+v, want the first record unchanged: %+v", name, view.Confirmations, firstRecord)
 		}
 	}
-	// A repeat records nothing, so its line says it answered the record on file, and the line of a
-	// recorded confirmation stays the first one's alone.
 	if lines := h.serverLog.lines("recorded a person's confirmation"); len(lines) != 1 {
 		t.Errorf("the log lines of a recorded confirmation after two repeats = %q, want the first one's alone", lines)
 	}
@@ -236,12 +202,8 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	}
 }
 
-// The controller's confirmation answers the body the TypeScript client parses: it is written from
-// what the real route answers for a pod no path can read, read twice, so the observation carries
-// the later read too, and the contract's schema and the plugin's tool read the daemon's own bytes.
-// The ids and the moments the store chooses are pinned, so the golden changes only with the body's
-// shape.
 func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
+	t.Parallel()
 	h := newPodReleaseHarness(t)
 	const issue = "LEGION-208"
 	observed := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)

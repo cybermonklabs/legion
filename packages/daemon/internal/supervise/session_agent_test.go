@@ -12,16 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The agents of two steps in the identities a start names them by (plan.AgentID): the agent of
-// step 1 of task a, which has no key, and the agent of the key b.
 const (
 	stepAgentA plan.AgentID = "step:1:a"
 	keyAgentB  plan.AgentID = "key:b"
 )
 
-// The claim records the agent whose session it holds (Claim.SessionAgent), set by the decision
-// that begins a session for a step's agent: a spawn of a queued claim for that agent records it,
-// and the store holds it beside the session.
 func TestASpawnForAStepsAgentRecordsTheAgentOfTheSession(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -39,15 +34,6 @@ func TestASpawnForAStepsAgentRecordsTheAgentOfTheSession(t *testing.T) {
 	}
 }
 
-// A workflow start names the agent of the step it brings its claim back for (StartWork.Agent),
-// and the claim records the agent whose session it holds (Claim.SessionAgent). A start for
-// another agent leaves that session behind in the decision that brings the claim back, recording
-// the new agent with it, so the launch spawns that agent in a session of its own: the rule's resume
-// of a suspended claim and the retry of a retired one alike. A start for the recorded agent and a
-// start that names none resume the session; so does a start of a claim that records no agent, a
-// claim the release before last ran, which then records the start's agent as the agent of the
-// session it holds. The fault: a new agent on a held name continues the session of the agent that
-// held it before, or an agent's own return is given a new session.
 func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 	t.Parallel()
 	for _, bring := range []struct {
@@ -58,18 +44,18 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 		{
 			name: "the rule's resume of a suspended claim",
 			stop: func(h *harness) {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its task was stopped"})
-				h.wantState(StateSuspended)
+				h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
+				h.wantState(StateQueued)
 			},
 			start: func(agent plan.AgentID) Event {
-				return RequestRuleResume{Claim: testToken, Reason: "start row 9", Start: StartWork{Agent: agent}}
+				return RequestSpawn{Claim: testToken, Start: StartWork{Agent: agent}}
 			},
 		},
 		{
 			name: "the retry of a retired claim",
 			stop: func(h *harness) {
-				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-				h.wantState(StateRetired)
+				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+				h.wantState(StateQueued)
 			},
 			start: func(agent plan.AgentID) Event { return RequestRetry{Claim: testToken, Start: StartWork{Agent: agent}} },
 		},
@@ -119,13 +105,6 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 	}
 }
 
-// The agent a start for another step's agent starts is new on that step, not the agent of the
-// session left behind: the claim records the session it left as the earlier agent's, another
-// agent's than the one it records now (AbandonedSession.OfAnotherAgent), and the new agent's first
-// task names that session, the issue's branch and the command that reads the earlier steps'
-// records, the sentence abandonedTask gives a session of another agent. The control, a session the
-// operator's fresh session left behind, is recorded as the same agent's. The fault: the session
-// left behind was recorded as the new agent's own, which abandonedTask tells as its own lost work.
 func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -134,11 +113,11 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 		another bool
 	}{
 		{name: "another agent's session", another: true, leave: func(h *harness) {
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its task was stopped"})
-			h.must(RequestRuleResume{Claim: testToken, Reason: "start row 9", Start: StartWork{Agent: keyAgentB}})
+			h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
+			h.must(RequestSpawn{Claim: testToken, Start: StartWork{Agent: keyAgentB}})
 		}},
 		{name: "control: the operator's fresh session", leave: func(h *harness) {
-			h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 			h.must(RequestRetry{Claim: testToken, FreshSession: true})
 		}},
 	} {
@@ -179,22 +158,9 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 	}
 }
 
-// A start for another step's agent can find the claim holding no session at all: the session of
-// the agent before was found in no store and forgotten, and every launch of that agent's fresh
-// session failed before one registered. The claim then records that agent still, an abandoned
-// session nobody was told of, and the cause of the forget that agent's launches were built with.
-// The start for the new agent leaves no session behind, but what the claim keeps of that loss is
-// the other agent's: the new agent's launch is built with no cause of a forget (Claim.SessionLost),
-// the claim records the lost session as another agent's than the new one
-// (AbandonedSession.OfAnotherAgent), the record abandonedTask tells a session of another agent by,
-// and the first task names that session. The fault: the lost session was recorded with no agent,
-// so the new agent was told, in its first task, that a session of its own was lost. The start for
-// the new agent is the workflow's retry (RequestRetry, which names the work it starts), which
-// leaves the hour of the claim's failed launches (Claim.LaunchFailureTimes), so it comes after
-// that hour.
 func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	t.Parallel()
-	c := byIDClaim(StateRetired, 3)
+	c := byIDClaim(StateQueued, 3)
 	c.SessionAgent = stepAgentA
 	r := newByIDRig(t, c, nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
@@ -238,13 +204,6 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	}
 }
 
-// A start that the admission refuses changes nothing of the claim, its session among it: a start
-// for another agent, and a retry that asks for a new session, leave the session behind only once
-// the claim is admitted. The admission refuses while the tree's cleanup is reserved; the claim
-// keeps its session, the agent of that session and no abandoned session, and that agent's own
-// start after the cleanup resumes the session. The fault: the session was dropped before the
-// admission, so the refused start left the claim with no session, and the agent's own return was
-// spawned in a new one and told its own session was another agent's.
 func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -255,18 +214,18 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 		{
 			name: "the rule's resume for another agent",
 			stop: func(h *harness) {
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its task was stopped"})
+				h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
 			},
-			start: RequestRuleResume{Claim: testToken, Reason: "start row 9", Start: StartWork{Agent: keyAgentB}},
+			start: RequestSpawn{Claim: testToken, Start: StartWork{Agent: keyAgentB}},
 		},
 		{
 			name:  "the retry for another agent",
-			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
+			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
 			start: RequestRetry{Claim: testToken, Start: StartWork{Agent: keyAgentB}},
 		},
 		{
 			name:  "the retry that asks for a new session",
-			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) },
+			stop:  func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
 			start: RequestRetry{Claim: testToken, FreshSession: true},
 		},
 	} {
@@ -296,8 +255,8 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 			store.reserved = false
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 			var own Event = RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
-			if stopped == StateSuspended {
-				own = RequestRuleResume{Claim: testToken, Reason: "start row 10", Start: StartWork{Agent: stepAgentA}}
+			if stopped == StateQueued {
+				own = RequestSpawn{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
 			}
 			h.must(own)
 			if spawned, resumed := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes; spawned != 0 || resumed != 1 || h.claim().Session != session {
@@ -308,13 +267,6 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 	}
 }
 
-// Leaving another agent's session is a step of the admission itself (revive), not one each
-// decision that brings the claim back must remember to ask for: a decision that brings the claim
-// back for another step's agent and gives revive nothing to run once the claim is admitted still
-// leaves the session the claim holds for the agent before, so the launch spawns the new agent in a
-// session of its own. The control, a start for the agent of the session, resumes it. The fault:
-// the session was left only where the caller asked for it, so a caller that did not recorded the
-// new agent as the agent of the old agent's session and resumed that session.
 func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -330,12 +282,12 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 			c.SessionAgent = stepAgentA
 			h := newHarnessOf(t, c)
 			h.reach(StateIdle)
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its task was stopped"})
-			h.wantState(StateSuspended)
+			h.must(RequestEnd{Claim: h.token, Reason: "its task was stopped"})
+			h.wantState(StateQueued)
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 
 			if err := h.insideDecision(h.m, func() error {
-				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, nil, StartWork{Agent: tc.agent}, "", nil)
+				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, true, nil, StartWork{Agent: tc.agent}, "", nil)
 			}); err != nil {
 				t.Fatalf("revive for %s = %v, want the claim brought back", tc.agent, err)
 			}
@@ -358,18 +310,6 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 	}
 }
 
-// A decision that brings the claim back writes the forget whole on the claim the admission writes
-// (revive, forgetStored): the session cleared, the session left behind recorded, the record of what
-// the old process ended marked told, the refused-turn run, the session's run of ended launches and
-// the mark of a resume by the session's id cleared, and start's agent recorded as the session's — a
-// never-launched claim's row names the first agent its start names. So a relaunch from the row
-// before the launch's first write — the
-// daemon's boot relaunch of a released launch (RequestSpawn.Unfinished), or a relaunch after a
-// launching write the store refused (rebuild) — starts the new agent in a session of its own, never
-// resumes one left behind, and tells it none of the old session's work. The fault: a stored field
-// of the forget reached the row only at the launch's first write, so a relaunch between the
-// admission and that write ran from a row that held no session but still carried the old session's
-// records, or named no agent for the session it began.
 func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 	t.Parallel()
 	releasedOfA := func() Claim {
@@ -388,11 +328,14 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			t.Fatalf("the boot's relaunch of the released launch = %v, want it launched", err)
 		}
 	}
+	startForB := func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }
 	probeRelaunch := func(t *testing.T, h *harness, s *refusingStore) {
 		s.refuseWhere(nil)
 		h.advance(testProbe)
+		if err := h.handle(startForB(h)); err != nil {
+			t.Fatalf("the start asked again after the refused write = %v, want it launched", err)
+		}
 	}
-	startForB := func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }
 	wantHandOverToB := func(t *testing.T, s Claim) {
 		if s.Session != "" || s.SessionAgent != keyAgentB || s.Abandoned.Session != session || s.Abandoned.Agent != stepAgentA {
 			t.Fatalf("the row records session %q of agent %q, abandoned %+v; want no session, agent %s, and %q left behind as %s's",
@@ -441,12 +384,12 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			name: "a fresh-session retry through a refused launching write",
 			claim: func() Claim {
 				c := releasedOfA()
-				c.State, c.Generation, c.Budgets.LaunchFailures = StateRetired, 3, 2
+				c.State, c.Generation, c.Budgets.LaunchFailures = StateQueued, 3, 2
 				c.EndedWork = endedTells
 				return c
 			},
 			request: func(h *harness) Event {
-				return RequestAskedRetry{Claim: h.token, FreshSession: true, By: SuspendedByOperator}
+				return RequestAskedRetry{Claim: h.token, FreshSession: true, By: AskedByOperator}
 			},
 			wantRow: func(t *testing.T, s Claim) {
 				if s.Session != "" || !s.EndedWork.Told || s.Abandoned.Session != session {
@@ -470,8 +413,6 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, s := refusingHarness(t, tc.claim())
 			resumes, spawns := h.startsSoFar()
-			// The admission lands through AdmitClaim; the launch's first write is refused, so the
-			// row the relaunch reads is the admission's own.
 			s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
 
 			if err := h.handle(tc.request(h)); !errors.Is(err, s.err) {
@@ -489,18 +430,14 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 	}
 }
 
-// Where a start both names another agent and asks for a new session, the admission records the
-// session it leaves behind under the other agent's reason, not the new session's, so the fresh
-// agent's first task names it as another agent's work (abandonedTask). The control, `if another &&
-// newSession == ""` swapped into revive, records it under the new session's reason.
 func TestAnotherAgentsReasonForLeavingASessionWinsOverANewSessions(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
 	c.SessionAgent = stepAgentA
 	h := newHarnessOf(t, c)
 	h.reach(StateIdle)
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-	h.wantState(StateRetired)
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+	h.wantState(StateQueued)
 
 	h.must(RequestRetry{Claim: h.token, FreshSession: true, Start: StartWork{Agent: keyAgentB}})
 

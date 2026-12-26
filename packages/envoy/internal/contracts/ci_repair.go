@@ -1,0 +1,283 @@
+package contracts
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const GithubCheckRun = "check_run"
+
+const GithubCheckSuite = "check_suite"
+
+const githubCIToken = "ci"
+
+const GithubCIRepair = "repair"
+
+func GithubCIRepairSubject(owner, repo string) string {
+	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
+}
+
+var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
+
+// DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
+// notification stream (bus.DispatchCIDurableConfig): its CI deliveries, receipts, and repair answers.
+// Each call returns a fresh slice.
+func DispatchCIFilterSubjects() []string {
+	prefix := GithubTopicPrefix + "*.*." + githubCIToken + "."
+	filters := make([]string, 0, len(dispatchCIEvents)+2)
+	for _, event := range dispatchCIEvents {
+		filters = append(filters, prefix+event+".>")
+	}
+	return append(filters, prefix+GithubCIRepair, GitHubCIReceiptFilter)
+}
+
+const CIRepairSource = "dispatch-repair"
+
+const (
+	RepairOverdue     = "overdue"
+	RepairBodyOmitted = "body_omitted"
+	RepairUnresolved  = "unresolved"
+	RepairSuiteShort  = "suite_short"
+	RepairReadFailed  = "read_failed"
+	RepairColdStart   = "cold_start"
+	RepairReplay      = "replay"
+)
+
+const (
+	RepairPhaseObject = "object"
+	RepairPhaseToken  = "token"
+)
+
+const (
+	ListingChanged    = "changed"
+	ListingNothingNew = "nothing_new"
+	ListingFailed     = "failed"
+)
+
+type Cut struct {
+	Path  string `json:"path"`
+	Bytes int    `json:"bytes"`
+}
+
+type ReplayOf struct {
+	PublishedAt time.Time `json:"published_at"`
+	StreamEpoch int64     `json:"stream_epoch"`
+	StreamSeq   uint64    `json:"stream_seq"`
+}
+
+type RepairInput struct {
+	Kind              string
+	Repo              string
+	ObjectID          int64
+	ObjectName        string
+	Attempt           int
+	Need              string
+	HeadSHA           string
+	Reason            string
+	Boundary          uint64
+	BoundaryEpoch     int64
+	ReadAt            time.Time
+	Status            int
+	Phase             string
+	TooLarge          bool
+	ListingLast       bool
+	ListingResult     string
+	Delivery          string
+	Cut               []Cut
+	ReplayOf          *ReplayOf
+	BackfillStartedAt time.Time
+	Body              json.RawMessage
+	EventID           string
+	TraceID           string
+}
+
+type CIRepair struct {
+	Repair        bool            `json:"repair"`
+	Kind          string          `json:"kind"`
+	Repo          string          `json:"repo"`
+	ObjectID      int64           `json:"object_id"`
+	ObjectName    string          `json:"object_name"`
+	Attempt       int             `json:"attempt"`
+	Need          string          `json:"need"`
+	HeadSHA       string          `json:"head_sha"`
+	Reason        string          `json:"reason"`
+	Boundary      uint64          `json:"boundary"`
+	BoundaryEpoch int64           `json:"boundary_epoch"`
+	ReadAt        time.Time       `json:"read_at"`
+	Status        int             `json:"status"`
+	Phase         string          `json:"phase"`
+	TooLarge      bool            `json:"too_large"`
+	ListingLast   bool            `json:"listing_last"`
+	ListingResult string          `json:"listing_result"`
+	Delivery      string          `json:"delivery"`
+	Cut           []Cut           `json:"cut"`
+	ReplayOf      *ReplayOf       `json:"replay_of"`
+	Body          json.RawMessage `json:"body"`
+}
+
+func (r CIRepair) IsRead() bool { return r.Reason != RepairReplay }
+
+type repairRead struct {
+	Repair        bool            `json:"repair"`
+	Kind          string          `json:"kind"`
+	Repo          string          `json:"repo"`
+	ObjectID      int64           `json:"object_id"`
+	ObjectName    string          `json:"object_name"`
+	Attempt       int             `json:"attempt"`
+	Need          string          `json:"need"`
+	HeadSHA       string          `json:"head_sha"`
+	Reason        string          `json:"reason"`
+	Boundary      uint64          `json:"boundary"`
+	BoundaryEpoch int64           `json:"boundary_epoch"`
+	ReadAt        time.Time       `json:"read_at"`
+	Status        int             `json:"status"`
+	Phase         string          `json:"phase"`
+	TooLarge      bool            `json:"too_large"`
+	ListingLast   bool            `json:"listing_last"`
+	ListingResult string          `json:"listing_result,omitempty"`
+	Delivery      string          `json:"delivery,omitempty"`
+	Cut           []Cut           `json:"cut,omitempty"`
+	Body          json.RawMessage `json:"body,omitempty"`
+}
+
+type repairReplay struct {
+	Repair   bool            `json:"repair"`
+	Kind     string          `json:"kind"`
+	Repo     string          `json:"repo"`
+	Reason   string          `json:"reason"`
+	Delivery string          `json:"delivery"`
+	ReplayOf ReplayOf        `json:"replay_of"`
+	Body     json.RawMessage `json:"body"`
+}
+
+func GithubCIRepairEnvelope(in RepairInput) Envelope {
+	owner, repo, _ := strings.Cut(in.Repo, "/")
+	id := RepairMessageID(in)
+	var payload []byte
+	var summary string
+	if in.Reason == RepairReplay {
+		replayOf := ReplayOf{}
+		if in.ReplayOf != nil {
+			replayOf = *in.ReplayOf
+			replayOf.PublishedAt = replayOf.PublishedAt.UTC()
+		}
+		payload, _ = json.Marshal(repairReplay{
+			Repair: true, Kind: in.Kind, Repo: in.Repo, Reason: in.Reason, Delivery: in.Delivery,
+			ReplayOf: replayOf, Body: rawObject(in.Body),
+		})
+		summary = fmt.Sprintf("replay %s %s stream_seq %d", in.Kind, in.Repo, replayOf.StreamSeq)
+	} else {
+		read := repairRead{
+			Repair: true, Kind: in.Kind, Repo: in.Repo, ObjectID: in.ObjectID, ObjectName: in.ObjectName,
+			Attempt: in.Attempt, Need: in.Need, HeadSHA: in.HeadSHA, Reason: in.Reason, Boundary: in.Boundary,
+			BoundaryEpoch: in.BoundaryEpoch, ReadAt: in.ReadAt.UTC(), Status: in.Status, Phase: in.Phase,
+			TooLarge: in.TooLarge, ListingLast: in.ListingLast,
+		}
+		if in.ListingLast {
+			read.ListingResult = in.ListingResult
+		}
+		if in.Reason == RepairBodyOmitted {
+			read.Delivery, read.Cut = in.Delivery, in.Cut
+		}
+		if in.Reason != RepairReadFailed && !in.TooLarge && in.Phase != RepairPhaseToken {
+			read.Body = rawObject(in.Body)
+		}
+		payload, _ = json.Marshal(read)
+		object := in.ObjectName
+		if object == "" {
+			object = fmt.Sprint(in.ObjectID)
+		}
+		summary = fmt.Sprintf("repair %s %s %s %s status %d", in.Kind, in.Repo, object, in.Reason, in.Status)
+		if in.Attempt > 0 {
+			summary += fmt.Sprintf(" attempt %d", in.Attempt)
+		}
+	}
+	return Envelope{
+		EventID:        in.EventID,
+		Source:         CIRepairSource,
+		SourceEventID:  id,
+		Topic:          GithubCIRepairSubject(owner, repo),
+		DedupeKey:      id,
+		IssuedAt:       NowMillis(),
+		PayloadSummary: OneLineSummary(summary),
+		Payload:        string(payload),
+		TraceID:        in.TraceID,
+	}
+}
+
+func rawObject(body json.RawMessage) json.RawMessage {
+	if len(body) == 0 {
+		return nil
+	}
+	return body
+}
+
+// RepairMessageID is the message id of a repair message (D19). A read's is
+// repair:<kind>:<owner/repo>:<object>:<read_at in nanoseconds>. The object is the ID,
+// <id>/<attempt> for a named workflow attempt, or <sha>:<context digest> for a status.
+// Republishing an answer keeps its ID; distinct objects in the same pass have distinct IDs.
+// The backfill's ID is
+// backfill:<kind>:<owner/repo>:<object>:<first 16 hex digits of the SHA-256 of the answer>:<the run's
+// start in nanoseconds>, its object the id, for a status <sha>:<context digest>, and for a
+// lane_start_cover the head's sha. A replay's is
+// replay:<kind>:<stream_epoch>:<stream_seq>, the parked message's own pair.
+func RepairMessageID(in RepairInput) string {
+	object := fmt.Sprint(in.ObjectID)
+	switch in.Kind {
+	case GithubStatusKind:
+		object = in.HeadSHA + ":" + digest16([]byte(in.ObjectName))
+	case GithubLaneStartCoverKind:
+		object = in.HeadSHA
+	}
+	switch in.Reason {
+	case RepairReplay:
+		if in.ReplayOf == nil {
+			return fmt.Sprintf("replay:%s:0:0", in.Kind)
+		}
+		return fmt.Sprintf("replay:%s:%d:%d", in.Kind, in.ReplayOf.StreamEpoch, in.ReplayOf.StreamSeq)
+	case RepairColdStart:
+		return fmt.Sprintf("backfill:%s:%s:%s:%s:%d", in.Kind, in.Repo, object, digest16(in.Body), in.BackfillStartedAt.UnixNano())
+	default:
+		if in.Kind == GithubWorkflowRun && in.Attempt > 0 {
+			object = fmt.Sprintf("%d/%d", in.ObjectID, in.Attempt)
+		}
+		return fmt.Sprintf("repair:%s:%s:%s:%d", in.Kind, in.Repo, object, in.ReadAt.UnixNano())
+	}
+}
+
+const GithubStatusKind = "status"
+
+func digest16(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+var errNotRepair = errors.New("contracts: the payload is no CI-lane repair message")
+
+func DecodeCIRepair(payload []byte) (CIRepair, error) {
+	var r CIRepair
+	if err := json.Unmarshal(payload, &r); err != nil {
+		return CIRepair{}, fmt.Errorf("%w: %w", errNotRepair, err)
+	}
+	if !r.Repair || r.Kind == "" || !strings.Contains(r.Repo, "/") {
+		return CIRepair{}, fmt.Errorf("%w: repair %t, kind %q, repo %q", errNotRepair, r.Repair, r.Kind, r.Repo)
+	}
+	switch r.Reason {
+	case RepairOverdue, RepairBodyOmitted, RepairUnresolved, RepairSuiteShort, RepairReadFailed, RepairColdStart:
+	case RepairReplay:
+		if r.Delivery == "" || r.ReplayOf == nil {
+			return CIRepair{}, fmt.Errorf("%w: a replay names no delivery or parked message", errNotRepair)
+		}
+	default:
+		return CIRepair{}, fmt.Errorf("%w: reason %q", errNotRepair, r.Reason)
+	}
+	if len(r.Body) > 0 && string(r.Body) == "null" {
+		r.Body = nil
+	}
+	return r, nil
+}

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A tmux daemon started inside `agent-secrets NAME -- legion start` no longer puts the secrets
+    broker's airlock proxy URL, whose password is the grant, on tmux's command line, where every
+    process of the host could read it. The daemon writes `HTTPS_PROXY` and its siblings that name
+    the airlock to the provider-env directory beside the provider keys, and each pane's shim
+    exports them into its agent's environment alone, so the agent's git and gh still reach GitHub
+    through the airlock. No pane inherits the proxy from the private tmux server any more, and
+    `runtime.tmux.pane_env` refuses an airlock URL as it refuses any URL with a password.
+time: 2026-12-19T08:25:17Z
+custom:
+    Issue: INFRA-3570

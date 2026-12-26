@@ -3,15 +3,22 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "kvwatchtest",
     srcs = [
+        "closed_leader_reads.go",
         "following.go",
+        "held_read.go",
         "held_stream_read.go",
+        "held_waits.go",
         "kvwatchtest.go",
+        "read_wait.go",
+        "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )

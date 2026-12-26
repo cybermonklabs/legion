@@ -18,41 +18,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The whole-daemon tests of the pull requests an issue links in Dispatch (dispatch://INFRA-5910
-// D3, D4, D10): each boots the daemon in the test's process over a Postgres, the package's NATS,
-// the real Dispatch behind a proxy that answers its webhook App check (behindTheWebhookCheck),
-// publishing its events there or, where a test drops them, with its events off, and a fake GitHub
-// of two repositories, acme/widgets and acme/deploy.
-
-// pullRequestRekeyMigration and nextChangeFollowsRepoMigration are the two migrations this
-// release adds to main's: the rekey of pull_requests by repository and number
-// (20261204192929_pull_requests_by_repository_and_number.up.sql) and the repository of the merge
-// an issue's next change follows (20261206031656_next_change_follows_repo.up.sql).
-// dropOutboxKindsMigration (20261207062440_drop_outbox_kinds.up.sql) drops the table outbox_kinds,
-// which the rekey inserts its two outbox kinds into. It merged after the rekey, so no store of a
-// release before the rekey holds it.
 const (
 	pullRequestRekeyMigration      = 20261204192929
 	nextChangeFollowsRepoMigration = 20261206031656
 	dropOutboxKindsMigration       = 20261207062440
 )
 
-// migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
-// migration but pullRequestRekeyMigration, nextChangeFollowsRepoMigration and
-// dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
-// has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips
-// stepRunsMigration, legacyReviewerRunsMigration and generationBoundsMigration: main before the
-// step runs merged held none of them, the step-run fill reads pull_requests.merged_as_own, which the
-// rekey adds, and the generation bounds check a column the step runs add. The daemon's boot applies
-// all six in version order, whose versions schema_version does not record.
-// It does not stop at the rekey's version: a version is the moment its author made the migration,
-// not the order main merged them in, and main holds migrations numbered above the rekey that a
-// store of main's records and this release's writers need (20261205154717's claims.starting_since,
-// which AdmitClaim writes, among them).
 func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -62,9 +39,14 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 	widened := false
 	for _, migration := range all {
+		if migration.Version > workerEventsFenceMigration {
+			continue
+		}
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
-			legacyReviewerRunsMigration, generationBoundsMigration:
+			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
+			ownerPlanSelectionMigration, attestationBlockIdentityStamp, treeFenceMigration, sharedReturnReportsFenceMigration,
+			blockerMergeReadsMigration, workerEventsFenceMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -85,9 +67,6 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 }
 
-// linkInDispatch has a person link the walk's issue to pull request number of acme/deploy, which
-// GitHub holds open on linkedBranch, writing more besides when more names fields; it answers the
-// issue as Dispatch answered the write.
 func (r *stepRecordsRig) linkInDispatch(number int, more map[string]any) createdIssue {
 	r.t.Helper()
 	r.github.openIn(linkedDeploy, linkedBranch, number)
@@ -100,11 +79,6 @@ func (r *stepRecordsRig) linkInDispatch(number int, more map[string]any) created
 	return linked
 }
 
-// seedAsMain records the walk's issue as main's daemon left it in a store of main's migrations,
-// in the columns that release writes: the issue in at, with status, the rank and the sequence
-// Dispatch gave; its approved design gate on spec; its implementer's phases row at stepRecordsHead;
-// and its own pull request, the one row main keys by the issue and branch, open at stepRecordsHead
-// and clean. It holds no link, since main's store has none.
 func (r *stepRecordsRig) seedAsMain(at phase.Phase, status, rank string, seq int64, spec string) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -132,8 +106,24 @@ func (r *stepRecordsRig) seedAsMain(at phase.Phase, status, rank string, seq int
 	}
 }
 
-// implementerRow is the claim, the handoff commit and the entry of the issue's implementer's
-// phases row.
+func (r *stepRecordsRig) seedArchitectAsMain() {
+	t := r.t
+	t.Helper()
+	ctx := context.Background()
+	life, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
+	}
+	architect := r.token(claim.RoleArchitect)
+	if _, err := r.st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, tree_epoch, starting_since)
+		values ($1, $2, $3, $3, 'architect', 1, '', '', 'launching', 0, 0, 0, 0, $4, $5, now())`,
+		string(architect), r.project, r.key, supervise.HashBootToken("interrupted-"+randomSuffix(t)), life.Epoch); err != nil {
+		t.Fatalf("record the architect's unfinished launch on %s as main's daemon did: %v", r.key, err)
+	}
+	writePrompt(t, r.cfg, architect)
+}
+
 func (r *stepRecordsRig) implementerRow() string {
 	r.t.Helper()
 	var row string
@@ -144,8 +134,6 @@ func (r *stepRecordsRig) implementerRow() string {
 	return row
 }
 
-// pullRequestSet is each pull request the record holds of the issue, "<repo>#<number> <state>",
-// in the order of their repositories and numbers.
 func (r *stepRecordsRig) pullRequestSet() []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select repo || '#' || number || ' ' || state from pull_requests
@@ -160,14 +148,6 @@ func (r *stepRecordsRig) pullRequestSet() []string {
 	return set
 }
 
-// A linked pull request that joins the set of an issue that runs leaves its phase and its work as
-// they were (dispatch://INFRA-5910 D10), whichever phase it stands in. The daemon boots over a store
-// of main's migrations (migrateBeforePullRequestRekey), which the boot upgrades, holding one issue
-// in reviewing and one in merging, each as main's daemon recorded it: its implementer's phases row
-// and its own pull request on acme/widgets, and no link, since that store has none. Dispatch holds
-// each issue linking an open pull request of acme/deploy. After the boot each issue stands in its
-// phase, as GET /legion/v1/state shows it, with its status and its implementer's row as they were,
-// and its set holds the linked pull request, open, beside its own.
 func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -183,7 +163,7 @@ func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.
 			stand := stands[len(before)]
 			linked := r.linkInDispatch(r.linkedNumber(), nil)
 			r.seedAsMain(stand.at, stand.status, created.Rank, linked.LastSeq, spec)
-			r.seedArchitect()
+			r.seedArchitectAsMain()
 			before[r.key] = r.implementerRow()
 			return true
 		})
@@ -206,12 +186,6 @@ func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.
 	}
 }
 
-// An issue an earlier daemon closed is not reopened by its links (dispatch://INFRA-5910 D10). The
-// daemon boots over a store that holds one issue done, its own pull request merged, which Dispatch
-// holds done and linking an open pull request of acme/deploy (Dispatch refuses any edit of a done
-// issue, ISSUE_CLOSED, so the link is written before it is done). Once the boot's fact is applied
-// the issue is still done, with its status as it was, and the boot read nothing of it: the record
-// holds no link of it and no row of the linked pull request.
 func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -256,27 +230,10 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 	}
 }
 
-// The set of an issue's pull requests is found again at a boot, from the links Dispatch holds and
-// the branch of its plan task (dispatch://INFRA-5910 D3, D2). The whole daemon boots with a
-// Postgres, the package's NATS, a fake GitHub (githubtest) of acme/widgets and acme/deploy, and
-// Dispatch with its events off behind a proxy that answers its webhook App check
-// (behindTheWebhookCheck), so a change in Dispatch reaches the daemon by a read alone. The walk's
-// issue stands in implementing with a plan of one task, a on legion/<KEY>, begun, and the record
-// holds neither pull request before the restart. The daemon is stopped, and while it is down GitHub
-// opens the task's pull request on its branch and a person links the issue to an open pull request
-// of acme/deploy in Dispatch: neither webhook reaches the daemon. The daemon is started again. The
-// record then holds both pull requests, each open at the head GitHub shows, and the repositories
-// GitHub intake hears hold acme/deploy, which only the link names.
-//
-// The fault it catches: a boot that looks at the task's branch alone or skips an issue whose
-// implementer has not handed off, under which the record lacks one or both pull requests, or
-// GitHub intake does not hear acme/deploy.
+//nolint:paralleltest // it stops and starts a daemon over the scratch-Dispatch rig, which holds the boot, Dispatch's readiness (2 min) and each read of the record (stepRecordsWait) to fixed spans that the load of rigs running beside it can push it past.
 func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
-	// Not parallel: it stops and starts a daemon over the scratch-Dispatch rig, which holds the boot, Dispatch's readiness (2 min) and each read of the record (stepRecordsWait) to fixed spans that the load of rigs running beside it can push it past.
 	r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{})), 1,
 		func(r *stepRecordsRig, created createdIssue, spec string) bool {
-			// Close the rig's default pull request on GitHub before the first boot so the record
-			// holds neither pull request before the restart.
 			r.github.closedUnmerged(r.number)
 			approved := 1
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -331,7 +288,7 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	if got := linkedRow(t, r.st.Pool(), linkedDeploy, linked); got == nil || !got.Linked {
 		t.Errorf("%s#%d is %+v, want a pull request %s links", linkedDeploy, linked, got, r.key)
 	}
-	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".>"
+	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".pr.>"
 	var heard []string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		heard = r.githubFilterSubjects()
@@ -341,8 +298,6 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	}
 }
 
-// githubFilterSubjects is the subjects the daemon's GitHub consumer hears on the walk's broker, a
-// subject for each repository it hears.
 func (r *stepRecordsRig) githubFilterSubjects() []string {
 	r.t.Helper()
 	ctx := context.Background()

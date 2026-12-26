@@ -3,35 +3,132 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"net/http"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// refreshCountSource is a source over cfg's project reading st, with the one rule the claims do
-// not carry: a claim of role reviewer is a role whose launch installs no plugin, which is what a
-// Claude Code role under Kubernetes is to the daemon's own source (noPluginInstall). Nothing
-// else of the source matters to the count, and the rest is what stranded_test.go's bare source
-// holds.
+type previousRun struct {
+	issues []record.Issue
+	slots  []string
+	claims []supervise.Claim
+	rows   []record.OutboxRow
+}
+
+func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
+	records := record.NewStore()
+	now := time.Now().UTC()
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		taken, err := records.Slots(ctx, tx)
+		if err != nil {
+			return err
+		}
+		base := 0
+		for _, slot := range taken {
+			base = max(base, slot.Index+1)
+		}
+		for _, issue := range run.issues {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+				return err
+			}
+		}
+		for i, key := range run.slots {
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: base + i, AdmittedAt: now}); err != nil {
+				return err
+			}
+		}
+		for _, row := range run.rows {
+			if err := records.Enqueue(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("record the previous run's issues: %v", err)
+	}
+	for _, c := range run.claims {
+		if _, err := st.OpenTreeLifecycle(ctx, c.Project, c.Tree, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the tree of %s: %v", c.Token, err)
+		}
+		if _, err := st.AdmitClaim(ctx, c); err != nil {
+			t.Fatalf("put %s: %v", c.Token, err)
+		}
+		if c.Pending != nil {
+			if err := st.PutDelivery(ctx, c.Token, *c.Pending); err != nil {
+				t.Fatalf("put the task %s kept: %v", c.Token, err)
+			}
+		}
+	}
+}
+
+func previousClaim(t *testing.T, cfg config.Config, tree, issue string, role claim.Role, state supervise.ClaimState) supervise.Claim {
+	t.Helper()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(project, issue, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return supervise.Claim{
+		Token: token, Project: project, Tree: tree, Issue: issue, Role: role, Generation: 1, State: state,
+		Session: "ses_" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl",
+	}
+}
+
+func runningRoot(key string, p phase.Phase) record.Issue {
+	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: projectOf(key), Title: key, Phase: p, Generation: 1, Status: workflow.PhaseStatus(p), Rank: "m", HandedOver: true}
+}
+
+func projectOf(key string) string {
+	for i := len(key) - 1; i >= 0; i-- {
+		if key[i] == '-' {
+			return key[:i]
+		}
+	}
+	return key
+}
+
+func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
+	t.Helper()
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
+	if status != http.StatusOK {
+		t.Fatalf("GET the state = %d; body %s", status, body)
+	}
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	return state
+}
+
 func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *source {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -41,15 +138,12 @@ func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *sourc
 	return &source{
 		store: st, records: record.NewStore(), project: cfg.Project, projectToken: project,
 		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(),
-		deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
-		reports:    func() map[claim.Token]capabilities.Report { return nil },
-		noPluginInstall: func(_ context.Context, _ pgx.Tx, c supervise.Claim) (bool, error) {
-			return c.Role == claim.RoleReviewer, nil
-		},
+		deployment:      func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
+		reports:         func() map[claim.Token]capabilities.Report { return nil },
+		noPluginInstall: func(c supervise.Claim) bool { return c.Role == claim.RoleReviewer },
 	}
 }
 
-// refreshCountState is the state refreshCountSource answers through a snapshot of its own.
 func refreshCountState(t *testing.T, cfg config.Config, st *store.Store, view *source) api.State {
 	t.Helper()
 	ctx := context.Background()
@@ -65,27 +159,6 @@ func refreshCountState(t *testing.T, cfg config.Config, st *store.Store, view *s
 	return state
 }
 
-// `GET /legion/v1/state` says how many claims the stale-plugin lane still has to relaunch onto
-// this daemon's plugin, and the set it counts is the one the lane's own pass walks
-// (refreshStalePlugins, claimsToRefresh): a claim with a recorded session, whose process holds a
-// capability, whose recorded contract is not this daemon's, in no pod update round, and whose
-// launch installs a plugin.
-//
-// Each claim the count leaves out is here for a reason of its own, because the lane leaves it
-// out for a reason of its own: a claim already at this contract has nothing to refresh; a
-// suspended one has no process to replace, and the one its next launch starts speaks this
-// contract by itself; a claim in a pod round is passed over by the pass, which leaves it to the
-// replacement that round is carrying; a claim whose launch installs no plugin can never be
-// refreshed by a relaunch at all; and a claim with no recorded session has no process the lane
-// could read a contract from.
-//
-// A claim in a plugin round is counted, because the pass posts it: the boot's own de-round pass
-// has taken such a claim out of that round a moment before, and one machine's inbox is FIFO, so
-// the relaunch is the lane's work and a count that left it out would hide that work at the one
-// boot it exists to be read over (endPluginRounds, staleForTheLane).
-//
-// The count is read a second time with every claim brought onto this contract, because 0 is the
-// answer an operator reads a drained wave by and a count that can only rise says nothing.
 func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -105,7 +178,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		{issue: cfg.Project + "-4", role: claim.RoleImplementer, state: supervise.StateRegistered, counted: true},
 		{issue: cfg.Project + "-5", role: claim.RoleImplementer, state: supervise.StateIdle,
 			shape: func(c *supervise.Claim) { c.PluginContract = api.DaemonAPIVersion() }},
-		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateSuspended},
+		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateQueued},
 		{issue: cfg.Project + "-7", role: claim.RoleImplementer, state: supervise.StateIdle, counted: true,
 			shape: func(c *supervise.Claim) {
 				c.UpdateRound = supervise.PluginRoundPrefix + strconv.Itoa(api.DaemonAPIVersion())
@@ -137,7 +210,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 	putPreviousRun(t, cfg, run)
 
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -148,11 +221,9 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		t.Fatalf("claimsToRefresh = %d, want %d: the claims the lane's own pass would post", got, want)
 	}
 
-	// Every claim relaunched onto this daemon's plugin: the lane has nothing left, and the count
-	// says so rather than going quiet.
 	for _, c := range run.claims {
 		c.PluginContract = api.DaemonAPIVersion()
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("bring %s onto this daemon's contract: %v", c.Token, err)
 		}
 	}
@@ -161,59 +232,6 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 	}
 }
 
-// Under Kubernetes the state's count asks, of a stale claim of a role that is none of Legion's,
-// whether its launch installs a plugin, and that reads the plan of the claim's issue. The count
-// runs inside the state's snapshot under a context that marks the connection the snapshot holds,
-// as every API route's does, so the pool refuses that caller a connection of its own
-// (poolguard.ErrNestedAcquire). The deployment's prober runs on Claude Code. The plan of the first
-// issue defines no prober, so its stale claim is one no install moves and the count leaves it
-// out. The plan of the second defines a prober of its own, which runs on Oh My Pi, so an install
-// moves its stale claim and the count names it. Only a read of the plan through the snapshot
-// itself answers both (stateNoPluginInstall): a read refused or failed answers neither, so the
-// count of 1 is what a read that left the snapshot cannot give.
-func TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	cfg.Runtime.Name = "kubernetes"
-	cfg.Roles = []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}}
-	cfg.WorkerBackends = map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}
-	deployed, planned := cfg.Project+"-1", cfg.Project+"-2"
-	var claims []supervise.Claim
-	for _, issue := range []string{deployed, planned} {
-		c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateIdle)
-		c.PluginContract = api.DaemonAPIVersion() - 1
-		claims = append(claims, c)
-	}
-	putPreviousRun(t, cfg, previousRun{
-		issues: []record.Issue{runningRoot(deployed, phase.Implementing), runningRoot(planned, phase.Implementing)},
-		claims: claims,
-	})
-
-	ctx := pg.Track(context.Background(), pg.ClassSupervise)
-	st, err := store.Open(ctx, cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	putPlanRole(t, st, planned, record.PlanRole{Role: "prober", Type: "testing", Model: "prober-model", Prompt: "# Prober\n\nProbe the change."})
-	view := refreshCountSource(t, cfg, st)
-	view.noPluginInstall = stateNoPluginInstall(cfg)
-	var state api.State
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		state, _, err = view.State(ctx, tx)
-		return err
-	}); err != nil {
-		t.Fatalf("State: %v", err)
-	}
-	if state.ClaimsToRefresh != 1 {
-		t.Fatalf("claimsToRefresh = %d, want 1: the prober of %s is the deployment's on Claude Code, which no install moves, and the prober of %s is its plan's on Oh My Pi, which an install moves",
-			state.ClaimsToRefresh, deployed, planned)
-	}
-}
-
-// putPlanRole records version 1 of the plan of issue, at its generation 1, as defining role and
-// no task: what a plan read of the role finds (record.Store.PlanRoleOf).
 func putPlanRole(t *testing.T, st *store.Store, issue string, role record.PlanRole) {
 	t.Helper()
 	ctx := context.Background()
@@ -231,59 +249,6 @@ func putPlanRole(t *testing.T, st *store.Store, issue string, role record.PlanRo
 	}
 }
 
-// A read of a claim's plan that the server fails inside the state's snapshot ends the state's read
-// with that read's own error. The server's error has already ended the snapshot's transaction, so
-// a count that took the failure for an answer would go on to the next read of the snapshot, which
-// fails with "current transaction is aborted" and names nothing of the cause. The plan's table is
-// renamed away in a database of the test's own, so the read fails at the server as a store fault
-// does, through the daemon's own reader (stateNoPluginInstall).
-//
-// The control is the state's count taking a failed read as an answer that no install moves the
-// claim (stateNoPluginInstall), run by hand. The state's read then ends on the project's pause,
-// with the aborted transaction's error (25P02) in place of the plan read's (42P01).
-func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	cfg.Runtime.Name = "kubernetes"
-	cfg.Roles = []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}}
-	cfg.WorkerBackends = map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}
-	issue := cfg.Project + "-1"
-	c := previousClaim(t, cfg, issue, issue, "prober", supervise.StateIdle)
-	c.PluginContract = api.DaemonAPIVersion() - 1
-	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{runningRoot(issue, phase.Implementing)}, claims: []supervise.Claim{c}})
-
-	ctx := pg.Track(context.Background(), pg.ClassSupervise)
-	st, err := store.Open(ctx, cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	restore := unreadablePlanRoles(t, st.Pool())
-	t.Cleanup(restore)
-	view := refreshCountSource(t, cfg, st)
-	view.noPluginInstall = stateNoPluginInstall(cfg)
-	err = store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := view.State(ctx, tx)
-		return err
-	})
-	// 42P01 is undefined_table, the server's own error for the renamed table.
-	var failed *pgconn.PgError
-	if !errors.As(err, &failed) || failed.Code != "42P01" {
-		t.Fatalf("State = %v, want the plan read's own error, undefined_table (42P01)", err)
-	}
-	if want := "the role prober of the plan of " + issue; !strings.Contains(err.Error(), want) {
-		t.Errorf("State = %v, want it to name the read (%q)", err, want)
-	}
-}
-
-// A daemon that knows no plugin source to relaunch a stale process onto (PluginRelaunchable
-// false, LEGION-164's degraded Kubernetes mode) counts those claims all the same: the lane
-// posts nothing for them and writes one Error line each at boot, and the count is what that gap
-// costs, standing at the claims the lane cannot act on beside those lines. A count zeroed there
-// would read as a lane with nothing left, which is the one thing such a daemon is not
-// (dispatch://INFRA-2712 R4). Driven through the supervision option, as
-// TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing is: a real Kubernetes runtime needs a
-// cluster this pod has none of.
 func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -319,7 +284,7 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("%s = %d on a daemon that can relaunch onto no plugin, want the 1 claim it cannot act on", api.ClaimsToRefreshField, count)
 	}
-	if c := d.claim(token); c.Generation != 1 || c.State != string(supervise.StateReady) {
+	if c := d.claim(token); c.Generation != 1 || !claimHeldIn(c, supervise.StateReady, d.stored(token)) {
 		t.Fatalf("the stale claim = %+v, want untouched: the count is of claims the lane has left, not of relaunches made", c)
 	}
 }

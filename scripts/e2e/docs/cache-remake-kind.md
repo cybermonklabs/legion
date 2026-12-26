@@ -8,7 +8,6 @@ When that overlay already recovers, a separate current-source fault must leave b
 ```sh
 bash scripts/e2e/cache-remake-kind.sh --preflight
 bash scripts/e2e/cache-remake-kind.sh     # → "cache remake kind e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml --ref <branch> -f script=cache-remake-kind
 ```
 
 Run it on amd64 Linux with `go`, `git`, `curl`, `jq`, `python3` and `sha256sum`.
@@ -16,7 +15,7 @@ The full proof also needs `docker`, `kubectl`, `zstd`, `sha512sum` and a tar tha
 The checkout's `HEAD` must be on `cybermonklabs/legion`.
 The script installs kind and uses the pinned node image as `shared-clone-kind.sh` does.
 All live arms use the same checkout driver, configuration, two-pod inputs, and head worker image by digest, unless `LEGION_E2E_IMAGE` names another image by digest.
-The hosted proof is `dispatch_only` because the image is built for the branch's head: before the proof starts, e2e.yaml's `head-worker-image` job waits on a `worker-image.yaml` run dispatched on the branch at that head (dispatching one when none is queued, running or succeeded), which publishes the head's image.
+If the checkout's worker image is absent, dispatch `release.yaml` on a non-main ref at that commit and wait for its test image publisher.
 
 ## Sources and arm expectations
 
@@ -91,7 +90,6 @@ The runtime after the restart uses the default one-minute interval and keeps the
 | | `verdict` | Print each arm's source scope, commit identity, expectation and shared image, plus the negative arm's two real 401 observations. | `ARM head ... pass` and, when already repaired, `ARM base ... pass` | `ARM base ... 401` for a pre-fix runtime overlay, otherwise `ARM cache-refresh-disabled ... 401` |
 
 The proof prints token comparisons, not token values.
-The untagged test in `internal/daemon/cache_remake_kind_test.go` checks the configuration and the one-hour `GitHubRefreshInterval` override without a cluster.
 Each driver retains its 45-minute context and 46-minute binary timeout; the hosted timeout remains 120 minutes.
 Issue pods retain CPU limit/request `2`/`500m`, memory `4Gi`/`2Gi`, and ephemeral-storage limit/request `20Gi`/`2Gi`.
 The cache retains CPU `1`, memory `2Gi`, and ephemeral-storage limit/request `4Gi`/`1Gi`.

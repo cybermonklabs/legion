@@ -6,13 +6,14 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/dispatchread",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
     ],
 )
 
 go_test(
     name = "dispatchread_test",
+    size = "small",
     srcs = ["dispatchread_test.go"],
     deps = [
         ":dispatchread",
