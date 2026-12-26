@@ -34,6 +34,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "./keyed-write";
+import { useStableMutationOptions } from "./stable-mutation-options";
 import type { WritePick } from "./write-groups";
 import {
   endingLeftOpen,
@@ -332,7 +333,12 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       : typeof method === "function"
         ? method(variables)
         : method;
-  const mutation = useMutation<TData | null, DefaultError, Press<TVariables>, TContext>({
+  const mutationOptions = useStableMutationOptions<
+    TData | null,
+    DefaultError,
+    Press<TVariables>,
+    TContext
+  >({
     ...options,
     mutationFn: (press) => {
       const { key, variables } = press;
@@ -449,6 +455,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           },
         }),
   });
+  const mutation = useMutation(mutationOptions);
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
   const newPress = useCallback((variables: TVariables): Press<TVariables> => {
     const press = { key: newSendKey(), variables };

@@ -1,0 +1,162 @@
+import { expect, test } from "bun:test";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type UseMutateFunction,
+  useMutation,
+} from "@tanstack/react-query";
+import { act, render, screen } from "@testing-library/react";
+import { type ReactNode, Suspense, startTransition, useState } from "react";
+
+import { holdNotifications } from "../../__tests__/commits";
+import { settle } from "../../__tests__/fake-clock";
+import { useStableMutationOptions } from "./stable-mutation-options";
+
+const neverLoads = new Promise<never>(() => {});
+
+const UNCOMMITTED = "uncommitted";
+
+interface Log {
+  readonly rendered: string[];
+  readonly ran: string[];
+}
+
+interface PageSwitch {
+  show: (version: string) => void;
+}
+
+function Page({
+  at,
+  children,
+}: {
+  readonly at: PageSwitch;
+  readonly children: (version: string) => ReactNode;
+}): ReactNode {
+  const [version, setVersion] = useState("committed");
+  at.show = setVersion;
+  return <Suspense fallback="loading">{children(version)}</Suspense>;
+}
+
+function renameOptions(holder: string, version: string, log: Log) {
+  return {
+    mutationFn: async () => {
+      log.ran.push(`${holder}: ${version}`);
+    },
+    mutationKey: ["rename"],
+  };
+}
+
+function pressOrSuspend(
+  holder: string,
+  version: string,
+  log: Log,
+  mutate: UseMutateFunction<void, Error, void>
+): ReactNode {
+  log.rendered.push(`${holder}: ${version}`);
+  if (version === UNCOMMITTED) throw neverLoads;
+  return (
+    <button type="button" onClick={() => mutate()}>
+      {holder}
+    </button>
+  );
+}
+
+function StableHolder({ log, version }: { readonly log: Log; readonly version: string }) {
+  const mutation = useMutation(useStableMutationOptions(renameOptions("stable", version, log)));
+  return pressOrSuspend("stable", version, log, mutation.mutate);
+}
+
+function WrittenHolder({ log, version }: { readonly log: Log; readonly version: string }) {
+  const mutation = useMutation(renameOptions("as written", version, log));
+  return pressOrSuspend("as written", version, log, mutation.mutate);
+}
+
+test("a press runs the committed render's mutationFn, not that of a transition's render that suspended", async () => {
+  const client = new QueryClient();
+  const log: Log = { ran: [], rendered: [] };
+  const page: PageSwitch = {
+    show: () => {
+      throw new Error("the page is not drawn");
+    },
+  };
+  render(
+    <QueryClientProvider client={client}>
+      <Page at={page}>
+        {(version) => (
+          <>
+            <StableHolder log={log} version={version} />
+            <WrittenHolder log={log} version={version} />
+          </>
+        )}
+      </Page>
+    </QueryClientProvider>
+  );
+
+  await act(async () => {
+    startTransition(() => page.show(UNCOMMITTED));
+  });
+  expect(log.rendered).toContain(`stable: ${UNCOMMITTED}`);
+  expect(screen.getByRole("button", { name: "stable" })).toBeInTheDocument();
+
+  const notifications = holdNotifications();
+  try {
+    for (const holder of ["stable", "as written"]) {
+      await act(async () => {
+        screen.getByRole("button", { name: holder }).click();
+        await settle();
+      });
+    }
+  } finally {
+    notifications.tell();
+  }
+  expect(log.ran).toEqual(["stable: committed", "as written: committed"]);
+});
+
+test("a pending write completes with the callbacks of its original mutation key", async () => {
+  const client = new QueryClient();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const completed = Promise.withResolvers<void>();
+  const calls: string[] = [];
+
+  function Write({ name }: { readonly name: string }) {
+    const { mutate } = useMutation(
+      useStableMutationOptions({
+        mutationKey: [name],
+        mutationFn: async () => {
+          started.resolve();
+          await finish.promise;
+        },
+        onSuccess: () => {
+          calls.push(`${name}: success`);
+        },
+        onSettled: () => {
+          calls.push(`${name}: settled`);
+          completed.resolve();
+        },
+      })
+    );
+    return (
+      <button type="button" onClick={() => mutate()}>
+        Write
+      </button>
+    );
+  }
+
+  const page = (name: string) => (
+    <QueryClientProvider client={client}>
+      <Write name={name} />
+    </QueryClientProvider>
+  );
+  const { rerender } = render(page("original"));
+  await act(async () => {
+    screen.getByRole("button", { name: "Write" }).click();
+    await started.promise;
+  });
+  rerender(page("replacement"));
+  await act(async () => {
+    finish.resolve();
+    await completed.promise;
+  });
+  expect(calls).toEqual(["original: success", "original: settled"]);
+});
