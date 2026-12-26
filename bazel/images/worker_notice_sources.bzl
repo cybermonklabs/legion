@@ -47,7 +47,9 @@ def _download(ctx, url, output, sha256):
             ctx.execute(["sleep", str(_WAITS[attempt])], timeout = _WAITS[attempt] + 10)
     fail("worker notice source did not download after %d attempts: %s" % (len(_WAITS) + 1, url))
 
-def _worker_notice_sources_impl(ctx):
+# One reading of the pins, shared by the rule that downloads the sources and the rule that
+# only lists them, so the list has a single definition.
+def _notice_sources(ctx):
     pins = _docker_args(ctx.read(ctx.attr.dockerfile))
     cli_manifest = json.decode(ctx.read(ctx.attr.codegraph_install))
     cli_version = cli_manifest["dependencies"]["@colbymchenry/codegraph"]
@@ -133,6 +135,10 @@ def _worker_notice_sources_impl(ctx):
             ("pnpm-lock.yaml", "agent-browser-pnpm-lock.yaml", "ec845b230dfe9a24acb3a4bb8ca99c23c1c00cc8cc05e68fc68aac4930a85d29"),
         ]),
     ]
+    return node_version, sources
+
+def _worker_notice_sources_impl(ctx):
+    node_version, sources = _notice_sources(ctx)
     files = ["codegraph-node-version"]
     ctx.file(files[0], node_version + "\n", executable = False)
     for (repo, ref), entries in sources:
@@ -151,6 +157,33 @@ pkg_files(
     visibility = ["//visibility:public"],
 )
 """ % json.encode(files))
+
+def _worker_notice_manifest_impl(ctx):
+    _node_version, sources = _notice_sources(ctx)
+    entries = []
+    for (repo, ref), items in sources:
+        for path, output, sha256 in items:
+            entries.append({
+                "url": "https://raw.githubusercontent.com/%s/%s/%s" % (repo, ref, path),
+                "sha256": sha256,
+                "output": output,
+                # --distdir matches a file by the URL's basename, and these sources collide on
+                # it: several pins carry a LICENSE or a Cargo.lock, and one pin carries two
+                # THIRD-PARTY-NOTICES.txt of different content. The output name is unique by
+                # construction, so one directory per output is the only collision-free key.
+                "distdir": output,
+            })
+    ctx.file("manifest.json", json.encode(entries))
+    ctx.file("BUILD.bazel", 'exports_files(["manifest.json"])')
+
+worker_notice_manifest = repository_rule(
+    implementation = _worker_notice_manifest_impl,
+    attrs = {
+        "codegraph_install": attr.label(allow_single_file = True, mandatory = True),
+        "dockerfile": attr.label(allow_single_file = True, mandatory = True),
+        "omp_pin": attr.label(allow_single_file = True, mandatory = True),
+    },
+)
 
 worker_notice_sources = repository_rule(
     implementation = _worker_notice_sources_impl,
