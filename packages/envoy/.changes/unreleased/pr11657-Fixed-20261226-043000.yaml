@@ -49,6 +49,8 @@ body: |-
   The moved catch-up base composes with the public attribution-input contract while retaining
   its single internal parser, historical inputs and native-removal changes. The launcher census
   classifies the build-only Job helpers and fixtures that the base adds.
+  The held-reconnect drain proof observes socket admission's first connection read before
+  testing the bounded stop, preserving the held-lock, hand-back and unsubscribe checks.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657
