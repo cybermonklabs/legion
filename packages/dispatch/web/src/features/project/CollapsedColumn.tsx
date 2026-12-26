@@ -3,9 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { type BoardReadScope, boardCountQuery } from "../../api/board-reads";
+import { StatusRail } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
-import { selectedCardBorder, textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
+import { selectedCardBorder } from "../../theme/classes";
+import { borderDefault, listFocusRing, surfaceMutedBg } from "../../theme/shell-classes";
 import {
   type BoardColumn,
   laneColumnId,
@@ -37,7 +38,7 @@ export function CollapsedColumn({
   return (
     <section
       aria-label={`${label} (collapsed)`}
-      className={`w-10 shrink-0 snap-start outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+      className={`w-10 shrink-0 snap-start ${listFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
       ref={setNodeRef}
@@ -48,13 +49,10 @@ export function CollapsedColumn({
         data-testid="board-column-rail"
       >
         <Pill>{count?.total ?? "–"}</Pill>
-        <span
-          className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
-          style={{ writingMode: "vertical-rl" }}
-          {...{ elementtiming: count === undefined ? undefined : "board-empty" }}
-        >
-          {label}
-        </span>
+        <StatusRail
+          elementTiming={count === undefined ? undefined : "board-empty"}
+          status={column.status}
+        />
       </div>
     </section>
   );
