@@ -420,7 +420,7 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 	direct, _ := seed.document("", "direct-comment-scope-md", seed.at(1))
 	type fieldCase struct {
 		name, kind, id, parentID string
-		direct                  bool
+		direct                   bool
 	}
 	var cases []fieldCase
 	minute := 100
