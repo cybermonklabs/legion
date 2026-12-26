@@ -446,10 +446,16 @@ func (s *scopedExpectations) requireTransitions(t *testing.T, rig *liveSocketRig
 	t.Helper()
 	alice, bob := scopedReaders[0], scopedReaders[1]
 	rig.served.listAnswers, rig.served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
-	defer s.setScopedReserved(t, true)
+	needsRestore := false
+	defer func() {
+		if needsRestore {
+			s.setScopedReserved(t, true)
+		}
+	}()
 	reservedAnswer := s.requireAnswer(t, rig, read, bob, nil)
 	s.requireAnswer(t, rig, read, alice, nil)
 
+	needsRestore = true
 	s.setScopedReserved(t, false)
 	opened := scopedGet(t, rig.handler, read.target(s.f), bob.login, false,
 		http.Header{"If-None-Match": {reservedAnswer.Header().Get("ETag")}})
@@ -461,6 +467,7 @@ func (s *scopedExpectations) requireTransitions(t *testing.T, rig *liveSocketRig
 	s.requireAnswer(t, rig, read, alice, nil)
 
 	s.setScopedReserved(t, true)
+	needsRestore = false
 	closed := scopedGet(t, rig.handler, read.target(s.f), bob.login, false,
 		http.Header{"If-None-Match": {opened.Header().Get("ETag")}})
 	if closed.Code == http.StatusNotModified {
@@ -489,7 +496,12 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 		}
 		return named
 	}
-	defer s.setScopedReserved(t, true)
+	needsRestore := false
+	defer func() {
+		if needsRestore {
+			s.setScopedReserved(t, true)
+		}
+	}()
 	served.listAnswers, served.commentLists = newListAnswerCache(listAnswerCacheBytes), newCommentListCache(commentListCacheBytes)
 	first := scopedGet(t, handler, target, bob.login, false, nil)
 	if first.Code != http.StatusOK {
@@ -516,6 +528,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 	case <-testwait.Context(t).Done():
 		t.Fatalf("the gated read never sent a statement after its validator (%s)", gate.validator())
 	}
+	needsRestore = true
 	s.setScopedReserved(t, false)
 	gate.open()
 	raced := awaitResponse(t, responses)
@@ -530,6 +543,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 	s.requireAll(t, read, bob, racedBody)
 
 	s.setScopedReserved(t, true)
+	needsRestore = false
 	for _, pass := range []string{"read plain", "read again, from what the server kept"} {
 		response := scopedGet(t, handler, target, bob.login, false, nil)
 		if response.Code != http.StatusOK {

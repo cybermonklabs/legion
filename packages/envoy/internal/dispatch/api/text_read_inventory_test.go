@@ -973,10 +973,13 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 		t.Fatalf("read the spec of %s: %v", f.reservedIssue, err)
 	}
 
-	f.add("bq1", "ask", scopedBlockAsk(t, handler, f.spec, "q1"))
-	f.add("bq2", "ask", scopedBlockAsk(t, handler, f.spec, "q2"))
-	f.add("bn1", "ask", scopedBlockAsk(t, handler, f.notes, "n1"))
-	f.add("bp1", "ask", scopedBlockAsk(t, handler, f.project, "p1"))
+	asks := scopedBlockAsks(t, handler,
+		scopedAskBlock{f.spec, "q1"}, scopedAskBlock{f.spec, "q2"},
+		scopedAskBlock{f.notes, "n1"}, scopedAskBlock{f.project, "p1"})
+	f.add("bq1", "ask", asks[0])
+	f.add("bq2", "ask", asks[1])
+	f.add("bn1", "ask", asks[2])
+	f.add("bp1", "ask", asks[3])
 	f.owners["bp1"] = projectOwner
 
 	comment := func(name, login string, input map[string]any) {
@@ -1095,20 +1098,42 @@ func scopedReadMark(t *testing.T, database *store.Store) string {
 	return "run " + string(mark)
 }
 
+type scopedAskBlock struct {
+	artifactID, blockID string
+}
+
 func scopedBlockAsk(t *testing.T, handler http.Handler, artifactID, blockID string) string {
 	t.Helper()
-	return testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the ask of block %q on %s to be indexed (the Inbox's block asks)", blockID, artifactID),
-		func() (string, bool) {
+	return scopedBlockAsks(t, handler, scopedAskBlock{artifactID, blockID})[0]
+}
+
+func scopedBlockAsks(t *testing.T, handler http.Handler, blocks ...scopedAskBlock) []string {
+	t.Helper()
+	ids := make([]string, len(blocks))
+	return testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the Inbox to index the asks of (artifact, block) %v", blocks),
+		func() ([]string, bool) {
 			inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 			if inbox.Code != http.StatusOK {
 				t.Fatalf("read the Inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
 			}
+			clear(ids)
+			remaining := len(blocks)
 			for _, ask := range decodeBody[[]model.Ask](t, inbox) {
-				if ask.BlockID != nil && *ask.BlockID == blockID && ask.BlockArtifact != nil && ask.BlockArtifact.ID == artifactID {
-					return ask.ID, true
+				if ask.ID == "" || ask.BlockArtifact == nil || ask.BlockID == nil {
+					continue
+				}
+				block := scopedAskBlock{ask.BlockArtifact.ID, *ask.BlockID}
+				for i, want := range blocks {
+					if ids[i] == "" && block == want {
+						ids[i] = ask.ID
+						remaining--
+					}
+				}
+				if remaining == 0 {
+					return ids, true
 				}
 			}
-			return "", false
+			return ids, false
 		})
 }
 
