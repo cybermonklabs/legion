@@ -143,15 +143,15 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		gh.Token = write.Token
-		still, err := linkedQueuePositionStillStands(ctx, gh, pull)
-		if err != nil {
-			s.linkedMergeGitHubFailure(w, r, "could not confirm the pull request's current base and head", err)
-			return
-		}
-		if !still {
-			s.writeFailure(w, r, http.StatusConflict, "LINKED_MERGE_STALE", "the pull request's base, head or state changed. Submit a new request")
-			return
-		}
+	}
+	still, err := linkedQueuePositionStillStands(ctx, gh, pull)
+	if err != nil {
+		s.linkedMergeGitHubFailure(w, r, "could not confirm the pull request's current base, head and queue entry", err)
+		return
+	}
+	if !still {
+		s.writeFailure(w, r, http.StatusConflict, "LINKED_MERGE_STALE", "the pull request's base, head, state or queue entry changed. Submit a new request")
+		return
 	}
 
 	// GitHub can report a merge before it answers the enqueue. The link remains a prerequisite if

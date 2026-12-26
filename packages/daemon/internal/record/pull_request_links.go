@@ -12,10 +12,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error {
+func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink, aliases ...ghrepo.Rename) error {
 	describe := fmt.Sprintf("replace the links of %s to pull requests", issue)
+	renames, err := ghrepo.NewRenames(aliases)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
 	type named struct {
 		Repo   string `json:"repo"`
+		Alias  string `json:"alias,omitempty"`
 		Number int    `json:"number"`
 	}
 	given := make([]named, len(links))
@@ -24,6 +29,9 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 			return fmt.Errorf("%s: a link names a repository and a pull request; it names %q#%d", describe, link.Repo, link.Number)
 		}
 		given[at] = named{Repo: link.Repo, Number: link.Number}
+		if partner, ok := renames.Partner(link.Repo); ok {
+			given[at].Alias = partner.String()
+		}
 	}
 	encoded, err := json.Marshal(given)
 	if err != nil {
@@ -51,9 +59,9 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 		// already held that lock can have designated the dependency while the upsert waited.
 		tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
 			select $1, lower(given.repo), given.number
-			from jsonb_to_recordset($2::jsonb) as given(repo text, number integer)
+			from jsonb_to_recordset($2::jsonb) as given(repo text, alias text, number integer)
 			where exists (select 1 from pull_request_merge_dependencies prior
-				where prior.repo = lower(given.repo) and prior.number = given.number)
+				where prior.repo in (lower(given.repo), lower(given.alias)) and prior.number = given.number)
 			on conflict (issue, repo, number) do nothing`, issue, encoded)
 		if err != nil {
 			return fmt.Errorf("%s: preserve the incoming links' merge dependencies: %w", describe, err)

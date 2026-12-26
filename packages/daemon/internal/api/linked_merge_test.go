@@ -39,6 +39,11 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 		{name: "eligible", review: "APPROVED", check: "SUCCESS", route: "queue", status: http.StatusOK},
 		{name: "classic queue", review: "APPROVED", check: "SUCCESS", route: "classic", status: http.StatusOK},
 		{name: "GitHub refuses a head that moved before enqueue", review: "APPROVED", check: "SUCCESS", route: "moved", status: http.StatusBadGateway, refusal: "GITHUB_LINKED_MERGE", word: "head has changed"},
+		{name: "existing entry still names the same head and base", review: "APPROVED", check: "SUCCESS", route: "existing-current", status: http.StatusOK},
+		{name: "existing entry no longer names the current head", review: "APPROVED", check: "SUCCESS", route: "existing-head-moved", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
+		{name: "existing entry no longer names the current base", review: "APPROVED", check: "SUCCESS", route: "existing-base-moved", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
+		{name: "existing entry disappeared", review: "APPROVED", check: "SUCCESS", route: "existing-removed", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
+		{name: "existing entry was replaced", review: "APPROVED", check: "SUCCESS", route: "existing-replaced", status: http.StatusConflict, refusal: "LINKED_MERGE_STALE"},
 		{name: "changes requested with passing required checks", review: "CHANGES_REQUESTED", check: "SUCCESS", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_REVIEW", word: "CHANGES_REQUESTED"},
 		{name: "approved but a required check failed", review: "APPROVED", check: "FAILURE", route: "queue", status: http.StatusConflict, refusal: "REQUIRED_CHECK", word: "required-build"},
 		{name: "configured required check absent", review: "APPROVED", check: "SUCCESS", route: "missing-check", status: http.StatusConflict, refusal: "REQUIRED_CHECK", word: "required-build"},
@@ -131,7 +136,7 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 				}
 			}
 			var wantWrites int32
-			if tc.status == http.StatusOK || tc.route == "moved" || tc.route == "provider-retarget" {
+			if tc.status == http.StatusOK && !strings.HasPrefix(tc.route, "existing-") || tc.route == "moved" || tc.route == "provider-retarget" {
 				wantWrites = 1
 			}
 			if tc.status == http.StatusOK {
@@ -145,8 +150,9 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 			if !tc.unlinked {
 				var dependency bool
 				err := h.store.Pool().QueryRow(h.ctx, `select exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = $3)`, linkedMergeIssue, linkedMergeRepo, linkedMergePull).Scan(&dependency)
-				if err != nil || dependency != (wantWrites == 1) {
-					t.Errorf("persisted merge dependency = %t, %v, want %t", dependency, err, wantWrites == 1)
+				wantDependency := tc.status == http.StatusOK || wantWrites == 1
+				if err != nil || dependency != wantDependency {
+					t.Errorf("persisted merge dependency = %t, %v, want %t", dependency, err, wantDependency)
 				}
 			}
 			assertLinkedMergeIssueStillImplements(t, h)
@@ -205,6 +211,10 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 	if route == "managed-base" {
 		base = "release"
 	}
+	entry := "null"
+	if strings.HasPrefix(route, "existing-") {
+		entry = `{"id":"queue-entry-5792"}`
+	}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -250,11 +260,21 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 				return
 			}
 			if strings.Contains(request.Query, "query LinkedQueuePosition") {
-				target := base
-				if route == "retargeted" {
-					target = "release"
+				if !strings.Contains(request.Query, "mergeQueueEntry { id }") {
+					t.Error("the final read must request the current queue entry")
 				}
-				fmt.Fprintf(w, `{"data":{"node":{"id":"PR_5792","state":"OPEN","baseRefName":%q,"headRefOid":%q}}}`, target, linkedMergeHead)
+				target, head, currentEntry := base, linkedMergeHead, entry
+				switch route {
+				case "retargeted", "existing-base-moved":
+					target = "release"
+				case "existing-head-moved":
+					head = "1234567890123456789012345678901234567890"
+				case "existing-removed":
+					currentEntry = "null"
+				case "existing-replaced":
+					currentEntry = `{"id":"queue-entry-replacement"}`
+				}
+				fmt.Fprintf(w, `{"data":{"node":{"id":"PR_5792","state":"OPEN","baseRefName":%q,"headRefOid":%q,"mergeQueueEntry":%s}}}`, target, head, currentEntry)
 				return
 			}
 			if strings.Contains(request.Query, "enqueuePullRequest") {
@@ -304,7 +324,7 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 			if route == "classic" {
 				queue = `{"id":"classic-queue"}`
 			}
-			fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"id":"PR_5792","number":5792,"state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":"feature/fast-class","headRefOid":%q,"baseRefName":%q,"reviewDecision":%q,"mergeStateStatus":"CLEAN","mergeQueue":%s,"labels":{"nodes":%s},"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, linkedMergeHead, base, review, queue, labels, linkedMergeHead, checks)
+			fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"id":"PR_5792","number":5792,"state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":"feature/fast-class","headRefOid":%q,"baseRefName":%q,"reviewDecision":%q,"mergeStateStatus":"CLEAN","mergeQueue":%s,"mergeQueueEntry":%s,"labels":{"nodes":%s},"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, linkedMergeHead, base, review, queue, entry, labels, linkedMergeHead, checks)
 		default:
 			if r.Method != http.MethodGet {
 				submissions.Add(1)

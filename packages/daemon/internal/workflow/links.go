@@ -60,7 +60,7 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 	}
 	if len(removed) > 0 || len(added) > 0 {
-		if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given); err != nil {
+		if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given, e.cfg.RepositoryRenames.Pairs()...); err != nil {
 			return false, err
 		}
 	}

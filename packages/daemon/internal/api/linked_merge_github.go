@@ -273,7 +273,7 @@ func (c linkedQueueCheck) windowPassed() bool {
 
 func linkedQueuePositionStillStands(ctx context.Context, gh githubrest.Client, pull *linkedQueuePull) (bool, error) {
 	const query = `query LinkedQueuePosition($id: ID!) {
-  node(id: $id) { ... on PullRequest { id state isDraft baseRefName headRefOid } }
+  node(id: $id) { ... on PullRequest { id state isDraft baseRefName headRefOid mergeQueueEntry { id } } }
 }`
 	var answer struct {
 		Node *linkedQueuePull `json:"node"`
@@ -282,7 +282,9 @@ func linkedQueuePositionStillStands(ctx context.Context, gh githubrest.Client, p
 		return false, err
 	}
 	node := answer.Node
-	return node != nil && node.ID == pull.ID && node.State == "OPEN" && !node.Draft && node.Base == pull.Base && node.Head == pull.Head, nil
+	return node != nil && node.ID == pull.ID && node.State == "OPEN" && !node.Draft &&
+		node.Base == pull.Base && node.Head == pull.Head &&
+		(pull.QueueEntry.ID == "" || node.QueueEntry.ID == pull.QueueEntry.ID), nil
 }
 
 func enqueueLinkedPull(ctx context.Context, gh githubrest.Client, id, head string) (string, error) {
