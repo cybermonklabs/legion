@@ -247,6 +247,26 @@ def member(archive_path, name, destination):
     return []
 
 
+def invocation(bep_path, destination):
+    """The run its own events name, left beside the reports so a reader can tie the two
+    together: a report is matched by the path the run wrote it to, and another run's tree, laid
+    out the same way, matches as well."""
+    found = ""
+    with open(bep_path) as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if "started" in (event.get("id") or {}):
+                found = event.get("started", {}).get("uuid") or found
+    if not found:
+        return [f"{bep_path}: the build event file names no invocation, so the reports it "
+                "gathered name no run"]
+    with open(destination, "w") as handle:
+        handle.write(found + "\n")
+    return []
+
+
 def summary(inventory_path):
     with open(inventory_path) as handle:
         inventory = json.load(handle)
@@ -263,6 +283,8 @@ def run(arguments):
         return bun(*arguments[1:3])
     if step == "member":
         return member(*arguments[1:4])
+    if step == "invocation":
+        return invocation(*arguments[1:3])
     if step == "summary":
         return summary(arguments[1])
     raise ValueError(f"no step {step}")
@@ -373,6 +395,8 @@ for label in "${labels[@]}"; do
   copy_reports "$label" "$package" "$name"
   copy_run_lists "$label" "$(mangle "$label")" "$package" "$name"
 done
+
+read_plan invocation "$bep" "$out/testlogs/INVOCATION" || true
 
 requests=$out/requests.jsonl
 : > "$requests"

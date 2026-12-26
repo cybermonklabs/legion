@@ -238,10 +238,13 @@ class OptionTests(unittest.TestCase):
 
 
 class ObserveTests(unittest.TestCase):
-    def scene(self, temp, *given):
+    def scene(self, temp, *given, invocation="inv-1"):
+        """The tree as the gatherer leaves it: the reports, and the run that wrote them."""
         root = Path(temp)
         testlogs = root / "testlogs"
         testlogs.mkdir()
+        if invocation is not None:
+            (testlogs / evidence.INVOCATION).write_text(invocation + "\n")
         return events(root / "bep.json", started(), *given), testlogs
 
     def observe(self, path, testlogs, **named):
@@ -342,6 +345,26 @@ class ObserveTests(unittest.TestCase):
         line, = document["unknown"]
         self.assertIn("run 1 shard 1 attempt 1", line)
         self.assertIn("attempt_1.xml", line)
+
+    def test_a_tree_that_names_another_run_is_unknown(self):
+        """A report is matched by the path the run wrote it to, so another run's tree, laid out
+        the same way, matches as well. The run the gatherer recorded ties the two together."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp, invocation="another-run")
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            document = self.observe(path, testlogs)
+        line, = [line for line in document["unknown"] if "test-logs tree" in line]
+        self.assertIn("another-run", line)
+        self.assertIn("inv-1", line)
+
+    def test_a_tree_that_names_no_run_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp, invocation=None)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            document = self.observe(path, testlogs)
+        self.assertTrue(any("names no run" in line for line in document["unknown"]))
 
     def test_the_run_names_its_commit_its_configuration_and_its_role(self):
         with TemporaryDirectory() as temp:

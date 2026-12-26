@@ -81,6 +81,7 @@ class Scene:
         self.write("testlogs/p/t_test/test.xml", GO_REPORT)
         self.write("hand.tsv", "# target\tcase\treason\n")
         self.write("bep.json", "".join(json.dumps(event) + "\n" for event in bep_events(LABEL)))
+        self.write(f"testlogs/{evidence.INVOCATION}", "inv-1\n")
 
     def write(self, name, text):
         path = self.root / name

@@ -49,6 +49,7 @@ A report of the test selector or of the runner is not evidence that a test ran: 
 Each run also names what no later reader can derive from its files: the commit it tested, the configuration it ran in, and its role, which is `reference`, `under-test`, `decision` or `control`.
 A run whose events name another commit than `--commit`, or that names none of these, is UNKNOWN.
 Each result names the attempt that produced it, read from the test action whose `test.xml` the report is, so a retry of one test action is told from two reports of one attempt.
+A report is matched to its action by the path the run wrote it to, which ties bytes to a path and not to a producer, so `collect.sh` leaves the run's own invocation in `testlogs/INVOCATION`: a tree that names another run, or none, is UNKNOWN rather than read as this run's.
 
 ### `compare`
 

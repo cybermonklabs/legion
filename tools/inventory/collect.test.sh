@@ -279,6 +279,8 @@ for file in rules.jsonl plan.json bep.json bazel-test.log labels.tsv unknown.txt
   check "complete: writes $file" "$(test -f "$out/$file" && echo true || echo false)"
 done
 
+check "complete: the reports name the run that wrote them" \
+  "$(is "$(cat "$out/testlogs/INVOCATION" 2>/dev/null)" stub-invocation)"
 check "complete: no unknown item" "$(is "$(wc -c < "$out/unknown.txt")" 0)"
 check "complete: the labels map names each label" \
   "$(is "$(LC_ALL=C sort "$out/labels.tsv")" "$(printf '__demo_alpha_test\t//demo:alpha_test\n__demo_beta_test\t//demo:beta_test')")"

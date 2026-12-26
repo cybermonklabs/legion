@@ -302,6 +302,19 @@ def _name_attempt(identity):
     return "run {run} shard {shard} attempt {attempt}".format(**identity)
 
 
+INVOCATION = "INVOCATION"
+
+
+def _gathered_invocation(testlogs):
+    """The run the gatherer says wrote the reports of this tree, or None where it says none."""
+    if testlogs is None:
+        return None
+    path = testlogs / INVOCATION
+    if not path.is_file():
+        return None
+    return path.read_text().strip() or None
+
+
 def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
             configuration=None, role=None):
     """The observations of one run: for each test target the build event file names, its overall
@@ -314,7 +327,12 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
 
     `bun_directories` binds a label to the directory its Bun runner runs in, as the plan gives
     it. A Bun report of a label it does not name is UNKNOWN, naming the label: the identity of a
-    Bun case holds its file's path in the repository, which that directory alone gives."""
+    Bun case holds its file's path in the repository, which that directory alone gives.
+
+    A report is matched to a test action by the path the run wrote it to, which ties bytes to a
+    path and not to a producer: another run's tree, laid out the same way, matches as well. So
+    the gatherer leaves `INVOCATION` beside the reports, and a tree that names another run, or
+    none, is UNKNOWN rather than read as this run's."""
     bep = read_bep(bep_path)
     run = run_id or bep["invocation"] or str(bep_path)
     directories = bun_directories or {}
@@ -337,6 +355,13 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
     named = commit or bep["commit"]
     if not named:
         unknown.append(f"{bep_path}: neither the run nor its events name a commit")
+    gathered = _gathered_invocation(testlogs)
+    if gathered is None:
+        unknown.append(f"{testlogs}: the test-logs tree names no run, so nothing ties its reports "
+                       "to the events of this one")
+    elif bep["invocation"] and gathered != bep["invocation"]:
+        unknown.append(f"{testlogs}: the test-logs tree was written by the run {gathered} and "
+                       f"these events are of {bep['invocation']}")
     for label in labels:
         attempts = by_label.get(label, [])
         cached = any(attempt["cached"] for attempt in attempts)
