@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read one file version as a sandboxed HTML page inside a same-origin frame, or as an attachment outside a frame. The answer carries a sandbox and frame-ancestors policy, private revalidation, and no referrer. A Markdown document version is refused.",
+    "description": "Read one file version as sandboxed HTML inside a same-origin frame, or as a binary attachment outside a frame. The answer carries a sandbox and frame-ancestors policy, private revalidation, and no referrer. A Markdown document version is refused.",
     "operationId": "getApiV2ArtifactsByIdVersionsByNumberPage",
     "parameters": [
       {
@@ -40,8 +40,9 @@
         }
       },
       "200": {
-        "description": "HTML file bytes with a sandbox policy",
+        "description": "File bytes with a sandbox policy",
         "content": {
+          "application/octet-stream": {},
           "text/html": {}
         }
       },
