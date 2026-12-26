@@ -1,0 +1,263 @@
+name: Scratch Docker-fenced public wrapper proof
+run-name: Docker-fenced wrappers · ${{ github.sha }}
+
+on:
+  push:
+    branches: [scratch/i7439-docker-fence-6d28-v3]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  docker-fenced-wrappers:
+    name: docker-fenced-wrappers
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 100
+    env:
+      CI: 'true'
+      GITHUB_ACTIONS: 'true'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare evidence directory
+        run: |
+          set -euo pipefail
+          PROOF_DIR="$RUNNER_TEMP/i7439-storestate-proof"
+          printf 'PROOF_DIR=%s\n' "$PROOF_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$PROOF_DIR/prebuild" "$PROOF_DIR/test"
+          date +%s > "$PROOF_DIR/job-start-epoch"
+          printf '%s\n' 'Hosted job safety cap: 100 minutes. Workload deadline: 90 minutes after the first recipe step, with a nominal 10-minute evidence reserve that excludes earlier runner startup. Prebuild cap: 60 minutes. No runtime, memory or disk sufficiency forecast. Missing capability, refusal, timeout or case failure is unqualified; no host Docker fallback.' > "$PROOF_DIR/safety-deadline.txt"
+          cp "$GITHUB_EVENT_PATH" "$PROOF_DIR/push-event.json"
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg workflow "$GITHUB_WORKFLOW_REF" \
+            --arg workflow_sha "$GITHUB_WORKFLOW_SHA" --arg event "$GITHUB_EVENT_NAME" \
+            --arg ref "$GITHUB_REF" --arg head "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
+            --arg attempt "$GITHUB_RUN_ATTEMPT" --arg job "$GITHUB_JOB" \
+            '{repository: $repository, workflow: $workflow, workflow_sha: $workflow_sha,
+              event: $event, ref: $ref, push_head: $head, run: $run, attempt: $attempt, job: $job}' \
+            > "$PROOF_DIR/run-identity.json"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.after }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify workflow-only head and select its exact first parent
+        id: source
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/source-setup.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/source-setup.exit"' EXIT
+          python3 -I .github/scripts/i7439-storestate-proof.py source
+
+      - name: Set up the checked source's Bazel and Linux sandbox
+        id: setup
+        uses: ./.github/actions/setup-bazel
+        env:
+          BASH_ENV: ${{ runner.temp }}/i7439-storestate-proof/setup-log.sh
+        with:
+          bazel-diff: 'false'
+          host-go: 'false'
+          export-go-env: 'false'
+          restore-repository-cache: 'false'
+          require-remote-cache: 'false'
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/test-docker-start.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/test-docker-start.exit"' EXIT
+          cp "$HOME/.bazelrc" "$PROOF_DIR/setup-unfenced.bazelrc"
+          settings=$(bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" > "$PROOF_DIR/test-docker.settings"
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+
+      - name: Account for actual runner reservations and approved Docker fence
+        id: resources
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/prebuild-setup.log") 2>&1
+          python3 -I "$PROOF_DIR/proof.py" resources
+          df -h / /mnt/legion-bazel-sandbox
+
+      - name: Retain comparison-base inputs and exact public-wrapper declarations
+        id: comparison-base
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/comparison-base.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/comparison-base.exit"' EXIT
+          git fetch --no-tags --no-recurse-submodules --depth=1 origin "$LEGION_BASE_SHA"
+          [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$LEGION_BASE_SHA" ]]
+          git grep -n -E 'LEGION_BASE_SHA|LEGION_BASE_SNAPSHOTS|LEGION_BASE_REQUIRED|stage-change-base|@[A-Za-z0-9_]*_base//' \
+            "$TESTED_SHA" -- MODULE.bazel .bazelrc bazel .github/scripts packages/envoy packages/daemon/internal/store \
+            > "$PROOF_DIR/comparison-base-source-trace.txt"
+          snapshots="$PROOF_DIR/change-base"
+          python3 -I "$GITHUB_WORKSPACE/bazel/stage-change-base.py" --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+          mapfile -t targets < "$PROOF_DIR/prebuild-targets.txt"
+          expression="deps(set(${targets[*]}))"
+          printf '%s\n' "$expression" > "$PROOF_DIR/comparison-base-deps.query"
+          bazel query --keep_going --output=label "$expression" \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" \
+            "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" \
+            > "$PROOF_DIR/comparison-base-deps.labels" 2> "$PROOF_DIR/comparison-base-deps.stderr"
+          python3 -I "$PROOF_DIR/proof.py" comparison
+          bazel info --config=ci "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" \
+            "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" bazel-testlogs > "$PROOF_DIR/testlogs-path"
+          [[ -s "$PROOF_DIR/testlogs-path" ]]
+
+      - name: Prebuild exact public wrappers and their declared images services and readers
+        id: prebuild
+        timeout-minutes: 60
+        env:
+          BEP_DIR: ${{ runner.temp }}/i7439-storestate-proof/prebuild
+        run: |
+          set -euo pipefail
+          exec > >(tee "$BEP_DIR/phase.log") 2>&1
+          trap 'status=$?; printf "%s\n" "$status" > "$BEP_DIR/phase.exit"; [[ -f "$BEP_DIR/process.exit" ]] || printf "%s\n" "$status" > "$BEP_DIR/process.exit"' EXIT
+          python3 -I "$PROOF_DIR/proof.py" guard before-prebuild
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+          deadline=$(( $(<"$PROOF_DIR/job-start-epoch") + 5400 - $(date +%s) ))
+          if (( deadline > 3590 )); then deadline=3590; fi
+          printf '%s\n' "$deadline" > "$BEP_DIR/safety-budget-seconds"
+          ci_bazel_prepare "$deadline"
+          mapfile -t targets < "$PROOF_DIR/prebuild-targets.txt"
+          set +e
+          ci_bazel_run build --config=ci \
+            "--jobs=$BAZEL_CPUS" "--local_resources=cpu=$BAZEL_CPUS" \
+            "--local_resources=memory=$BAZEL_MEMORY_MB" \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" \
+            "--repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS" \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
+            --build_event_publish_all_actions \
+            "--build_event_json_file=$BEP_DIR/build.json" \
+            "--execution_log_compact_file=$BEP_DIR/build-exec.binpb.zst" \
+            "${targets[@]}" 2>&1 | tee "$BEP_DIR/bazel.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$BEP_DIR/process.exit"
+          printf '%s\n' "${statuses[1]}" > "$BEP_DIR/log-tee.exit"
+          [[ "${statuses[1]}" == 0 ]]
+          exit "${statuses[0]}"
+
+      - name: Record prebuild and immediately retain its available fixture logs
+        id: prebuild-record
+        if: always() && steps.source.outcome == 'success' && steps.prebuild.outcome != 'skipped'
+        run: |
+          set -uo pipefail
+          set +e
+          python3 -I "$PROOF_DIR/proof.py" record prebuild 2>&1 | tee "$PROOF_DIR/prebuild/result-reader.log"
+          statuses=("${PIPESTATUS[@]}")
+          printf '%s\n' "${statuses[1]}" > "$PROOF_DIR/prebuild/result-reader-tee.exit"
+          python3 -I "$PROOF_DIR/proof.py" collect prebuild 2>&1 | tee "$PROOF_DIR/prebuild/collection.log"
+          collected=("${PIPESTATUS[@]}")
+          printf '%s\n' "${collected[1]}" > "$PROOF_DIR/prebuild/collection-tee.exit"
+          [[ "${statuses[0]}" == 0 && "${statuses[1]}" == 0 && "${collected[0]}" == 0 && "${collected[1]}" == 0 ]]
+
+      - name: Bind the repository's original native census and report checkers
+        id: native-tools
+        if: success() && steps.prebuild.outcome == 'success' && steps.prebuild-record.outcome == 'success'
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/native-tools.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/native-tools.exit"' EXIT
+          flags=(--config=ci "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS")
+          bazel info "${flags[@]}" execution_root > "$PROOF_DIR/prebuild/execution-root.path"
+          bazel cquery "${flags[@]}" --output=files //bazel/casecap:check > "$PROOF_DIR/prebuild/casecap-check.path"
+          bazel cquery "${flags[@]}" --output=files //bazel/casecap/census:census > "$PROOF_DIR/prebuild/casecap-census.path"
+          python3 -I "$PROOF_DIR/proof.py" native-tools
+
+      - name: Run all 17 original public wrappers serially with the same build cache
+        id: test
+        if: success() && steps.prebuild.outcome == 'success' && steps.prebuild-record.outcome == 'success' && steps.native-tools.outcome == 'success'
+        timeout-minutes: 90
+        env:
+          BEP_DIR: ${{ runner.temp }}/i7439-storestate-proof/test
+        run: |
+          set -euo pipefail
+          exec > >(tee "$BEP_DIR/phase.log") 2>&1
+          trap 'status=$?; printf "%s\n" "$status" > "$BEP_DIR/phase.exit"; [[ -f "$BEP_DIR/process.exit" ]] || printf "%s\n" "$status" > "$BEP_DIR/process.exit"' EXIT
+          python3 -I "$PROOF_DIR/proof.py" guard before-test
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+          deadline=$(( $(<"$PROOF_DIR/job-start-epoch") + 5400 - $(date +%s) ))
+          printf '%s\n' "$deadline" > "$BEP_DIR/safety-budget-seconds"
+          ci_bazel_prepare "$deadline"
+          mapfile -t targets < "$PROOF_DIR/targets.txt"
+          set +e
+          ci_bazel_run test --config=ci \
+            "--jobs=$BAZEL_CPUS" "--local_resources=cpu=$BAZEL_CPUS" \
+            "--local_resources=memory=$BAZEL_MEMORY_MB" \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" \
+            "--repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS" \
+            --local_test_jobs=1 --nocache_test_results --flaky_test_attempts=1 --runs_per_test=1 \
+            --test_output=all --build_event_publish_all_actions \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
+            "--build_event_json_file=$BEP_DIR/bep.json" \
+            "--execution_log_compact_file=$BEP_DIR/test-exec.binpb.zst" \
+            "${targets[@]}" 2>&1 | tee "$BEP_DIR/bazel.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$BEP_DIR/process.exit"
+          printf '%s\n' "${statuses[1]}" > "$BEP_DIR/log-tee.exit"
+          [[ "${statuses[1]}" == 0 ]]
+          exit "${statuses[0]}"
+
+      - name: Retain isolated Docker setup outputs before always-cleanup
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROOF_DIR/docker-setup"
+          for name in daemon.json containerd.toml containerd.log dockerd.log; do
+            file="$RUNNER_TEMP/legion-test-docker/$name"
+            if [[ -f "$file" ]]; then cp "$file" "$PROOF_DIR/docker-setup/$name"; fi
+          done
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: |
+          set -euo pipefail
+          exec > >(tee "$PROOF_DIR/test-docker-stop.log") 2>&1
+          trap 'printf "%s\n" "$?" > "$PROOF_DIR/test-docker-stop.exit"' EXIT
+          bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
+
+      - name: Retain all original reports and before-after source evidence
+        if: always() && steps.source.outcome == 'success'
+        run: |
+          set -euo pipefail
+          python3 -I "$PROOF_DIR/proof.py" collect 2>&1 | tee "$PROOF_DIR/collection.log"
+
+      - name: Record the independently observed test result
+        if: always() && steps.source.outcome == 'success' && steps.test.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          python3 -I "$PROOF_DIR/proof.py" record test 2>&1 | tee "$PROOF_DIR/test/result-reader.log"
+
+      - name: Qualify all native cases and original mutant-control contracts
+        if: always() && steps.source.outcome == 'success'
+        run: |
+          set -euo pipefail
+          python3 -I "$PROOF_DIR/proof.py" qualify 2>&1 | tee "$PROOF_DIR/qualification.log"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: i7439-docker-fence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/i7439-storestate-proof/
+          retention-days: 14
+          if-no-files-found: error
+          include-hidden-files: true
