@@ -511,14 +511,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-bun_build(
+alias(
     name = "dispatch_js",
-    srcs = [
-        ":dispatch_cli",
-        ":srcs",
-    ],
-    out_dir = "dist-cli",
-    script = "build:dispatch-cli",
+    actual = ":dispatch_cli_bundle",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
@@ -563,6 +558,6 @@ filegroup(
     visibility = ["//visibility:private"],
 )
 
-all_files(include_sleep_rule = False)
+all_files()
 
 workspace_sources(name = "tree")
