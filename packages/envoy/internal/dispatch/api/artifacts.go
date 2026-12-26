@@ -376,27 +376,34 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 }
 
 func (s *server) jsonArtifactUpload(r *http.Request) (input artifactUploadInput, actorRead bool, err error) {
-	var body jsonArtifactUpload
-	var read bytes.Buffer
-	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
-	if err := decoder.Decode(&body); err != nil {
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			return artifactUploadInput{}, false, errUploadTooLarge
-		}
-		return artifactUploadInput{}, false, errorf(apicode.InvalidJSON, "invalid JSON body")
+	body, read, err := readJSONArtifactUpload(r.Body)
+	if err != nil {
+		return artifactUploadInput{}, false, err
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return artifactUploadInput{}, false, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
-	}
-	if refusal := unstorableJSON("", read.Bytes()); refusal != nil {
-		return artifactUploadInput{}, false, refusal
-	}
-	logUndeclaredMembers(r, &body, read.Bytes())
+	logUndeclaredMembers(r, &body, read)
 	warnOfALoneCR(r, "name", body.Name)
 	input, err = jsonUploadInput(body)
 	input.supplied = body.Actor
 	return input, true, err
+}
+
+func readJSONArtifactUpload(source io.Reader) (body jsonArtifactUpload, raw []byte, err error) {
+	var read bytes.Buffer
+	decoder := json.NewDecoder(io.TeeReader(source, &read))
+	if err := decoder.Decode(&body); err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			return body, nil, errUploadTooLarge
+		}
+		return body, nil, errorf(apicode.InvalidJSON, "invalid JSON body")
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return body, nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+	}
+	if refusal := unstorableJSON("", read.Bytes()); refusal != nil {
+		return body, nil, refusal
+	}
+	return body, read.Bytes(), nil
 }
 
 func jsonUploadInput(body jsonArtifactUpload) (artifactUploadInput, error) {

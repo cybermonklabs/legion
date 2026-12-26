@@ -13,7 +13,7 @@ The repeat reader has no writer, `ReadForm`, temporary-file machinery or retaine
 Its private reader and part types expose no reusable multipart API outside the upload implementation.
 
 The generic keyed-request layer bounds original wire bytes to the route's 26 MiB limit, computes the original-body digest, applies the read deadline and drains any epilogue.
-The upload reader retains the first `actor` value alone and discards every other part: a kept success exists only for a body the normal parser already accepted, so a repeat validates no other field.
+The upload reader validates every named non-file text value while retaining only the first selected `actor` value and the earliest text refusal in the normal parser's sorted-field, per-field value order.
 Header maps are released when the reader advances.
 Unnamed parts advance with the normal parser's skipped-part semantics, including ignored decoder errors while discarding them.
 Each part's MIME headers have an 11 MiB accounted-memory limit, including distinct-key overhead rather than a raw header-wire-size limit.
@@ -23,9 +23,10 @@ The discarded-repeat path adds no form-part or file-header count limit and does 
 
 The retained subset preserves the standard boundary scanner, LF compatibility, final-boundary handling, MIME-header syntax and unfolding, first duplicate values, public MIME canonicalization, filename normalization and quoted-printable decoding.
 The header subset omits the standard library's private header-count setting and string interning cache.
-Normal and repeat parsing share the actor field's validation, query-before-multipart `FormValue` precedence and API error mapping.
-A query error or another field's error does not unmake an actor that a complete form establishes.
-An incomplete form, an invalid actor or, on the normal path, an unstorable form or a spool failure establishes no actor, and an unestablished actor receives no kept or recovered success.
+Normal and repeat parsing share text validation, the actor field's JSON validation, query-before-multipart `FormValue` precedence and API error mapping.
+A query error or a later upload-semantic error does not unmake an actor that a complete, storable form establishes.
+An incomplete form, an invalid actor, unstorable form text or a normal upload's spool failure establishes no actor, and an unestablished actor receives no kept or recovered success.
+Multipart parse failures precede text refusals even when an invalid text field arrived before the malformed part.
 
 ## Updating
 
