@@ -39,10 +39,6 @@ func stallMarks(stalls []architectStall) []record.ArchitectStall {
 func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotReading, facts record.LineFacts,
 	floor stallFloor, includeHandshake bool,
 ) ([]architectStall, error) {
-	letOuts, err := a.readPauseLetOuts(ctx, tx, floor, a.now())
-	if err != nil {
-		return nil, err
-	}
 	requiresApproval := len(a.engine.GatedSteps()) > 0
 	var stalls []architectStall
 	for _, held := range read.holders {
@@ -64,7 +60,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 				stalls = append(stalls, architectStall{root: root, arm: record.ArchitectClaimUnreachable, at: now})
 			}
 		}
-		if why := architectSlowBeforeGate(root, facts.Gates[root.Tree], requiresApproval, held.admittedAt, row, run, floor, letOuts[root.Key], now); why != "" {
+		if why := architectSlowBeforeGate(root, facts.Gates[root.Tree], requiresApproval, held.admittedAt, row, run, floor, now); why != "" {
 			stalls = append(stalls, architectStall{root: root, arm: record.ArchitectSlowBeforeGate, why: why, at: now})
 		}
 	}
@@ -79,8 +75,7 @@ func (a *Admission) failedArchitects(ctx context.Context, tx pgx.Tx, read slotRe
 			continue
 		}
 		run := read.runs[held.token]
-		if run.Claim == nil || run.Claim.State != supervise.StateFailed || !record.InWorkflow(held.issue) ||
-			slices.ContainsFunc(run.Queued, func(row record.QueuedSupervise) bool { return workflow.StartsWork(row.Request) }) {
+		if run.Claim == nil || run.Claim.State != supervise.StateFailed || !record.InWorkflow(held.issue) || run.StartQueued() {
 			continue
 		}
 		waiting, err := a.engine.RootWaitsOnDeclaredAsk(ctx, tx, held.issue, run)
@@ -131,21 +126,6 @@ func (a *Admission) readStallFloor(ctx context.Context, tx pgx.Tx) (stallFloor, 
 		return stallFloor{}, true, nil
 	}
 	return stallFloor{pause: p.ID, at: p.EndedAt}, false, nil
-}
-
-func (a *Admission) readPauseLetOuts(ctx context.Context, tx pgx.Tx, floor stallFloor, now time.Time) (map[string]time.Time, error) {
-	if floor.pause == 0 {
-		return nil, nil
-	}
-	project, err := claim.ProjectToken(a.project)
-	if err != nil {
-		return nil, err
-	}
-	letOuts, err := store.PauseLetOutsTx(ctx, tx, project, floor.pause, claim.RoleArchitect, now)
-	if err != nil {
-		return nil, fmt.Errorf("read the architect let-outs of %s for the architect-stalled arms: %w", a.project, err)
-	}
-	return letOuts, nil
 }
 
 func (f stallFloor) count(since time.Time) time.Time {
@@ -262,7 +242,7 @@ func tookNothingSince(held record.RoleClaim, queued time.Time) (time.Time, bool)
 		return queued, true
 	case held.Pending.Interrupted:
 		return time.Time{}, false
-	case supervise.IsGone(held.State):
+	case supervise.IsGone(held.State), held.State == supervise.StateQueued:
 		return queued, true
 	}
 	return time.Time{}, false
@@ -281,10 +261,12 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 		return false
 	}
 	held := run.Claim
-	if held != nil && held.State != supervise.StateFailed && held.State != supervise.StateRetired {
+	reachable := held != nil && held.State == supervise.StateQueued && held.Session != ""
+	if held != nil && held.State != supervise.StateFailed && !reachable {
 		return false
 	}
-	if workflow.ArchitectRelaunchOf(run, root, floor.at, now) == workflow.RelaunchNext {
+	relaunch := workflow.ArchitectRelaunchOf(run, root, floor.at, now)
+	if relaunch == workflow.RelaunchNext || (reachable && relaunch != workflow.RelaunchFailing) {
 		return false
 	}
 	if held != nil {
@@ -298,7 +280,7 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 
 // A root can resume into admitted without a new admission row; the new entry restarts the deadline.
 func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, requiresApproval bool, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,
-	floor stallFloor, letOut, now time.Time,
+	floor stallFloor, now time.Time,
 ) string {
 	if root.Phase != phase.Admitted || len(gate.Rows) > 0 {
 		return ""
@@ -311,8 +293,8 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, requiresAp
 		return ""
 	}
 	from := floor.count(since)
-	if letOut.After(from) {
-		from = letOut
+	if held := run.Claim; held != nil && floor.pause != 0 && held.LastReady.After(floor.at) && held.LastReady.After(from) {
+		from = held.LastReady
 	}
 	if held := run.Claim; held != nil && row.Entry != 0 && held.Handshake.Entry == row.Entry &&
 		held.Handshake.Generation == root.TreeRun() && held.Handshake.ConfirmedAt.After(from) {

@@ -85,7 +85,7 @@ func TestAFailingRetryKeepsItsBackoffAndANewFailureGetsANewRetry(t *testing.T) {
 
 func TestOnlyAFailedRootArchitectIsRetried(t *testing.T) {
 	t.Parallel()
-	for _, state := range []supervise.ClaimState{supervise.StateRetired, supervise.StateSuspended} {
+	for _, state := range []supervise.ClaimState{supervise.StateQueued, supervise.StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			pool := migratedPool(t)
 			a := quiet(t, 1)
