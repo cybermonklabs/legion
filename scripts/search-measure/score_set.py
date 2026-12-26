@@ -664,6 +664,7 @@ def _gate(args):
                   and is_set_judge(args.set_issue, meta, model, None)
                   and args.judge_prompt in (None, set_prompt) and set_prompt not in artifacts.documents)
     grading_artifacts = None if promptless else artifacts
+    judging = _judging_for(args, scoring_set, artifacts, promptless=promptless)
     require_issue(client, args.issue)
     if args.dry_run:
         require_issue(client, args.record_issue)
@@ -703,7 +704,6 @@ def _gate(args):
              for index, (name, modes) in enumerate(step_paths.items(), 1)}
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs, blind_gate=blind_gate)
-    judging = _judging_for(args, scoring_set, artifacts, promptless=promptless)
     inputs = _scoring_inputs(args, scoring_set, grading_artifacts, client, judging)
     scoring = _prepare_scoring(args, scoring_set, inputs, scoring_runs, groups)
     judged = scoring.judged
