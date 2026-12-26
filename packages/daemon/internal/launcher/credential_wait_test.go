@@ -198,6 +198,55 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 	})
 }
 
+func TestCredentialReplayUsesTheConfiguredGitHubDirectory(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an existing directory", func(t *testing.T) {
+		t.Parallel()
+		root := credentialFiles(t, "ghs_implement", "implement")
+		c := newCredentialCase(t, launcherFor(t, Config{GHDir: root}))
+		fallback := credentialFiles(t, "ghs_implement", "implement")
+		rendered := ghconfig.Render("ghs_review", "review", credentialExpiry)
+		refresh := shimwire.LauncherRefreshGitHub{ID: "refresh", GH: map[string]string{
+			"sjawhar/" + ghconfig.HostsFile:  rendered.Hosts,
+			"sjawhar/" + ghconfig.ConfigFile: rendered.Config,
+		}}
+		if answer := c.m.refreshGitHub(refresh); !answer.OK || answer.ID != refresh.ID {
+			t.Fatalf("the configured directory's refresh = %+v, want it acknowledged", answer)
+		}
+		if token, err := ghconfig.DirToken(filepath.Join(fallback, "sjawhar")); err != nil || token != "ghs_implement" {
+			t.Fatalf("the environment's directory holds token %q, error %v, want its unchanged implement credential", token, err)
+		}
+		if config, err := os.ReadFile(filepath.Join(root, "sjawhar", ghconfig.ConfigFile)); err != nil || string(config) != rendered.Config {
+			t.Fatalf("the configured directory's config = %q, error %v, want %q", config, err, rendered.Config)
+		}
+		done := make(chan shimwire.LauncherStartResult, 1)
+		go func() {
+			done <- c.start(context.Background(), 1, fallback, credentialFor("ghs_review", time.Hour), startMark{received: time.Now()})
+		}()
+		if got := testwait.Receive(t, "the start on the configured directory's refreshed credential", done); !got.OK {
+			t.Fatalf("the start = %+v, want it started on the configured directory's refreshed credential", got)
+		}
+		testwait.Eventually(t, "the child started on the refreshed credential to run", c.started)
+	})
+
+	t.Run("an absent directory", func(t *testing.T) {
+		t.Parallel()
+		root := filepath.Join(t.TempDir(), "absent")
+		c := newCredentialCase(t, launcherFor(t, Config{GHDir: root}))
+		refresh := shimwire.LauncherRefreshGitHub{ID: "refresh", GH: map[string]string{
+			"sjawhar/" + ghconfig.HostsFile: ghconfig.Render("ghs_review", "review", credentialExpiry).Hosts,
+		}}
+		if answer := c.m.refreshGitHub(refresh); answer.OK || answer.ID != refresh.ID || answer.Error == "" {
+			t.Fatalf("the absent directory's refresh = %+v, want a refusal", answer)
+		}
+		if _, err := os.Stat(root); !os.IsNotExist(err) {
+			t.Fatalf("the absent configured directory after refresh: %v, want it to remain absent", err)
+		}
+		c.requireNoChild(t)
+	})
+}
+
 func TestAStopEndsTheWaitOfItsGenerationsStartForItsCredential(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)

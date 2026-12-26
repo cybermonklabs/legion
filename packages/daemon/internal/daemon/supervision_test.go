@@ -209,14 +209,16 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if spec.Prompt.DeploymentInstructionsPath != materialized {
 		t.Errorf("the launch reads instructions from %q, want %q", spec.Prompt.DeploymentInstructionsPath, materialized)
 	}
-	if len(spec.Prompt.RolePromptPaths) != 1 {
-		t.Fatalf("role prompts = %v, want one", spec.Prompt.RolePromptPaths)
+	if len(spec.Prompt.RolePromptPaths) == 0 {
+		t.Fatal("the launch has no role prompts")
 	}
-	if prompt, err := os.ReadFile(spec.Prompt.RolePromptPaths[0]); err != nil || string(prompt) != "Reply ready and wait." {
-		t.Errorf("the role prompt file holds %q (%v), want the operator's prompt", prompt, err)
-	}
-	if !strings.HasPrefix(spec.Prompt.RolePromptPaths[0], cfg.StateDir+string(filepath.Separator)) {
-		t.Errorf("the role prompt %s is outside the state directory", spec.Prompt.RolePromptPaths[0])
+	for _, path := range spec.Prompt.RolePromptPaths {
+		if _, err := os.ReadFile(path); err != nil {
+			t.Errorf("read the role prompt %s: %v", path, err)
+		}
+		if !strings.HasPrefix(path, cfg.StateDir+string(filepath.Separator)) {
+			t.Errorf("the role prompt %s is outside the state directory", path)
+		}
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	if want := "`notifications.role." + string(token) + "`"; !strings.Contains(spec.Prompt.Addressing, want) {

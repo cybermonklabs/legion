@@ -277,7 +277,7 @@ func (p *poolLink) writeAdoption(f shimwire.LauncherAdopt) error {
 
 func (m *manager) refreshGitHub(f shimwire.LauncherRefreshGitHub) shimwire.LauncherRefreshGitHubResult {
 	answer := shimwire.LauncherRefreshGitHubResult{ID: f.ID}
-	if err := writeGitHubFiles(filepath.Join(m.cfg.RolesDir, m.role, RoleGHDir), f.GH); err != nil {
+	if err := writeGitHubFiles(m.ghRoot(nil), f.GH); err != nil {
 		answer.Error = err.Error()
 		return answer
 	}

@@ -141,10 +141,16 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	if got := roleStartRows(t, pool, key, role); len(got) != 0 {
 		t.Fatalf("predecessor held reviewer has %d queued starts; want none", len(got))
 	}
-	before, ok, err := st.ClaimOfProject(ctx, "legion", token)
-	if err != nil || !ok || before.State != supervise.StateFailed || before.GivenEntry != entry ||
-		before.ServedEntry != entry || before.Pending != nil {
-		t.Fatalf("predecessor reviewer claim = %+v (found %t, error %v); want failed with entry 7 given and served, no pending delivery", before, ok, err)
+	var beforeState string
+	var given, served int64
+	var pending bool
+	if err := pool.QueryRow(ctx, `select c.state,c.given_entry,c.served_entry,
+		exists (select 1 from pending_task_deliveries d where d.claim_token=c.token)
+		from claims c where (c.project,c.token)=($1,$2)`, "legion", string(token)).
+		Scan(&beforeState, &given, &served, &pending); err != nil || beforeState != string(supervise.StateFailed) ||
+		given != entry || served != entry || pending {
+		t.Fatalf("predecessor reviewer claim = %q, given entry %d, served entry %d, pending delivery %t (%v); want failed with entry 7 given and served, no pending delivery",
+			beforeState, given, served, pending, err)
 	}
 	assertHandoff()
 

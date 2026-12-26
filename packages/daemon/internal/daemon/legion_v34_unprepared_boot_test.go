@@ -54,7 +54,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	applyMigrationsByHand(t, st, all[:cut+1])
+	applyMigrationsByHand(t, st, withPlanColumns(all[:cut+1], all))
 	pool := st.Pool()
 
 	rt := fake.NewRuntime()
@@ -771,7 +771,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	applyMigrationsByHand(t, st, all[:cut+1])
+	applyMigrationsByHand(t, st, withPlanColumns(all[:cut+1], all))
 	pool := st.Pool()
 
 	rt := fake.NewRuntime()

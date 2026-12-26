@@ -4136,10 +4136,13 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
-	held := s.claims[c.Token].PodReplacement
+	held, stored := s.claims[c.Token]
+	if stored {
+		c.Step = held.Step
+	}
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if held.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = held.PodReplacement
 	}
 	s.claims[c.Token] = c
 	hook := s.onPut
