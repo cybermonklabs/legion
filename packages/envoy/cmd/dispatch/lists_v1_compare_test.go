@@ -59,6 +59,12 @@ type v1SameSubject struct {
 	credential    string
 	header        http.Header
 	key, artifact string
+	query         string
+	sessions      []int
+	limit, offset int
+	dependency    *v1SameDependency
+	eventIDs      []int64
+	eventCutIDs   []int64
 }
 
 type v1SameRead struct {
@@ -68,6 +74,7 @@ type v1SameRead struct {
 	path     func(v1SameSubject) string
 	present  int
 	atACut   int
+	assert   func(*testing.T, v1SameCell, []byte)
 }
 
 var v1SameReads = []v1SameRead{
@@ -126,15 +133,82 @@ var v1SameReads = []v1SameRead{
 		subjects: (*v1SameFixtures).peopleSubjects, path: func(v1SameSubject) string { return "/auth/whoami" },
 		present: http.StatusOK,
 	},
+	{
+		route: "GET /api/v1/events/log", shape: "bounded global pages before and after the cut",
+		subjects: (*v1SameFixtures).eventSubjects,
+		path:     func(s v1SameSubject) string { return "/api/v1/events/log?" + s.query },
+		present:  http.StatusOK, atACut: http.StatusOK, assert: assertV1SameEvents,
+	},
+	{
+		route: "GET /api/v1/agents/{session_id}/answers", shape: "full recent published answers with a fixed since and no max_chars",
+		subjects: (*v1SameFixtures).answerSubjects,
+		path:     func(s v1SameSubject) string { return "/api/v1/agents/" + s.dependency.session + "/answers?" + s.query },
+		present:  http.StatusOK, atACut: http.StatusOK, assert: assertV1SameAnswers,
+	},
+	{
+		route: "GET /api/v1/agents/{session_id}/answers", shape: "changes and removals after the shared valid cursor",
+		subjects: (*v1SameFixtures).answerChangeSubjects,
+		path:     func(s v1SameSubject) string { return "/api/v1/agents/" + s.dependency.session + "/answers?" + s.query },
+		present:  http.StatusOK, atACut: http.StatusOK, assert: assertV1SameAnswerChanges,
+	},
+	{
+		route: "GET /api/v1/references", shape: "source-sequenced mentions since an actual event",
+		subjects: (*v1SameFixtures).dependencySubjects,
+		path:     func(s v1SameSubject) string { return s.dependency.referenceRead },
+		present:  http.StatusOK, atACut: http.StatusBadRequest, assert: assertV1SameReferences,
+	},
+	{
+		route: "GET /api/v1/reference-reads", shape: "since-reference and routed-ask members",
+		subjects: (*v1SameFixtures).referenceBatchSubjects,
+		path:     func(s v1SameSubject) string { return "/api/v1/reference-reads?" + s.query },
+		present:  http.StatusOK, atACut: http.StatusBadRequest, assert: assertV1SameReferenceBatch,
+	},
+	{
+		route: "GET /api/v1/issues", shape: "routed and session-claimed issue sets",
+		subjects: (*v1SameFixtures).routedIssueSubjects,
+		path:     func(s v1SameSubject) string { return "/api/v1/issues?" + s.query },
+		present:  http.StatusOK, atACut: http.StatusOK, assert: assertV1SameIssueList,
+	},
+	{
+		route: "GET /api/v1/issues/{key}", shape: "routed and session-claimed issues",
+		subjects: (*v1SameFixtures).dependencySubjects,
+		path:     func(s v1SameSubject) string { return "/api/v1/issues/" + s.key },
+		present:  http.StatusOK, atACut: http.StatusOK, assert: assertV1SameIssue,
+	},
+	{
+		route: "GET /api/v1/inbox", shape: "open asks on routed issues for every recipient",
+		subjects: (*v1SameFixtures).dependencySubjects,
+		path:     func(v1SameSubject) string { return "/api/v1/inbox?assignee=me" },
+		present:  http.StatusOK, atACut: http.StatusOK, assert: assertV1SameInbox,
+	},
+	{
+		route: "GET /api/v1/asks/{id}", shape: "routed issue asks with replies",
+		subjects: (*v1SameFixtures).dependencySubjects,
+		path:     func(s v1SameSubject) string { return "/api/v1/asks/" + s.dependency.ask },
+		present:  http.StatusOK, atACut: http.StatusOK, assert: assertV1SameAsk,
+	},
+	{
+		route: "GET /api/v1/issues/{key}/asks", shape: "thread=1 with actual ask replies and route reach",
+		subjects: (*v1SameFixtures).dependencySubjects,
+		path:     func(s v1SameSubject) string { return "/api/v1/issues/" + s.key + "/asks?thread=1" },
+		present:  http.StatusOK, atACut: http.StatusOK, assert: assertV1SameAskThreads,
+	},
 }
 
 type v1SameOwner struct{ key, artifact string }
 
 type v1SameFixtures struct {
-	tokens    []string
-	issues    []v1SameOwner
-	documents []string
-	cut       string
+	tokens       []string
+	issues       []v1SameOwner
+	documents    []string
+	cut          string
+	dependencies []v1SameDependency
+	answerSince  string
+	answerCursor string
+	eventAfter   []int64
+	eventPresent [][]int64
+	eventAtCut   [][]int64
+	sourceEvent  int64
 }
 
 func v1SameReader(n int) (string, http.Header) {
@@ -279,6 +353,7 @@ func writeV1SameFixtures(t *testing.T, head *dispatchProcess, conn *pgx.Conn, co
 		_, header := v1SameReader(n)
 		v1SameComment(t, head, "/api/v1/artifacts/"+document+"/comments", header, fmt.Sprintf("The first comment on document %d.", n), nil)
 	}
+	writeV1SameDependencies(t, head, conn, fixtures, corpus)
 	var cut time.Time
 	if err := conn.QueryRow(ctx, `select now()`).Scan(&cut); err != nil {
 		t.Fatalf("read the database's clock for the cut: %v", err)
@@ -301,6 +376,7 @@ func writeV1SameFixtures(t *testing.T, head *dispatchProcess, conn *pgx.Conn, co
 	for n := range v1SameSubjects {
 		fixtures.tokens = append(fixtures.tokens, head.personalToken(t, listseed.Login(n), "person"))
 	}
+	finishV1SameDependencies(t, head, conn, fixtures)
 	return fixtures
 }
 
@@ -312,10 +388,10 @@ type v1SameCell struct {
 	atCut   bool
 }
 
-func v1SameCells(t *testing.T, fixtures *v1SameFixtures) []v1SameCell {
+func v1SameCells(t *testing.T, fixtures *v1SameFixtures, reads []v1SameRead) []v1SameCell {
 	t.Helper()
 	var cells []v1SameCell
-	for row, read := range v1SameReads {
+	for row, read := range reads {
 		subjects := read.subjects(fixtures)
 		if len(subjects) != v1SameSubjects {
 			t.Fatalf("%s (%s) is read for %d subjects, want %d", read.route, read.shape, len(subjects), v1SameSubjects)
@@ -400,38 +476,44 @@ func storedRosterSentAt(t *testing.T, conn *pgx.Conn) time.Time {
 	return sentAt
 }
 
-// TestEveryChangedV1ReadAnswersTheBaseBytes holds c-v1-same (dispatch://INFRA-7293, R4): on one
-// seeded database, each /api/v1 read this issue changes answers the head build's reader the bytes
-// the base build's reader is answered, over R4's matrix (v1SameReads): each read for 30 people,
-// issues or documents, the largest among them, with and without Dispatch-Trees: 1, at the present
-// and at a cut, a refusal where the read serves no history.
-//
-// It holds under two builds on one database, as a rolling release runs them: this tree's build
-// boots first on an empty database and migrates it, and stops; listseed.Seed writes the corpus
-// (v1SameSizes) on the migrated database, every kept value of this tree's migrations written by
-// their triggers as on a deployment; this tree's build boots again and its API writes the rest of
-// the fixtures (writeV1SameFixtures); then the base's build (baseBuild) boots on the same database
-// beside it and serves the schema this tree's migrations made, which a migration the base cannot
-// serve fails. Both processes read one stored roster: the route_roster row the seed writes, fresh
-// for ten years (listseed's rosterTTL), so neither asks the listener, which the run checks twice -
-// the row's sent_at is the seed's before the first read and after the last, and the listener both
-// processes are given (v1SameListener, serving the seed's sessions) answered no read of them.
-//
-// The head's answers are read first, each body kept in a file, and then the base's, each compared
-// byte for byte with the head's; the run reports the count of comparisons the matrix expects and
-// the count of identical bodies, and for each body that differs its route, query and credential
-// and the first differing byte, with a window around it. With V1_SAME_NEGATIVE_CONTROL=1, one
-// comment of the seed's big issue is given other text between the head's reads and the base's, and
-// the run must fail naming the bodies that carry it.
-//
 //nolint:paralleltest // it starts the base build's Dispatch while the head's runs, and reserves no slots (process_slots_test.go).
 func TestEveryChangedV1ReadAnswersTheBaseBytes(t *testing.T) {
+	mode := os.Getenv("V1_SAME_READS")
+	if mode != "" && mode != "roster" && mode != "catalog" {
+		t.Fatalf("V1_SAME_READS=%q is invalid. Use roster, catalog, or an empty value for all reads.", mode)
+	}
+	if mode == "catalog" && os.Getenv(v1SameNegativeControl) == "1" {
+		t.Fatal("V1_SAME_NEGATIVE_CONTROL changes a comment or a pod reading. Select the full matrix or roster reads.")
+	}
+	if mode != "" {
+		databaseVariable := storetest.DatabaseURLEnv
+		if from := os.Getenv(storetest.DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
+			databaseVariable = from
+		}
+		if os.Getenv(databaseVariable) == "" {
+			t.Fatalf("%s is unset. The selected v1 comparison requires an isolated PostgreSQL server.", databaseVariable)
+		}
+	}
 	ctx := context.Background()
 	started := time.Now()
-	older := baseBuild(t)
-	databaseURL := storetest.Empty(t)
 	listener := startV1SameListener(t)
 	options := dispatchOptions{SigningKey: v1SameSigningKey, Env: map[string]string{"ENVOY_URL": listener.server.URL}}
+	var older string
+	var pods *v1SamePods
+	var podHead, podBase string
+	if mode == "" || mode == "roster" {
+		pods = startV1SamePods(t)
+		podHead, podBase = v1SamePodBuilds(t)
+	}
+	if mode == "roster" {
+		options.Binary, older = podHead, podBase
+		options.Env["DISPATCH_POD_VIEW_PROJECT"] = "example-project"
+		options.Env["DISPATCH_POD_VIEW_LOCATIONS"] = "example-cluster/example-sessions"
+		options.Env["V1_SAME_MONITORING_API"] = pods.server.URL
+	} else {
+		older = baseBuild(t)
+	}
+	databaseURL := storetest.Empty(t)
 
 	migrating := startDispatchProcessWith(t, databaseURL, options)
 	migrating.waitHealthy(t)
@@ -453,86 +535,206 @@ func TestEveryChangedV1ReadAnswersTheBaseBytes(t *testing.T) {
 		corpus.Sizes.DocumentComments, corpus.Sizes.IssueEvents, time.Since(seeding).Round(time.Millisecond))
 	listener.hold(corpus.Sessions)
 
-	head := startDispatchProcessWith(t, databaseURL, options)
+	head := startV1SameProcessForFixtures(t, databaseURL, options)
 	head.waitHealthy(t)
 	fixtures := writeV1SameFixtures(t, head, conn, corpus)
+	head.Terminate(t)
+	head.WaitExit(t, "SIGTERM after publishing the comparison fixtures")
+	head = startDispatchProcessWith(t, databaseURL, options)
+	head.waitHealthy(t)
 	baseOptions := options
 	baseOptions.Binary = older
 	base := startDispatchProcessWith(t, databaseURL, baseOptions)
 	base.waitHealthy(t)
-	if sentAt := storedRosterSentAt(t, conn); !sentAt.Equal(corpus.RosterSentAt) {
-		t.Fatalf("the stored roster was sent at %v before the first read, want the seed's %v: a process replaced it", sentAt, corpus.RosterSentAt)
+	pair := v1SamePair{head: head, base: base, conn: conn, listener: listener, fixtures: fixtures, corpus: corpus}
+	t.Logf("the shared fixtures were ready after %v", time.Since(started).Round(time.Second))
+	if mode != "roster" {
+		if mode != "catalog" {
+			prepareV1SameDependencyReads(t, head, base, conn, fixtures)
+			pair.compare(t, "ordinary", v1SameReads, func() {
+				changed := corpus.IssueComments[0]
+				tag, err := conn.Exec(ctx, `update comments set body = body || ' Changed between the two reads.' where id = $1::uuid`, changed)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("the negative control's change of comment %s: %d rows, %v", changed, tag.RowsAffected(), err)
+				}
+				t.Logf("the negative control gave comment %s of %s other text between the two reads", changed, listseed.BigIssue)
+			})
+		}
+		pair.compare(t, "catalog", v1SameCatalogReads, nil)
+		if mode == "catalog" {
+			return
+		}
+		head.Terminate(t)
+		head.WaitExit(t, "SIGTERM")
+		base.Terminate(t)
+		base.WaitExit(t, "SIGTERM")
+		options.Binary = podHead
+		options.Env["DISPATCH_POD_VIEW_PROJECT"] = "example-project"
+		options.Env["DISPATCH_POD_VIEW_LOCATIONS"] = "example-cluster/example-sessions"
+		options.Env["V1_SAME_MONITORING_API"] = pods.server.URL
+		pair.head = startDispatchProcessWith(t, databaseURL, options)
+		pair.head.waitHealthy(t)
+		options.Binary = podBase
+		pair.base = startDispatchProcessWith(t, databaseURL, options)
+		pair.base.waitHealthy(t)
 	}
-	cells := v1SameCells(t, fixtures)
-	expected := len(v1SameReads) * v1SameSubjects * 2 * 2
+	var negative func()
+	if mode == "roster" {
+		negative = func() {
+			pods.changed.Store(true)
+			t.Log("the negative control changed the CPU series from 0.25 to 9.5 between the two reads")
+		}
+	}
+	pair.compare(t, "roster", v1SameRosterReads, negative)
+}
+
+type v1SamePair struct {
+	head, base *dispatchProcess
+	conn       *pgx.Conn
+	listener   *v1SameListener
+	fixtures   *v1SameFixtures
+	corpus     listseed.Corpus
+}
+
+func (p v1SamePair) compare(t *testing.T, group string, reads []v1SameRead, negative func()) {
+	t.Helper()
+	if sentAt := storedRosterSentAt(t, p.conn); !sentAt.Equal(p.corpus.RosterSentAt) {
+		t.Fatalf("the stored roster was sent at %v before the first read, want the seed's %v: a process replaced it", sentAt, p.corpus.RosterSentAt)
+	}
+	cells := v1SameCells(t, p.fixtures, reads)
+	expected := len(reads) * v1SameSubjects * 2 * 2
 	if len(cells) != expected {
 		t.Fatalf("the matrix holds %d comparisons, want %d", len(cells), expected)
 	}
-	t.Logf("the matrix: %d reads × %d subjects × with and without Dispatch-Trees × the present and the cut %s = %d comparisons; the fixtures were ready after %v",
-		len(v1SameReads), v1SameSubjects, fixtures.cut, expected, time.Since(started).Round(time.Second))
+	t.Logf("the %s matrix: %d reads × %d subjects × with and without Dispatch-Trees × the present and the cut %s = %d comparisons",
+		group, len(reads), v1SameSubjects, p.fixtures.cut, expected)
 
 	kept := t.TempDir()
+	if directory := v1SameEvidenceDir(); directory != "" {
+		if !filepath.IsAbs(directory) {
+			t.Fatal("V1_SAME_EVIDENCE_DIR must be an absolute path")
+		}
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatalf("create the response evidence directory: %v", err)
+		}
+		var err error
+		kept, err = os.MkdirTemp(directory, group+"-")
+		if err != nil {
+			t.Fatalf("create the %s response evidence directory: %v", group, err)
+		}
+	}
+	t.Logf("the %s raw response bodies and statuses are stored in %s", group, kept)
 	headStatuses := make([]int, len(cells))
-	largest := make([][2]int, len(v1SameReads))
+	largest := make([][2]int, len(reads))
 	var unexpected []string
 	reading := time.Now()
 	for index, cell := range cells {
-		answer := head.send(t, http.MethodGet, cell.target(fixtures.cut), "", cell.header())
+		answer := p.head.send(t, http.MethodGet, cell.target(p.fixtures.cut), "", cell.header())
 		headStatuses[index] = answer.status
 		if want := cell.want(); want != 0 && answer.status != want {
-			unexpected = append(unexpected, fmt.Sprintf("%s: the head answered %d %s, want %d", cell.describe(fixtures.cut), answer.status, clipped(answer.body), want))
+			unexpected = append(unexpected, fmt.Sprintf("%s: the head answered %d %s, want %d", cell.describe(p.fixtures.cut), answer.status, clipped(answer.body), want))
+		}
+		if group == "roster" && !cell.atCut && answer.status == http.StatusOK {
+			assertV1SameRosterAnswer(t, cell, answer.body, p.corpus)
 		}
 		at := 0
 		if cell.atCut {
 			at = 1
 		}
 		largest[cell.row][at] = max(largest[cell.row][at], len(answer.body))
-		if err := os.WriteFile(filepath.Join(kept, strconv.Itoa(index)), answer.body, 0o600); err != nil {
-			t.Fatalf("keep the head's answer to %s: %v", cell.describe(fixtures.cut), err)
+		if err := os.WriteFile(filepath.Join(kept, strconv.Itoa(index)+".head.body"), answer.body, 0o600); err != nil {
+			t.Fatalf("keep the head's answer to %s: %v", cell.describe(p.fixtures.cut), err)
+		}
+		if cell.read.assert != nil && answer.status == http.StatusOK {
+			cell.read.assert(t, cell, answer.body)
 		}
 	}
 	t.Logf("the head answered the %d reads in %v", len(cells), time.Since(reading).Round(time.Millisecond))
-	for row, read := range v1SameReads {
+	for row, read := range reads {
 		t.Logf("%s (%s): the largest of its answers holds %d bytes at the present and %d at the cut", read.route, read.shape, largest[row][0], largest[row][1])
 	}
 	if len(unexpected) > 0 {
 		t.Errorf("%d of the head's %d answers have another status than the matrix names:\n%s", len(unexpected), len(cells), strings.Join(unexpected, "\n"))
 	}
 
-	if os.Getenv(v1SameNegativeControl) == "1" {
-		changed := corpus.IssueComments[0]
-		tag, err := conn.Exec(ctx, `update comments set body = body || ' Changed between the two reads.' where id = $1::uuid`, changed)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("the negative control's change of comment %s: %d rows, %v", changed, tag.RowsAffected(), err)
-		}
-		t.Logf("the negative control gave comment %s of %s other text between the two reads", changed, listseed.BigIssue)
+	if os.Getenv(v1SameNegativeControl) == "1" && negative != nil {
+		negative()
 	}
 
 	var differences []string
-	identical := 0
+	identical, permitted := 0, 0
+	var lastCatalogBase, lastCatalogHead []byte
+	lastCatalogDiff := ""
 	reading = time.Now()
 	for index, cell := range cells {
-		answer := base.send(t, http.MethodGet, cell.target(fixtures.cut), "", cell.header())
-		headBody, err := os.ReadFile(filepath.Join(kept, strconv.Itoa(index)))
+		answer := p.base.send(t, http.MethodGet, cell.target(p.fixtures.cut), "", cell.header())
+		headBody, err := os.ReadFile(filepath.Join(kept, strconv.Itoa(index)+".head.body"))
 		if err != nil {
-			t.Fatalf("read the head's answer to %s back: %v", cell.describe(fixtures.cut), err)
+			t.Fatalf("read the head's answer to %s back: %v", cell.describe(p.fixtures.cut), err)
 		}
-		if answer.status == headStatuses[index] && bytes.Equal(answer.body, headBody) {
+		if err := os.WriteFile(filepath.Join(kept, strconv.Itoa(index)+".base.body"), answer.body, 0o600); err != nil {
+			t.Fatalf("keep the base's answer to %s: %v", cell.describe(p.fixtures.cut), err)
+		}
+		statuses := fmt.Sprintf("head=%d\nbase=%d\n%s\n", headStatuses[index], answer.status, cell.describe(p.fixtures.cut))
+		if err := os.WriteFile(filepath.Join(kept, strconv.Itoa(index)+".status"), []byte(statuses), 0o600); err != nil {
+			t.Fatalf("keep the statuses of %s: %v", cell.describe(p.fixtures.cut), err)
+		}
+		if cell.read.assert != nil && answer.status == http.StatusOK {
+			cell.read.assert(t, cell, answer.body)
+		}
+		rawIdentical := bytes.Equal(answer.body, headBody)
+		catalog := group == "catalog" && !cell.atCut && cell.read.route == "GET /api/v1" &&
+			answer.status == http.StatusOK && headStatuses[index] == http.StatusOK
+		if catalog && !rawIdentical {
+			if !bytes.Equal(answer.body, lastCatalogBase) || !bytes.Equal(headBody, lastCatalogHead) {
+				name := strconv.Itoa(index)
+				diff, err := v1SameCatalogRawDiff(answer.body, headBody, name)
+				if err != nil {
+					t.Fatalf("diff the raw catalog bodies for %s: %v", cell.describe(p.fixtures.cut), err)
+				}
+				lastCatalogDiff = filepath.Join(kept, name+".raw.diff")
+				if err := os.WriteFile(lastCatalogDiff, []byte(diff), 0o600); err != nil {
+					t.Fatalf("keep the raw catalog diff for %s: %v", cell.describe(p.fixtures.cut), err)
+				}
+				t.Logf("complete raw catalog diff for %s, stored in %s:\n%s", cell.describe(p.fixtures.cut), lastCatalogDiff, diff)
+				lastCatalogBase, lastCatalogHead = answer.body, headBody
+			} else {
+				t.Logf("%s has the same complete raw catalog diff as %s", cell.describe(p.fixtures.cut), lastCatalogDiff)
+			}
+		}
+		if catalog {
+			if difference := v1SameCatalogDifference(answer.body, headBody); difference != "" {
+				differences = append(differences, cell.describe(p.fixtures.cut)+": "+difference)
+			} else {
+				permitted++
+			}
+			continue
+		}
+		if answer.status == headStatuses[index] && rawIdentical {
 			identical++
 			continue
 		}
-		differences = append(differences, cell.describe(fixtures.cut)+": "+v1SameDifference(headStatuses[index], headBody, answer.status, answer.body))
+		differences = append(differences, cell.describe(p.fixtures.cut)+": "+v1SameDifference(headStatuses[index], headBody, answer.status, answer.body))
 	}
 	t.Logf("the base answered the %d reads in %v", len(cells), time.Since(reading).Round(time.Millisecond))
-	if sentAt := storedRosterSentAt(t, conn); !sentAt.Equal(corpus.RosterSentAt) {
-		t.Errorf("the stored roster was sent at %v after the last read, want the seed's %v: a process replaced it between the reads", sentAt, corpus.RosterSentAt)
+	if group == "ordinary" {
+		var newest int64
+		if err := p.conn.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
+			t.Fatalf("read the source position after the paired reads: %v", err)
+		}
+		if newest != p.fixtures.sourceEvent {
+			t.Errorf("the event source moved from %d to %d during the paired reads", p.fixtures.sourceEvent, newest)
+		}
 	}
-	if reads := listener.readsOfTheSeedsSessions(); reads != 0 {
-		t.Errorf("the listener answered %d reads of the seed's sessions: a process read the roster from the listener rather than the stored row", reads)
+	if sentAt := storedRosterSentAt(t, p.conn); !sentAt.Equal(p.corpus.RosterSentAt) {
+		t.Errorf("the stored roster was sent at %v after the last read, want the seed's %v: a process replaced it between the reads", sentAt, p.corpus.RosterSentAt)
 	}
-	t.Logf("c-v1-same: %d comparisons expected, %d made, %d identical bodies, %d different; both builds read the roster the seed stored at %v, and neither asked the listener for it",
-		expected, len(cells), identical, len(differences), corpus.RosterSentAt.UTC().Format(time.RFC3339Nano))
-	if identical != expected {
-		t.Errorf("%d of the %d bodies differ between the base build and this one:\n%s", len(differences), expected, strings.Join(differences, "\n"))
+	if read := p.listener.readsOfTheSeedsSessions(); read != 0 {
+		t.Errorf("the listener answered %d reads of the seed's sessions: a process read the roster from the listener rather than the stored row", read)
+	}
+	t.Logf("c-v1-same %s: %d comparisons expected, %d made, %d raw-identical bodies, %d catalog bodies differing by exactly D, %d unexpected differences; both builds read the roster the seed stored at %v, and neither asked the listener for it",
+		group, expected, len(cells), identical, permitted, len(differences), p.corpus.RosterSentAt.UTC().Format(time.RFC3339Nano))
+	if identical+permitted != expected {
+		t.Errorf("%d of the %d %s bodies differ between the base build and this one:\n%s", len(differences), expected, group, strings.Join(differences, "\n"))
 	}
 }

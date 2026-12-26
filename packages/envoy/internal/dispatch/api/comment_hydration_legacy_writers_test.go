@@ -223,7 +223,8 @@ func TestLegacySQLMessageQuoteRolesReuseFillRollbackImmediateAndTruncateProtocol
 			}
 			before := rig.requireWarmLive(t, "", "before "+mode)
 			beforeWM, beforeMark := markReading(t, rig.db.Pool, rig.issue.Key, rig.comment.ID)
-			if mode == "release fill" {
+			switch mode {
+			case "release fill":
 				execAll(t, rig.db.Pool, "owe the legacy dependency fill", `delete from comment_scope_facts`,
 					`delete from comment_scope_dependencies`, `delete from comment_scope_facts_fill`,
 					`insert into comment_scope_facts_fill default values`)
@@ -241,7 +242,7 @@ func TestLegacySQLMessageQuoteRolesReuseFillRollbackImmediateAndTruncateProtocol
 					t.Fatal(err)
 				}
 				commitTx(t, tx, "publish R after the release fill")
-			} else if mode == "savepoint rollback" {
+			case "savepoint rollback":
 				tx := beginRowTx(t, rig.db)
 				execNamed(t, tx, "save the legacy source state", `savepoint legacy_source`)
 				execNamed(t, tx, "move only the coincident reply inside a savepoint",
@@ -259,7 +260,7 @@ func TestLegacySQLMessageQuoteRolesReuseFillRollbackImmediateAndTruncateProtocol
 				response := listRead(t, rig.handler, "/api/v2/issues/"+rig.issue.Key+"/comments?limit=1&offset=0", listReadOptions{login: "bob", etag: before})
 				wantStatus(t, "unchanged list after both legacy rollbacks", response, http.StatusNotModified)
 				execNamed(t, rig.db.Pool, "commit a quote change after rolled-back debt", `update messages set replies_to_quote = 'Displayed' where id = $1`, rig.comment.ID)
-			} else if mode == "immediate" {
+			case "immediate":
 				tx := beginRowTx(t, rig.db)
 				immediately(t, tx)
 				for _, quote := range []string{"Displayed", "beta."} {
@@ -271,7 +272,7 @@ func TestLegacySQLMessageQuoteRolesReuseFillRollbackImmediateAndTruncateProtocol
 					beforeWM = mark
 				}
 				commitTx(t, tx, "repeated immediate legacy quote changes")
-			} else {
+			default:
 				execNamed(t, rig.db.Pool, mode, mode+` cascade`)
 			}
 			afterWM, afterMark := markReading(t, rig.db.Pool, rig.issue.Key, rig.comment.ID)

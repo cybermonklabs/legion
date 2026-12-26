@@ -12,6 +12,9 @@ body: |-
   writers and block-only changes. Release fills retry whole source batches without blocking
   serving writes, and step-off startup fills comment scope facts before serving. Unresolved
   reply IDs synchronize with their publication inside the existing unread guard bound.
+  Event readers end their backoff when another caller proves the safe horizon they await.
+  The load-test seed publishes quote-source comments and their blocks atomically so a live
+  block indexer cannot race its block insertion.
 time: 2026-12-26T06:19:55Z
 custom:
   Issue: INFRA-7293

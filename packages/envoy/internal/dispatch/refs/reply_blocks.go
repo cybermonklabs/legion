@@ -369,7 +369,8 @@ func PageReplyBlocks(ctx context.Context, q store.Queryer, who, scopeFor model.A
 		project, slug = document.Project, document.Slug
 	}
 	postJoin, marks, projects := "", kind.postMarkColumns("post"), "'{}'::text[]"
-	scope, beforeBlock := `null::text`, ""
+	beforeBlock := ""
+	var scope string
 	blockNode, issueKey, quote, occurrence := "r.node_id", "r.issue_key", "r.quote", "r.occurrence"
 	arguments := []any{ids, issues, nodes, selectedQuotes, selectedOccurrences, VisibilityArg(who), VisibilityArg(scopeFor), project, slug}
 	if kind == ItemComment {

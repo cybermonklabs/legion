@@ -1195,6 +1195,10 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    them, which on the ten-times corpus takes longer than its 120 s. The seed's log says how long
    that boot took
    (`the boot after the list seed reported /healthz ok after N s`).
+
+   Each comment list commits its quote-source comments and their blocks together, so a live
+   block indexer cannot write those blocks between the seed's source and block writes.
+   The ordinary index worker still settles their index state before the template is used.
 5. `loadgen seed-finish`, the seed's last write, as above: the outbox, the block index, the
    reference keys, `vacuum analyze` and the commit recorder `public.loadtest_event_commits`.
 6. Dispatch stops, `seed.meta.json` records `corpus: "dispatch-seed"`, and the database becomes

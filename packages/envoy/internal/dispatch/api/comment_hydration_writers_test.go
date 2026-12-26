@@ -245,7 +245,7 @@ func TestCommentHydrationRefusesNonReadCommittedIsolation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(context.Background())
+			defer func() { _ = tx.Rollback(context.Background()) }()
 			if _, err := tx.Exec(testwait.Context(t), `update comments set body = 'Edited.' where id = $1`, root.ID); err != nil {
 				t.Fatalf("source update failed before commit: %v", err)
 			}

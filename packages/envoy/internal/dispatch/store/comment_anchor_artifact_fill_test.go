@@ -68,7 +68,7 @@ func requireAnchorBatchUnchanged(t *testing.T, db *Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer probe.Rollback(context.Background())
+	defer func() { _ = probe.Rollback(context.Background()) }()
 	if _, err := probe.Exec(testwait.Context(t), `select 1 from comments where id = $1 for update nowait`, anchorFillFirst); err != nil {
 		t.Fatalf("refused batch retained an earlier source-row lock: %v", err)
 	}
