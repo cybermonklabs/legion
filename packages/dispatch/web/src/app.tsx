@@ -1,4 +1,4 @@
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   lazy,
@@ -1281,18 +1281,34 @@ export function AuthGate(): ReactNode {
     if (known) identifyBrowserUser(login);
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
-  const [identityInDoubt, setIdentityInDoubt] = useState(false);
-  const shellForNow = useRef<string | undefined>(undefined);
-  shellForNow.current = shellFor;
-  const whoAmIFetching = whoAmI.isFetching;
-  const wasFetching = useRef(whoAmIFetching);
+  // An account change puts the identity in doubt until Dispatch has been told anew who is signed
+  // in. Only an answer counts: a read that fails, retries or pauses tells nothing, so the shell
+  // stays down rather than come back for the reader who left.
+  const [identityAnswers, setIdentityAnswers] = useState(0);
+  const [askedAfterAnswer, setAskedAfterAnswer] = useState<number>();
+  const identityAnswersNow = useRef(0);
+  identityAnswersNow.current = identityAnswers;
+  const identityInDoubt = askedAfterAnswer !== undefined && identityAnswers <= askedAfterAnswer;
   useEffect(() => {
-    if (wasFetching.current && !whoAmIFetching) setIdentityInDoubt(false);
-    wasFetching.current = whoAmIFetching;
-  }, [whoAmIFetching]);
+    const hash = hashKey(whoAmIQuery().queryKey);
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (event.query.queryHash !== hash) return;
+      if (event.type === "updated" && event.action.type === "success") {
+        setIdentityAnswers((answers) => answers + 1);
+      }
+    });
+  }, [queryClient]);
+  const drawnFor = useRef<string | undefined>(undefined);
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
     if (!known) return;
+    if (drawnFor.current !== login) {
+      if (drawnFor.current !== undefined) {
+        setGitHubSnippetReader("");
+        queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+      }
+      drawnFor.current = login;
+    }
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
@@ -1303,12 +1319,10 @@ export function AuthGate(): ReactNode {
     const writes = writesOf(queryClient);
     return signIns.listen({
       changed: (announced) => {
-        // A tab announcing the reader already here changes nothing drawn: the shell and its words
-        // stay, and Dispatch still asks who is signed in.
-        if (announced === undefined || announced !== shellForNow.current) {
-          setIdentityInDoubt(true);
-          setGitHubSnippetReader("");
-          queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+        // A tab announcing the reader already drawn changes nothing drawn: the shell and the words
+        // typed in it stay, and Dispatch still asks who is signed in.
+        if (announced === undefined || announced !== drawnFor.current) {
+          setAskedAfterAnswer(identityAnswersNow.current);
         }
         void askSignInAgain(queryClient);
       },
