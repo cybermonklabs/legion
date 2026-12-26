@@ -274,7 +274,7 @@
     },
     {
       "id": "G22",
-      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole; openApprovalAsk reads the latest approval by a person (docs.LatestApprovedReview) for the request card and its diff, ignoring parent approvals",
+      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReviewInTry (the transaction of recordReview) and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole; openApprovalAsk reads the latest approval by a person (docs.LatestApprovedReview) for the request card and its diff, ignoring parent approvals",
       "anchors": [],
       "mode": "go typed",
       "held": [

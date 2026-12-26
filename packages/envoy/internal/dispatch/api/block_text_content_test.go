@@ -298,6 +298,16 @@ func sameNodes(content, item any) (same, byRuns bool) {
 				byRuns = true
 				continue
 			}
+			if attrs, _ := value.(map[string]any); key == "attrs" && item["type"] == "html" && len(attrs) == 1 {
+				if html, _ := attrs["value"].(string); strings.Contains(html, "\t") {
+					otherAttrs, _ := other.(map[string]any)
+					if otherHTML, isText := otherAttrs["value"].(string); len(otherAttrs) != 1 || !isText || !sameRuns(otherHTML, html) {
+						return false, false
+					}
+					byRuns = true
+					continue
+				}
+			}
 			sameValue, byRunsValue := sameNodes(other, value)
 			if !sameValue {
 				return false, false

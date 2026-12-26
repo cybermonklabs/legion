@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -116,11 +117,23 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
 	keys := lockKeys(owners)
+	var (
+		observer OwnerLockObserver
+		take     int
+	)
+	if len(owners) > 0 {
+		if observer, _ = ctx.Value(ownerLockObserverKey{}).(OwnerLockObserver); observer != nil {
+			take = observer.OwnerLockTaking()
+		}
+	}
 	if level.skips {
 		rows, err := q.Query(ctx, level.statement, OwnerLockNamespace, keys)
 		var held []Owner
 		if err == nil {
 			held, err = level.scan(rows, owners, keys)
+		}
+		if observer != nil {
+			observer.OwnerLockTaken(take, err == nil && len(held) > 0)
 		}
 		if err != nil {
 			return nil, level.failed(owners, err)
@@ -134,6 +147,9 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	}
 	results := q.SendBatch(ctx, batch)
 	held, err := level.waitFor(results, owners, keys)
+	if observer != nil {
+		observer.OwnerLockTaken(take, err == nil && len(held) > 0)
+	}
 	if err != nil {
 		_ = results.Close()
 		return nil, level.failed(owners, err)
@@ -160,6 +176,74 @@ func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, k
 		return nil, err
 	}
 	return held, nil
+}
+
+// OwnerLockObserver hears of each take of an owner lock made on a context that carries it
+// (WithOwnerLockObserver), and of each rollback to a savepoint begun on such a context
+// (BeginSavepoint), so that it can tell when the transaction may hold a lock: from before a
+// take's statement, since a statement taking several keys holds the first while it waits for a
+// later one, to where the take lets go of what it took. Its methods run on the goroutine of the
+// take or the rollback, which waits for them.
+type OwnerLockObserver interface {
+	// OwnerLockTaking is called before a take's statement is sent, and answers the take's number,
+	// which OwnerLockTaken is called with.
+	OwnerLockTaking() (take int)
+	// OwnerLockTaken is called once the take's statement has returned. held says the take holds a
+	// lock from now on; where it does not, the statement failed, which let go of what it took while
+	// it waited, or a try took none.
+	OwnerLockTaken(take int, held bool)
+	// OwnerLockSavepoint is called as a savepoint begins, and answers its mark, which
+	// OwnerLocksRolledBack is called with.
+	OwnerLockSavepoint() (mark int)
+	// OwnerLocksRolledBack is called once a rollback to the savepoint marked has let go of every
+	// owner lock taken since it began. A lock the transaction held before it began stays held.
+	OwnerLocksRolledBack(mark int)
+}
+
+// ownerLockObserverKey is the context key WithOwnerLockObserver carries its observer under.
+type ownerLockObserverKey struct{}
+
+// WithOwnerLockObserver is ctx carrying observer, which hears of each take of an owner lock made
+// on ctx: LockOwner, LockOwners, LockOwnerAndRead, LockOwnersAndRead, LockOwnersShared and
+// TryLockOwners. QueueLockOwner, which takes again a lock its transaction already holds, tells it
+// nothing. A context without one costs a take one lookup.
+func WithOwnerLockObserver(ctx context.Context, observer OwnerLockObserver) context.Context {
+	return context.WithValue(ctx, ownerLockObserverKey{}, observer)
+}
+
+// BeginSavepoint begins a savepoint of tx (pgx.Tx.Begin) under which a take may lock an owner.
+// Postgres lets go of the advisory locks taken under a savepoint when a rollback undoes it, so
+// where ctx carries an observer (WithOwnerLockObserver), the savepoint's Rollback tells it so.
+func BeginSavepoint(ctx context.Context, tx pgx.Tx) (pgx.Tx, error) {
+	observer, _ := ctx.Value(ownerLockObserverKey{}).(OwnerLockObserver)
+	if observer == nil {
+		return tx.Begin(ctx)
+	}
+	mark := observer.OwnerLockSavepoint()
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &observedSavepoint{Tx: savepoint, observer: observer, mark: mark}, nil
+}
+
+// observedSavepoint is a savepoint whose rollback BeginSavepoint's observer hears of.
+type observedSavepoint struct {
+	pgx.Tx
+	observer OwnerLockObserver
+	mark     int
+}
+
+// Rollback rolls the savepoint back and tells the observer. A savepoint that had already ended
+// (pgx.ErrTxClosed) tells nothing; one whose rollback failed tells it too, since pgx closes the
+// savepoint either way, and a rollback that fails to reach the server leaves no transaction to
+// hold a lock.
+func (s *observedSavepoint) Rollback(ctx context.Context) error {
+	err := s.Tx.Rollback(ctx)
+	if !errors.Is(err, pgx.ErrTxClosed) {
+		s.observer.OwnerLocksRolledBack(s.mark)
+	}
+	return err
 }
 
 func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) error {

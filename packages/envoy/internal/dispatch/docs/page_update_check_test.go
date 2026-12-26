@@ -188,7 +188,7 @@ func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedIte
 	if err != nil {
 		t.Fatal(err)
 	}
-	update, err := encodeDocumentTreeHolding(tree, tree, nil)
+	update, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1134,7 +1134,7 @@ func pageCheckRoomHeld(t *testing.T) (*Service, string, *statusFramePage, *statu
 	if err != nil {
 		t.Fatal(err)
 	}
-	update, err := encodeDocumentTreeHolding(tree, tree, nil)
+	update, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1505,7 +1505,7 @@ func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed, err := encodeDocumentTreeHolding(tree, tree, nil)
+	seed, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1549,7 +1549,7 @@ func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed, err := encodeDocumentTreeHolding(tree, tree, nil)
+	seed, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1579,7 +1579,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed, err := encodeDocumentTreeHolding(tree, tree, nil)
+	seed, err := encodeDocumentTreeHolding(pmdoc.Form{}, tree, tree, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

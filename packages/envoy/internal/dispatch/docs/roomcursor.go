@@ -153,6 +153,7 @@ type roomCursor struct {
 	mu                   sync.Mutex
 	through              int64
 	above                []int64
+	reads                []*readWatch
 	replaced, closeTaken bool
 	refusalDropped       atomic.Bool
 	deletes              int64
@@ -255,4 +256,71 @@ func appendingCursor(ctx context.Context, room string, flush *RoomFlush) documen
 		return transactionCursor(ctx, room, cursor)
 	}
 	return nil
+}
+
+type readWatch struct {
+	cursor *roomCursor
+	at     uint64
+	placed bool
+	early  []storedCommit
+	head   int64
+	passed bool
+}
+
+type storedCommit struct {
+	seq     uint64
+	version int64
+}
+
+func (cursor *roomCursor) watchRead() *readWatch {
+	if cursor == nil {
+		return nil
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	watch := &readWatch{cursor: cursor, head: cursor.through}
+	cursor.reads = append(cursor.reads, watch)
+	return watch
+}
+
+func (watch *readWatch) place(seq uint64) {
+	if watch == nil {
+		return
+	}
+	watch.cursor.mu.Lock()
+	defer watch.cursor.mu.Unlock()
+	watch.at, watch.placed = seq, true
+	for _, commit := range watch.early {
+		watch.noteLocked(commit)
+	}
+	watch.early = nil
+}
+
+func (watch *readWatch) noteLocked(commit storedCommit) {
+	switch {
+	case !watch.placed:
+		watch.early = append(watch.early, commit)
+	case commit.seq <= watch.at:
+		watch.head = max(watch.head, commit.version)
+	default:
+		watch.passed = true
+	}
+}
+
+func (watch *readWatch) stored() (head int64, passed bool) {
+	if watch == nil {
+		return -1, false
+	}
+	watch.cursor.mu.Lock()
+	defer watch.cursor.mu.Unlock()
+	return watch.head, watch.passed
+}
+
+func (watch *readWatch) end() {
+	if watch == nil {
+		return
+	}
+	watch.cursor.mu.Lock()
+	defer watch.cursor.mu.Unlock()
+	watch.cursor.reads = slices.DeleteFunc(watch.cursor.reads, func(read *readWatch) bool { return read == watch })
 }

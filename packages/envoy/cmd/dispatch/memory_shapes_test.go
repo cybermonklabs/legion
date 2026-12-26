@@ -130,6 +130,7 @@ func heaviestAdmittedBuilds() []admittedBuild {
 		{"HTML spans", 13105, repeated("<b>a</b>")},
 		{"autolinks", 21843, repeated("<https://a.example> ")},
 		{"images", 21842, repeated("![](u)")},
+		{"linked images", 16382, repeated("[![](u)](v)")},
 		{"footnote references", 32760, func(units int) string { return strings.Repeat("[^a]", units) + "\n\n[^a]: note" }},
 		{"empty list items", 10921, repeated("-\n")},
 		{"empty quotes", 10921, repeated(">\n\n")},

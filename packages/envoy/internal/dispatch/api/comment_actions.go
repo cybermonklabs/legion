@@ -115,6 +115,12 @@ func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		s.reopenCommentInTry(w, r, actor)
+	})
+}
+
+func (s *server) reopenCommentInTry(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -203,6 +209,12 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		s.editCommentInTry(w, r, actor, input, match)
+	})
+}
+
+func (s *server) editCommentInTry(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if strings.TrimSpace(input.Body) == "" {
 		writeError(w, r, apicode.InvalidComment, "comment body is required")
@@ -481,6 +493,22 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	if action == "accept" {
 		r = s.withDocumentWriter(r)
 	}
+	prelock := func(ctx context.Context) {
+		if action != "accept" && action != "reject" {
+			return
+		}
+		comment, err := s.loadComment(ctx, s.deps.Store.Pool, r.PathValue("id"))
+		if err != nil || comment.Anchor == nil || comment.Suggestion == nil {
+			return
+		}
+		s.deps.Docs.SpellSuggestionBeforeLock(ctx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, action == "accept")
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.commentActionInTry(w, r, actor, action)
+	})
+}
+
+func (s *server) commentActionInTry(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

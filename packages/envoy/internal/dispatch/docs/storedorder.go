@@ -205,8 +205,14 @@ type storedRender struct {
 	renders  bool
 }
 
+// The check runs from an operator's command (cmd/dispatch storedorder), which no request of the
+// server starts, so its spelling takes no place.
 func renderStoredFold(doc *crdt.Doc) storedRender {
-	markdown, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
+	tree, err := readFragmentForRendering(doc.GetXmlFragment(fragmentName))
+	if err != nil {
+		return storedRender{}
+	}
+	markdown, err := pmdoc.Render(tree)
 	return storedRender{markdown: markdown, renders: err == nil}
 }
 
@@ -579,7 +585,7 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 		if version.Admit() != nil {
 			continue
 		}
-		if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[version.Number] {
+		if again, _, err := pmdoc.RenderingOf(version.Text); err == nil && pmdoc.RenderingSum(again) == respelled[version.Number] {
 			readsAsFold[version.Number] = true
 		}
 	}

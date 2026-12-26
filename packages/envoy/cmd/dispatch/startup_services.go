@@ -206,6 +206,9 @@ func (startup *startupState) configureRuntime() {
 	shares := accesslog.NewShares(met, clock.Real())
 	built.Shares = shares
 	api.RegisterGitHubCalls(met, gitHubCalls)
+	// The documents' spelling events (docs.SpellingEventsMetric), each event declared at 0 from the
+	// first scrape.
+	documentService.RegisterSpellingEvents(met)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}

@@ -82,7 +82,11 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	var tree, stored *pmdoc.Node
 	if markdown == nil {
-		parsed, parseErr := latest.stored().Tree()
+		var parsed *pmdoc.Node
+		parseErr := latest.stored().Admit()
+		if parseErr == nil {
+			parsed, parseErr = s.searchesOf(ctx).memo().ParseRendering(latest.markdown)
+		}
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}
@@ -92,7 +96,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if !open {
 			return RebuildReport{}, VersionResult{}, ErrIssueClosed
 		}
-		tree, err = parseInput(*markdown)
+		tree, err = s.searchesOf(ctx).parseInput(*markdown)
 	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
@@ -123,14 +127,24 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			closedStates = nil
 		}
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	form := pmdoc.Form{}
+	var canonical string
+	var offsets []pmdoc.BlockOffset
+	var losses []pmdoc.Loss
+	var seeded renderedTree
+	if markdown == nil {
+		var spelling pmdoc.DocumentSpelling
+		seeded, spelling, err = s.spelledSeed(ctx, artifactID, pathRebuild, rebuildLatestForm, tree)
+		losses = spelling.Losses
+	} else if seeded, form, losses, err = s.seedInForm(ctx, artifactID, pathRebuild, tree); err != nil {
+		err = asWrittenRefusal(*markdown, err)
+	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
+	tree, canonical, offsets = seeded.tree, seeded.markdown, seeded.offsets
+	ledgerFrom(ctx).stageLosses(artifactID, pathRebuild, losses)
 	if markdown != nil {
-		if err := weighRendering("", canonical); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
 		latestTree, err := latest.stored().Tree()
 		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
@@ -157,7 +171,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
-	seed, err := encodeDocumentTreeHolding(tree, stored, nil)
+	seed, err := encodeDocumentTreeHolding(form, tree, stored, nil)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}

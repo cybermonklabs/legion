@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -114,7 +115,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		},
 	}, {
 		Name: "refs/decision_nodes.go#Queue, above the deferral bound", Database: r.database,
-		Sites: []string{"refs/decision_nodes.go#Queue", "api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact"},
+		Sites: []string{"refs/decision_nodes.go#Queue", "api/artifacts.go#storeArtifactInTransaction", "docs/new_document.go#QueueNewArtifact"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "long.md", "actor": sessionActor("ses_long"),
@@ -246,7 +247,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		},
 	}, {
 		Name: "docs/removed_by.go#queueRemovals", Database: r.database,
-		Sites: []string{"docs/removed_by.go#queueRemovals", "api/artifacts.go#storeArtifact"},
+		Sites: []string{"docs/removed_by.go#queueRemovals", "api/artifacts.go#storeArtifactInTransaction"},
 		Ready: func(t *testing.T) {
 			unchanged = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -454,7 +455,7 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	server := httptest.NewServer(r.documents)
 	t.Cleanup(server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + version
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?" + schemapage.Query()
 	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, document, crdt.New())
 	if _, err := peer.AwaitAuthentication(t, version); err != nil {
 		t.Fatalf("authenticate alice's browser: %v", err)

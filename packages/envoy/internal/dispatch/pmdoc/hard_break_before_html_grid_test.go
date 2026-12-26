@@ -99,6 +99,12 @@ func (e hardBreakGridEnding) underline() string {
 	return ""
 }
 
+// hardBreakGridValue is an html node's value and what follows it in the paragraph. asHeld marks a
+// value one of whose later lines no text holds as the paragraph's (hardBreakGridLater) in every
+// container, and heldUnquoted one whose line no text holds where no quote's marker opens it, at the
+// top level and in a bullet list item: no reader reads the value back as it is, so the browser
+// editor writes that line, and every one after it, as the value holds it, and Go writes the value
+// in its nearest spelling, as text.
 type hardBreakGridValue struct {
 	html                 string
 	ending               hardBreakGridEnding
@@ -346,6 +352,27 @@ func hardBreakGridHTMLs(values []string, usual func(index int) string) any {
 	return values
 }
 
+// After a hard break, each writer writes four spaces before inline HTML (four columns past the
+// paragraph's content) exactly where Go's reader refuses the line written with no indent, for a
+// block of HTML (ErrBlockHTML): one goldmark's block parser opens, or one the browser editor's
+// parser opens where goldmark reads a paragraph's line (browserBlockHTML). Everywhere else the
+// HTML stands at the start of its line. The rows are each value of hardBreakGridValues in a
+// paragraph of the text `x`, a hard break, the html node and what the value puts after it, at the
+// top level, in a bullet list item and in a quote, each tree the reading of the text, a hard break
+// and `<i>a</i>` there with the value in place of `<i>a</i>`. For each row and each writer's
+// spelling of it (hardBreakGridValue.written), the test asks Parse whether it refuses the text
+// with the HTML unindented, apart from the writers, and that decides the writer's bytes, with how
+// each later line of the HTML reads after the lines above it (hardBreakGridLater). It holds
+// Render to Go's, and Parse to reading each writer's bytes back as the tree (readBack: a soft
+// break and a line feed in text, which markdown has no form for, read back as each writer writes
+// them), but in a container where a later line of the value no text holds (held): there Parse
+// reads Go's bytes back as the tree in its nearest spelling, and the rows hold only each writer's
+// bytes. Elsewhere, for a value holding a line feed that ends before neither a soft break nor a
+// line feed in text (fixedPoint), it holds Go's second writing of what it reads to its first. The
+// browser editor's bytes are in the golden where they are not Go's.
+//
+// The rows are the golden hardBreakGridPath, which the browser editor's half of the rule reads;
+// -update writes it, and the test fails where it differs from what it computes.
 func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *testing.T) {
 	t.Parallel()
 	if linked := goldmarkLinked(t); linked != goldmarkBlockTagsVersion {
@@ -414,7 +441,14 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 				t.Errorf("%s: Render: %v", name, err)
 				continue
 			}
-			if written != writing.want {
+			if heldHere {
+				spelling, _, _ := spelledWith(t, tree, 0)
+				spelled := spelling.Tree
+				if spelled == tree {
+					t.Errorf("%s: no nearest spelling replaces the HTML, which no reader reads back", name)
+				}
+				hardBreakGridReadsBack(t, name+", as Go writes its nearest spelling,", written, asWritten(spelled))
+			} else if written != writing.want {
 				t.Errorf("%s: Go writes %q, want %q (Parse(%q) refuses it for a block of HTML: %t)", name, written, writing.want, writing.unindented, writing.refused)
 			}
 			editorWriting := hardBreakGridWriting(t, container.before, container.prefix, value, true, readIn(index, true))

@@ -127,6 +127,12 @@ func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 	}
 }
 
+// This build creates size (from block schema 19), so a write refuses a size spelled with a unit only in
+// text the writer brings. A task that holds 90 minutes, a number in the live tree (a version-16
+// document's stored "90m" reads as one, and a page's Yjs update brings one), reads back as
+// size="90", so an upload of that text that changes only another paragraph is taken; an upload of
+// old text that spells the same 90 minutes as size="90m" or as size="1h30m" is refused, naming
+// size, and leaves the document as it was.
 // If this test fails because it is brittle, delete it.
 func TestABuildThatCreatesSizeRefusesAUnitOnlyInTheTextAWriteBrings(t *testing.T) {
 	t.Parallel()

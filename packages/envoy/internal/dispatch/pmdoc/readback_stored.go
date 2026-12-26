@@ -21,8 +21,33 @@ func (s storedReading) misread() misread {
 	return misread{kind: "doc", reason: s.difference}
 }
 
+// setAside is s without the misreads of the blocks whose ids cut holds, the blocks a stop at a work
+// bound or deadline left in their nearest spelling: a difference whose every misread is theirs is
+// none. A difference no block pairs with stays.
+func (s storedReading) setAside(cut map[string]bool) storedReading {
+	if len(cut) == 0 || len(s.found) == 0 {
+		return s
+	}
+	var kept []misread
+	for _, found := range s.found {
+		if !cut[found.id] {
+			kept = append(kept, found)
+		}
+	}
+	if len(kept) == 0 {
+		s.difference = ""
+	}
+	s.found = kept
+	return s
+}
+
 func storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {
-	read, err := readStored(doc, markdown)
+	return storedMisreadIn(doc, markdown, nil)
+}
+
+// storedMisreadIn is storedMisread reading markdown through q's memo (readStoredIn).
+func storedMisreadIn(doc *Node, markdown string, q *searcher) (reading storedReading, refused error, err error) {
+	read, err := readStoredIn(doc, markdown, q)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return storedReading{}, err, nil
@@ -48,16 +73,23 @@ type StoredVerdict struct {
 }
 
 func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
-	reading, refused, err := storedMisread(after, markdown)
+	return refuseMisreadStoredIn(before, previous, after, markdown, nil)
+}
+
+// refuseMisreadStoredIn is RefuseMisreadStored making its searches through q (searcher): a block a
+// stop cut short in q's search of after is not judged (searcher.cut).
+func refuseMisreadStoredIn(before *Node, previous string, after *Node, markdown string, q *searcher) (StoredVerdict, error) {
+	reading, refused, err := storedMisreadIn(after, markdown, q)
 	switch {
 	case err != nil:
 		return StoredVerdict{}, err
 	case refused != nil:
-		return refusedStoredVerdict(before, previous, after, refused)
-	case reading.difference == "":
+		return refusedStoredVerdict(before, previous, after, refused, q)
+	}
+	if reading = reading.setAside(q.cut(after, maxSpanCells)); reading.difference == "" {
 		return StoredVerdict{}, nil
 	}
-	known, err := storedMisreadsOf(before, previous)
+	known, err := storedMisreadsOf(before, previous, q)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -77,18 +109,25 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	return verdict, nil
 }
 
-func refusedStoredVerdict(before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {
+// refusedStoredVerdict is RefuseMisreadStored's verdict on a stored text the parser refuses
+// (refused), its searches made through q (searcher). The refusal is excused only where previous was
+// refused too, every part of after the parser refuses alone was refused alone under the same id and
+// class before (setAside, refusedBefore), and one of those parts explains the whole refusal. The
+// parser then reads nothing of the text, so the rest is judged as a stored text of its own: after
+// with those parts set aside, rendered, against before and previous, whose refused parts
+// storedMisreadsOf sets aside the same way.
+func refusedStoredVerdict(before *Node, previous string, after *Node, refused error, q *searcher) (StoredVerdict, error) {
 	if before == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
-	_, previousRefused, err := storedMisread(before, previous)
+	_, previousRefused, err := storedMisreadIn(before, previous, q)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
 	if previousRefused == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
-	rest, parts, blocking, err := setAside(after, refusedBefore(before))
+	rest, parts, blocking, err := setAside(after, refusedBefore(before, q), q)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -99,11 +138,11 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	if len(rest.Children) == 0 {
 		return StoredVerdict{Excused: parts}, nil
 	}
-	markdown, err := Render(rest)
+	r, err := renderIn(rest, maxSpanCells, q)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
-	verdict, err := RefuseMisreadStored(before, previous, rest, markdown)
+	verdict, err := refuseMisreadStoredIn(before, previous, rest, r.b.String(), q)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -113,10 +152,19 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 
 const setAsideText = "Set aside."
 
-func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)) (rest *Node, parts []StoredMisread, blocking string, err error) {
+// setAside is doc with each part the parser refuses alone set aside, and those parts, each by its
+// block id and refusal class (storedRefusalClass), its read-backs made through q (searcher). Inside
+// a refused document-level container, textblocks and table cells are checked by
+// setAsideTextblocks; cells keep their table context. An excused textblock keeps its type, block id
+// and safe heading level, but no refused content or code language. An excused cell keeps its place
+// with a safe paragraph. The remaining container is read again, so its other parts are judged. A
+// document-level textblock, or a container still refused after narrowing, is taken out whole only
+// if excusable permits it. blocking is the block id of the first part that may not be excused; then
+// rest and parts say nothing.
+func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error), q *searcher) (rest *Node, parts []StoredMisread, blocking string, err error) {
 	rest = &Node{Type: doc.Type, Attrs: doc.Attrs, Children: make([]*Node, 0, len(doc.Children))}
 	for _, block := range doc.Children {
-		refusal, err := refusedAlone(block)
+		refusal, err := refusedAlone(block, q)
 		if err != nil {
 			return nil, nil, "", err
 		}
@@ -125,12 +173,12 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 			continue
 		}
 		if !isTextblock(block.Type) {
-			narrowed, inner, blocking, err := setAsideTextblocks(block, excusable)
+			narrowed, inner, blocking, err := setAsideTextblocks(block, excusable, q)
 			if err != nil || blocking != "" {
 				return nil, nil, blocking, err
 			}
 			if len(inner) > 0 {
-				again, err := refusedAlone(narrowed)
+				again, err := refusedAlone(narrowed, q)
 				if err != nil {
 					return nil, nil, "", err
 				}
@@ -149,10 +197,15 @@ func setAside(doc *Node, excusable func(part *Node, refusal error) (bool, error)
 	return rest, parts, "", nil
 }
 
-func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (bool, error)) (*Node, []StoredMisread, string, error) {
+// setAsideTextblocks replaces excusable, refused textblocks at any depth inside node with safe
+// placeholders. A table cell is checked as one cell in a table, not as its paragraph at document
+// level: inline HTML is valid in a cell. No other cell is hidden by setting that cell aside, and
+// the enclosing table and container are read again. node is shared where nothing changes;
+// blocking is as setAside's, and q as setAside's.
+func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (bool, error), q *searcher) (*Node, []StoredMisread, string, error) {
 	cell := node.Type == "table_header" || node.Type == "table_cell"
 	if isTextblock(node.Type) || cell {
-		refusal, err := refusedAlone(node)
+		refusal, err := refusedAlone(node, q)
 		if err != nil || refusal == nil {
 			return node, nil, "", err
 		}
@@ -180,7 +233,7 @@ func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (b
 		if isInlineNodeType(child.Type) {
 			continue
 		}
-		narrowed, inner, blocking, err := setAsideTextblocks(child, excusable)
+		narrowed, inner, blocking, err := setAsideTextblocks(child, excusable, q)
 		if err != nil || blocking != "" {
 			return nil, nil, blocking, err
 		}
@@ -196,7 +249,12 @@ func setAsideTextblocks(node *Node, excusable func(part *Node, refusal error) (b
 	return out, parts, "", nil
 }
 
-func refusedAlone(node *Node) (refusal, err error) {
+// refusedAlone is the parser's refusal of node read back on its own (ReadBackBlock), its search
+// made through q (searcher), nil where it reads; any error other than a refusal (ErrSchema), a
+// lookup-only view's *NeedsSpelling among them, is the error. A table cell is read in a one-column
+// table, retaining whether it is a header or a body cell. Its paragraph cannot stand alone here:
+// refuseBlocks reads a table cell as inline content, not a document-level paragraph.
+func refusedAlone(node *Node, q *searcher) (refusal, err error) {
 	if node.Type == "table_header" || node.Type == "table_cell" {
 		other := &Node{Type: "table_cell", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: setAsideText}}}}}
 		header, body := node, other
@@ -209,14 +267,18 @@ func refusedAlone(node *Node) (refusal, err error) {
 			{Type: "table_row", Children: []*Node{body}},
 		}}
 	}
-	alone := ReadBackBlock(node).Read
+	alone := readBackBlockIn(node, q).Read
 	if alone == nil || errors.Is(alone, ErrSchema) {
 		return alone, nil
 	}
 	return nil, alone
 }
 
-func refusedBefore(before *Node) func(part *Node, refusal error) (bool, error) {
+// refusedBefore is setAside's excusable for a write over before: a part of what the write leaves
+// may be set aside only where before holds a block under its id, at any depth, that the parser
+// refused alone with the same refusal class, read back through q (searcher). A part with no id is
+// no part before held.
+func refusedBefore(before *Node, q *searcher) func(part *Node, refusal error) (bool, error) {
 	var held map[string]*Node
 	return func(part *Node, refusal error) (bool, error) {
 		id := part.ID()
@@ -236,7 +298,7 @@ func refusedBefore(before *Node) func(part *Node, refusal error) (bool, error) {
 		if !ok {
 			return false, nil
 		}
-		staleRefusal, err := refusedAlone(stale)
+		staleRefusal, err := refusedAlone(stale, q)
 		if err != nil || staleRefusal == nil {
 			return false, err
 		}
@@ -261,25 +323,30 @@ type storedMisreads struct {
 	before, after map[string]*Node
 }
 
-func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
+// storedMisreadsOf is what before, stored as previous, already read back otherwise: each
+// difference by block id, and the lists and list items whose spread its markdown did not carry.
+// Where the parser refuses previous, they are read from before with every part the parser refuses
+// alone set aside (setAside), rendered, its searches made through q (searcher); where that is
+// refused as well, or before is nil, nothing is known.
+func storedMisreadsOf(before *Node, previous string, q *searcher) (*storedMisreads, error) {
 	known := &storedMisreads{}
 	if before == nil {
 		return known, nil
 	}
-	reading, refused, err := storedMisread(before, previous)
+	reading, refused, err := storedMisreadIn(before, previous, q)
 	if err != nil {
 		return known, err
 	}
 	if refused != nil {
-		rest, _, _, err := setAside(before, anyRefusedPart)
+		rest, _, _, err := setAside(before, anyRefusedPart, q)
 		if err != nil || len(rest.Children) == 0 {
 			return known, err
 		}
-		markdown, err := Render(rest)
+		r, err := renderIn(rest, maxSpanCells, q)
 		if err != nil {
 			return known, err
 		}
-		if reading, refused, err = storedMisread(rest, markdown); err != nil || refused != nil {
+		if reading, refused, err = storedMisreadIn(rest, r.b.String(), q); err != nil || refused != nil {
 			return known, err
 		}
 		before = rest

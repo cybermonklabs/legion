@@ -44,7 +44,9 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 			return refuse("a lone - under a table that text stands before in its paragraph, which the browser editor's parser reads as an empty list item after the table, and goldmark as the underline of a heading holding that text")
 		}
 	case *ast.FencedCodeBlock:
-		if languageDecodes(current.Language(source)) {
+		// A document's read decodes the language (languagesDecoded); Parse and the readers of a
+		// body, which keep goldmark's reading, refuse one the decoding would change.
+		if !languagesDecoded(current) && languageDecodes(current.Language(source)) {
 			return refuse("a code block whose language holds a backslash escape or a character reference, which the browser editor's parser decodes and goldmark keeps as written")
 		}
 	case *ast.CodeBlock:
@@ -58,6 +60,12 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 			return refuse("an indented code block right after a quote, which the browser editor's parser splits after its first line")
 		}
 	case *ast.HTMLBlock:
+		// Proof's doc accepts blocks only, while html is an inline atom: a document's read takes the
+		// block as the browser editor reads it, a paragraph holding that atom (blocksOfHTMLRead),
+		// where that editor reads the same block so (browserReadsBlockOfHTML).
+		if blocksOfHTMLRead(current) && browserReadsBlockOfHTML(current, source) {
+			return nil
+		}
 		return ErrBlockHTML
 	case *extensionast.Footnote:
 		if _, nested := ancestor[*extensionast.Footnote](current); nested {
@@ -97,6 +105,11 @@ func languageDecodes[T string | []byte](language T) bool {
 	return !nothingToDecode(language) && decodeMarkdownText([]byte(language)) != string(language)
 }
 
+// convertedBlocks are the block kinds conversion converts: parseBlock's, and the rows and cells
+// parseTable converts. blockRefusal refuses every other block - a link reference definition among
+// them in Parse and the other reads without the write option, since the write parse removes
+// definitions after resolving their uses (lines.go, removeLinkReferenceDefinitions) - so a block
+// conversion meets outside this set is this package's bug (parseBlock).
 var convertedBlocks = map[ast.NodeKind]bool{
 	ast.KindDocument:             true,
 	ast.KindParagraph:            true,

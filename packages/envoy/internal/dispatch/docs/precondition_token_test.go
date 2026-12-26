@@ -74,7 +74,7 @@ func TestCheckEditPreconditionAnswersTheBatchToken(t *testing.T) {
 			if answered != token {
 				t.Fatalf("checkEditPrecondition answered %s, want the document token %s", answered, token)
 			}
-			batch, err := applyBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "Body.", With: "Body."}}, nil, answered)
+			batch, err := applyBatch(testSearches(), newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "Body.", With: "Body."}}, nil, answered)
 			if err != nil {
 				t.Fatal(err)
 			}

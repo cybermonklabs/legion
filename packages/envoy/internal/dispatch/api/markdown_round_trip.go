@@ -6,17 +6,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-func markdownRoundTrip[T string | []byte](content T, file, newDocument bool) (string, error) {
+func markdownRoundTrip[T string | []byte](content T, file, newDocument bool, replacement, seed func(markdown string) (string, error)) (string, error) {
 	if refusal := documentTextRefusal(content, file); refusal != nil {
 		return "", refusal
 	}
 	text := string(content)
-	rendering := docs.ReplacementRendering
+	rendering := replacement
 	if newDocument {
-		rendering = docs.SeedRendering
+		rendering = seed
 	}
 	stored, err := rendering(text)
 	if err != nil {
@@ -81,13 +80,25 @@ func (s *server) answerMarkdownRoundTrip(w http.ResponseWriter, r *http.Request,
 		s.writeTextRefusal(w, r, refusal)
 		return
 	}
-	stored, err := markdownRoundTrip(input.Markdown, false, input.NewDocument)
+	stored, err := markdownRoundTrip(input.Markdown, false, input.NewDocument, s.replacementRendering(r), s.seedRendering(r))
 	s.writeRoundTrip(w, r, stored, err)
 }
 
 func (s *server) answerFileRoundTrip(w http.ResponseWriter, r *http.Request, input fileRoundTripInput) {
-	stored, err := markdownRoundTrip(input.File, true, input.NewDocument)
+	stored, err := markdownRoundTrip(input.File, true, input.NewDocument, s.replacementRendering(r), s.seedRendering(r))
 	s.writeRoundTrip(w, r, stored, err)
+}
+
+func (s *server) seedRendering(r *http.Request) func(markdown string) (string, error) {
+	return func(markdown string) (string, error) {
+		return s.deps.Docs.SeedRendering(r.Context(), markdown)
+	}
+}
+
+func (s *server) replacementRendering(r *http.Request) func(markdown string) (string, error) {
+	return func(markdown string) (string, error) {
+		return s.deps.Docs.ReplacementRendering(r.Context(), markdown)
+	}
 }
 
 func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, pattern string, input any) bool {

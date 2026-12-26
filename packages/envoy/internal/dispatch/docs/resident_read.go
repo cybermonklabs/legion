@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/reearth/ygo/crdt"
@@ -15,6 +16,7 @@ type residentRendering struct {
 	entry      *documentRead
 	rendering  *layoutRendering
 	flight     *residentReadFlight
+	spelled    *layoutRendering
 }
 
 type residentReadFlight struct {
@@ -25,7 +27,24 @@ type residentReadFlight struct {
 	panicValue any
 }
 
-func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool) (read *documentRead, tree *pmdoc.Node, err error) {
+type roomReadRendering func(ctx context.Context, tree pmdoc.ValidDocument) (*layoutRendering, bool, error)
+
+// A reader whose build's lead ended with its own context's error, while the reader's own context
+// goes on, reads again, leading a build of its own.
+func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool, render roomReadRendering) (read *documentRead, tree *pmdoc.Node, err error) {
+	for {
+		read, tree, err = r.residentReadOnce(ctx, live, wantAskTree, render)
+		if !isContextError(err) || ctx.Err() != nil {
+			return read, tree, err
+		}
+	}
+}
+
+func isContextError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func (r *roomRendering) residentReadOnce(ctx context.Context, live *crdt.Doc, wantAskTree bool, render roomReadRendering) (read *documentRead, tree *pmdoc.Node, err error) {
 	cache := &r.resident
 	cache.mu.Lock()
 	read = cache.entry
@@ -37,6 +56,8 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 	var flight *residentReadFlight
 	var flightTree *pmdoc.Node
 	var lead bool
+	var rendered, spelled *layoutRendering
+	var renderedHere bool
 	defer func() {
 		if !lead {
 			return
@@ -46,6 +67,9 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		cache.mu.Lock()
 		if cache.flight == flight {
 			cache.entry, cache.flight = read, nil
+			if renderedHere && cache.rendering == nil {
+				cache.rendering, cache.spelled = rendered, spelled
+			}
 		}
 		close(flight.done)
 		cache.mu.Unlock()
@@ -55,7 +79,6 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 	}()
 
 	var snapshot *pmdoc.Node
-	var rendered *layoutRendering
 	live.View(func(view *crdt.ApplyView) {
 		cache.mu.Lock()
 		read, flight = cache.entry, cache.flight
@@ -111,7 +134,17 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 	if validErr != nil {
 		return nil, nil, validErr
 	}
-	read, err = assembleDocumentRead(valid, rendered)
+	if rendered == nil {
+		var kept bool
+		if rendered, kept, err = render(ctx, valid); err != nil {
+			return nil, nil, err
+		}
+		renderedHere = true
+		if kept {
+			spelled = rendered
+		}
+	}
+	read, err = assembleDocumentRead(valid, func() (*layoutRendering, error) { return rendered, nil })
 	if err != nil {
 		flightTree = valid.Node()
 		return nil, flightTree, nil

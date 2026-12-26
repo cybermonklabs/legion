@@ -43,7 +43,7 @@ var NonRoomCommitSites = map[string]string{
 	"Service.rebuildFork":                         "the write's fork it rebuilds",
 	"lostWithSharedUpdates":                       "a scratch document of the write's base and the answers",
 	"Service.mergedSinceRead":                     "a scratch document merging the write's fork with the stored state",
-	"Service.applyLiveOperation":                  "the write's fork",
+	"Service.applyLiveOperationIn":                "the write's fork",
 	"Service.applyMargin":                         "the margin write's fork",
 	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",
 	"issueRestore.writeSpec":                      "the decisions step's write's fork (applyDecisionsStep)",
@@ -60,6 +60,7 @@ var NonRoomCommitSites = map[string]string{
 	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
 	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
 	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
+	"Service.foreseeDecodeCap":                    "a private copy of the live state an edit forks, read before its lock (stateBeforeLock)",
 }
 
 var CommitNothingApplies = []string{

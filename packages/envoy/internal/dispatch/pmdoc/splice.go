@@ -971,7 +971,7 @@ func cloneNode(node *Node) *Node {
 	if node == nil {
 		return nil
 	}
-	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
+	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks), source: node.source}
 	for _, child := range node.Children {
 		out.Children = append(out.Children, cloneNode(child))
 	}

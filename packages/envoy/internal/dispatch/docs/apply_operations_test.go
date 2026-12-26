@@ -6,5 +6,5 @@ import (
 )
 
 func applyOperations(tree *pmdoc.Node, ops []model.EditOp) (editBatch, error) {
-	return applyBatch(newBatchTree(tree), ops, nil, "")
+	return applyBatch(testSearches(), newBatchTree(tree), ops, nil, "")
 }

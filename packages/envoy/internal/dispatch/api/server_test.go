@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -95,6 +96,10 @@ func TestMain(m *testing.M) {
 	}
 	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
+	if violations := pmdoc.SearchViolations(); len(violations) > 0 {
+		fmt.Fprintf(os.Stderr, "searches for spellings ran outside a place or under a lock:\n%s\n", strings.Join(violations, "\n\n"))
+		code = 1
+	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -1048,7 +1053,7 @@ func TestCreateIssueRejectsSpecOutsideProofSchema(t *testing.T) {
 		t.Fatalf("create project: status=%d body=%s", project.Code, project.Body.String())
 	}
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": "TEST", "title": "Invalid spec", "spec": "<details>x</details>",
+		"project": "TEST", "title": "Invalid spec", "spec": "<div\tclass=\"note\">x</div>",
 	}, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_MARKDOWN"`) {
 		t.Fatalf("create invalid issue spec: status=%d body=%s", response.Code, response.Body.String())

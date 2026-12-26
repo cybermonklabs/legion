@@ -689,26 +689,50 @@ test("a near Inbox reply reads its snippet without replacing a focused link", as
   expect(anchor.isConnected).toBe(true);
 });
 
-test("an offscreen earlier reply does not load a Markdown image until near", async () => {
-  const viewport = installIntersectionObserver();
-  restores.push({ mockRestore: viewport.restore });
-  const src = "https://example.test/viewport-image.png";
-  spy("getIssue", { closed_at: null });
-  const data = cachedThread("comment-1", `![Viewport diagram](${src})`);
-  serveCommentThread([data.comment, ...data.replies]);
-  renderCard(commentRow());
-  await userEvent
-    .setup()
-    .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
-  const picture = await screen.findByRole("img", { name: "Viewport diagram" });
-  const card = viewport.observed().find((element) => element.contains(picture));
-  if (card === undefined) throw new Error("the earlier reply is not watched");
-  expect(picture).not.toHaveAttribute("src");
-  await act(async () => viewport.show(card));
-  await waitFor(() =>
-    expect(screen.getByRole("img", { name: "Viewport diagram" })).toHaveAttribute("src", src)
-  );
-});
+for (const { name, markdown, link } of [
+  {
+    name: "a Markdown image",
+    markdown: (src: string) => `![Viewport diagram](${src})`,
+    link: null,
+  },
+  {
+    name: "a linked Markdown image",
+    markdown: (src: string) =>
+      `[![Viewport diagram](${src})](https://example.test/report "Report")`,
+    link: { href: "https://example.test/report", title: "Report" },
+  },
+]) {
+  test(`an offscreen earlier reply does not load ${name} until near`, async () => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    const src = "https://example.test/viewport-image.png";
+    spy("getIssue", { closed_at: null });
+    const data = cachedThread("comment-1", markdown(src));
+    serveCommentThread([data.comment, ...data.replies]);
+    renderCard(commentRow());
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const picture = await screen.findByRole("img", { name: "Viewport diagram" });
+    const card = viewport.observed().find((element) => element.contains(picture));
+    if (card === undefined) throw new Error("the earlier reply is not watched");
+    expect(picture).not.toHaveAttribute("src");
+    if (link !== null) {
+      const anchor = picture.closest("a");
+      expect(anchor).toHaveAttribute("href", link.href);
+      expect(anchor).toHaveAttribute("title", link.title);
+    }
+    await act(async () => viewport.show(card));
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "Viewport diagram" })).toHaveAttribute("src", src)
+    );
+    if (link !== null) {
+      const anchor = screen.getByRole("img", { name: "Viewport diagram" }).closest("a");
+      expect(anchor).toHaveAttribute("href", link.href);
+      expect(anchor).toHaveAttribute("title", link.title);
+    }
+  });
+}
 
 function PausedPageReads() {
   usePageReadsPending(true);

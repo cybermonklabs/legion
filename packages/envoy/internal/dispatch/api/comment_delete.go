@@ -32,6 +32,14 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		s.deleteCommentInTry(w, r, actor)
+	})
+}
+
+// deleteCommentInTry is deleteCommentAs' transaction, which a write whose tree changed under its
+// owner lock runs again (spellingTries).
+func (s *server) deleteCommentInTry(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

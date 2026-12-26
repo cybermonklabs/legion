@@ -6,6 +6,7 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags spellingjob
 
 go_library(
     name = "api",
@@ -334,6 +335,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embed",

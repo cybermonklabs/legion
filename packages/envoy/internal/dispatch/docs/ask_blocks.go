@@ -355,7 +355,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 	if len(r.inStep) == 0 {
 		return
 	}
-	after, err := renderTree(tree)
+	after, err := renderUnsearched(tree)
 	rendered := err == nil
 	if rendered {
 		if err = weighRendering(before, after); err == nil {
@@ -396,7 +396,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 
 // kept for one release: roll-window-attributes
 func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, before string, returned []bool) {
-	left, err := renderTree(tree)
+	left, err := renderUnsearched(tree)
 	if err != nil {
 		return
 	}
@@ -453,7 +453,7 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 }
 
 func (r *settlementReconciliation) writeLive(doc *crdt.Doc, origin any) error {
-	_, err := rewriteLive(doc, origin, r.repairLive)
+	_, err := rewriteLive(doc, origin, pmdoc.Form{}, nil, r.repairLive)
 	return err
 }
 
@@ -722,13 +722,13 @@ func (s *Service) reconcileAskBlocks(
 		reworded := false
 		decided := ask.State != "open" && !(issueClosed && closeWithdrawn(ask))
 		if previous := model.NewAskEditPrevious(ask); !block.asks(previous) && decided {
-			changed, err := writeDecidedWording(block.node, ask)
+			changed, err := writeDecidedWording(s.searchesOf(ctx), block.node, ask)
 			switch {
 			case err != nil:
 				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
-				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
+				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(s.searchesOf(ctx), ask)))
 				reworded = true
 				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
@@ -950,7 +950,7 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {
 	budget := pmdoc.NewSpanBudget()
 	return func(ask *pmdoc.Node) (string, error) {
-		return budget.Render(asUploaded(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{ask}}))
+		return budget.RenderUnsearched(asUploaded(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{pmdoc.AtFirstChoices(ask)}}))
 	}
 }
 

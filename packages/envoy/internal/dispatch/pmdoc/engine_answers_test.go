@@ -150,7 +150,7 @@ func decodeWithYProsemirror(t *testing.T, update []byte) *Node {
 	const kind = "decode"
 	input := base64.StdEncoding.EncodeToString(update)
 	answer := answerEngineQuestions(t, kind, input)[0]
-	decoded, err := FromJSON(answer)
+	decoded, err := decodeJSON(answer, false)
 	if err != nil {
 		t.Fatalf("engine %s answer: %v\n%s", kind, err, answer)
 	}

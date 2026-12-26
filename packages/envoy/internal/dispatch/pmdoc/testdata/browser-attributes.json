@@ -112,7 +112,7 @@
     },
     {
       "name": "image-title",
-      "yjs_update_v1_b64": "AQYBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEAAwVpbWFnZSgAAQEDc3JjAXcdaHR0cHM6Ly9leGFtcGxlLmNvbS9pbWFnZS5wbmcoAAEBA2FsdAF3EEFuIGV4YW1wbGUgaW1hZ2UoAAEBBXRpdGxlAXcLSW1hZ2UgdGl0bGUoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+      "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEAAwVpbWFnZSgAAQEDc3JjAXcdaHR0cHM6Ly9leGFtcGxlLmNvbS9pbWFnZS5wbmcoAAEBA2FsdAF3EEFuIGV4YW1wbGUgaW1hZ2UoAAEBBXRpdGxlAXcLSW1hZ2UgdGl0bGUoAAEBBGxpbmsBdwAoAAEBCWxpbmtUaXRsZQF3ACgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
       "pm_json": {
         "type": "doc",
         "content": [
@@ -127,7 +127,9 @@
                 "attrs": {
                   "src": "https://example.com/image.png",
                   "alt": "An example image",
-                  "title": "Image title"
+                  "title": "Image title",
+                  "link": "",
+                  "linkTitle": ""
                 }
               }
             ]

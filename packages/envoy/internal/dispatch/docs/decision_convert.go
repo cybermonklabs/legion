@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -214,7 +213,7 @@ func (r *issueRestore) planRestating(ctx context.Context, converted *convertedSe
 	if fate != fateReading {
 		return nil
 	}
-	reading, err := readingOf(body)
+	reading, err := readingOf(r.service.searchesOf(ctx), body)
 	if err != nil {
 		return err
 	}
@@ -309,10 +308,16 @@ func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSec
 		attrs.Block[shapedAttribute] = r.specPointers(converted.links)
 	}
 	heading := &pmdoc.Node{Type: "paragraph", Children: section.heading.Children}
-	decision, err := parsedTypedBlock(decisionNode(attrs, heading, words))
+	decision, err := parsedTypedBlock(r.service.searchesOf(ctx), decisionNode(attrs, heading, words))
 	leftOut := false
+	if errors.Is(err, errSpellBeforeLock) {
+		return err
+	}
 	if err != nil {
-		words, leftOut = holdableWords(attrs, heading, words)
+		var holdErr error
+		if words, leftOut, holdErr = holdableWords(r.service.searchesOf(ctx), attrs, heading, words); holdErr != nil {
+			return holdErr
+		}
 	}
 	var closing []*pmdoc.Node
 	if unplaced != nil {
@@ -330,7 +335,7 @@ func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSec
 			refs.BlockRef(r.decisions.address, section.headingID())+"@v"+strconv.Itoa(version)+"."))
 	}
 	if len(closing) > 0 {
-		decision, err = parsedTypedBlock(decisionNode(attrs, heading, append(slices.Clone(words), closing...)))
+		decision, err = parsedTypedBlock(r.service.searchesOf(ctx), decisionNode(attrs, heading, append(slices.Clone(words), closing...)))
 	}
 	if err != nil {
 		return fmt.Errorf("write the section %q of the decisions document of %s as a decision: %w", section.title, r.issue, err)
@@ -345,14 +350,18 @@ func decisionNode(attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) *
 }
 
 // kept for one release: decisions-step
-func holdableWords(attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) ([]*pmdoc.Node, bool) {
+func holdableWords(w writeSearches, attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) ([]*pmdoc.Node, bool, error) {
 	var kept []*pmdoc.Node
 	for _, block := range words {
-		if _, err := parsedTypedBlock(decisionNode(attrs, heading, []*pmdoc.Node{block})); err == nil {
+		_, err := parsedTypedBlock(w, decisionNode(attrs, heading, []*pmdoc.Node{block}))
+		if errors.Is(err, errSpellBeforeLock) {
+			return nil, false, err
+		}
+		if err == nil {
 			kept = append(kept, block)
 		}
 	}
-	return kept, len(kept) < len(words)
+	return kept, len(kept) < len(words), nil
 }
 
 // kept for one release: decisions-step
@@ -456,12 +465,12 @@ func allParagraphs(body []*pmdoc.Node) bool {
 }
 
 // kept for one release: decisions-step
-func readingOf(body []*pmdoc.Node) (*pmdoc.Node, error) {
-	reading := &pmdoc.Node{
-		Type: readingType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(uuid.NewString())}, Children: slices.Clone(body),
-	}
-	holder, err := parsedTypedBlock(&pmdoc.Node{
-		Type: decisionType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(uuid.NewString())},
+func readingOf(w writeSearches, body []*pmdoc.Node) (*pmdoc.Node, error) {
+	ids := &pmdoc.Node{Type: decisionType, Children: []*pmdoc.Node{{Type: readingType}}}
+	w.stampFresh(ids)
+	reading := &pmdoc.Node{Type: readingType, Attrs: ids.Children[0].Attrs, Children: slices.Clone(body)}
+	holder, err := parsedTypedBlock(w, &pmdoc.Node{
+		Type: decisionType, Attrs: ids.Attrs,
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "holder"}}}, reading},
 	})
 	if err != nil {
@@ -478,8 +487,8 @@ func readingOf(body []*pmdoc.Node) (*pmdoc.Node, error) {
 const readingType = "reading"
 
 // kept for one release: decisions-step
-func parsedTypedBlock(node *pmdoc.Node) (*pmdoc.Node, error) {
-	parsed, refusal, err := parsedBlockBody([]*pmdoc.Node{node}, pmdoc.NewWriteBudget())
+func parsedTypedBlock(w writeSearches, node *pmdoc.Node) (*pmdoc.Node, error) {
+	parsed, refusal, err := parsedBlockBody(w, []*pmdoc.Node{node}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return nil, err
 	}
@@ -581,7 +590,7 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 	if len(held) == 0 {
 		return keeps, nil
 	}
-	markdown, offsets, err := renderTreeWithOffsets(tree)
+	markdown, offsets, err := r.service.searchesOf(ctx).renderTreeWithOffsets(tree)
 	if err != nil {
 		return nil, err
 	}

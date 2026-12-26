@@ -88,7 +88,16 @@ func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]st
 	return candidates, nil
 }
 
-func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
+func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (updated, unresolved bool, err error) {
+	if runErr := s.SpellingTries(ctx, nil, func(ctx context.Context) {
+		updated, unresolved, err = s.backfillAnchorBlockInTry(ctx, table, kind, id)
+	}); runErr != nil {
+		return false, false, runErr
+	}
+	return updated, unresolved, err
+}
+
+func (s *Service) backfillAnchorBlockInTry(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, false, fmt.Errorf("begin the %s anchor %s backfill: %w", table, id, err)

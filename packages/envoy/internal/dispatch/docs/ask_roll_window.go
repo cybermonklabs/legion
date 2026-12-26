@@ -267,11 +267,11 @@ func holdsAnswerWords(node *pmdoc.Node) bool {
 
 // kept for one release: roll-window-attributes
 func grownBy(document rendering, from, to *pmdoc.Node) (rendering, error) {
-	was, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{from}})
+	was, err := renderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{from}})
 	if err != nil {
 		return rendering{}, err
 	}
-	is, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{to}})
+	is, err := renderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{to}})
 	if err != nil {
 		return rendering{}, err
 	}
@@ -280,7 +280,7 @@ func grownBy(document rendering, from, to *pmdoc.Node) (rendering, error) {
 
 // kept for one release: roll-window-attributes
 func answerHasRoom(tree, block *pmdoc.Node, attrs pmdoc.Attrs) (bool, error) {
-	markdown, err := renderTree(tree)
+	markdown, err := renderUnsearched(tree)
 	if err != nil {
 		return false, err
 	}

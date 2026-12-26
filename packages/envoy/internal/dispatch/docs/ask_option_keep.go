@@ -8,7 +8,9 @@ import (
 )
 
 func LostOptionWords(markdown, blockID string, options []model.AskOption) error {
-	tree, err := pmdoc.Parse(markdown)
+	// The document is read as a document: a code language it holds may be written in character
+	// references that only the document readers decode (pmdoc.ParseRendering).
+	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return fmt.Errorf("parse the document: %w", err)
 	}

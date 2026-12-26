@@ -256,7 +256,9 @@ func versionBlockTexts(stored versions.Stored) map[string]struct{} {
 // version read back (versions.Stored.Tree, which admits it by the schema version it declares
 // before the parse) and rendered with its block offsets, which index that rendering; false for a
 // file version, which holds no text, for a version whose declared schema version this build does
-// not read, and for a version that does not read back.
+// not read, and for a version that does not read back. The render runs no search
+// (pmdoc.RenderUnsearched): the read-back's nodes carry the rungs the markdown wrote them at,
+// which it writes again.
 func versionBlockOffsets(stored versions.Stored) (string, []pmdoc.BlockOffset, bool) {
 	if stored.File {
 		return "", nil, false
@@ -265,7 +267,7 @@ func versionBlockOffsets(stored versions.Stored) (string, []pmdoc.BlockOffset, b
 	if err != nil {
 		return "", nil, false
 	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	rendered, offsets, err := pmdoc.RenderUnsearched(tree)
 	if err != nil {
 		return "", nil, false
 	}
@@ -679,7 +681,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 // document at that version; a block the index holds no row of, or one whose text the owed version
 // moved, keeps the owed version OwedBlockNode gave it. The reconciliation also keeps the changed
 // version of a block whose text only another renderer version's spelling moved (KeepRespelled), by
-// reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this
+// reading both texts' trees (FragmentReadsAs) and the earlier version's whole markdown; this
 // read makes neither, so such a block answers the owed version while the index is owed.
 // Authors that do not decode (storedActors) fail.
 func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
@@ -811,7 +813,7 @@ func (b *BlockIndexing) moveChangedBlockLinks(changed map[string]struct{}) {
 // not counted for its excerpt, and the index holds it as respellable still (Held). It is the read
 // half of the plan, run in the caller's read phase right after PlanBlocks and before every other
 // use of the indexing (Moved, Cited, Held, Queue), so the parse and render it makes
-// (pmdoc.FragmentReadsAs) hold no transaction id. It reads nothing when the plan named no
+// (FragmentReadsAs) hold no transaction id. It reads nothing when the plan named no
 // candidate (aloneCandidates), as for a pass that lost the revision fence, so a version that moves
 // no such block pays nothing for it.
 func (b *BlockIndexing) KeepRespelled(ctx context.Context, q store.Queryer) error {

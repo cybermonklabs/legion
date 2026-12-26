@@ -148,6 +148,36 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+	var (
+		plan   *goingplan.Plan
+		caller model.Actor
+	)
+	prepare := func(ctx context.Context, previews goingDocumentPreviews) error {
+		pool := s.deps.Store.Pool
+		current, err := goingplan.PlanOf(ctx, pool, id, model.CanonicalLogin(person.ID))
+		if err != nil {
+			return err
+		}
+		if current == nil || current.Number != input.Plan || current.Version != input.Version || current.State != "waiting" {
+			return errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
+		}
+		reader, err := s.goingPlanBackend(ctx, pool, caller)
+		if err != nil {
+			return err
+		}
+		reader.previews = previews
+		_, _, err = goingplan.Review(ctx, *current, input.Rows, reader)
+		return err
+	}
+	err := withGoingDocumentPreviews(ctx, prepare, func(ctx context.Context, previews goingDocumentPreviews) error {
+		var err error
+		plan, err = s.keepGoingReviewInTry(ctx, id, person, signIn, input, previews, &caller)
+		return err
+	}, errorf(apicode.GoingPlanChanged, "the document changed while reviewing the plan; read the current plan"))
+	return plan, err
+}
+
+func (s *server) keepGoingReviewInTry(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput, previews goingDocumentPreviews, preparing *model.Actor) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -172,6 +202,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err != nil || !caller.actor.SameAs(person) {
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
 	}
+	*preparing = caller.actor
 	reader, err := s.goingPlanBackend(ctx, tx, caller.actor)
 	if err != nil {
 		return nil, err
@@ -180,6 +211,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 		return nil, err
 	}
 	next, refreshed := *plan, false
+	reader.previews, reader.previewOnly = previews, true
 	if input.Decision == "reject" {
 		next.State = "rejected"
 		for i := range next.Rows {

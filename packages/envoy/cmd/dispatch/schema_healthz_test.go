@@ -56,19 +56,14 @@ func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 		t.Fatalf("the process registered schema numbers %+v at boot, want this build's version %d and creatable %d", before, built, pmdoc.SchemaCreatable())
 	}
 
+	below := before.creatable - 1
 	if _, err := database.Pool.Exec(ctx, `
 		update graph_nodes
-		set attributes = case when kind = 'supertag' then jsonb_set(attributes, '{version}', to_jsonb($1::int)) else attributes end
-			|| case when coalesce((attributes->>'since')::int, 1) = $2::int then jsonb_build_object('creatable_since', $1::int) else '{}'::jsonb end
-			|| case when kind = 'attribute' and jsonb_typeof(attributes->'choice_versions') = 'object' and attributes->'choice_versions' <> '{}'::jsonb
-				then jsonb_build_object('choice_versions', (
-					select jsonb_object_agg(choice, case when coalesce((versions->>'since')::int, 1) = $2::int
-						then versions || jsonb_build_object('creatable_since', $1::int) else versions end)
-					from jsonb_each(attributes->'choice_versions') as entry(choice, versions)))
-				else '{}'::jsonb end
+		set attributes = case when kind = 'supertag' then jsonb_set(attributes, '{version}', to_jsonb($1::int)) else attributes end,
+			state = case when coalesce((attributes->>'since')::int, 1) > $1::int then 'gone' else state end
 		where kind = 'attribute' or (kind = 'supertag' and coalesce((attributes->>'block_type')::boolean, false))
-	`, built+1, before.creatable); err != nil {
-		t.Fatalf("move the elements read from version %d to creatable from version %d: %v", before.creatable, built+1, err)
+	`, below); err != nil {
+		t.Fatalf("move the store to version %d, below the creatable number %d: %v", below, before.creatable, err)
 	}
 	want := installedNumbersOf(t, ctx, database.Pool)
 	if want == before {

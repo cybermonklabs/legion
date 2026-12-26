@@ -329,7 +329,7 @@ func carryVerdict(input carryInput) (string, bool, error) {
 }
 
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
-	approvedText, err := pmdoc.Render(input.approved)
+	approvedText, _, err := pmdoc.RenderUnsearched(input.approved)
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
 		return "", false, err
 	}
@@ -409,11 +409,11 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 }
 
 func renderSame(a, b *pmdoc.Node) (bool, error) {
-	aText, err := pmdoc.Render(a)
+	aText, _, err := pmdoc.RenderUnsearched(pmdoc.AtFirstChoices(a))
 	if err != nil {
 		return false, err
 	}
-	bText, err := pmdoc.Render(b)
+	bText, _, err := pmdoc.RenderUnsearched(pmdoc.AtFirstChoices(b))
 	return err == nil && aText == bText, err
 }
 

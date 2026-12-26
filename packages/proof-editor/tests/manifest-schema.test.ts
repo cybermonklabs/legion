@@ -26,6 +26,10 @@ test("the ProseMirror schema the editor builds has exactly the manifest's nodes 
   const wantMarks = names(manifest.marks);
   expect(names(manifest.nodes)).toHaveLength(21);
   expect(wantMarks).toHaveLength(11);
+  // The editor reads past the image's attribute_versions: it builds each node from the entry's
+  // name, and the image's attributes from its own schema (linked-image.ts).
+  const image = manifest.nodes?.find(({ name }) => name === "image");
+  expect(Object.keys(image?.attribute_versions ?? {}).sort()).toEqual(["link", "linkTitle"]);
 
   await withMarksEditor(
     "Before",
@@ -254,6 +258,7 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 
 const sizeCreatableSince = 19;
 
+const sizeCreatableManifest = { ...manifest, version: sizeCreatableSince } as BlockSchema;
 const beforeSizeManifest = { ...manifest, version: sizeCreatableSince - 1 } as BlockSchema;
 
 test("task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", async () => {
@@ -349,7 +354,7 @@ test("task skills and docs are created at 16, size is read from 16 and created f
   );
 });
 
-test("this manifest's editor creates a task's size, as the plain integer, and keeps a stored count outside the bound it sets none of", async () => {
+test("a version-19 editor creates a task's size, as the plain integer, and this manifest's editor keeps a stored count outside the bound it sets none of", async () => {
   await withMarksEditor(
     ":::plan_task{#task}\nBody.\n:::",
     ({ handle, view }) => {
@@ -357,7 +362,7 @@ test("this manifest's editor creates a task's size, as the plain integer, and ke
       expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
       expect(handle.getMarkdown()).toContain('size="90"');
     },
-    { blockSchema: manifest }
+    { blockSchema: sizeCreatableManifest }
   );
   await withMarksEditor(
     ':::plan_task{#task size="12000m"}\nBody.\n:::',
@@ -377,7 +382,7 @@ test("this manifest's editor creates a task's size, as the plain integer, and ke
   );
 });
 
-test("this manifest's editor creates plan_role, a task's issue and a check's ci_repo and branches, which the editor of the version before it cannot", async () => {
+test("a version-19 editor creates plan_role, a task's issue and a check's ci_repo and branches, which a version-18 editor cannot", async () => {
   const markdown = ":::plan_task{#task}\nBody.\n:::\n\n:::check{#check}\nCheck it.\n:::";
   const attributes: [string, string, TypedBlockAttributes][] = [
     ["task", "plan_task", { issue: "dispatch://ACME-1" }],
@@ -398,7 +403,7 @@ test("this manifest's editor creates plan_role, a task's issue and a check's ci_
       expect(written).toContain('ci_repo="acme/widgets"');
       expect(written).toContain('branches="legion/ACME-1-p1"');
     },
-    { blockSchema: manifest }
+    { blockSchema: sizeCreatableManifest }
   );
   await withMarksEditor(
     markdown,
@@ -477,7 +482,7 @@ test("a stored task keeps its attestation target but the reader cannot introduce
   );
 });
 
-test("a size a task holds as a build of 16 stored it is kept, which the editor of the version before this manifest cannot change and this manifest's editor changes", async () => {
+test("a size a task holds as a build of 16 stored it is kept, which a version-18 editor cannot change and this manifest's editor changes", async () => {
   await withMarksEditor(
     ':::plan_task{#task size="90m"}\nBody.\n:::',
     ({ handle, view }) => {

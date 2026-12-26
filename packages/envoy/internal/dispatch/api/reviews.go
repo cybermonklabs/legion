@@ -333,6 +333,12 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 }
 
 func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		s.recordReviewInTry(w, r, actor, input, readVersion)
+	})
+}
+
+func (s *server) recordReviewInTry(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
 	state := strings.TrimSpace(input.State)
 	if state != "approved" && state != "changes_requested" {
 		writeError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
@@ -507,6 +513,15 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
+	status int, answer approvalRequestResponse, answered bool,
+) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		status, answer, answered = s.requestApprovalInTry(w, r, input, readBack)
+	})
+	return status, answer, answered
+}
+
+func (s *server) requestApprovalInTry(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
 	var summary string

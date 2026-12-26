@@ -19,6 +19,7 @@ import type {
   IssueReferenceSummaryDocument,
 } from "../../api/types";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
+import { selectionMarkdown } from "../threads/selection-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
 import { setParseDeadline, warmMarkdownRenderer } from "./markdown-engine";
@@ -29,6 +30,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { blockQuery } from "./reference-target";
 import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
@@ -114,6 +116,130 @@ describe("Dispatch pictures", () => {
     }
   });
 
+  for (const { alt, caption } of [
+    { alt: "", caption: "shot-png" },
+    { alt: "  shot.png  ", caption: "shot.png" },
+  ]) {
+    test(`an artifact picture displays ${JSON.stringify(caption)} while keeping raw alt ${JSON.stringify(alt)}`, async () => {
+      const view = render(
+        withQueries(
+          <MarkdownBody
+            markdown={`![${alt}](dispatch://CORE-1/artifact/shot-png@v1 "image title")`}
+            taskComments={WHOLE_TEXT}
+          />
+        )
+      );
+      try {
+        const image = await within(view.container).findByRole("img", { name: caption });
+        expect(image).toHaveAttribute("title", "image title");
+        const placeholder = image.closest("[data-dispatch-picture]");
+        expect(placeholder?.getAttribute("data-picture-alt")).toBe(alt);
+        expect(placeholder?.getAttribute("data-picture-caption")).toBe(caption);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+
+  for (const { name, markdown, href, reference } of [
+    {
+      name: "external",
+      markdown:
+        '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "image title")](https://docs.example/chart "link title")',
+      href: "https://docs.example/chart",
+      reference: null,
+    },
+    {
+      name: "Dispatch",
+      markdown:
+        '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "image title")](dispatch://CORE-2 "link title")',
+      href: "/issues/CORE-2",
+      reference: "dispatch://CORE-2",
+    },
+  ]) {
+    test(`a whole artifact picture's ${name} link keeps its titles when quoted`, async () => {
+      const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+        ...issueSummary([]),
+        key,
+      }));
+      const view = render(
+        withQueries(
+          <MarkdownBody
+            markdown={markdown}
+            taskComments={WHOLE_TEXT}
+            tree={displayTree(markdown)}
+          />
+        )
+      );
+      try {
+        const image = await within(view.container).findByRole("img", { name: "shot.png" });
+        expect(image).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+        expect(image).toHaveAttribute("title", "image title");
+        const link = image.closest("a");
+        expect(link?.getAttribute("href")).toBe(href);
+        expect(link?.getAttribute("data-dispatch-ref")).toBe(reference);
+        expect(link?.getAttribute("title")).toBe("link title");
+        expect(view.container.querySelectorAll("a")).toHaveLength(1);
+        const range = document.createRange();
+        range.selectNode(image);
+        expect(selectionMarkdown(range, view.container)).toEqual([markdown]);
+      } finally {
+        view.unmount();
+        getIssueSummary.mockRestore();
+      }
+    });
+  }
+
+  test("releasing held linked pictures keeps their sources and titles without loading them early", async () => {
+    const markdown =
+      '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "artifact title")](https://docs.example/artifact "artifact link title")\n\n' +
+      '[![chart](https://images.example/chart.png "web title")](https://docs.example/chart "web link title")';
+    const tree = displayTree(markdown);
+    const draw = (held: boolean) => (
+      <ReferenceReadsHeld.Provider value={held}>
+        <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+      </ReferenceReadsHeld.Provider>
+    );
+    const view = render(draw(true));
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-dispatch-picture]")).not.toBeNull()
+      );
+      const placeholder = view.container.querySelector("[data-dispatch-picture]");
+      expect(placeholder?.getAttribute("data-picture-title")).toBe("artifact title");
+      expect(placeholder?.closest("a")?.getAttribute("title")).toBe("artifact link title");
+      expect(view.container.querySelector("img[src]")).toBeNull();
+      const heldWeb = view.container.querySelector("img[data-held-image-src]");
+      expect(heldWeb?.getAttribute("data-held-image-src")).toBe("https://images.example/chart.png");
+      expect(heldWeb?.getAttribute("title")).toBe("web title");
+      const heldRange = document.createRange();
+      heldRange.selectNodeContents(view.container);
+      expect(selectionMarkdown(heldRange, view.container)).toEqual([
+        '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "artifact title")](https://docs.example/artifact "artifact link title")',
+        '[![chart](https://images.example/chart.png "web title")](https://docs.example/chart "web link title")',
+      ]);
+      view.rerender(draw(false));
+      const artifact = await within(view.container).findByRole("img", { name: "shot.png" });
+      const web = within(view.container).getByRole("img", { name: "chart" });
+      expect(artifact).toHaveAttribute(
+        "src",
+        "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
+      );
+      expect(artifact).toHaveAttribute("title", "artifact title");
+      expect(web).toHaveAttribute("src", "https://images.example/chart.png");
+      expect(web).toHaveAttribute("title", "web title");
+      expect(view.container.querySelector("[data-held-image-src]")).toBeNull();
+      const releasedRange = document.createRange();
+      releasedRange.selectNodeContents(view.container);
+      expect(selectionMarkdown(releasedRange, view.container)).toEqual([
+        '[![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "artifact title")](https://docs.example/artifact "artifact link title")',
+        '[![chart](https://images.example/chart.png "web title")](https://docs.example/chart "web link title")',
+      ]);
+    } finally {
+      view.unmount();
+    }
+  });
+
   test("a pending picture shows the words Uploading <caption>… without an img beside web and Dispatch pictures", async () => {
     const view = render(
       withQueries(
@@ -169,7 +295,7 @@ describe("Dispatch pictures", () => {
       withQueries(
         <MarkdownBody
           taskComments={WHOLE_TEXT}
-          markdown="See ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
+          markdown={'See ![shot.png](dispatch://CORE-1/artifact/shot-png@v1 "image title")'}
           variant="inline"
         />
       )
@@ -181,6 +307,7 @@ describe("Dispatch pictures", () => {
       expect(thumbnail?.getAttribute("src")).toBe(
         "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
       );
+      expect(thumbnail?.getAttribute("title")).toBe("image title");
       expect(thumbnail?.className.split(" ")).toEqual(
         expect.arrayContaining(["h-10", "w-10", "object-cover"])
       );
@@ -231,7 +358,6 @@ describe("Dispatch pictures", () => {
 
     try {
       const v2 = await within(view.container).findByRole("img", { name: "shot.png" });
-      // A picture failing to load is an `error` event, which user-event has no form for.
       fireEvent.error(v2);
       await waitFor(() =>
         expect(
@@ -337,7 +463,6 @@ describe("Dispatch pictures", () => {
         );
         return image as HTMLImageElement;
       });
-      // A picture failing to load is an `error` event, which user-event has no form for.
       fireEvent.error(thumbnail);
       await waitFor(() => expect(link.querySelector("img")).toBeNull());
       expect(link.textContent).toBe("shot.png");
@@ -385,7 +510,6 @@ describe("Dispatch pictures", () => {
 
     try {
       const image = await within(view.container).findByRole("img", { name: "notes" });
-      // A picture failing to load is an `error` event, which user-event has no form for.
       fireEvent.error(image);
       const link = await within(view.container).findByRole("link", { name: "notes.pdf" });
       expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/notes-pdf?v=1");
@@ -546,6 +670,150 @@ describe("Dispatch pictures", () => {
       expect(image).toHaveAttribute("src", "https://example.com/a.png");
       expect(image.closest("a")).toBeNull();
       expect(image.getAttribute("loading")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  const linkedBody = (picture: string, link: string) => {
+    const markdown = `See [${picture}](${link}) here.`;
+    return (
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={displayTree(markdown)} />
+    );
+  };
+
+  test("a linked picture from another website is drawn inside its link", async () => {
+    const view = render(
+      withQueries(linkedBody("![chart](https://example.com/a.png)", 'https://u.com "lt"'))
+    );
+
+    try {
+      const image = await within(view.container).findByRole("img", { name: "chart" });
+      expect(image.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(image.closest("a")?.getAttribute("title")).toBe("lt");
+      expect(view.container.querySelectorAll("a")).toHaveLength(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a linked Dispatch picture at a version is drawn inside the link's one anchor, whose click it is", async () => {
+    const view = render(
+      withQueries(
+        linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", 'https://u.com "lt"')
+      )
+    );
+
+    try {
+      const shot = await within(view.container).findByRole("img", { name: "shot.png" });
+      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+      expect(shot.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(shot.closest("a")?.getAttribute("title")).toBe("lt");
+      expect(view.container.querySelectorAll("a")).toHaveLength(1);
+      const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+      shot.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(false);
+      expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a linked Dispatch picture that pins no version is its short form inside the link until its latest version is read", async () => {
+    const summaryRead = Promise.withResolvers<IssueReferenceSummary>();
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
+      () => summaryRead.promise
+    );
+    const view = render(
+      withQueries(linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png)", "https://u.com"))
+    );
+
+    try {
+      const words = await within(view.container).findByText("CORE-1 shot-png");
+      expect(words.tagName).toBe("SPAN");
+      expect(words.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(view.container.querySelectorAll("a")).toHaveLength(1);
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalled());
+      await act(async () => {
+        summaryRead.resolve(issueSummary([picture]));
+      });
+      const shot = await within(view.container).findByRole("img", { name: "shot.png" });
+      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2");
+      expect(shot.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(within(view.container).queryByText("CORE-1 shot-png")).not.toBeInTheDocument();
+    } finally {
+      getIssueSummary.mockRestore();
+      view.unmount();
+    }
+  });
+
+  test("a linked Dispatch picture whose version fails is its short form inside the link", async () => {
+    const view = render(
+      withQueries(linkedBody("![notes](dispatch://CORE-1/artifact/notes-pdf@v1)", "https://u.com"))
+    );
+
+    try {
+      const image = await within(view.container).findByRole("img", { name: "notes" });
+      fireEvent.error(image);
+      const words = await within(view.container).findByText("CORE-1 notes-pdf");
+      expect(words.tagName).toBe("SPAN");
+      expect(words.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(view.container.querySelectorAll("a")).toHaveLength(1);
+      expect(within(view.container).queryByRole("img")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a picture linked to dispatch:// keeps its picture inside a link to the issue's page", async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      ...issueSummary([]),
+      key,
+    }));
+    const view = render(
+      withQueries(
+        <>
+          {linkedBody("![chart](https://example.com/a.png)", "dispatch://CORE-2")}
+          {linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", "dispatch://CORE-2")}
+        </>
+      )
+    );
+
+    try {
+      for (const name of ["chart", "shot.png"]) {
+        const image = await within(view.container).findByRole("img", { name });
+        const link = image.closest("a");
+        expect(link?.getAttribute("href"), name).toBe("/issues/CORE-2");
+        expect(link?.getAttribute("data-dispatch-ref"), name).toBe("dispatch://CORE-2");
+        expect(link?.parentElement?.closest("a") ?? null, name).toBeNull();
+      }
+      expect(view.container.querySelectorAll("a")).toHaveLength(2);
+    } finally {
+      getIssueSummary.mockRestore();
+      view.unmount();
+    }
+  });
+
+  test("a link no text link would draw is no anchor: the picture is drawn as an unlinked one", async () => {
+    const view = render(
+      withQueries(
+        <>
+          {linkedBody("![chart](https://example.com/a.png)", "javascript:alert(1)")}
+          {linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", "javascript:alert(1)")}
+        </>
+      )
+    );
+
+    try {
+      const chart = await within(view.container).findByRole("img", { name: "chart" });
+      expect(chart.closest("a")).toBeNull();
+      const shot = await within(view.container).findByRole("img", { name: "shot.png" });
+      expect(shot.closest("a")?.getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png?v=1");
+      expect(view.container.querySelector('[href^="javascript"]')).toBeNull();
+      const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+      shot.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
     } finally {
       view.unmount();
     }
@@ -3126,6 +3394,46 @@ test("a body drawn with chips draws each link to an issue as its chip, and any o
     const links = view.getAllByRole("link");
     expect(links).toHaveLength(2);
     expect(within(links[1] as HTMLElement).queryByTestId("item-chip")).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a body drawn with chips keeps pictures linked to the issue before and after its text chip", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      markdown={
+        "[![before](https://example.com/before.png)](dispatch://DEMO-7) " +
+        "[DEMO-7](dispatch://DEMO-7) " +
+        "[![after](https://example.com/after.png)](dispatch://DEMO-7)"
+      }
+      referenceText=""
+      taskComments={WHOLE_TEXT}
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+    for (const name of ["before", "after"]) {
+      const image = await view.findByRole("img", { name });
+      const anchor = image.closest("a");
+      expect(anchor).toHaveAttribute("href", "/issues/DEMO-7");
+      expect(anchor).toHaveAccessibleName(name);
+      expect(anchor?.textContent).toBe("");
+      expect(anchor?.childNodes).toHaveLength(1);
+    }
+    expect(chip.closest("a")).toHaveAttribute("href", "/issues/DEMO-7");
+    expect(view.getAllByRole("link")).toHaveLength(3);
   } finally {
     view.unmount();
     getIssueSummary.mockRestore();

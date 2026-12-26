@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -435,6 +437,10 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 		bobEdit.Version.Authors[0].ID != commandWitnessBob {
 		t.Fatalf("want version 2 authored by Bob: %s", edited.Body)
 	}
+	documents := f.server.deps.Docs.(contentWriteRecorder).Service
+	if token, err := documents.DocumentToken(ctx, f.artifact); err != nil || token == "" || token != bobEdit.Token {
+		t.Fatalf("the token-only read did not detect Bob's actual edit: %q, want %q (%v)", token, bobEdit.Token, err)
+	}
 	resume()
 
 	got := testwait.Receive(t, "the worker to answer after Bob's edit", done)
@@ -555,6 +561,301 @@ func TestCommandDocumentAcceptsSettlementOfTheReviewedText(t *testing.T) {
 				f.requireSuggestions(t, 0, 0)
 				f.requireDocument(t, "the direct edit preserves Bob's edit", commandDocumentState{after, 3, 3})
 			}
+		})
+	}
+}
+
+func TestCommandDocumentSpellingWaitReleasesCommandLocks(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"proposal", "review", "execution", "execution_edit", "proposal_stop", "review_plan", "execution_stop", "execution_lease", "execution_sign-in", "execution_plan", "execution_hidden"} {
+		t.Run(scenario, func(t *testing.T) {
+			stage, changeDuringWait, _ := strings.Cut(scenario, "_")
+			directEdit := changeDuringWait == "edit"
+			if directEdit {
+				changeDuringWait = ""
+			}
+			var f commandDocumentFixture
+			if changeDuringWait == "sign-in" {
+				f = seedCommandDocument(t, newCommandWitness(t))
+			} else {
+				f = newCommandDocument(t)
+			}
+			documents := f.server.deps.Docs.(contentWriteRecorder).Service
+			ctx := testwait.Context(t)
+			change := f.suggestChange(t)
+			if directEdit {
+				args := f.directEdit()
+				args["artifact"] = f.artifact
+				change = agentwire.PlanChange{Tool: commandDocumentEditTool, Arguments: commandJSON(t, args)}
+			}
+			var request agentwire.CallRequest
+			var client agentwire.Client
+			var plan goingplan.Plan
+			var path string
+			if stage == "proposal" {
+				created := dispatchRequest(t, f.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: commandDocumentWords}, "")
+				requireCommandStatus(t, "start the document run", created, http.StatusCreated)
+				id := decodeBody[struct{ ID string }](t, created).ID
+				path = commandBarRuns + "/" + id
+				client, request = e4Lease(t, f.server, id)
+				request.Proposal = &agentwire.PlanProposal{Summary: commandDocumentWords, Changes: []agentwire.PlanChange{change}}
+			} else {
+				path, client = f.propose(t, commandDocumentWords, change)
+				plan = f.readPlan(t, path)
+				if stage == "execution" {
+					requireCommandStatus(t, "approve before saturating spelling", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+					run, step := claimCommandRows(t, client, plan.Run, []int{0})
+					row := run.Rows[0]
+					request = agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+						Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+				}
+			}
+			testwait.Until(t, "all fixture statements to release their connections", func() (int32, bool) {
+				acquired := f.db.Pool.Stat().AcquiredConns()
+				return acquired, acquired == 0
+			})
+			_, _, previewToken, err := documents.PreviewSuggestion(ctx, f.artifact, commandDocumentQuote, commandDocumentReplacement, nil)
+			if err != nil || previewToken == "" {
+				t.Fatalf("read the document's preview token: %q (%v)", previewToken, err)
+			}
+			resume := f.holdSpellingPlace(t, ctx)
+			defer resume()
+			if token, err := documents.DocumentToken(ctx, f.artifact); err != nil || token != previewToken {
+				t.Fatalf("read the unchanged token while all spelling places are occupied: %q, want %q (%v)", token, previewToken, err)
+			}
+			type result struct {
+				answer agentwire.CallAnswer
+				err    error
+				review *httptest.ResponseRecorder
+			}
+			done := make(chan result, 1)
+			go func() {
+				if stage == "review" {
+					done <- result{review: f.review(t, path, plan, commandTick{Row: 0, Tick: true})}
+					return
+				}
+				answer, err := client.Call(ctx, request)
+				done <- result{answer: answer, err: err}
+			}()
+			testwait.Until(t, "the document request to queue for the occupied spelling place", func() (int, bool) {
+				waiting := documents.SpellPlacesWaitingForTest()
+				return waiting, waiting == 1
+			})
+			if acquired := f.db.Pool.Stat().AcquiredConns(); acquired != 0 {
+				t.Errorf("%s holds %d pooled connections while waiting for spelling, want none", stage, acquired)
+			}
+			probe, err := f.db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runID := strings.TrimPrefix(path, commandBarRuns+"/")
+			var id string
+			if err := probe.QueryRow(ctx, `select id::text from going_runs where id = $1::uuid for no key update nowait`, runID).Scan(&id); err != nil {
+				t.Errorf("%s retains the run lock while waiting for spelling: %v", stage, err)
+			}
+			_ = probe.Rollback(ctx)
+			var unlocked bool
+			if err := f.db.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, runID).Scan(&unlocked); err != nil || !unlocked {
+				t.Errorf("%s retains the command-write lock while waiting for spelling: free=%t (%v)", stage, unlocked, err)
+			}
+			switch changeDuringWait {
+			case "stop":
+				requireCommandStatus(t, "Stop while spelling waits", dispatchRequest(t, f.alice, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
+			case "lease":
+				seedExec(t, f.db, "expire the queued call's lease", `update going_runs set lease_ends_at = '-infinity' where id = $1::uuid`, runID)
+			case "sign-in":
+				seedExec(t, f.db, "revoke the approver's sign-in", `update user_sessions set generation = generation + 1 where login = $1`, commandWitnessAlice)
+			case "plan":
+				if stage == "review" {
+					seedExec(t, f.db, "replace the reviewed plan version", `update going_plans set version = 'changed-while-spelling' where run_id = $1::uuid`, runID)
+				} else {
+					seedExec(t, f.db, "withdraw the queued row's approval", `update going_plans set state = 'rejected', version = 'changed-while-spelling' where run_id = $1::uuid`, runID)
+				}
+			case "hidden":
+				retireTestDocument(t, f.db, f.artifact)
+			}
+			resume()
+			reader := f
+			if changeDuringWait == "sign-in" {
+				reader.alice = f.bob
+			}
+			got := testwait.Receive(t, "the document request to finish after spelling is available", done)
+			if changeDuringWait != "" {
+				if stage == "review" {
+					requireCommandStatus(t, "reject the changed plan after the spelling wait", got.review, http.StatusConflict)
+				} else if got.err == nil {
+					t.Fatalf("%s wrote after %s during its spelling wait: HTTP %d %s", stage, changeDuringWait, got.answer.Status, got.answer.Body)
+				}
+				landings, err := goingplan.Landings(ctx, f.db.Pool, runID)
+				if err != nil || len(landings) != 0 {
+					t.Fatalf("a stale queued request recorded a landing: %+v (%v)", landings, err)
+				}
+			} else if stage == "review" {
+				requireCommandStatus(t, "review after the spelling wait", got.review, http.StatusOK)
+			} else if got.err != nil || got.answer.Status < 200 || got.answer.Status >= 300 {
+				t.Fatalf("%s after spelling wait: HTTP %d %s (%v)", stage, got.answer.Status, got.answer.Body, got.err)
+			}
+			if changeDuringWait != "hidden" && !directEdit {
+				reader.requireDocument(t, "a proposal, approval or unaccepted suggestion leaves the document intact", commandDocumentState{commandDocumentBefore, 1, 1})
+			}
+			open := 0
+			if stage == "execution" && changeDuringWait == "" {
+				open = 1
+			}
+			if directEdit {
+				f.requireSuggestions(t, 0, 0)
+				f.requireDocument(t, "the approved direct edit stores one new version", commandDocumentState{commandDocumentAfter, 2, 2})
+				return
+			}
+			f.requireSuggestions(t, open, open)
+		})
+	}
+}
+
+func (f commandDocumentFixture) holdSpellingPlace(t *testing.T, ctx context.Context) func() {
+	t.Helper()
+	documents := f.server.deps.Docs.(contentWriteRecorder).Service
+	documents.SetSpellPlacesForTest(1, time.Hour)
+	held, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(resume)
+	done := make(chan error, 1)
+	go func() {
+		var previewErr error
+		err := documents.SpellingTries(ctx, func(ctx context.Context) {
+			_, _, _, previewErr = documents.PreviewSuggestion(ctx, f.artifact, commandDocumentQuote, commandDocumentReplacement, nil)
+		}, func(context.Context) {
+			close(held)
+			<-release
+		})
+		done <- errors.Join(previewErr, err)
+	}()
+	testwait.Receive(t, "the synthetic request to hold the only spelling place", held)
+	return sync.OnceFunc(func() {
+		resume()
+		if err := testwait.Receive(t, "the synthetic spelling holder to finish", done); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestConcurrentCommandDocumentCallsReplayOneLanding(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	path, client := f.propose(t, commandDocumentWords, f.suggestChange(t))
+	plan := f.readPlan(t, path)
+	requireCommandStatus(t, "approve the suggestion", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := claimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	request := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+	ctx := testwait.Context(t)
+	resume := f.holdSpellingPlace(t, ctx)
+	defer resume()
+	type result struct {
+		answer agentwire.CallAnswer
+		err    error
+	}
+	done := make(chan result, 2)
+	for range 2 {
+		go func() {
+			answer, err := client.Call(ctx, request)
+			done <- result{answer, err}
+		}()
+	}
+	documents := f.server.deps.Docs.(contentWriteRecorder).Service
+	testwait.Until(t, "both copies of the same call to wait for spelling", func() (int, bool) {
+		waiting := documents.SpellPlacesWaitingForTest()
+		return waiting, waiting == 2
+	})
+	resume()
+	first := testwait.Receive(t, "the first copy's answer", done)
+	second := testwait.Receive(t, "the second copy's answer", done)
+	if first.err != nil || second.err != nil || first.answer.Status != http.StatusCreated ||
+		second.answer.Status != first.answer.Status || string(second.answer.Body) != string(first.answer.Body) {
+		t.Fatalf("concurrent copies did not replay one successful answer: %+v (%v), %+v (%v)", first.answer, first.err, second.answer, second.err)
+	}
+	landings, err := goingplan.Landings(ctx, f.db.Pool, run.ID)
+	if err != nil || len(landings) != 1 || landings[0].Step != request.Step || landings[0].Call != request.Call {
+		t.Fatalf("concurrent copies recorded more than their exact call: %+v (%v)", landings, err)
+	}
+	request.Call++
+	_, err = client.Call(ctx, request)
+	requireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+	f.requireSuggestions(t, 1, 1)
+	f.requireDocument(t, "duplicate and mismatched-key calls leave the document intact", commandDocumentState{commandDocumentBefore, 1, 1})
+}
+
+func TestCommandDocumentPreviewRevalidatesAfterTakingRunLock(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"proposal", "review"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newCommandDocument(t)
+			documents := f.server.deps.Docs.(contentWriteRecorder).Service
+			ctx := testwait.Context(t)
+			change := f.suggestChange(t)
+			var request agentwire.CallRequest
+			var client agentwire.Client
+			var plan goingplan.Plan
+			var path string
+			if stage == "proposal" {
+				created := dispatchRequest(t, f.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: commandDocumentWords}, "")
+				requireCommandStatus(t, "start the document run", created, http.StatusCreated)
+				id := decodeBody[struct{ ID string }](t, created).ID
+				path = commandBarRuns + "/" + id
+				client, request = e4Lease(t, f.server, id)
+				request.Proposal = &agentwire.PlanProposal{Summary: commandDocumentWords, Changes: []agentwire.PlanChange{change}}
+			} else {
+				path, client = f.propose(t, commandDocumentWords, change)
+				plan = f.readPlan(t, path)
+			}
+			resume := f.holdSpellingPlace(t, ctx)
+			defer resume()
+			type result struct {
+				answer agentwire.CallAnswer
+				err    error
+				review *httptest.ResponseRecorder
+			}
+			done := make(chan result, 1)
+			go func() {
+				if stage == "review" {
+					done <- result{review: f.review(t, path, plan, commandTick{Row: 0, Tick: true})}
+					return
+				}
+				answer, err := client.Call(ctx, request)
+				done <- result{answer: answer, err: err}
+			}()
+			testwait.Until(t, "the prepared preview to wait for its spelling place", func() (int, bool) {
+				waiting := documents.SpellPlacesWaitingForTest()
+				return waiting, waiting == 1
+			})
+			releaseRun := holdLock(t, f.db, `select 1 from going_runs where id = $1::uuid for no key update`, strings.TrimPrefix(path, commandBarRuns+"/"))
+			defer releaseRun()
+			resume()
+			awaitLockWaiters(t, f.db, 1)
+			editPath := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+			edited := dispatchRequest(t, f.bob, http.MethodPost, editPath, map[string]any{
+				"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Harbour access notice."}},
+			}, "")
+			requireCommandStatus(t, "change the document after its preview but before the run lock", edited, http.StatusOK)
+			bobEdit := decodeBody[editArtifactResponse](t, edited)
+			releaseRun()
+			got := testwait.Receive(t, "the request to recompute after the token changed", done)
+			if stage == "review" {
+				requireCommandStatus(t, "refresh rather than approve the stale document", got.review, http.StatusOK)
+			} else if got.err != nil || got.answer.Status != http.StatusOK {
+				t.Fatalf("proposal after a single document change: HTTP %d %s (%v)", got.answer.Status, got.answer.Body, got.err)
+			}
+			current := f.readPlan(t, path)
+			var base goingDocumentBase
+			if current.State != agentwire.StateWaiting || len(current.Rows) != 1 ||
+				json.Unmarshal(current.Rows[0].Before, &base) != nil || base.Version != 2 || base.Token != bobEdit.Token {
+				t.Fatalf("the saved plan reused the stale preview: %+v", current)
+			}
+			f.requireSuggestions(t, 0, 0)
+			f.requireDocument(t, "only Bob's actual edit is stored", commandDocumentState{
+				strings.Replace(commandDocumentBefore, "Harbour access.", "Harbour access notice.", 1), 2, 2,
+			})
 		})
 	}
 }

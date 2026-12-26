@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,6 +61,15 @@ type syncedPeer struct {
 	mu       sync.Mutex
 	conn     *docstest.Peer
 	socketID string
+	scope    string
+}
+
+// A page whose creatable version is the release before's (pmdoctest.MarkdownAnswersSchemaCreatable)
+// is writable on a fleet of this build alone and beside that release (registerTwoBuilds), as a page
+// creating nothing past that release's version is in a roll (docs' schemaFleet.admits); a page of
+// this build creates past it, and is read-only beside it.
+func browserPageQuery() string {
+	return "schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) + "&schema_creatable=" + strconv.Itoa(pmdoctest.MarkdownAnswersSchemaCreatable)
 }
 
 func connectBrowserPeer(t *testing.T, documentService *docs.Service, artifactID string) *syncedPeer {
@@ -81,13 +91,15 @@ func (p *syncedPeer) connect(t *testing.T) {
 	headers := p.headers.Clone()
 	headers.Set(socketHeader, socketID)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
-	conn := docstest.Dial(t, p.wsURL+"?schema_version="+version, headers, p.artifactID, p.doc)
-	if _, err := conn.AwaitAuthentication(t, version); err != nil {
+	conn := docstest.Dial(t, p.wsURL+"?"+browserPageQuery(), headers, p.artifactID, p.doc)
+	scope, err := conn.AwaitAuthentication(t, version)
+	if err != nil {
 		t.Fatalf("authenticate browser peer: %v", err)
 	}
 	p.mu.Lock()
 	p.conn = conn
 	p.socketID = socketID
+	p.scope = scope
 	p.mu.Unlock()
 	p.barrier(t)
 }
@@ -168,7 +180,11 @@ func (p *syncedPeer) close() {
 
 func (p *syncedPeer) edit(t *testing.T, change func(*pmdoc.Node) error) {
 	t.Helper()
-	p.transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+	p.transact(t, treeChange(change))
+}
+
+func treeChange(change func(*pmdoc.Node) error) func(*crdt.Transaction, *crdt.YXmlFragment) error {
+	return func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		tree, err := pmdoc.ReadInTransaction(txn, fragment)
 		if err != nil {
 			return err
@@ -177,10 +193,24 @@ func (p *syncedPeer) edit(t *testing.T, change func(*pmdoc.Node) error) {
 			return err
 		}
 		return pmdoc.Update(txn, fragment, tree)
-	})
+	}
 }
 
 func (p *syncedPeer) transact(t *testing.T, change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
+	t.Helper()
+	p.mu.Lock()
+	scope := p.scope
+	p.mu.Unlock()
+	// A room that admitted the peer read-only drops the update, and a test waiting for it would wait
+	// until the test binary's deadline, so the edit fails at once with the room's answer; a test of
+	// that drop sends through send.
+	if scope != "read-write" {
+		t.Fatalf("browser peer edit: the room admitted the peer's page (%s) with scope %q, so it takes no edit", browserPageQuery(), scope)
+	}
+	p.send(t, change)
+}
+
+func (p *syncedPeer) send(t *testing.T, change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
 	t.Helper()
 	fragment := p.doc.GetXmlFragment("prosemirror")
 	var changeErr error
@@ -197,14 +227,19 @@ func (p *syncedPeer) transact(t *testing.T, change func(*crdt.Transaction, *crdt
 
 func (p *syncedPeer) appendParagraph(t *testing.T, text string) {
 	t.Helper()
+	p.edit(t, paragraphAppended(t, text))
+}
+
+func paragraphAppended(t *testing.T, text string) func(*pmdoc.Node) error {
+	t.Helper()
 	typed, err := pmdoc.Parse(text)
 	if err != nil {
 		t.Fatalf("parse browser paragraph: %v", err)
 	}
-	p.edit(t, func(tree *pmdoc.Node) error {
+	return func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, typed.Children...)
 		return nil
-	})
+	}
 }
 
 func (p *syncedPeer) appendToFirstParagraph(t *testing.T, text string) {
@@ -219,7 +254,7 @@ func (p *syncedPeer) appendToFirstParagraph(t *testing.T, text string) {
 	})
 }
 
-func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, find, with string) {
+func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, find, with string) *syncedPeer {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
 	testcleanup.Add(t, peer.close)
@@ -230,6 +265,25 @@ func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, arti
 		return nil
 	})
 	peer.barrier(t)
+	return peer
+}
+
+// The release before stored the peer's tree as it stands, where this build stores its nearest
+// spelling (pmdoc.Spell), which reads back: the bytes a document of that release still holds are
+// the release before's.
+func (p *syncedPeer) requireRefusedAsTheReleaseBeforeWritesIt(t *testing.T, reason string) {
+	t.Helper()
+	tree, err := pmdoc.Read(p.doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read the browser peer's tree: %v", err)
+	}
+	base, err := pmdoc.LossyAsBaseBytes(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pmdoc.ParseForWrite(base, nil); err == nil || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("the browser's text as the release before writes it, %q, returned %v, want its refusal for %q", base, err, reason)
+	}
 }
 
 func replaceInTextRun(node *pmdoc.Node, find, with string) bool {

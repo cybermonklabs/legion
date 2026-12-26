@@ -1,0 +1,3 @@
+[^n]: note
+
+    <details>

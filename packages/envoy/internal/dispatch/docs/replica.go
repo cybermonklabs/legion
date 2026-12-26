@@ -107,11 +107,13 @@ type renderPathCounts struct {
 	noteRendered       atomic.Uint64
 	noteIncremental    atomic.Uint64
 	noteUntouched      atomic.Uint64
+	noteUnkept         atomic.Uint64
 	beforeFromRoom     atomic.Uint64
 	beforeFromWrite    atomic.Uint64
 	beforeRendered     atomic.Uint64
 	residentReadBuilds atomic.Uint64
 	residentReadJoins  atomic.Uint64
+	readSpellings      atomic.Uint64
 	blockPathWalks     atomic.Uint64
 }
 
@@ -314,6 +316,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			changed[block], inFragment = struct{}{}, true
 		}
 	}
+	r.adoptReadSpelling()
 	if inFragment {
 		r.sizeHolds.noteCommit(view, fragment)
 		r.moveGeneration()
@@ -338,17 +341,22 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		note.asks, note.verdict = r.asks, verdictInsideSchema
 		return note
 	case before != nil && len(note.touched) <= maxTouchedBlocks:
-		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
+		if spliced, readsBack := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
-			r.take(note, before, spliced)
+			if readsBack {
+				r.take(note, before, spliced)
+			} else {
+				r.unkept(note, before, spliced.markdown)
+			}
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
 	}
+	reread := r.scratch.reread
 	if stale {
-		blocks = r.childBlocks(view, fragment)
+		blocks, reread = r.childBlocks(view, fragment), nil
 	}
-	r.renderWhole(view, fragment, blocks, note, before)
+	r.renderWhole(view, fragment, blocks, reread, note, before)
 	r.finish(blocks, fragmentChanged || stale, inFragment)
 	return note
 }
@@ -357,8 +365,21 @@ func (r *roomRendering) moveGeneration() {
 	cache := &r.resident
 	cache.mu.Lock()
 	cache.generation++
-	cache.entry, cache.rendering, cache.flight = nil, nil, nil
+	cache.entry, cache.rendering, cache.flight, cache.spelled = nil, nil, nil, nil
 	cache.mu.Unlock()
+}
+
+func (r *roomRendering) adoptReadSpelling() {
+	if r.rendering != nil {
+		return
+	}
+	cache := &r.resident
+	cache.mu.Lock()
+	spelled := cache.spelled
+	cache.mu.Unlock()
+	if spelled != nil {
+		r.rendering = spelled
+	}
 }
 
 func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fragmentChanged bool, note *commitNote) (blocks []roomBlock, stale bool) {
@@ -580,10 +601,18 @@ func (r *roomRendering) take(note *commitNote, before, rendering *layoutRenderin
 	r.verdict.Store(int32(verdictInsideSchema))
 }
 
-func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering) *layoutRendering {
+func (r *roomRendering) unkept(note *commitNote, before *layoutRendering, markdown string) {
+	r.paths.noteUnkept.Add(1)
+	note.contentChanged = before == nil || before.markdown != markdown
+	note.asks, note.verdict = r.asks, verdictInsideSchema
+	r.rendering = nil
+	r.verdict.Store(int32(verdictInsideSchema))
+}
+
+func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering) (*layoutRendering, bool) {
 	for _, block := range blocks {
 		if _, element := block.node.(*crdt.YXmlElement); !element {
-			return nil
+			return nil, false
 		}
 	}
 	read := func(index int) (*pmdoc.Node, error) {
@@ -592,23 +621,36 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 		}
 		return r.readBlock(view, blocks, index)
 	}
-	markdown, offsets, layout, ok := before.layout.Splice(before.markdown, before.offsets, r.scratch.runs, read)
+	markdown, offsets, layout, ok, readsBack := before.layout.SpliceUnsearched(before.markdown, before.offsets, r.scratch.runs, read)
 	if !ok {
-		return nil
+		return nil, false
 	}
-	return layoutRenderingWith(markdown, offsets, layout)
+	return layoutRenderingWith(markdown, offsets, layout), readsBack
 }
 
-func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering) {
+func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, reread []int, note *commitNote, before *layoutRendering) {
 	r.paths.noteRendered.Add(1)
 	tree, err := pmdoc.ReadInView(view, fragment)
-	var rendering *layoutRendering
-	if err != nil {
-		err = documentSchemaError(err)
-	} else {
-		rendering, err = layoutRenderingOf(tree)
+	var valid pmdoc.ValidDocument
+	if err == nil {
+		valid, err = pmdoc.ValidateReadDocument(tree)
+	}
+	reading := make(map[int]bool, len(reread))
+	if err == nil && blocksAlign(tree, blocks) {
+		for _, index := range reread {
+			reading[index] = true
+		}
+	}
+	var markdown string
+	var offsets []pmdoc.BlockOffset
+	var layout *pmdoc.Layout
+	readsBack := false
+	if err == nil {
+		markdown, offsets, layout, readsBack, err = valid.RenderUnsearchedReading(func(index int) bool { return reading[index] })
+		countDocumentRender(markdown)
 	}
 	if err != nil {
+		err = documentSchemaError(err)
 		switch {
 		case errors.Is(err, ErrDocOutsideSchema):
 			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", r.room, "error", LoggedError(err))
@@ -624,7 +666,32 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		return
 	}
 	r.asks = asksOfTree(view, blocks, tree)
-	r.take(note, before, rendering)
+	if !readsBack || holdsUnreadCandidate(tree, reading) {
+		r.unkept(note, before, markdown)
+		return
+	}
+	r.take(note, before, layoutRenderingWith(markdown, offsets, layout))
+}
+
+func holdsUnreadCandidate(tree *pmdoc.Node, reading map[int]bool) bool {
+	for index, block := range tree.Children {
+		if !reading[index] && pmdoc.HoldsCandidate(block) {
+			return true
+		}
+	}
+	return false
+}
+
+func blocksAlign(tree *pmdoc.Node, blocks []roomBlock) bool {
+	if tree == nil || len(tree.Children) != len(blocks) {
+		return false
+	}
+	for _, block := range blocks {
+		if _, element := block.node.(*crdt.YXmlElement); !element {
+			return false
+		}
+	}
+	return true
 }
 
 func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[string]struct{} {
@@ -777,7 +844,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	verdict := verdictUnknown
 	switch {
-	case loaded != nil:
+	case loaded != nil, renderErr == nil && tree != nil:
 		verdict = verdictInsideSchema
 	case renderErr != nil:
 		verdict = verdictOf(renderErr)
@@ -786,7 +853,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 	live.View(func(view *crdt.ApplyView) {
 		blocks := appendChildBlocks(nil, view, fragment)
 		rendering.blocks = blocks
-		if loaded != nil {
+		if verdict == verdictInsideSchema {
 			rendering.asks = asksOfTree(view, blocks, tree)
 		}
 	})

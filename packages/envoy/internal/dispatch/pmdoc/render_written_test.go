@@ -178,6 +178,12 @@ func writtenRealSizeDoc(t *testing.T, size int) *Node {
 		t.Fatalf("parse the corpus repeated to %d bytes: %v", size, err)
 	}
 	addWrittenBranches(doc)
+	// The old pipeline builds its nodes anew (StripAnchorMarks), which start at their first choice as
+	// no parse's nodes do: the comparison is of asWritten, not of the rungs a parse records.
+	Walk(doc, func(node *Node) bool {
+		node.source = sourceRungs{}
+		return true
+	})
 	if err := doc.Validate(); err != nil {
 		t.Fatalf("the corpus repeated to %d bytes with anchors: %v", size, err)
 	}
@@ -385,6 +391,9 @@ func TestRenderAndReadBackLeaveTheirInputUntouched(t *testing.T) {
 	}
 }
 
+// writtenMarks filters a bare URL's link out of the marks it writes (withoutMark) in a copy of its
+// own: visibleMarks gives the node's marks themselves where they stand in writing order already,
+// and the node's marks stay as they are.
 func TestWrittenMarksDoesNotAliasABareURLsMarks(t *testing.T) {
 	t.Parallel()
 	const url = "https://example.com"
@@ -397,4 +406,80 @@ func TestWrittenMarksDoesNotAliasABareURLsMarks(t *testing.T) {
 	if !reflect.DeepEqual(node.Marks, want) {
 		t.Fatalf("writtenMarks left the node's marks %v, want %v", node.Marks, want)
 	}
+}
+
+// spelledMarks filters a bare email's link out of the marks it writes (withoutMark) in a copy of
+// its own, as writtenMarks does a bare URL's.
+func TestSpelledMarksDoesNotAliasABareEmailsMarks(t *testing.T) {
+	t.Parallel()
+	const address = "ada@example.com"
+	node := &Node{Type: "text", Text: address, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(emailHref(address))}}}, {Type: "strong"}}}
+	want := slices.Clone(node.Marks)
+	spelled := spelledMarks(node, false, spelledAs{wwwBare: true, bareEmails: true})
+	if len(spelled) != 1 || spelled[0].Type != "strong" {
+		t.Fatalf("spelledMarks = %v, want the bare email's link left out", spelled)
+	}
+	if !reflect.DeepEqual(node.Marks, want) {
+		t.Fatalf("spelledMarks left the node's marks %v, want %v", node.Marks, want)
+	}
+}
+
+// visibleMarks gives every arrangement of up to four marks - of each rendered type, a second link
+// and an anchor among them - in the writing order oracleVisibleMarks defines, and leaves the
+// marks it is given as they are.
+func TestVisibleMarksGivesEveryArrangementInWritingOrder(t *testing.T) {
+	t.Parallel()
+	pool := []Mark{
+		{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.test")}}},
+		{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://b.test")}}},
+		{Type: "strong"}, {Type: "emphasis"}, {Type: "strike_through"}, {Type: "inlineCode"},
+		{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}},
+	}
+	arrangements := 0
+	var arrange func(marks []Mark, used []bool)
+	arrange = func(marks []Mark, used []bool) {
+		arrangements++
+		given := slices.Clone(marks)
+		if got, want := visibleMarks(marks), oracleVisibleMarks(given); !reflect.DeepEqual(got, want) {
+			t.Fatalf("visibleMarks(%v) = %v, want %v", given, got, want)
+		}
+		if !reflect.DeepEqual(marks, given) {
+			t.Fatalf("visibleMarks left the marks it was given %v, want %v", marks, given)
+		}
+		if len(marks) == 4 {
+			return
+		}
+		for index, mark := range pool {
+			if !used[index] {
+				used[index] = true
+				arrange(append(slices.Clip(marks), mark), used)
+				used[index] = false
+			}
+		}
+	}
+	arrange(nil, make([]bool, len(pool)))
+	if arrangements != 1100 {
+		t.Fatalf("read %d arrangements, want 1100", arrangements)
+	}
+}
+
+// oracleVisibleMarks is the writing order of marks: their rendered marks (renderedMarks) in a copy,
+// sorted (sortMarks), with each then swapped with every later mark of a lower rank
+// (renderMarkRank).
+func oracleVisibleMarks(marks []Mark) []Mark {
+	var out []Mark
+	for _, mark := range marks {
+		if renderedMarkTypes[mark.Type] {
+			out = append(out, mark)
+		}
+	}
+	sortMarks(out)
+	for i := range out {
+		for j := i + 1; j < len(out); j++ {
+			if renderMarkRank(out[j].Type) < renderMarkRank(out[i].Type) {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out
 }

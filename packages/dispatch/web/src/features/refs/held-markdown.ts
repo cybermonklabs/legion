@@ -17,7 +17,7 @@ export function releaseHeldImages(root: HTMLElement): void {
 }
 
 function portalUnderHold(reference: ReferenceAnchor): boolean {
-  return !reference.wordsKept && reference.marked.length > 0;
+  return reference.holdsPicture || (!reference.wordsKept && reference.marked.length > 0);
 }
 
 export function useHeldMarkdown(

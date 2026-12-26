@@ -23,46 +23,67 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		body []byte
 		plan *goingplan.Plan
 	)
-	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
-		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil {
-			return 0, refused
-		}
-		login := model.CanonicalLogin(caller.actor.ID)
-		run, err := goingrun.Read(ctx, tx, request.Run, login)
-		if err != nil {
-			return 0, err
-		}
-		backend, err := a.s.goingPlanBackend(ctx, tx, caller.actor)
-		if err != nil {
-			return 0, err
-		}
-		var inserted bool
-		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
-			return goingplan.Build(ctx, run, *request.Proposal, backend)
-		})
-		if err != nil {
-			return 0, err
-		}
-		if inserted {
-			return plan.Number, nil
-		}
-		return 0, nil
-	}, func(tx pgx.Tx) error {
-		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
+	prepare := func(ctx context.Context, previews goingDocumentPreviews) error {
+		pool := a.s.deps.Store.Pool
+		caller, refused := a.authorizeCallOn(ctx, pool, request, false)
 		if refused != nil {
 			return refused
 		}
-		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
+		run, err := goingrun.Read(ctx, pool, request.Run, model.CanonicalLogin(caller.actor.ID))
 		if err != nil {
 			return err
 		}
-		if err := reader.release(ctx, plan); err != nil {
+		backend, err := a.s.goingPlanBackend(ctx, pool, caller.actor)
+		if err != nil {
 			return err
 		}
-		body, err = json.Marshal(goingPlanCallAnswer(plan))
+		backend.previews = previews
+		_, err = goingplan.Build(ctx, run, *request.Proposal, backend)
 		return err
-	})
+	}
+	err := withGoingDocumentPreviews(ctx, prepare, func(ctx context.Context, previews goingDocumentPreviews) error {
+		return goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+			caller, refused := a.authorizeCallOn(ctx, tx, request, true)
+			if refused != nil {
+				return 0, refused
+			}
+			login := model.CanonicalLogin(caller.actor.ID)
+			run, err := goingrun.Read(ctx, tx, request.Run, login)
+			if err != nil {
+				return 0, err
+			}
+			backend, err := a.s.goingPlanBackend(ctx, tx, caller.actor)
+			if err != nil {
+				return 0, err
+			}
+			backend.previews, backend.previewOnly = previews, true
+			var inserted bool
+			plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
+				return goingplan.Build(ctx, run, *request.Proposal, backend)
+			})
+			if err != nil {
+				return 0, err
+			}
+			if inserted {
+				return plan.Number, nil
+			}
+			return 0, nil
+		}, func(tx pgx.Tx) error {
+			caller, refused := a.authorizeCallOn(ctx, tx, request, true)
+			if refused != nil {
+				return refused
+			}
+			reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
+			if err != nil {
+				return err
+			}
+			if err := reader.release(ctx, plan); err != nil {
+				return err
+			}
+			body, err = json.Marshal(goingPlanCallAnswer(plan))
+			return err
+		})
+	}, goingplan.Refusal{Reason: "the document changed while preparing the plan; propose it again"})
 	if err != nil {
 		var refused *agentwire.Error
 		var invalid goingplan.Refusal

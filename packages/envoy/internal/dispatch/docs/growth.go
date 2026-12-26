@@ -15,6 +15,7 @@ type growth struct {
 	margin        *marginWatch
 	anchors       anchorWatch
 	serverState   func() bool
+	boundRefused  func(refusal error) error
 }
 
 func refuseGrowth(g growth) error {
@@ -30,11 +31,23 @@ func refuseGrowth(g growth) error {
 	}
 	if !g.unchanged && !g.serverState() {
 		if err := weighRendering(g.before, g.after); err != nil {
-			return err
+			if g.boundRefused == nil {
+				return err
+			}
+			return g.boundRefused(err)
 		}
 	}
 	return nil
 }
+
+type formRetry struct {
+	refusal error
+	next    liveForm
+}
+
+func (r *formRetry) Error() string { return r.refusal.Error() }
+
+func (r *formRetry) Unwrap() error { return r.refusal }
 
 func weighRendering(before, after string) error {
 	return weigh(renderingOf(before), renderingOf(after))

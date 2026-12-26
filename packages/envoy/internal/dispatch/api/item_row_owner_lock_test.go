@@ -48,25 +48,25 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
 		file:     "internal/dispatch/api/comment_create.go",
-		function: "writeComment",
+		function: "writeCommentInTry",
 		ready:    readyCommentCreate,
 	},
 	{
 		name:     "the comment edit route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "editCommentAs",
+		function: "editCommentInTry",
 		ready:    readyCommentEdit,
 	},
 	{
 		name:     "the comment resolve route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "commentActionAs",
+		function: "commentActionInTry",
 		ready:    readyCommentResolve,
 	},
 	{
 		name:     "the comment reopen route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "reopenCommentAs",
+		function: "reopenCommentInTry",
 		ready:    readyCommentReopen,
 	},
 	{
@@ -84,7 +84,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask create route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "openAsk",
+		function: "openAskInTry",
 		ready:    readyAskCreate,
 	},
 	{
@@ -138,7 +138,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the anchor-block backfill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
-		function: "backfillAnchorBlock",
+		function: "backfillAnchorBlockInTry",
 		ready:    readyAnchorBlockBackfill,
 	},
 }

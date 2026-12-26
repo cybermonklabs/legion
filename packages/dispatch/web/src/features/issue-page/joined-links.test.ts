@@ -1,11 +1,14 @@
 import { beforeAll, expect, test } from "bun:test";
+import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildEngine } from "../refs/markdown-serializer";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { selectionMarkdown } from "../threads/selection-markdown";
 import { joinSplitLinks } from "./joined-links";
 
 beforeAll(async () => {
@@ -197,3 +200,57 @@ test("a link whose pieces differ only in their tabindex is one anchor", () => {
   expect(anchors[0]?.textContent).toBe("the HTTP rule");
   expect(anchors[0]?.querySelector("strong")?.textContent, "the anchor lost its mark").toBe("HTTP");
 });
+
+for (const { name, first, second } of [
+  {
+    name: "artifact",
+    first: "dispatch://CORE-1/artifact/a-png@v1",
+    second: "dispatch://CORE-1/artifact/b-png@v1",
+  },
+  {
+    name: "web",
+    first: "https://images.example/a.png",
+    second: "https://images.example/b.png",
+  },
+]) {
+  test(`adjacent whole ${name} picture links retain separate ownership when text links join`, async () => {
+    const proof = await createHeadlessProof();
+    const engine = buildEngine(proof);
+    const markdown = `[![A](${first} "a")](https://u.test "L")[![B](${second} "b")](https://u.test "L")`;
+    const parsed = proof.parseMarkdown(markdown);
+    const body = document.createElement("div");
+    body.className = "dispatch-markdown";
+    body.append(engine.serializer.serializeFragment(parsed.content, { document }));
+    document.body.append(body);
+    try {
+      joinSplitLinks(body);
+      const anchors = body.querySelectorAll("a");
+      expect(anchors).toHaveLength(2);
+      for (const anchor of anchors) {
+        expect(anchor.childNodes).toHaveLength(1);
+        expect(anchor).toHaveAttribute("href", "https://u.test");
+        expect(anchor).toHaveAttribute("title", "L");
+      }
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      const quoted = proof.parseMarkdown(selectionMarkdown(range, body).join("\n\n"));
+      expect(quoted.firstChild?.childCount).toBe(2);
+      expect(quoted.firstChild?.child(0).attrs).toEqual({
+        alt: "A",
+        link: "https://u.test",
+        linkTitle: "L",
+        src: first,
+        title: "a",
+      });
+      expect(quoted.firstChild?.child(1).attrs).toEqual({
+        alt: "B",
+        link: "https://u.test",
+        linkTitle: "L",
+        src: second,
+        title: "b",
+      });
+    } finally {
+      body.remove();
+    }
+  });
+}

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# to the working tree. The in-repo corpus (testdata/corpus/*.md, testdata/corpus-display/*.md and
+# testdata/diffcorpus/*.md, inputs the differential alone reads) is always read; each --corpus adds
+# a JSONL file of {"id", "md"} lines, or every *.jsonl in a directory, ids prefixed with the file's
+# name. It prints the counts and exits non-zero when
 set -euo pipefail
 
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -74,7 +78,7 @@ mkdir -p "$out"
 
 corpus=$out/corpus.jsonl
 : > "$corpus"
-for directory in corpus corpus-display; do
+for directory in corpus corpus-display diffcorpus; do
   for file in "$pmdoc/testdata/$directory"/*.md; do
     jq -Rsc --arg id "$directory:$(basename "$file" .md)" '{id: $id, md: .}' "$file" >> "$corpus"
   done

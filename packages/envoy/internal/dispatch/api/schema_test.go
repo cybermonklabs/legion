@@ -62,9 +62,19 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if served.Version != pmdoc.BuiltSchemaVersion() {
 		t.Fatalf("schema = version %d, want %d, this build's", served.Version, pmdoc.BuiltSchemaVersion())
 	}
+	const linkedImages = 24
+	imageAt := slices.IndexFunc(served.Nodes, func(node pmdoc.BlockSchemaNode) bool { return node.Name == "image" })
+	if imageAt < 0 {
+		t.Fatal("the served schema declares no image node")
+	}
+	if image := served.Nodes[imageAt]; image.Since > 1 || image.CreatableSince > 1 ||
+		image.AttributeVersions["link"] != (pmdoc.BlockElementVersions{Since: linkedImages, CreatableSince: linkedImages}) ||
+		image.AttributeVersions["linkTitle"] != (pmdoc.BlockElementVersions{Since: linkedImages, CreatableSince: linkedImages}) || len(image.AttributeVersions) != 2 {
+		t.Fatalf("image node = %+v, want it read from version 1 with link and linkTitle read and created from version %d", image, linkedImages)
+	}
 	wantNames := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading", "plan_role", "component", "conclusion"}
-	if served.Version != 23 || !slices.Equal(names, wantNames) {
-		t.Fatalf("schema = version %d, types %v; want version 23 and types %v", served.Version, names, wantNames)
+	if served.Version != 24 || !slices.Equal(names, wantNames) {
+		t.Fatalf("schema = version %d, types %v; want version 24 and types %v", served.Version, names, wantNames)
 	}
 	for _, row := range []struct {
 		block, name string
@@ -77,8 +87,8 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	} {
 		typ := served.Types[slices.Index(names, row.block)]
 		attr, declared := typ.Attributes.Lookup(row.name)
-		if !declared || attr.Kind != row.kind || !slices.Equal(attr.Choices, row.choices) || attr.Since != 23 || attr.CreatableSince != 24 {
-			t.Errorf("%s.%s = %+v; want %s %v, readable from 23 and creatable from 24", row.block, row.name, attr, row.kind, row.choices)
+		if !declared || attr.Kind != row.kind || !slices.Equal(attr.Choices, row.choices) || attr.Since != 23 || attr.CreatableSince != 25 {
+			t.Errorf("%s.%s = %+v; want %s %v, readable from 23 and creatable from 25", row.block, row.name, attr, row.kind, row.choices)
 		}
 	}
 	types := map[string][]storeAttributeRead{}

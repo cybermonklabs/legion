@@ -37,15 +37,25 @@ type skillScenariosFileRoundTrip interface {
 	postFileRoundTrip(w http.ResponseWriter, r *http.Request)
 }
 
+// SkillScenariosRoundTrip is the status, the headers and the body route, one of Dispatch's two
+// round trips named by its method and pattern, answers body with: its own handler
+// (postMarkdownRoundTrip, postFileRoundTrip) given body as a JSON request whose caller the keyed
+// layer resolved (keyedWrites, resolvedCallerKey), as every write route's is before its handler
+// runs, so the handler decodes body within its route's limit, makes each refusal its route makes
+// of the text, and answers what the store would hold. Its server's document service answers the
+// seed's and the replacement's renderings (skillScenariosRenderings). A zero status means the
+// route has no handler in this commit; the program then asks the router's fallback. Its error
+// names an unknown route.
 func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byte, error) {
 	var handler http.HandlerFunc
+	trips := &server{deps: Deps{Docs: skillScenariosRenderings{}}}
 	switch route {
 	case "POST /api/v1/markdown/round-trip":
-		if trip, ok := any(&server{}).(skillScenariosMarkdownRoundTrip); ok {
+		if trip, ok := any(trips).(skillScenariosMarkdownRoundTrip); ok {
 			handler = trip.postMarkdownRoundTrip
 		}
 	case "POST /api/v1/markdown/file-round-trip":
-		if trip, ok := any(&server{}).(skillScenariosFileRoundTrip); ok {
+		if trip, ok := any(trips).(skillScenariosFileRoundTrip); ok {
 			handler = trip.postFileRoundTrip
 		}
 	default:
@@ -61,6 +71,23 @@ func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byt
 	answer := httptest.NewRecorder()
 	handler(answer, request)
 	return answer.Code, answer.Header(), answer.Body.Bytes(), nil
+}
+
+// skillScenariosRenderings is the document service of a round trip's server: its SeedRendering and
+// ReplacementRendering are the docs glue's form's (docs.SkillScenariosSeed and
+// docs.SkillScenariosReplacement), which a commit whose round trip reads them through its server's
+// document service calls, and a commit that calls the docs package's functions itself does not.
+// Every other method is the nil docs.API's, which a round trip does not call.
+type skillScenariosRenderings struct {
+	docs.API
+}
+
+func (skillScenariosRenderings) SeedRendering(_ context.Context, markdown string) (string, error) {
+	return docs.SkillScenariosSeed(markdown)
+}
+
+func (skillScenariosRenderings) ReplacementRendering(_ context.Context, markdown string) (string, error) {
+	return docs.SkillScenariosReplacement(markdown)
 }
 
 func SkillScenariosEditInput(body []byte) ([]model.EditOp, *model.EditPrecondition, bool, error) {

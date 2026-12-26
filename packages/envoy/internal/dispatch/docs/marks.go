@@ -82,7 +82,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
-	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), _ pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(current, doc)
 		if err != nil {
@@ -279,31 +279,20 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 
 func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
 		}
-		tree := valid.Node()
-		range_, _, ok := pmdoc.FindMark(tree, string(MarkSuggestion), id)
-		if !ok {
-			return ErrAnchorOrphaned
-		}
-		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
-		if !ok {
-			return fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
-		}
-		kind, err = suggestionKind(attrs, id)
-		if err != nil {
+		var next *pmdoc.Node
+		var refused func(error) error
+		var splice bool
+		if kind, splice, next, refused, err = suggestedTree(s.searchesOf(ctx), valid, id, replaceWith, accept); err != nil {
 			return err
 		}
-		if !accept && kind != "replace" && ctx.Value(replaceSuggestionOnlyKey{}) == true {
-			return ErrSuggestionNoLongerReplacement
-		}
-
-		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
+		tree := valid.Node()
 		if !splice {
 			var unmarkErr error
 			transact(func(txn *crdt.Transaction) {
@@ -320,11 +309,20 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if err != nil {
 				return err
 			}
-			written := editBatch{tree: next, operations: 1}
+			spelling, err := s.spellWrite(ctx, artifactID, form, pathSuggestion, next)
+			if err != nil {
+				return err
+			}
+			if spelling.Tree != next {
+				if valid, err = pmdoc.ValidateDocument(spelling.Tree, "Update"); err != nil {
+					return err
+				}
+			}
+			written := editBatch{tree: spelling.Tree, operations: 1}
 			return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, written.writes, func() error {
 				var updateErr error
 				transact(func(txn *crdt.Transaction) {
-					updateErr = pmdoc.UpdateDocument(txn, fragment, valid, tree)
+					updateErr = form.UpdateDocument(txn, fragment, valid, tree)
 				})
 				if refused != nil && errors.Is(updateErr, pmdoc.ErrSchema) {
 					return refused(updateErr)
@@ -332,29 +330,49 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 				return updateErr
 			})
 		}
-		if !accept {
-			next, err := rejectedInsert(tree, id)
-			if err != nil {
-				return err
-			}
-			return write(next, nil)
-		}
-
-		with := pmdoc.LineFeeds(replaceWith)
-		next, err := acceptedSuggestionTree(valid, range_, id, with)
-		if err != nil {
-			return err
-		}
-		return write(next, func(refusal error) error {
-			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
-			)}
-		})
+		return write(next, refused)
 	})
 	if err != nil {
 		return "", err
 	}
 	return kind, nil
+}
+
+func suggestedTree(w writeSearches, valid pmdoc.ValidDocument, id, replaceWith string, accept bool) (kind string, splice bool, next *pmdoc.Node, refused func(error) error, err error) {
+	tree := valid.Node()
+	range_, _, ok := pmdoc.FindMark(tree, string(MarkSuggestion), id)
+	if !ok {
+		return "", false, nil, nil, ErrAnchorOrphaned
+	}
+	attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
+	if !ok {
+		return "", false, nil, nil, fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
+	}
+	if kind, err = suggestionKind(attrs, id); err != nil {
+		return "", false, nil, nil, err
+	}
+	if !accept && kind != "replace" && w.ctx.Value(replaceSuggestionOnlyKey{}) == true {
+		return kind, false, nil, nil, ErrSuggestionNoLongerReplacement
+	}
+	splice = (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
+	if !splice {
+		return kind, false, nil, nil, nil
+	}
+	if !accept {
+		next, err = rejectedInsert(tree, id)
+		return kind, true, next, nil, err
+	}
+
+	with := pmdoc.LineFeeds(replaceWith)
+	next, err = acceptedSuggestionTree(w, valid, range_, id, with)
+	if err != nil {
+		return kind, true, nil, nil, err
+	}
+	return kind, true, next, func(refusal error) error {
+		return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
+			"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
+		)}
+	}, nil
 }
 
 func refuseBrokenAsks(before, after *pmdoc.Node) error {

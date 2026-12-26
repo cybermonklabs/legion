@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The block schema lets a node entry give its attributes versions of their own
+  (`attribute_versions`, a map from an attribute's name to its `since` and `creatable_since`), as
+  an enum attribute's choices carry `choice_versions`.
+  A reader that knows no such field reads every other field as before.
+  Version 24 reads and creates the image's `link` and `linkTitle`.
+  The image node stays at version 1.
+  `plan_role`, `check`'s `ci_repo` and `branches`, and `plan_task`'s `issue` and `size` remain
+  creatable from version 19.
+  The help of `dispatch issue`, `dispatch doc-edit` and `dispatch artifact` says that Dispatch
+  refuses to introduce a `plan_task`'s `pull_request`, `attests` and `workspace` before block
+  schema 25.
+time: 2026-12-18T18:00:00Z
+custom:
+  Issue: node-attribute-versions

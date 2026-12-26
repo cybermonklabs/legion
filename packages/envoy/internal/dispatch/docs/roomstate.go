@@ -45,6 +45,7 @@ type roomState struct {
 	departed          map[string]time.Time
 	durableAppends    atomic.Int64
 	roomGeneration    uint64
+	supersede         uint64
 	liveWriter        *liveWrite
 	settleDeferred    bool
 	settleWarming     bool

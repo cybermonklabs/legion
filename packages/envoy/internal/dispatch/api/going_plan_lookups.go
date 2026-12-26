@@ -22,13 +22,15 @@ import (
 )
 
 type planBackend struct {
-	server     *server
-	q          queryer
-	viewer     model.Viewer
-	visibility []byte
-	writer     issueWriter
-	lookups    goingplan.Lookups
-	issues     map[string]model.Issue
+	server      *server
+	q           queryer
+	viewer      model.Viewer
+	visibility  []byte
+	writer      issueWriter
+	lookups     goingplan.Lookups
+	issues      map[string]model.Issue
+	previews    goingDocumentPreviews
+	previewOnly bool
 }
 
 func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -264,6 +266,42 @@ type goingDocumentBase struct {
 	Version int    `json:"version"`
 }
 
+type goingDocumentPreviewKey struct {
+	tool, arguments string
+}
+
+type goingDocumentPreview struct {
+	artifact, before, after, token string
+}
+
+type goingDocumentPreviews map[goingDocumentPreviewKey]goingDocumentPreview
+
+var errGoingDocumentPreviewNeeded = errors.New("the document preview must be prepared before locking the run")
+
+func withGoingDocumentPreviews(ctx context.Context, prepare func(context.Context, goingDocumentPreviews) error, write func(context.Context, goingDocumentPreviews) error, changed error) error {
+	if err := write(ctx, nil); !errors.Is(err, errGoingDocumentPreviewNeeded) {
+		return err
+	}
+	mismatches := 0
+	for range resolutionAttempts {
+		previews := make(goingDocumentPreviews)
+		if err := prepare(ctx, previews); err != nil {
+			return err
+		}
+		err := write(ctx, previews)
+		switch {
+		case errors.Is(err, errStaleResolution):
+			mismatches++
+		case !errors.Is(err, errGoingDocumentPreviewNeeded):
+			return err
+		}
+	}
+	if mismatches < resolutionAttempts {
+		return errGoingDocumentPreviewNeeded
+	}
+	return changed
+}
+
 func (b *planBackend) observeDocument(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
 	var shown goingplan.Observation
 	var args struct {
@@ -295,7 +333,9 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	descriptor := "Edit " + artifact.Name + " directly"
 	if change.Tool == "dispatch_suggest" {
 		descriptor, summary = "Suggest an edit of "+artifact.Name, args.Body
-		before, after, base.Token, err = b.server.deps.Docs.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
+		if !b.previewOnly {
+			before, after, base.Token, err = b.server.deps.Docs.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
+		}
 	} else {
 		if args.Precondition == nil {
 			return shown, goingplan.Refusal{Reason: "a direct document edit needs a precondition"}
@@ -303,7 +343,32 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 		if err := replaceFieldsRefusal(args.Ops, change.Arguments); err != nil {
 			return shown, goingPlanPermission(err)
 		}
-		before, after, base.Token, err = b.server.deps.Docs.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
+		if !b.previewOnly {
+			before, after, base.Token, err = b.server.deps.Docs.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
+		}
+	}
+	key := goingDocumentPreviewKey{tool: change.Tool, arguments: string(change.Arguments)}
+	if b.previewOnly {
+		if b.previews == nil {
+			return shown, errGoingDocumentPreviewNeeded
+		}
+		preview, found := b.previews[key]
+		if !found {
+			return shown, errGoingDocumentPreviewNeeded
+		}
+		if artifact.ID != preview.artifact {
+			return shown, errStaleResolution
+		}
+		current, tokenErr := b.server.deps.Docs.DocumentToken(ctx, artifact.ID)
+		if tokenErr != nil {
+			return shown, tokenErr
+		}
+		if current != preview.token {
+			return shown, errStaleResolution
+		}
+		before, after, base.Token = preview.before, preview.after, preview.token
+	} else if err == nil && b.previews != nil {
+		b.previews[key] = goingDocumentPreview{artifact: artifact.ID, before: before, after: after, token: base.Token}
 	}
 	if err != nil {
 		if docs.IsProposalRefusal(err) {

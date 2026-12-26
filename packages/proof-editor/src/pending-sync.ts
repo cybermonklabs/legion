@@ -23,6 +23,7 @@ import {
   type RowWriter,
   sameBytes,
 } from "./pending-rows";
+import { FRAGMENT_NAME } from "./roots";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
 declare global {
@@ -120,6 +121,58 @@ const CARRIED = Symbol("recovery kept in memory");
 
 function keyText(key: PendingKey): string {
   return `${key[1]}:${key[2]}`;
+}
+
+const IMAGE_LINK_ATTRIBUTES = ["link", "linkTitle"] as const;
+
+function holdsValue(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== "";
+}
+
+/**
+ * It asks for the tree by its name, which defines it on the document it is called on, so it is
+ * only ever called on a scratch copy (`scratchOf`).
+ */
+function linkedImages(scratch: Y.Doc): Map<Y.XmlElement, string[]> {
+  const linked = new Map<Y.XmlElement, string[]>();
+  const walk = (parent: Y.XmlFragment | Y.XmlElement) => {
+    for (const child of parent.toArray()) {
+      if (!(child instanceof Y.XmlElement)) {
+        continue;
+      }
+      if (child.nodeName === "image") {
+        const held = IMAGE_LINK_ATTRIBUTES.filter((name) => holdsValue(child.getAttribute(name)));
+        if (held.length > 0) {
+          linked.set(child, held);
+        }
+      }
+      walk(child);
+    }
+  };
+  walk(scratch.getXmlFragment(FRAGMENT_NAME));
+  return linked;
+}
+
+/**
+ * An editor built before the image's link attributes, Milkdown's stock image, builds an image
+ * without either, and y-prosemirror (1.3.7, `updateYFragment`) removes from an element each
+ * attribute its node lacks, so a row such an editor saved while its socket was writable - in the
+ * seconds before the admission's re-check closes it - writes a linked image back without those
+ * keys. This build's editor never removes them: its image node always holds both, `""` where it
+ * has none, so a picture it puts in a linked picture's place, which y-prosemirror writes onto the
+ * same element (it matches two `image` elements by name), sets `link: ""` whatever the picture's
+ * `src`. A deleted type's item is read through yjs 13.6.32's `_item`.
+ */
+function removesALink(linked: Map<Y.XmlElement, string[]>): boolean {
+  for (const [image, held] of linked) {
+    if (image._item?.deleted) {
+      continue;
+    }
+    if (held.some((name) => image.getAttribute(name) === undefined)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isEditorRepair(origin: unknown, transaction: Y.Transaction): boolean {
@@ -815,6 +868,8 @@ export function startPendingSync({
             send(row.update);
           }
         }
+        // A later row of the same client continues a refused row's clock, so on the copy without
+        // it that row parks and is refused too.
         let scratch = scratchOf(doc);
         let ordinary = 0;
         let applied = 0;
@@ -828,7 +883,8 @@ export function startPendingSync({
             scratch = scratchOf(doc);
           }
           ordinary += 1;
-          if (addsParking(scratch, row.update)) {
+          const linked = linkedImages(scratch);
+          if (addsParking(scratch, row.update) || removesALink(linked)) {
             parked.push(row.key);
             scratch = scratchOf(doc);
             continue;

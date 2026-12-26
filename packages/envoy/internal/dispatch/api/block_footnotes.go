@@ -262,7 +262,7 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 }
 
 func nestedBlocks(markdown string, tree *pmdoc.Node) [][2]int {
-	rendering, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	rendering, offsets, err := pmdoc.RenderUnsearched(tree)
 	if err != nil || rendering != markdown {
 		return nil
 	}

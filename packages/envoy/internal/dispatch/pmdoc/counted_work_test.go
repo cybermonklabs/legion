@@ -135,6 +135,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength":                   heavyBodyParseShapes,
 	"TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength":           heavyBodyWriteShapes,
 	"TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly":                          nestedDirectiveShapes,
+	"TestSpellIsLinearInTheNodesOfOneBlock":                                              spellNodeShapes,
 	"TestRenderWritesATextUnderManyMarksInNLogNWork":                                     manyMarksShapes,
 }
 

@@ -3,6 +3,9 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 workspace_sources(name = "tree")
 
+# gazelle:build_tags spellguard
+# gazelle:build_tags spellingjob
+
 go_library(
     name = "docs",
     srcs = [
@@ -81,6 +84,7 @@ go_library(
         "pending_authors.go",
         "persistence.go",
         "read_cache.go",
+        "read_spelling.go",
         "rebuild.go",
         "reference_excerpts.go",
         "refs_forms.go",
@@ -109,12 +113,23 @@ go_library(
         "settlement_ask_facts.go",
         "settlement_read.go",
         "settlement_retirement.go",
+        "settlement_spelling.go",
         "settlement_version.go",
         "shadow.go",
         "socket_admission.go",
         "socket_caller.go",
         "socket_end.go",
+        "spell_carry.go",
+        "spell_events.go",
+        "spell_guard_off.go",
+        "spell_guard_on.go",
+        "spell_lines.go",
+        "spell_places.go",
+        "spell_prelock.go",
+        "spell_run.go",
+        "spell_searches.go",
         "stored_head.go",
+        "stored_seeds.go",
         "storedorder.go",
         "task_progress.go",
         "testhooks.go",
@@ -160,6 +175,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
@@ -193,6 +209,35 @@ _PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
 # keep
 _CONDITIONAL_PLACEMENT_REBUILD = ["TestAConditionalInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
+
+# keep
+_SPELLING_NORACE_TESTS = [
+    "TestASettlementRepairIsCheckedOnTheUpdateItApplies",
+    "TestASettlementRepairThatTakesTheRoomToTheCapIsApplied",
+    "TestASettlementRepairThatTakesTheRoomOneStructPastTheCapIsSkipped",
+    "TestASettlementRepairAfterADeleteOnlyPeerUpdateAtTheCapIsSkipped",
+    "TestASettlementRepairOfARoomWhoseEncodingPassesTheCapIsSkipped",
+    "TestASettlementRepairBesideAParkedPeerUpdateNearTheCapIsSkipped",
+    "TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt",
+    "TestAnEditOfLinkedImagesNearTheDecodeCapIsTakenWhereTheBaseTakesIt",
+    "TestAnEditBelowTheDecodeCapKeepsThisBuildsForm",
+    "TestTheRenderersWritersRoundTripOnEveryWritePath",
+    "TestTheRenderersWritersRoundTripTheShrinkRuleAtTheByteBound",
+    "TestTheRenderersWritersRoundTripANamedVersionOfATitleAtTheByteBound",
+    "TestTheRenderersWritersRoundTripASnapshotOfATitleAtTheByteBound",
+    "TestTheRenderersWritersRoundTripTheShortestSpellingsAtTheByteBound",
+    "TestTheRenderersWritersRoundTripTheRulesLossesAtTheByteBound",
+    "TestTheRenderersWritersRoundTripAnInsertPastTheCapWithNoRoomOpen",
+    "TestTheRenderersWritersRoundTripAnInsertPastTheCapWithARoomOpen",
+    "TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithNoRoomOpen",
+    "TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithARoomOpen",
+    "TestTheRenderersWritersRoundTripAnHTMLFallbackThenASnapshotAtTheCap",
+    "TestTheRenderersWritersRoundTripAnHTMLFallbackThenANamedVersionAtTheCap",
+    "TestTheRenderersWritersRoundTripATitleOnlyFallbackPastTheCap",
+    "TestTheRenderersWritersRoundTripASettlementAtTheCap",
+    "TestTheRenderersWritersRoundTripASettlementAtTheCapPastTheByteBound",
+    "TestTheRenderersWritersRoundTripAnEditPastTheCapAsWritten",
+]
 
 # keep
 _RENDER_STORMS = [
@@ -293,6 +338,11 @@ go_test(
         "copied_asks_test.go",
         "copy_lock_order_test.go",
         "corpus_rooms_test.go",
+        "crafted_holds_spellingjob_test.go",
+        "crafted_places_spellingjob_test.go",
+        "crafted_races_spellingjob_test.go",
+        "crafted_respell_spellingjob_test.go",
+        "crafted_writes_spellingjob_test.go",
         "created_document_event_test.go",
         "created_document_settlement_test.go",
         "decided_wording_test.go",
@@ -320,6 +370,7 @@ go_test(
         "document_copy_test.go",
         "dropped_refusal_test.go",
         "dropped_update_answer_test.go",
+        "edit_decode_cap_test.go",
         "edit_notice_spread_test.go",
         "edit_notices_loop_test.go",
         "edit_notices_test.go",
@@ -354,6 +405,8 @@ go_test(
         "graph_previous_release_unseen_test.go",
         "graph_previous_release_version_test.go",
         "growth_test.go",
+        "guard_off_spellingjob_test.go",
+        "guard_on_spellingjob_test.go",
         "guarded_cut_receipt_test.go",
         "guarded_markers_test.go",
         "history_fold_test.go",
@@ -362,6 +415,7 @@ go_test(
         "insert_line_number_test.go",
         "interleaved_peers_test.go",
         "issue_open_test.go",
+        "job_rows_spellingjob_test.go",
         "kept_editor_credit_test.go",
         "keystroke_fixture_bench_test.go",
         "late_unload_test.go",
@@ -386,6 +440,7 @@ go_test(
         "marks_test.go",
         "markup_with_inside_span_test.go",
         "mutation_test.go",
+        "near_cap_history_test.go",
         "newer_content_test.go",
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
@@ -393,6 +448,7 @@ go_test(
         "offset_blocks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",
+        "owner_lock_holds_test.go",
         "page_drop_test.go",
         "page_update_check_bench_test.go",
         "page_update_check_collected_test.go",
@@ -419,6 +475,7 @@ go_test(
         "read_cache_test.go",
         "read_head_double_apply_test.go",
         "read_head_test.go",
+        "read_rule_test.go",
         "rebuild_test.go",
         "receipt_test.go",
         "recorded_mark_refs_test.go",
@@ -443,6 +500,8 @@ go_test(
         "render_formatting_test.go",
         "render_reuse_test.go",
         "render_storm_test.go",
+        "renderer_callers_crafted_test.go",
+        "renderer_callers_test.go",
         "replace_marked_span_test.go",
         "replace_span_matrix_test.go",
         "require_document_test.go",
@@ -477,9 +536,13 @@ go_test(
         "room_sync_lanes_test.go",
         "room_sync_test.go",
         "roomstate_lifecycle_test.go",
+        "round_trip_test.go",
+        "row_groups_guard_test.go",
+        "row_groups_test.go",
         "schema_admission_test.go",
         "schema_repair_test.go",
         "schema_switch_socket_test.go",
+        "search_fixtures_test.go",
         "served_origins_test.go",
         "service_leak_test.go",
         "service_shutdown_test.go",
@@ -489,8 +552,11 @@ go_test(
         "settlement_credit_test.go",
         "settlement_lock_steps_test.go",
         "settlement_read_invariant_test.go",
+        "settlement_read_watch_test.go",
         "settlement_render_once_test.go",
         "settlement_repair_test.go",
+        "settlement_spelling_test.go",
+        "settlement_supersede_test.go",
         "settlement_tree_read_bench_test.go",
         "settlement_tree_read_lock_test.go",
         "settlement_tree_read_test.go",
@@ -503,11 +569,18 @@ go_test(
         "socket_end_awareness_test.go",
         "socket_end_test.go",
         "socket_record_test.go",
+        "spell_byte_bound_test.go",
+        "spell_hold_bound_test.go",
+        "spell_lines_test.go",
+        "spell_once_test.go",
+        "spell_run_test.go",
+        "spell_settlement_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
         "store_before_delivery_test.go",
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
+        "stored_seeds_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
         "stored_update_credit_test.go",
@@ -555,7 +628,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SPELLING_NORACE_TESTS + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
@@ -592,6 +665,7 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
@@ -621,7 +695,9 @@ go_test(
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testcleanup",
@@ -630,6 +706,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
+        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -727,6 +804,460 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairIsCheckedOnTheUpdateItApplies"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_to_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairThatTakesTheRoomToTheCapIsApplied"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_one_past_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairThatTakesTheRoomOneStructPastTheCapIsSkipped"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_delete_only_peer_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairAfterADeleteOnlyPeerUpdateAtTheCapIsSkipped"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_room_past_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairOfARoomWhoseEncodingPassesTheCapIsSkipped"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_settlement_repair_parked_peer_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestASettlementRepairBesideAParkedPeerUpdateNearTheCapIsSkipped"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_pictures_near_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_linked_images_near_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnEditOfLinkedImagesNearTheDecodeCapIsTakenWhereTheBaseTakesIt"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_below_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnEditBelowTheDecodeCapKeepsThisBuildsForm"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripOnEveryWritePath"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_shrink_rule_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripTheShrinkRuleAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_named_version_title_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripANamedVersionOfATitleAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_snapshot_title_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripASnapshotOfATitleAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_shortest_spellings_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripTheShortestSpellingsAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_rules_losses_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripTheRulesLossesAtTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:2"],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_insert_past_the_cap_closed_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnInsertPastTheCapWithNoRoomOpen"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_insert_past_the_cap_open_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnInsertPastTheCapWithARoomOpen"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_bound_insert_past_the_cap_closed_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithNoRoomOpen"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_bound_insert_past_the_cap_open_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnInsertAtTheByteBoundPastTheCapWithARoomOpen"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_html_fallback_snapshot_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnHTMLFallbackThenASnapshotAtTheCap"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_html_fallback_named_version_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnHTMLFallbackThenANamedVersionAtTheCap"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_title_fallback_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripATitleOnlyFallbackPastTheCap"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_settlement_at_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripASettlementAtTheCap"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_settlement_past_the_bound_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripASettlementAtTheCapPastTheByteBound"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "docs_round_trip_edit_past_the_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRenderersWritersRoundTripAnEditPastTheCapAsWritten"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:1024",
+    ],
 )
 
 # keep

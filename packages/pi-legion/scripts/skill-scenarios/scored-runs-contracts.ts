@@ -187,6 +187,7 @@ export const parserGlue = z.enum(PARSER_GLUE_FORMS);
 export type ParserGlue = z.infer<typeof parserGlue>;
 const PARSER_DOCS_GLUE_FORMS = [
   "SeedRendering and ReplacementRendering",
+  "SeedRendering and ReplacementRendering of the service",
   "SeedText's and ReplaceText's steps",
 ] as const;
 export const parserDocsGlue = z.enum(PARSER_DOCS_GLUE_FORMS);

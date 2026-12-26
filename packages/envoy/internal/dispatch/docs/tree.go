@@ -188,12 +188,12 @@ func wrapUnlessTooLarge(err error, context string) error {
 	return fmt.Errorf("%s: %w", context, err)
 }
 
-func parseInput(markdown string) (*pmdoc.Node, error) {
-	return parseReplacing(nil, markdown)
+func (w writeSearches) parseInput(markdown string) (*pmdoc.Node, error) {
+	return w.parseReplacing(nil, markdown)
 }
 
-func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
-	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
+func (w writeSearches) parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	return uploadedInput(w.memo().ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
 
 func opensDocument(tree *pmdoc.Node, position int) bool {
@@ -207,13 +207,13 @@ func opensDocument(tree *pmdoc.Node, position int) bool {
 	return ok && len(at.Ancestors) == 1
 }
 
-func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
-	tree, _, err := parseWrittenReplacing(live, markdown)
+func (w writeSearches) parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
+	tree, _, err := w.parseWrittenReplacing(live, markdown)
 	return tree, err
 }
 
-func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	parsed, read, err := pmdoc.ParseWritten(markdown, live)
+func (w writeSearches) parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+	parsed, read, err := w.parseWritten(markdown, live)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
 		return nil, pmdoc.WrittenReadBack{}, err
@@ -259,10 +259,10 @@ func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
 }
 
 func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
-	return encodeDocumentTreeHolding(tree, nil, nil)
+	return encodeDocumentTreeHolding(pmdoc.Form{}, tree, nil, nil)
 }
 
-func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
+func encodeDocumentTreeHolding(form pmdoc.Form, tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
@@ -270,7 +270,7 @@ func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([
 		for _, key := range slices.Sorted(maps.Keys(margin)) {
 			marks.Set(transaction, key, margin[key])
 		}
-		return pmdoc.UpdateHolding(transaction, fragment, tree, held)
+		return form.UpdateHolding(transaction, fragment, tree, held)
 	}); err != nil {
 		return nil, err
 	}
@@ -312,11 +312,11 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 	return tree, nil
 }
 
-func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
-	return rewriteLiveWith(doc, origin, edit, pmdoc.Update)
+func rewriteLive(doc *crdt.Doc, origin any, form pmdoc.Form, spell func(*pmdoc.Node) (*pmdoc.Node, error), edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+	return rewriteLiveWith(doc, origin, form, spell, edit, pmdoc.Form.Update)
 }
 
-func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool, write func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
+func rewriteLiveWith(doc *crdt.Doc, origin any, form pmdoc.Form, spell func(*pmdoc.Node) (*pmdoc.Node, error), edit func(live *pmdoc.Node) bool, write func(pmdoc.Form, *crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := doc.TransactE(func(transaction *crdt.Transaction) error {
@@ -327,7 +327,13 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool
 		if !edit(live) {
 			return nil
 		}
-		return write(transaction, fragment, live)
+		live = form.Tree(live)
+		if spell != nil {
+			if live, readErr = spell(live); readErr != nil {
+				return readErr
+			}
+		}
+		return write(form, transaction, fragment, live)
 	}, origin)
 	if err != nil {
 		return nil, err
@@ -335,31 +341,8 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool
 	return live, nil
 }
 
-func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
-	return pmdoc.UpdateHolding(transaction, fragment, tree, tree)
-}
-
-func renderTree(tree *pmdoc.Node) (string, error) {
-	markdown, _, err := renderTreeWithOffsets(tree)
-	return markdown, err
-}
-
-func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	countDocumentRender(markdown)
-	if err != nil {
-		return "", nil, renderTreeError(err)
-	}
-	return markdown, offsets, nil
-}
-
-func renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	countDocumentRender(markdown)
-	if err != nil {
-		return "", nil, nil, renderTreeError(err)
-	}
-	return markdown, offsets, layout, nil
+func writeJudged(form pmdoc.Form, transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
+	return form.UpdateHolding(transaction, fragment, tree, tree)
 }
 
 func renderTreeError(err error) error {
@@ -369,54 +352,33 @@ func renderTreeError(err error) error {
 	return err
 }
 
-func documentMarkdown(tree *pmdoc.Node) (string, error) {
-	markdown, _, err := documentMarkdownWithOffsets(tree)
-	return markdown, err
-}
-
-func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+func renderUnsearched(tree *pmdoc.Node) (string, error) {
+	markdown, _, err := pmdoc.RenderUnsearched(tree)
 	countDocumentRender(markdown)
-	return markdown, offsets, documentSchemaError(err)
-}
-
-func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
-}
-
-func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
-	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
 	if err != nil {
-		return nil, err
+		return "", renderTreeError(err)
+	}
+	return markdown, nil
+}
+
+func unsearchedRendering(tree *pmdoc.Node) (*layoutRendering, error) {
+	valid, err := pmdoc.ValidateReadDocument(tree)
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return unsearchedValidRendering(valid)
+}
+
+func unsearchedValidRendering(valid pmdoc.ValidDocument) (*layoutRendering, error) {
+	markdown, offsets, layout, readsBack, err := valid.RenderUnsearchedReading(everyBlock)
+	countDocumentRender(markdown)
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	if !readsBack {
+		return nil, nil
 	}
 	return layoutRenderingWith(markdown, offsets, layout), nil
-}
-
-func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := tree.RenderWithLayout()
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
-}
-
-func documentMarkdownValid(tree pmdoc.ValidDocument) (string, error) {
-	markdown, _, err := documentMarkdownValidWithOffsets(tree)
-	return markdown, err
-}
-
-func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := tree.RenderWithBlockOffsets()
-	countDocumentRender(markdown)
-	return markdown, offsets, documentSchemaError(err)
-}
-
-func renderDocument(doc *crdt.Doc) (string, error) {
-	tree, err := treeOf(doc)
-	if err != nil {
-		return "", err
-	}
-	return documentMarkdown(tree)
 }
 
 func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
@@ -435,7 +397,9 @@ func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return documentMarkdown(tree)
+	markdown, _, err := pmdoc.RenderUnsearched(tree)
+	countDocumentRender(markdown)
+	return markdown, documentSchemaError(err)
 }
 
 func newDocumentCopy(options ...crdt.DocOption) *crdt.Doc {

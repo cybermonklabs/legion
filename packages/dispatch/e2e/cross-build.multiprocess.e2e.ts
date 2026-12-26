@@ -207,6 +207,18 @@ function pageNumbers(
   return { creatable: schemaCreatable(manifest), version: manifest.version };
 }
 
+/** Whether a build's server holds read-only a page that sends no `schema_creatable`: a build
+ *  whose manifest gives a node's attributes versions of their own (`attribute_versions`, the
+ *  image's link and link title, from manifest version 24 on), which carries that rule
+ *  (`docs.schemaPageOf`). An earlier build counts such a page as creating up to 1. A readable
+ *  element stays in every later manifest, so every build after the first that carries the rule
+ *  declares the field too. */
+function refusesAPageWithoutCreatable(process: DispatchProcess): boolean {
+  return (manifestOf(process).nodes ?? []).some(
+    (node) => Object.keys(node.attribute_versions ?? {}).length > 0
+  );
+}
+
 async function liveFleet(): Promise<{ minVersion: number; maxCreatable: number }> {
   const read = await sql(
     `select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
@@ -219,6 +231,25 @@ async function liveFleet(): Promise<{ minVersion: number; maxCreatable: number }
   return { maxCreatable, minVersion };
 }
 
+/**
+ * Whether a page of `pageProcess` may write a document on the server of `server`, read from the
+ * registry the two servers write, so the row holds for any previous build CI picks.
+ *
+ * A server of a build with the fleet columns admits a page by the whole fleet's numbers
+ * (`schemaFleet.admits`; see "Stored documents: the document socket, and ygo's encoding"
+ * under "Two builds at once" in `docs/site/src/content/docs/dispatch/server/processes.md`):
+ * the page's R is at most every live process's V and at most the highest live R, and its V is at
+ * least the highest live R (the document holds a heading and a paragraph, whose `since` is 1).
+ * A previous build that registers numbers equal to this tree's leaves every page of either
+ * build writable on either server.
+ *
+ * With no previous build - both processes run this tree - the fleet is two processes of one
+ * build, and a page of that build is writable on either.
+ *
+ * A page that carries no manifest sends no `schema_creatable`: a server that holds such a page
+ * read-only (`refusesAPageWithoutCreatable`) admits it read-only whatever the fleet, and an
+ * earlier one counts it as creating up to 1 (`pageNumbers`).
+ */
 async function pageWritable(
   pageProcess: DispatchProcess,
   server: DispatchProcess
@@ -228,6 +259,9 @@ async function pageWritable(
   }
   const page = pageNumbers(pageProcess, server);
   const fleet = await liveFleet();
+  if (!pageCarriesManifest(pageProcess) && refusesAPageWithoutCreatable(server)) {
+    return false;
+  }
   return (
     page.creatable <= Math.min(fleet.minVersion, fleet.maxCreatable) &&
     page.version >= fleet.maxCreatable

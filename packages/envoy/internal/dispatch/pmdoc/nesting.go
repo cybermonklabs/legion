@@ -85,6 +85,25 @@ func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (r
 	return refusal, found
 }
 
+// imageNesting is goldmark's link parser measuring every image it makes. Goldmark checks the label
+// of each link it closes for a link inside it by recursing through the label's nodes
+// (containsLink, parser/link.go:218-231 at v1.8.6), and an image closed inside that label already
+// holds its marks nested, so that walk takes a frame per level of them while goldmark parses,
+// before parseSource checks either bound. An image whose marks nest past maxInlineNesting has its
+// children dropped as soon as it is made, so no later walk enters them, and its measure refuses its
+// textblock (inlineNesting).
+//
+// It also pairs the delimiter runs of each label that forms a link or an image
+// (delimiterList.pairLabel), where goldmark's parser pairs its own list, which pmdoc's runs never
+// join (processLinkLabel). It keeps on the delimiter list the bottoms goldmark's parser keeps, how
+// many runs were pushed when each label opened: one opened at every `[` and `![` that opens a label
+// (delimiterList.openLabel), closed at every `]` that finds a label open (delimiterList.closeLabel),
+// on every path the parser takes from there (parser/link.go:124-215). A textblock gets a delimiter
+// list here only once a label opens in it. The label's runs are paired once its nodes are the
+// link's children, as goldmark pairs them just before it moves them there, and before the image is
+// measured, so the measure counts its marks. Each link and image it makes with a title holds, as
+// sourceEndAttr, the offset in source where its markdown ends, which goldmark keeps nowhere
+// (titleSourceRung).
 type imageNesting struct {
 	goldmarkLinkParser
 }
@@ -95,6 +114,8 @@ type goldmarkLinkParser interface {
 }
 
 var imageNestingKey = parser.NewContextKey()
+
+var sourceEndAttr = []byte("pmdoc-source-end")
 
 func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
 	if line, _ := block.PeekLine(); line[0] != ']' {
@@ -108,13 +129,22 @@ func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Cont
 	delimiters, _ := pc.Get(delimitersKey).(*delimiterList)
 	bottom, open := delimiters.closeLabel()
 	node := p.goldmarkLinkParser.Parse(parent, block, pc)
-	switch node.(type) {
+	var title []byte
+	switch link := node.(type) {
 	case nil:
 		mergeTrailingText(parent)
-	case *ast.Link, *ast.Image:
-		if open {
-			delimiters.pairLabel(bottom)
-		}
+		return node
+	case *ast.Link:
+		title = link.Title
+	case *ast.Image:
+		title = link.Title
+	}
+	if open {
+		delimiters.pairLabel(bottom)
+	}
+	if len(title) > 0 {
+		_, at := block.Position()
+		node.SetAttribute(sourceEndAttr, at.Start)
 	}
 	image, ok := node.(*ast.Image)
 	if !ok {

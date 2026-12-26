@@ -298,11 +298,11 @@ var (
 	// attribute to an empty list or one with an invalid entry: a literal Git branch name or
 	// <owner>/<repo>:<branch> with a valid GitHub owner and repository name, the repository's
 	// name not ending in .git in any letter case, entries separated by whitespace. The error names
-	// the block and, if present, the invalid name. This build creates branches, so a write may add
-	// or change it in any document. A build at version 18
-	// reads branches and creates none: there a write that adds branches to a document that does
-	// not already hold it is refused earlier as INVALID_MARKDOWN (an element that build cannot
-	// create yet). A markdown round trip without new_document is judged as a replacement over a
+	// the block and, if present, the invalid name. This build creates branches, as every build from
+	// block schema version 19 does, so a write may add or change it in any document. A build at
+	// version 18 reads branches and creates none: there a write that adds branches to a document
+	// that does not already hold it is refused earlier as INVALID_MARKDOWN (an element that build
+	// cannot create yet). A markdown round trip without new_document is judged as a replacement over a
 	// document that already holds what the text holds.
 	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
 	// InvalidCICheck names the block and the first rule its ci_check or ci_repo breaks

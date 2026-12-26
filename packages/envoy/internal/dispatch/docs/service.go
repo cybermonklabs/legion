@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -133,6 +134,8 @@ type Service struct {
 	identity                    identity.Identity
 	origins                     text.Origins
 	formGate                    atomic.Pointer[FormGate]
+	places                      *spellPlaces
+	spellEvents                 atomic.Pointer[metrics.Counter]
 	settle                      time.Duration
 	resumePeriod                time.Duration
 	markWait                    time.Duration
@@ -157,6 +160,7 @@ type Service struct {
 	quiescing                   atomic.Bool
 	afterSettleWarm             func(room string)
 	afterSettleLock             func(room string)
+	afterSettleTransaction      func(room string)
 	beforeAwarenessWatch        func(room string, aw *awareness.Awareness)
 	beforeAwarenessRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
 	beforeAwarenessAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
@@ -175,9 +179,14 @@ type Service struct {
 	afterSettleAuthorsTake      func(room string)
 	afterSettleRead             func(room string)
 	afterSettleTreeRead         func(room string, read *pmdoc.Node)
+	afterSettleReadBeforeLock   func(room string)
+	beforeSpellingTry           func(try int, run *spellRun)
 	beforeSettleVersionRender   func(room string, read *pmdoc.Node, reused bool)
 	afterSettleReconcile        func(room string)
 	afterSettleVersionRead      func(room string)
+	afterSettleRepairCounted    func(room string)
+	afterSettleRepairChecked    func(room string)
+	spellingRepairs             struct{ rounds, counts atomic.Uint64 }
 	afterSettleVersionWrite     func(room string) error
 	afterBlockIndexWrite        func(artifactID string) error
 	afterExcerptRead            func(artifactID string)
@@ -624,6 +633,7 @@ func New(deps Deps) *Service {
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
+		places:            newSpellPlaces(spellPlaceCapacity(), holdBound, time.Now),
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 	}
@@ -982,7 +992,7 @@ func (s *Service) Quiesce(ctx context.Context) error {
 		room := key.(string)
 		state := value.(*roomState)
 		state.mu.Lock()
-		state.roomGeneration = s.nextRoomGeneration()
+		s.supersedeLocked(state)
 		s.stopSettleTimer(state.settle)
 		state.settleFailures = 0
 		state.lastActor = nil
@@ -1171,6 +1181,7 @@ func (s *Service) rearmSettle(room string) {
 		return
 	}
 	s.scheduleSettleLocked(room, state)
+	state.supersede = state.roomGeneration
 }
 
 func (s *Service) settleAfter(artifactID string, delay time.Duration) {
@@ -1191,6 +1202,11 @@ func (s *Service) settlementWokeUp(room string) {
 
 func (s *Service) nextRoomGeneration() uint64 {
 	return s.roomGenerations.Add(1)
+}
+
+func (s *Service) supersedeLocked(state *roomState) {
+	state.roomGeneration = s.nextRoomGeneration()
+	state.supersede = state.roomGeneration
 }
 
 func (s *Service) retrySettle(room string, generation uint64, err error) {
@@ -1233,15 +1249,20 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
+func stampBlockIDs(doc *crdt.Doc, origin any, predicted *pmdoc.Node, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
+	tree, err := rewriteLiveWith(doc, origin, pmdoc.Form{}, nil, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
 		before := askBlockOrder(live)
 		minted = pmdoc.EnsureBlockIDsCount(live)
+		if minted > 0 && predicted != nil && predicted.Equal(live) {
+			if toPredicted, _, _, ok := carriedIDs(predicted, live); ok {
+				renameBlockIDs(live, toPredicted)
+			}
+		}
 		if minted > 0 && len(before) > 0 {
 			stamped = stampedAskBlocks(before, askBlockOrder(live))
 		}
@@ -1484,7 +1505,7 @@ func (s *Service) reserveRoomCloseLocked(room string, state *roomState, live *cr
 	}
 	state.reloading = true
 	state.reservedFor = live
-	state.roomGeneration = s.nextRoomGeneration()
+	s.supersedeLocked(state)
 	state.settleFailures = 0
 	return roomCloseReservation{
 		room:           room,
@@ -1682,7 +1703,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil)
+		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err
@@ -2111,7 +2132,7 @@ type closeSnapshot struct {
 
 func (s *Service) closeRecordLocked(state *roomState, alreadyClosed bool) closeSnapshot {
 	if !alreadyClosed {
-		state.roomGeneration = s.nextRoomGeneration()
+		s.supersedeLocked(state)
 		state.settleFailures = 0
 		s.stopSettleTimer(state.settle)
 	}
@@ -2205,7 +2226,7 @@ func (s *Service) evictFailed(room string, state *roomState) error {
 func (s *Service) invalidateForEviction(room string) *roomState {
 	state := s.lockExistingState(room)
 	if state != nil {
-		state.roomGeneration = s.nextRoomGeneration()
+		s.supersedeLocked(state)
 		state.settleFailures = 0
 		s.stopSettleTimer(state.settle)
 		s.unlockState(room, state)
@@ -2259,7 +2280,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
-	state.roomGeneration = s.nextRoomGeneration()
+	s.supersedeLocked(state)
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
 	failed := s.liveInstance(room)

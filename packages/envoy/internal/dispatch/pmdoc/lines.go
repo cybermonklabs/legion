@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -53,7 +54,63 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err, _ := pc.Get(tablePaddingErrorKey).(error); err != nil {
 		return nil, err
 	}
+	if reader.options.inlineReferenceLinks {
+		if start, refused := pc.Get(longReferenceParagraphKey).(int); refused {
+			line := at.line + bytes.Count(source[:min(start, len(source))], []byte("\n"))
+			return nil, fmt.Errorf("%w: line %d opens a paragraph of more than %d lines holding link reference definitions; put a blank line between definitions and the prose after them, or write the links inline",
+				ErrSchema, line, maxReferenceLines)
+		}
+		if err := budget.chargeReferenceSpelling(root, source, at); err != nil {
+			return nil, err
+		}
+		took := removeLinkReferenceDefinitions(root)
+		if reader.tookDefinitions != nil {
+			*reader.tookDefinitions = took
+		}
+	}
+	if reader.options.decodeLanguages {
+		decodeLanguages(root)
+	}
+	if reader.options.readBlockHTML {
+		root.SetAttribute(blocksOfHTMLReadAttr, true)
+	}
 	return root, nil
+}
+
+// decodedLanguagesAttr marks the root of a parse that reads a code block's language decoded
+// (parseOptions.decodeLanguages): the conversion reads it decoded and the refusals refuse none.
+var decodedLanguagesAttr = []byte("pmdoc-decoded-languages")
+
+// decodeLanguages marks root's parse as one that reads a code block's language decoded.
+func decodeLanguages(root ast.Node) {
+	root.SetAttribute(decodedLanguagesAttr, true)
+}
+
+// languagesDecoded reports whether the parse node stands in reads a code block's language decoded
+// (decodeLanguages), which its root records.
+func languagesDecoded(node ast.Node) bool {
+	_, decoded := parseRoot(node).Attribute(decodedLanguagesAttr)
+	return decoded
+}
+
+// blocksOfHTMLReadAttr marks the root of a parse that reads a block of HTML as a paragraph holding
+// one html node (parseOptions.readBlockHTML): the conversion converts it and the refusals refuse
+// none the browser editor reads so (browserReadsBlockOfHTML).
+var blocksOfHTMLReadAttr = []byte("pmdoc-blocks-of-html-read")
+
+// blocksOfHTMLRead reports whether the parse node stands in reads a block of HTML
+// (blocksOfHTMLReadAttr), which its root records.
+func blocksOfHTMLRead(node ast.Node) bool {
+	_, read := parseRoot(node).Attribute(blocksOfHTMLReadAttr)
+	return read
+}
+
+// parseRoot is the root of the parse node stands in, where the parse records what it read.
+func parseRoot(node ast.Node) ast.Node {
+	for node.Parent() != nil {
+		node = node.Parent()
+	}
+	return node
 }
 
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
@@ -76,38 +133,16 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	if reader.written {
 		pc.Set(writtenTextKey, true)
 	}
+	// The write parse records a long paragraph of definitions it refuses (linkReferenceDefinitions).
+	if reader.options.inlineReferenceLinks {
+		pc.Set(inlineReferenceLinksKey, true)
+	}
 	pc.Set(writeBudgetKey, budget)
+	withSpelling(pc, budget.spelling)
+	if budget.tally != nil {
+		pc.Set(tallyKey, budget.tally)
+	}
 	return pc, budget.elements.countParse(pc, server)
-}
-
-const maxReferenceLines = 1_024
-
-type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
-
-func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
-	lines := node.Lines()
-	if lines.Len() <= maxReferenceLines {
-		t.ParagraphTransformer.Transform(node, reader, pc)
-		return
-	}
-	parent, next := node.Parent(), node.NextSibling()
-	rest := lines.Sliced(maxReferenceLines, lines.Len())
-	head := gmtext.NewSegments()
-	head.AppendAll(lines.Sliced(0, maxReferenceLines))
-	node.SetLines(head)
-	t.ParagraphTransformer.Transform(node, reader, pc)
-	if node.Parent() == nil {
-		node = ast.NewParagraph()
-		node.SetLines(gmtext.NewSegments())
-		if next != nil {
-			parent.InsertBefore(parent, next, node)
-		} else {
-			parent.AppendChild(parent, node)
-		}
-	}
-	kept := node.Lines()
-	kept.AppendAll(rest)
-	node.SetLines(kept)
 }
 
 var unclosedFrontmatterKey = parser.NewContextKey()
@@ -513,9 +548,23 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 	return root, nil
 }
 
+// readSource is the read parseSource holds its bounds against: source parsed with context, each
+// footnote definition back where it is written (definitionsInPlace), and the lines
+// lineRecordingParagraph recorded left on the document root. It is goldmark's tree as goldmark
+// read it, before any bound is held against it, which a reader that answers no refusal reads
+// instead of the refusal (FindDecisionCard). A spelling that makes the parse counts its bytes
+// (spellingKey), and so does the parse's record of its counts where it keeps one (tallyKey).
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
+	spellParseWork.Add(uint64(len(source)))
+	spelling, _ := context.Get(spellingKey).(*spellBudget)
+	spelling.count(len(source))
 	tab := bytes.IndexByte(source, '\t')
 	scanWork.Add(indexByteWork(len(source), tab))
+	tally := tallyOf(context)
+	if tally != nil {
+		tally.parsed += uint64(len(source))
+		tally.scan(indexByteWork(len(source), tab))
+	}
 	context.Set(tabFreeKey, tab < 0)
 	reader := &lastLineColumns{Reader: gmtext.NewReader(source)}
 	root := p.Parse(reader, parser.WithContext(context))
@@ -525,6 +574,9 @@ func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node
 	}
 	if recorded := context.Get(htmlFlowLinesKey); recorded != nil {
 		root.SetAttribute(htmlFlowLinesAttr, recorded)
+	}
+	if tally != nil {
+		root.SetAttribute(tallyAttr, tally)
 	}
 	return root
 }

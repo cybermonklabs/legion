@@ -100,3 +100,29 @@ func (s *Service) restoreDecidedWording() error {
 	}
 	return markSettlementPending()
 }
+
+// settlement is one settlement of a room; each of its tries runs in a transaction of its own and
+// commits it or rolls it back.
+type settlement struct{}
+
+func (st *settlement) try() error {
+	if err := lockProjectCopies(); err != nil {
+		return err
+	}
+	if err := markSettlementPending(); err != nil {
+		return err
+	}
+	return appendEvent()
+}
+
+// SettleAgain tries a settlement again once its first try ends: what that try took is committed or
+// rolled back before the next takes the copy lock.
+func SettleAgain() error {
+	st := &settlement{}
+	for range 2 {
+		if err := st.try(); err != nil { // allowed: a function of OwnTransactionFunctions ends what it takes
+			return err
+		}
+	}
+	return nil
+}

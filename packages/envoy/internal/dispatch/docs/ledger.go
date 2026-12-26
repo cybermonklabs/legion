@@ -73,6 +73,49 @@ type Ledger struct {
 	// kept for one release: stored-ask-state
 	liveAhead    *[]processes.Process
 	membersAhead map[string]roomMembersRead
+	losses       []stagedLoss
+	run          *spellRun
+}
+
+type stagedLoss struct {
+	artifactID, path string
+	loss             pmdoc.Loss
+}
+
+func (l *Ledger) stageLosses(artifactID, path string, losses []pmdoc.Loss) {
+	if l == nil {
+		return
+	}
+	for _, loss := range losses {
+		l.losses = append(l.losses, stagedLoss{artifactID: artifactID, path: path, loss: loss})
+	}
+}
+
+func (l *Ledger) stageVersionLosses(artifactID, path string, losses []pmdoc.Loss) {
+	if l == nil {
+		return
+	}
+	staged := len(l.losses)
+	for _, loss := range losses {
+		if !slices.ContainsFunc(l.losses[:staged], func(earlier stagedLoss) bool {
+			return earlier.artifactID == artifactID && earlier.loss.BlockID == loss.BlockID && earlier.loss.Writer == loss.Writer && earlier.loss.Shape == loss.Shape
+		}) {
+			l.losses = append(l.losses, stagedLoss{artifactID: artifactID, path: path, loss: loss})
+		}
+	}
+}
+
+func (l *Ledger) logLosses() {
+	losses := l.losses
+	l.losses = nil
+	for _, staged := range losses {
+		logLoss(l.logger(), staged.artifactID, staged.path, staged.loss)
+	}
+}
+
+func logLoss(logger *slog.Logger, artifactID, path string, loss pmdoc.Loss) {
+	logTo(logger).Warn("dispatch: a write stored a tree that no markdown spells, in its nearest spelling",
+		"artifact", artifactID, "path", path, "writer", loss.Writer, "shape", loss.Shape, "block", loss.BlockID, "cause", loss.Cause)
 }
 
 func (l *Ledger) logger() *slog.Logger {
@@ -702,13 +745,13 @@ type ledgerContextKey struct{}
 var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
 
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	ledger := &Ledger{service: s, tx: tx, writer: tx, run: spellRunFrom(ctx)}
 	return withLedger(ctx, ledger), ledger
 }
 
 // kept for one release: decisions-step
 func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx}
+	ledger := &Ledger{service: s, tx: tx, run: spellRunFrom(ctx)}
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -748,6 +791,8 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
+	l.run.logUsed(func(artifactID string) string { return ledgerIssue(l, artifactID) })
+	l.logLosses()
 	l.publish()
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
@@ -768,7 +813,12 @@ func (l *Ledger) commit(ctx context.Context) error {
 }
 
 func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	err := l.runQueue(ctx, l.commitWrites)
+	var err error
+	if l.run.missed() {
+		err = errSpellBeforeLock
+	} else {
+		err = l.runQueue(ctx, l.commitWrites)
+	}
 	if err == nil {
 		err = l.runAfterWrites(ctx)
 	}
@@ -777,6 +827,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	}
 	if err != nil {
 		_ = l.tx.Rollback(ctx)
+		l.run.transactionEnded()
 		l.Discard()
 		return err
 	}
@@ -799,6 +850,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	l.takeRoomCursors()
 	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
 		l.endRebuilds()
+		l.run.transactionEnded()
 	})
 	if err == nil && l.service.afterLiveCommit != nil {
 		for _, artifactID := range l.order {
@@ -932,6 +984,7 @@ func (l *Ledger) Discard() {
 	}
 	l.versions = nil
 	l.flushes = nil
+	l.losses = nil
 	l.readBacks = nil
 	l.wholeTexts = nil
 	l.latest = nil
@@ -1138,7 +1191,7 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 		return renderedTree{}
 	}
 	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
+		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets, losses: write.losses, base: write.base}
 	}
 	return l.seeds[artifactID].rendered
 }

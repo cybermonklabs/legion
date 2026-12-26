@@ -421,13 +421,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		size, rendered = value.(*roomLoad).takeLoaded()
 	}
 	var renderErr error
-	if rendered.tree == nil || rendered.rendering == nil {
+	if rendered.tree == nil || rendered.rendering == nil && !rendered.unread {
 		rendered.tree, renderErr = treeOf(doc)
 		if renderErr == nil {
 			if s.admissionRendered != nil {
 				s.admissionRendered(room)
 			}
-			rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
+			rendered.rendering, renderErr = unsearchedRendering(rendered.tree)
 		}
 	}
 	var askBlocks map[string]struct{}

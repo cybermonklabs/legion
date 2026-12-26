@@ -2,6 +2,7 @@ import {
   DISPLAY_HIGHLIGHT_MARK,
   DOMSerializer,
   documentFromJSON,
+  linkedImageAnchor,
   type RenderSpecWithAttrs,
   Schema,
 } from "@legion/proof-editor/display";
@@ -35,24 +36,31 @@ function pictureSerializer(schema: Schema, held = false): DOMSerializer {
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
           const spec = image(node);
-          if (held && Array.isArray(spec) && spec[0] === "img") {
-            return ["img", { ...spec[1], [HELD_IMAGE_SOURCE]: spec[1]?.src, src: null }];
-          }
-          return spec;
+          if (!held || !Array.isArray(spec)) return spec;
+          const pictureSpec = spec[0] === "a" ? spec[2] : spec;
+          if (!Array.isArray(pictureSpec) || pictureSpec[0] !== "img") return spec;
+          const heldPicture = [
+            "img",
+            { ...pictureSpec[1], [HELD_IMAGE_SOURCE]: pictureSpec[1]?.src, src: null },
+          ] as const;
+          return pictureSpec === spec ? heldPicture : ["a", spec[1], heldPicture];
         }
         const { named, route } = picture;
+        const placeholder = {
+          "data-dispatch-picture": buildDispatchReference(route),
+          "data-picture-alt": String(node.attrs.alt ?? ""),
+          "data-picture-caption": picture.caption,
+          "data-picture-title": node.attrs.title || null,
+        };
+        const anchor = linkedImageAnchor(node);
+        if (anchor !== undefined) {
+          return ["a", anchor, ["span", placeholder]];
+        }
         const href = named === undefined ? undefined : referenceHref(route);
         if (href === undefined) {
           return ["a", { href: picture.source }];
         }
-        return [
-          "a",
-          {
-            "data-dispatch-picture": buildDispatchReference(route),
-            "data-picture-caption": picture.caption,
-            href,
-          },
-        ];
+        return ["a", { ...placeholder, href }];
       },
     },
     base.marks

@@ -26,6 +26,7 @@ import (
 type admissionRendering struct {
 	tree      *pmdoc.Node
 	rendering *layoutRendering
+	unread    bool
 }
 
 type preloadedDocument struct {
@@ -365,7 +366,8 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 			s.admissionRendered(room)
 		}
 		var renderErr error
-		rendered.rendering, renderErr = layoutRenderingOf(tree)
+		rendered.rendering, renderErr = unsearchedRendering(tree)
+		rendered.unread = renderErr == nil && rendered.rendering == nil
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
 			err = renderErr
 		}

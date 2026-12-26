@@ -34,10 +34,13 @@ type liveWrite struct {
 	tree               *pmdoc.Node
 	markdown           string
 	offsets            []pmdoc.BlockOffset
+	losses             []pmdoc.Loss
+	base               bool
 	forkMarkdown       *string
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
 	readTree           *pmdoc.Node
+	seeds              *storedSeeds
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
 	actor              *model.Actor
@@ -48,8 +51,83 @@ type liveWrite struct {
 	loss               *lossCheck
 	lost               []int
 	lostVerdict        bool
+	spelled            *stagedSpelling
+	asWritten          bool
 	done               chan struct{}
 	finished           bool
+}
+
+type stagedSpelling struct {
+	written  *pmdoc.Node
+	spelling pmdoc.DocumentSpelling
+	path     string
+}
+
+func (s *stagedSpelling) changed() bool {
+	return s != nil && len(s.spelling.Losses) > 0
+}
+
+func (s *stagedSpelling) rendering() *renderedTree {
+	if s == nil || !s.spelling.Rendered {
+		return nil
+	}
+	return &renderedTree{tree: s.spelling.Tree, markdown: s.spelling.Markdown, offsets: s.spelling.Offsets, layout: s.spelling.Layout, losses: spelledLosses(s.spelling), base: heldAsBase(s.spelling)}
+}
+
+// None is an empty list: nil stands for a render of a tree as it stands, whose losses a version
+// reads again (renderedTree.versionLosses).
+func spelledLosses(spelling pmdoc.DocumentSpelling) []pmdoc.Loss {
+	if spelling.Losses == nil {
+		return []pmdoc.Loss{}
+	}
+	return spelling.Losses
+}
+
+const (
+	pathSeed             = "seed"
+	pathReplace          = "replace"
+	pathEdit             = "edit"
+	pathSuggestion       = "suggestion"
+	pathAskBlock         = "ask-block"
+	pathDecisionsStep    = "decisions-step"
+	pathRebuild          = "rebuild"
+	pathSettlementRepair = "settlement-repair"
+	pathSettlement       = "settlement"
+	pathSnapshot         = "snapshot"
+	pathNamedVersion     = "named-version"
+)
+
+func (s *Service) spellWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	if err := writeSeeds(ctx, artifactID).seed(tree); err != nil {
+		return pmdoc.DocumentSpelling{}, err
+	}
+	return s.spellParsedWrite(ctx, artifactID, form, path, tree)
+}
+
+func (s *Service) spellParsedWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	write := joinedLiveWrite(ctx, artifactID)
+	spelling, err := s.spellInRunAs(ctx, artifactID, path, form, write != nil && write.asWritten, tree)
+	var refusal *pmdoc.HeldRefusal
+	if errors.Is(err, errSpellBeforeLock) || errors.As(err, &refusal) {
+		return pmdoc.DocumentSpelling{}, err
+	}
+	if err != nil {
+		return pmdoc.DocumentSpelling{}, renderTreeError(err)
+	}
+	if spelling.Rendered {
+		countDocumentRender(spelling.Markdown)
+	}
+	if write != nil {
+		write.spelled = &stagedSpelling{written: form.Tree(tree), spelling: spelling, path: path}
+	}
+	return spelling, nil
+}
+
+func (s *Service) spellerOf(ctx context.Context, artifactID string, form pmdoc.Form, path string) func(*pmdoc.Node) (*pmdoc.Node, error) {
+	return func(tree *pmdoc.Node) (*pmdoc.Node, error) {
+		spelling, err := s.spellWrite(ctx, artifactID, form, path, tree)
+		return spelling.Tree, err
+	}
 }
 
 type forkReadMark struct {
@@ -120,7 +198,7 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 		}
 		if state.liveWriter == nil {
 			state.liveWriter = write
-			state.roomGeneration = s.nextRoomGeneration()
+			s.supersedeLocked(state)
 			state.warmed = nil
 			took := s.takeOverSettlementLocked(state)
 			state.settleDeferred = state.settleDeferred || took
@@ -358,12 +436,12 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 	if w.tree == nil || w.fork != fork {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets}, true
+	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, losses: w.losses, base: w.base}, true
 }
 
 func (w *liveWrite) releaseFork() {
 	w.fork = nil
-	w.tree, w.markdown, w.offsets, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil
+	w.tree, w.markdown, w.offsets, w.losses, w.base, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, false, nil, nil
 }
 
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
@@ -543,6 +621,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil
+	state.supersede = s.nextRoomGeneration()
 	if state.settleDeferred {
 		state.settleDeferred = false
 		s.scheduleSettleLocked(write.artifactID, state)

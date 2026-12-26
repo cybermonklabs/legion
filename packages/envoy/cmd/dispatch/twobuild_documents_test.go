@@ -97,7 +97,8 @@ func (e elementVersions) numbers() (since, creatableSince int) {
 
 type manifestElement struct {
 	elementVersions
-	Name string `json:"name"`
+	Name              string                     `json:"name"`
+	AttributeVersions map[string]elementVersions `json:"attribute_versions"`
 }
 
 type manifestAttribute struct {
@@ -141,6 +142,9 @@ func (m blockManifest) declared() map[string]elementVersions {
 	declared := map[string]elementVersions{}
 	for _, node := range m.Nodes {
 		declared["node "+node.Name] = node.elementVersions
+		for name, versions := range node.AttributeVersions {
+			declared["node "+node.Name+"."+name] = versions
+		}
 	}
 	for _, mark := range m.Marks {
 		declared["mark "+mark.Name] = mark.elementVersions
@@ -173,10 +177,11 @@ func (m blockManifest) creates(element elementVersions) bool {
 }
 
 type pageParameters struct {
-	query     url.Values
-	token     string
-	version   int
-	creatable int
+	query          url.Values
+	token          string
+	version        int
+	creatable      int
+	sendsCreatable bool
 }
 
 func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
@@ -188,7 +193,11 @@ func (m blockManifest) page(sendsCreatable bool) pageParameters {
 		creatable = m.creatable()
 		query.Set("schema_creatable", strconv.Itoa(creatable))
 	}
-	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable}
+	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable, sendsCreatable: sendsCreatable}
+}
+
+func (m blockManifest) refusesAPageWithoutCreatable() bool {
+	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool { return len(node.AttributeVersions) > 0 })
 }
 
 func pageSendsCreatable(t *testing.T, web string) bool {
@@ -280,6 +289,9 @@ func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 		if writer.page.token == strconv.Itoa(reader.manifest.Version) {
 			return writableScope
 		}
+		return readOnlyScope
+	}
+	if !writer.page.sendsCreatable && reader.manifest.refusesAPageWithoutCreatable() {
 		return readOnlyScope
 	}
 	if writer.page.creatable <= min(fleet.minVersion, fleet.maxCreatable) &&
@@ -477,6 +489,55 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	}
 }
 
+func (m blockManifest) readsLinkedImages() bool {
+	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
+		_, declared := node.AttributeVersions["link"]
+		return node.Name == "image" && declared
+	})
+}
+
+const linkedImagesCorpus = "linked-images.md"
+
+//nolint:paralleltest // it runs both builds' processes at once with no slots reserved (dispatchSlots.reserve), as only a test that runs alone may: its second start calls t.Setenv (requireRunsAlone).
+func TestTheReleaseBeforeEditsADocumentHoldingALinkedImage(t *testing.T) {
+	builds := newTwoBuilds(t)
+	builds.startPrevious(t, nil)
+	builds.startCurrent(t, nil)
+	sides := builds.documentSides(t)
+	previous, current := sides[0], sides[1]
+	project := uniqueProjectKey(t, "LIM")
+	current.process.createProject(t, project, "Linked images across two builds")
+	const (
+		linked   = `[![x](i.png "t")](https://u.com "lt")`
+		unlinked = `![x](i.png "t")`
+		markdown = "# Linked images\n\nBefore " + linked + " after.\n\nA plain ![y](j.png) picture.\n"
+	)
+	asTheImageAlone := func(text string) string { return strings.ReplaceAll(text, linked, unlinked) }
+	_, artifactID := createDocument(t, current.process, project, "A linked image", markdown)
+	first := current.process.documentText(t, artifactID)
+	if !strings.Contains(first, linked) {
+		t.Fatalf("the %s stored %q as %q, which does not hold the linked image %q", current.name, markdown, first, linked)
+	}
+	keepsTheLink := previous.manifest.readsLinkedImages()
+
+	read := previous.process.documentText(t, artifactID)
+	if (keepsTheLink && read != first) || asTheImageAlone(read) != asTheImageAlone(first) {
+		t.Errorf("the %s reads the document as\n%q\nwant the %s's\n%q (the linked image may read as the image alone: %t)",
+			previous.name, read, current.name, first, !keepsTheLink)
+	}
+	paragraph := "Appended on the " + previous.name + "."
+	appendParagraph(t, previous.process, artifactID, paragraph)
+	waitForSettled(t, builds, artifactID)
+
+	got, want := current.process.documentText(t, artifactID), withParagraph(first, paragraph)
+	if (keepsTheLink && got != want) || asTheImageAlone(got) != asTheImageAlone(want) {
+		t.Errorf("after the %s appended a paragraph and the document settled, the %s renders\n%q\nwant its first render with the paragraph after it\n%q (the linked image may read as the image alone: %t)",
+			previous.name, current.name, got, want, !keepsTheLink)
+	}
+	t.Logf("the %s read, edited and settled the document; the %s reads it back with the link %s",
+		previous.name, current.name, map[bool]string{true: "kept", false: "dropped"}[strings.Contains(got, linked)])
+}
+
 func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -549,6 +610,7 @@ func corpusSkips(file string, markdown []byte) bool {
 
 var corpusSkippedWhereTheReaderLacksTheFix = map[string]string{
 	"hard-breaks-before-inline-html.md": "the previous build writes a hard break before HTML that opens a block at the start of a line in a form that Go's reader refuses, the defect this build fixes, so its edit cannot keep this build's bytes for those blocks",
+	"writer-spellings.md":               "the previous build writes a link title's, a code span's and a code language's line breaks, front matter and HTML values as their text stands, the defect this build fixes, so its edit cannot keep this build's bytes for those blocks",
 }
 
 func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, reader documentSide, file string) (string, bool) {
@@ -587,7 +649,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 					if err != nil {
 						t.Fatalf("read %s: %v", file, err)
 					}
-					if corpusSkips(file, markdown) {
+					if corpusSkips(file, markdown) || (file == linkedImagesCorpus && !reader.manifest.readsLinkedImages()) {
 						continue
 					}
 					if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {

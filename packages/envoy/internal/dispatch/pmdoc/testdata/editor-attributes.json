@@ -91,6 +91,14 @@
         "hasDefault": true,
         "default": ""
       },
+      "link": {
+        "hasDefault": true,
+        "default": ""
+      },
+      "linkTitle": {
+        "hasDefault": true,
+        "default": ""
+      },
       "src": {
         "hasDefault": true,
         "default": ""

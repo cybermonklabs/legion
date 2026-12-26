@@ -56,7 +56,7 @@ func StoredVersionHasTypedBlock(markdown, blockType string) (found bool, err err
 	return found, err
 }
 
-var storedVersionReader = markdownReader{md: blockReader.md, stored: true}
+var storedVersionReader = markdownReader{md: blockReader.md, stored: true, options: documentReadOptions}
 
 type typedSpan struct {
 	name     string

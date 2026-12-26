@@ -583,14 +583,18 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    This build serves manifest version 22.
+    It reads and creates the image's `link` and `linkTitle` from manifest version 24 through their `attribute_versions`.
+    The image node itself stays at version 1, and a document needs version 24 only where an image holds a link.
+    A page of version 23 presents 23/18 and drops both from its copy of a document, so a process of this build admits it read-only (Stored documents: the document socket, below).
+    This build serves manifest version 24.
 
   - Task attributes.
     Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
     The plan document writes `size` as a base-10 integer (`size="90"`), the document holds the number, and each read that lists a block's attributes gives it as a JSON number.
     This build creates `size`: a write sets or changes a size only as the plain count, a base-10 integer (`size="90"`), and the document holds the count, which every rendering of this build writes as the plain integer.
     It refuses a unit (`90m`, `1h30m`, `2d`), a fraction, a sign, a space and an empty value in every size a write's text carries, one the write leaves unchanged included, so an upload of old text that still spells a size `90m` is refused; every read of the document writes the plain integer, so a write built on a read carries none.
-    That is a change to what the renderer writes, so this build stands at renderer version 12 (`pmdoc.RendererVersion`): a text read renders again a version a build of 16 to 18 stored at renderer version 10 with `size="90m"`, and answers `size="90"`, which a write built on the read gives again.
+    This build stands at renderer version 13 (`pmdoc.RendererVersion`).
+    A text read renders again a version a build of 16 to 18 stored at renderer version 10 with `size="90m"`, and answers `size="90"`, which a write built on the read gives again.
     It refuses zero and more than 10000 only in a size the write sets or changes, so a count outside 1 to 10000 that a task already holds is kept where the write gives that count again, and may be removed.
     A build of 16 of the release before stored a size as its total minutes followed by `m` (`size="90m"`), any whole count from 0, and numbered versions keep that form, so a read of a stored document takes it as the count it spells, a count outside 1 to 10000 among them.
     A build before this raise writes sizes as that build does, so that it and `legion-envoy-v37.0.0`, serving one store during a roll or after a rollback, each read every size the other wrote: every API or markdown write may set, change or remove a size, in a new document and in one that holds sizes, in that build's grammar, whole hours, whole minutes or both (`45m`, `2h`, `1h30m`, any whole count from 0), or as the plain count (`90`), and it writes every size a document holds in the stored form (`90m`), which that build reads; every other spelling is refused, 400.
@@ -602,12 +606,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
     An omitted `size` stays absent; an empty list records no extra skills or documents.
     Version 20 reads a task's optional `pull_request`, a string such as `acme/widgets#41`.
     Version 20 also reads `attests`, references to `plan_task` blocks in the same plan.
-    Versions 20 to 22 preserve both attributes on an edit and refuse to introduce them; creation of `pull_request` is staged for version 23, and of `attests` for version 24, provisionally, until the daemon release that reads it.
+    Versions 20 to 24 preserve both attributes on an edit and refuse to introduce them; creation of both is staged for version 25, that of `attests` provisionally, until the daemon release that reads it.
 
   - Where a task works.
     Version 22 reads a task's optional `workspace`, where the task works: `issue`, its issue's working copy, which its steps share; `worktree`, a working copy of its own; or `pod`, a pod of its own.
     The manifest gives it no default: an omitted `workspace` stays absent, and means `issue`.
-    Version 22 keeps a `workspace` a document holds on every edit, and refuses a write that introduces it into a document that holds none; creation is staged for version 24, provisionally: it moves to the writer raise that lands with the daemon release that places a task by it.
+    Version 22 keeps a `workspace` a document holds on every edit, and refuses a write that introduces it into a document that holds none; creation is staged for version 25, provisionally: it moves to the writer raise that lands with the daemon release that places a task by it.
     No build creates it before every Legion daemon that reads plans from this Dispatch places a task by it: an older daemon reads no `workspace`, so it would put a task that asks for a working copy or a pod of its own in the copy it chooses itself.
 
   - The roll from 15 to 16.
@@ -631,18 +635,32 @@ So for each surface the two builds share, this is what build N+1 may change whil
     Version 17 adds `issue`, read from 17, and moved `plan_role` and `ci_repo` from 17 to 18, and version 18 adds `branches`, read from 18, and moved `issue`, `plan_role` and `ci_repo` from 18 to 19, because neither release writes any of them, so neither makes anything creatable.
 
   - The migrations, the rollback and the roll.
-    Migration `20261212000635` moved `size` from being creatable at 16 to 19, because no build before this raise writes it in the integer form: such a build writes a size as the release before does, its count followed by `m` (Task attributes, above).
+    Migration `20261212000635` moved `size` from being creatable at 16 to 19, because no build before version 19 writes it in the integer form: such a build writes a size as the release before does, its count followed by `m` (Task attributes, above).
     [Migration `20261220103500`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220103500_graph_supertags_version_19.up.sql) moves every block type from 18 to 19, when all five become creatable.
-    A rollback is the image alone: the nodes, their tuples and the migration record stay, a build of 18 reads every document this build writes, since it reads all five, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
-    This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback reaches a build of 18 that writes and reads sizes as F0 does: `legion-envoy-v37.0.0` reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
     The roll from 18 to 19 makes no page read-only: a process of 19 registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
     The roll from 19 to 20 leaves the creation version at 18.
     Both builds can edit existing documents that do not carry `pull_request` or `attests`.
     [Migration `20261222142100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222142100_graph_supertags_plan_task_workspace.up.sql) follows the raises to 20 (`20261222135642`) and 21 (`20261222135742`): it adds `plan_task`'s `workspace`, read from 22, moves every block type from 21 to 22, and moves the creation those raises staged at 22: `pull_request` to 23, and `attests`, `workspace` and the issue-tree form of `needs` to 24.
     The three at 24 are provisional: each moves to the writer raise that lands with the daemon release that reads it, and a later unrelated raise moves each still-staged element's creation to its own version plus one.
     The way back is the migration's down file, which leaves the schema a reader reads as `20261222135742` left it, appending tuples and deleting no node or tuple, run with a delete of version `20261222142100` from `schema_migrations` in one transaction.
-    A rollback of the image alone also serves: a build of 19, 20 or 21 installs the store's schema at its own version, without what it does not read, reads and writes every document that holds none of that, and answers `409 DOC_NEWER_CONTENT` for a document that holds it; no build before 23 creates `pull_request`, and none before 24 creates `attests`, `workspace` or an issue-tree need, outside a test process, so no document a deployment serves holds one before then.
+    A rollback of the image alone also serves: a build of 19, 20 or 21 installs the store's schema at its own version, without what it does not read, reads and writes every document that holds none of that, and answers `409 DOC_NEWER_CONTENT` for a document that holds it; no build before 25 creates `pull_request`, `attests`, `workspace` or an issue-tree need, outside a test process, so no document a deployment serves holds one before then.
     The roll from 21 to 22 makes no page read-only: a process of 22 registers 22/18, since it creates no element that 21 does not, and a process of 21 registers 21/18.
+
+  - The raise to 24 for linked images, its rollback and its roll.
+    [Migration `20261224081814`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261224081814_graph_supertags_linked_images.up.sql) follows `20261224021908`, which reads the change request's block types and attributes from 23, stages their creation at 24 and moves the creation of `pull_request` from 23 to 24.
+    It moves every block type from 23 to 24, the version that reads and creates the image's `link` and `linkTitle`, and, as an unrelated raise, moves the creation of every element still staged at 24 to 25: `pull_request`, `attests`, `workspace`, the issue-tree form of `needs`, and the change request's block types and attributes.
+    A rollback is the image alone: the nodes, their tuples and the migration records stay.
+    The way back of the store is the migration's down file, which leaves the schema a reader reads as `20261224021908` left it, appending tuples and deleting no node or tuple, run with a delete of version `20261224081814` from `schema_migrations` in one transaction.
+    A build of 19 to 23 keeps all five elements creatable, but reads and edits a linked image as a plain image and drops `link` and `linkTitle` on its next write.
+    A build of 18 treats a linked image the same way, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
+    This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback to a build of 18 reaches one that reads the plain counts this build writes.
+    A rollback to `legion-envoy-v37.0.0` is unsafe: it reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
+    During the roll from 23 to 24, every document editor is read-only: while one process registers 24/24 and another 23/18, no page meets the fleet's bounds.
+    A page of 24 becomes writable on a new document socket once the last process of 23 leaves the live fleet.
+    A socket already admitted read-only stays read-only, so reload the page to open a new one.
+    A page loaded at 23 stays read-only on a process of 24 until it is reloaded.
+    Server-side writes of the five elements creatable from 19 remain active on both builds during the roll.
+    Only a process of 24 preserves a linked image on a write, so the fleet's editor admission does not protect a server-side write handled by a process of 23.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
     A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (`contracts.DocumentNewerContentCloseCode`; `DocNewerContent` in the [API error codes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go)).
@@ -655,6 +673,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The writer preserves a carriage return as `&#13;` in a text node outside code, in a link or image title and in an image alt.
   It doubles a literal backslash right before a character it writes as a reference, in text, in a link or image destination and in a footnote label.
   Paragraph and heading bodies in `dispatch-exchange-v1` use the same spelling.
+  A write keeps each block the latest version holds unchanged in that version's spelling: a settlement, a snapshot or named version and every edit start such a block at the rung its stored bytes wrote it at, where those bytes are that rung's exactly, so an edit of one block does not respell another.
+  An upload starts each block at the rung its own bytes write it at instead.
   A current-text read serves a stored rendering only when its renderer version is this build's (`pmdoc.RendererVersion`); otherwise it answers this build's rendering of the room.
   The room may already cache that rendering.
   Numbered historical versions retain their stored bytes.
@@ -668,7 +688,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   each process registers V, the schema version it reads, and R, the highest `since` among the elements it may create, in `server_processes` (migration `20261101030537_server_processes_schema`).
   A page presents its own V and R as `schema_version` and `schema_creatable`, and is writable on an open issue when its R is at most every live process's V and at most the highest R among the live processes, and its V is at least every live process's R and the highest `since` among the elements the document holds; otherwise it is read-only.
   The bound on the highest R makes a page of a newer build read-only after a rollback: no live process creates what that page creates.
-  A page that sends no `schema_creatable` predates the manifest, so its R is 1, and a process of a build that predates the fleet columns counts as reading version 0, which no page's R is at or under.
+  A page that sends no `schema_creatable` is read-only.
+  A page built before the editor sent it fetched `GET /api/v1/schema/blocks` and presented the version that answered, so it could present this build's version while knowing none of the elements added since.
+  A build before this rule counts such a page's R as 1.
+  A process of a build that predates the fleet columns counts as reading version 0, which no page's R is at or under.
   At each interval of the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) each process checks its open document sockets again and closes each writable one the fleet no longer admits with `4412` (reason `DOC_ADMISSION_REVOKED`; `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE` and `DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON` in `packages/contracts`);
   the close frame goes out once the frame the server has in flight on that socket is out, which it waits at most a second for, so a peer too slow to take it in that second gets no close frame at all and reads the end as `1006`;
   from the revoke on, that frame's remaining payload and the close frame are all the socket carries, and the room takes no message the page completes after it, whenever that message began: the revoke holds back the socket's connection in both directions before it returns, so no room update made after it reaches the page and no edit whose last byte the page sends after it reaches the room, however late the process gets to the close (`internal/dispatch/docs/socket_end.go`);

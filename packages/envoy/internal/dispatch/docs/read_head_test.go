@@ -410,7 +410,7 @@ func TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments(t *t
 
 func tokenOfStored(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
-	_, token, err := renderTokenTree(persistedProofTree(t, database, artifactID))
+	token, err := nodeToken(persistedProofTree(t, database, artifactID))
 	if err != nil {
 		t.Fatalf("render the stored document's token: %v", err)
 	}

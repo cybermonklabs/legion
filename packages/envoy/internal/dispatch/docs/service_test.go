@@ -3342,7 +3342,7 @@ func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 		for index := range count {
 			options = append(options, model.AskOption{Label: fmt.Sprintf("Option %d", index), Description: "Pick it"})
 		}
-		_, err = askBlockChildren(block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
+		_, err = askBlockChildren(testSearches(), block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
 		if !errors.Is(err, pmdoc.ErrTooManyElements) || !strings.Contains(err.Error(), "this write's markdown makes more than") {
 			t.Fatalf("an edit sending %d new options beside its question = %v, want the refusal of what one write may make", count, err)
 		}
@@ -3364,7 +3364,7 @@ func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 			{Label: "Ship", Description: "Release it today"},
 			{Label: "Hold", Description: "Wait for review"},
 		}
-		children, err := askBlockChildren(block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
+		children, err := askBlockChildren(testSearches(), block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
 		if err != nil {
 			t.Fatalf("an edit of one option's line beside a preserved sub-list of %d items: %v", count, err)
 		}
@@ -3721,7 +3721,7 @@ func TestARefusedSeedLeavesNoRoom(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
 		{"an ask breaking its content rule", "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n"},
-		{"markdown outside the schema", "<div>\nblock html\n</div>\n"},
+		{"markdown outside the schema", "<div\tclass=\"note\">x</div>\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
@@ -5371,9 +5371,9 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	waitForDocumentVersion(t, database, artifactID, 2)
-	if rows := storedUpdateCount(t, database, artifactID); rows < 2 {
-		t.Fatalf("stored updates before shutdown = %d, want the seed and the edit", rows)
-	}
+	// A settlement versions the room as it read it before its lock, so version 2 can hold the
+	// seed's state while the edit's append is still on its way (settlement.superseded).
+	waitForPersistedUpdates(t, service, artifactID, 2)
 	ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
 
 	if err := service.Shutdown(context.Background()); err != nil {

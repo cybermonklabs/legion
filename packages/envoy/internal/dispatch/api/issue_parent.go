@@ -271,7 +271,7 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		if chainLocked {
 			rows = append(rows, chain...)
 		}
-		attempt, err := tx.Begin(ctx)
+		attempt, err := store.BeginSavepoint(ctx, tx)
 		if err != nil {
 			return nil, err
 		}

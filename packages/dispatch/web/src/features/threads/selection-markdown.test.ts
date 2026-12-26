@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHeadlessProof } from "@legion/proof-editor/headless";
 
 import { escapeLineStart, escapeMarkdownText, selectionMarkdown } from "./selection-markdown";
+
+const engine = createHeadlessProof();
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -114,6 +117,14 @@ test("a Dispatch reference drawn as a chip posts as the reference", () => {
   ).toEqual(["As dispatch://PANE-5/spec says"]);
 });
 
+test("a Dispatch reference chip with a thumbnail still posts as its reference", () => {
+  expect(
+    markdownOf(
+      '<p>As <a href="/issues/PANE-5/artifacts/chart-png" data-dispatch-ref="dispatch://PANE-5/artifact/chart-png"><img alt="" src="/api/v1/issues/PANE-5/artifacts/chart-png/versions/1">chart.png</a> says</p>'
+    )
+  ).toEqual(["As dispatch://PANE-5/artifact/chart-png says"]);
+});
+
 test("a picture keeps its description and its address", () => {
   expect(
     markdownOf('<p><img alt="The [first] chart" src="https://example.com/c.png"></p>')
@@ -123,6 +134,333 @@ test("a picture keeps its description and its address", () => {
       '<p><a data-dispatch-href="dispatch://PANE/artifact/chart-png" href="/x"><img alt="chart" src="blob:1"></a></p>'
     )
   ).toEqual(["![chart](dispatch://PANE/artifact/chart-png)"]);
+});
+
+for (const { name, before, content, expected } of [
+  {
+    name: "untitled linked picture",
+    before: "Wow!",
+    content: '<a href="https://u.com"><img alt="x" src="i.png"></a>',
+    expected: {
+      attrs: { alt: "x", link: "https://u.com", linkTitle: "", src: "i.png", title: null },
+      type: "image",
+    },
+  },
+  {
+    name: "linked picture",
+    before: "Wow!",
+    content:
+      '<a href="https://u.com" title="link title"><img alt="x" src="i.png" title="image title"></a>',
+    expected: {
+      attrs: {
+        alt: "x",
+        link: "https://u.com",
+        linkTitle: "link title",
+        src: "i.png",
+        title: "image title",
+      },
+      type: "image",
+    },
+  },
+  {
+    name: "linked picture after split text",
+    before: "<span>Wow</span><span>!</span>",
+    content: '<a href="https://u.com"><img alt="x" src="i.png"></a>',
+    expected: {
+      attrs: { alt: "x", link: "https://u.com", linkTitle: "", src: "i.png", title: null },
+      type: "image",
+    },
+  },
+  {
+    name: "text link",
+    before: "Wow!",
+    content: '<a href="https://u.com">read</a>',
+    expected: {
+      marks: [{ attrs: { href: "https://u.com", title: null }, type: "link" }],
+      text: "read",
+      type: "text",
+    },
+  },
+]) {
+  test(`a literal exclamation before a ${name} cannot become image syntax`, async () => {
+    const markdown = markdownOf(`<p>${before}${content}</p>`);
+    const { parseMarkdown } = await engine;
+    expect(parseMarkdown(markdown.join("\n\n")).toJSON()).toMatchObject({
+      content: [
+        {
+          content: [{ text: "Wow!", type: "text" }, expected],
+          type: "paragraph",
+        },
+      ],
+      type: "doc",
+    });
+  });
+}
+
+for (const page of ["activity", "log"]) {
+  for (const { name, content, source } of [
+    {
+      name: "web",
+      content: `<img alt="chart" src="https://images.example/chart.png" title="image title" data-link="dispatch://CORE-1/${page}">`,
+      source: "https://images.example/chart.png",
+    },
+    {
+      name: "held artifact",
+      content:
+        '<span data-dispatch-picture="dispatch://CORE-1/artifact/chart-png@v1" data-picture-alt="chart" data-picture-caption="chart" data-picture-title="image title">chart</span>',
+      source: "dispatch://CORE-1/artifact/chart-png@v1",
+    },
+    {
+      name: "released artifact",
+      content:
+        '<span data-dispatch-picture="dispatch://CORE-1/artifact/chart-png@v1" data-picture-alt="chart" data-picture-caption="chart" data-picture-title="image title"><img alt="chart" src="/api/v1/issues/CORE-1/artifacts/chart-png/versions/1" title="image title"></span>',
+      source: "dispatch://CORE-1/artifact/chart-png@v1",
+    },
+  ]) {
+    test(`a resolved ${name} picture keeps its authored ${page} destination`, async () => {
+      const markdown = markdownOf(
+        `<p><a data-dispatch-href="dispatch://CORE-1/${page}" data-dispatch-ref="dispatch://CORE-1" href="/issues/CORE-1/${page}" title="link title">${content}</a></p>`
+      );
+      const { parseMarkdown } = await engine;
+      expect(parseMarkdown(markdown.join("\n\n")).toJSON()).toMatchObject({
+        content: [
+          {
+            content: [
+              {
+                attrs: {
+                  alt: "chart",
+                  link: `dispatch://CORE-1/${page}`,
+                  linkTitle: "link title",
+                  src: source,
+                  title: "image title",
+                },
+                type: "image",
+              },
+            ],
+            type: "paragraph",
+          },
+        ],
+        type: "doc",
+      });
+    });
+  }
+
+  test(`an ordinary ${page} reference chip still quotes its canonical reference`, () => {
+    for (const content of [
+      "<span>CORE-1</span>",
+      '<img alt="" src="/api/v1/issues/CORE-1/artifacts/chart-png/versions/1">chart.png',
+    ]) {
+      expect(
+        markdownOf(
+          `<p><a data-dispatch-href="dispatch://CORE-1/${page}" data-dispatch-ref="dispatch://CORE-1" href="/issues/CORE-1/${page}">${content}</a></p>`
+        )
+      ).toEqual(["dispatch://CORE-1"]);
+    }
+  });
+}
+
+for (const { name, attributes, alt } of [
+  { name: "empty", attributes: 'data-picture-alt=""', alt: "" },
+  { name: "padded", attributes: 'data-picture-alt="  chart  "', alt: "  chart  " },
+  { name: "whitespace-only", attributes: 'data-picture-alt="   "', alt: "   " },
+  { name: "absent", attributes: "", alt: "chart" },
+]) {
+  for (const { state, content } of [
+    { state: "held", content: "chart" },
+    {
+      state: "released",
+      content:
+        '<img alt="chart" src="/api/v1/issues/CORE-1/artifacts/chart-png/versions/1" title="image title">',
+    },
+  ]) {
+    test(`a ${state} artifact picture quotes its ${name} raw alt with absent-only caption fallback`, async () => {
+      const markdown = markdownOf(
+        `<p><a href="https://docs.example/chart" title="link title"><span data-dispatch-picture="dispatch://CORE-1/artifact/chart-png@v1" ${attributes} data-picture-caption="chart" data-picture-title="image title">${content}</span></a></p>`
+      );
+      const { parseMarkdown } = await engine;
+      expect(parseMarkdown(markdown.join("\n\n")).toJSON()).toMatchObject({
+        content: [
+          {
+            content: [
+              {
+                attrs: {
+                  alt,
+                  link: "https://docs.example/chart",
+                  linkTitle: "link title",
+                  src: "dispatch://CORE-1/artifact/chart-png@v1",
+                  title: "image title",
+                },
+                type: "image",
+              },
+            ],
+            type: "paragraph",
+          },
+        ],
+        type: "doc",
+      });
+    });
+  }
+}
+
+for (const { name, attributes, expected } of [
+  {
+    name: "external",
+    attributes: 'href="https://docs.example/chart" title="link title"',
+    expected:
+      '[![The \\[first\\] chart](https://images.example/chart.png "image title")](https://docs.example/chart "link title")',
+  },
+  {
+    name: "unresolved Dispatch",
+    attributes: 'data-dispatch-href="dispatch://PANE-5/spec" href="" title="link title"',
+    expected:
+      '[![The \\[first\\] chart](https://images.example/chart.png "image title")](dispatch://PANE-5/spec "link title")',
+  },
+  {
+    name: "resolved Dispatch",
+    attributes:
+      'data-dispatch-ref="dispatch://PANE-5/spec" href="/issues/PANE-5/spec" title="link title"',
+    expected:
+      '[![The \\[first\\] chart](https://images.example/chart.png "image title")](dispatch://PANE-5/spec "link title")',
+  },
+]) {
+  test(`a whole picture's ${name} link keeps both addresses and titles`, () => {
+    expect(
+      markdownOf(
+        `<p>Before <a ${attributes}><img alt="The [first] chart" src="https://images.example/chart.png" title="image title" data-link="https://docs.example/chart"></a> After</p>`,
+        (root) => {
+          const picture = root.querySelector("img");
+          if (picture === null) throw new Error("the linked picture is missing");
+          const range = document.createRange();
+          range.selectNode(picture);
+          return range;
+        }
+      )
+    ).toEqual([expected]);
+  });
+}
+
+test("a linked picture without titles keeps its source separate from its destination", () => {
+  expect(
+    markdownOf(
+      '<p><a href="https://docs.example/chart"><img alt="chart" src="https://images.example/chart.png"></a></p>'
+    )
+  ).toEqual(["[![chart](https://images.example/chart.png)](https://docs.example/chart)"]);
+});
+
+test("a linked picture quotes destinations with spaces and parentheses", () => {
+  expect(
+    markdownOf(
+      '<p><a href="https://docs.example/chart (v2)" title="link title"><img alt="chart" src="https://images.example/chart (v1).png" title="image title"></a></p>'
+    )
+  ).toEqual([
+    '[![chart](<https://images.example/chart (v1).png> "image title")](<https://docs.example/chart (v2)> "link title")',
+  ]);
+});
+
+test("a linked picture escapes both titles without adding quote lines", () => {
+  expect(
+    markdownOf(
+      '<p><a href="https://docs.example/chart" title="link &quot;title&quot; \\ &amp;quot;&#10;&#13;end"><img alt="chart" src="https://images.example/chart.png" title="image &quot;title&quot; \\ &amp;quot;&#10;&#13;end"></a></p>'
+    )
+  ).toEqual([
+    '[![chart](https://images.example/chart.png "image \\"title\\" \\\\ &amp;quot;&#10;&#13;end")](https://docs.example/chart "link \\"title\\" \\\\ &amp;quot;&#10;&#13;end")',
+  ]);
+});
+
+test("selecting words beside an unselected picture keeps only the selected link text", () => {
+  expect(
+    markdownOf(
+      '<p><a href="https://docs.example/chart">Read the chart<img alt="chart" src="https://images.example/chart.png"></a></p>',
+      (root) => between(root, "the chart", "the chart")
+    )
+  ).toEqual(["[the chart](https://docs.example/chart)"]);
+});
+
+test("selecting part of an artifact picture's fallback keeps only the selected link text", () => {
+  expect(
+    markdownOf(
+      '<p><a href="https://docs.example/chart"><span data-dispatch-picture="dispatch://PANE-5/artifact/chart-png@v1" data-picture-caption="chart" data-picture-title="image title">PANE-5 chart-png</span></a></p>',
+      (root) => between(root, "chart-png", "chart-png")
+    )
+  ).toEqual(["[chart-png](https://docs.example/chart)"]);
+});
+
+test("a missing Dispatch destination stays in a whole linked picture's quote", () => {
+  expect(
+    markdownOf(
+      '<p><a data-dispatch-missing="dispatch://PANE-404" title="link title"><img alt="chart" src="https://images.example/chart.png" title="image title" data-link="dispatch://PANE-404"></a></p>'
+    )
+  ).toEqual([
+    '[![chart](https://images.example/chart.png "image title")](dispatch://PANE-404 "link title")',
+  ]);
+});
+
+test("a legacy artifact picture anchor uses its own source instead of its temporary image URL", () => {
+  expect(
+    markdownOf(
+      '<p><a data-dispatch-href="dispatch://PANE/artifact/chart-png" href="/x"><img alt="chart" src="blob:1" title="image title"></a></p>'
+    )
+  ).toEqual(['![chart](dispatch://PANE/artifact/chart-png "image title")']);
+});
+
+test("a linked blob picture with its own link attributes is not a legacy artifact picture", () => {
+  expect(
+    markdownOf(
+      '<p><a data-dispatch-href="dispatch://PANE-5/spec" href=""><img alt="chart" src="blob:1" title="image title" data-link="dispatch://PANE-5/spec"></a></p>'
+    )
+  ).toEqual(['[![chart](blob:1 "image title")](dispatch://PANE-5/spec)']);
+});
+
+test("an artifact picture keeps its source and title instead of its byte URL", () => {
+  expect(
+    markdownOf(
+      '<p><a data-dispatch-picture="dispatch://PANE-5/artifact/chart-png@v1" data-picture-caption="chart" data-picture-title="image title" href="/issues/PANE-5/artifacts/chart-png?v=1"><img alt="chart" src="/api/v1/issues/PANE-5/artifacts/chart-png/versions/1" title="image title"></a></p>'
+    )
+  ).toEqual(['![chart](dispatch://PANE-5/artifact/chart-png@v1 "image title")']);
+});
+
+for (const { name, attributes, expected } of [
+  {
+    name: "external",
+    attributes: 'href="https://docs.example/chart" title="link title"',
+    expected:
+      '[![chart](dispatch://PANE-5/artifact/chart-png@v1 "image title")](https://docs.example/chart "link title")',
+  },
+  {
+    name: "Dispatch",
+    attributes:
+      'data-dispatch-ref="dispatch://PANE-5/spec" href="/issues/PANE-5/spec" title="link title"',
+    expected:
+      '[![chart](dispatch://PANE-5/artifact/chart-png@v1 "image title")](dispatch://PANE-5/spec "link title")',
+  },
+]) {
+  test(`an artifact picture's ${name} link keeps both addresses and titles`, () => {
+    expect(
+      markdownOf(
+        `<p><a ${attributes}><span data-dispatch-picture="dispatch://PANE-5/artifact/chart-png@v1" data-picture-caption="chart" data-picture-title="image title"><img alt="chart" src="/api/v1/issues/PANE-5/artifacts/chart-png/versions/1" title="image title"></span></a></p>`
+      )
+    ).toEqual([expected]);
+  });
+}
+
+test("a held artifact placeholder keeps its image and outer link before its picture is released", () => {
+  expect(
+    markdownOf(
+      '<p><a href="https://docs.example/chart" title="link title"><span data-dispatch-picture="dispatch://PANE-5/artifact/chart-png@v1" data-picture-caption="chart" data-picture-title="image title">chart</span></a></p>'
+    )
+  ).toEqual([
+    '[![chart](dispatch://PANE-5/artifact/chart-png@v1 "image title")](https://docs.example/chart "link title")',
+  ]);
+});
+
+test("a held web picture keeps its image and outer link before its source is released", () => {
+  expect(
+    markdownOf(
+      '<p><a href="https://docs.example/chart" title="link title"><img alt="chart" data-held-image-src="https://images.example/chart.png" title="image title"></a></p>'
+    )
+  ).toEqual([
+    '[![chart](https://images.example/chart.png "image title")](https://docs.example/chart "link title")',
+  ]);
 });
 
 test("each list item is a block with its own mark, numbered by its place in the list", () => {

@@ -131,18 +131,19 @@ func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) b
 }
 
 type RoomFlush struct {
-	service  *Service
-	room     string
-	cursor   *roomCursor
-	state    *roomState
-	through  uint64
-	classes  []*queuedClass
-	versions []persistence.Version
-	changed  []bool
-	credits  []*UpdateCredit
-	repairs  []persistence.Version
-	cut      []*queuedClass
-	caller   *queuedClass
+	service    *Service
+	room       string
+	cursor     *roomCursor
+	state      *roomState
+	through    uint64
+	classes    []*queuedClass
+	versions   []persistence.Version
+	changed    []bool
+	credits    []*UpdateCredit
+	repairs    []persistence.Version
+	repairSeqs []uint64
+	cut        []*queuedClass
+	caller     *queuedClass
 }
 
 func (f *RoomFlush) appended(own []persistence.Version) []persistence.Version {
@@ -273,7 +274,29 @@ func (f *RoomFlush) markStored(locked func(*roomState) bool) (unlanded []*Update
 			unlanded = append(unlanded, credit)
 		}
 	}
+	f.noteReads()
 	return unlanded
+}
+
+// noteReads runs where f's transaction has committed and before the writer that stored f lets
+// other writers read the room's queue: the room's own batch holds the document's lock until it
+// returns (appendRoomTx), and a joined transaction holds the room's state lock from before its
+// commit (commitConsuming).
+func (f *RoomFlush) noteReads() {
+	cursor := f.cursor
+	if cursor == nil {
+		return
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	for _, watch := range cursor.reads {
+		for index, class := range f.classes {
+			watch.noteLocked(storedCommit{seq: class.seq, version: int64(f.versions[index])})
+		}
+		for index, seq := range f.repairSeqs {
+			watch.noteLocked(storedCommit{seq: seq, version: int64(f.repairs[index])})
+		}
+	}
 }
 
 func (l *Ledger) flushThrough(ctx context.Context, tx pgx.Tx, room string, through roomPoint) error {
@@ -340,6 +363,7 @@ func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor
 	}
 	flush := l.flushFor(room)
 	flush.repairs = append(flush.repairs, version)
+	flush.repairSeqs = append(flush.repairSeqs, seq)
 	return nil
 }
 

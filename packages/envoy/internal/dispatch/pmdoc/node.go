@@ -21,10 +21,19 @@ type Node struct {
 	Text     string
 	Marks    []Mark
 	Children []*Node
+	// source is the rung each ladder the node stands on starts it at: the one its markdown writes
+	// it at, where a parse read it, or a stored version's equal block (Seeds) wrote it at
+	// (sourceRungs). A copy of the node keeps it, since it stands for the same bytes. No comparison
+	// but a spelling's memo (Spellings), and no JSON or output, reads it.
+	source sourceRungs
 }
 
 var ErrSchema = errors.New("outside Proof schema")
 
+// ErrBlockHTML is the refusal of HTML that markdown reads as a block: Parse's and a body's reader's
+// of each block of HTML, and every reader's of a line only the browser editor's parser opens one
+// on (htmlFlowRefusal). A document's read takes a block of HTML goldmark opens as a paragraph
+// holding one html node (blocksOfHTMLRead), the inline atom the Proof schema carries.
 var ErrBlockHTML = fmt.Errorf("%w: block HTML is not accepted by Proof", ErrSchema)
 
 var ErrUnknownElement = errors.New("element this build does not know")

@@ -805,7 +805,6 @@
 ["TestApplyOperationReplaceRefusesAWriteTheDocumentReadsBackOtherwise"]	300
 ["TestApplyOperationReplaceRefusesBlocksAnOpenAnchorCannotQuote"]	300
 ["TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand"]	300
-["TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands"]	300
 ["TestApplyOperationReplaceSetsAHeadingLevelOnlyFromALevelNamingFind"]	300
 ["TestApplyOperationReplaceSettlesTheBlocksItWrote"]	300
 ["TestApplyOperationReplaceStoresBlockSyntaxEscaped"]	300

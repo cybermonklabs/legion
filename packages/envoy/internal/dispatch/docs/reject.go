@@ -40,7 +40,7 @@ func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 			return nil, rejectSpliceRefusal(err)
 		}
 	}
-	if _, err := pmdoc.Render(next); err != nil {
+	if _, _, err := pmdoc.RenderUnsearched(next); err != nil {
 		return nil, rejectSpliceRefusal(err)
 	}
 	return next, nil

@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The Dispatch issue page draws the two typed blocks that block schema version 23 reads, and
-  creates neither before version 24. A `component` block, a part of the software or an interface
+  creates neither before version 25. A `component` block, a part of the software or an interface
   between two parts, is a row of the conversation, in a block's colour, until a later change
   draws it in the Spec filter among the statements it is about; the Spec filter draws and counts
   the statements alone. A `conclusion` block, what a change found, is a row of the conversation

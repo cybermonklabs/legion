@@ -167,16 +167,28 @@ const DOCS_NAMES = [
   "introducedCIChecks",
 ] as const;
 
+const SERVICE_RENDERINGS: readonly (typeof DOCS_NAMES)[number][] = [
+  "SeedRendering",
+  "ReplacementRendering",
+];
+
 export const DOCS_GLUE_SOURCES: Readonly<
-  Record<ParserDocsGlue, { source: string; declares: boolean }>
+  Record<ParserDocsGlue, { source: string; declares: boolean; methods: boolean }>
 > = {
   "SeedRendering and ReplacementRendering": {
     source: "dispatch-blocks-docs-with-renderings.go",
     declares: true,
+    methods: false,
+  },
+  "SeedRendering and ReplacementRendering of the service": {
+    source: "dispatch-blocks-docs-with-service-renderings.go",
+    declares: true,
+    methods: true,
   },
   "SeedText's and ReplaceText's steps": {
     source: "dispatch-blocks-docs-without-renderings.go",
     declares: false,
+    methods: false,
   },
 };
 
@@ -314,11 +326,18 @@ export const WRITTEN_ASK_GLUE = {
   refusal: namedRefusal("written-ask glue"),
 } as const satisfies Glue;
 
+const REFUSE_CI_CHECK_BLOCKS =
+  /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/;
+
+const ADVISE_REMOVED_PRECONDITION_BLOCK =
+  /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/;
+
 export const LAYOUT_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_layout.go",
   declarations: {
     renderTreeWithLayout: declaredFunction("renderTreeWithLayout"),
+    "writeSearches.renderTreeWithLayout": declaredFunction("writeSearches.renderTreeWithLayout"),
     adviseRemovedPreconditionBlock: declaredFunction("adviseRemovedPreconditionBlock"),
     refuseCICheckBlocks: declaredFunction("refuseCICheckBlocks"),
   },
@@ -328,10 +347,17 @@ export const LAYOUT_GLUE = {
       declares: {
         renderTreeWithLayout:
           /^func renderTreeWithLayout\(\w+ \*pmdoc\.Node\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/,
-        adviseRemovedPreconditionBlock:
-          /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/,
-        refuseCICheckBlocks:
-          /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/,
+        adviseRemovedPreconditionBlock: ADVISE_REMOVED_PRECONDITION_BLOCK,
+        refuseCICheckBlocks: REFUSE_CI_CHECK_BLOCKS,
+      },
+    },
+    searched: {
+      source: "dispatch-blocks-docs-with-searched-layout.go",
+      declares: {
+        "writeSearches.renderTreeWithLayout":
+          /^func \(\w+ writeSearches\) renderTreeWithLayout\(\w+ \*pmdoc\.Node\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/,
+        adviseRemovedPreconditionBlock: ADVISE_REMOVED_PRECONDITION_BLOCK,
+        refuseCICheckBlocks: REFUSE_CI_CHECK_BLOCKS,
       },
     },
     undeclared: { source: "dispatch-blocks-docs-without-layout.go", declares: {} },
@@ -339,12 +365,16 @@ export const LAYOUT_GLUE = {
   refusal: namedRefusal("layout glue"),
 } as const satisfies Glue;
 
+const RENDERED_READ_BACK =
+  /^func \(\w+ editBatch\) readBack\(\w+ \*pmdoc\.Node, \w+ string, \w+ \[\]pmdoc\.BlockOffset\) string/;
+
 export const READ_BACK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_read_back.go",
   declarations: {
     "editBatch.readBack": declaredFunction("editBatch.readBack"),
     "EditOutcome.Written": declaredMember("EditOutcome", "Written"),
+    "writeSearches.documentRendering": declaredFunction("writeSearches.documentRendering"),
   },
   forms: {
     declared: {
@@ -358,9 +388,17 @@ export const READ_BACK_GLUE = {
     rendered: {
       source: "dispatch-blocks-docs-with-rendered-read-back.go",
       declares: {
-        "editBatch.readBack":
-          /^func \(\w+ editBatch\) readBack\(\w+ \*pmdoc\.Node, \w+ string, \w+ \[\]pmdoc\.BlockOffset\) string/,
+        "editBatch.readBack": RENDERED_READ_BACK,
         "EditOutcome.Written": /^Written\s+string\b/,
+      },
+    },
+    searched: {
+      source: "dispatch-blocks-docs-with-searched-read-back.go",
+      declares: {
+        "editBatch.readBack": RENDERED_READ_BACK,
+        "EditOutcome.Written": /^Written\s+string\b/,
+        "writeSearches.documentRendering":
+          /^func \(\w+ writeSearches\) documentRendering\(\w+ pmdoc\.ValidDocument\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/,
       },
     },
     undeclared: { source: "dispatch-blocks-docs-without-read-back.go", declares: {} },
@@ -526,6 +564,14 @@ export const COVERAGE_GLUE = {
         "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
       },
     },
+    searched: {
+      source: "dispatch-blocks-docs-with-searched-coverage.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ writeSearches, \w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string\) \(\w+ \[\]model\.EditBlockPrecondition, \w+ error\)/,
+        "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
+      },
+    },
     refusalOnly: {
       source: "dispatch-blocks-docs-without-unguarded-blocks.go",
       declares: {
@@ -544,6 +590,23 @@ export const COVERAGE_GLUE = {
   refusal: namedRefusal("coverage glue"),
 } as const satisfies Glue;
 
+export const SEARCHES_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_searches.go",
+  declarations: { "writeSearches.renderTree": declaredFunction("writeSearches.renderTree") },
+  forms: {
+    searched: {
+      source: "dispatch-blocks-docs-with-searches.go",
+      declares: {
+        "writeSearches.renderTree":
+          /^func \(\w+ writeSearches\) renderTree\(\w+ \*pmdoc\.Node\) \(string, error\)/,
+      },
+    },
+    unsearched: { source: "dispatch-blocks-docs-without-searches.go", declares: {} },
+  },
+  refusal: namedRefusal("searches glue"),
+} as const satisfies Glue;
+
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
@@ -555,6 +618,7 @@ type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
+type SearchesGlue = SourceOf<typeof SEARCHES_GLUE>;
 
 export function writtenAskGlue(
   module: string,
@@ -644,6 +708,14 @@ export function coverageGlue(
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
 
+export function searchesGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): SearchesGlue {
+  return formSource(SEARCHES_GLUE, module, commit, docs);
+}
+
 const CHOSEN_GLUES: readonly Glue[] = [
   HANDLER_ERROR_GLUE,
   VERSION_BLOCKS_GLUE,
@@ -659,6 +731,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
+  SEARCHES_GLUE,
 ];
 
 export type ParserBuildForms = {
@@ -679,6 +752,7 @@ export type ParserBuildForms = {
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
+  searchesGlue: SearchesGlue;
 };
 
 export type ParserBuildSelection = {
@@ -714,6 +788,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
+      searchesGlue: searchesGlue(module, commit, code.docs),
     },
     declares,
   };
@@ -743,6 +818,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
+    placed(SEARCHES_GLUE.placed, forms.searchesGlue),
   ]);
 }
 
@@ -799,19 +875,37 @@ function declaresFunction(sources: readonly GoCode[], name: string): boolean {
   return sources.some(({ code }) => new RegExp(`^func ${name}\\(`, "m").test(code));
 }
 
+function declaresMethod(sources: readonly GoCode[], owner: string, name: string): boolean {
+  return sources.some(({ code }) =>
+    new RegExp(`^func \\(\\w+ \\*?${owner}\\) ${name}\\(`, "m").test(code)
+  );
+}
+
 export function docsGlueForm(
   module: string,
   commit: string,
   docs: readonly GoCode[] = goSources(docsPackage(module))
 ): ParserDocsGlue {
-  const declared = DOCS_NAMES.filter((name) => declaresFunction(docs, name));
-  const forms = parserDocsGlue.options.filter(
-    (form) => declared.length === (DOCS_GLUE_SOURCES[form].declares ? DOCS_NAMES.length : 0)
-  );
+  const functions = DOCS_NAMES.filter((name) => declaresFunction(docs, name));
+  const methods = SERVICE_RENDERINGS.filter((name) => declaresMethod(docs, "Service", name));
+  const forms = parserDocsGlue.options.filter((form) => {
+    const { declares, methods: called } = DOCS_GLUE_SOURCES[form];
+    const asMethods = called ? SERVICE_RENDERINGS : [];
+    const asFunctions = declares ? DOCS_NAMES.filter((name) => !asMethods.includes(name)) : [];
+    return (
+      functions.length === asFunctions.length &&
+      asFunctions.every((name) => functions.includes(name)) &&
+      methods.length === asMethods.length
+    );
+  });
   const [form] = forms;
   if (form === undefined || forms.length > 1) {
+    const declared = [...functions, ...methods.map((name) => `Service.${name}`)];
+    const missing = DOCS_NAMES.filter(
+      (name) => !functions.includes(name) && !methods.includes(name)
+    );
     throw new NoGlueForm(
-      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its docs glue (${parserDocsGlue.options.join(", ")}) matches what ${docsPackage(module)} declares of ${DOCS_NAMES.join(", ")}: ${declared.join(", ")}, and not ${DOCS_NAMES.filter((name) => !declared.includes(name)).join(", ")}`
+      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its docs glue (${parserDocsGlue.options.join(", ")}) matches what ${docsPackage(module)} declares of ${DOCS_NAMES.join(", ")}: ${declared.join(", ")}${missing.length === 0 ? "" : `, and not ${missing.join(", ")}`}`
     );
   }
   return form;

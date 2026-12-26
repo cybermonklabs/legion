@@ -17295,7 +17295,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDocumentEditReturnsTheTokenItProduced"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_23","go",["TestDocumentEditReturnsTheTokenItProduced"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDocumentEditsAddressBlocksByID"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestDocumentEditsAddressBlocksByID"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_25","go",["TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDocumentEditsBesideAStoredEmptiedTaskAreTaken"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_32","go",["TestDocumentEditsBesideAStoredEmptiedTaskAreTaken"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_22","go",["TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_23","go",["TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread"]]
@@ -20730,7 +20729,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestApplyOperationReplaceRefusesAWriteTheDocumentReadsBackOtherwise"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_55","go",["TestApplyOperationReplaceRefusesAWriteTheDocumentReadsBackOtherwise"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestApplyOperationReplaceRefusesBlocksAnOpenAnchorCannotQuote"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_57","go",["TestApplyOperationReplaceRefusesBlocksAnOpenAnchorCannotQuote"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_47","go",["TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_30","go",["TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestApplyOperationReplaceSetsAHeadingLevelOnlyFromALevelNamingFind"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_59","go",["TestApplyOperationReplaceSetsAHeadingLevelOnlyFromALevelNamingFind"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestApplyOperationReplaceSettlesTheBlocksItWrote"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_50","go",["TestApplyOperationReplaceSettlesTheBlocksItWrote"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestApplyOperationReplaceStoresBlockSyntaxEscaped"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_24","go",["TestApplyOperationReplaceStoresBlockSyntaxEscaped"]]
@@ -24430,7 +24428,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderReadsBlocksAsTheWholeRead"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineHTMLWeighsTwoElements"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineMarksNestNoDeeperThanTheBoundUnderASmallStack"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineReadBackRefusesDefinitionsNestedPastTheBound"]	300	-
@@ -24499,7 +24496,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseForWriteReads32NestedTypedBlocks"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseForWriteRefusesA33rdNestedTypedBlock"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseInlineReadsHTMLADocumentIsRefusedFor"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseInlineReadsNulAsReplacement"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseJoinsAParagraphsLinesOnce"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseJoinsSoftLineBreaksWithSpaces"]	300	-
@@ -24518,7 +24514,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsAFootnoteDefinitionEndingInABlock"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsAFootnoteDefinitionInsideATypedBlockAsTheBrowserDoes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsALineBothParsersReadAsText"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsALinkedImageAsTheEditorStoresIt"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsASplitRowEndingInAnEscapedPipe"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsWhatOpensNoBlockPastTheBound"]	300	-
@@ -24621,7 +24616,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderLeavesOrdinaryProseUnescaped"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderLeavesPairedBracketsInLinkTextAlone"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderMatchesMilkdownForFixtures"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderMovesACodeLanguagesLaterLinesIntoTheCode"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderPadsInlineCodeSurroundedBySpaces"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderParseRoundTrip"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderParseRoundTripPreservesNonTableEntities"]	300	-

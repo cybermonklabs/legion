@@ -2556,7 +2556,6 @@
 ["TestDocumentEditReturnsTheTokenItProduced"]	300
 ["TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent"]	300
 ["TestDocumentEditsAddressBlocksByID"]	300
-["TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask"]	300
 ["TestDocumentEditsBesideAStoredEmptiedTaskAreTaken"]	300
 ["TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted"]	300
 ["TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread"]	300

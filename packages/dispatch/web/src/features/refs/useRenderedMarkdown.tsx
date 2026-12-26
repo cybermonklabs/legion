@@ -2,7 +2,7 @@ import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/d
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
-  type ReactNode,
+  type ReactElement,
   type RefObject,
   useContext,
   useLayoutEffect,
@@ -118,7 +118,7 @@ export interface RenderedMarkdown {
   isFallback: boolean;
   isPending: boolean;
   isSource: boolean;
-  portals: ReactNode;
+  portals: ReactElement[];
 }
 
 export type DecorateMarkdown = (element: HTMLElement) => void;
@@ -297,12 +297,12 @@ function paintOutlets({
   asks,
 }: PreparedPaint): Map<HTMLElement, PaintOutlet> {
   const outlets = new Map<HTMLElement, PaintOutlet>();
-  for (const { anchor, host, route, text, marked, reads, address } of references) {
+  for (const { anchor, host, route, text, marked, reads, address, holdsPicture } of references) {
     outlets.set(anchor, {
-      opaque: anchor === host,
+      opaque: !holdsPicture && anchor === host,
       reference: {
         address: buildDispatchReference(route),
-        words: JSON.stringify([text, marked, reads, address]),
+        words: JSON.stringify([text, marked, reads, address, holdsPicture]),
       },
     });
     if (anchor !== host) outlets.set(host, { opaque: true });
@@ -865,11 +865,17 @@ export function useRenderedMarkdown(
 
   useLayoutEffect(() => {
     const element = root.current;
-    if (element === null || referenceAnchors.length === 0) {
+    for (const { anchor } of pictureAnchors) {
+      anchor.toggleAttribute("data-picture-held", held);
+    }
+    if (
+      element === null ||
+      (referenceAnchors.length === 0 && pictureAnchors.length === 0 && !held)
+    ) {
       return;
     }
     return registerBodyReferences(element, referenceAnchors);
-  }, [referenceAnchors, root]);
+  }, [held, pictureAnchors, referenceAnchors, root]);
 
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 
@@ -880,11 +886,12 @@ export function useRenderedMarkdown(
     isSource,
     portals: [
       ...portals.references.map(
-        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
+        ({ address, anchor, host, holdsPicture, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
               address={address}
               anchor={anchor}
+              holdsPicture={holdsPicture}
               marked={marked}
               reads={reads}
               route={route}
@@ -895,9 +902,15 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...portals.pictures.map(({ anchor, caption, key, route }) =>
+      ...portals.pictures.map(({ anchor, caption, key, linked, route, title }) =>
         createPortal(
-          <DispatchPicture caption={caption} route={route} variant={pictures} />,
+          <DispatchPicture
+            caption={caption}
+            linked={linked}
+            route={route}
+            title={title}
+            variant={pictures}
+          />,
           anchor,
           preserving ? `picture-${portalKey(anchor)}` : key
         )

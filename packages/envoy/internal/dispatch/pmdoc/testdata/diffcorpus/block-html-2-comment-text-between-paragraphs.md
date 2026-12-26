@@ -1,0 +1,5 @@
+before
+
+<!-- c -->
+
+after

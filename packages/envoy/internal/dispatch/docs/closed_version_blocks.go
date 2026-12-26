@@ -67,9 +67,10 @@ func closedVersionBlocks(stored, live string, liveBlocks []model.ArtifactBlock, 
 	if err != nil {
 		return "", nil, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	markdown, offsets, err := pmdoc.RenderUnsearched(tree)
+	countDocumentRender(markdown)
 	if err != nil {
-		return "", nil, err
+		return "", nil, documentSchemaError(err)
 	}
 	match := newVersionMatch(markdown, offsets, liveBlocks, indexed)
 	match.readLive(live, match.matchTypedBlocks())

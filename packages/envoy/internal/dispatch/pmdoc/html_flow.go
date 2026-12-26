@@ -9,13 +9,35 @@ import (
 	"github.com/yuin/goldmark/parser"
 )
 
+// htmlFlowLinesKey holds, while a document parses, which kind of block of HTML the browser
+// editor's parser opens on each line goldmark gave to a paragraph and that parser reads as opening
+// one (htmlFlowKind), by where the line starts, and htmlFlowLinesAttr holds the same on the parsed
+// document root afterwards (parseSource). Both parsers read the seven kinds of block CommonMark
+// names, but that parser's grammar is micromark's own tokenizer where goldmark's is a handful of
+// patterns (parser/html_block.go), and the two disagree at the edges: micromark takes a tab where
+// those patterns take only a space, in the line's indentation, between a tag's parts and after the
+// tag, and it reads a closing tag of a raw text name as a block as well. So `> </a\t>` and
+// `> a\n> \t<div>` open a block of HTML in the browser and are the text of a paragraph to
+// goldmark. The browser editor drops the block it reads there together with the container around
+// it, so such a document cannot read back: blockRefusal refuses the paragraph, text block or setext
+// heading holding such a line (htmlFlowRefusal). Where goldmark's own patterns open a block of HTML,
+// Parse refuses that block (ErrBlockHTML) and a document's read takes it as the browser editor
+// does, a paragraph holding one html node, where that parser reads the same block
+// (blocksOfHTMLRead, browserReadsBlockOfHTML); either way the line belongs to no paragraph, so
+// nothing is recorded for it, and the lines recorded here are the ones those patterns miss.
+//
+// A declaration opening with a lower-case letter (`<!x>`) was one of those lines until PR #2518,
+// which has this package's reader open that block itself wherever micromark does
+// (declarationBlockParser, opensDeclaration): goldmark's tree holds a block of HTML there now, so
+// the line belongs to no paragraph and the two parsers no longer disagree about it, except where
+// a tab stands in its indentation, which that parser alone still reads as a block.
 var (
 	htmlFlowLinesKey  = parser.NewContextKey()
 	htmlFlowLinesAttr = []byte("pmdoc-html-flow-lines")
 )
 
 func recordHTMLFlowLine(kind ast.HTMLBlockType, continued bool, start int, pc parser.Context) {
-	if kind == 0 || kind == ast.HTMLBlockType7 && continued {
+	if kind == 0 || continued && !interruptsAParagraph(kind) {
 		return
 	}
 	recorded, _ := pc.Get(htmlFlowLinesKey).(map[int]ast.HTMLBlockType)
@@ -27,10 +49,7 @@ func recordHTMLFlowLine(kind ast.HTMLBlockType, continued bool, start int, pc pa
 }
 
 func htmlFlowLines(node ast.Node) map[int]ast.HTMLBlockType {
-	for node.Parent() != nil {
-		node = node.Parent()
-	}
-	recorded, _ := node.Attribute(htmlFlowLinesAttr)
+	recorded, _ := parseRoot(node).Attribute(htmlFlowLinesAttr)
 	lines, _ := recorded.(map[int]ast.HTMLBlockType)
 	return lines
 }
@@ -41,6 +60,37 @@ func dropHTMLFlowLines(root ast.Node) {
 
 const browserBlockHTML = "opens with HTML the browser editor's parser reads as a block of HTML where goldmark reads the text of a paragraph: that parser takes a tab in the line's indentation, inside the tag or after it as goldmark takes spaces, and reads a closing tag of script, pre or style as a block as well; escape the < to write it as text"
 
+// htmlFlowRefusal is why node, a paragraph, text block or setext heading, cannot be stored when
+// the browser editor's parser reads one of its lines as opening a block of HTML (recorded, from
+// htmlFlowLines), naming the first such line as source's markdown numbers it from firstLine, or
+// nil where it reads none of them so. It wraps ErrBlockHTML, Parse's refusal of the block of HTML
+// goldmark opens itself, because the document is unreadable for the same reason and a caller
+// telling the two apart would learn nothing (docs/edits.go, unreadableReason).
+//
+// A node that is read alike is not refused: a block of kind 7, one complete tag and nothing else,
+// runs to the first blank line, and the editor draws such a block as a paragraph holding its text
+// as inline HTML (packages/proof-editor, remarkHtmlBlockParagraphs), which is goldmark's own
+// reading of the one line. So the two agree where the block holds that line and nothing else: the
+// line opens a block of that kind, the node holds no other line, and nothing stands between it and
+// the blank line or the container's end - no block opening right under it (a heading, a list, a
+// fence, a rule, a table), which goldmark reads as its own and that parser swallows, and no setext
+// underline, which goldmark takes into the heading and that parser swallows the same way.
+//
+// A block of kind 6 runs to the first blank line as kind 7 does, and is not exempt: a tag of a
+// block-level name opens kind 6 however unfinished it is, where kind 7 asks for one whole tag and
+// nothing after it, and it is the unfinished tag the two read apart. `- a\n\n  \t<div x\n` is such
+// a line, alone before the container's end, whose block that parser draws as a paragraph holding
+// the inline HTML `<div x`, while this reader reads the text `<div x` and the writer stores it as
+// `\<div x`, which reads back as text. The exemption cannot tell that tag from a whole one, so
+// kind 6 is refused like the rest.
+//
+// A block of kinds 1 to 5 runs to an end marker of its own instead (`</script>`, `-->`, `>`, `?>`,
+// `]]>`) and swallows every line up to it, blank lines among them. Where the marker ends the block
+// on its own line the two do read it alike - `> \t<!-- c -->` is a paragraph holding the inline
+// HTML `<!-- c -->` to both - but Parse refuses the same block written without the tab, which
+// goldmark's own patterns open (ErrBlockHTML), so refusing the tab form treats the two writings
+// alike there, and a document's read, which takes the block without the tab (blocksOfHTMLRead),
+// refuses the tab form as well.
 func htmlFlowRefusal(node ast.Node, recorded map[int]ast.HTMLBlockType, source []byte, firstLine int) error {
 	if recorded == nil {
 		return nil
@@ -72,6 +122,22 @@ func readAloneBeforeABlankLine(node ast.Node) bool {
 	}
 	next := node.NextSibling()
 	return next == nil || next.HasBlankPreviousLines()
+}
+
+// browserReadsBlockOfHTML reports whether the browser editor's engine reads block, a block of HTML
+// goldmark opened, as a paragraph holding one html node: its grammar opens a block of the same kind
+// on the block's first line (htmlFlowKind). The engine's own readings show it so at the top level
+// and in list items, quotes, typed blocks and footnote definitions, nested in any of those, which
+// are every container a block of HTML can stand in. Goldmark's patterns open blocks that grammar
+// opens none of, or one of another kind - a closing tag with a space before its name (`</ div>`),
+// which that grammar reads as text, `meta`, which it reads as no block-level name, a raw text name
+// that `/>` ends - so a document's read refuses each of those as Parse does, in every container.
+func browserReadsBlockOfHTML(block *ast.HTMLBlock, source []byte) bool {
+	// Goldmark's patterns open a block after three spaces at most and no tab, the columns a
+	// container left of a tab included, so the line read without those columns opens the same kind
+	// from any column.
+	first := block.Lines().At(0)
+	return htmlFlowKind(source[first.Start:first.Stop], 0) == block.HTMLBlockType
 }
 
 func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
@@ -164,7 +230,34 @@ func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 
 func htmlBlockStart(line string, interrupt bool) bool {
 	kind := htmlFlowKind(line, 0)
-	return kind != 0 && !(interrupt && kind == ast.HTMLBlockType7)
+	return kind != 0 && (!interrupt || interruptsAParagraph(kind))
+}
+
+// CommonMark's kind 7 needs a block boundary: a complete tag alone cannot interrupt a paragraph.
+// Both parsers also treat a lazy continuation as paragraph text, so it opens no HTML block there.
+func interruptsAParagraph(kind ast.HTMLBlockType) bool {
+	return kind != 0 && kind != ast.HTMLBlockType7
+}
+
+// htmlFlowEnds reports whether line holds the end marker of a block of HTML of kind, which ends
+// the block on that line in both parsers: `</script>`, `</pre>`, `</style>` or `</textarea>` in any
+// case for kind 1, `-->` for kind 2, `?>` for kind 3, `>` for kind 4 and `]]>` for kind 5. A block of
+// kind 6 or 7 has none and runs on to a blank line.
+func htmlFlowEnds(kind ast.HTMLBlockType, line string) bool {
+	switch kind {
+	case ast.HTMLBlockType1:
+		line = strings.ToLower(line)
+		return strings.Contains(line, "</script>") || strings.Contains(line, "</pre>") || strings.Contains(line, "</style>") || strings.Contains(line, "</textarea>")
+	case ast.HTMLBlockType2:
+		return strings.Contains(line, "-->")
+	case ast.HTMLBlockType3:
+		return strings.Contains(line, "?>")
+	case ast.HTMLBlockType4:
+		return strings.Contains(line, ">")
+	case ast.HTMLBlockType5:
+		return strings.Contains(line, "]]>")
+	}
+	return false
 }
 
 func completeAttributes[T string | []byte](line T, at *int) bool {

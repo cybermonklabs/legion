@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget, lines lineWriter) (*pmdoc.Node, error) {
+func editedOptionList(w writeSearches, list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget, lines lineWriter) (*pmdoc.Node, error) {
 	merged := mergeAskOptions(list, options, lines)
 	if len(merged) == 0 {
 		return nil, nil
@@ -22,7 +22,7 @@ func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc
 		return nil, err
 	}
 	if sent := callerSentItems(merged); len(sent.Children) > 0 {
-		if _, refusal, err := parsedBlockBody([]*pmdoc.Node{sent}, budget); err != nil {
+		if _, refusal, err := parsedBlockBody(w, []*pmdoc.Node{sent}, budget); err != nil {
 			return nil, err
 		} else if refusal != "" {
 			return nil, &ErrAskBlockUnrepresentable{Field: "options", Reason: refusal}
@@ -35,7 +35,7 @@ func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc
 	for _, option := range merged {
 		written.Children = append(written.Children, option.written)
 	}
-	rebuilt, refusal, err := parsedBlockBody([]*pmdoc.Node{written}, pmdoc.NewWriteBudget())
+	rebuilt, refusal, err := parsedBlockBody(w, []*pmdoc.Node{written}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return nil, err
 	}

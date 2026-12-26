@@ -1038,6 +1038,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			checked++
 
 			beforeBatch := newBatchTree(beforeTree)
+			beforeBatch.w = testSearches()
 			origRange, origSpelled, origByMarker, err := resolveEditQuote(beforeBatch, "find", tc.find, tc.occurrence)
 			if err != nil {
 				t.Fatalf("resolve refused find %q in %q: %v", tc.find, tc.markdown, err)
@@ -1045,7 +1046,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			origAt, _ := pmdoc.ContainingTextblock(beforeTree, origRange.From)
 			origRemoved := removedText(origAt, origRange, tc.op == "replace", origByMarker)
 			if tc.op == "replace" {
-				if read, err := readReplacementWith(beforeBatch, origAt, origRange, edit(tc.find, tc.occurrence)[0], origByMarker); err == nil && read.blocks {
+				if read, err := readReplacementWith(beforeBatch, origAt, origRange, edit(tc.find, tc.occurrence)[0], origByMarker); err == nil && read.route == withBlocks {
 					if beside, err := blockReplacementRemoves(origAt, origRange); err == nil {
 						origRemoved = beside
 					}
@@ -1058,7 +1059,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			if another, found := origAt.AnotherLink(origRange, origRemoved, origSpelled); found {
 				matchRemoved := removedText(origAt, matchRange, tc.op == "replace", ownByMarker)
 				if tc.op == "replace" {
-					if read, err := readReplacementWith(beforeBatch, origAt, matchRange, edit(crossed.Own.Quote, crossed.Own.Occurrence)[0], ownByMarker); err == nil && read.blocks {
+					if read, err := readReplacementWith(beforeBatch, origAt, matchRange, edit(crossed.Own.Quote, crossed.Own.Occurrence)[0], ownByMarker); err == nil && read.route == withBlocks {
 						if beside, err := blockReplacementRemoves(origAt, matchRange); err == nil {
 							matchRemoved = beside
 						}

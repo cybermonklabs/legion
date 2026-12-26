@@ -1168,7 +1168,7 @@ func blockContent(node *pmdoc.Node) string {
 	if len(node.Children) == 0 {
 		return ""
 	}
-	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: node.Children})
+	markdown, _, err := pmdoc.RenderUnsearched(&pmdoc.Node{Type: "doc", Children: node.Children})
 	if err != nil {
 		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", docs.LoggedError(err))
 		return ""

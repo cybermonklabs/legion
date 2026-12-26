@@ -300,7 +300,7 @@ func TestALineUnderTermsIsRefused(t *testing.T) {
 	}
 }
 
-const unreadableMarkdown = "<div>\nblock HTML\n</div>\n"
+const unreadableMarkdown = "<div\tclass=\"note\">x</div>\n"
 
 func storeUnreadableVersion(t *testing.T, database *store.Store, artifactID string, version int) {
 	t.Helper()

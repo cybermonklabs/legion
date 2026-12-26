@@ -107,7 +107,7 @@
   },
   {
     "name": "markdown the parser refuses",
-    "text": [{ "text": "<details>x</details>" }],
+    "text": [{ "text": "<div\tclass=\"note\">x</div>" }],
     "sent": ["inline", "file"],
     "status": 400,
     "code": "INVALID_MARKDOWN",

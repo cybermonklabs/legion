@@ -293,11 +293,14 @@ test("the sidebar scrolls, so Sign out is reachable with a navigation taller tha
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
+/** The chunks of the margin's code and of the Markdown engine, by the name each file starts
+ *  with. Rollup names the engine's largest chunk after one of the modules it holds, `block-ids`
+ *  or `linked-image`, so either name stands for it. */
 const MARGIN_OR_ENGINE =
-  /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|markdown-serializer|proof-schema)-/;
-const ENGINE = /\/assets\/block-ids-/;
+  /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|linked-image|markdown-serializer|proof-schema)-/;
+const ENGINE = /\/assets\/(block-ids|linked-image)-/;
 const ENGINE_FILES =
-  /\/assets\/(lib-headless|block-ids|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
+  /\/assets\/(lib-headless|block-ids|linked-image|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
 
 function requestsOf(page: Page): Request[] {
   const sent: Request[] = [];

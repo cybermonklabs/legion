@@ -715,6 +715,34 @@ func (s *server) storeArtifact(
 			s.pauseContentWrite(r.Context(), found.ID)
 		}
 	}
+	var prelock func(ctx context.Context)
+	if kind == "doc" && !input.blank {
+		prelock = func(ctx context.Context) {
+			existing, err := s.findArtifactByNameOrSlug(ctx, s.deps.Store.Pool, target, input.name)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				s.deps.Docs.SpellUploadBeforeLock(ctx, "", string(input.content), true)
+			case err == nil && existing.Kind == kind:
+				s.deps.Docs.SpellUploadBeforeLock(ctx, existing.ID, string(input.content), false)
+			}
+		}
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.storeArtifactInTransaction(w, r, input, actor, kind, target, answer, sha, personScoped)
+	})
+}
+
+func (s *server) storeArtifactInTransaction(
+	w http.ResponseWriter,
+	r *http.Request,
+	input artifactUploadInput,
+	actor model.Actor,
+	kind string,
+	target artifactTarget,
+	answer uploadAnswer,
+	sha string,
+	personScoped bool,
+) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1637,6 +1665,18 @@ func (s *server) createNamedVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input createVersionInput) {
+	prelock := func(ctx context.Context) {
+		artifact, err := s.loadArtifactForRequest(ctx, s.deps.Store.Pool, r)
+		if err == nil && artifact.Kind == "doc" {
+			s.deps.Docs.SpellCaptureBeforeLock(ctx, artifact.ID)
+		}
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.nameVersionInTry(w, r, input)
+	})
+}
+
+func (s *server) nameVersionInTry(w http.ResponseWriter, r *http.Request, input createVersionInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -1797,8 +1837,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if !ok {
 		return
 	}
-	personScoped := s.personScoped(r, actor)
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1815,6 +1854,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	s.pauseContentWrite(r.Context(), artifact.ID)
 	release := func() {}
 	if input.Precondition != nil {
+		// Reading the live document can wait behind a writer, so admission after spelling would leave that wait uncounted.
 		acquired, err := s.deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1823,29 +1863,48 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		release = sync.OnceFunc(acquired)
 		defer release()
 	}
+	prelock := func(ctx context.Context) {
+		s.deps.Docs.SpellEditBeforeLock(ctx, artifact.ID, input.Ops, input.Precondition)
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.applyEditsInTry(w, r, input, actor, artifact, release)
+	})
+}
+
+func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input editArtifactInput, actor model.Actor, artifact model.Artifact, release func()) {
+	personScoped := s.personScoped(r, actor)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	eventOwner := ownerForArtifact(artifact)
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
+	artifact, err = loadLiveArtifactRowByID(r.Context(), tx, artifact.ID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := refuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+	if artifact.Kind != "doc" {
+		writeError(w, r, apicode.NotDocument, "artifact is not a document")
+		return
+	}
+	if artifact.Retired {
+		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), tx, artifact, artifact.Name))
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	mutation := goingMutation(r.Context())
 	documentCtx, err = mutation.guardDocument(documentCtx, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

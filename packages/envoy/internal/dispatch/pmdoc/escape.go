@@ -192,6 +192,10 @@ func isLineWhitespace(value byte) bool {
 	return value == ' ' || value == '\t' || value == '\n'
 }
 
+// inlineSignature is what a run's read back is held to: each text's characters under its marks,
+// a link's address and title among them, and each other node's type, its value, source and label,
+// and a linked image's link and link title (imageLink), so a writing that loses or moves either
+// does not read back.
 func inlineSignature(nodes []*Node) []string {
 	var signature []string
 	lastMarks := ""
@@ -200,7 +204,8 @@ func inlineSignature(nodes []*Node) []string {
 			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
 			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
 			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
-			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label)
+			link, linkTitle, _ := imageLink(node)
+			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label+"|"+link+"|"+linkTitle)
 			lastMarks = "\x00"
 			continue
 		}
@@ -274,7 +279,20 @@ func typedFenceReach(typed, prefix string) bool {
 	return ok && len(rest) < 4 && strings.Trim(rest, " ") == ""
 }
 
-func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool {
+// lineReadsAsText reports whether a written line reads the same with its text's first character
+// escaped as without it, so that the character needs no escape. When the line continues the same
+// textblock, before is the line above it, and otherwise it is empty; a line right after inline
+// HTML that needs the paragraph above it is read apart (endLine). A setext underline or a table delimiter
+// row reads differently after a paragraph line. A line of another block, read without the lines
+// above it, can make a block of its own - a previous list item's `---` or `<br>` - that is no reason
+// to escape anything here. The lines are read as the content of the blockquotes their prefix opens, without
+// the list indentation they share up to the indentation of that prefix, so a deeply nested item
+// is not read as indented code while text that is itself indented still is. footnote is the
+// label, as written, of the footnote definition the read begins with, or empty: its opener stands
+// in the columns its later lines are indented, so the lines are read as its content with the
+// opener written as those columns' spaces, and a quote opening its first line is read as the one
+// its later lines carry. The spelling u, where a spelling judges the line, counts what it reads.
+func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string, u *spellBudget) bool {
 	if footnote != "" {
 		opener := "[^" + footnote + "]: "
 		if before != "" {
@@ -287,7 +305,7 @@ func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool 
 	quote, indentation := splitPrefix(prefix)
 	written := dedent(unquote(before+line, quote), indentation)
 	rewritten := dedent(unquote(before+rewrittenLine, quote), indentation)
-	return slices.Equal(blockKinds(written), blockKinds(rewritten))
+	return slices.Equal(blockKindsIn(written, u), blockKindsIn(rewritten, u))
 }
 
 const definitionIndent = "    "
@@ -331,18 +349,23 @@ func quotedBy(line, quote string) bool {
 }
 
 func blockKinds(markdown string) []ast.NodeKind {
-	source := []byte(markdown)
-	if !loneCRsAsLineFeeds(source) {
-		return sourceBlockKinds(source)
-	}
-	if kinds := sourceBlockKinds(source); kinds != nil {
-		return kinds
-	}
-	return sourceBlockKinds([]byte(markdown))
+	return blockKindsIn(markdown, nil)
 }
 
-func sourceBlockKinds(source []byte) []ast.NodeKind {
-	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
+// blockKindsIn is blockKinds read for the spelling u, which counts what it reads.
+func blockKindsIn(markdown string, u *spellBudget) []ast.NodeKind {
+	source := []byte(markdown)
+	if !loneCRsAsLineFeeds(source) {
+		return sourceBlockKinds(source, u)
+	}
+	if kinds := sourceBlockKinds(source, u); kinds != nil {
+		return kinds
+	}
+	return sourceBlockKinds([]byte(markdown), u)
+}
+
+func sourceBlockKinds(source []byte, u *spellBudget) []ast.NodeKind {
+	root, err := blockReader.parse(source, false, u.reading(readBackBudget()), fromStart)
 	if err != nil {
 		return nil
 	}
@@ -713,7 +736,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	default:
 		markdown = image + "\n"
 	}
-	doc, err := Parse(markdown)
+	doc, err := parseStamped(markdown, dropLeadingMark, context.spelling.reading(NewWriteBudget()))
 	if err != nil || len(doc.Children) != 1 {
 		return 0
 	}
@@ -727,7 +750,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	if !isAlt(block.Children, alt) {
 		return 0
 	}
-	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil); err == nil && isAlt(nodes, alt) {
+	if nodes, err := readInline(image, storedMarkdown.run, withSpelling(parser.NewContext(), context.spelling), nil); err == nil && isAlt(nodes, alt) {
 		return 2
 	}
 	return 1
@@ -741,6 +764,11 @@ func isAlt(nodes []*Node, alt string) bool {
 	return got == alt
 }
 
+// escapedByBackslashes reports whether the character at index stands after an odd run of
+// backslashes. The browser editor's parser pairs backslashes before a pipe, so in a table row a
+// `|` after an odd run is the cell's text and one after an even run, none included, ends the cell;
+// goldmark's own split takes any backslash right before a pipe as escaping it, and the reader
+// splits its cells again where the two differ (splitAtEvenEscapedPipes), so both parses pair them.
 func escapedByBackslashes[T string | []byte](value T, index int) bool {
 	run := 0
 	for run < index && value[index-1-run] == '\\' {

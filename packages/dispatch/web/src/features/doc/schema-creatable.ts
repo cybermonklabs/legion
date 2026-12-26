@@ -7,8 +7,14 @@ export function schemaCreatable(schema: BlockSchema): number {
       creatable = Math.max(creatable, element?.since ?? 1);
     }
   };
-  for (const element of [...(schema.nodes ?? []), ...(schema.marks ?? [])]) {
-    count(element);
+  for (const node of schema.nodes ?? []) {
+    count(node);
+    for (const attribute of Object.values(node.attribute_versions ?? {})) {
+      count(attribute);
+    }
+  }
+  for (const mark of schema.marks ?? []) {
+    count(mark);
   }
   for (const type of schema.types) {
     count(type);

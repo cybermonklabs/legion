@@ -67,6 +67,11 @@ var ErrTablePadding = fmt.Errorf("%w: table padding", ErrSchema)
 var (
 	tablePaddingErrorKey = parser.NewContextKey()
 	writeBudgetKey       = parser.NewContextKey()
+	// spellingKey holds the spelling (spellBudget) whose work a parse counts (readSource), where a
+	// spelling makes the parse.
+	spellingKey = parser.NewContextKey()
+	// tallyKey holds the record of what a parse counts (parseTally), where its budget holds one.
+	tallyKey = parser.NewContextKey()
 )
 
 type tablePadding struct {
@@ -78,18 +83,50 @@ func (p tablePadding) cells() int {
 	return p.implied - p.written
 }
 
+// WriteBudget is what one caller write's markdown may cost: the elements it makes (elementCount),
+// and the empty cells reading or padding its tables may add to their short rows. A caller write
+// takes one (NewWriteBudget) and spends it on every parse of the markdown it sends and every table
+// it pads, so the elements and cells it costs are bounded however many operations carry them.
+// Reading back a rendering spends a budget of its own (readBackBudget), which counts no elements.
+// spelling is the spelling a parse on the budget is made for, which counts the bytes it parses
+// (spellBudget.reading), and tally the record of what a parse on it counts, which a write's
+// Spellings keeps with a parse it shares (writeMemo.read).
 type WriteBudget struct {
 	cells    int
 	tables   int
 	limit    int
 	scope    string
 	elements elementCount
+	spelling *spellBudget
+	tally    *parseTally
 }
 
 func NewWriteBudget() *WriteBudget {
 	return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(MaxDocumentElements)}
 }
 
+// writeBudgetState is what a parse reads and spends of a WriteBudget, by which a write's Spellings
+// keys a parse it keeps and which it puts back on the budget when the parse is asked again.
+type writeBudgetState struct {
+	cells, tables, limit int
+	scope                string
+	elements             elementCount
+}
+
+func (b *WriteBudget) state() writeBudgetState {
+	return writeBudgetState{cells: b.cells, tables: b.tables, limit: b.limit, scope: b.scope, elements: b.elements}
+}
+
+func (b *WriteBudget) setState(state writeBudgetState) {
+	b.cells, b.tables, b.limit, b.scope, b.elements = state.cells, state.tables, state.limit, state.scope, state.elements
+}
+
+// readBackBudget is the budget of one parse of a rendering. The renderer writes a row short
+// where its table's spans are left unwritten (renderSpanlessIn) or past the cells its spans may add
+// (maxSpanCells), or where the tree holds a short row, so the cells its parse pads are the tree's
+// own, not a caller's: a table the browser editor pads whose spans the renderer writes whole pads
+// at most maxSpanCells cells in any read-back. A rendering's elements are its tree's, so they are
+// not counted.
 func readBackBudget() *WriteBudget {
 	return &WriteBudget{limit: maxSpanCells, scope: "this read-back", elements: newElementCount(0)}
 }

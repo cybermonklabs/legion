@@ -259,7 +259,7 @@ func readCutVersion(stored versions.Stored, reads func(bytes int)) (cutVersion, 
 		return cutVersion{}, err
 	}
 	cut := docs.WithoutAskBlocks(tree)
-	text, offsets, err := pmdoc.RenderWithBlockOffsets(cut)
+	text, offsets, err := pmdoc.RenderUnsearched(cut)
 	if err != nil {
 		return cutVersion{}, err
 	}

@@ -299,7 +299,6 @@
 ["TestIncrementalRenderReadsBlocksAsTheWholeRead"]	300
 ["TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps"]	300
 ["TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs"]	300
-["TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs"]	300
 ["TestInlineHTMLWeighsTwoElements"]	300
 ["TestInlineMarksNestNoDeeperThanTheBoundUnderASmallStack"]	300
 ["TestInlineReadBackRefusesDefinitionsNestedPastTheBound"]	300
@@ -368,7 +367,6 @@
 ["TestParseForWriteReads32NestedTypedBlocks"]	300
 ["TestParseForWriteRefusesA33rdNestedTypedBlock"]	300
 ["TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise"]	300
-["TestParseInlineReadsHTMLADocumentIsRefusedFor"]	300
 ["TestParseInlineReadsNulAsReplacement"]	300
 ["TestParseJoinsAParagraphsLinesOnce"]	300
 ["TestParseJoinsSoftLineBreaksWithSpaces"]	300
@@ -387,7 +385,6 @@
 ["TestParseReadsAFootnoteDefinitionEndingInABlock"]	300
 ["TestParseReadsAFootnoteDefinitionInsideATypedBlockAsTheBrowserDoes"]	300
 ["TestParseReadsALineBothParsersReadAsText"]	300
-["TestParseReadsALinkedImageAsTheEditorStoresIt"]	300
 ["TestParseReadsASplitRowEndingInAnEscapedPipe"]	300
 ["TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode"]	300
 ["TestParseReadsWhatOpensNoBlockPastTheBound"]	300
@@ -490,7 +487,6 @@
 ["TestRenderLeavesOrdinaryProseUnescaped"]	300
 ["TestRenderLeavesPairedBracketsInLinkTextAlone"]	300
 ["TestRenderMatchesMilkdownForFixtures"]	300
-["TestRenderMovesACodeLanguagesLaterLinesIntoTheCode"]	300
 ["TestRenderPadsInlineCodeSurroundedBySpaces"]	300
 ["TestRenderParseRoundTrip"]	300
 ["TestRenderParseRoundTripPreservesNonTableEntities"]	300

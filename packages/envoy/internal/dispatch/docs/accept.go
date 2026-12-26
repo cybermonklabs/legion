@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
+func acceptedSuggestionTree(w writeSearches, valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
 	tree := valid.Node()
 	budget := pmdoc.NewWriteBudget()
 	at, ok := pmdoc.ContainingTextblock(tree, match.From)
@@ -25,7 +25,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var err error
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, match))
-	} else if replacement, err = inlineAware(with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
+	} else if replacement, err = inlineAware(w, with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)
@@ -50,13 +50,15 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, acceptSpliceRefusal(err)
 		}
 	}
-	backs := blockReadBacks{}
+	backs := w.readBacks()
 	if code {
 		if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
 			return nil, err
 		}
 	}
-	next = settleAccepted(valid, next, found, with)
+	if next, err = settleAccepted(w, valid, next, found, with); err != nil {
+		return nil, err
+	}
 	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
 		return nil, err
 	}
@@ -74,7 +76,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	if err := refuseBrokenAsks(tree, next); err != nil {
 		return nil, err
 	}
-	if err := refuseMisreadAccept(tree, next, with); err != nil {
+	if err := refuseMisreadAccept(w, tree, next, with); err != nil {
 		return nil, err
 	}
 	return next, nil
@@ -94,8 +96,8 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 	)}
 }
 
-func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
+func settleAccepted(w writeSearches, before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) (*pmdoc.Node, error) {
+	return w.agreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
 }
 
 func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {
@@ -141,8 +143,8 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 	return &ErrInvalidOp{Field: "replace_with", Reason: acceptRefusal(before.Node(), after, match, at, with, replacement, broke)}
 }
 
-func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
-	misread, err := pmdoc.NewMisread(before, after)
+func refuseMisreadAccept(w writeSearches, before, after *pmdoc.Node, with string) error {
+	misread, err := w.newMisread(before, after)
 	if err != nil {
 		return err
 	}
@@ -283,19 +285,28 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 	return max(m.first, m.last+len(after.Children)-m.blocks)
 }
 
-type blockReadBacks map[*pmdoc.Node]pmdoc.BlockReadBack
+type blockReadBacks struct {
+	w     writeSearches
+	backs map[*pmdoc.Node]pmdoc.BlockReadBack
+}
+
+func (w writeSearches) readBacks() blockReadBacks {
+	return blockReadBacks{w: w, backs: map[*pmdoc.Node]pmdoc.BlockReadBack{}}
+}
+
+func (backs blockReadBacks) judges() bool { return backs.backs != nil }
 
 func (backs blockReadBacks) read(block *pmdoc.Node) error { return backs.of(block).Read }
 
 func (backs blockReadBacks) shape(block *pmdoc.Node) error { return backs.of(block).Shape }
 
 func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
-	if back, read := backs[block]; read {
+	if back, read := backs.backs[block]; read {
 		return back
 	}
-	back := pmdoc.ReadBackBlock(block)
+	back := backs.w.readBackBlock(block)
 	countBlockReadBack()
-	backs[block] = back
+	backs.backs[block] = back
 	return back
 }
 

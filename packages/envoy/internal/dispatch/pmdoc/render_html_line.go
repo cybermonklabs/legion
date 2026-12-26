@@ -27,8 +27,37 @@ func (r *renderer) htmlProbeHead() string {
 	return opener.String()
 }
 
-func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
+// writeInlineHTML writes an inline HTML value. A value on the line a hard break opens
+// (onBreakLine, htmlOnBreakLines) that holds a line feed has each later line judged after the real
+// line above it, as Go's reader reads the two in their containers: the line the value starts on,
+// as the run wrote it, the text and the marks before the value included (indentHTMLLine indents it
+// where the value stands right after the break), then each later line as written. A later line
+// loses its leading whitespace and is written bare where Go reads that as the paragraph's line,
+// else behind the container prefix where that is, else four columns past the paragraph's content,
+// where no reader opens a block, ends the paragraph or makes a heading or a table of the lines
+// above. A line no text holds as the paragraph's, and every line after it, is written as the value
+// holds it, behind the prefix: a line of whitespace alone ends the paragraph however it is
+// indented, and where even four columns in do not keep the line in the paragraph - a typed block's
+// opening, and, where no quote's marker opens the line, any directive, each of which Go's reader
+// refuses in a paragraph however it is indented (paragraphDirectiveReason) - no other indentation
+// does. Each probe reads the containers' openers, a lone `|`, which is a paragraph line no table
+// heads, the line above and the candidate: one line of the value besides the candidate, so the
+// probes and the writing are linear in the value's size. A value that htmlBlock says is alone in
+// its paragraph and opens a block of HTML on its first line (renderer.blockOfHTML, which a render in
+// the release before's bytes never takes) is that block: it ends where a line does not continue its
+// containers, which a lazy line cannot do, so each later line is written behind the containers'
+// prefix, which both readers take off the block's lines. Every other value is written as it is.
+func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine, htmlBlock bool) {
 	first, rest, multiline := strings.Cut(value, "\n")
+	if multiline && prefix != "" {
+		if htmlBlock {
+			r.writeSyntax(first)
+			for line := range strings.SplitSeq(rest, "\n") {
+				r.writeSyntax("\n" + prefix + line)
+			}
+			return
+		}
+	}
 	if !multiline || !onBreakLine {
 		r.writeSyntax(value)
 		return
@@ -37,12 +66,12 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	r.writeSyntax(first)
 	r.indentHTMLLine()
 	head := r.htmlProbeHead()
-	kinds := blockKinds(head)
+	kinds := blockKindsIn(head, r.budget)
 	indented := prefix + pastAnyBlock
 	var probe []byte
 	continues := func(above []byte, form, line string) bool {
 		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
-		root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
+		root, err := blockReader.parse(probe, false, r.budget.reading(readBackBudget()), fromStart)
 		if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
 			return false
 		}
@@ -73,7 +102,7 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 		aboveTo := r.b.Len()
 		r.writeSyntax("\n")
 		r.htmlLine = r.b.Len()
-		above := r.b.Bytes()[aboveFrom:aboveTo]
+		above := r.heldEscaped(aboveFrom, aboveTo)
 		bare := strings.TrimLeft(line, " \t")
 		switch {
 		case held || bare == "":
@@ -111,28 +140,22 @@ func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 			if node.Type == "heading" && HeadingLevel(node) > 2 {
 				return
 			}
-			open, next := false, 0
-			for _, child := range node.Children {
-				switch child.Type {
-				case "hardbreak":
-					open = !attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
-				case "text":
-					open = open && !strings.Contains(child.Text, "\n")
-				case "html":
-					for written.Children[next].Type != "html" {
-						next++
-					}
-					if open {
-						if found == nil {
-							found = map[*Node]bool{}
-						}
-						found[written.Children[next]] = true
-					}
-					next++
-					value := attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()
-					open = open && !strings.Contains(value, "\n")
+			next := 0
+			walkBreakLines(node.Children, writtenLineEnd, func(index int, open bool) {
+				if node.Children[index].Type != "html" {
+					return
 				}
-			}
+				for written.Children[next].Type != "html" {
+					next++
+				}
+				if open {
+					if found == nil {
+						found = map[*Node]bool{}
+					}
+					found[written.Children[next]] = true
+				}
+				next++
+			})
 		default:
 			for index, child := range node.Children {
 				if !isInlineNodeType(child.Type) {
@@ -145,8 +168,43 @@ func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 	return found
 }
 
+// walkBreakLines calls on with each of a textblock's inline nodes and whether it stands on the line
+// a hard break opens: after a hard break that is no soft break, with no line ending between the
+// two, where ends reports whether a node other than a hard break ends that line.
+func walkBreakLines(children []*Node, ends func(*Node) bool, on func(index int, open bool)) {
+	open := false
+	for index, child := range children {
+		on(index, open)
+		if child.Type == "hardbreak" {
+			open = !attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
+		} else if open {
+			open = !ends(child)
+		}
+	}
+}
+
+// writtenLineEnd reports whether node, as a render writes it, ends the line it stands on: a text,
+// code included, or an HTML value holding a line feed.
+func writtenLineEnd(node *Node) bool {
+	switch node.Type {
+	case "text":
+		return strings.Contains(node.Text, "\n")
+	case "html":
+		return strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+	}
+	return false
+}
+
 const pastAnyBlock = "    "
 
+// indentHTMLLine ends the line inline HTML opens after a hard break (htmlLineAt), which runs from
+// there to the end of the markdown written: where Parse refuses the HTML's line, as written
+// and unindented, as a paragraph's later line (refusesBlockHTML), four spaces are written before
+// it, and each offset recorded on it (shiftOffsets) moves with them. The line is asked about after
+// the line `x\`, with no container around it: it stands past its containers' prefix, which both
+// readers take off before they decide whether a block opens on it. A value holding a line feed
+// ends its first line here before writeInlineHTML writes its later lines. No text character starts
+// the line, so nothing is held on it (heldLineStart). The line after it is read after it (htmlLine).
 func (r *renderer) indentHTMLLine() {
 	at := r.htmlLineAt
 	if at == 0 {
@@ -159,10 +217,10 @@ func (r *renderer) indentHTMLLine() {
 	}
 	const before = "x\\\n"
 	probe := make([]byte, 0, len(before)+len(line))
-	if !refusesBlockHTML(append(append(probe, before...), line...)) {
+	if !refusesBlockHTML(append(append(probe, before...), line...), r.budget) {
 		return
 	}
-	r.b.WriteString(pastAnyBlock)
+	r.writeSyntax(pastAnyBlock)
 	written := r.b.Bytes()
 	copy(written[at+len(pastAnyBlock):], written[at:len(written)-len(pastAnyBlock)])
 	copy(written[at:], pastAnyBlock)
@@ -170,8 +228,14 @@ func (r *renderer) indentHTMLLine() {
 	r.htmlLine = markdownLineStart(written, at)
 }
 
-func refusesBlockHTML(source []byte) bool {
-	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
+// refusesBlockHTML reports whether Parse refuses source for a block of HTML (ErrBlockHTML): one
+// that goldmark's block parser, which the reader keeps, opens, or one that the browser editor's
+// parser opens on a line goldmark gives a paragraph (htmlFlowRefusal). Either ends the paragraph
+// above it, which a document's read of the first (blocksOfHTMLRead) does too. It reads source with
+// the reader Parse reads with and refuses its blocks as Parse does (refuseBlocks). The spelling u
+// counts what it reads.
+func refusesBlockHTML(source []byte, u *spellBudget) bool {
+	root, err := blockReader.parse(source, false, u.reading(readBackBudget()), fromStart)
 	if err == nil {
 		err = refuseBlocks(root, source, fromStart.line)
 	}

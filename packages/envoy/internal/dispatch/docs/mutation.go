@@ -82,9 +82,29 @@ type liveOperation struct {
 	recorded   bool
 	panicked   bool
 	capRebuild capRebuildKind
+	form       pmdoc.Form
+	retries    bool
+	loss       *lossCheck
 	// kept for one release: decisions-step
 	decisionsStep bool
 	logger        *slog.Logger
+}
+
+func (op *liveOperation) retriesInBaseForm(tree *pmdoc.Node) bool {
+	return op.retries && pmdoc.BaseFormDiffers(tree)
+}
+
+// liveForm is the form a live operation stores its tree in, and whether its spellings keep the tree
+// as written (asWrittenSpelling), which its write carries for them (liveWrite.asWritten): a write
+// whose spelled tree's update the decode cap refuses runs again so (recordLiveOperation), and the
+// history keeps the written tree.
+type liveForm struct {
+	pmdoc.Form
+	asWritten bool
+}
+
+func (op *liveOperation) inBaseForm() liveForm {
+	return liveForm{Form: pmdoc.BaseForm.Within(op.form.Room()), asWritten: op.write.asWritten}
 }
 
 func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liveOperation, error) {
@@ -104,7 +124,10 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
-	return liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}, nil
+	// What an earlier operation of the transaction spelled and did not record goes, and the form it
+	// spelled in: this operation's own spelling is the only one its record takes.
+	write.spelled, write.asWritten = nil, false
+	return liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, loss: write.loss, logger: s.logger}, nil
 }
 
 func (op *liveOperation) abandon() {
@@ -113,6 +136,8 @@ func (op *liveOperation) abandon() {
 	}
 	op.write.releaseFork()
 	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.loss = op.loss
+	op.write.spelled = nil
 }
 
 func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
@@ -133,8 +158,13 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	var update []byte
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
+		switch {
+		case op.write.spelled.changed() && !op.write.asWritten:
+			return &formRetry{refusal: refusal, next: liveForm{Form: op.form, asWritten: true}}
+		case op.retriesInBaseForm(rendered.tree):
+			return &formRetry{refusal: refusal, next: op.inBaseForm()}
 		// kept for one release: decisions-step
-		if op.capRebuild == capRebuildNone && !op.decisionsStep {
+		case op.capRebuild == capRebuildNone && !op.decisionsStep:
 			return refusal
 		}
 		var err error
@@ -161,7 +191,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 			"room", op.write.artifactID, "error", LoggedError(err))
 		return err
 	}
-	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+	op.write.tree, op.write.markdown, op.write.offsets, op.write.losses, op.write.base = rendered.tree, rendered.markdown, rendered.offsets, rendered.losses, rendered.base
 	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
@@ -169,11 +199,15 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	op.write.updates = append(op.write.updates, update)
 	op.write.versions = append(op.write.versions, version)
 	op.write.renderings = append(op.write.renderings, rendering)
+	if spelled := op.write.spelled; spelled != nil {
+		ledgerFrom(ctx).stageLosses(op.write.artifactID, spelled.path, spelled.spelling.Losses)
+		op.write.spelled = nil
+	}
 	op.recorded = true
 	return nil
 }
 
-func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
 	return s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{}, mutate)
 }
 
@@ -185,7 +219,24 @@ type liveWriteOptions struct {
 	refuse        *batchWrite
 }
 
-func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+// Each form a retry names holds more than the form it was refused in - a room, the base's form,
+// the tree as written - so the runs end.
+func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
+	var form liveForm
+	for {
+		err := s.applyLiveOperationIn(ctx, artifactID, actor, form, opts, mutate)
+		var retry *formRetry
+		if !errors.As(err, &retry) {
+			return err
+		}
+		if retry.next == form {
+			return retry.refusal
+		}
+		form = retry.next
+	}
+}
+
+func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, actor model.Actor, form liveForm, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
@@ -194,6 +245,10 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	op.capRebuild = opts.capRebuild
 	// kept for one release: decisions-step
 	op.decisionsStep = opts.decisionsStep
+	if form == (liveForm{}) {
+		form.asWritten = spellRunFrom(ctx).foreseesAsWritten(artifactID, op.fork.StateVector())
+	}
+	op.form, op.retries, op.write.asWritten = form.Form, !form.Base(), form.asWritten
 	fork, write := op.fork, op.write
 	before, startErr := s.readForkTree(fork)
 	if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
@@ -220,7 +275,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			if beforeKnown {
 				knownPath.Add(1)
 			} else {
-				beforeMarkdown, startErr = documentMarkdownValid(before)
+				beforeMarkdown, _, _, startErr = s.searchesOf(ctx).documentRendering(before)
 				s.renderPaths.beforeRendered.Add(1)
 			}
 			rendered = true
@@ -228,7 +283,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return startErr
 	}
 	margin, mutateErr := op.change(func() error {
-		return mutate(fork, before, func(inner func(*crdt.Transaction)) { fork.Transact(inner) })
+		return mutate(fork, before, func(inner func(*crdt.Transaction)) { fork.Transact(inner) }, form.Form)
 	})
 	if mutateErr != nil {
 		return joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
@@ -243,11 +298,20 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	var markdown string
 	var offsets []pmdoc.BlockOffset
 	var layout *pmdoc.Layout
+	written := opts.rendered
+	if written == nil {
+		written = write.spelled.rendering()
+	}
+	took := false
 	if err == nil {
-		markdown, offsets, layout, err = writtenRendering(opts.rendered, op.read.warm(), tree)
+		markdown, offsets, layout, took, err = writtenRendering(s.searchesOf(ctx), written, op.read.warm(), tree)
 	}
 	if err != nil {
 		return joinedSchemaError(err, start)
+	}
+	var losses []pmdoc.Loss
+	if took {
+		losses = written.losses
 	}
 	contentChanged, weighedFrom := true, (*pmdoc.Node)(nil)
 	err = start()
@@ -265,9 +329,14 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if contentChanged {
 		added = addedAskBlockIDs(before.Node(), tree.Node())
 	}
+	if contentChanged && (!took || write.spelled == nil) {
+		s.logUnspelledLosses(s.searchesOf(ctx), artifactID, tree.Node(), write.spelled)
+	}
 	excused, err := s.refuseWrittenTree(ctx, op.tx, artifactID, growth{before: beforeMarkdown, after: markdown, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {
 		return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom)
-	}}, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, opts.refuse)
+	}, boundRefused: func(refusal error) error {
+		return s.admitPastTheBound(refusal, op, weighedFrom, tree.Node())
+	}}, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, write.spelled, opts.refuse)
 	if err != nil {
 		return err
 	}
@@ -276,7 +345,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if op.read.warm() {
 		rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(markdown, offsets, layout), forkVector: fork.StateVector()}
 	}
-	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, contentChanged, rendering); err != nil {
+	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, losses: losses, base: took && written.base}, contentChanged, rendering); err != nil {
 		return err
 	}
 	s.logExcusedBlocks(artifactID, excused)
@@ -291,15 +360,30 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	return nil
 }
 
-func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
+// The stored text is judged on the tree as written, not its spelling (spelled), whether or not the
+// spelling lost anything: the spelling's tree is what its rendering reads back as
+// (pmdoc.DocumentSpelling.Tree), so a misread no writer spells, such as an emptied task item,
+// already stands in it, and judging it would take the misread as written.
+func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, written renderedTree, spelled *stagedSpelling, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
 	if err := refuseGrowth(g); err != nil {
 		return nil, err
 	}
 	prior := g.anchors.before
 	var excused []pmdoc.StoredMisread
 	if judge != nil && !g.unchanged {
-		var err error
-		excused, err = judge.judgeStored(prior != nil, g.before, written.tree, written.markdown)
+		judged, stored, previous := written.tree, written.markdown, g.before
+		switch {
+		case spelled.changed():
+			judged = boundedAsStored(spelled.written, spelled.spelling)
+		case spelled != nil && spelled.spelling.Held == nil:
+			judged = spelled.written
+		}
+		searches := s.searchesOf(ctx)
+		stored, previous, err := searches.judgedTexts(prior, judged, spelled.changed(), stored, previous)
+		if err != nil {
+			return nil, err
+		}
+		excused, err = judge.judgeStored(searches, prior != nil, previous, judged, stored)
 		if err != nil {
 			return nil, err
 		}
@@ -322,6 +406,70 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 		return nil, err
 	}
 	return excused, nil
+}
+
+func boundedAsStored(written *pmdoc.Node, spelling pmdoc.DocumentSpelling) *pmdoc.Node {
+	bounded := map[string]bool{}
+	for _, loss := range spelling.Losses {
+		if loss.Cut {
+			bounded[loss.BlockID] = true
+		}
+	}
+	if spelling.Held != nil {
+		for _, id := range spelling.Held.Blocks {
+			bounded[id] = true
+		}
+	}
+	if len(bounded) == 0 || spelling.Tree == nil || spelling.Tree == written {
+		return written
+	}
+	stored := make(map[string]*pmdoc.Node, len(spelling.Tree.Children))
+	for _, block := range spelling.Tree.Children {
+		if id := block.ID(); id != "" {
+			stored[id] = block
+		}
+	}
+	next := *written
+	next.Children = slices.Clone(written.Children)
+	for index, block := range next.Children {
+		held, ok := stored[block.ID()]
+		if !ok {
+			continue
+		}
+		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+			if bounded[node.ID()] {
+				next.Children[index] = held
+			}
+			return next.Children[index] != held
+		})
+	}
+	return &next
+}
+
+func (w writeSearches) judgedTexts(prior, judged *pmdoc.Node, spelled bool, stored, previous string) (string, string, error) {
+	var err error
+	if spelled {
+		if stored, err = w.lossyAsBaseBytes(judged); err != nil {
+			return "", "", err
+		}
+	}
+	if prior == nil {
+		return stored, previous, nil
+	}
+	losses, err := w.nearestLosses(prior)
+	if err != nil {
+		return "", "", err
+	}
+	if len(losses) > 0 {
+		if previous, err = w.lossyAsBaseBytes(prior); err != nil {
+			return "", "", err
+		}
+	}
+	return stored, previous, nil
+}
+
+func (w writeSearches) judgementSearches(prior, written *pmdoc.Node, spelling pmdoc.DocumentSpelling) {
+	_, _, _ = w.judgedTexts(prior, boundedAsStored(written, spelling), len(spelling.Losses) > 0, "", "")
 }
 
 func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
@@ -363,7 +511,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 					}
 					_, _, checkErr := s.prevalidateTableEditAnchor(ctx, artifactID, current, operation)
 					return checkErr
-				}, retry.batch.before, nil)
+				}, retry.batch.before, blockReadBacks{w: s.searchesOf(ctx)})
 				if checkErr != nil {
 					return checkErr
 				}
@@ -372,7 +520,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				if _, checkErr := checkEditPrecondition(before, *precondition); checkErr != nil {
 					return checkErr
 				}
-				if _, checkErr := requirePreconditionCoverage(newBatchTree(retry.batch.beforeTree), retry.ops, *precondition, retry.batch.before); checkErr != nil {
+				if _, checkErr := requirePreconditionCoverage(s.searchesOf(ctx), newBatchTree(retry.batch.beforeTree), retry.ops, *precondition, retry.batch.before); checkErr != nil {
 					return checkErr
 				}
 			}
@@ -391,23 +539,41 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				}
 				rendered = true
 			}
-			markdown, offsets, renderErr := documentMarkdownValidWithOffsets(retry.valid)
+			if err := writeSeeds(ctx, artifactID).seed(retry.valid.Node()); err != nil {
+				return err
+			}
+			spelling, renderErr := s.spellInRun(ctx, artifactID, pathEdit, pmdoc.Form{}, retry.valid.Node())
+			if errors.Is(renderErr, errSpellBeforeLock) {
+				return renderErr
+			}
+			valid, markdown, offsets := retry.valid, spelling.Markdown, spelling.Offsets
+			switch {
+			case renderErr != nil:
+				renderErr = renderTreeError(renderErr)
+			case !spelling.Rendered:
+				markdown, offsets, _, renderErr = s.searchesOf(ctx).documentRendering(retry.valid)
+			default:
+				countDocumentRender(markdown)
+				if spelling.Tree != retry.valid.Node() {
+					valid, renderErr = pmdoc.ValidateDocument(spelling.Tree, "EncodeTokenJSON")
+				}
+			}
 			if renderErr != nil {
 				return joinedSchemaError(renderErr, func() error { return outside })
 			}
-			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid}
+			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: valid}
 			if _, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{
 				before: beforeMarkdown, after: markdown, unchanged: beforeMarkdown == markdown,
 				anchors:     anchorWatch{before: prior},
-				serverState: func() bool { return prior != nil && retry.valid.Node().EqualOutsideServerState(prior) },
-			}, renderedTree{tree: retry.valid.Node(), markdown: markdown, offsets: offsets}, &judge); checkErr != nil {
+				serverState: func() bool { return prior != nil && valid.Node().EqualOutsideServerState(prior) },
+			}, renderedTree{tree: valid.Node(), markdown: markdown, offsets: offsets}, &stagedSpelling{written: retry.valid.Node(), spelling: spelling}, &judge); checkErr != nil {
 				return checkErr
 			}
 			live, forkErr := fork()
 			if forkErr != nil {
 				return forkErr
 			}
-			return refuseUnwritableRetry(live, retry.valid, retry.batch.beforeTree)
+			return refuseUnwritableRetry(live, valid, retry.batch.beforeTree)
 		}
 		if checkErr := qualify(); checkErr != nil {
 			var invalidAsk *ErrInvalidAskBlock
@@ -459,16 +625,87 @@ func (s *Service) logExcusedBlocks(room string, excused []pmdoc.StoredMisread) {
 	}
 }
 
-func writtenRendering(written *renderedTree, warm bool, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	if written != nil && written.tree != nil && (written.layout != nil || !warm) &&
+func writtenRendering(w writeSearches, written *renderedTree, warm bool, tree pmdoc.ValidDocument) (markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout, took bool, err error) {
+	if written != nil && written.tree != nil && (written.layout != nil || written.base || !warm) &&
 		written.tree.EqualWithBlockIDs(tree.Node()) {
-		return written.markdown, written.offsets, written.layout, nil
+		return written.markdown, written.offsets, written.layout, true, nil
 	}
-	if warm {
-		return documentRenderingValidWithLayout(tree)
+	markdown, offsets, layout, err = w.documentRendering(tree)
+	if !warm {
+		layout = nil
 	}
-	markdown, offsets, err := documentMarkdownValidWithOffsets(tree)
-	return markdown, offsets, nil, err
+	return markdown, offsets, layout, false, err
+}
+
+func (s *Service) logUnspelledLosses(w writeSearches, artifactID string, tree *pmdoc.Node, spelled *stagedSpelling) {
+	losses, err := w.nearestLosses(tree)
+	if errors.Is(err, errSpellBeforeLock) {
+		return
+	}
+	if err != nil {
+		s.log().Error("dispatch: cannot read the losses of a tree its writer did not spell",
+			"artifact", artifactID, "error", LoggedError(err))
+		return
+	}
+	if len(losses) == 0 {
+		return
+	}
+	var stagedLosses []pmdoc.Loss
+	if spelled != nil {
+		stagedLosses = spelled.spelling.Losses
+	}
+	for _, loss := range unstagedLosses(losses, stagedLosses) {
+		s.log().Error("dispatch: a write stored a tree its writer did not spell, in its nearest spelling",
+			"artifact", artifactID, "writer", loss.Writer, "shape", loss.Shape, "block", loss.BlockID)
+	}
+}
+
+// A loss is the node's (block, writer, shape), and inline nodes share their block's id, so one
+// paragraph can lose two nodes of the same writer and shape: each staged loss covers one of them.
+func unstagedLosses(losses, staged []pmdoc.Loss) []pmdoc.Loss {
+	type lossNode struct{ blockID, writer, shape string }
+	nodeOf := func(loss pmdoc.Loss) lossNode { return lossNode{loss.BlockID, loss.Writer, loss.Shape} }
+	covered := make(map[lossNode]int, len(staged))
+	for _, loss := range staged {
+		covered[nodeOf(loss)]++
+	}
+	var unstaged []pmdoc.Loss
+	for _, loss := range losses {
+		if covered[nodeOf(loss)] > 0 {
+			covered[nodeOf(loss)]--
+			continue
+		}
+		unstaged = append(unstaged, loss)
+	}
+	return unstaged
+}
+
+func (s *Service) admitPastTheBound(refusal error, op liveOperation, before, after *pmdoc.Node) error {
+	if op.form.Room() > 0 {
+		if op.retriesInBaseForm(after) {
+			return &formRetry{refusal: refusal, next: op.inBaseForm()}
+		}
+		return refusal
+	}
+	written := after
+	if op.write.spelled != nil {
+		written = op.write.spelled.written
+	}
+	baseBefore := ""
+	if before != nil {
+		var err error
+		if baseBefore, err = pmdoc.BaseBytes(before); err != nil {
+			return refusal
+		}
+	}
+	baseAfter, err := pmdoc.BaseBytes(written)
+	if err != nil {
+		return refusal
+	}
+	if baseRefusal := weighRendering(baseBefore, baseAfter); baseRefusal != nil {
+		return baseRefusal
+	}
+	return &formRetry{refusal: refusal, next: liveForm{Form: op.form.Within(max(pmdoc.MaxDocumentBytes, len(baseBefore))), asWritten: op.write.asWritten}}
 }
 
 func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record map[string]any) error {
@@ -483,7 +720,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 		valid, readErr := s.readForkTree(op.fork)
 		if readErr == nil {
 			rendered.tree = valid.Node()
-			rendered.markdown, rendered.offsets, readErr = documentMarkdownValidWithOffsets(valid)
+			rendered.markdown, rendered.offsets, _, readErr = s.searchesOf(ctx).documentRendering(valid)
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, ErrDocOutsideSchema) {
@@ -581,43 +818,105 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 	}
 }
 
-func SeedRendering(markdown string) (string, error) {
-	seeded, _, err := seedRendering(markdown)
+func (s *Service) SeedRendering(ctx context.Context, markdown string) (string, error) {
+	seeded, _, _, _, err := s.seedRendering(ctx, "", markdown)
 	return seeded.markdown, err
 }
 
-func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
-	tree, read, err := parseWrittenReplacing(nil, markdown)
+func (s *Service) seedRendering(ctx context.Context, artifactID, markdown string) (renderedTree, pmdoc.Form, pmdoc.WrittenReadBack, []pmdoc.Loss, error) {
+	tree, read, err := s.searchesOf(ctx).parseWrittenReplacing(nil, markdown)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, err
 	}
 	if err := validateWrittenAskBlocks(tree); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, &ErrInvalidAskBlock{Reason: err}
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	seeded, form, losses, err := s.seedInForm(ctx, artifactID, pathSeed, tree)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, asWrittenRefusal(markdown, err)
 	}
-	if err := weighRendering("", canonical); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+	if seeded.tree != tree {
+		read = pmdoc.WrittenReadBack{}
 	}
-	checks := checkBlockNodes(tree)
+	checks := checkBlockNodes(seeded.tree)
 	if err := refuseCICheckText(introducedCIChecks(checks, nil)); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, err
 	}
 	if err := refuseCheckBranches(checks, nil); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, err
 	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
+	return seeded, form, read, losses, nil
 }
 
-func ReplacementRendering(markdown string) (string, error) {
-	parsed, _, err := pmdoc.ParseWrittenAsReplacement(markdown)
+func (s *Service) seedInForm(ctx context.Context, artifactID, path string, tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error) {
+	form := pmdoc.Form{}
+	within := form.Within(pmdoc.MaxDocumentBytes)
+	seeded, spelling, err := s.spelledSeed(ctx, artifactID, path, within, tree)
+	if err != nil {
+		return renderedTree{}, form, nil, err
+	}
+	plain := seeded.markdown
+	if spelling.Fitted {
+		plain = spelling.Unbound
+	}
+	weighs := s.searchesOf(ctx)
+	refusal := weighs.weighRendering("", plain)
+	if refusal == nil {
+		return seeded, form, spelling.Losses, nil
+	}
+	base, err := pmdoc.BaseBytes(tree)
+	if err != nil {
+		return renderedTree{}, form, nil, refusal
+	}
+	if err := weighs.weighRendering("", base); err != nil {
+		return renderedTree{}, form, nil, err
+	}
+	form = within
+	// A spelling the bound did not bring within is the one just refused.
+	if spelling.Fitted && weighs.weighRendering("", seeded.markdown) == nil {
+		return seeded, form, spelling.Losses, nil
+	}
+	if !pmdoc.BaseFormDiffers(tree) {
+		return renderedTree{}, form, nil, refusal
+	}
+	form = pmdoc.BaseForm.Within(pmdoc.MaxDocumentBytes)
+	if seeded, spelling, err = s.spelledSeed(ctx, artifactID, path, form, tree); err != nil {
+		return renderedTree{}, form, nil, err
+	}
+	if err := weighs.weighRendering("", seeded.markdown); err != nil {
+		return renderedTree{}, form, nil, err
+	}
+	return seeded, form, spelling.Losses, nil
+}
+
+func (s *Service) spelledSeed(ctx context.Context, artifactID, path string, form pmdoc.Form, tree *pmdoc.Node) (renderedTree, pmdoc.DocumentSpelling, error) {
+	spelling, err := s.spellInRun(ctx, artifactID, path, form, tree)
+	var refusal *pmdoc.HeldRefusal
+	if errors.Is(err, errSpellBeforeLock) || errors.As(err, &refusal) {
+		return renderedTree{}, pmdoc.DocumentSpelling{}, err
+	}
+	if err != nil {
+		return renderedTree{}, pmdoc.DocumentSpelling{}, renderTreeError(err)
+	}
+	if spelling.Rendered {
+		countDocumentRender(spelling.Markdown)
+		return renderedTree{tree: spelling.Tree, markdown: spelling.Markdown, offsets: spelling.Offsets, base: heldAsBase(spelling)}, spelling, nil
+	}
+	canonical, offsets, err := s.searchesOf(ctx).renderTreeWithOffsets(spelling.Tree)
+	if err != nil {
+		return renderedTree{}, pmdoc.DocumentSpelling{}, err
+	}
+	return renderedTree{tree: spelling.Tree, markdown: canonical, offsets: offsets}, spelling, nil
+}
+
+func (s *Service) ReplacementRendering(ctx context.Context, markdown string) (string, error) {
+	w := s.searchesOf(ctx)
+	parsed, _, err := w.parseWrittenAsReplacement(markdown)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
 		return "", err
 	}
-	return renderTree(tree)
+	return w.renderTree(tree)
 }
 
 func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error) {
@@ -625,7 +924,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if !joined {
 		return Stored{}, errUnjoined
 	}
-	seeded, read, err := seedRendering(markdown)
+	seeded, form, read, losses, err := s.seedRendering(ctx, artifactID, markdown)
 	if err != nil {
 		return Stored{}, err
 	}
@@ -638,7 +937,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
 		return Stored{}, err
 	}
-	update, err := encodeDocumentTree(seeded.tree)
+	update, err := encodeDocumentTreeHolding(form, seeded.tree, nil, nil)
 	if err != nil {
 		return Stored{}, fmt.Errorf("seed live document tree: %w", err)
 	}
@@ -651,6 +950,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		return Stored{}, fmt.Errorf("seed live document: %w", err)
 	}
 	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
+	ledgerFrom(ctx).stageLosses(artifactID, pathSeed, losses)
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
 	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree, false)
 	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
@@ -680,13 +980,13 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var written renderedTree
 	var repaired bool
 	var roomRead *pmdoc.Node
-	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
 		var currentMarkdown string
 		if err == nil {
-			currentMarkdown, err = documentMarkdownValid(valid)
+			currentMarkdown, _, _, err = s.searchesOf(ctx).documentRendering(valid)
 		}
 		repairing := errors.Is(err, ErrDocOutsideSchema)
 		repaired = repairing
@@ -706,9 +1006,19 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			}
 		}
 		var target *pmdoc.Node
-		target, read, err = parseWrittenReplacing(current, markdown)
+		target, read, err = s.searchesOf(ctx).parseWrittenReplacing(current, markdown)
 		if err != nil {
 			return &textRefusalError{err}
+		}
+		if based := form.Tree(target); based != target {
+			target, read = based, pmdoc.WrittenReadBack{}
+		}
+		spelling, err := s.spellParsedWrite(ctx, artifactID, form, pathReplace, target)
+		if err != nil {
+			return &textRefusalError{asWrittenRefusal(markdown, err)}
+		}
+		if spelling.Tree != target {
+			target, read = spelling.Tree, pmdoc.WrittenReadBack{}
 		}
 		if repairing {
 			if err := validateWrittenAskBlocks(target); err != nil {
@@ -730,10 +1040,12 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		var offsets []pmdoc.BlockOffset
 		var layout *pmdoc.Layout
-		if canonical, offsets, layout, err = renderTreeWithLayout(target); err != nil {
+		if spelling.Rendered {
+			canonical, offsets, layout = spelling.Markdown, spelling.Offsets, spelling.Layout
+		} else if canonical, offsets, layout, err = s.searchesOf(ctx).renderTreeWithLayout(target); err != nil {
 			return &textRefusalError{err}
 		}
-		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
+		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout, losses: spelledLosses(spelling), base: heldAsBase(spelling)}
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
 			return nil
@@ -763,7 +1075,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			scratch := newDocumentCopy()
 			scratchFragment := scratch.GetXmlFragment(fragmentName)
 			if err := scratch.TransactE(func(txn *crdt.Transaction) error {
-				if err := writeJudged(txn, scratchFragment, target); err != nil {
+				if err := writeJudged(form, txn, scratchFragment, target); err != nil {
 					return err
 				}
 				finder := pmdoc.NewQuoteFinder(target)
@@ -803,7 +1115,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			if length := fragment.Len(); repairing && length > 0 {
 				fragment.Delete(transaction, 0, length)
 			}
-			updateErr = writeJudged(transaction, fragment, write)
+			updateErr = writeJudged(form, transaction, fragment, write)
 		})
 		return updateErr
 	})
@@ -1114,7 +1426,7 @@ func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 	case tree == nil:
 		return "", nil
 	}
-	return documentMarkdown(tree)
+	return s.readMarkdown(ctx, artifactID, tree)
 }
 
 func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
@@ -1141,13 +1453,13 @@ func (s *Service) latestText(ctx context.Context, artifactID string, withToken b
 	case tree == nil:
 		return versions.Stored{}, "", nil
 	case !withToken:
-		markdown, err := documentMarkdown(tree)
+		markdown, err := s.readMarkdown(ctx, artifactID, tree)
 		if err != nil {
 			return versions.Stored{}, "", err
 		}
 		return versions.Stored{Text: markdown}, "", nil
 	}
-	markdown, token, err := renderTokenTree(tree)
+	markdown, token, err := s.readTokenTree(ctx, artifactID, tree)
 	if err != nil {
 		return versions.Stored{}, "", err
 	}
@@ -1212,7 +1524,7 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	}
 	if mode != readTreeOnly {
 		if rendering := s.renderingOf(live); rendering != nil {
-			read, tree, err := rendering.residentRead(ctx, live, mode == readRenderedWithAsks)
+			read, tree, err := rendering.residentRead(ctx, live, mode == readRenderedWithAsks, s.roomReadRendering(artifactID))
 			return read, tree, true, err
 		}
 	}
@@ -1248,8 +1560,14 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 	return tree, &loaded, err
 }
 
-func renderTokenTree(tree *pmdoc.Node) (string, string, error) {
-	markdown, err := documentMarkdown(tree)
+func (s *Service) roomReadRendering(artifactID string) roomReadRendering {
+	return func(ctx context.Context, tree pmdoc.ValidDocument) (*layoutRendering, bool, error) {
+		return s.readValidRendering(ctx, artifactID, tree)
+	}
+}
+
+func (s *Service) readTokenTree(ctx context.Context, artifactID string, tree *pmdoc.Node) (string, string, error) {
+	markdown, err := s.readMarkdown(ctx, artifactID, tree)
 	if err != nil {
 		return "", "", err
 	}
@@ -1280,7 +1598,7 @@ func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string)
 	case tree == nil:
 		return "", nil, false, nil
 	}
-	markdown, blocks, err = documentBlocks(tree)
+	markdown, blocks, err = s.readDocumentBlocks(ctx, artifactID, tree)
 	return markdown, blocks, err == nil, err
 }
 
@@ -1294,7 +1612,7 @@ func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string)
 	case tree == nil:
 		return "", "", nil, nil
 	}
-	rendered, err := renderDocumentTree(tree)
+	rendered, err := s.readDocumentTree(ctx, artifactID, tree)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -1302,6 +1620,14 @@ func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string)
 		return "", "", nil, rendered.tokenErr
 	}
 	return rendered.markdown, rendered.token, rendered.blocks, nil
+}
+
+func (s *Service) readDocumentBlocks(ctx context.Context, artifactID string, tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
+	rendered, err := s.readDocumentTree(ctx, artifactID, tree)
+	if err != nil {
+		return "", nil, err
+	}
+	return rendered.markdown, rendered.blocks, nil
 }
 
 func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
@@ -1367,7 +1693,40 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
 	}
-	return assembleRenderedBlocks(valid, rows, nil)
+	return assembleRenderedBlocks(valid, rows, func() (*layoutRendering, error) { return versionTreeRendering(valid) })
+}
+
+// Each node of a tree read back from a stored version's markdown carries the rung that markdown
+// wrote it at, which a render with no search writes it at again, so it reads back as the version
+// did.
+func versionTreeRendering(tree pmdoc.ValidDocument) (*layoutRendering, error) {
+	markdown, offsets, layout, err := tree.RenderUnsearched()
+	countDocumentRender(markdown)
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return layoutRenderingWith(markdown, offsets, layout), nil
+}
+
+func versionTreeMarkdown(tree *pmdoc.Node) (string, error) {
+	markdown, _, err := pmdoc.RenderUnsearched(tree)
+	countDocumentRender(markdown)
+	return markdown, documentSchemaError(err)
+}
+
+func (s *Service) readDocumentTree(ctx context.Context, artifactID string, tree *pmdoc.Node) (renderedDocument, error) {
+	valid, err := pmdoc.ValidateDocument(tree, "TableRows")
+	if err != nil {
+		return renderedDocument{}, documentSchemaError(err)
+	}
+	rows, err := valid.TableRows()
+	if err != nil {
+		return renderedDocument{}, documentSchemaError(err)
+	}
+	return assembleRenderedBlocks(valid, rows, func() (*layoutRendering, error) {
+		rendering, _, err := s.readValidRendering(ctx, artifactID, valid)
+		return rendering, err
+	})
 }
 
 type renderedDocument struct {
@@ -1377,7 +1736,7 @@ type renderedDocument struct {
 	tokenErr error
 }
 
-func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *layoutRendering) (renderedDocument, error) {
+func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, render func() (*layoutRendering, error)) (renderedDocument, error) {
 	tableDescendants, err := tree.TableDescendantIDs()
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
@@ -1386,16 +1745,11 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 	if tokens.blocksErr != nil {
 		return renderedDocument{}, documentSchemaError(tokens.blocksErr)
 	}
-	var markdown string
-	var offsets []pmdoc.BlockOffset
-	if rendered != nil {
-		markdown, offsets = rendered.markdown, rendered.offsets
-	} else {
-		markdown, offsets, err = documentMarkdownValidWithOffsets(tree)
-		if err != nil {
-			return renderedDocument{}, err
-		}
+	rendered, err := render()
+	if err != nil {
+		return renderedDocument{}, err
 	}
+	markdown, offsets := rendered.markdown, rendered.offsets
 	tables := make(map[string]*model.BlockTable, len(rows))
 	blocks := make([]model.ArtifactBlock, len(offsets))
 	for index, offset := range offsets {
@@ -1539,6 +1893,11 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
+	losses, err := rendered.versionLosses(s.searchesOf(ctx))
+	if err != nil {
+		return VersionResult{}, err
+	}
+	ledgerFrom(ctx).stageVersionLosses(artifactID, pathSnapshot, losses)
 	if err := s.settledEditNotice(ctx, tx, artifactID, closedIssue, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
 		return VersionResult{}, err
 	}
@@ -1549,16 +1908,8 @@ func readsAs(stored string, declared int, markdown string) bool {
 	if pmdoc.AdmitDeclared(declared) != nil {
 		return false
 	}
-	again, rendered := renderAgain(stored)
-	return rendered && pmdoc.SameRendering(again, markdown)
-}
-
-func renderAgain(stored string) (string, bool) {
-	again, read, err := pmdoc.RenderingOf(stored)
-	if read {
-		countDocumentRender(again)
-	}
-	return again, err == nil
+	again, _, err := pmdoc.RenderingOf(stored)
+	return err == nil && pmdoc.SameRendering(again, markdown)
 }
 
 func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {
@@ -1596,7 +1947,8 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	snapshots, err := s.prevalidateOperations(ctx, artifactID, tree, ops)
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
-			return documentMarkdown(tree)
+			markdown, _, err := s.searchesOf(ctx).documentMarkdown(tree)
+			return markdown, err
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
 	return snapshots, nil
@@ -1765,7 +2117,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		return EditOutcome{}, err
 	}
 	write := batchWrite{ops: ops, precondition: precondition}
-	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		var mutationErr error
@@ -1786,27 +2138,28 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				return
 			}
 			if len(snapshots) > 0 {
-				if err := verifyTableAnchorSnapshots(tree, ops, snapshots, before); err != nil {
+				if err := verifyTableAnchorSnapshots(s.searchesOf(ctx), tree, ops, snapshots, before); err != nil {
 					mutationErr = err
 					return
 				}
 			}
-			stamped := stampAskBlockIDs(tree)
-			if write.batch, err = applyBatch(start, ops, nil, before); err != nil {
+			w := s.searchesOf(ctx)
+			stamped := stampAskBlockIDs(w, tree)
+			if write.batch, err = applyBatch(w, start, ops, nil, before); err != nil {
 				mutationErr = err
 				return
 			}
-			unguarded, err := requirePreconditionCoverage(start, ops, *precondition, before)
+			unguarded, err := requirePreconditionCoverage(w, start, ops, *precondition, before)
 			if err != nil {
 				mutationErr = err
 				return
 			}
-			if outcome, write.valid, write.written, mutationErr = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor)); mutationErr != nil {
+			if outcome, write.valid, write.written, mutationErr = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), form); mutationErr != nil {
 				return
 			}
 			outcome.UnguardedBlocks = unguarded
 			mutationErr = recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
-				if err := pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); err != nil {
+				if err := form.UpdateDocument(transaction, fragment, write.valid, tree); err != nil {
 					return err
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -1843,12 +2196,12 @@ func (w *batchWrite) options() liveWriteOptions {
 	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit}
 }
 
-func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
+func (w *batchWrite) judgeStored(searches writeSearches, beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
 	var before *pmdoc.Node
 	if beforeValid {
 		before = w.batch.beforeTree
 	}
-	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
+	verdict, err := searches.refuseMisreadStored(before, previous, after, markdown)
 	if err != nil {
 		return nil, err
 	}
@@ -1858,18 +2211,24 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 	return verdict.Excused, nil
 }
 
-func (s *Service) finishBatch(ctx context.Context, artifactID string, batch editBatch, ops int, by dropper) (EditOutcome, pmdoc.ValidDocument, renderedTree, error) {
+func (s *Service) finishBatch(ctx context.Context, artifactID string, batch editBatch, ops int, by dropper, form pmdoc.Form) (EditOutcome, pmdoc.ValidDocument, renderedTree, error) {
 	var err error
 	batch, err = settleBatchTree(batch)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
+	batch.tree = form.Tree(batch.tree)
 	next := batch.tree
 	if dropped := droppedAskBlocks(batch.beforeTree, next); len(dropped) > 0 {
 		if err := s.refuseBatchDroppedAskBlocks(ctx, artifactID, dropped, next, by, true); err != nil {
 			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 		}
 	}
+	spelling, err := s.spellWrite(ctx, artifactID, form, pathEdit, next)
+	if err != nil {
+		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
+	}
+	batch.tree = spelling.Tree
 	outcome, written, err := batch.outcome(ops)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
@@ -1877,12 +2236,14 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	if !outcome.Changed {
 		return outcome, written, renderedTree{}, nil
 	}
-	markdown, offsets, layout, err := documentRenderingValidWithLayout(written)
-	if err != nil {
-		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
+	markdown, offsets, layout := spelling.Markdown, spelling.Offsets, spelling.Layout
+	if !spelling.Rendered {
+		if markdown, offsets, layout, err = s.searchesOf(ctx).documentRendering(written); err != nil {
+			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
+		}
 	}
 	outcome.Written = batch.readBack(written.Node(), markdown, offsets)
-	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}, nil
+	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, losses: spelledLosses(spelling), base: heldAsBase(spelling)}, nil
 }
 
 func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor) (EditOutcome, error) {
@@ -1895,7 +2256,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 	}
 	var outcome EditOutcome
 	write := batchWrite{ops: ops}
-	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOf(doc) })
@@ -1903,17 +2264,17 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		tree := start.node
-		stamped := stampAskBlockIDs(tree)
+		stamped := stampAskBlockIDs(s.searchesOf(ctx), tree)
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops); err != nil {
 			return err
 		}
-		if outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor)); err != nil {
+		if outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), form); err != nil {
 			return err
 		}
 		return recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); updateErr != nil {
+				if updateErr = form.UpdateDocument(transaction, fragment, write.valid, tree); updateErr != nil {
 					return
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -1974,12 +2335,12 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		return err
 	}
 	keep := fleetAskAttributes(twoBuilds, ask, "")
-	err = s.applyLive(ctx, *ask.BlockArtifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLive(ctx, *ask.BlockArtifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
 		}
-		tree := valid.Node()
+		tree := form.Tree(valid.Node())
 		var block *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			if node.ID() == *ask.BlockID {
@@ -2016,10 +2377,14 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		if err != nil {
 			return err
 		}
+		spelling, err := s.spellWrite(ctx, *ask.BlockArtifactID, form, pathAskBlock, next)
+		if err != nil {
+			return err
+		}
 		fragment := doc.GetXmlFragment(fragmentName)
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
-			updateErr = pmdoc.Update(transaction, fragment, next)
+			updateErr = form.Update(transaction, fragment, spelling.Tree)
 		})
 		return updateErr
 	})
@@ -2061,6 +2426,11 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 	if err != nil {
 		return VersionResult{}, err
 	}
+	losses, err := rendered.versionLosses(s.searchesOf(ctx))
+	if err != nil {
+		return VersionResult{}, err
+	}
+	ledgerFrom(ctx).stageVersionLosses(artifactID, pathNamedVersion, losses)
 	if err := s.recordEditNotice(ctx, tx, artifactID, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
 		return VersionResult{}, err
 	}
@@ -2089,9 +2459,9 @@ func (s *Service) serviceTransact(transact func(func(*crdt.Transaction))) (wrapp
 	return wrapped, release
 }
 
-func stampAskBlockIDs(tree *pmdoc.Node) []stampedAsk {
+func stampAskBlockIDs(w writeSearches, tree *pmdoc.Node) []stampedAsk {
 	before := askBlockOrder(tree)
-	pmdoc.EnsureBlockIDs(tree)
+	w.memo().EnsureBlockIDs(tree)
 	if len(before) == 0 {
 		return nil
 	}
@@ -2116,9 +2486,13 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 }
 
 func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, actor *model.Actor) (renderedTree, authorCapture, error) {
+	path := pathSnapshot
+	if actor != nil {
+		path = pathNamedVersion
+	}
 	tx, _ := txFromContext(ctx)
 	if write := joinedLiveWrite(ctx, room); write != nil {
-		return s.captureWrite(ctx, tx, room, write, actor)
+		return s.captureWrite(ctx, tx, room, path, write, actor)
 	}
 	if _, err := s.joinRead(ctx, room); err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2192,11 +2566,38 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if tree, err = storableVersionTree(ctx, tx, room, tree); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	if err := writeSeeds(ctx, room).seed(tree); err != nil {
+		return renderedTree{}, authorCapture{}, err
+	}
+	rendered, err := s.versionRendering(ctx, room, path, tree)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored}, capture, nil
+	rendered.head = &stored
+	return rendered, capture, nil
+}
+
+func (s *Service) versionRendering(ctx context.Context, room, path string, tree *pmdoc.Node) (renderedTree, error) {
+	spelling, err := s.spellInRun(ctx, room, path, settlementForm, tree)
+	switch {
+	case errors.Is(err, errSpellBeforeLock):
+		return renderedTree{}, err
+	case err != nil:
+		markdown, offsets, renderErr := pmdoc.RenderUnsearched(tree)
+		if renderErr == nil && len(markdown) > pmdoc.MaxDocumentBytes {
+			renderErr = err
+		}
+		return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, renderErr
+	case !spelling.Rendered:
+		markdown, offsets, renderErr := s.searchesOf(ctx).documentMarkdown(tree)
+		return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, renderErr
+	}
+	countDocumentRender(spelling.Markdown)
+	rendered := renderedTree{tree: tree, markdown: spelling.Markdown, offsets: spelling.Offsets, base: heldAsBase(spelling)}
+	if spelling.Fitted || spelling.Held != nil {
+		rendered.losses = spelledLosses(spelling)
+	}
+	return rendered, nil
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
@@ -2255,7 +2656,7 @@ func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdo
 	return askBlocksWithAnAsk(ctx, tx, artifactID, tree)
 }
 
-func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
+func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room, path string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
 	fork, err := s.forkLive(ctx, write)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2277,30 +2678,28 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if write.cold {
 		capture = capture.withoutInflight(actor)
 	}
+	var tree *pmdoc.Node
 	if rendering, reused := s.reuseRendering(write, fork, "capture"); reused {
-		tree, err := storableVersionTree(ctx, tx, room, rendering.tree)
-		if err != nil || tree == rendering.tree {
+		if tree, err = storableVersionTree(ctx, tx, room, rendering.tree); err != nil || tree == rendering.tree {
 			return rendering, capture, err
 		}
-		markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	} else {
+		valid, err := s.readForkTree(fork)
 		if err != nil {
 			return renderedTree{}, authorCapture{}, err
 		}
-		return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, capture, nil
+		if tree, err = storableVersionTree(ctx, tx, room, valid.Node()); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
 	}
-	valid, err := s.readForkTree(fork)
+	if err := writeSeeds(ctx, room).seed(tree); err != nil {
+		return renderedTree{}, authorCapture{}, err
+	}
+	rendered, err := s.versionRendering(ctx, room, path, tree)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	tree, err := storableVersionTree(ctx, tx, room, valid.Node())
-	if err != nil {
-		return renderedTree{}, authorCapture{}, err
-	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
-	if err != nil {
-		return renderedTree{}, authorCapture{}, err
-	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, capture, nil
+	return rendered, capture, nil
 }
 
 func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
@@ -2420,6 +2819,18 @@ type renderedTree struct {
 	offsets  []pmdoc.BlockOffset
 	layout   *pmdoc.Layout
 	head     *int64
+	losses   []pmdoc.Loss
+	// base says the rendering is the release before's bytes, which no layout of this build's
+	// describes: a warm operation takes them with none (writtenRendering), and a read serves them
+	// without offering them to its room as reading back as the tree (readValidRendering).
+	base bool
+}
+
+func (r renderedTree) versionLosses(w writeSearches) ([]pmdoc.Loss, error) {
+	if r.losses != nil {
+		return r.losses, nil
+	}
+	return w.nearestLosses(r.tree)
 }
 
 func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID string, rendered renderedTree, actor model.Actor, spec *versionWrite) (versionWriteResult, error) {
@@ -2620,6 +3031,18 @@ func checkReviewedDocument(ctx context.Context, tree pmdoc.ValidDocument) error 
 	return nil
 }
 
+// DocumentToken reads the current document token without rendering its tree.
+func (s *Service) DocumentToken(ctx context.Context, artifactID string) (string, error) {
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	if tree == nil {
+		return "", nil
+	}
+	return nodeToken(tree)
+}
+
 // PreviewEdit runs the same structural operations and guard checks as ApplyOps
 // on a read-only tree. It returns the canonical before and proposed renderings.
 func (s *Service) PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error) {
@@ -2634,23 +3057,24 @@ func (s *Service) PreviewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
+	w := s.searchesOf(ctx)
 	start := newBatchTree(tree)
-	batch, err := applyBatch(start, ops, nil, token)
+	batch, err := applyBatch(w, start, ops, nil, token)
 	if err != nil {
 		return "", "", "", err
 	}
-	if _, err := requirePreconditionCoverage(start, ops, base, token); err != nil {
+	if _, err := requirePreconditionCoverage(w, start, ops, base, token); err != nil {
 		return "", "", "", err
 	}
 	batch, err = settleBatchTree(batch)
 	if err != nil {
 		return "", "", "", err
 	}
-	before, err = renderTree(tree)
+	before, err = w.renderTree(tree)
 	if err != nil {
 		return "", "", "", err
 	}
-	after, err = renderTree(batch.tree)
+	after, err = w.renderTree(batch.tree)
 	return before, after, token, err
 }
 
@@ -2672,7 +3096,8 @@ func (s *Service) PreviewSuggestion(ctx context.Context, artifactID, quote, repl
 	if err != nil {
 		return "", "", "", err
 	}
-	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement))
+	w := s.searchesOf(ctx)
+	next, err := acceptedSuggestionTree(w, valid, match, "", pmdoc.LineFeeds(replacement))
 	if err != nil {
 		return "", "", "", err
 	}
@@ -2680,10 +3105,10 @@ func (s *Service) PreviewSuggestion(ctx context.Context, artifactID, quote, repl
 	if err != nil {
 		return "", "", "", err
 	}
-	before, err = renderTree(tree)
+	before, err = w.renderTree(tree)
 	if err != nil {
 		return "", "", "", err
 	}
-	after, err = renderTree(next)
+	after, err = w.renderTree(next)
 	return before, after, token, err
 }

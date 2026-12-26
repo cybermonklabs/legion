@@ -38,6 +38,7 @@ type API interface {
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
 	AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error)
 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)
+	DocumentToken(ctx context.Context, artifactID string) (string, error)
 	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
 	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
 	// kept for one release: roll-window-attributes
@@ -69,6 +70,15 @@ type API interface {
 	Evict(ctx context.Context, artifactID string) error
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
+	SpellingTries(ctx context.Context, prelock func(ctx context.Context), try func(ctx context.Context)) error
+	SpellUploadBeforeLock(ctx context.Context, artifactID, markdown string, created bool)
+	SpellEditBeforeLock(ctx context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition)
+	SpellCaptureBeforeLock(ctx context.Context, artifactID string)
+	SpellSuggestionBeforeLock(ctx context.Context, artifactID, markID, replaceWith string, accept bool)
+	SpellAskBlockBeforeLock(ctx context.Context, artifactID, blockID string, edit AskBlockEdit)
+	SpellRebuildBeforeLock(ctx context.Context, artifactID string, markdown *string)
+	SeedRendering(ctx context.Context, markdown string) (string, error)
+	ReplacementRendering(ctx context.Context, markdown string) (string, error)
 }
 
 type Stored struct {

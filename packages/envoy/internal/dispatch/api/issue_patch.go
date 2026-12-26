@@ -169,6 +169,18 @@ type issueWriteResult struct {
 }
 
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	var result issueWriteResult
+	err := s.spellingTriesOf(ctx, func(ctx context.Context) error {
+		var err error
+		result, err = s.writeIssueInTry(ctx, call)
+		return err
+	})
+	return result, err
+}
+
+// writeIssueInTry is writeIssueAttempt's transaction, which a write whose tree changed under its
+// owner lock runs again (spellingTriesOf).
+func (s *server) writeIssueInTry(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
 	mutation := goingMutation(ctx)
 	restoreRank := mutation != nil && mutation.rank != nil

@@ -103,7 +103,7 @@ func (m *checkWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer,
 			return "", err
 		}
 		if tree != nil {
-			markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+			markdown, offsets, err := pmdoc.RenderUnsearched(tree)
 			if err == nil {
 				texts = make(map[string]string)
 				for _, offset := range offsets {

@@ -516,10 +516,12 @@ func brokerAnswers(method, path string, status int, body map[string]string) func
 	}
 }
 
+// Only the browser editor's parser reads tourMarkdownRefused, a tag a tab ends, as a block of
+// HTML, which is no Proof document.
 const (
 	tourCICheckBroken   = ":::check{#c1 ci_check=\"go-test\"}\nThe server builds at the head.\n:::\n"
 	tourAskBlockBroken  = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n\nAfter.\n"
-	tourMarkdownRefused = "<details>x</details>"
+	tourMarkdownRefused = "<div\tclass=\"note\">x</div>"
 )
 
 func refusalDocumentAnchor(name string, value any) func(*testing.T, *routeTour, tourRequest) tourRequest {

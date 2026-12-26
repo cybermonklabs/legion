@@ -193,6 +193,15 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
+) (ask model.Ask, advice *writeAdvice, suggestions *displaymodel.Suggestions, opened bool) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		ask, advice, suggestions, opened = s.openAskInTry(w, r, owner, input, readBack, people)
+	})
+	return ask, advice, suggestions, opened
+}
+
+func (s *server) openAskInTry(
+	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
 	for index := range input.Options {
 		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
@@ -453,7 +462,7 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
 }
 
-func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
+func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (ask model.Ask, written bool) {
 	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
 		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
 		return model.Ask{}, false
@@ -469,6 +478,30 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		}
 		input.Options = &options
 	}
+	prelock := func(ctx context.Context) {
+		read, err := s.loadAsk(ctx, s.deps.Store.Pool, r.PathValue("id"))
+		if err != nil || read.BlockID == nil {
+			return
+		}
+		blockArtifact, err := blockArtifactOf(read)
+		if err != nil {
+			return
+		}
+		edit := docs.AskBlockEdit{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
+		if input.Urgency != nil {
+			if urgency, err := normalizeAskUrgency(*input.Urgency); err == nil {
+				edit.Urgency = &urgency
+			}
+		}
+		s.deps.Docs.SpellAskBlockBeforeLock(ctx, blockArtifact, *read.BlockID, edit)
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		ask, written = s.rewordAskInTry(w, r, input, readBack)
+	})
+	return ask, written
+}
+
+func (s *server) rewordAskInTry(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, false

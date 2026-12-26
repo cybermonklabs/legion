@@ -387,7 +387,7 @@ func TestADecidedWordingHoldingABacktickIsWrittenBackAsText(t *testing.T) {
 	if changed != 1 {
 		t.Fatalf("changed %d text nodes, want the one of the first option", changed)
 	}
-	if wrote, err := writeDecidedWording(ask, decided); err != nil || !wrote {
+	if wrote, err := writeDecidedWording(testSearches(), ask, decided); err != nil || !wrote {
 		t.Fatalf("writeDecidedWording = %t, %v, want the decided wording written back", wrote, err)
 	}
 	if restored, err := parseAskBlock(ask); err != nil || !restored.asks(model.NewAskEditPrevious(decided)) {

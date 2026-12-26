@@ -509,6 +509,10 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 	if err != nil {
 		return commentWrite{}, err
 	}
+	if err := goingMutation(ctx).prepareIssueWrite(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		return commentWrite{}, err
+	}
 	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
 	if err != nil {
 		_ = tx.Rollback(ctx)
@@ -550,6 +554,12 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+	s.spellingTries(w, r, nil, func(w http.ResponseWriter, r *http.Request) {
+		s.writeCommentInTry(w, r, owner, input)
+	})
+}
+
+func (s *server) writeCommentInTry(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
 		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)

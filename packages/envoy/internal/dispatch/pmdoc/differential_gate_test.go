@@ -1,5 +1,29 @@
 package pmdoc
 
+// The pmdoc differential's judgment, run in the head's binary alone (gen/differential.sh, which
+// copies differential_test.go into the base revision and this file nowhere): it may name what this
+// revision holds, where the reading beside it may not.
+//
+// Among what TestDifferentialCompare counts: a document the head reads as the engine but its
+// writer refuses, because of the rendering it would store, is reported ("refused by the writer")
+// and gates where the base stores it ("newly refused by the writer"); any other document the base
+// stores and the head does not gates too ("newly refused"), since no write the base takes may be
+// refused. A document the engine itself threw on is reported ("engine cannot read"), the throw
+// being the engine's own; one whose reading Go's schema refuses gates ("engine reading Go's schema
+// refuses"), since no other gate can judge a document Go cannot hold. A document Parse refuses
+// and the write takes is judged by the write's tree (diffDump.TreeFrom), and the head's count of
+// them is reported ("judged by the write's tree"). A link around one whole image gates unless the
+// head stores its document correctly ("head loses a whole-image link"), and the images, not the
+// documents, are counted: each the engine reads with a link of its own ("engine links a whole
+// image") and each of those the head keeps ("linked image kept"). A document goldmark opens a
+// block of HTML in gates unless the head stores it correctly ("head loses a block of HTML"), and
+// such documents are counted ("block of HTML read", "block of HTML stored").
+//
+// With no base (PMDOC_DIFF_NO_BASE=1, which gen/differential.sh sets under the no-base fact
+// CI_COMPARISON_KIND=none) there is no base revision: the comparison reads the head's dump alone
+// and judges each document by every gate and report but those of flagAgainstBase, which compare
+// the head with the base and which it prints as NO-BASE lines that judge nothing.
+
 import (
 	"bufio"
 	"encoding/json"
@@ -12,14 +36,17 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/yuin/goldmark/ast"
 )
 
 type diffSide struct {
-	dump                           diffDump
-	stores                         bool
-	correct                        bool
-	renders                        bool
-	engineOnly                     bool
+	dump       diffDump
+	stores     bool
+	correct    bool
+	renders    bool
+	engineOnly bool
+	// tree: dump's tree, the one judged; nil where the revision reads none.
+	tree                           *Node
 	ReadsAsEngine, EngineReadsBack bool
 }
 
@@ -30,11 +57,11 @@ type diffRenderings struct {
 }
 
 func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
-	side := diffSide{dump: dump}
 	var tree *Node
 	if dump.Tree != nil {
 		tree, _ = FromJSON(dump.Tree)
 	}
+	side := diffSide{dump: dump, tree: tree}
 	side.stores = dump.Write == "" && tree != nil && dump.Render != nil && len(dump.Panics) == 0
 	engineBack := diffTree(reading.Render)
 	side.EngineReadsBack = tree != nil && engineBack != nil && StripAnchorMarks(tree).Equal(engineBack)
@@ -46,8 +73,90 @@ func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
 	return side
 }
 
+func TestDifferentialImageLinkDefaultsKeepTheWholeImageGate(t *testing.T) {
+	t.Parallel()
+	markdown := "[![x](i.png \"picture\")](https://u.test)\n"
+	tree, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := diffJSON(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, title, link, linkTitle string
+		correct                      bool
+	}{
+		{"empty link title", "picture", "https://u.test", "", true},
+		{"lost link", "picture", "", "", false},
+		{"changed link", "picture", "https://other.test", "", false},
+		{"changed link title", "picture", "https://u.test", "other", false},
+		{"changed picture title", "other", "https://u.test", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reading := &diffReading{PM: fmt.Appendf(nil, `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"src":"i.png","alt":"x","title":%q,"link":%q,"linkTitle":%q}}]}]}`, row.title, row.link, row.linkTitle)}
+			source, refused := diffRead(reading)
+			if refused || source == nil {
+				t.Fatalf("diffRead refused browser JSON: %s", reading.PM)
+			}
+			side := judge(diffDump{Tree: raw, Render: &markdown, ReadsBack: true}, source, diffRenderings{Render: reading})
+			if side.correct != row.correct {
+				t.Errorf("whole-image document correct = %t, want %t", side.correct, row.correct)
+			}
+			if row.correct {
+				images, kept := linkedImages(source), linkedImages(side.tree)
+				if len(images) != 1 || len(kept) != 1 || !keepsLink(images[0], kept[0]) {
+					t.Error("the whole-image gate did not keep the browser image's link")
+				}
+			}
+		})
+	}
+}
+
 func differs(base, head *string) bool {
 	return base == nil || head == nil || *base != *head
+}
+
+// linkedImages is each image under doc that holds a link of its own (imageLink), a link around
+// one whole image, in document order.
+func linkedImages(doc *Node) []*Node {
+	var images []*Node
+	if doc == nil {
+		return nil
+	}
+	Walk(doc, func(node *Node) bool {
+		if _, _, linked := imageLink(node); linked {
+			images = append(images, node)
+		}
+		return true
+	})
+	return images
+}
+
+// keepsLink reports whether kept holds image's `link` and `linkTitle`, each as image holds it.
+func keepsLink(image, kept *Node) bool {
+	want, got := attrsOf[ImageAttrs](image.Attrs.Core), attrsOf[ImageAttrs](kept.Attrs.Core)
+	return equalAttr(want.Link, got.Link) && equalAttr(want.LinkTitle, got.LinkTitle)
+}
+
+// opensBlockOfHTML reports whether goldmark opens a block of HTML in markdown past its front
+// matter, read with Parse's reader, which refuses such a block (ErrBlockHTML).
+func opensBlockOfHTML(markdown string) bool {
+	source := []byte(LineFeeds(markdown))
+	_, rest, unclosed := parseFrontmatterBlock(source)
+	root, err := blockReader.parse(source[rest:], unclosed, NewWriteBudget(), fromStart)
+	if err != nil {
+		return false
+	}
+	opens := false
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if _, opens = node.(*ast.HTMLBlock); opens {
+			return ast.WalkStop, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return opens
 }
 
 func flagAgainstBase(sides [2]diffSide, writerRefuses bool, flag func(class string, sides [2]diffSide)) {
@@ -232,6 +341,40 @@ func TestDifferentialCompare(t *testing.T) {
 			if len(side.dump.Panics) > 0 {
 				counts[name+" panics"]++
 			}
+			if side.dump.TreeFrom == "write" {
+				counts[name+" judged by the write's tree"]++
+			}
+		}
+		// The base reads a link around one whole image as the image alone, so it stores none of
+		// these documents correctly, and no gate that holds the head to the base sees a head that
+		// loses the link as the base does: such a document gates unless the head stores it
+		// correctly. Each image the engine reads with a link of its own is counted, and counted kept
+		// where the head stores its document correctly with that image's link and link title.
+		engineLinks := linkedImages(source)
+		counts["engine links a whole image"] += len(engineLinks)
+		if len(engineLinks) > 0 && !head.correct {
+			flag("head loses a whole-image link", sides)
+		}
+		if head.correct {
+			kept := linkedImages(head.tree)
+			for index, image := range engineLinks {
+				if index < len(kept) && keepsLink(image, kept[index]) {
+					counts["linked image kept"]++
+				}
+			}
+		}
+		// Parse refuses a block of HTML goldmark opens, and the base's write does too, where a
+		// document's read takes it as the engine reads it, a paragraph holding one html node
+		// (blocksOfHTMLRead): no gate that holds the head to the base sees a head that refuses or
+		// misreads such a document as the base does, so it gates unless the head stores it
+		// correctly.
+		if source != nil && opensBlockOfHTML(written.MD) {
+			counts["block of HTML read"]++
+			if head.correct {
+				counts["block of HTML stored"]++
+			} else {
+				flag("head loses a block of HTML", sides)
+			}
 		}
 		if len(head.dump.Panics) > 0 {
 			flag("head panic", sides)
@@ -277,9 +420,12 @@ func TestDifferentialCompare(t *testing.T) {
 		{label: "head panics in the gate's re-read of a refused write", key: "head panic in the gate's re-read"},
 		{label: "lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", key: "lost fixed point", rendering: true, base: true},
 		{label: "newly refused by the writer (base stores, head refuses the rendering it would store)", key: "newly refused by the writer", base: true},
+		{label: "newly refused (base stores, head does not, other than newly refused by the writer)", key: "newly refused", base: true},
 		{label: "engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", key: "engine reading Go's schema refuses"},
 		{label: "display readings unlike the read-only engine's (the head alone, block ids ignored)", key: "display differs from the read-only engine"},
 		{label: "version readings unlike the editing engine's (the head alone, block ids ignored)", key: "version differs from the editing engine"},
+		{label: "head loses a whole-image link (the engine reads an image with a link of its own, the head does not store the document correctly)", key: "head loses a whole-image link"},
+		{label: "head loses a block of HTML (goldmark opens one, the engine reads the document, the head does not store it correctly)", key: "head loses a block of HTML"},
 	}
 	for _, line := range gates {
 		if noBase && line.base {
@@ -301,7 +447,11 @@ func TestDifferentialCompare(t *testing.T) {
 		base       bool
 	}{
 		{label: "refused by the writer (head reads it as the engine, and refuses the rendering it would store)", key: "refused by the writer"},
-		{label: "newly refused (base stores, head does not, other than newly refused by the writer)", key: "newly refused", base: true},
+		{label: "judged by the write's tree (documents Parse refuses and the head's ParseForWrite takes, judged by what it reads)", key: "head judged by the write's tree"},
+		{label: "engine links a whole image (images, not documents: each the engine reads with a link of its own)", key: "engine links a whole image"},
+		{label: "linked image kept (images: each of those in a document the head stores correctly, with its link and link title)", key: "linked image kept"},
+		{label: "block of HTML read (documents goldmark opens a block of HTML in and the engine reads)", key: "block of HTML read"},
+		{label: "block of HTML stored (of those, each the head stores correctly)", key: "block of HTML stored"},
 	} {
 		if noBase && line.base {
 			noBaseLine(line.label)
@@ -320,6 +470,17 @@ func TestDifferentialCompare(t *testing.T) {
 	fmt.Print(summary.String())
 }
 
+// TestDifferentialCompareWithNoBase runs the comparison in a child of this binary as
+// gen/differential.sh runs it under the no-base fact, over a head dump alone. With one clean
+// document, which the engine could not read, it passes, saying it has no base, with a GATE line
+// for each gate that reads the head alone and a NO-BASE line for each that compares the head with
+// a base. Beside it, each of five documents fails a gate with no base, and the report holds it
+// alone, under that gate's class, with the head and no base: one whose dump records a panic (the
+// head-panic gate), one whose engine reading Go's schema refuses (the schema-refuses gate), one
+// whose display read differs from the read-only engine's (a cross-reader gate), one the engine
+// reads with a link around a whole image that the head does not store (the whole-image-link
+// gate) and one holding a block of HTML that the head does not store (the block-of-HTML gate).
+// The no-base fact beside a base, or of another value, fails the comparison.
 func TestDifferentialCompareWithNoBase(t *testing.T) {
 	for _, name := range []string{"PMDOC_DIFF_NO_BASE", "PMDOC_DIFF_BASE", "PMDOC_DIFF_BASE_ENGINE"} {
 		if _, set := os.LookupEnv(name); set {
@@ -337,10 +498,14 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 	paragraph := func(text string) string {
 		return fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%q}]}]}`, text)
 	}
+	// files writes the comparison's inputs for the documents ids under names starting prefix.
+	// The engine reads none of them but schema-refused, whose reading Go's schema refuses,
+	// loses-image-link, a link around a whole image, and loses-html-block, a block of HTML, of
+	// which the head's dump holds no tree.
 	files := func(prefix string, ids ...string) []string {
 		var corpus, engine, readOnly, dumps, readings []string
 		for _, id := range ids {
-			read, shown, dumped := `{"err":"the engine cannot read it"}`, "null", ""
+			markdown, read, shown, dumped := "text\n", `{"err":"the engine cannot read it"}`, "null", ""
 			switch id {
 			case "panics":
 				dumped = `,"panics":["parse"]`
@@ -348,8 +513,12 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 				read = `{"pm":{"type":"no_such_node"}}`
 			case "display-differs":
 				shown, dumped = `{"pm":`+paragraph("shown")+`}`, `,"display":`+paragraph("displayed")
+			case "loses-image-link":
+				read = `{"pm":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"src":"i.png","alt":"x","link":"https://u.test"}}]}]}}`
+			case "loses-html-block":
+				markdown, read = "<div>\n", `{"pm":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"html","attrs":{"value":"<div>"}}]}]}}`
 			}
-			corpus = append(corpus, fmt.Sprintf(`{"id":%q,"md":"text\n"}`, id))
+			corpus = append(corpus, fmt.Sprintf(`{"id":%q,"md":%q}`, id, markdown))
 			engine = append(engine, fmt.Sprintf(`{"id":%q,"md":%s}`, id, read))
 			readOnly = append(readOnly, fmt.Sprintf(`{"id":%q,"md_readonly":%s}`, id, shown))
 			dumps = append(dumps, fmt.Sprintf(`{"id":%q,"render":null,"reads_back":false,"fixed_point":false,"engine_render":null,"engine_reads_back":false%s}`, id, dumped))
@@ -381,8 +550,10 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the comparison with no base of a clean head failed: %v\n%s%s", err, out, stderr)
 	}
-	if gates, noBase := lines(out, "GATE "), lines(out, "NO-BASE "); gates != 5 || noBase != 8 {
-		t.Errorf("the comparison with no base printed %d GATE and %d NO-BASE lines, want 5 and 8:\n%s", gates, noBase, out)
+	// Seven gates read the head alone; of the base-against-head ones, three are reported under
+	// PMDOC_DIFF_RENDERING_REPORTED=1 with a base and none without one.
+	if gates, noBase := lines(out, "GATE "), lines(out, "NO-BASE "); gates != 7 || noBase != 8 {
+		t.Errorf("the comparison with no base printed %d GATE and %d NO-BASE lines, want 7 and 8:\n%s", gates, noBase, out)
 	}
 	if want := "\nno base (PMDOC_DIFF_NO_BASE=1, the run's CI_COMPARISON_KIND=none): the head alone is judged, and each NO-BASE line compares nothing\n"; !strings.Contains(out, want) {
 		t.Errorf("the comparison with no base printed no line saying so (%q):\n%s", want, out)
@@ -392,6 +563,8 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		{id: "panics", class: "head panic"},
 		{id: "schema-refused", class: "engine reading Go's schema refuses"},
 		{id: "display-differs", class: "display differs from the read-only engine"},
+		{id: "loses-image-link", class: "head loses a whole-image link"},
+		{id: "loses-html-block", class: "head loses a block of HTML"},
 	} {
 		out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(files(failing.id, "clean", failing.id), "PMDOC_DIFF_NO_BASE=1")...)
 		if err == nil {
@@ -426,5 +599,46 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		if out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(clean, extra...)...); err == nil || lines(out, "GATE ") != 0 {
 			t.Errorf("with %q the comparison exited %v and printed:\n%s%s", extra, err, out, stderr)
 		}
+	}
+}
+
+// TestDifferentialDumpReadsAWriteTreeBackAsTheWrite runs the dump in a child of this binary over
+// one document Parse refuses and the write takes, a code block whose language holds a space: the
+// document is judged by the write's tree, whose rendering spells that space as a reference, and
+// that rendering reads back through the write's parse, which decodes a language as Parse does not.
+//
+//nolint:paralleltest // it changes no process-wide state: its PMDOC_DIFF_ variables reach only the child of the test binary its dump runs in (testwait.RunChild), and it stays serial as this file's other tests are.
+func TestDifferentialDumpReadsAWriteTreeBackAsTheWrite(t *testing.T) {
+	for _, name := range []string{"PMDOC_DIFF_OUT", "PMDOC_DIFF_CORPUS", "PMDOC_DIFF_ENGINE"} {
+		if _, set := os.LookupEnv(name); set {
+			t.Skipf("%s is set, and would reach every child this test starts: testwait.RunChild adds a child's variables to this process's environment", name)
+		}
+	}
+	dir := t.TempDir()
+	write := func(name, line string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(line+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	dump := filepath.Join(dir, "head.jsonl")
+	out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialDump$",
+		"PMDOC_DIFF_CORPUS="+write("corpus.jsonl", `{"id":"language","md":"`+"```a&#32;b\\nx\\n```\\n"+`"}`),
+		"PMDOC_DIFF_ENGINE="+write("engine.jsonl", `{"id":"language","md":{"err":"not read"}}`),
+		"PMDOC_DIFF_OUT="+dump)
+	if err != nil {
+		t.Fatalf("the dump failed: %v\n%s%s", err, out, stderr)
+	}
+	raw, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record diffDump
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatalf("dump %q: %v", raw, err)
+	}
+	if record.TreeFrom != "write" || record.Render == nil || !record.ReadsBack {
+		t.Fatalf("the dump judged the document by %q, rendered %v and read it back %v (%s), want the write's tree read back", record.TreeFrom, record.Render, record.ReadsBack, raw)
 	}
 }

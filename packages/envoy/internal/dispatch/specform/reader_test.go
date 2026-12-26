@@ -102,7 +102,7 @@ func TestATextIsNamedByTheIDOfTheStoredBlock(t *testing.T) {
 }
 
 func TestADocumentThatTheParserRefusesIsAnError(t *testing.T) {
-	if _, err := ExtractDocument("spec.md", 3, "<div>\nblock HTML\n</div>\n"); err == nil {
-		t.Fatal("ExtractDocument of block HTML: no error, want the parser's refusal")
+	if _, err := ExtractDocument("spec.md", 3, "<div\tclass=\"note\">x</div>\n"); err == nil {
+		t.Fatal("ExtractDocument of a line only the browser editor reads as a block of HTML: no error, want the parser's refusal")
 	}
 }

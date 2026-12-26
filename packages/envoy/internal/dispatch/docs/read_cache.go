@@ -230,8 +230,8 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 	return weight
 }
 
-func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
-	read, err := assembleDocumentRead(tree, nil)
+func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument, render func() (*layoutRendering, error)) (*documentRead, error) {
+	read, err := assembleDocumentRead(tree, render)
 	if err != nil {
 		return nil, err
 	}
@@ -243,12 +243,12 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 	return read, nil
 }
 
-func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
+func assembleDocumentRead(tree pmdoc.ValidDocument, render func() (*layoutRendering, error)) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
 	}
-	content, err := assembleRenderedBlocks(tree, rows, rendered)
+	content, err := assembleRenderedBlocks(tree, rows, render)
 	if err != nil {
 		return nil, err
 	}
@@ -257,6 +257,18 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
 	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
+}
+
+var errRenderingUnread = errors.New("a block of the document does not read back at its first reading")
+
+func unsearchedRead(tree pmdoc.ValidDocument) func() (*layoutRendering, error) {
+	return func() (*layoutRendering, error) {
+		rendering, err := unsearchedValidRendering(tree)
+		if err == nil && rendering == nil {
+			err = errRenderingUnread
+		}
+		return rendering, err
+	}
 }
 
 type coldFold struct {
@@ -323,7 +335,15 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 		}
 		return coldFold{}, err
 	}
-	fold, _ = foldLoaded(artifactID, loaded)
+	fold, renderErr := foldLoaded(artifactID, loaded)
+	if errors.Is(renderErr, errRenderingUnread) {
+		if valid, err := pmdoc.ValidateReadDocument(fold.tree); err == nil {
+			fold.read, _ = buildDocumentRead(artifactID, loaded.Stamp, valid, func() (*layoutRendering, error) {
+				rendering, _, err := s.spelledReadRendering(foldCtx, artifactID, valid)
+				return rendering, err
+			})
+		}
+	}
 	if fold.read != nil {
 		s.reads.put(fold.read)
 	}
@@ -338,7 +358,7 @@ func foldLoaded(artifactID string, loaded LoadedDocument) (fold coldFold, render
 	if err != nil {
 		return coldFold{treeErr: documentSchemaError(err)}, nil
 	}
-	read, err := buildDocumentRead(artifactID, loaded.Stamp, valid)
+	read, err := buildDocumentRead(artifactID, loaded.Stamp, valid, unsearchedRead(valid))
 	if err != nil {
 		return coldFold{tree: valid.Node()}, err
 	}

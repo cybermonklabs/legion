@@ -427,6 +427,16 @@ func (e *extraction) read(nodes []*pmdoc.Node) reading {
 	return out
 }
 
+// inline is inline content as a person reads it. Its words are each run's characters, which
+// already hold the character a reference names and no backslash of an escape, a link's words
+// without its address, an image's alternative text, a hard break as a space (a soft one is a
+// space in the tree), and code in code font, as ste-lint reads code. Its shown words are the same
+// with code as its characters alone, as the page shows them. A footnote reference is no word: the
+// footnote is part of the text (Text.Notes). It holds the address and the title of each link and
+// image (linkHeld), and those of the link a linked image stands inside, which the tree holds as
+// the image's `link` and `linkTitle` rather than as a link mark. These are the three readings of
+// a text that the reference rules judge (breaks): the shown words, each title as words, and each
+// address as an address.
 func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 	var out reading
 	var words, shown strings.Builder
@@ -451,7 +461,8 @@ func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 		switch node.Type {
 		case "image":
 			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
-			out.held = out.held.withAddress(attrs.Src.Value()).withTitle(attrs.Title.Value())
+			out.held = out.held.withAddress(attrs.Src.Value()).withTitle(attrs.Title.Value()).
+				withAddress(attrs.Link.Value()).withTitle(attrs.LinkTitle.Value())
 		case "footnote_reference":
 			attrs, _ := node.Attrs.Core.(pmdoc.FootnoteAttrs)
 			label := attrs.Label.Value()

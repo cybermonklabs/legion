@@ -630,7 +630,7 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	read, err := buildDocumentRead("", DocumentStamp{}, valid)
+	read, err := buildDocumentRead("", DocumentStamp{}, valid, func() (*layoutRendering, error) { return versionTreeRendering(valid) })
 	if err != nil {
 		return 0, err
 	}
@@ -796,6 +796,30 @@ func (r *renderRecord) rendered() []string {
 func countDocumentRender(markdown string) {
 	if record := documentRenders.Load(); record != nil {
 		record.record(markdown)
+	}
+}
+
+var documentSpellings atomic.Pointer[renderRecord]
+
+func countDocumentSpelling(markdown string) {
+	if record := documentSpellings.Load(); record != nil {
+		record.record(markdown)
+	}
+}
+
+var spellingRecord atomic.Pointer[func(artifactID, path string, spelling pmdoc.DocumentSpelling)]
+
+// SpellingsForTest records, through record, each spelling a write's run keeps (spellRun.keep), with
+// its document and path: its work and work bound, whether the bound stopped it and whether it took
+// the hold path, which a build Job's row prints for each write. restore puts the record back.
+func SpellingsForTest(record func(artifactID, path string, spelling pmdoc.DocumentSpelling)) (restore func()) {
+	previous := spellingRecord.Swap(&record)
+	return func() { spellingRecord.Store(previous) }
+}
+
+func noteRunSpelling(spelled runSpelling) {
+	if record := spellingRecord.Load(); record != nil {
+		(*record)(spelled.artifactID, spelled.path, spelled.spelling)
 	}
 }
 

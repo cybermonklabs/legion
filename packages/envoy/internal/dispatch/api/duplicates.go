@@ -136,13 +136,17 @@ func storedMarkdown(text string) string {
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	tree, _, err := pmdoc.ParseWritten(text, nil)
+	// The gate holds no place, so neither the parse nor the render runs a search: the parse is the
+	// write parse with no read-back, of a whole text whose leading U+FEFF a write drops, and the
+	// render writes each node at the rung text wrote it at, which is the spelling a write stores of
+	// it wherever that spelling reads back.
+	tree, err := pmdoc.ParseFragment(strings.TrimPrefix(text, "\uFEFF"), true, pmdoc.NewWriteBudget())
 	if err != nil {
 		return text
 	}
 	tree = pmdoc.StripAnchorMarks(tree)
 	pmdoc.StripServerOwnedAttrs(tree)
-	stored, err := pmdoc.Render(tree)
+	stored, _, err := pmdoc.RenderUnsearched(tree)
 	if err != nil {
 		return text
 	}
