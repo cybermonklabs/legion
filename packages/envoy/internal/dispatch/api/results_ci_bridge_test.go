@@ -568,7 +568,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			for _, stmt := range statements.sent[unmarkedSince:] {
 				if strings.Contains(stmt.sql, "result.ci_superseded") ||
 					strings.Contains(stmt.sql, "select ci_superseded from check_results where") ||
-					strings.Contains(stmt.sql, "select distinct check_version from check_results") {
+					strings.Contains(stmt.sql, "select distinct check_version, check_sha256 from check_results") {
 					unmarkedQueries++
 				}
 			}
@@ -625,7 +625,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			statements.mu.Lock()
 			extra := 0
 			for _, stmt := range statements.sent[since:] {
-				if strings.Contains(stmt.sql, "result.ci_superseded") || strings.Contains(stmt.sql, "select ci_superseded from check_results where") || strings.Contains(stmt.sql, "select distinct check_version from check_results") {
+				if strings.Contains(stmt.sql, "result.ci_superseded") || strings.Contains(stmt.sql, "select ci_superseded from check_results where") || strings.Contains(stmt.sql, "select distinct check_version, check_sha256 from check_results") {
 					extra++
 				}
 			}

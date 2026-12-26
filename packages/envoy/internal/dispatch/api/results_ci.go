@@ -305,6 +305,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 								break
 							}
 						}
+						if gap == "" && !bucket.settled {
+							gap = "settlement not verified"
+						}
 						s.logRecordCannotDecide(issueKey, head, numbers,
 							map[string]cichecks.Answer{p.name: {Case: cichecks.CaseReadFailed, Detail: answer.ci.Detail, Missing: selected.Missing}}, gap)
 						if fallbackGapsLogged[key] == nil {

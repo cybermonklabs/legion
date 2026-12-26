@@ -637,6 +637,8 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 		{name: "unindexed equivalent", unindexed: true},
 		{name: "different words", changed: true},
 		{name: "historical version committed after result load", afterLoad: true},
+		{name: "unindexed historical version committed after result load", afterLoad: true, unindexed: true},
+		{name: "different historical words committed after result load", afterLoad: true, changed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1089,7 +1091,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	}{
 		{"overflow", "record overflowed", &cistore.OverflowError{}},
 		{"missing", "no record", nil},
-		{"unsettled", "suite facts missing", nil},
+		{"unsettled", "settlement not verified", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f.mu.Lock()
