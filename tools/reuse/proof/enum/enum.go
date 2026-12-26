@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/reuse"
+	"github.com/sjawhar/legion/tools/reuse/internal/fields"
 )
 
 // The declared size of each axis.
@@ -60,6 +61,7 @@ const (
 	PairShapes      = UnitShapes * 2 * 2 * PairReadLists * 2 * 2
 	RecordShapes    = UnitShapes * 2 * Results * ReadLists * 2 * 2
 	ThreeWorlds     = Answers * Answers * Answers
+	Separators      = 1 + 128 - 26 - 26 - 10
 )
 
 // The declared size of each tier of the bound, and of the whole.
@@ -77,6 +79,11 @@ const (
 	// whose content was changed is sent under the identity it had, which it left and which makes
 	// it unreadable, and under the identity of its new content.
 	Fields = 8236
+	// Joined holds, for no text at all and for each ASCII character that is no letter and no
+	// digit, the requests whose names are one text once that is written between their parts: two
+	// units, each asked about over a record of the other, and two questions that one decision
+	// asks, so a unit or a question known by its joined name is taken for the other here.
+	Joined = 8 * Separators
 	// Triples holds every ordered triple of record classes, over three questions.
 	Triples = 2 * Classes * Classes * Classes
 	// Empty holds every request with no record at all, over every world of the three questions,
@@ -87,7 +94,7 @@ const (
 	// Pairs holds every request with two records, over a reduced space of one record.
 	Pairs = 2 * PairWorlds * PairShapes * PairShapes
 
-	Product = Refused + Misbehaving + Fields + Triples + Empty + Singles + Pairs
+	Product = Refused + Misbehaving + Fields + Joined + Triples + Empty + Singles + Pairs
 )
 
 const (
@@ -156,6 +163,7 @@ type Walker struct {
 	refusedByID map[reuse.RecordID][]reuse.Record
 	holding     map[reuse.UnitKind]reuse.Record
 	fields      [][]reuse.Request
+	joined      []reuse.Request
 	content     map[reuse.RecordID]reuse.Record
 
 	faults sync.Mutex
@@ -187,6 +195,7 @@ func New() (*Walker, error) {
 		w.classes[at] = w.classRecords(fmt.Sprintf("run-%d", at))
 	}
 	w.fields = w.fieldRequests()
+	w.joined = w.joinedRequests()
 	return w, errors.Join(w.fault, checkFreshnesses(), w.checkAxes(axes{callers: callers, tierFreshnesses: tierFreshnesses}), w.checkStoredForm())
 }
 
@@ -286,6 +295,8 @@ func (w *Walker) checkAxes(held axes) error {
 		sized("read lists of a pair", len(readLists(pairAnswers, 1)), PairReadLists),
 		distinct("misbehaving callers", w.callerKeys(held.callers)),
 		sized("misbehaving callers", len(held.callers), Callers),
+		distinct("requests whose names run together", keys(w.joined, fields.Text)),
+		sized("requests whose names run together", len(w.joined), Joined),
 		sized("requests that differ from a starting one in one place", changed, Fields),
 	}
 	for _, kind := range kinds {
@@ -370,7 +381,7 @@ func (w *Walker) Walk(visit func(reuse.Request) bool) (int, error) {
 		stopped = !visit(req)
 		return !stopped
 	}
-	_ = w.walkRefused(send) && w.walkMisbehaving(send) && w.walkFields(send) && w.walkTriples(send) &&
+	_ = w.walkRefused(send) && w.walkMisbehaving(send) && w.walkFields(send) && w.walkJoined(send) && w.walkTriples(send) &&
 		w.walkEmpty(send) && w.walkSingles(send) && w.walkPairs(send)
 	if !stopped && visited != Product {
 		return visited, fmt.Errorf("the walk visited %d requests, the bound declares %d", visited, Product)

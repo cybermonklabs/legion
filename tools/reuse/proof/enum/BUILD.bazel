@@ -8,6 +8,7 @@ go_library(
         "enum.go",
         "fields.go",
         "gate.go",
+        "joined.go",
         "lines.go",
         "stored.go",
         "verdicts.go",

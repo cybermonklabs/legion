@@ -293,6 +293,47 @@ func TestInvalidateReadsEveryFieldOfARead(t *testing.T) {
 	})
 }
 
+// TestAStoreTakesNoNameForAnotherThatRunsTogetherWithIt gives each store two units, and two
+// questions, whose names are one text once a separator is written between their parts, for no
+// separator and for each ASCII character that is no letter and no digit, and holds it to keeping
+// the records of the two units apart and to asking each of the two questions.
+func TestAStoreTakesNoNameForAnotherThatRunsTogetherWithIt(t *testing.T) {
+	t.Parallel()
+	separators := []string{""}
+	for c := range byte(128) {
+		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", rune(c)) {
+			separators = append(separators, string(rune(c)))
+		}
+	}
+	if len(separators) != 67 {
+		t.Fatalf("there are %d separators, want 67", len(separators))
+	}
+	eachStoreOver(t, func(t *testing.T, open func() Store) {
+		for _, s := range separators {
+			store := open()
+			for i, name := range [][]string{{"u", "a", "b"}, {"u", "a" + s + "b"}, {"u" + s + "a", "b"}, {"u" + s + "a" + s + "b"}} {
+				unit, run := Unit{Kind: UnitTest, Name: name}, fmt.Sprintf("run-%d", i)
+				mustAdd(t, store, NewRecord(unit, Result{Kind: ResultPass}, run, "commit", "full-suite", nil, true))
+				set, err := store.Records(t.Context(), unit)
+				if err != nil || !slices.Equal(runsOf(set.Records()), []string{run}) || len(set.Unreadable()) != 0 {
+					t.Fatalf("with the separator %q the unit %q is given %v and %v, want its own record alone", s, name, runsOf(set.Records()), err)
+				}
+			}
+			one, two := Question{Kind: "k" + s + "m", Name: "n"}, Question{Kind: "k", Name: "m" + s + "n"}
+			rec := recordReading("run", "h", one, two)
+			mustAdd(t, store, rec)
+			for _, world := range []AnswerMap{{one: {Hash: "h"}, two: {Hash: "x"}}, {one: {Hash: "x"}, two: {Hash: "h"}}} {
+				if marked, err := store.Invalidate(t.Context(), testUnit(), world, laterCause); err != nil || len(marked) != 0 {
+					t.Fatalf("with the separator %q Invalidate names %v and gives %v, where one answer the record read has moved", s, marked, err)
+				}
+			}
+			if marked, err := store.Invalidate(t.Context(), testUnit(), AnswerMap{one: {Hash: "h"}, two: {Hash: "h"}}, laterCause); err != nil || !slices.Equal(marked, []RecordID{rec.ID}) {
+				t.Fatalf("with the separator %q Invalidate names %v and gives %v, where the record holds", s, marked, err)
+			}
+		}
+	})
+}
+
 type callingAnswers struct {
 	world AnswerMap
 	call  int
