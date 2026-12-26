@@ -2,10 +2,17 @@ import type { Checkin } from "../../../../server/surfaces/overview/checkin/contr
 import type { Overview } from "../../../../server/surfaces/overview/contract";
 import type { Coverage, Selection } from "../../../../shared/contract";
 import { CoverageNotice, LoadError } from "../../receipt";
-import { CheckinColumns, DoneFigure, IssueRows, NotMergedFigure, RecordsCard } from "./checkin";
+import {
+  CheckinColumns,
+  DoneFigure,
+  IssueRows,
+  NotMergedFigure,
+  ProductionFigure,
+  RecordsCard,
+} from "./checkin";
 import { Claimed, formatCount, Gaps, Period, Timestamp } from "./layout";
 import { formatUtc } from "./present";
-import { OpenWorkFigure, WorkCards } from "./work";
+import { OpenWorkFigure, ShouldMoveFigure, WorkCards } from "./work";
 
 /** The claims of the figures the page shows, in page order, so the page can state each gap once. */
 function shownClaims({ claims, work, receipt }: Overview, checkin: Checkin | undefined) {
@@ -13,9 +20,9 @@ function shownClaims({ claims, work, receipt }: Overview, checkin: Checkin | und
   const shown: Coverage[] = [experiments ? claims.sessions : claims.issues];
   if (checkin) {
     const { claims: done } = checkin;
-    shown.push(done.merged, done.finished, done.openPulls);
+    shown.push(done.merged, done.production, done.finished, done.openPulls);
   }
-  shown.push(work.claims.counts);
+  shown.push(work.claims.counts, work.claims.shouldMove);
   if (checkin) {
     const { claims: done } = checkin;
     shown.push(done.checkpoint, done.doneThrough, done.agentHours, done.hosts);
@@ -114,15 +121,13 @@ export function OverviewPage({
         </div>
       </div>
       {error && <LoadError error={error} reload={reload} />}
-      {/*
-        Section 1, the state cards: what needs the reader, in one screen. Two more cards join
-        this list in the same claim shape, one for the merges that are live and the merges that
-        wait for a deploy, one for the open issues that nothing holds and nobody moves.
-      */}
+      {/* Section 1, the state cards: what needs the reader, in one screen. */}
       <dl className="overview-kpis">
         <DoneFigure checkin={checkin} pending={checkinPending} />
+        <ProductionFigure checkin={checkin} pending={checkinPending} />
         <NotMergedFigure checkin={checkin} pending={checkinPending} />
         <OpenWorkFigure work={work} />
+        <ShouldMoveFigure work={work} />
       </dl>
       <Gaps claims={shownClaims(overview, checkin)} />
       {/* Section 2, the issue rows: where the time went, one row for each tree that moved. */}

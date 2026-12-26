@@ -397,6 +397,70 @@ export function NotMergedFigure({
   );
 }
 
+/**
+ * The production card: of the merges since the checkpoint, how many the running builds of every
+ * program they affect hold, how many only some of those builds hold, and how many wait for a
+ * deploy. A merge whose programs cannot be named is not known, never waiting, and each reason
+ * for that stands under the count. The card counts merges, never programs: how far one merge
+ * has reached is a row's word, not a total.
+ */
+export function ProductionFigure({
+  checkin,
+  pending,
+}: {
+  checkin: Checkin | undefined;
+  pending: boolean;
+}) {
+  return (
+    <Kpi
+      label="In production"
+      href="#done"
+      value={
+        checkin ? (
+          <Claimed figure="production" claim={checkin.claims.production} value={checkin.production}>
+            {({ inProduction, partly, waiting }) =>
+              `${formatCount(inProduction)} merges live, ${formatCount(partly)} partly, ${formatCount(waiting)} waiting for a deploy`
+            }
+          </Claimed>
+        ) : pending ? (
+          "Loading…"
+        ) : (
+          "Unknown"
+        )
+      }
+      detail={
+        checkin && (
+          <Claimed
+            quiet
+            figure="production"
+            claim={checkin.claims.production}
+            value={checkin.production}
+          >
+            {({ notKnown, reasons, newestDeployAt }) => (
+              <>
+                {newestDeployAt && (
+                  <>
+                    newest deploy <Timestamp at={newestDeployAt} />
+                  </>
+                )}
+                {notKnown > 0 && (
+                  <p data-production-not-known={notKnown}>
+                    Not known for {formatCount(notKnown)}:{" "}
+                    {reasons
+                      .map(({ reason, merges }) => `${reason} (${formatCount(merges)})`)
+                      .join("; ")}
+                    .
+                  </p>
+                )}
+              </>
+            )}
+          </Claimed>
+        )
+      }
+    />
+  );
+}
+
 type ColumnProps = {
   checkin: Checkin | undefined;
   error: Error | null;

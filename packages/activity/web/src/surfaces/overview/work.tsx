@@ -1,6 +1,10 @@
 import { Row } from "@legion/design/compositions";
 import { lazy, Suspense } from "react";
-import { type Work, workPageSchema } from "../../../../server/surfaces/overview/work/contract";
+import {
+  shouldMovePageSchema,
+  type Work,
+  workPageSchema,
+} from "../../../../server/surfaces/overview/work/contract";
 import type { Receipt } from "../../../../shared/contract";
 import type { CompletionPoint } from "./completions";
 import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
@@ -14,6 +18,7 @@ const percent = new Intl.NumberFormat("en-GB", { style: "percent", maximumFracti
 type Forecast = NonNullable<Work["forecast"]>;
 type Validation = NonNullable<Forecast["validation"]>;
 type WorkRow = Work["issues"]["rows"][number];
+type ShouldMoveRow = Work["shouldMove"]["rows"][number];
 
 function coverageText({ coverage, covered, sample }: Validation) {
   const share = coverage === null ? "" : `${percent.format(coverage)}: `;
@@ -49,6 +54,63 @@ export function OpenWorkFigure({ work }: { work: Work }) {
         </Claimed>
       }
     />
+  );
+}
+
+/**
+ * The state card for the work nothing holds and nobody moves: the issues whose resolved priority
+ * is critical or high, that are neither done nor closed, that nobody claims, that wait on
+ * nothing, and on which nothing has changed since the checkpoint. The line under the count gives
+ * the wider number of unclaimed issues of those priorities, so the count reads as a part of it.
+ */
+export function ShouldMoveFigure({ work }: { work: Work }) {
+  const { shouldMove } = work;
+  return (
+    <Kpi
+      label="Should move, does not"
+      href="#should-move"
+      value={
+        <Claimed figure="shouldMove" claim={work.claims.shouldMove} value={shouldMove.count}>
+          {(count) => `${formatCount(count)} critical or high issues nobody moves`}
+        </Claimed>
+      }
+      detail={
+        <Claimed
+          quiet
+          figure="shouldMove"
+          claim={work.claims.shouldMove}
+          value={shouldMove.unclaimed}
+        >
+          {(unclaimed) => (
+            <>
+              of {formatCount(unclaimed)} that nobody claims, unchanged since{" "}
+              <Timestamp at={shouldMove.checkpoint} />
+            </>
+          )}
+        </Claimed>
+      }
+    />
+  );
+}
+
+const priorityWords = { 0: "critical", 1: "high" } as const;
+
+/** One issue that should move: its key, title, the priority the card used and its last change. */
+function ShouldMoveIssue({ issue }: { issue: ShouldMoveRow }) {
+  return (
+    <li className="overview-item" data-should-move={issue.key}>
+      <Row
+        title={`${issue.key}${issue.title ? ` · ${issue.title}` : ""}`}
+        href={issue.href}
+        mark={issue.status ? { domain: "issue", state: issue.status } : { bullet: true }}
+      />
+      <div className="overview-blockers overview-muted">
+        {priorityWords[issue.priority]}
+        {issue.priorityFrom === "resolved" && " (from an issue above it)"}
+        {" · last change "}
+        <Timestamp at={issue.lastChangeAt} />
+      </div>
+    </li>
   );
 }
 
@@ -291,6 +353,61 @@ export function WorkCards({
                     signal
                   );
                   return { page: page.issues, claim: page.claims.counts };
+                }}
+              />
+            </>
+          )}
+        </Claimed>
+      </Card>
+      <Card id="should-move" title="Should move, does not">
+        <p className="overview-muted">
+          Open issues of critical or high resolved priority that nobody claims, that wait on
+          nothing, and whose newest record is at or before{" "}
+          <Timestamp at={work.shouldMove.checkpoint} />.
+        </p>
+        <Claimed
+          block
+          quiet
+          figure="shouldMoveRows"
+          claim={claims.shouldMove}
+          value={work.shouldMove.count}
+        >
+          {(count) => (
+            <>
+              {work.shouldMove.note && (
+                <p className="overview-muted" data-should-move-note>
+                  {work.shouldMove.note}
+                </p>
+              )}
+              <PagedRows
+                queryKey={[
+                  "overview-should-move",
+                  receipt.generation,
+                  receipt.scope,
+                  receipt.window,
+                  observedAt,
+                  work.shouldMove.checkpoint,
+                ]}
+                first={{ rows: work.shouldMove.rows, next: work.shouldMove.next }}
+                claim={claims.shouldMove}
+                empty="No critical or high issue of this selection is standing still"
+                more={`Show all ${formatCount(count)}`}
+                all
+                reload={reload}
+                render={(issue) => <ShouldMoveIssue key={issue.key} issue={issue} />}
+                read={async (cursor, signal) => {
+                  const page = await readOverviewPage(
+                    "/api/overview/work/should-move/page",
+                    shouldMovePageSchema,
+                    receipt,
+                    {
+                      cursor,
+                      since: work.shouldMove.checkpoint,
+                      ...(observedAt ? { observedAt } : {}),
+                    },
+                    signal
+                  );
+                  return { page: page.issues, claim: page.claims.shouldMove };
                 }}
               />
             </>

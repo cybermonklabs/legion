@@ -145,18 +145,25 @@ test("a ready page renders every figure through its claim, the session count onl
   expect(container.querySelector('[data-hold="dependency"]')).not.toBeNull();
 });
 
-test("three figures come first, in order, then Done beside Not merged, then Open work and the changes", () => {
+test("the state cards come first, whole, then the issue rows, then Done beside Not merged, Open work and the changes", () => {
   const container = show(pages.ready);
   expect(
     [...container.querySelectorAll(".overview-kpi dt")].map((node) => node.textContent)
   ).toEqual(["Done since the checkpoint", "Not merged", "Open work"]);
-  const order = ["#done", "#not-merged", "#open-work", "#records"].map(
-    (id) => container.querySelector(id) ?? expect.unreachable()
-  );
+  const cards = container.querySelector(".overview-kpis") ?? expect.unreachable();
+  const order = [
+    cards,
+    ...["#issue-rows", "#done", "#not-merged", "#open-work", "#records"].map(
+      (id) => container.querySelector(id) ?? expect.unreachable()
+    ),
+  ];
   for (const [before, after] of order.slice(0, -1).map((node, i) => [node, order[i + 1]] as const))
     expect(before.compareDocumentPosition(after as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     );
+  // The reader meets both sections whole: no tab and no switch stands between them.
+  expect(container.querySelectorAll('[role="tab"]').length).toBeGreaterThan(0);
+  expect(cards.compareDocumentPosition(container.querySelector("#records") as Node)).toBeTruthy();
   const columns = container.querySelector(".overview-columns");
   expect([...(columns?.children ?? [])].map((node) => node.id)).toEqual(["done", "not-merged"]);
 });

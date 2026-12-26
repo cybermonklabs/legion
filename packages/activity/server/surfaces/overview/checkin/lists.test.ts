@@ -171,6 +171,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
       creditAtMerge: "VLX-5500",
       mergedAt: iso(50),
       href: "https://github.com/example/one/pull/4",
+      production: null,
     };
     const doneIssues = (checkin: Checkin) =>
       checkin.doneByIssue?.rows.map(({ key, pulls }) => [key, pulls]);
