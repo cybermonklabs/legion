@@ -1,3 +1,4 @@
+import { READER_ACTS } from "../../components/reader-acts";
 import {
   createContext,
   type ReactNode,
@@ -76,7 +77,7 @@ export function PageDrawings({
       if (event.type === "focusin" && event.target === left) return;
       end();
     };
-    for (const act of ["focusin", "focusout", "keydown", "pointerdown"]) {
+    for (const act of ["focusin", "focusout", ...READER_ACTS]) {
       window.addEventListener(act, acted, { capture: true, signal: ends.signal });
     }
     const frame = requestAnimationFrame(() => {
@@ -86,7 +87,8 @@ export function PageDrawings({
         end();
         return;
       }
-      ends.abort();
+      // The watch stays armed: a reader who acts between this frame and the placing it asks for
+      // still ends that placing, through the claim.
       setCount((drawn) => drawn + 1);
     });
     // A drawing after this one supersedes it: its frame and its watch go with it.
