@@ -597,6 +597,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 	target := "/api/v1/agents/" + agentSession + "/artifacts"
 	const pattern = "/api/v1/agents/{session_id}/artifacts"
 	actor := `{"kind":"session","id":"` + agentSession + `"}`
+	wrongActor := `{"kind":"session","id":"01a1058e-f14f-7684-87eb-3dc885955552"}`
 	valid, validType, err := apitest.MultipartUpload(map[string]string{
 		"name": "parser-control.png", "actor": actor,
 	}, "parser-control.png", "image/png", pngBytes("parser-error control"))
@@ -644,7 +645,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		}
 		return row
 	}
-	multipartActor := func(t *testing.T, value string, truncated bool) ([]byte, string) {
+	multipartActor := func(t *testing.T, value string, truncated bool, fields ...[2]string) ([]byte, string) {
 		t.Helper()
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
@@ -656,6 +657,11 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		}
 		if err := writer.WriteField("name", "malformed.png"); err != nil {
 			t.Fatal(err)
+		}
+		for _, field := range fields {
+			if err := writer.WriteField(field[0], field[1]); err != nil {
+				t.Fatal(err)
+			}
 		}
 		part, err := writer.CreateFormFile("file", "malformed.png")
 		if err != nil {
@@ -673,6 +679,13 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 	}
 	badMultipartActor, badMultipartType := multipartActor(t, `{"kind":`, false)
 	truncated, truncatedType := multipartActor(t, actor, true)
+	nonactorNUL, nonactorNULType := multipartActor(t, actor, false, [2]string{"metadata", "not\x00storable"})
+	nonactorUTF8, nonactorUTF8Type := multipartActor(t, wrongActor, false, [2]string{"metadata", "not\xffstorable"})
+	sortedInvalid, sortedInvalidType := multipartActor(t, wrongActor, false,
+		[2]string{"z-field", "\x00"}, [2]string{"a-field", "🙂\xff\x00"})
+	duplicateInvalid, duplicateInvalidType := multipartActor(t, actor, false,
+		[2]string{"metadata", "valid"}, [2]string{"metadata", "🙂\xff"}, [2]string{"metadata", "\x00"})
+	truncatedInvalid, truncatedInvalidType := multipartActor(t, wrongActor, true, [2]string{"metadata", "\x00"})
 	for _, input := range []struct {
 		name, contentType, code string
 		body                    []byte
@@ -685,8 +698,25 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 			name: "bad-actor-json", contentType: "application/json", code: "INVALID_JSON",
 			body: []byte(`{"name":"note.md","content":"text","actor":"not-an-actor"}`),
 		},
+		{
+			name: "json-actor-nul", contentType: "application/json", code: "NUL_CHARACTER",
+			body: []byte(`{"name":"note.md","actor":{"kind":"session","id":"` + agentSession + `\u0000"}}`),
+		},
+		{
+			name: "json-typed-field-before-wrong-actor", contentType: "application/json", code: "INVALID_JSON",
+			body: []byte(`{"name":42,"actor":` + wrongActor + `}`),
+		},
+		{
+			name: "json-unknown-field-nul", contentType: "application/json", code: "NUL_CHARACTER",
+			body: []byte(`{"name":"note.md","actor":` + actor + `,"metadata":"\u0000"}`),
+		},
 		{name: "bad-multipart-actor-json", contentType: badMultipartType, code: "INVALID_JSON", body: badMultipartActor},
 		{name: "truncated-multipart-after-actor", contentType: truncatedType, code: "ARTIFACT_INPUT", body: truncated},
+		{name: "multipart-nonactor-nul", contentType: nonactorNULType, code: "NUL_CHARACTER", body: nonactorNUL},
+		{name: "multipart-nonactor-invalid-utf8", contentType: nonactorUTF8Type, code: "INVALID_UTF8", body: nonactorUTF8},
+		{name: "multipart-invalid-fields-sort-before-wire-order", contentType: sortedInvalidType, code: "INVALID_UTF8", body: sortedInvalid},
+		{name: "multipart-first-invalid-duplicate-value", contentType: duplicateInvalidType, code: "INVALID_UTF8", body: duplicateInvalid},
+		{name: "multipart-parser-error-before-text-invalidity", contentType: truncatedInvalidType, code: "ARTIFACT_INPUT", body: truncatedInvalid},
 	} {
 		t.Run(input.name, func(t *testing.T) {
 			digestRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
@@ -702,15 +732,17 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 				t.Fatalf("unkeyed parser control: status=%d body=%s, want 400 %s with an explanation", baseline.Code, baseline.Body.String(), input.code)
 			}
 			for _, state := range []struct {
-				name       string
-				held       bool
-				saved      bool
-				recovered  bool
-				different  bool
-				refusedRun bool
-				transition string
+				name               string
+				held               bool
+				saved              bool
+				recovered          bool
+				different          bool
+				refusedRun         bool
+				expireAfterFailure bool
+				transition         string
 			}{
 				{name: "fresh"},
+				{name: "stored-parser-failure-refused-run", expireAfterFailure: true},
 				{name: "in-flight-different", held: true, different: true},
 				{name: "saved-different", held: true, saved: true, different: true},
 				{name: "in-flight-matching", held: true},
@@ -727,13 +759,20 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 					var terminalRow string
 					var run string
 					heldDigest := digest
-					if state.refusedRun {
-						recorded, err := rig.served.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: brokerTestPerson}, "", "Upload a file for this run.")
+					if state.refusedRun || state.expireAfterFailure {
+						author := model.Actor{Kind: "user", ID: brokerTestPerson}
+						if state.expireAfterFailure {
+							owner := brokerTestPerson
+							author = model.Actor{Kind: "session", ID: agentSession, Owner: &owner}
+						}
+						recorded, err := rig.served.recordGoingRequest(t.Context(), author, "", "Upload a file for this run.")
 						if err != nil {
 							t.Fatalf("record the refused upload's run: %v", err)
 						}
 						run = recorded.ID
-						if tag, err := rig.database.Pool.Exec(t.Context(), `
+						if state.expireAfterFailure {
+							runWindowAhead(t, rig.database, run)
+						} else if tag, err := rig.database.Pool.Exec(t.Context(), `
 							update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
 						`, run); err != nil || tag.RowsAffected() != 1 {
 							t.Fatalf("end the upload's run: rows=%d err=%v", tag.RowsAffected(), err)
@@ -878,14 +917,32 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						`, brokerTestPerson, key).Scan(&storedDigest, &status, &storedResponse, &unleased, &committed, &recoverable); err != nil {
 							t.Fatalf("read the first request's stored parser failure: %v", err)
 						}
-						if storedDigest != digest || status != http.StatusBadRequest || !bytes.Equal(storedResponse, response.Body.Bytes()) ||
+						if storedDigest != heldDigest || status != http.StatusBadRequest || !bytes.Equal(storedResponse, response.Body.Bytes()) ||
 							!unleased || committed || recoverable {
 							t.Fatalf("stored parser failure: digest=%q status=%d response=%s unleased=%v committed=%v recoverable=%v, want original digest %q and the exact uncommitted 400 %s",
-								storedDigest, status, storedResponse, unleased, committed, recoverable, digest, response.Body.String())
+								storedDigest, status, storedResponse, unleased, committed, recoverable, heldDigest, response.Body.String())
 						}
 						terminalRow = keyRow(t, key)
+						if state.expireAfterFailure {
+							if tag, err := rig.database.Pool.Exec(t.Context(), `
+								update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
+							`, run); err != nil || tag.RowsAffected() != 1 {
+								t.Fatalf("end the stored parser failure's run: rows=%d err=%v", tag.RowsAffected(), err)
+							}
+							controlRequest := request(t, bytes.NewReader(input.body), len(input.body), input.contentType, "", false)
+							controlRequest.Header.Set(contracts.GoingRunHeader, run)
+							control := rig.serve(controlRequest)
+							if code, _ := refusalOf(t, control); control.Code != http.StatusNotFound || code != apicode.GoingRequestNotFound.V1Name() {
+								t.Fatalf("expired run without its saved parser key: status=%d body=%s, want 404 %s",
+									control.Code, control.Body.String(), apicode.GoingRequestNotFound.V1Name())
+							}
+						}
 						resent := &agentUploadRepeatBody{Reader: bytes.NewReader(input.body)}
-						repeat := rig.serve(request(t, resent, len(input.body), input.contentType, key, false))
+						repeatRequest := request(t, resent, len(input.body), input.contentType, key, false)
+						if run != "" {
+							repeatRequest.Header.Set(contracts.GoingRunHeader, run)
+						}
+						repeat := rig.serve(repeatRequest)
 						if repeat.Code != http.StatusBadRequest || !bytes.Equal(repeat.Body.Bytes(), response.Body.Bytes()) ||
 							repeat.Header().Get(contracts.IdempotencyKeyHeader) != key ||
 							repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || repeat.Header().Get("Retry-After") != "" {
@@ -900,7 +957,11 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							t.Errorf("the parser replay changed its saved key:\nbefore %s\nafter %s", terminalRow, after)
 						}
 						correctedBody := &agentUploadRepeatBody{Reader: bytes.NewReader(valid.Bytes())}
-						corrected := rig.serve(request(t, correctedBody, valid.Len(), validType, key, false))
+						correctedRequest := request(t, correctedBody, valid.Len(), validType, key, false)
+						if run != "" {
+							correctedRequest.Header.Set(contracts.GoingRunHeader, run)
+						}
+						corrected := rig.serve(correctedRequest)
 						correctedCode, correctedMessage := refusalOf(t, corrected)
 						if corrected.Code != http.StatusUnprocessableEntity || correctedCode != contracts.IdempotencyKeyReused || correctedMessage == "" ||
 							corrected.Header().Get(contracts.IdempotencyKeyHeader) != key ||
