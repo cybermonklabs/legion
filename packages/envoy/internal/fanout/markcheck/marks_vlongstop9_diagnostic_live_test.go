@@ -25,7 +25,7 @@ import (
 // Observation limit: Partition.HoldsEnds is an in-package scan test export unavailable to
 // markcheck, and no production API or observer is added to expose it. Full predicate semantics
 // are checked only by scan's short stepped correlation test. Markcheck retains the cutoff and
-// raw wire/consumer evidence without inferring the complete predicate from marker absence.
+// raw consumer evidence without inferring the complete predicate from marker absence.
 type longStopNinthReceipt struct {
 	Origin           string                         `json:"origin"`
 	Acquisition      *int                           `json:"acquisition"`
@@ -46,13 +46,10 @@ type longStopNinthReceipt struct {
 }
 
 type longStopNinthReceipts struct {
-	raw              *fanouttest.RawWrites
-	trace            *fanouttest.SocketTrace
-	stopped          fanouttest.AcquisitionBaseline
-	firstMark        int
-	firstCorrelated  bool
-	firstCorrelation any
-	cutoffLogged     bool
+	raw             *fanouttest.RawWrites
+	stopped         fanouttest.AcquisitionBaseline
+	firstCorrelated bool
+	cutoffLogged    bool
 }
 
 func newLongStopNinthReceipts(t *testing.T, r *Rig, restarts int) *longStopNinthReceipts {
@@ -72,18 +69,16 @@ func newLongStopNinthReceipts(t *testing.T, r *Rig, restarts int) *longStopNinth
 		t.Fatalf("watch ninth raw state writes: %v", watchErr)
 	}
 	t.Cleanup(raw.Stop)
-	trace := &fanouttest.SocketTrace{}
-	r.fanoutTrace = trace
-	t.Cleanup(func() { r.fanoutTrace = nil })
 	logLongStopNinthReceipt(t, map[string]any{
 		"origin": "setup", "stream": stream, "stream_identity_at_setup": identity, "stream_identity_error": identityError,
 		"restarts": restarts, "classification": "observation-only; original assertion and projection unchanged",
-		"raw_sequence":     "JetStream ordered-consumer metadata stream_sequence; byte-identical successive writes retained",
-		"raw_completeness": "not guaranteed under history-one replacement; acked writes absent from this snapshot are logged as raw-delivery-gap",
-		"predicate_limit":  "HoldsEnds is an in-package scan test export unavailable to markcheck; proved in scan",
-		"trace_route":      "ConnectFanout storage SocketTrace and KeepPinnedTraced InProcessServer; bypasses bus severable dialer",
+		"raw_sequence":      "JetStream ordered-consumer metadata stream_sequence; byte-identical successive writes retained",
+		"raw_completeness":  "not guaranteed under history-one replacement or pending delivery; without a wire trace, accepted-write gaps cannot be enumerated",
+		"predicate_limit":   "HoldsEnds is an in-package scan test export unavailable to markcheck; checked only by the separate short scan test",
+		"trace_route":       "untraced required fixture: ordinary DialStorage and KeepPinned; no alternate direct or InProcessServer route",
+		"correlation_limit": "first-acquisition wire requests and paired replies are unavailable; the separate short scan diagnostic is intended to supply that proof on fresh evidence",
 	})
-	return &longStopNinthReceipts{raw: raw, trace: trace, stopped: fanouttest.AcquisitionBaseline{StreamID: identity}}
+	return &longStopNinthReceipts{raw: raw, stopped: fanouttest.AcquisitionBaseline{StreamID: identity}}
 }
 
 func (d *longStopNinthReceipts) baseline(t *testing.T, r *Rig, acquisition int, stopped string) {
@@ -121,9 +116,6 @@ func (d *longStopNinthReceipts) baseline(t *testing.T, r *Rig, acquisition int, 
 		receipt.StoppedBaseline = stopped
 		logLongStopNinthReceipt(t, receipt)
 	}
-	if acquisition == 0 {
-		d.firstMark = d.trace.Mark()
-	}
 }
 
 func (d *longStopNinthReceipts) noteFirstAcquisition(t *testing.T) {
@@ -132,20 +124,13 @@ func (d *longStopNinthReceipts) noteFirstAcquisition(t *testing.T) {
 		return
 	}
 	d.firstCorrelated = true
-	endMark := d.trace.Mark()
-	evidence, err := fanouttest.FirstAcquisition(d.trace.Exchanges(), 0, d.stopped, d.firstMark, endMark)
-	if err != nil {
-		d.firstCorrelation = map[string]any{"origin": "first-acquisition-correlation", "from_mark": d.firstMark, "to_mark": endMark, "error": err.Error()}
-	} else {
-		d.firstCorrelation = map[string]any{"origin": "first-acquisition-correlation", "from_mark": d.firstMark, "to_mark": endMark, "evidence": evidence}
-	}
-	logLongStopNinthReceipt(t, d.firstCorrelation)
+	logLongStopNinthReceipt(t, map[string]any{"origin": "first-acquisition-correlation", "available": false, "reason": "required ninth runs retain ordinary deployment-style storage and pinned dials without a wire trace; raw consumer records and leader reads do not establish paired acquisition acceptance", "stopped_baseline": d.stopped})
 }
 
 func (d *longStopNinthReceipts) cutoff(t *testing.T, ended time.Time) {
 	t.Helper()
 	d.cutoffLogged = true
-	logLongStopNinthReceipt(t, map[string]any{"origin": "assertion-cutoff", "ended": ended, "trace_mark": d.trace.Mark(), "predicate_limit": "HoldsEnds unavailable outside scan"})
+	logLongStopNinthReceipt(t, map[string]any{"origin": "assertion-cutoff", "ended": ended, "trace_mark": nil, "wire_correlation_available": false, "predicate_limit": "HoldsEnds unavailable outside scan"})
 }
 
 func (d *longStopNinthReceipts) capture(t *testing.T) {
@@ -153,34 +138,9 @@ func (d *longStopNinthReceipts) capture(t *testing.T) {
 	if !d.firstCorrelated {
 		d.noteFirstAcquisition(t)
 	}
-	seen, rawErr := d.raw.Seen()
-	logLongStopNinthReceipt(t, map[string]any{"origin": "deferred-raw-snapshot", "captured_at": time.Now(), "cutoff_logged": d.cutoffLogged, "count": len(seen), "metadata_error": errText(rawErr), "connections": d.trace.Connections()})
-	publications := d.trace.Publications()
-	for _, publication := range publications {
-		logLongStopNinthReceipt(t, map[string]any{"origin": "wire-publication", "request": publication})
-		if publication.Subject != d.stopped.Checkpoint.Subject && publication.Subject != d.stopped.Owner.Subject {
-			continue
-		}
-		if publication.Wrote < d.firstMark {
-			continue
-		}
-		ack, err := fanouttest.AcceptedAck(publication)
-		if err != nil {
-			logLongStopNinthReceipt(t, map[string]any{"origin": "raw-delivery-unresolved", "request": publication, "acceptance_error": err.Error()})
-			continue
-		}
-		observed := false
-		for _, write := range seen {
-			if write.Stream == ack.Stream && write.StreamSequence == ack.Sequence && write.Subject == publication.Subject && bytes.Equal(write.Data, publication.Data) {
-				observed = true
-				break
-			}
-		}
-		if !observed {
-			logLongStopNinthReceipt(t, map[string]any{"origin": "raw-delivery-gap", "acknowledgement": ack, "request": publication, "reason": "no matching ordered-consumer delivery in this snapshot; history-one replacement or pending delivery remains unobserved"})
-		}
-	}
-	for _, write := range seen {
+	snapshot, rawErr := d.raw.Finish()
+	logLongStopNinthReceipt(t, map[string]any{"origin": "deferred-raw-snapshot", "observation_closed_at": snapshot.ClosedAt, "cutoff_logged": d.cutoffLogged, "count": len(snapshot.Writes), "metadata_error": errText(rawErr), "raw_completeness": "not established by callback count; history-one replacement and pending delivery remain unobserved", "wire_correlation_available": false, "accepted_write_gap_census": "unavailable without paired wire acknowledgements on the ordinary deployment-style dials"})
+	for _, write := range snapshot.Writes {
 		logLongStopNinthReceipt(t, longStopNinthRawReceipt(write))
 	}
 }

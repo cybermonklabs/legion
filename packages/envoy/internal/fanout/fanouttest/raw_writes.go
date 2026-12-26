@@ -32,6 +32,7 @@ type RawWrites struct {
 	mu      sync.Mutex
 	writes  []RawWrite
 	err     error
+	closed  bool
 	consume jetstream.ConsumeContext
 }
 
@@ -46,6 +47,9 @@ func WatchRawWrites(ctx context.Context, js jetstream.JetStream, stream string, 
 		meta, err := msg.Metadata()
 		watch.mu.Lock()
 		defer watch.mu.Unlock()
+		if watch.closed {
+			return
+		}
 		if err != nil {
 			watch.err = err
 			return
@@ -70,4 +74,20 @@ func (w *RawWrites) Seen() ([]RawWrite, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.writes), w.err
+}
+
+// RawWriteSnapshot is the final set of callbacks retained before ClosedAt under the watch lock.
+// It is an observation boundary, not proof that the consumer delivered every retained write.
+type RawWriteSnapshot struct {
+	ClosedAt time.Time  `json:"closed_at"`
+	Writes   []RawWrite `json:"deliveries"`
+}
+
+// Finish closes the observation; later callbacks cannot enter its snapshot. Stop ends delivery.
+func (w *RawWrites) Finish() (RawWriteSnapshot, error) {
+	w.mu.Lock()
+	w.closed = true
+	snapshot, err := RawWriteSnapshot{ClosedAt: time.Now(), Writes: slices.Clone(w.writes)}, w.err
+	w.mu.Unlock()
+	return snapshot, err
 }

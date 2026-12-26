@@ -108,9 +108,9 @@ func AcceptedAck(exchange Exchange) (WriteAck, error) {
 	return ack, nil
 }
 
-// FirstAcquisition correlates the first acquiring/active owner pair after mark, never a later
-// takeover selected because its replies happen to resemble the stopped checkpoint.
-func FirstAcquisition(exchanges []Exchange, partition uint32, baseline AcquisitionBaseline, mark, returned int) (AcquisitionEvidence, error) {
+// FirstAcquisition requires the complete SocketTrace.Publications census after mark and
+// correlates the first acquiring/active owner pair, never a later matching takeover.
+func FirstAcquisition(publications []Exchange, partition uint32, baseline AcquisitionBaseline, mark, returned int) (AcquisitionEvidence, error) {
 	var out AcquisitionEvidence
 	stream := "KV_" + native.FanoutBucket
 	checkpointSubject := "$KV." + native.FanoutBucket + "." + listenerwire.CheckpointKey(partition)
@@ -122,7 +122,7 @@ func FirstAcquisition(exchanges []Exchange, partition uint32, baseline Acquisiti
 	var opening []Exchange
 	var witnesses []Exchange
 	foundAcquiring, foundActive := false, false
-	for _, exchange := range exchanges {
+	for _, exchange := range publications {
 		if exchange.Wrote < mark || exchange.Wrote >= returned {
 			continue
 		}
@@ -269,5 +269,32 @@ func FirstAcquisition(exchanges []Exchange, partition uint32, baseline Acquisiti
 		out.Witnesses[0].Wrote >= firstReply.Read || firstReply.Read >= out.Witnesses[1].Wrote || out.Witnesses[1].Wrote >= finalReply.Read || finalReply.Read >= out.Active.Wrote || out.Active.Wrote >= activeReply.Read || activeReply.Read >= returned {
 		return out, fmt.Errorf("first acquisition client positions are not opening/acquiring/witness/active order: %+v", out)
 	}
+	checkpoints := 0
+	for _, publication := range publications {
+		if publication.Subject != checkpointSubject || publication.Wrote < mark || publication.Wrote > out.Active.Wrote {
+			continue
+		}
+		if checkpoints >= len(out.Witnesses) || !samePublication(publication, out.Witnesses[checkpoints]) {
+			return out, fmt.Errorf("unexplained preactivation checkpoint publication: %+v", publication)
+		}
+		checkpoints++
+	}
+	if checkpoints != len(out.Witnesses) {
+		return out, fmt.Errorf("preactivation checkpoint census has %d publications, want exactly both proven witnesses", checkpoints)
+	}
 	return out, nil
+}
+
+func samePublication(a, b Exchange) bool {
+	if a.Subject != b.Subject || a.Connection != b.Connection || a.ReplySubject != b.ReplySubject || a.Ambiguous != b.Ambiguous ||
+		a.Wrote != b.Wrote || !a.WroteAt.Equal(b.WroteAt) || !bytes.Equal(a.Header, b.Header) || !bytes.Equal(a.Data, b.Data) || len(a.Replies) != len(b.Replies) {
+		return false
+	}
+	for i, reply := range a.Replies {
+		other := b.Replies[i]
+		if reply.Status != other.Status || reply.Read != other.Read || !reply.ReadAt.Equal(other.ReadAt) || !bytes.Equal(reply.Header, other.Header) || !bytes.Equal(reply.Data, other.Data) {
+			return false
+		}
+	}
+	return true
 }

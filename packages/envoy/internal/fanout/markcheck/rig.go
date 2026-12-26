@@ -110,12 +110,11 @@ type Rig struct {
 	// SenderSession.
 	Senders *fanouttest.Senders
 
-	partitions  uint32
-	owners      []string
-	object      *marksobject.Reader
-	cipherURL   string
-	tokenFile   string
-	fanoutTrace *fanouttest.SocketTrace
+	partitions uint32
+	owners     []string
+	object     *marksobject.Reader
+	cipherURL  string
+	tokenFile  string
 
 	mu        sync.Mutex
 	positions map[string]*position
@@ -269,24 +268,11 @@ type Fanout struct {
 // replica's first request.
 func (r *Rig) StartFanout(t *testing.T, member int, opts service.Options, prepare ...func(*testnats.Proxy)) *Fanout {
 	t.Helper()
-	var conn *natsgo.Conn
-	var proxy *testnats.Proxy
-	if r.fanoutTrace == nil {
-		conn, proxy = r.DialStorage(t, member)
-	} else {
-		conn, proxy = r.ConnectFanout(t, member,
-			func(options *natsgo.Options) error { options.AllowReconnect = true; return nil },
-			natsgo.MaxReconnects(-1), natsgo.ReconnectWait(time.Second), natsgo.CustomInboxPrefix(store.InboxPrefix),
-			r.fanoutTrace.DialerFor("storage:"+opts.Settings.Holder))
-	}
+	conn, proxy := r.DialStorage(t, member)
 	for _, p := range prepare {
 		p(proxy)
 	}
-	if r.fanoutTrace == nil {
-		opts.Pinned = r.KeepPinned(t, proxy.URL())
-	} else {
-		opts.Pinned = r.KeepPinnedTraced(t, r.fanoutTrace, proxy.URL())
-	}
+	opts.Pinned = r.KeepPinned(t, proxy.URL())
 	f := &Fanout{Holder: opts.Settings.Holder, Proxy: proxy, conn: conn, owners: map[uint32]*scan.Partition{}}
 	turn := opts.HoldHooks.Turn
 	opts.HoldHooks.Turn = func(ctx context.Context, partition uint32, p *scan.Partition) {

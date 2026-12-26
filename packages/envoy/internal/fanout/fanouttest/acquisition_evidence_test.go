@@ -3,6 +3,7 @@ package fanouttest
 import (
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -214,6 +215,52 @@ func TestFirstAcquisitionRejectsMixedConnectionsAndUnrelatedConditions(t *testin
 			_, err := FirstAcquisition(exchanges, 0, baseline, 1, 11)
 			if (err == nil) != row.want {
 				t.Fatalf("FirstAcquisition error=%v, want accepted=%t", err, row.want)
+			}
+		})
+	}
+}
+
+func TestFirstAcquisitionRejectsExtraPreactivationPublications(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		position   int
+		connection int
+		replyless  bool
+	}{
+		{"before acquiring", 25, 2, false},
+		{"replyless before acquiring", 25, 2, true},
+		{"between witnesses", 65, 1, false},
+		{"replyless between witnesses", 65, 2, true},
+		{"before active", 85, 1, false},
+		{"replyless before active", 85, 2, true},
+		{"at active position", 90, 1, false},
+		{"replyless at active position", 90, 1, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			baseline, publications := firstAcquisitionFixture()
+			for i := range publications {
+				publications[i].Wrote *= 10
+				publications[i].Replies[0].Read *= 10
+			}
+			if _, err := FirstAcquisition(publications, 0, baseline, 10, 110); err != nil {
+				t.Fatalf("the exact two-witness census was refused: %v", err)
+			}
+			extra := evidenceRequest(baseline.Checkpoint.Subject, "", baseline.Checkpoint.Data, row.position, row.position+1, `{"stream":"KV_envoy_fanout","seq":89}`)
+			extra.Connection = row.connection
+			if row.replyless {
+				extra.ReplySubject, extra.Replies = "", nil
+			}
+			at := len(publications)
+			for i, publication := range publications {
+				if publication.Wrote > row.position {
+					at = i
+					break
+				}
+			}
+			publications = slices.Insert(publications, at, extra)
+			if _, err := FirstAcquisition(publications, 0, baseline, 10, 110); err == nil {
+				t.Fatal("an extra preactivation checkpoint publication was accepted")
 			}
 		})
 	}
