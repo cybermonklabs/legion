@@ -36,8 +36,8 @@
 // compaction_failed as CompactFailed (HistoryRefused when it names a refused reply, the record of
 // a failed repair of a refused history, Stopping for a stopping terminal). It does not feed a
 // nothing_to_compact outcome. The driver's own events with no log record are not fed: LeaseLost,
-// LimitReached, and ContextFull from a full window. A limit and a failed compaction
-// each write cancel_applied with their code, and a cancel_applied or turn_ended of the current turn
+// LimitReached, and ContextFull from a full window. A limit and a compaction failure that stops
+// a turn each write cancel_applied with their code; cancel_applied or turn_ended of the current turn
 // is followed whatever the turn's phase and whether a cancel stands, so a replay stops and ends
 // such a turn as its holder did. It then reconciles the unfinished calls with
 // the executor and feeds Recovered once, whose lists may be empty. Recovered emits every decision
