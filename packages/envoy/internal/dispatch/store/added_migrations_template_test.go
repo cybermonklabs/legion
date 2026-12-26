@@ -166,7 +166,7 @@ func restoreDumpError(t *testing.T, databaseURL, path string) error {
 	t.Helper()
 	program, err := exec.LookPath("pg_restore")
 	if err != nil {
-		return fmt.Errorf("%v: a restore takes PostgreSQL 18's client (the postgresql tool)", err)
+		return fmt.Errorf("%v: a restore takes PostgreSQL 18's pg_restore from the declared postgresql_server tool", err)
 	}
 	listed, err := exec.CommandContext(t.Context(), program, "--list", path).Output()
 	if err != nil {
@@ -255,7 +255,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 	}
 	t.Run("role and policy dependencies", testRolePolicyTemplateRestore)
 	referenceAdmin := adminDatabaseURL(t)
-	if readSeededTemplateMade(t, runfilesPath(t, embeddedSeededTemplate)).Isolated {
+	if templateSetNeedsIsolation(t, migrationFiles) || readSeededTemplateMade(t, runfilesPath(t, embeddedSeededTemplate)).Isolated {
 		referenceAdmin = isolatedTemplateAdmin(t)
 	}
 	referenceURL := testdb.DatabaseOn(t, referenceAdmin.String(), "", "dispatch_test")
@@ -278,7 +278,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 			t.Parallel()
 			template := seededEmbeddedTemplate(t, nil)
 			copied := openTemplateCopy(t, template.admin, template.name)
-			restored = factsOf(t, copied, template.made)
+			restored = factsOf(t, copied, databaseOn(template.admin, copied.Pool.Config().ConnConfig.Database), template.made)
 			missing := maps.Clone(template.made)
 			left = slices.Min(slices.Collect(maps.Keys(missing)))
 			delete(missing, left)
@@ -292,12 +292,12 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 				if _, err := seedStore(context.Background(), store, t.Logf); err != nil {
 					t.Fatal(err)
 				}
-				slow = factsOf(t, store, made)
+				slow = factsOf(t, store, referenceURL, made)
 			})
 			t.Run("its schema after its own dump and restore", func(t *testing.T) {
 				t.Parallel()
 				archive := filepath.Join(t.TempDir(), "slow.dump")
-				dumpSchema(t, store.Pool.Config().ConnString(), archive)
+				dumpSchema(t, referenceURL, archive)
 				admin := referenceAdmin
 				canonical := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
 				restoreDump(t, canonical, archive)
@@ -336,10 +336,10 @@ type databaseFacts struct {
 	keys   []madeKey
 }
 
-func factsOf(t *testing.T, store *Store, made map[uint32]string) databaseFacts {
+func factsOf(t *testing.T, store *Store, dumpURL string, made map[uint32]string) databaseFacts {
 	t.Helper()
 	return databaseFacts{
-		schema: schemaDump(t, store.Pool.Config().ConnString()),
+		schema: schemaDump(t, dumpURL),
 		rows:   tableRowCounts(t, store),
 		keys:   madeKeysByName(t, store, made),
 	}
@@ -358,7 +358,7 @@ func dumpSchema(t *testing.T, databaseURL, path string) {
 	t.Helper()
 	program, err := exec.LookPath("pg_dump")
 	if err != nil {
-		t.Fatalf("%v: a dump takes PostgreSQL 18's client (the postgresql tool)", err)
+		t.Fatalf("%v: a dump takes PostgreSQL 18's pg_dump from the declared postgresql_server tool", err)
 	}
 	var stderr bytes.Buffer
 	dump := exec.CommandContext(t.Context(), program, "--format=custom", "--compress=0", "--schema-only", "--no-owner", "--file="+path, "--dbname="+databaseURL)

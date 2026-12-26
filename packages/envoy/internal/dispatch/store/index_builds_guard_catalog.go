@@ -234,7 +234,7 @@ rels(oid) as (
 	union
 	select i.indrelid from wanted w join pg_index i on i.indexrelid = w.oid
 	union
-	select h.inhparent from rels join pg_inherits h on h.inhrelid = rels.oid
+	select h.inhrelid from rels join pg_inherits h on h.inhparent = rels.oid
 )
 select jsonb_build_object(
 	'relations', coalesce((select jsonb_agg(jsonb_build_object(

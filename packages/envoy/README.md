@@ -96,9 +96,9 @@ bash scripts/code-rules-vet.sh
 ```
 
 Direct `go test` runs of `internal/dispatch/store`'s main-cache workflow fixture need `python3`
-with PyYAML, `git`, `flock`, `timeout` and GNU `tar` on `PATH`.
+with PyYAML, `git`, `jq`, `flock`, `timeout` and GNU `tar` on `PATH`.
 Its Bazel target, `//packages/envoy/internal/dispatch/store:store_main_cache_boundaries_test`,
-declares its Git, PyYAML and tar tools and workflow inputs.
+declares its Git, jq, PyYAML and tar tools and workflow inputs.
 
 Added-migrations tests that need role isolation require `PGBIN` for the full PostgreSQL 18
 server and client tree and `LOCPATH` for its locale data in a direct `go test` run.

@@ -170,15 +170,16 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string,
 	if !filepath.IsAbs(dump) {
 		dump = runfilesPath(t, dumpVariable)
 	}
-	isolated := false
+	isolated := templateSetNeedsIsolation(t, set)
 	if dump != "" {
 		written := readSeededTemplateMade(t, dump)
 		if written.Set != key {
 			t.Fatalf("%s is the seeded template of the set %s, not of %s", dump, written.Set, key)
 		}
-		isolated = written.Isolated
-	} else {
-		isolated = templateSetNeedsIsolation(t, set)
+		isolated = isolated || written.Isolated
+	}
+	if isolated {
+		dump = ""
 	}
 	if !isolated {
 		base, err := pgmigrate.LoadBuilt(set, "migrations")

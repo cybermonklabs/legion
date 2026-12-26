@@ -101,6 +101,9 @@ Bun enforces any lower native timeout while the case runs; the checker applies t
 These are safety bounds, not speed targets.
 
 The check names the public target, case, measured seconds, cap and its source.
+The Go completion footer (`{"complete":true}`) certifies complete observation of the framed test stream, including completed failing runs.
+It certifies neither assertion success nor ordinary process termination, and says nothing about unobserved `TestMain` work.
+The wrapper preserves the child's exit status, and a negative-control check must still reject panic, signal, timeout and setup failures.
 A missing or incomplete runner report fails instead of appearing as a fast test.
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.

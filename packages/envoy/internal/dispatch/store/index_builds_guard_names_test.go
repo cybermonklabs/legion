@@ -39,6 +39,58 @@ func TestTheGuardKeepsTypeNamesApartFromTypeSyntax(t *testing.T) {
 	})
 }
 
+func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
+	t.Parallel()
+	const overlap = `create table ib_parent (a integer);
+		create table ib_left () inherits (ib_parent);
+		create table ib_right () inherits (ib_parent);
+		alter table things inherit ib_left;
+		alter table things inherit ib_right;
+		create table ib_overlap_before as select pg_total_relation_size('things') as bytes,
+			(select count(*) from things) as rows`
+	rig := newGuardRig(t)
+	row := guardRow{
+		before: []string{overlap},
+		bound:  guardBelowThings,
+		pending: []string{
+			"truncate ib_left",
+			"alter table ib_right add column z integer generated always as (a * 2) stored",
+		},
+	}
+	outcome := rig.run(t, row)
+	outcome.requireApplied(t, 2)
+	var beforeBytes, afterBytes, beforeRows, afterRows int64
+	var storedColumns int
+	if err := outcome.store.Pool.QueryRow(context.Background(), `select b.bytes, pg_total_relation_size('things'),
+		b.rows, (select count(*) from things),
+		(select count(*) from pg_attribute where attrelid in ('ib_right'::regclass, 'things'::regclass)
+			and attname = 'z' and attgenerated = 's' and not attisdropped)
+		from ib_overlap_before b`).Scan(&beforeBytes, &afterBytes, &beforeRows, &afterRows, &storedColumns); err != nil {
+		t.Fatalf("read the shared descendant and its generated column after the run: %v", err)
+	}
+	if limit := outcome.store.LargeTableBytes(); beforeBytes <= limit || afterBytes > limit {
+		t.Errorf("the shared descendant had %d bytes before the run and %d after it at bound %d; want above then at or below",
+			beforeBytes, afterBytes, limit)
+	}
+	if beforeRows != 100 || afterRows != 0 || storedColumns != 2 {
+		t.Errorf("the shared descendant had %d rows before the run and %d after it, with %d stored columns z; want 100, 0 and 2",
+			beforeRows, afterRows, storedColumns)
+	}
+	for _, control := range []guardRow{
+		{name: "without the truncate the shared descendant stays large", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{"alter table ib_right add column z integer generated always as (a * 2) stored"},
+			refused: []string{"add column z", "ib_right"}},
+		{name: "a call grows the shared descendant after the preflight read", before: []string{overlap, guardFillT}, bound: guardAtThings,
+			pending: []string{"create table marker_overlap (x integer)", "select fill_t();\nalter table ib_right add column z integer generated always as (a * 2) stored"},
+			refused: []string{"add column z", "ib_right"}, measured: true, applied: 1,
+			stands: []string{"exists (select from things where id > 100000)"}},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			rig.run(t, control).check(t, control)
+		})
+	}
+}
+
 func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 	t.Parallel()
 	const skipped = "create table ib_new (c integer);\ncreate index if not exists things_note on ib_new (c);\n"

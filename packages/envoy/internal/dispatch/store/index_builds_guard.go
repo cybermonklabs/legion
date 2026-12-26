@@ -159,28 +159,30 @@ func (s *Store) boundGuardReads(ctx context.Context, conn *pgx.Conn) (restore fu
 }
 
 type runRelation struct {
-	name    string
-	kind    string
-	table   *runRelation
-	parents []*runRelation
+	name                  string
+	kind                  string
+	table                 *runRelation
+	children, descendants []*runRelation
 }
 
 func (r *runRelation) partitioned() bool { return r.kind == "p" }
 
-func (r *runRelation) lineage() []*runRelation {
-	lineage := []*runRelation{r}
-	for i := 0; i < len(lineage); i++ {
-		for _, parent := range lineage[i].parents {
-			if !slices.Contains(lineage, parent) {
-				lineage = append(lineage, parent)
+func (r *runRelation) tree() []*runRelation {
+	if r.descendants == nil {
+		r.descendants = []*runRelation{r}
+		for i := 0; i < len(r.descendants); i++ {
+			for _, child := range r.descendants[i].children {
+				if !slices.Contains(r.descendants, child) {
+					r.descendants = append(r.descendants, child)
+				}
 			}
 		}
 	}
-	return lineage
+	return r.descendants
 }
 
 type runNames struct {
-	relations, ancestors, parts                map[*runRelation]bool
+	relations, parts                           map[*runRelation]bool
 	types, functions                           map[string]bool
 	anyRelation, anyPart, anyType, anyFunction bool
 }
@@ -192,15 +194,12 @@ func add[K comparable](set *map[K]bool, key K) {
 	(*set)[key] = true
 }
 
-func (n *runNames) relationNamed(rel *runRelation) bool {
+func (n *runNames) relationNamed(rel *runRelation, parts bool) bool {
 	if rel == nil {
 		return false
 	}
-	if n.relations[rel] {
-		return true
-	}
-	for _, parent := range rel.parents {
-		if n.relationNamed(parent) {
+	for _, member := range rel.tree() {
+		if n.relations[member] || parts && n.parts[member] {
 			return true
 		}
 	}
@@ -237,7 +236,7 @@ func newRunGuard(bound int64, facts guardFacts) *runGuard {
 		rel.table = byOID[r.Table]
 		for _, parent := range r.Parents {
 			if p := byOID[parent]; p != nil {
-				rel.parents = append(rel.parents, p)
+				p.children = append(p.children, rel)
 			}
 		}
 	}
@@ -392,9 +391,9 @@ func (g *runGuard) stale(rel *runRelation, parts bool, body *runNames) bool {
 	for _, names := range []*runNames{&g.named, body} {
 		switch {
 		case names == nil:
-		case names.anyRelation || names.ancestors[rel] || names.ancestors[rel.table] || names.relationNamed(rel) || names.relationNamed(rel.table):
+		case names.anyRelation || names.relationNamed(rel, parts) || names.relationNamed(rel.table, parts):
 			return true
-		case parts && (names.anyPart || names.parts[rel] || rel.table != nil && names.parts[rel.table]):
+		case parts && names.anyPart:
 			return true
 		}
 	}
@@ -434,21 +433,16 @@ func (g *runGuard) mark(into *runNames, rel *runRelation, part bool) {
 	if rel == nil {
 		return
 	}
-	set := &into.ancestors
+	set := &into.relations
 	if part {
 		set = &into.parts
-	} else {
-		add(&into.relations, rel)
-		if rel.table != nil {
-			add(&into.relations, rel.table)
+	}
+	for _, target := range [2]*runRelation{rel, rel.table} {
+		if target == nil || (*set)[target] {
+			continue
 		}
-	}
-	for _, r := range rel.lineage() {
-		add(set, r)
-	}
-	if rel.table != nil {
-		for _, r := range rel.table.lineage() {
-			add(set, r)
+		for _, member := range target.tree() {
+			add(set, member)
 		}
 	}
 }
