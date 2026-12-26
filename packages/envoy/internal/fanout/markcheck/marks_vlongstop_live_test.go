@@ -1210,32 +1210,13 @@ func TestMarksVLongStop6(t *testing.T) {
 	allowMarkerTTLs(t, r)
 	r.StartCatchup(t, l.catchupArgs()...)
 
-	writes := fanouttest.NewMarkHooks()
-	var armPause atomic.Bool
-	var holdReads atomic.Bool
-	reads := newVcopyHold(t)
-	defer reads.Release()
-	paused, resumeA := make(chan struct{}), make(chan struct{})
-	var pauseOnce, resumeOnce sync.Once
-	releaseA := func() { resumeOnce.Do(func() { close(resumeA) }) }
-	defer releaseA()
-	optsA := r.HookedFanoutOptions(h.holder(), CopyHooks{
-		Writes: writes,
-		Hold: scan.HoldHooks{
-			Turn: func(_ context.Context, partition uint32, _ *scan.Partition) {
-				if partition == 0 && armPause.Load() {
-					pauseOnce.Do(func() { close(paused) })
-					<-resumeA
-				}
-			},
-		},
-	})
-	a := r.StartFanout(t, 0, optsA)
-	r.AwaitMarksOn(t, a)
-	h.scraper.Watch(t, a)
+	original := startSixthOriginal(t, r, h.holder())
+	defer original.pause.Release()
+	r.AwaitMarksOn(t, original.f)
+	h.scraper.Watch(t, original.f)
 	h.contexts = []*fanouttest.HeadContext{r.Context(heldSession, 1, 1), r.Context(heldSession, 2, 1)}
 	registerContexts(t, r, h.contexts...)
-	holdCreate := writes.HoldRecordWrite(heldSession)
+	holdCreate := original.writes.HoldRecordWrite(heldSession)
 	defer holdCreate.Release()
 	_, p := r.Mark(t, heldSession, 1, 1)
 	testwait.Receive(t, "the deposed owner's create of A to be held after its copy", holdCreate.Held())
@@ -1247,69 +1228,56 @@ func TestMarksVLongStop6(t *testing.T) {
 	r.AwaitCheckpointPast(t, 0, p)
 
 	h.scraper.Watch(t, nil)
-	armPause.Store(true)
-	testwait.Receive(t, "the deposed owner's partition loop to pause", paused)
-	refuseLive := a.Proxy.RefuseRequests("$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(0), "")
-	defer refuseLive.Release()
-	testwait.Until(t, "the deposed owner's liveness key to age out", func() (bool, bool) {
-		_, ok := vcopyRawKey(t, r, topology.FanoutLivenessBucket, store.LivenessKey(0))
-		return ok, !ok
-	})
+	original.pauseOriginal(t, r)
 	h.stopped = time.Now()
 	h.retired = retireOwn(t, r, h.contexts)
 
-	awaitPendingWrittenBack := func(what string) {
-		t.Helper()
-		testwait.Until(t, what, func() (marks.Pending, bool) {
-			owner := h.f.Owner(0)
-			if owner == nil {
-				return nil, false
-			}
-			pending := owner.MarkPending(heldSession)
-			_, ok := pending.(marks.PendingWrittenBack)
-			return pending, ok
-		})
-		if _, ok := vcopyRawKey(t, r, native.FanoutBucket, native.MarkHeldKeyPrefix+heldSession); ok {
-			t.Fatalf("%s: markheld.%s stands, want A held pending instead", what, heldSession)
-		}
-	}
-
 	h.startLate(t, h.quietOptions())
-	awaitPendingWrittenBack("the takeover's reconcile to leave A's view pending")
+	takeover := sixthCapture(t, r, h.f)
+	takeover.awaitPending(t, r, "the takeover's reconcile to leave A's view pending")
+	original.requireAlive(t, r, "after-takeover")
+	reads := newVcopyHold(t)
+	defer reads.Release()
+	var holdTarget atomic.Pointer[scan.Partition]
 	opts := h.quietOptions()
 	opts.Marks.TestHooks = &service.MarksTestHooks{Writes: store.MarkWriteHooks{AfterRecordRead: func(sid string) {
-		if sid == heldSession && holdReads.Load() {
+		if target := holdTarget.Load(); sid == heldSession && target != nil && target.Err() == nil && h.f != nil && h.f.Owner(0) == target {
 			reads.wait()
 		}
 	}}}
 	h.restart(t, opts)
-	awaitPendingWrittenBack("the restarted replica to keep A's view pending")
+	current := sixthCapture(t, r, h.f)
+	current.awaitPending(t, r, "the restarted replica to keep A's view pending")
+	fence := current.fence(t, r, opts, h.stopped.Add(h.l.keep))
+	current.phase(t, r, "current-before-early-alert", &fence)
 	h.requireSixthEarlyFiring(t)
+	current.requireCurrent(t, r, "after-early-alert")
+	original.requireAlive(t, r, "after-early-alert")
 	frontier := awaitFrontier(t, r, "the running owner to carry the ends frontier", 0)
 
 	cpWatch := &KeyWatch{}
 	r.WatchKeys(t, cpWatch, native.FanoutBucket, listenerwire.CheckpointKey(0))
-	depCommits := a.Proxy.RecordPublishes("$KV." + topology.FanoutStateBucket + "." + listenerwire.CheckpointKey(0))
-
-	holdReads.Store(true)
+	fence = sixthFenceNow(t, r, fence)
+	current.requireFenceInterval(t, r, "arming-current-record-read", fence)
+	current.requireCurrent(t, r, "arming-current-record-read")
+	holdTarget.Store(current.p)
+	current.phase(t, r, "current-record-read-armed", &fence)
+	mark := original.ordinary.Mark()
 	holdCreate.Release()
-	releaseA()
-	testwait.Until(t, "the deposed owner's create of A to land", func() (native.MarkRecord, bool) {
-		rec, ok := r.Record(t, heldSession)
-		return rec, ok && rec.N == 1
-	})
-	reads.await(t, "the current owner's pending re-read after A's create landed")
-	testwait.Until(t, "the deposed owner to try a checkpoint commit without a frontier", func() (int, bool) {
-		n := len(depCommits.Publishes())
-		return n, n > 0
-	})
-	testwait.Until(t, "the owner-key condition to stop the deposed owner", func() ([]uint32, bool) {
-		if cp, ok := checkpointRecord(t, r, 0); ok && cp.EndsFrontierAt.IsZero() {
-			t.Fatalf("the deposed owner's commit cleared the frontier: checkpoint is %+v", cp)
+	sixthRequireLandedCreate(t, r, original, current)
+	original.requireAlive(t, r, "before-original-release")
+	original.pause.Release()
+	testwait.Until(t, "the captured current owner's pending re-read after A's create landed", func() (string, bool) {
+		current.requireCurrent(t, r, "current-record-read-held")
+		select {
+		case <-reads.reached:
+			return "the target acquisition's record read is held", true
+		default:
+			return "the target acquisition has not reached its record read", false
 		}
-		owned := a.Owned()
-		return owned, len(owned) == 0
 	})
+	current.phase(t, r, "current-record-read-held", &fence)
+	original.requireRefusal(t, r, current, frontier, mark)
 	for _, w := range checkpointWrites(t, cpWatch, 0) {
 		if w.Checkpoint.EndsFrontierAt.IsZero() {
 			t.Fatalf("a checkpoint commit at %s cleared the frontier while A stayed pending: %+v", w.At.Format(time.RFC3339Nano), w.Checkpoint)
@@ -1319,19 +1287,45 @@ func TestMarksVLongStop6(t *testing.T) {
 		t.Fatalf("after the deposed owner's loop ran, checkpoint is %+v (found %t), want frontier %s kept", cp, ok, frontier.Format(time.RFC3339Nano))
 	}
 
-	h.awaitCollected(t)
-	awaitPendingWrittenBack("after collection and the deposed owner's loop, A remains pending")
+	testwait.Until(t, "catch-up to collect A's heads under the captured current acquisition", func() ([]string, bool) {
+		current.requireCurrent(t, r, "collection")
+		sixthRequireFenceTime(t, r, current, fence, "collection")
+		pending := current.p.MarkPending(heldSession)
+		if _, ok := pending.(marks.PendingWrittenBack); !ok {
+			current.phase(t, r, "collection-wrong-pending", &fence)
+			t.Fatalf("during collection, captured acquisition's pending=%T value=%+v, want PendingWrittenBack", pending, pending)
+		}
+		var kept []string
+		for _, c := range h.contexts {
+			if !headCollected(t, r, c) {
+				kept = append(kept, c.SID+"/"+c.Ctx)
+			}
+		}
+		return kept, len(kept) == 0
+	})
+	if since := time.Since(h.stopped); since < h.l.keep {
+		t.Fatalf("catch-up collected A's heads %s after S, before the keep %s passed", since, h.l.keep)
+	}
+	current.requireCurrent(t, r, "collected-before-read-release")
+	pending := current.p.MarkPending(heldSession)
+	if _, ok := pending.(marks.PendingWrittenBack); !ok {
+		current.phase(t, r, "collected-wrong-pending", &fence)
+		t.Fatalf("after collection, captured acquisition's pending=%T value=%+v, want PendingWrittenBack", pending, pending)
+	}
+	if _, ok := vcopyRawKey(t, r, native.FanoutBucket, native.MarkHeldKeyPrefix+heldSession); ok {
+		t.Fatalf("after collection: markheld.%s stands, want A held pending instead", heldSession)
+	}
+	fence = sixthFenceNow(t, r, fence)
+	current.requireFenceInterval(t, r, "collected-before-read-release", fence)
 	ended := time.Now()
 	reads.Release()
-	testwait.Until(t, "A's pending view to settle from the landed create", func() (marks.Pending, bool) {
-		owner := h.f.Owner(0)
-		if owner == nil {
-			return nil, false
-		}
-		pending := owner.MarkPending(heldSession)
+	testwait.Until(t, "A's pending view to settle from the landed create on the captured acquisition", func() (string, bool) {
+		current.requireCurrent(t, r, "settling-landed-create")
+		pending := current.p.MarkPending(heldSession)
 		_, settled := pending.(marks.NotPending)
-		return pending, settled
+		return fmt.Sprintf("holder=%s term=%d pointer=%p pending=%T value=%+v", current.holder, current.term, current.p, pending, pending), settled
 	})
+	current.phase(t, r, "current-pending-settled", &fence)
 	h.requireHeldPass(t, ended)
 }
 

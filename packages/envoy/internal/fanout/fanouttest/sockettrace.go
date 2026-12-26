@@ -93,7 +93,9 @@ func (c *tracedConn) Read(b []byte) (int, error) {
 // write or the read that carried an event's last byte, so positions order events across both
 // directions of every connection; two events that one write or one read carried share a position.
 type Exchange struct {
-	Subject string
+	Subject      string
+	Connection   int
+	ReplySubject string
 	// Header is the request's header block, empty for a PUB, and Data its payload.
 	Header, Data []byte
 	// Wrote is the request's position, and WroteAt the time of its write.
@@ -144,7 +146,7 @@ func (s *SocketTrace) Exchanges() []Exchange {
 			at := sent.position(m.end)
 			requests[m.fields[2]] = len(out)
 			header, data := m.split(named == 5)
-			out = append(out, Exchange{Subject: m.fields[1], Header: header, Data: data, Wrote: at, WroteAt: ops[at].at})
+			out = append(out, Exchange{Subject: m.fields[1], Connection: conn, ReplySubject: m.fields[2], Header: header, Data: data, Wrote: at, WroteAt: ops[at].at})
 		}
 		for _, m := range received.messages("MSG", "HMSG") {
 			i, ok := requests[m.fields[1]]
