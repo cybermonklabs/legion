@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -734,8 +735,10 @@ func TestBridgeAdoptsTheDaemonWorkingCopyAndTracksNativeQueue(t *testing.T) {
 	r.finished("completed")
 }
 
-func TestBridgeChecksOnlyThePackagedPluginHooks(t *testing.T) {
-	const sourcePath = "/fixture/codex-envoy/hooks/hooks.json"
+const fixtureEnvoyHookSource = "/fixture/codex-envoy/hooks/hooks.json"
+
+func bridgeWithTrustedEnvoyHook(t *testing.T) (*bridgeRig, *json.Decoder) {
+	t.Helper()
 	role, bridge := net.Pipe()
 	t.Cleanup(func() { _ = role.Close(); _ = bridge.Close() })
 	if err := role.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
@@ -759,7 +762,7 @@ func TestBridgeChecksOnlyThePackagedPluginHooks(t *testing.T) {
 			entries = append(entries, map[string]any{
 				"key": event, "currentHash": event + "-hash", "pluginId": "codex-envoy@legion",
 				"eventName": event, "enabled": true, "trustStatus": status,
-				"sourcePath": sourcePath,
+				"sourcePath": fixtureEnvoyHookSource,
 			})
 		}
 		entries = append(entries, map[string]any{
@@ -785,8 +788,12 @@ func TestBridgeChecksOnlyThePackagedPluginHooks(t *testing.T) {
 	r.threadResult(r.read(r.nativeRead, "method", "thread/start"), rootThread)
 	r.persist()
 	r.negotiate()
+	return r, json.NewDecoder(role)
+}
 
-	events := json.NewDecoder(role)
+func TestBridgeChecksOnlyThePackagedPluginHooks(t *testing.T) {
+	r, events := bridgeWithTrustedEnvoyHook(t)
+	const sourcePath = fixtureEnvoyHookSource
 	r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-turn"}}}`)
 	r.read(r.shimRead, "type", "agent_start")
 	r.read(events, "event", "turn-started")
@@ -811,6 +818,60 @@ func TestBridgeChecksOnlyThePackagedPluginHooks(t *testing.T) {
 	r.read(events, "event", "turn-started")
 	r.complete(rootThread, "turn-1", "completed")
 	r.finished("completed")
+	r.read(events, "event", "turn-ended")
+}
+
+func TestBridgeRoutesTypedHookContextWithAnAlternateHeading(t *testing.T) {
+	type hookCase struct {
+		Context string         `json:"context"`
+		Event   map[string]any `json:"event"`
+	}
+	var fixture struct {
+		Matching    hookCase `json:"matching"`
+		Conflicting hookCase `json:"conflicting"`
+	}
+	data, err := os.ReadFile("../../../contracts/fixtures/codex-phase/hook-context.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	turnID, ok := fixture.Matching.Event["turnId"].(string)
+	if !ok || turnID == "" {
+		t.Fatal("the shared fixture has no native turn ID")
+	}
+
+	r, events := bridgeWithTrustedEnvoyHook(t)
+	r.send(r.native, fmt.Sprintf(`{"method":"turn/started","params":{"threadId":%q,"turn":{"id":%q}}}`, rootThread, turnID))
+	r.read(r.shimRead, "type", "agent_start")
+	r.read(events, "event", "turn-started")
+	hook := func(thread, turn, status, source, path, text string) string {
+		return fmt.Sprintf(`{"method":"hook/completed","params":{"threadId":%q,"turnId":%q,"run":{"eventName":"postToolUse","handlerType":"command","executionMode":"sync","scope":"turn","source":%q,"sourcePath":%q,"status":%q,"entries":[{"kind":"context","text":%q}]}}}`, thread, turn, source, path, status, text)
+	}
+	text := fixture.Matching.Context
+	r.send(r.native, strings.Join([]string{
+		hook("child-thread", turnID, "completed", "plugin", fixtureEnvoyHookSource, text),
+		hook(rootThread, "old-turn", "completed", "plugin", fixtureEnvoyHookSource, text),
+		hook(rootThread, turnID, "failed", "plugin", fixtureEnvoyHookSource, text),
+		hook(rootThread, turnID, "completed", "project", fixtureEnvoyHookSource, text),
+		hook(rootThread, turnID, "completed", "plugin", "/other/hooks.json", text),
+		fmt.Sprintf(`{"method":"item/completed","params":{"threadId":%q,"turnId":%q,"item":{"type":"userMessage","content":[{"type":"text","text":"fixture fence"}]}}}`, rootThread, turnID),
+	}, "\n"))
+	if got := r.read(events, "event", "turn-input"); got["text"] != "fixture fence" {
+		t.Fatalf("the bridge did not reach the input after the rejected hooks: %v", got)
+	}
+
+	for _, tc := range []hookCase{fixture.Matching, fixture.Conflicting} {
+		r.send(r.native, hook(rootThread, turnID, "completed", "plugin", fixtureEnvoyHookSource, tc.Context))
+	}
+	r.complete(rootThread, turnID, "completed")
+	r.read(r.shimRead, "type", "agent_end")
+	for _, tc := range []hookCase{fixture.Matching, fixture.Conflicting} {
+		if got := r.read(events, "event", "hook-context"); !reflect.DeepEqual(got, tc.Event) {
+			t.Fatalf("bridge hook event = %v, want shared wire fixture %v", got, tc.Event)
+		}
+	}
 	r.read(events, "event", "turn-ended")
 }
 
@@ -1283,6 +1344,10 @@ func TestBridgeRecordsRelayConsumptionBeforeForwardingTheInput(t *testing.T) {
 	if err := os.MkdirAll(receipts, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	fence := filepath.Join(receipts, "wait-declaration-sequence")
+	if err := os.WriteFile(fence, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{consumed, pending} {
 		if err := os.WriteFile(filepath.Join(receipts, id+".json"), []byte(`{"threadId":"`+rootThread+`","deliveryKey":"fixture"}`), 0o600); err != nil {
 			t.Fatal(err)
@@ -1313,15 +1378,21 @@ func TestBridgeRecordsRelayConsumptionBeforeForwardingTheInput(t *testing.T) {
 	}
 	marker := filepath.Join(receipts, consumed+".consumed.json")
 	data, err := os.ReadFile(marker)
-	var observed map[string]string
-	if err != nil || json.Unmarshal(data, &observed) != nil ||
-		observed["threadId"] != rootThread || observed["clientId"] != consumed || observed["updateMark"] != oldUpdate {
+	var observed, expected map[string]any
+	if err != nil || json.Unmarshal(data, &observed) != nil {
 		t.Fatalf("durable consumption before the lifecycle binds the wait = %s (%v)", data, err)
+	}
+	fixture, err := os.ReadFile("../../../contracts/fixtures/codex-phase/relay-consumption.json")
+	if err != nil || json.Unmarshal(fixture, &expected) != nil || !reflect.DeepEqual(observed, expected) {
+		t.Fatalf("bridge consumption = %v, want shared wire fixture %s (%v)", observed, fixture, err)
 	}
 	if _, err := os.Stat(filepath.Join(receipts, pending+".consumed.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("pending relay has a consumption marker: %v", err)
 	}
 	if err := os.WriteFile(updateMark, []byte("replacement-update\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fence, []byte("2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	receipt := filepath.Join(receipts, consumed+".json")

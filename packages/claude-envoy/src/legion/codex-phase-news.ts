@@ -5,6 +5,7 @@ import { lstat, mkdir, open } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { threadIdShape } from "../codex/codex-thread-id"
+import { writeAtomicStateFile } from "../session-state"
 
 export function codexPhaseNewsDirectory(home: string, threadId: string): string {
   if (!isAbsolute(home) || !threadIdShape(threadId)) {
@@ -13,7 +14,7 @@ export function codexPhaseNewsDirectory(home: string, threadId: string): string 
   return join(home, ".legion-phase-news", threadId)
 }
 
-interface PhaseSource {
+export interface PhaseSource {
   readonly home: string
   readonly sessionID: string
   readonly claimToken: string
@@ -94,6 +95,28 @@ export async function prepareCodexWait(
       VALUES (?, ?, ?, ?) RETURNING sequence
     `).get(source.claimToken, source.generation, wait.waitingOn.trim(), wait.wakeAt)
     if (receipt === null) throw new Error("The Codex wait declaration receipt was not written")
+    const directory = codexPhaseNewsDirectory(source.home, source.sessionID)
+    const fenceFile = join(directory, "wait-declaration-sequence")
+    database.exec("BEGIN IMMEDIATE")
+    try {
+      const latest = database.query<{ sequence: number }, []>(`
+        SELECT MAX(sequence) AS sequence FROM phase_input WHERE waiting_on IS NOT NULL
+      `).get()
+      if (latest === null || latest.sequence < receipt.sequence) {
+        throw new Error("The Codex wait declaration fence is missing")
+      }
+      await writeAtomicStateFile(fenceFile, String(latest.sequence))
+      for (const path of [fenceFile, directory]) {
+        const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+        try {
+          await file.sync()
+        } finally {
+          await file.close()
+        }
+      }
+    } finally {
+      database.exec("ROLLBACK")
+    }
     return receipt.sequence
   } finally {
     database.close()
@@ -198,7 +221,8 @@ export async function prepareCodexHookNews(
       `INSERT INTO phase_input (claim_token, generation, inbox, entry, take_generation, message_id, turn_id, reservation)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (claim_token, inbox, entry) DO UPDATE SET take_generation = excluded.take_generation,
-         turn_id = excluded.turn_id, reservation = excluded.reservation
+         turn_id = excluded.turn_id, reservation = excluded.reservation,
+         message_id = COALESCE(excluded.message_id, phase_input.message_id)
        WHERE phase_input.settled = 0 AND phase_input.host_confirmed = 0
          AND phase_input.reservation IS NULL AND phase_input.take_generation <= excluded.take_generation`,
       [
@@ -320,6 +344,20 @@ export async function readCodexPhaseNews(source: PhaseSource, includeHookTakes: 
       ORDER BY hook.sequence
     `).all(source.claimToken, source.generation)
     return { wait, hooks }
+  } finally {
+    database.close()
+  }
+}
+
+export async function hasPendingCodexHookTake(
+  source: PhaseSource, inbox: string, entry: string,
+): Promise<boolean> {
+  const database = await openPhaseNews(source)
+  try {
+    return database.query<unknown, [string, number, string, string]>(`
+      SELECT 1 FROM phase_input WHERE claim_token = ? AND generation <= ?
+        AND inbox = ? AND entry = ? AND settled = 0
+    `).get(source.claimToken, source.generation, inbox, entry) !== null
   } finally {
     database.close()
   }

@@ -62,6 +62,10 @@ export async function prepareWorkingCopy(
   if (record?.key !== claim.issue || assigned?.length !== 1 || task?.branch === undefined) {
     throw new Error("The daemon must name one active implementer task with a branch for this claim")
   }
+  const repository = env["LEGION_CODEX_REPOSITORY"]
+  if (repository === undefined || repository === "") {
+    throw new Error("The Codex runtime must name the repository for the assigned working copy")
+  }
   const copy = stepCopy(env, { ...record, tasks: [task] }, claim.claimToken)
   const { from, base, merged_head: mergedHead } = parsed.data
   const args = ["working-copy", "--branch", copy.bookmark]
@@ -70,6 +74,8 @@ export async function prepareWorkingCopy(
     args.push("--base", base, "--merged-head", mergedHead)
   }
   const commandEnv = { ...env }
+  commandEnv["LEGION_CODEX_WORKING_COPY_REPOSITORY"] = repository
+  delete commandEnv["LEGION_CODEX_WORKING_COPY_VIEW"]
   delete commandEnv["LEGION_BOOT_TOKEN_FILE"]
   delete commandEnv["LEGION_CODEX_CLAIM_FILE"]
   const { stdout } = await runFile(legion, args, { cwd: issueWorkspace, env: commandEnv, signal })

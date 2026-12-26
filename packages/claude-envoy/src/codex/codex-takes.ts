@@ -12,7 +12,11 @@ export interface CodexTakes {
     thread: string,
     item: CodexInboxItem,
     transcriptPath: string | null,
-    relay?: { readonly deliveryKey: string; readonly signal: AbortSignal; readonly prepared?: CodexRelayBinding | undefined },
+    relay?: {
+      readonly deliveryKey?: string | undefined
+      readonly signal: AbortSignal
+      readonly prepared?: CodexRelayBinding | undefined
+    },
   ): Promise<void>
   observe(event: CodexTranscriptEvent): void
 }

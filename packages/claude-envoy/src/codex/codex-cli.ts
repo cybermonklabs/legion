@@ -6,7 +6,7 @@ import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { codexPhaseNewsDirectory, readCodexPhaseNews } from "../legion/codex-phase-news"
+import { codexPhaseNewsDirectory, type PhaseSource, readCodexPhaseNews } from "../legion/codex-phase-news"
 import { CodexRoleBinding, codexRoleBindingPath, readPrivateRoleState } from "../legion/codex-role-binding"
 import { writeAtomicStateFile } from "../session-state"
 import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
@@ -129,7 +129,23 @@ const RelayConsumption = z.strictObject({
   threadId: z.string(),
   clientId: relayClientID,
   updateMark: z.string().optional(),
+  declarationSequence: z.number().int().nonnegative().optional(),
 })
+
+export async function codexRelayPhaseSource(
+  home: string,
+  threadId: string,
+  markerFile: string,
+  generation: number,
+): Promise<PhaseSource> {
+  const binding = CodexRoleBinding.parse(
+    await readPrivateRoleState(codexRoleBindingPath(markerFile), "Codex role receipt"),
+  )
+  if (binding.threadId !== threadId || !Number.isSafeInteger(generation) || generation < 1) {
+    throw new Error("The Codex relay has no current parent role receipt")
+  }
+  return { home, sessionID: threadId, claimToken: binding.claimToken, generation }
+}
 
 export async function prepareCodexRelayDelivery(
   home: string,
@@ -137,21 +153,11 @@ export async function prepareCodexRelayDelivery(
   markerFile: string,
   generation: number,
 ): Promise<CodexRelayBinding | undefined> {
-  const binding = CodexRoleBinding.parse(
-    await readPrivateRoleState(codexRoleBindingPath(markerFile), "Codex role receipt"),
-  )
-  if (binding.threadId !== threadId || !Number.isSafeInteger(generation) || generation < 1) {
-    throw new Error("The Codex relay has no current parent role receipt")
-  }
-  const { wait } = await readCodexPhaseNews({
-    home,
-    sessionID: threadId,
-    claimToken: binding.claimToken,
-    generation,
-  }, false)
+  const source = await codexRelayPhaseSource(home, threadId, markerFile, generation)
+  const { wait } = await readCodexPhaseNews(source, false)
   if (wait === null) return undefined
   return {
-    claimToken: binding.claimToken,
+    claimToken: source.claimToken,
     generation,
     target: wait.id === null
       ? { kind: "declaration", sequence: wait.sequence }
@@ -160,10 +166,11 @@ export async function prepareCodexRelayDelivery(
 }
 
 export interface CodexRelayDelivery {
-  readonly deliveryKey: string
+  readonly deliveryKey: string | undefined
   readonly binding: CodexRelayBinding | undefined
   readonly prepared: CodexRelayBinding | undefined
   readonly consumed: boolean
+  readonly declarationSequence: number | undefined
   readonly updateMark: string | undefined
   readonly bindWait: (binding: CodexRelayBinding) => Promise<void>
   readonly remove: () => Promise<void>
@@ -171,7 +178,7 @@ export interface CodexRelayDelivery {
 
 const QueueDeliveryReceipt = z.strictObject({
   threadId: z.string(),
-  deliveryKey: z.string().min(1),
+  deliveryKey: z.string().min(1).optional(),
   prepared: RelayBinding.optional(),
   binding: RelayBinding.optional(),
 })
@@ -219,6 +226,7 @@ export async function readCodexRelayDelivery(
     binding: receipt.binding,
     prepared: receipt.prepared,
     consumed: consumed !== undefined,
+    declarationSequence: consumed?.declarationSequence,
     updateMark: consumed?.updateMark,
     bindWait: (binding) => writeAtomicStateFile(file, JSON.stringify({ ...receipt, binding })),
     remove: async () => {
@@ -241,7 +249,10 @@ export async function readRecoverableCodexRelayDeliveries(
   for (const file of files.sort()) {
     if (!file.endsWith(".json")) continue
     const delivery = await readCodexRelayDelivery(home, threadId, file.slice(0, -5))
-    if (delivery !== undefined && (delivery.binding !== undefined || (delivery.consumed && delivery.prepared !== undefined))) {
+    if (delivery !== undefined && (
+      delivery.binding !== undefined ||
+      (delivery.consumed && (delivery.prepared !== undefined || delivery.declarationSequence !== undefined))
+    )) {
       deliveries.push(delivery)
     }
   }
@@ -269,7 +280,7 @@ export async function queueCodexRelayDelivery(
   home: string,
   threadId: string,
   text: string,
-  deliveryKey: string,
+  deliveryKey: string | undefined,
   signal: AbortSignal,
   prepared?: CodexRelayBinding,
 ): Promise<void> {

@@ -85,7 +85,7 @@ export async function retryHookTake(directory: string, name: string): Promise<vo
 
 export async function discardWaiting(
   directory: string,
-  keep: (name: string) => boolean = () => false,
+  keep: (name: string) => boolean | Promise<boolean> = () => false,
 ): Promise<number> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -96,7 +96,7 @@ export async function discardWaiting(
   }
   let removed = 0
   for (const name of names) {
-    if (!name.endsWith(".json") || keep(name)) continue
+    if (!name.endsWith(".json") || await keep(name)) continue
     try {
       await rm(join(waiting, name))
       removed++

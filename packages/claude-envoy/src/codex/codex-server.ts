@@ -63,14 +63,20 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { hasConfirmedCodexHookTake } from "../legion/codex-phase-news"
+import {
+  completeCodexHookNews,
+  hasConfirmedCodexHookTake,
+  hasPendingCodexHookTake,
+  prepareCodexHookNews,
+  readCodexPhaseNews,
+} from "../legion/codex-phase-news"
 import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, type CodexRelayBinding, codexProcessEnv, prepareCodexRelayDelivery } from "./codex-cli"
-import { createCodexDelivery } from "./codex-delivery"
+import { askSideQuestion, type CodexCommand, codexProcessEnv, codexRelayPhaseSource } from "./codex-cli"
+import { type CodexInboxHandoff, createCodexDelivery } from "./codex-delivery"
 import { followRollout } from "./codex-history"
 import { type CodexInboxItem, codexInboxDirectory, discardWaiting } from "./codex-inbox"
 import {
@@ -1331,8 +1337,10 @@ function startCodexThreadRuntime(
   }
 
   const run = async (): Promise<void> => {
+    const marker = process.env["LEGION_CODEX_THREAD_FILE"]
+    const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
+    if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
-    await discardWaiting(codexInboxDirectory(stateDirectory, bound.session_id))
     let ready = false
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
     if (legacy !== undefined)
@@ -1410,26 +1418,51 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
-    const marker = process.env["LEGION_CODEX_THREAD_FILE"]
     const managedSession =
       marker === undefined ? undefined : (await readCodexThreadMarker(marker)).threadId
-    const queue = async (item: CodexInboxItem, deliveryKey?: string): Promise<void> => {
+    const phaseRole =
+      marker !== undefined && managedSession === bound.session_id &&
+      bound.codex_home === process.env["CODEX_HOME"]
+        ? () => codexRelayPhaseSource(
+            bound.codex_home, bound.session_id, marker, Number(process.env["LEGION_GENERATION"]),
+          )
+        : undefined
+    const keepManagedHandoff = async ({ inbox, entry }: CodexInboxHandoff): Promise<boolean> => {
+      if (phaseRole === undefined) return false
+      return await hasPendingCodexHookTake(await phaseRole(), inbox, entry)
+    }
+    if (phaseRole !== undefined) {
+      await discardWaiting(inbox, (entry) =>
+        keepManagedHandoff({ inbox, entry }).catch((error: unknown) => {
+          warn(`could not read the managed Codex inbox while starting: ${messageFor(error)}`)
+          return true
+        }),
+      )
+    }
+    const queue = async (
+      item: CodexInboxItem, deliveryKey?: string, handoff?: CodexInboxHandoff,
+    ): Promise<void> => {
       const target = record
       if (legacy === undefined) await requireActive()
       const transcript =
         target.transcript_path ?? (await findTranscript(target.codex_home, target.session_id))
-      let prepared: CodexRelayBinding | undefined
-      if (deliveryKey !== undefined && marker !== undefined) {
-        const parent = await readCodexThreadMarker(marker)
-        if (
-          parent.threadId !== target.session_id ||
-          target.codex_home !== process.env["CODEX_HOME"]
-        ) {
-          throw new Error("The Codex relay delivery does not belong to the native parent thread and home")
-        }
-        prepared = await prepareCodexRelayDelivery(
-          target.codex_home, target.session_id, marker, Number(process.env["LEGION_GENERATION"]),
-        )
+      const managed = phaseRole !== undefined && target.session_id === managedSession &&
+        target.codex_home === bound.codex_home ? await phaseRole() : undefined
+      if (deliveryKey !== undefined && managed === undefined) {
+        throw new Error("The Codex relay delivery does not belong to the native parent thread and home")
+      }
+      const phase = managed === undefined ? undefined : await readCodexPhaseNews(managed, handoff !== undefined)
+      const pending = handoff === undefined ? undefined : phase?.hooks.find(
+        (row) => row.inbox === handoff.inbox && row.entry === handoff.entry,
+      )
+      const declaration = pending === undefined ? phase?.wait?.sequence : pending.declaration ?? undefined
+      const waitId = pending === undefined ? phase?.wait?.id : pending.waitId
+      const prepared = managed === undefined || declaration === undefined ? undefined : {
+        claimToken: managed.claimToken,
+        generation: managed.generation,
+        target: waitId == null
+          ? { kind: "declaration" as const, sequence: declaration }
+          : { kind: "wait" as const, id: waitId },
       }
       if (target !== record) {
         throw new Error(
@@ -1444,8 +1477,13 @@ function startCodexThreadRuntime(
         target.session_id,
         item,
         transcript,
-        deliveryKey === undefined ? undefined : { deliveryKey, signal: stopping.signal, prepared },
+        managed === undefined ? undefined : { deliveryKey, signal: stopping.signal, prepared },
       )
+      if (managed !== undefined && pending !== undefined) {
+        await completeCodexHookNews(managed, pending).catch((error: unknown) => {
+          warn(`could not settle the Codex hook handoff after native queue acceptance: ${messageFor(error)}`)
+        })
+      }
     }
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
@@ -1456,6 +1494,15 @@ function startCodexThreadRuntime(
               bound.codex_home === process.env["CODEX_HOME"] &&
               await hasConfirmedCodexHookTake(bound.codex_home, sessionId, inbox, entry)
           : undefined,
+      prepareManagedHandoff: phaseRole === undefined ? undefined : async ({ inbox, entry }) => {
+        if (record.session_id !== managedSession || record.codex_home !== bound.codex_home) return
+        const source = await phaseRole()
+        const { wait } = await readCodexPhaseNews(source, false)
+        if (wait !== null && !(await prepareCodexHookNews(source, inbox, entry))) {
+          throw new Error("The accepted Codex handoff could not be recorded")
+        }
+      },
+      keepManagedHandoff: phaseRole === undefined ? undefined : keepManagedHandoff,
       synchronize: async () => {
         const timer = new AbortController()
         const signal = AbortSignal.any([stopping.signal, timer.signal])

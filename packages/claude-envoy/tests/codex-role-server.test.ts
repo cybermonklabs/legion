@@ -21,15 +21,24 @@ import { settled, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { z } from "zod"
+import hookContextWire from "../../contracts/fixtures/codex-phase/hook-context.json"
+import relayConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption.json"
 import pkg from "../package.json" with { type: "json" }
 import {
   codexRelayDeliveryWasHandled,
   prepareCodexRelayDelivery,
   queueCodexRelayDelivery,
   readCodexRelayDelivery,
+  readRecoverableCodexRelayDeliveries,
 } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
-import { codexInboxDirectory, putInbox, takenBy, withdrawWaiting } from "../src/codex/codex-inbox"
+import {
+  codexInboxDirectory,
+  putInbox,
+  takeInbox,
+  takenBy,
+  withdrawWaiting,
+} from "../src/codex/codex-inbox"
 import { codexCardNotifier } from "../src/codex/codex-server"
 import { codexTakes } from "../src/codex/codex-takes"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
@@ -37,6 +46,7 @@ import { startChannelSession } from "../src/envoy-channel-server"
 import {
   codexHookContextDigest,
   codexPhaseNewsDirectory,
+  completeCodexHookOutput,
   hasConfirmedCodexHookTake,
   prepareCodexHookNews,
   readCodexPhaseNews,
@@ -1227,6 +1237,145 @@ async function appendSyntheticHookContext(transcriptPath: string, text: string):
 function hookContextEvent(text: string, turnId = hookTurnId) {
   return { event: "hook-context", turnId, digest: codexHookContextDigest(text) }
 }
+
+test("the shared native consumption receipt recovers an unbound ordinary input", async () => {
+  const home = scratch()
+  const { threadId, clientId, updateMark, declarationSequence } = relayConsumptionWire
+  const directory = codexPhaseNewsDirectory(home, threadId)
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  await writeFile(join(directory, `${clientId}.json`), JSON.stringify({ threadId }), { mode: 0o600 })
+  expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([])
+  await writeFile(
+    join(directory, `${clientId}.consumed.json`),
+    JSON.stringify(relayConsumptionWire),
+    { mode: 0o600 },
+  )
+  expect(await readRecoverableCodexRelayDeliveries(home, threadId)).toEqual([
+    expect.objectContaining({
+      consumed: true,
+      declarationSequence,
+      updateMark,
+      deliveryKey: undefined,
+      prepared: undefined,
+      binding: undefined,
+    }),
+  ])
+})
+
+test("Codex lifecycle confirms only the matching shared host-hook event", async () => {
+  useRowGuard(7_000)
+  const home = socketScratch()
+  const waitId = "wait-before-hook"
+  const state: {
+    wait: { id: string; waitingOn: string; wakeAt: string } | undefined
+    owedObservedWait: boolean
+  } = { wait: undefined, owedObservedWait: false }
+  const reports: z.output<typeof LegionWaitNewsRequest>[] = []
+  const daemon = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    async fetch(request) {
+      switch (new URL(request.url).pathname) {
+        case "/legion/v1/claims/register":
+          return Response.json(registration)
+        case "/legion/v1/claims/ready":
+          return new Response(null, { status: 204 })
+        case "/legion/v1/claims/wait": {
+          const { waitingOn, wakeAt } = LegionWaitRequest.parse(await request.json())
+          state.wait = { id: waitId, waitingOn, wakeAt }
+          return Response.json({ wait: state.wait })
+        }
+        case "/legion/v1/claims/owed":
+          state.owedObservedWait ||= state.wait !== undefined
+          return Response.json({ owes: true, work: "the implementation", wait: state.wait })
+        case "/legion/v1/claims/wait-news": {
+          const report = LegionWaitNewsRequest.parse(await request.json())
+          reports.push(report)
+          const ended = report.waitId === state.wait?.id
+          if (ended) state.wait = undefined
+          return Response.json({ ended })
+        }
+        default:
+          return new Response(null, { status: 404 })
+      }
+    },
+  })
+  try {
+    const role = await startPhaseFixture({
+      home,
+      daemon: daemon.url.origin,
+      generation: registration.generation,
+    })
+    try {
+      await role.send({ event: "turn-started" })
+      await role.handled()
+      const declared = await role.declareWait("the build")
+      expect(declared.content).toEqual([
+        { type: "text", text: expect.stringContaining(`"id":"${waitId}"`) },
+      ])
+
+      const { matching, conflicting } = hookContextWire
+      const inbox = codexInboxDirectory(home, threadId)
+      const source = {
+        home,
+        sessionID: threadId,
+        claimToken: registration.claimToken,
+        generation: registration.generation,
+      }
+      const item = {
+        content: "Example delivery",
+        dispatchMessageId,
+        take: { sessionId: threadId, messageId: dispatchMessageId },
+      }
+      const inboxEntry = await putInbox(inbox, item)
+      const reservation = Bun.randomUUIDv7()
+      expect(
+        await prepareCodexHookNews(source, inbox, inboxEntry, {
+          messageId: dispatchMessageId,
+          turnId: matching.event.turnId,
+          reservation,
+        }),
+      ).toBe(true)
+      expect(await takeInbox(inbox, "hook")).toEqual([{ name: inboxEntry, item }])
+      await completeCodexHookOutput(
+        source,
+        inbox,
+        [inboxEntry],
+        codexHookContextDigest(matching.context),
+        reservation,
+      )
+
+      for (const excluded of [{ ...matching.event, turnId: childId }, conflicting.event]) {
+        await role.send(excluded)
+        await role.handled()
+        expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(false)
+        expect(await recordedTakes(home, threadId)).toEqual(new Set())
+        expect(reports).toEqual([])
+        expect(state.wait?.id).toBe(waitId)
+      }
+
+      await role.send(matching.event)
+      await role.handled()
+      expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(true)
+      expect(await recordedTakes(home, threadId)).toEqual(new Set([dispatchMessageId]))
+      expect(reports).toEqual([
+        {
+          claimToken: registration.claimToken,
+          secret: registration.secret,
+          sessionId: threadId,
+          waitId,
+        },
+      ])
+      expect(state.owedObservedWait).toBe(false)
+      expect(state.wait).toBeUndefined()
+      await role.close()
+    } finally {
+      await role.kill()
+    }
+  } finally {
+    await daemon.stop(true)
+  }
+})
 
 async function checkNativePhaseWait(
   control:
