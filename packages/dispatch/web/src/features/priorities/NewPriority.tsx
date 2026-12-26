@@ -146,7 +146,12 @@ export function NewPriority({
   if (action === undefined) return null;
   return (
     <>
-      <button className={BUTTON} onClick={action.onPress} ref={opener} type="button">
+      <button
+        className={BUTTON}
+        onClick={(event) => action.onPress(event.currentTarget)}
+        ref={opener}
+        type="button"
+      >
         {action.label}
       </button>
       {form}
