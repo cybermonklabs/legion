@@ -650,6 +650,16 @@ type Config struct {
 	// BROKER_GOOGLE_SESSION_SECRETS: binds each stored google-session secret to a
 	// full Cloud KMS key version. Unset, no google-session secret can sign.
 	GoogleSessionSecrets map[string]string
+	// BROKER_GOOGLE_SESSION_JWKS: where the broker publishes the public key set of each stored
+	// google-session secret's signing key, whitespace-separated
+	// <SECRET NAME>=projects/<project number>/secrets/<secret id> entries. The broker's issuer
+	// answers on its private network alone, so a verifier reads the key set from that Secret
+	// Manager secret instead of fetching it from the issuer. The broker adds a version at its
+	// start, and again whenever the key version or its public key differs from the newest version
+	// there; it adds none on a timer. Each name needs a BROKER_GOOGLE_SESSION_SECRETS binding,
+	// since an unbound secret has no key to publish. Unset, the broker publishes nothing and
+	// reaches no Secret Manager secret of another project.
+	GoogleSessionJWKS map[string]string
 	// BROKER_SERVICE_ACCOUNT_MINT_SOURCES: optional whitespace-separated PROFILE=account entries
 	// for Google access-token profiles. Each profile must have a target in
 	// BROKER_SERVICE_ACCOUNT_SECRETS. The broker impersonates the source before requesting the
@@ -1780,6 +1790,35 @@ func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
 		bindings[name] = version
 	}
 	return bindings, nil
+}
+
+var googleSessionJWKSSecret = regexp.MustCompile(`^projects/[0-9]+/secrets/[A-Za-z0-9_-]{1,255}$`)
+
+func parseGoogleSessionJWKS(setting, value string, bound map[string]string) (map[string]string, error) {
+	var destinations map[string]string
+	for _, text := range strings.Fields(value) {
+		name, secret, ok := strings.Cut(text, "=")
+		if !ok {
+			return nil, fmt.Errorf("%s must be <SECRET NAME>=<Secret Manager secret> entries, such as github.session=projects/<project number>/secrets/<secret id>, got %q", setting, text)
+		}
+		if _, err := policy.NameToSlug(name); err != nil {
+			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the name a session asks for, such as github.session, not the secret's store id or its slug", setting, name, err, text)
+		}
+		if !googleSessionJWKSSecret.MatchString(secret) {
+			return nil, fmt.Errorf("%s must publish to a Secret Manager secret's resource name, projects/<project number>/secrets/<secret id>, got %q (a project id in place of the number is refused: Secret Manager answers every resource name with the number)", setting, text)
+		}
+		if _, isBound := bound[name]; !isBound {
+			return nil, fmt.Errorf("%s publishes the key set of %s, which BROKER_GOOGLE_SESSION_SECRETS binds to no Cloud KMS key version, got %q: that secret has no key to publish", setting, name, text)
+		}
+		if published, twice := destinations[name]; twice {
+			return nil, fmt.Errorf("%s names the secret %s twice, published already to %s, got %q; each secret's key set has one destination, so name it once", setting, name, published, text)
+		}
+		if destinations == nil {
+			destinations = map[string]string{}
+		}
+		destinations[name] = secret
+	}
+	return destinations, nil
 }
 
 func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, value string) error {
@@ -3079,6 +3118,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.GoogleSessionSecrets, err = parseKMSAppSecrets("BROKER_GOOGLE_SESSION_SECRETS", getenv("BROKER_GOOGLE_SESSION_SECRETS")); err != nil {
+		return Config{}, err
+	}
+	if cfg.GoogleSessionJWKS, err = parseGoogleSessionJWKS("BROKER_GOOGLE_SESSION_JWKS", getenv("BROKER_GOOGLE_SESSION_JWKS"), cfg.GoogleSessionSecrets); err != nil {
 		return Config{}, err
 	}
 	const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"

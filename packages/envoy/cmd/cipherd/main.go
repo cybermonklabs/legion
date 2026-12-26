@@ -73,6 +73,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
@@ -289,6 +290,13 @@ func main() {
 	persons := newPersons(cfg, "", &secrets.OwnGoogleCredential{}, groupReader)
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
+	var keySets *sessionKeySets
+	if len(cfg.GoogleSessionJWKS) > 0 {
+		published, openErr := gcp.NewClient(ctx)
+		fatal(openErr)
+		defer func() { _ = published.Close() }()
+		keySets = newSessionKeySets(cfg, &kmssign.Client{}, published, secretStore, registry, slog.Default())
+	}
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
 	address, err := servingAddress(cfg.PublicURL)
 	fatal(err)
@@ -316,7 +324,7 @@ func main() {
 				Sender:      senderID,
 				Dial:        st.Listener,
 				OnConnected: onConnected,
-				Refresh:     peerReread(current, dropAirlockName),
+				Refresh:     keySets.AfterReread(peerReread(current, dropAirlockName), serving, current),
 			}).Run(serving)
 		},
 		Listen:           listenTCP(cfg.ListenAddr),
@@ -519,6 +527,7 @@ func main() {
 			if err := notify(ctx, name); err != nil {
 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
 			}
+			keySets.AfterRereadHere(serving, current, name)
 		},
 		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
 	}
@@ -643,6 +652,7 @@ func main() {
 		fatal(err)
 	}
 	go sweeper.Run(ctx)
+	go keySets.PublishAll(serving, current)
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)

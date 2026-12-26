@@ -380,6 +380,37 @@ func TestGoogleSessionBindingSetting(t *testing.T) {
 	}
 }
 
+func TestGoogleSessionKeySetDestinationSetting(t *testing.T) {
+	const setting = "BROKER_GOOGLE_SESSION_JWKS"
+	const key = "projects/acme/locations/global/keyRings/sessions/cryptoKeys/federation/cryptoKeyVersions/1"
+	const destination = "projects/000000000000/secrets/example-key-set"
+	e := validEnv()
+	e["BROKER_GOOGLE_SESSION_SECRETS"] = "google.session=" + key
+	cfg, err := Load(env(e))
+	if err != nil || cfg.GoogleSessionJWKS != nil {
+		t.Fatalf("Load without %s: destinations %v, err %v", setting, cfg.GoogleSessionJWKS, err)
+	}
+	e[setting] = " google.session=" + destination + "\n"
+	cfg, err = Load(env(e))
+	if err != nil || !maps.Equal(cfg.GoogleSessionJWKS, map[string]string{"google.session": destination}) {
+		t.Fatalf("Load with %s: destinations %v, err %v", setting, cfg.GoogleSessionJWKS, err)
+	}
+	for _, entry := range []string{
+		"google.session",
+		"google.ses_sion=" + destination,
+		"google.session=projects/acme/secrets/example-key-set",
+		"google.session=" + destination + "/versions/latest",
+		"other.session=" + destination,
+		"google.session=" + destination,
+	} {
+		e[setting] = "google.session=" + destination + " " + entry
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), strconv.Quote(entry)) {
+			t.Errorf("Load with %q = %v, want refusal naming the setting and entry", entry, err)
+		}
+	}
+}
+
 func TestSlackChainKMSKeySetting(t *testing.T) {
 	const setting = "BROKER_SLACK_CHAIN_KMS_KEY"
 	const key = "projects/acme/locations/global/keyRings/agent-secrets/cryptoKeys/slack-login-chains"
