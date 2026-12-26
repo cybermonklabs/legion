@@ -55,12 +55,16 @@ body: |-
   migration. Recursive inherited-column drops invalidate descendant index ownership. Role-mutating
   fixture consumers each own their private cluster, while role-free consumers keep the cached base.
   Cluster-wide grants and dormant base triggers select that private cluster even when the dump
-  records no role dependency. Guard freshness follows intersecting inheritance trees, including
-  an unnamed shared descendant, while disjoint siblings retain their preflight refusals.
+  records no role dependency. Guard freshness compares executed effects with each measurement's
+  actual reach, so recursive overlap is remeasured while unchanged ordinary-table sizes and
+  disjoint siblings retain preflight refusals. Executing bodies, followed calls and truncate
+  options contribute effects without treating dormant function bodies as execution.
   CI resolves the previous release with target-branch code against the proposed history, validates
   its commit before exporting it, and keeps the event's base separate from its comparison base.
   Database-only dumps never substitute for a base migration's cluster-wide effects; reusable
   role-free dumps keep their database defaults, while each private consumer migrates its base.
+  The statement reader preserves comment scope and ownership changes, so shared-object comments,
+  unread comment kinds and base ownership changes select faithful private fixture replay.
   Completed framed Go failures retain complete case records without changing the original exit
   status, case caps, or rejection of incomplete and inconsistent streams.
 time: 2026-12-21T14:00:00Z

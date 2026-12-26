@@ -172,12 +172,13 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 	unclassified := func() { s.emit(UnclassifiedAlter{Table: t, Words: s.words(a, b)}, scope, table.span()) }
 	var index RelationName
 	withIndex := func(n RelationName) { index = n }
+	var changesOwner bool
 	safe := func(form, column string, end int) {
 		if !slices.Contains(noBuildSubcommands, form) {
 			unclassified()
 			return
 		}
-		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: column, Index: index, partial: s.unplaced(end, b, form)}, scope)
+		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: column, Index: index, ChangesOwner: changesOwner, partial: s.unplaced(end, b, form)}, scope)
 	}
 	switch s.word(a) {
 	case "add":
@@ -266,6 +267,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		case s.is(a, "no", "force", "row", "level", "security"):
 			safe("no force row level security", "", a+5)
 		case s.is(a, "owner", "to"):
+			changesOwner = true
 			safe("owner to", "", a+3)
 		case s.is(a, "replica", "identity", "using", "index"):
 			withIndex(s.name(a + 4).name)

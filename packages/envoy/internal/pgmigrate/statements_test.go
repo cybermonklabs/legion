@@ -226,6 +226,37 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		{"alter table t add column c timestamptz default now()", []Statement{added(AddedColumn{Name: "c", Type: "timestamptz", DefaultCalls: []RelationName{{Name: "now"}}})}},
 		{"alter table t add column c int default 0", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true})}},
 		{"alter table t add check (c > 0)", []Statement{safe("")}},
+		{"comment on role postgres is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentShared}}},
+		{"comment on database postgres is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentShared}}},
+		{"comment on tablespace pg_default is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentShared}}},
+		{"comment on table t is 'fixture'", []Statement{TableStatement{Kind: TableComment, Table: tbl, CommentScope: CommentLocal}}},
+		{"comment on column t.c is 'fixture'", []Statement{TableStatement{Kind: TableComment, Table: tbl, Column: "c", CommentScope: CommentLocal}}},
+		{"comment on index x is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on sequence q is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on view v is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on materialized view v is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on function f() is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on procedure p() is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on routine f() is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on type ty is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on domain d is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on schema public is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on extension vector is 'fixture'", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentLocal}}},
+		{"comment on publication p is 'fixture'", []Statement{TableStatement{Kind: TableComment}}},
+		{`alter table t owner to "pg_database_owner"`, []Statement{TableStatement{Kind: TableSafeAlter, Table: tbl, ChangesOwner: true}}},
+		{`alter table t owner to"pg_database_owner"`, []Statement{TableStatement{Kind: TableSafeAlter, Table: tbl, ChangesOwner: true}}},
+		{"do $$ begin begin comment on role postgres is 'fixture'; end; end $$", []Statement{TableStatement{Kind: TableComment, CommentScope: CommentShared}}},
+		{"create function f() returns void language plpgsql as $$ begin comment on database postgres is 'fixture'; end $$", []Statement{
+			CreateFunction{Name: RelationName{Name: "f"}, Language: "plpgsql", Body: " begin comment on database postgres is 'fixture'; end "},
+			TableStatement{Kind: TableComment, CommentScope: CommentShared}}},
+		{`create procedure p() language plpgsql as $$ begin alter table t owner to"pg_database_owner"; end $$`, []Statement{
+			CreateFunction{Name: RelationName{Name: "p"}, Language: "plpgsql", Body: ` begin alter table t owner to"pg_database_owner"; end `},
+			TableStatement{Kind: TableSafeAlter, Table: tbl, ChangesOwner: true}}},
+		{"truncate only t", []Statement{Truncate{Table: tbl, Only: true}}},
+		{"truncate t cascade", []Statement{Truncate{Table: tbl, Cascade: true}}},
+		{"truncate only t restart identity cascade", []Statement{Truncate{Table: tbl, Only: true, Cascade: true}}},
+		{"truncate t * continue identity restrict", []Statement{Truncate{Table: tbl}}},
+		{`truncate "cascade"`, []Statement{Truncate{Table: RelationName{Name: "cascade"}}}},
 		{"create trigger g before insert on t for each row execute function f()", []Statement{TableStatement{Kind: TableCreateTrigger, Table: tbl}}},
 		{"create trigger g before insert on t for each row execute procedure f()", []Statement{TableStatement{Kind: TableCreateTrigger, Table: tbl}}},
 		{"alter table t enable always trigger g", []Statement{safe("")}},
@@ -281,7 +312,13 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.sql, func(t *testing.T) {
-			requireStatements(t, row.sql, readsAsLibpgQueryDoes(t, row.sql), row.want)
+			got := readsAsLibpgQueryDoes(t, row.sql)
+			requireStatements(t, row.sql, got, row.want)
+			for _, statement := range got {
+				if s, ok := statement.(TableStatement); ok && s.ChangesOwner && ReadInPart(s) != "" {
+					t.Errorf("the ownership subcommand was not read whole: %s", ReadInPart(s))
+				}
+			}
 		})
 	}
 }
@@ -657,7 +694,7 @@ func TestEveryLandedStatementIsClassified(t *testing.T) {
 			TableStatement{Kind: TableGrant, Table: RelationName{Name: "a"}}, TableStatement{Kind: TableGrant, Table: RelationName{Name: "b"}}}},
 		{"analyze a, b (c)", []Statement{
 			TableStatement{Kind: TableAnalyze, Table: RelationName{Name: "a"}}, TableStatement{Kind: TableAnalyze, Table: RelationName{Name: "b"}}}},
-		{"truncate a, only b", []Statement{Truncate{Table: RelationName{Name: "a"}}, Truncate{Table: RelationName{Name: "b"}}}},
+		{"truncate a, only b", []Statement{Truncate{Table: RelationName{Name: "a"}}, Truncate{Table: RelationName{Name: "b"}, Only: true}}},
 		{"drop table if exists a, public.b cascade", []Statement{NoTable{DropKind: DropTable, Dropped: []RelationName{{Name: "a"}, {Name: "b"}}}}},
 		{"drop type d", []Statement{NoTable{DropKind: DropType, Dropped: []RelationName{{Name: "d"}}}}},
 		{"drop function if exists ib_f(int), s.ib_g()", []Statement{NoTable{DropKind: DropFunction, Dropped: []RelationName{{Name: "ib_f"}, {Schema: "s", Name: "ib_g"}}}}},

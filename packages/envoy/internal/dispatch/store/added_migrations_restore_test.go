@@ -146,6 +146,9 @@ func clusterRoleStatement(statement pgmigrate.Statement) bool {
 		}
 		return strings.HasPrefix(s.Head, "grant ") || strings.HasPrefix(s.Head, "revoke ")
 	case pgmigrate.TableStatement:
+		if s.Kind == pgmigrate.TableComment {
+			return s.CommentScope != pgmigrate.CommentLocal
+		}
 		return (s.Kind == pgmigrate.TableGrant || s.Kind == pgmigrate.TableRevoke) && s.Table == (pgmigrate.RelationName{})
 	}
 	return false
@@ -204,7 +207,7 @@ func templateMigrationNeedsIsolation(sql string) bool {
 				case pgmigrate.TablePolicy, pgmigrate.TableGrant, pgmigrate.TableRevoke:
 					return true
 				case pgmigrate.TableSafeAlter:
-					if strings.Contains(" "+strings.ToLower(strings.Join(strings.Fields(pgmigrate.WithoutComments(piece.Text)), " "))+" ", " owner to ") {
+					if s.ChangesOwner {
 						return true
 					}
 				}
@@ -933,9 +936,81 @@ func TestAddedMigrationsReuseRoleFreeSeededTemplates(t *testing.T) {
 			}
 		})
 	}
+	t.Run("shared comment and ownership decisions", func(t *testing.T) {
+		if !clusterRoleStatement(pgmigrate.TableStatement{Kind: pgmigrate.TableComment}) {
+			t.Error("an unread comment scope selected shared execution")
+		}
+		for _, row := range []struct {
+			name, sql   string
+			base, added bool
+		}{
+			{name: "role comment", sql: "comment on role postgres is 'fixture';", base: true, added: true},
+			{name: "database comment", sql: "comment on database postgres is 'fixture';", base: true, added: true},
+			{name: "tablespace comment", sql: "comment on tablespace pg_default is 'fixture';", base: true, added: true},
+			{name: "unlisted comment", sql: "comment on publication ib_p is 'fixture';", base: true, added: true},
+			{name: "spaced built-in owner", sql: `alter table t owner to "pg_database_owner";`, base: true},
+			{name: "adjacent built-in owner", sql: `alter table t owner to"pg_database_owner";`, base: true},
+			{name: "own table comment", sql: "comment on table t is 'fixture';"},
+			{name: "ordinary safe alter", sql: "alter table t set (fillfactor = 90);"},
+			{name: "ordinary column addition", sql: "alter table t add column c2 integer;"},
+			{name: "ownership words in a value", sql: "alter table t add constraint ib_note check (' owner to ' <> '');"},
+		} {
+			for _, body := range []struct {
+				name, sql string
+			}{
+				{name: "top level", sql: row.sql},
+				{name: "nested do", sql: "do $$ begin begin " + row.sql + " end; end $$;"},
+				{name: "dormant function", sql: "create function ib_effect() returns void language plpgsql as $$ begin " + row.sql + " end $$;"},
+				{name: "dormant procedure", sql: "create procedure ib_effect() language plpgsql as $$ begin " + row.sql + " end $$;"},
+			} {
+				t.Run(row.name+"/"+body.name, func(t *testing.T) {
+					reading, err := pgmigrate.ReadPieces(body.sql)
+					if err != nil || len(reading.Pieces) == 0 {
+						t.Fatalf("read the decision witness: %v", err)
+					}
+					for _, piece := range reading.Pieces {
+						if piece.Err != nil {
+							t.Fatalf("read the decision witness's piece: %v", piece.Err)
+						}
+					}
+					base := craftedSet(map[string]string{
+						"0001_t.up.sql":      "create table t (c int);\ninsert into t values (1);\n",
+						"0003_effect.up.sql": body.sql,
+					})
+					if got := templateSetNeedsIsolation(t, base); got != row.base {
+						t.Errorf("the executable base requires isolation=%t, want %t", got, row.base)
+					}
+					baseSet, err := pgmigrate.LoadBuilt(base, "migrations")
+					if err != nil {
+						t.Fatal(err)
+					}
+					head, err := pgmigrate.LoadBuilt(craftedSet(fsFiles(base), map[string]string{"0002_read.up.sql": "select 1;"}), "migrations")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := addedSetNeedsIsolation(t, baseSet, head); got != row.base {
+						t.Errorf("the complete base with a lower-version addition requires isolation=%t, want %t", got, row.base)
+					}
+					base = craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int);\ninsert into t values (1);\n"})
+					baseSet, err = pgmigrate.LoadBuilt(base, "migrations")
+					if err != nil {
+						t.Fatal(err)
+					}
+					head, err = pgmigrate.LoadBuilt(craftedSet(fsFiles(base), map[string]string{"0002_effect.up.sql": body.sql}), "migrations")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := addedSetNeedsIsolation(t, baseSet, head); got != row.added {
+						t.Errorf("the addition requires isolation=%t, want %t", got, row.added)
+					}
+				})
+			}
+		}
+	})
 	probe := "ib_cached_" + randomDatabaseSuffix(t)
 	set := craftedSet(map[string]string{
-		"0001_t.up.sql": "create table " + probe + " (c int);\ninsert into " + probe + " values (1);\n",
+		"0001_t.up.sql": "create table " + probe + " (c int);\ninsert into " + probe + " values (1);\n" +
+			"comment on table " + probe + " is 'reusable';\nalter table " + probe + " set (fillfactor = 90);\n",
 	})
 	first := seededTemplateOf(t, "a role-free cache probe", set, "", nil)
 	adminExec(t, first.admin, "alter database "+first.name+" with allow_connections true")
@@ -1155,5 +1230,118 @@ func TestAddedMigrationsTemplateConsumerPreservesBaseClusterPrivileges(t *testin
 	}
 	if templateRoleState(t, conn, login) != loginBefore {
 		t.Error("the template consumer changed the shared login's authority, settings or memberships")
+	}
+}
+
+func TestAddedMigrationsReplaySharedCommentsAndBuiltinOwnershipPrivately(t *testing.T) {
+	t.Parallel()
+	base := craftedSet(map[string]string{
+		"0001_t.up.sql": `create table t (c int);
+insert into t values (1);
+create table owned_spaced (c int);
+create table owned_adjacent (c int);
+alter table owned_spaced owner to "pg_database_owner";
+alter table owned_adjacent owner to"pg_database_owner";
+comment on role postgres is 'ib_required_role_comment';
+comment on database postgres is 'ib_required_database_comment';
+`,
+	})
+	if !templateSetNeedsIsolation(t, base) {
+		t.Fatal("the executable base selected shared execution")
+	}
+	sharedAdmin := adminDatabaseURL(t)
+	shared, err := pgx.Connect(t.Context(), sharedAdmin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shared.Close(context.Background())
+	sharedDescriptions := func() string {
+		t.Helper()
+		var state string
+		if err := shared.QueryRow(t.Context(), `select jsonb_build_array(
+			shobj_description((select oid from pg_roles where rolname = 'postgres'), 'pg_authid'),
+			shobj_description((select oid from pg_database where datname = 'postgres'), 'pg_database'))::text`).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	before := sharedDescriptions()
+	var login string
+	if err := shared.QueryRow(t.Context(), "select current_user::text").Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	loginBefore := templateRoleState(t, shared, login)
+	const catalogState = `select
+		coalesce(shobj_description((select oid from pg_roles where rolname = 'postgres'), 'pg_authid') = 'ib_required_role_comment', false),
+		coalesce(shobj_description((select oid from pg_database where datname = 'postgres'), 'pg_database') = 'ib_required_database_comment', false),
+		(select count(*) = 2 from pg_class c join pg_roles r on r.oid = c.relowner
+			where c.oid in ('public.owned_spaced'::regclass, 'public.owned_adjacent'::regclass)
+			and r.rolname = 'pg_database_owner'
+			and c.relowner = (select oid from pg_roles where rolname = 'pg_database_owner'))`
+	requireState := func(t *testing.T, q pgmigrate.Querier, want bool) {
+		t.Helper()
+		var roleComment, databaseComment, ownership bool
+		if err := q.QueryRow(t.Context(), catalogState).Scan(&roleComment, &databaseComment, &ownership); err != nil {
+			t.Fatal(err)
+		}
+		if roleComment != want || databaseComment != want || ownership != want {
+			t.Fatalf("catalog state: role comment=%t database comment=%t built-in owners=%t, want each %t", roleComment, databaseComment, ownership, want)
+		}
+	}
+	source := newFixtureBaseOn(t, isolatedTemplateAdmin(t), base, nil, true)
+	reference := openCountingCopy(t, source.admin, source.name)
+	requireState(t, reference.Pool, true)
+	dump := dumpSeededFixture(t, source)
+	if readSeededTemplateMade(t, dump).Isolated {
+		t.Fatal("the narrow fixture unexpectedly has a metadata role dependency")
+	}
+	t.Run("a private raw restore loses the required state", func(t *testing.T) {
+		admin := isolatedTemplateAdmin(t)
+		databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
+		restoreDump(t, databaseURL, dump)
+		conn, err := pgx.Connect(t.Context(), databaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background())
+		requireState(t, conn, false)
+	})
+	const assertion = `do $$ begin
+if shobj_description((select oid from pg_roles where rolname = 'postgres'), 'pg_authid') is distinct from 'ib_required_role_comment'
+or shobj_description((select oid from pg_database where datname = 'postgres'), 'pg_database') is distinct from 'ib_required_database_comment'
+or (select count(*) from pg_class c join pg_roles r on r.oid = c.relowner
+	where c.oid in ('public.owned_spaced'::regclass, 'public.owned_adjacent'::regclass)
+	and r.rolname = 'pg_database_owner'
+	and c.relowner = (select oid from pg_roles where rolname = 'pg_database_owner')) <> 2
+then raise exception 'required base catalog state was lost'; end if;
+end $$;
+`
+	head, err := pgmigrate.LoadBuilt(craftedSet(fsFiles(base), map[string]string{"0002_assert.up.sql": assertion}), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"without dump", "with dump"} {
+		t.Run(route, func(t *testing.T) {
+			input := ""
+			if route == "with dump" {
+				input = dump
+			}
+			template := seededTemplateOf(t, "a base with shared comments and built-in ownership", base, input, head)
+			if !template.isolated {
+				t.Fatal("the catalog-dependent base selected shared replay")
+			}
+			store := openCountingCopy(t, template.admin, template.name)
+			requireState(t, store.Pool, true)
+			if run := runAdded(t, t.Context(), store, head); len(run.refusals) != 0 {
+				t.Fatalf("the catalog-dependent addition was refused: %v", run.refusals)
+			}
+			requireState(t, store.Pool, true)
+		})
+	}
+	if after := sharedDescriptions(); after != before {
+		t.Error("the private fixture changed a shared description")
+	}
+	if templateRoleState(t, shared, login) != loginBefore {
+		t.Error("the private fixture changed the shared login's authority, memberships or settings")
 	}
 }

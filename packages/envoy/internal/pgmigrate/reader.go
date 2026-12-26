@@ -9,6 +9,10 @@ import (
 type statementReader struct {
 	statements    []Statement
 	calls         []RelationName
+	executedCalls []RelationName
+	declarations  map[*sqlToken]int
+	functionDepth int
+	dormant       []statementRange
 	template      bool
 	templates     []statementRange
 	nameTemplates []statementRange
@@ -42,6 +46,19 @@ func (r *statementReader) body(function bool, offset int, read func() error) err
 		r.functions = append(r.functions, held)
 	}
 	return err
+}
+
+func (r *statementReader) declaration(tokens []sqlToken) (done func()) {
+	if r.declarations == nil {
+		r.declarations = make(map[*sqlToken]int)
+	}
+	r.declarations[&tokens[0]] = len(tokens)
+	from := len(r.statements)
+	r.functionDepth++
+	return func() {
+		r.functionDepth--
+		r.dormant = append(r.dormant, statementRange{from: from, to: len(r.statements)})
+	}
 }
 
 func (r *statementReader) templated(i int) bool { return within(r.templates, i) }
@@ -468,21 +485,32 @@ func init() {
 var relationWords = map[string]bool{"on": true, "only": true, "exists": true, "into": true, "table": true, "references": true, "update": true}
 
 func (r *statementReader) collectCalls(sql string, tokens []sqlToken, skip map[int]bool) {
+	dormantUntil := 0
 	for i := 0; i < len(tokens); {
+		if length := r.declarations[&tokens[i]]; length > 0 {
+			dormantUntil = max(dormantUntil, i+length)
+		}
 		if !isNamePart(tokens[i].kind) || punctAt(sql, tokens, i-1, ".") {
 			i++
 			continue
 		}
 		n := r.nameAt(sql, tokens, i)
 		if punctAt(sql, tokens, n.to, "(") && !skip[i] {
+			executed := r.functionDepth == 0 && i >= dormantUntil
 			switch {
 			case n.name.Placeholder != "":
 				if !relationWords[wordAt(sql, tokens, i-1)] {
 					r.calls = append(r.calls, n.name)
+					if executed {
+						r.executedCalls = append(r.executedCalls, n.name)
+					}
 				}
 			case len(n.parts) == 1 && tokens[i].kind == sqlWord && reservedKeywords[n.parts[0]]:
 			default:
 				r.calls = append(r.calls, n.name)
+				if executed {
+					r.executedCalls = append(r.executedCalls, n.name)
+				}
 			}
 		}
 		i = n.to

@@ -2310,7 +2310,7 @@ func TestAnAttachUnderAParentTheRunCreatesIsDecidedFromTheCatalogBeforeIt(t *tes
 			pending: []string{textTreesPartitioned("", `create index "parent""key" on only public.text_trees_partitioned (version)`)}},
 			[]string{`child"key`, "text_trees_legacy_pkey"}},
 		{guardRow{name: "quoted table names with spaces", before: []string{guardTextTrees()},
-			pending: []string{renamedTables(textTreesPartitioned("", textTreesByVersion), "parent table", "child table")}},
+			pending: []string{renamedTables(textTreesPartitioned("", textTreesByVersion), "parent table", "child partition")}},
 			[]string{"text_trees_legacy_pkey", "text_trees_version"}},
 		{guardRow{name: "quoted table names with embedded quotes", before: []string{guardTextTrees()},
 			pending: []string{renamedTables(textTreesPartitioned("", textTreesByVersion), `parent"table`, `child"table`)}},

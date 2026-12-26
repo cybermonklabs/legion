@@ -58,6 +58,9 @@ ADDED_MIGRATIONS_PARTS = {
         "TestAddedMigrationsRenameOrDropThenMakeTheNameAgain",
         "TestAddedMigrationsTriggerFunctionsOnConflictReliesOnTheMarkedKey",
     ],
+    "added_migrations_object_replay_test": [
+        "TestAddedMigrationsReplaySharedCommentsAndBuiltinOwnershipPrivately",
+    ],
     "added_migrations_restore_test": [
         "TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay",
     ],

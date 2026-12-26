@@ -115,6 +115,11 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 			for _, followed := range piece.followed {
 				statements = append(statements, followed.Statement)
 			}
+			if read.admitted {
+				for _, executed := range piece.executed {
+					statements = append(statements, executed.Statement)
+				}
+			}
 		}
 	}
 	facts, err := readGuardFacts(ctx, conn, run, name, statements)
@@ -194,13 +199,18 @@ func add[K comparable](set *map[K]bool, key K) {
 	(*set)[key] = true
 }
 
-func (n *runNames) relationNamed(rel *runRelation, parts bool) bool {
+func (n *runNames) relationNamed(rel *runRelation, tree, parts bool) bool {
 	if rel == nil {
 		return false
 	}
-	for _, member := range rel.tree() {
-		if n.relations[member] || parts && n.parts[member] {
-			return true
+	if n.relations[rel] || parts && n.parts[rel] {
+		return true
+	}
+	if tree {
+		for _, member := range rel.tree() {
+			if n.relations[member] || parts && n.parts[member] {
+				return true
+			}
 		}
 	}
 	return false
@@ -254,7 +264,7 @@ func (g *runGuard) lookup(n pgmigrate.RelationName) *runRelation {
 }
 
 func (g *runGuard) fromCatalog(n pgmigrate.RelationName, body *runNames) *runRelation {
-	if rel := g.lookup(n); !g.stale(rel, false, body) {
+	if rel := g.lookup(n); !g.stale(rel, false, false, body) {
 		return rel
 	}
 	return nil
@@ -299,11 +309,7 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 			switch why, fix := pgmigrate.AnySizeRefusal(p); {
 			case why != "" && slices.Contains(lifted, k):
 				var body runNames
-				for _, other := range lifted {
-					if other != k {
-						g.name(&body, piece.placed[other].Statement)
-					}
-				}
+				g.nameBody(&body, piece, k)
 				refusal, planned := g.judge(m, p.Statement, &body)
 				if refusal == nil && len(planned) == 0 {
 					planned = []measure{g.settingsCheck(m, p.Statement)}
@@ -325,9 +331,7 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 				g.name(&g.named, p.Statement)
 			}
 		}
-		for _, k := range lifted {
-			g.name(&g.named, piece.placed[k].Statement)
-		}
+		g.nameBody(&g.named, piece, -1)
 		if piece.unfollowed != nil {
 			refusals = append(refusals, &LargeTableRefusal{Migration: m.Name, Statement: "a call the guard cannot follow", Limit: g.bound, Fix: fixCallUnread, why: piece.unfollowed.Error(), atAnySize: true})
 		}
@@ -355,18 +359,26 @@ func (g *runGuard) planMigration(read migrationRead, measures []measure) {
 
 func (g *runGuard) fresh(st pgmigrate.Statement, m measure, body *runNames) bool {
 	rel := g.relations[m.relation]
-	if g.stale(rel, false, body) {
+	target := rel
+	if rel != nil && rel.table != nil {
+		target = rel.table
+	}
+	tree := m.tree || target != nil && target.partitioned()
+	if m.anySize {
+		tree = false
+	}
+	if g.stale(rel, tree, false, body) {
 		return false
 	}
 	if s, ok := st.(pgmigrate.AttachPartition); ok {
-		return !g.stale(rel, !m.anySize, body) && !g.stale(g.lookup(s.Table), !m.anySize, body)
+		return !g.stale(rel, false, !m.anySize, body) && !g.stale(g.lookup(s.Table), false, !m.anySize, body)
 	}
 	if m.condition == "" {
 		return true
 	}
 	switch s := st.(type) {
 	case pgmigrate.AlterColumnType:
-		return !g.stale(rel, true, body) && !g.typeNamed(s.Type, body)
+		return !g.stale(rel, true, true, body) && !g.typeNamed(s.Type, body)
 	case pgmigrate.AddColumn:
 		var calls []string
 		for _, call := range s.Column.DefaultCalls {
@@ -384,14 +396,14 @@ func (g *runGuard) fresh(st pgmigrate.Statement, m measure, body *runNames) bool
 	return true
 }
 
-func (g *runGuard) stale(rel *runRelation, parts bool, body *runNames) bool {
+func (g *runGuard) stale(rel *runRelation, tree, parts bool, body *runNames) bool {
 	if rel == nil {
 		return true
 	}
 	for _, names := range []*runNames{&g.named, body} {
 		switch {
 		case names == nil:
-		case names.anyRelation || names.relationNamed(rel, parts) || names.relationNamed(rel.table, parts):
+		case names.anyRelation || names.relationNamed(rel, tree, parts) || names.relationNamed(rel.table, tree, parts):
 			return true
 		case parts && names.anyPart:
 			return true
@@ -408,7 +420,30 @@ func (g *runGuard) functionNamed(name string, body *runNames) bool {
 	return g.named.anyFunction || g.named.functions[name] || body != nil && (body.anyFunction || body.functions[name])
 }
 
+func (g *runGuard) nameBody(into *runNames, piece pieceRead, except int) {
+	for i, p := range piece.placed {
+		if i != except && !p.Function && (p.InBody || p.Template) {
+			g.name(into, p.Statement)
+		}
+	}
+	for _, followed := range piece.executed {
+		g.name(into, followed.Statement)
+	}
+}
+
 func (g *runGuard) name(into *runNames, st pgmigrate.Statement) {
+	if truncate, ok := st.(pgmigrate.Truncate); ok {
+		if truncate.Cascade || truncate.Table.Placeholder != "" {
+			into.anyRelation = true
+		} else if truncate.Only {
+			if rel := g.lookup(truncate.Table); rel != nil {
+				add(&into.relations, rel)
+			}
+		} else {
+			g.mark(into, g.lookup(truncate.Table), false)
+		}
+		return
+	}
 	for _, t := range pgmigrate.Touches(st) {
 		switch part := t.Kind == pgmigrate.TouchPart; {
 		case t.Kind == pgmigrate.TouchType && t.Any:
@@ -438,7 +473,7 @@ func (g *runGuard) mark(into *runNames, rel *runRelation, part bool) {
 		set = &into.parts
 	}
 	for _, target := range [2]*runRelation{rel, rel.table} {
-		if target == nil || (*set)[target] {
+		if target == nil {
 			continue
 		}
 		for _, member := range target.tree() {
@@ -608,7 +643,13 @@ func (g *runGuard) calledBodyRefusals(m pgmigrate.Migration, followed []pgmigrat
 func (g *runGuard) admit(read migrationRead) {
 	for _, piece := range read.pieces {
 		for _, p := range piece.placed {
-			g.name(&g.named, p.Statement)
+			if !p.InBody && !p.Template {
+				g.name(&g.named, p.Statement)
+			}
+		}
+		g.nameBody(&g.named, piece, -1)
+		if piece.unfollowed != nil {
+			g.named.anyRelation = true
 		}
 	}
 }

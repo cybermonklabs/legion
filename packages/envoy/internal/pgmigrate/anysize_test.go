@@ -524,13 +524,93 @@ func TestReadPiecesReadsEachPieceAsItsTextAlone(t *testing.T) {
 				t.Fatalf("%s piece %d: ReadPieces of %q alone gives %d pieces, %v; want one", name, i, text, len(alone.Pieces), err)
 			}
 			want := alone.Pieces[0]
-			if got.Text != text || sql[got.Start:got.End] != text || fmt.Sprint(got.Err) != fmt.Sprint(want.Err) || !reflect.DeepEqual(got.Placed, want.Placed) || !reflect.DeepEqual(got.Calls, want.Calls) {
-				t.Errorf("%s piece %d: ReadPieces reads %q as %+v, %v, %v; alone as %+v, %v, %v", name, i, text, got.Placed, got.Calls, got.Err, want.Placed, want.Calls, want.Err)
+			if got.Text != text || sql[got.Start:got.End] != text || fmt.Sprint(got.Err) != fmt.Sprint(want.Err) || !reflect.DeepEqual(got.Placed, want.Placed) || !reflect.DeepEqual(got.Calls, want.Calls) || !reflect.DeepEqual(got.ExecutedCalls, want.ExecutedCalls) {
+				t.Errorf("%s piece %d: ReadPieces reads %q as %+v, %v, %v, %v; alone as %+v, %v, %v, %v", name, i, text, got.Placed, got.Calls, got.ExecutedCalls, got.Err, want.Placed, want.Calls, want.ExecutedCalls, want.Err)
 			}
 		}
 	}
 	if _, err := ReadPieces("select 'unended"); err == nil {
 		t.Error("ReadPieces read a text the lexer refuses")
+	}
+}
+
+func TestReadPiecesKeepsExecutingCallsApartFromDormantDefinitions(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sql string
+		executed  []string
+		dormant   bool
+	}{
+		{name: "top level call", sql: "select ib_live()", executed: []string{"ib_live"}},
+		{name: "quoted sql definition", sql: "create function ib_wrapper() returns int language sql as $$ select ib_dormant() $$", dormant: true},
+		{name: "quoted plpgsql definition", sql: "create function ib_wrapper() returns void language plpgsql as $$ begin perform ib_dormant(); end $$", dormant: true},
+		{name: "procedure definition", sql: "create procedure ib_wrapper() language sql as $$ select ib_dormant() $$", dormant: true},
+		{name: "begin atomic definition", sql: "create function ib_wrapper() returns int language sql begin atomic select ib_dormant(); end", dormant: true},
+		{name: "return definition", sql: "create function ib_wrapper() returns int language sql return ib_dormant()", dormant: true},
+		{name: "executing do", sql: "do $$ begin perform ib_live(); end $$", executed: []string{"ib_live"}},
+		{name: "executing template", sql: "do $$ begin execute format('select ib_live()'); end $$", executed: []string{"ib_live"}},
+		{name: "mixed do with quoted definition", sql: "do $$ begin create function ib_wrapper() returns int language sql as $f$ select ib_dormant() $f$; perform ib_live(); end $$", executed: []string{"ib_live"}, dormant: true},
+		{name: "mixed do with return definition", sql: "do $$ begin create function ib_wrapper() returns int language sql return ib_dormant(); perform ib_live(); end $$", executed: []string{"ib_live"}, dormant: true},
+		{name: "mixed do with atomic definition", sql: "do $$ begin create function ib_wrapper() returns int language sql begin atomic select ib_dormant(); end; perform ib_live(); end $$", executed: []string{"ib_live"}, dormant: true},
+		{name: "nested do inside definition", sql: "create procedure ib_wrapper() language plpgsql as $f$ begin do $$ begin perform ib_dormant(); end $$; end $f$", dormant: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reading, err := ReadPieces(row.sql)
+			if err != nil || len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil {
+				t.Fatalf("ReadPieces(%q) = %+v, %v", row.sql, reading, err)
+			}
+			piece := reading.Pieces[0]
+			var executed []string
+			for _, call := range piece.ExecutedCalls {
+				if strings.HasPrefix(call.Name, "ib_") {
+					executed = append(executed, call.Name)
+				}
+			}
+			if !slices.Equal(executed, row.executed) {
+				t.Errorf("executing calls %q, want %q", executed, row.executed)
+			}
+			if row.dormant && !slices.Contains(piece.Calls, RelationName{Name: "ib_dormant"}) {
+				t.Error("the complete call inventory lost the dormant body's call")
+			}
+		})
+	}
+}
+
+func TestFollowExecutedCallsKeepsNestedDefinitionsDormant(t *testing.T) {
+	t.Parallel()
+	definitions := map[string][]CreateFunction{
+		"ib_outer":   {{Name: RelationName{Name: "ib_outer"}, Language: "plpgsql", Body: "begin create function ib_wrapper() returns int language sql return ib_dormant(); perform ib_live(); end"}},
+		"ib_dormant": {{Name: RelationName{Name: "ib_dormant"}, Language: "sql", Body: "truncate ib_hidden"}},
+		"ib_live":    {{Name: RelationName{Name: "ib_live"}, Language: "sql", Body: "truncate ib_visible"}},
+	}
+	define := func(call RelationName) []CreateFunction { return definitions[call.Name] }
+	var bodies FunctionBodies
+	followed, err := bodies.FollowExecutedCalls([]RelationName{{Name: "ib_outer"}}, define)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	declared := false
+	for _, next := range followed {
+		switch s := next.Statement.(type) {
+		case CreateFunction:
+			declared = s.Name.Name == "ib_wrapper"
+		case Truncate:
+			tables = append(tables, s.Table.Name)
+		}
+	}
+	if !declared || len(followed) != 3 || !slices.Equal(tables, []string{"ib_visible"}) {
+		t.Errorf("executed traversal declares wrapper=%t, has %d statements and truncates %q, want true, 3 and [ib_visible]", declared, len(followed), tables)
+	}
+	all, err := bodies.FollowCalls([]RelationName{{Name: "ib_outer"}}, define)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(all, func(next FollowedStatement) bool {
+		s, ok := next.Statement.(Truncate)
+		return ok && s.Table.Name == "ib_hidden"
+	}) {
+		t.Error("the complete traversal lost the dormant definition's call")
 	}
 }
 

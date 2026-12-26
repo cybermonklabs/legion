@@ -48,47 +48,166 @@ func TestTheGuardRemeasuresOverlappingInheritanceTrees(t *testing.T) {
 		alter table things inherit ib_right;
 		create table ib_overlap_before as select pg_total_relation_size('things') as bytes,
 			(select count(*) from things) as rows`
+	const rewrite = "alter table ib_right add column z integer generated always as (a * 2) stored"
+	const function = `create function ib_shrink() returns void language plpgsql as $f$ begin truncate ib_left; end $f$`
+	const sqlFunction = `create function ib_sql_shrink() returns void language sql as $f$ truncate ib_left $f$`
+	const procedure = `create procedure ib_shrink_p() language plpgsql as $p$ begin truncate ib_left; end $p$`
+	const sqlProcedure = `create procedure ib_sql_shrink_p() language sql as $p$ truncate ib_left $p$`
+	const directBody = "do $$ begin truncate ib_left; " + rewrite + "; end $$"
+	const calledBody = "do $$ begin perform ib_shrink(); " + rewrite + "; end $$"
+	listed := func(text string) pgmigrate.AdmittedTexts {
+		return pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, text), Reason: "the stored column is added after the body empties its shared descendant"}}
+	}
 	rig := newGuardRig(t)
-	row := guardRow{
-		before: []string{overlap},
-		bound:  guardBelowThings,
-		pending: []string{
-			"truncate ib_left",
-			"alter table ib_right add column z integer generated always as (a * 2) stored",
-		},
-	}
-	outcome := rig.run(t, row)
-	outcome.requireApplied(t, 2)
-	var beforeBytes, afterBytes, beforeRows, afterRows int64
-	var storedColumns int
-	if err := outcome.store.Pool.QueryRow(context.Background(), `select b.bytes, pg_total_relation_size('things'),
-		b.rows, (select count(*) from things),
-		(select count(*) from pg_attribute where attrelid in ('ib_right'::regclass, 'things'::regclass)
-			and attname = 'z' and attgenerated = 's' and not attisdropped)
-		from ib_overlap_before b`).Scan(&beforeBytes, &afterBytes, &beforeRows, &afterRows, &storedColumns); err != nil {
-		t.Fatalf("read the shared descendant and its generated column after the run: %v", err)
-	}
-	if limit := outcome.store.LargeTableBytes(); beforeBytes <= limit || afterBytes > limit {
-		t.Errorf("the shared descendant had %d bytes before the run and %d after it at bound %d; want above then at or below",
-			beforeBytes, afterBytes, limit)
-	}
-	if beforeRows != 100 || afterRows != 0 || storedColumns != 2 {
-		t.Errorf("the shared descendant had %d rows before the run and %d after it, with %d stored columns z; want 100, 0 and 2",
-			beforeRows, afterRows, storedColumns)
+	for _, row := range []guardRow{
+		{name: "a direct truncate shrinks the shared descendant", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{"truncate ib_left", rewrite}},
+		{name: "a recursive truncate expands an earlier only truncate effect", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{"truncate only ib_left", "truncate ib_left", rewrite}},
+		{name: "a do truncate shrinks the shared descendant", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{"do $$ begin truncate ib_left; end $$", rewrite}},
+		{name: "an executing template truncate shrinks the shared descendant", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{`do $$ begin execute format('truncate %I', 'ib_left'); end $$`, rewrite}},
+		{name: "a recorded plpgsql function shrinks the shared descendant", before: []string{overlap, function}, bound: guardBelowThings,
+			pending: []string{"select ib_shrink()", rewrite}},
+		{name: "a pending sql function shrinks the shared descendant", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{sqlFunction, "select ib_sql_shrink()", rewrite}},
+		{name: "a pending plpgsql procedure shrinks the shared descendant", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{procedure, "call ib_shrink_p()", rewrite}},
+		{name: "a recorded sql procedure shrinks the shared descendant", before: []string{overlap, sqlProcedure}, bound: guardBelowThings,
+			pending: []string{"call ib_sql_shrink_p()", rewrite}},
+		{name: "a transitive call shrinks the shared descendant", before: []string{overlap, function,
+			`create function ib_shrink_wrapper() returns void language sql as $f$ select ib_shrink() $f$`}, bound: guardBelowThings,
+			pending: []string{"select ib_shrink_wrapper()", rewrite}},
+		{name: "a listed do truncate precedes its lifted rewrite", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{directBody}, admitted: listed(directBody)},
+		{name: "a listed do call precedes its lifted rewrite", before: []string{overlap, function}, bound: guardBelowThings,
+			pending: []string{calledBody}, admitted: listed(calledBody)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			outcome := rig.run(t, row)
+			outcome.check(t, row)
+			var beforeBytes, afterBytes, beforeRows, afterRows int64
+			var storedColumns int
+			if err := outcome.store.Pool.QueryRow(context.Background(), `select b.bytes, pg_total_relation_size('things'),
+				b.rows, (select count(*) from things),
+				(select count(*) from pg_attribute where attrelid in ('ib_right'::regclass, 'things'::regclass)
+					and attname = 'z' and attgenerated = 's' and not attisdropped)
+				from ib_overlap_before b`).Scan(&beforeBytes, &afterBytes, &beforeRows, &afterRows, &storedColumns); err != nil {
+				t.Fatalf("read the shared descendant and its generated column after the run: %v", err)
+			}
+			if limit := outcome.store.LargeTableBytes(); beforeBytes <= limit || afterBytes > limit {
+				t.Errorf("the shared descendant had %d bytes before the run and %d after it at bound %d; want above then at or below",
+					beforeBytes, afterBytes, limit)
+			}
+			if beforeRows != 100 || afterRows != 0 || storedColumns != 2 {
+				t.Errorf("the shared descendant had %d rows before the run and %d after it, with %d stored columns z; want 100, 0 and 2",
+					beforeRows, afterRows, storedColumns)
+			}
+		})
 	}
 	for _, control := range []guardRow{
 		{name: "without the truncate the shared descendant stays large", before: []string{overlap}, bound: guardBelowThings,
-			pending: []string{"alter table ib_right add column z integer generated always as (a * 2) stored"},
+			pending: []string{rewrite}, refused: []string{"add column z", "ib_right"}},
+		{name: "a dormant truncate function leaves the shared descendant large", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{function, rewrite}, refused: []string{"add column z", "ib_right"}},
+		{name: "a dormant wrapper does not execute its followed truncate", before: []string{overlap, function}, bound: guardBelowThings,
+			pending: []string{`create function ib_dormant() returns void language plpgsql as $f$ begin perform ib_shrink(); end $f$`, rewrite},
 			refused: []string{"add column z", "ib_right"}},
+		{name: "an only truncate leaves the overlapping descendant large", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{"truncate only ib_left", rewrite}, refused: []string{"add column z", "ib_right"}},
+		{name: "an only truncate of the recursive target leaves its descendant large", before: []string{overlap}, bound: guardBelowThings,
+			pending: []string{"truncate only ib_right", rewrite}, refused: []string{"add column z", "ib_right"}, measured: true, applied: 1},
 		{name: "a call grows the shared descendant after the preflight read", before: []string{overlap, guardFillT}, bound: guardAtThings,
-			pending: []string{"create table marker_overlap (x integer)", "select fill_t();\nalter table ib_right add column z integer generated always as (a * 2) stored"},
+			pending: []string{"create table marker_overlap (x integer)", "select fill_t();\n" + rewrite},
 			refused: []string{"add column z", "ib_right"}, measured: true, applied: 1,
 			stands: []string{"exists (select from things where id > 100000)"}},
 	} {
 		t.Run(control.name, func(t *testing.T) {
-			rig.run(t, control).check(t, control)
+			outcome := rig.run(t, control)
+			outcome.check(t, control)
+			var rows, storedColumns int
+			if err := outcome.store.Pool.QueryRow(context.Background(), `select (select count(*) from things),
+				(select count(*) from pg_attribute where attrelid in ('ib_right'::regclass, 'things'::regclass)
+					and attname = 'z' and attgenerated = 's' and not attisdropped)`).Scan(&rows, &storedColumns); err != nil {
+				t.Fatalf("read the shared descendant after refusal: %v", err)
+			}
+			if rows != 100 || storedColumns != 0 {
+				t.Errorf("the refused run left %d rows and %d stored columns z; want 100 and 0", rows, storedColumns)
+			}
 		})
 	}
+	const cascade = `create table ib_source (a integer primary key);
+		insert into ib_source values (1);
+		alter table things add constraint things_source foreign key (a) references ib_source (a) not valid`
+	for _, truncate := range []bool{true, false} {
+		name := "cascade shrinks a referencing table before its rewrite"
+		row := guardRow{before: []string{cascade}, bound: guardBelowThings}
+		if truncate {
+			row.pending = []string{"truncate ib_source cascade"}
+		} else {
+			name = "without cascade the referencing table keeps its preflight refusal"
+			row.pending = []string{"select 1"}
+			row.refused = []string{"add column z", "things"}
+		}
+		row.pending = append(row.pending, "alter table things add column z integer generated always as (a * 2) stored")
+		t.Run(name, func(t *testing.T) {
+			outcome := rig.run(t, row)
+			outcome.check(t, row)
+			var sourceRows, rows, columns int
+			if err := outcome.store.Pool.QueryRow(context.Background(), `select (select count(*) from ib_source),
+				(select count(*) from things),
+				(select count(*) from pg_attribute where attrelid = 'things'::regclass
+					and attname = 'z' and attgenerated = 's' and not attisdropped)`).Scan(&sourceRows, &rows, &columns); err != nil {
+				t.Fatalf("read the referencing table after the run: %v", err)
+			}
+			wantSource, wantRows, wantColumns := 1, 100, 0
+			if truncate {
+				wantSource, wantRows, wantColumns = 0, 0, 1
+			}
+			if sourceRows != wantSource || rows != wantRows || columns != wantColumns {
+				t.Errorf("the run left %d source rows, %d referencing rows and %d generated columns; want %d, %d and %d",
+					sourceRows, rows, columns, wantSource, wantRows, wantColumns)
+			}
+		})
+	}
+	const dormantBody = `do $do$ begin
+		create function ib_nested() returns void language plpgsql as $fn$ begin truncate ib_left; perform ib_shrink(); end $fn$;
+		perform 1;
+	end $do$`
+	t.Run("a mixed do definition does not execute its dormant wrapper", func(t *testing.T) {
+		row := guardRow{before: []string{overlap, function}, pending: []string{dormantBody, rewrite},
+			admitted: listed(dormantBody), bound: guardBelowThings, refused: []string{"add column z", "ib_right"}}
+		outcome := rig.run(t, row)
+		outcome.check(t, row)
+		var rows, columns int
+		var defined bool
+		if err := outcome.store.Pool.QueryRow(context.Background(), `select (select count(*) from things),
+			(select count(*) from pg_attribute where attrelid in ('ib_right'::regclass, 'things'::regclass)
+				and attname = 'z' and not attisdropped), to_regprocedure('ib_nested()') is not null`).Scan(&rows, &columns, &defined); err != nil {
+			t.Fatalf("read the dormant definition after preflight refusal: %v", err)
+		}
+		if rows != 100 || columns != 0 || defined {
+			t.Errorf("the refused run left %d rows, %d columns z and nested definition present %t; want 100, 0 and false", rows, columns, defined)
+		}
+	})
+	t.Run("a landed dormant definition names only its own function", func(t *testing.T) {
+		row := guardRow{before: []string{overlap}, pending: []string{function, rewrite},
+			admitted: pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, function), Landed: true, Reason: "a previously admitted definition"}},
+			bound:    guardBelowThings, refused: []string{"add column z", "ib_right"}}
+		outcome := rig.run(t, row)
+		outcome.check(t, row)
+		var rows, columns int
+		var defined bool
+		if err := outcome.store.Pool.QueryRow(context.Background(), `select (select count(*) from things),
+			(select count(*) from pg_attribute where attrelid in ('ib_right'::regclass, 'things'::regclass)
+				and attname = 'z' and not attisdropped), to_regprocedure('ib_shrink()') is not null`).Scan(&rows, &columns, &defined); err != nil {
+			t.Fatalf("read the landed dormant definition after preflight refusal: %v", err)
+		}
+		if rows != 100 || columns != 0 || defined {
+			t.Errorf("the refused run left %d rows, %d columns z and landed definition present %t; want 100, 0 and false", rows, columns, defined)
+		}
+	})
 }
 
 func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
@@ -126,6 +245,115 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig.run(t, row).check(t, row)
+		})
+	}
+	const shared = `create table ib_pa (a integer);
+		create table ib_pb (a integer);
+		create table ib_shared () inherits (ib_pa, ib_pb);
+		insert into ib_pa values (1);
+		insert into ib_pb select g from generate_series(1, 20000) g`
+	const ownSnapshot = `create table ib_own_before as select pg_total_relation_size('ib_pb') as own_bytes,
+		pg_total_relation_size('ib_shared') as shared_bytes,
+		coalesce((select relfilenode from pg_class where oid = to_regclass('ib_pb_a')), 0) as index_file`
+	for _, test := range []struct {
+		name, first, sql string
+		small, indexed   bool
+	}{
+		{name: "an ordinary parent's own-size build refuses before a shared sibling is truncated", first: "truncate ib_pa",
+			sql: "-- pgmigrate:large-table-reviewed ib_pb stays below the bound in production\ncreate unique index ib_pb_a on only ib_pb (a)"},
+		{name: "the same build on the small shared sibling applies", first: "truncate ib_pa", small: true,
+			sql: "-- pgmigrate:large-table-reviewed ib_pa stays below the bound in production\ncreate unique index ib_pa_a on only ib_pa (a)"},
+		{name: "the large ordinary parent's own-size build refuses without a truncate",
+			sql: "-- pgmigrate:large-table-reviewed ib_pb stays below the bound in production\ncreate unique index ib_pb_a on only ib_pb (a)"},
+		{name: "an index's ordinary owner keeps its own-size refusal after a shared sibling truncate", first: "truncate ib_pa",
+			sql: "reindex index ib_pb_a", indexed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			row := guardRow{before: []string{shared}, bound: guardBelowThings}
+			if test.indexed {
+				row.before = append(row.before, "create index ib_pb_a on ib_pb (a)")
+			}
+			row.before = append(row.before, ownSnapshot)
+			if test.first != "" {
+				row.pending = append(row.pending, test.first)
+			}
+			row.pending = append(row.pending, test.sql)
+			if !test.small {
+				row.refused = []string{"ib_pb", "above the store's large-table bound"}
+			}
+			outcome := rig.run(t, row)
+			outcome.check(t, row)
+			index, table := "ib_pb_a", "ib_pb"
+			wantLeftRows := 1
+			if test.small {
+				index, table, wantLeftRows = "ib_pa_a", "ib_pa", 0
+			}
+			var ownBytes, sharedBytes, afterBytes int64
+			var leftRows, rightRows, sharedRows int
+			var indexFile, afterFile uint32
+			var healthy bool
+			if err := outcome.store.Pool.QueryRow(context.Background(), `select b.own_bytes, b.shared_bytes,
+				pg_total_relation_size('ib_pb'), (select count(*) from only ib_pa),
+				(select count(*) from only ib_pb), (select count(*) from ib_shared), b.index_file,
+				coalesce((select relfilenode from pg_class where oid = to_regclass('ib_pb_a')), 0),
+				exists (select from pg_index where indexrelid = to_regclass($1) and indrelid = to_regclass($2)
+					and indisvalid and indisready and indislive)
+				from ib_own_before b`, index, table).Scan(&ownBytes, &sharedBytes, &afterBytes,
+				&leftRows, &rightRows, &sharedRows, &indexFile, &afterFile, &healthy); err != nil {
+				t.Fatalf("read the ordinary parents and shared descendant after the run: %v", err)
+			}
+			if limit := outcome.store.LargeTableBytes(); ownBytes <= limit || sharedBytes > limit || ownBytes != afterBytes {
+				t.Errorf("the ordinary parent's own bytes were %d before and %d after, shared bytes %d, bound %d; want unchanged own storage above the bound and a small shared child",
+					ownBytes, afterBytes, sharedBytes, limit)
+			}
+			if leftRows != wantLeftRows || rightRows != 20000 || sharedRows != 0 {
+				t.Errorf("the run left %d left rows, %d right rows and %d shared rows; want %d, 20000 and 0",
+					leftRows, rightRows, sharedRows, wantLeftRows)
+			}
+			if healthy != (test.small || test.indexed) || !test.indexed && afterFile != 0 || test.indexed && (indexFile == 0 || indexFile != afterFile) {
+				t.Errorf("index %s healthy %t, original file %d, current file %d; want a build only for the small sibling or the unchanged existing index",
+					index, healthy, indexFile, afterFile)
+			}
+		})
+	}
+	const partitioned = `create table ib_pt (a integer) partition by range (a);
+		create table ib_leaf partition of ib_pt for values from (0) to (30000);
+		insert into ib_pt select g from generate_series(1, 20000) g;
+		create table ib_partition_before as select pg_total_relation_size('ib_leaf') as bytes`
+	for _, truncate := range []bool{true, false} {
+		name := "a partitioned parent's nonrecursive build remeasures its truncated partition total"
+		if !truncate {
+			name = "a partitioned parent's nonrecursive build refuses without a truncate"
+		}
+		t.Run(name, func(t *testing.T) {
+			row := guardRow{before: []string{partitioned}, bound: guardBelowThings}
+			if truncate {
+				row.pending = append(row.pending, "truncate ib_leaf")
+			} else {
+				row.refused = []string{"create index", "ib_pt"}
+			}
+			row.pending = append(row.pending, "create index ib_pt_a on ib_pt (a)")
+			outcome := rig.run(t, row)
+			outcome.check(t, row)
+			var beforeBytes, afterBytes int64
+			var rows, indexes int
+			if err := outcome.store.Pool.QueryRow(context.Background(), `select b.bytes, pg_total_relation_size('ib_leaf'),
+				(select count(*) from ib_pt),
+				(select count(*) from pg_index where indrelid in ('ib_pt'::regclass, 'ib_leaf'::regclass)
+					and indisvalid and indisready and indislive)
+				from ib_partition_before b`).Scan(&beforeBytes, &afterBytes, &rows, &indexes); err != nil {
+				t.Fatalf("read the partition total and indexes after the run: %v", err)
+			}
+			wantRows, wantIndexes := 20000, 0
+			if truncate {
+				wantRows, wantIndexes = 0, 2
+			}
+			if limit := outcome.store.LargeTableBytes(); beforeBytes <= limit || (afterBytes <= limit) != truncate {
+				t.Errorf("the partition had %d bytes before and %d after at bound %d; want initially above and at or below afterward only when truncated", beforeBytes, afterBytes, limit)
+			}
+			if rows != wantRows || indexes != wantIndexes {
+				t.Errorf("the run left %d partition rows and %d valid indexes; want %d and %d", rows, indexes, wantRows, wantIndexes)
+			}
 		})
 	}
 	const snapshot = `create table ib_index_before as

@@ -160,6 +160,7 @@ type pieceRead struct {
 	placed     []pgmigrate.Placed
 	err        error
 	followed   []pgmigrate.FollowedStatement
+	executed   []pgmigrate.FollowedStatement
 	unfollowed error
 }
 
@@ -207,8 +208,15 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 		read := migrationRead{migration: pending[i], admitted: ok && entry.Landed, listed: ok && !entry.Landed}
 		for _, piece := range reading.Pieces {
 			p := pieceRead{text: piece.Text, placed: piece.Placed, err: piece.Err}
-			if piece.Err == nil && !read.admitted {
-				p.followed, p.unfollowed = bodies.FollowCalls(piece.Calls, overloads.define)
+			if piece.Err == nil {
+				var executedErr error
+				p.executed, executedErr = bodies.FollowExecutedCalls(piece.ExecutedCalls, overloads.define)
+				if !read.admitted {
+					p.followed, p.unfollowed = bodies.FollowCalls(piece.Calls, overloads.define)
+				}
+				if p.unfollowed == nil {
+					p.unfollowed = executedErr
+				}
 			}
 			read.pieces = append(read.pieces, p)
 			for _, placed := range piece.Placed {

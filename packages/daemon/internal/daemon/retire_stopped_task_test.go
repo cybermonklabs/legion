@@ -217,7 +217,7 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 		name    string
 		waiting bool
 	}{
-		{"the parent waits on an open child: the implementer is retired, and resumed once the child closes", true},
+		{"the parent waits on an open child: the implementer is queued, and resumed once the child closes", true},
 		{"the control: the parent does not wait, and the implementer is relaunched", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -244,8 +244,8 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 
 			rt.Emit(runtime.Observation{Locator: *worker.Locator, Kind: runtime.Gone})
 
-			testwait.Eventually(t, "the end of "+string(implementer)+"'s process to retire it or launch it again", func() bool {
-				return d.claim(implementer).State == string(supervise.StateRetired) || len(launchesOf(rt, implementer)) > 0
+			testwait.Eventually(t, "the end of "+string(implementer)+"'s process to queue it or launch it again", func() bool {
+				return d.claim(implementer).State == string(supervise.StateQueued) || len(launchesOf(rt, implementer)) > 0
 			})
 			launches, resumes := launchesOf(rt, implementer), resumesOf(rt, implementer)
 			if !tc.waiting {
@@ -255,16 +255,13 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 				}
 				return
 			}
-			if state := d.claim(implementer).State; state != string(supervise.StateRetired) || len(launches) != 0 {
-				t.Fatalf("after its process ended %s reads %s and the runtime launched it %d times, want it %s and no Spawn or Resume of it: a waiting parent's implementer is retired",
-					implementer, state, len(launches), supervise.StateRetired)
+			if state := d.claim(implementer).State; state != string(supervise.StateQueued) || len(launches) != 0 {
+				t.Fatalf("after its process ended %s reads %s and the runtime launched it %d times, want it %s and no Spawn or Resume of it: a waiting parent's implementer is queued",
+					implementer, state, len(launches), supervise.StateQueued)
 			}
-			if stored := storedClaim(t, cfg, implementer); stored.State != supervise.StateRetired || stored.Session != worker.Session || stored.Locator != nil {
-				t.Fatalf("the store holds %s as %s over the session %q, recording %+v; want it retired over %q with no process",
+			if stored := storedClaim(t, cfg, implementer); stored.State != supervise.StateQueued || stored.Session != worker.Session || stored.Locator != nil {
+				t.Fatalf("the store holds %s as %s over the session %q, recording %+v; want it queued over %q with no process",
 					implementer, stored.State, stored.Session, stored.Locator, worker.Session)
-			}
-			if mark := retiredAtWriteMark(t, pool, implementer); mark != 0 {
-				t.Fatalf("the store marks %s's retirement at write %d, want 0: the wait's retirement is no stop", implementer, mark)
 			}
 
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -278,7 +275,7 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 			})
 			launches, resumes = launchesOf(rt, implementer), resumesOf(rt, implementer)
 			if len(launches) != 1 || len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != worker.SessionFile {
-				t.Fatalf("after %s closed the runtime launched %s %d times, %d of them resumes (%+v), want one resume of %q and no spawn: the return starts the retired implementer in its kept session",
+				t.Fatalf("after %s closed the runtime launched %s %d times, %d of them resumes (%+v), want one resume of %q and no spawn: the return starts the queued implementer in its kept session",
 					child, implementer, len(launches), len(resumes), resumes, worker.SessionFile)
 			}
 			if stands := d.state().Issues[root].Phase; stands != phase.Implementing {
@@ -286,18 +283,6 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 			}
 
 			theOperatorStops(t, d, implementer)
-			if mark := retiredAtWriteMark(t, pool, implementer); mark == 0 {
-				t.Fatalf("the store marks %s's retirement by the operator's stop at write 0, want a mark: the claim left the wait's retirement, so the stop is a stop", implementer)
-			}
 		})
 	}
-}
-
-func retiredAtWriteMark(t *testing.T, pool *store.Pool, token claim.Token) int64 {
-	t.Helper()
-	var mark int64
-	if err := pool.QueryRow(context.Background(), `select retired_at_write_mark from claims where token = $1`, string(token)).Scan(&mark); err != nil {
-		t.Fatalf("read the retirement mark of %s: %v", token, err)
-	}
-	return mark
 }

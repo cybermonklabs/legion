@@ -438,7 +438,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 		w.alterTable(n.AlterTableStmt, whole)
 	case *pg_query.Node_TruncateStmt:
 		for _, rel := range n.TruncateStmt.Relations {
-			w.emit(Truncate{Table: w.rangeVar(rel.GetRangeVar())}, whole)
+			w.emit(Truncate{Table: w.rangeVar(rel.GetRangeVar()), Only: !rel.GetRangeVar().Inh, Cascade: n.TruncateStmt.Behavior == pg_query.DropBehavior_DROP_CASCADE}, whole)
 		}
 	case *pg_query.Node_AlterDomainStmt:
 		w.emit(AlterDomain{Domain: w.names(n.AlterDomainStmt.TypeName), movesNoName: true}, whole)
@@ -472,10 +472,19 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 		st := TableStatement{Kind: TableComment}
 		parts := objectParts(s.Object)
 		switch s.Objtype {
+		case pg_query.ObjectType_OBJECT_ROLE, pg_query.ObjectType_OBJECT_DATABASE, pg_query.ObjectType_OBJECT_TABLESPACE:
+			st.CommentScope = CommentShared
 		case pg_query.ObjectType_OBJECT_TABLE:
 			st.Table = w.name(parts...)
+			st.CommentScope = CommentLocal
 		case pg_query.ObjectType_OBJECT_COLUMN:
 			st.Table, st.Column = w.name(parts[:len(parts)-1]...), parts[len(parts)-1]
+			st.CommentScope = CommentLocal
+		case pg_query.ObjectType_OBJECT_INDEX, pg_query.ObjectType_OBJECT_SEQUENCE, pg_query.ObjectType_OBJECT_VIEW,
+			pg_query.ObjectType_OBJECT_MATVIEW, pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE,
+			pg_query.ObjectType_OBJECT_ROUTINE, pg_query.ObjectType_OBJECT_TYPE, pg_query.ObjectType_OBJECT_DOMAIN,
+			pg_query.ObjectType_OBJECT_SCHEMA, pg_query.ObjectType_OBJECT_EXTENSION:
+			st.CommentScope = CommentLocal
 		}
 		w.emit(st, whole)
 	case *pg_query.Node_GrantStmt:
@@ -811,7 +820,7 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 		cmd := node.GetAlterTableCmd()
 		scope := []protoreflect.Message{s.Relation.ProtoReflect(), node.ProtoReflect()}
 		safe := func(column string, index RelationName) {
-			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Column: column, Index: index}, scope)
+			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Column: column, Index: index, ChangesOwner: cmd.Subtype == pg_query.AlterTableType_AT_ChangeOwner}, scope)
 		}
 		switch cmd.Subtype {
 		case pg_query.AlterTableType_AT_AddColumn:

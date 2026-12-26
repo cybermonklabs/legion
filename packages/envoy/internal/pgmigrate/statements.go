@@ -52,14 +52,25 @@ type Conflict struct {
 // TableStatement row): admitted whatever its tables. A statement naming several tables gives one
 // for each.
 type TableStatement struct {
-	Kind        TableKind
-	Table       RelationName
-	Column      string
-	Detached    RelationName
-	Index       RelationName
-	DropsColumn bool
-	partial     string
+	Kind         TableKind
+	Table        RelationName
+	Column       string
+	Detached     RelationName
+	Index        RelationName
+	DropsColumn  bool
+	CommentScope CommentScope
+	ChangesOwner bool
+	partial      string
 }
+
+// CommentScope identifies where a comment's target stores its description; zero means unread.
+type CommentScope uint8
+
+const (
+	CommentUnknown CommentScope = iota
+	CommentLocal
+	CommentShared
+)
 
 // NoTable is a statement that names no existing table's storage (the allow-list's NoTable row).
 // Created is the view a create view creates, whose row type bears its name.
@@ -91,7 +102,11 @@ type DropConstraint struct {
 }
 
 // Truncate is TRUNCATE of one table: admitted (new empty files, no index built over rows).
-type Truncate struct{ Table RelationName }
+// Only excludes descendants; Cascade can also empty tables the statement does not name.
+type Truncate struct {
+	Table         RelationName
+	Only, Cascade bool
+}
 
 // CreateType is CREATE TYPE … AS ENUM | (…) | RANGE: an enum, composite or range type, which has
 // no constraint and no default.
@@ -624,10 +639,12 @@ type FunctionBodies struct{ readings map[functionBody]bodyReading }
 type functionBody struct{ language, body string }
 
 type bodyReading struct {
-	statements []Statement
-	templated  []bool
-	calls      []RelationName
-	err        error
+	statements    []Statement
+	templated     []bool
+	dormant       []bool
+	calls         []RelationName
+	executedCalls []RelationName
+	err           error
 }
 
 func (b *FunctionBodies) read(f CreateFunction) bodyReading {
@@ -638,9 +655,10 @@ func (b *FunctionBodies) read(f CreateFunction) bodyReading {
 	r, err := readFunctionBody(f)
 	reading := bodyReading{err: err}
 	if err == nil {
-		reading.statements, reading.calls = r.statements, r.calls
+		reading.statements, reading.calls, reading.executedCalls = r.statements, r.calls, r.executedCalls
 		for i := range r.statements {
 			reading.templated = append(reading.templated, r.templated(i))
+			reading.dormant = append(reading.dormant, within(r.dormant, i))
 		}
 	}
 	if b.readings == nil {
@@ -652,6 +670,16 @@ func (b *FunctionBodies) read(f CreateFunction) bodyReading {
 
 // FollowCalls is the package's FollowCalls, reading each body through b.
 func (b *FunctionBodies) FollowCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
+	return b.follow(calls, define, false)
+}
+
+// FollowExecutedCalls follows calls through b without entering nested function or procedure
+// declarations. Their CreateFunction statement remains, but their bodies and calls are dormant.
+func (b *FunctionBodies) FollowExecutedCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
+	return b.follow(calls, define, true)
+}
+
+func (b *FunctionBodies) follow(calls []RelationName, define func(RelationName) []CreateFunction, executed bool) ([]FollowedStatement, error) {
 	var followed []FollowedStatement
 	read := map[Overload]bool{}
 	var follow func([]RelationName) error
@@ -671,9 +699,16 @@ func (b *FunctionBodies) FollowCalls(calls []RelationName, define func(RelationN
 					return fmt.Errorf("read the body of %s(%s): %w", f.Name.String(), f.Args, reading.err)
 				}
 				for i, st := range reading.statements {
+					if executed && reading.dormant[i] {
+						continue
+					}
 					followed = append(followed, FollowedStatement{Function: f.Name, Statement: st, Template: reading.templated[i]})
 				}
-				if err := follow(reading.calls); err != nil {
+				nextCalls := reading.calls
+				if executed {
+					nextCalls = reading.executedCalls
+				}
+				if err := follow(nextCalls); err != nil {
 					return err
 				}
 			}

@@ -142,7 +142,25 @@ func (s *stmt) truncate() {
 	if s.is(i, "table") {
 		i++
 	}
-	s.eachTable(i, func(n nameRef) { s.emit(Truncate{Table: n.name}, s.all()) })
+	for {
+		only := s.is(i, "only")
+		if only {
+			i++
+		}
+		n := s.name(i)
+		if !n.ok {
+			return
+		}
+		s.emit(Truncate{Table: n.name, Only: only, Cascade: s.is(len(s.toks)-1, "cascade")}, s.all())
+		i = n.to
+		if s.punct(i, "*") {
+			i++
+		}
+		if !s.punct(i, ",") {
+			return
+		}
+		i++
+	}
 }
 
 func (s *stmt) lock() {
@@ -215,12 +233,21 @@ func (s *stmt) analyze() {
 func (s *stmt) comment() {
 	st := TableStatement{Kind: TableComment}
 	switch {
+	case s.is(1, "on", "role"), s.is(1, "on", "database"), s.is(1, "on", "tablespace"):
+		st.CommentScope = CommentShared
 	case s.is(1, "on", "table"):
 		st.Table = s.name(3).name
+		st.CommentScope = CommentLocal
 	case s.is(1, "on", "column"):
+		st.CommentScope = CommentLocal
 		if n := s.name(3); len(n.parts) > 1 {
 			st.Table, st.Column = nameOfParts(n.parts[:len(n.parts)-1], n.name.Placeholder), n.parts[len(n.parts)-1]
 		}
+	case s.is(1, "on", "index"), s.is(1, "on", "sequence"), s.is(1, "on", "view"),
+		s.is(1, "on", "materialized", "view"), s.is(1, "on", "function"), s.is(1, "on", "procedure"),
+		s.is(1, "on", "routine"), s.is(1, "on", "type"), s.is(1, "on", "domain"),
+		s.is(1, "on", "schema"), s.is(1, "on", "extension"):
+		st.CommentScope = CommentLocal
 	}
 	s.emit(st, s.all())
 }

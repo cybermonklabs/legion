@@ -58,13 +58,15 @@ type Reading struct {
 // Piece is a top-level statement of a text as StatementTexts gives it, read alone: its text,
 // sql[Start:End], each statement it runs with its place, At counted in that text, and the names it
 // calls (ReadStatementsAndCalls), or why the reader cannot read it, a U&"…" name PostgreSQL's
-// parser refuses among them.
+// parser refuses among them. ExecutedCalls omits calls inside declared function or procedure
+// bodies, but keeps executing DO bodies and templates. Calls keeps the complete inventory.
 type Piece struct {
-	Text       string
-	Start, End int
-	Placed     []Placed
-	Calls      []RelationName
-	Err        error
+	Text          string
+	Start, End    int
+	Placed        []Placed
+	Calls         []RelationName
+	ExecutedCalls []RelationName
+	Err           error
 }
 
 // ReadPieces reads sql from one lexing of it: its TokenChecksum, and each piece StatementTexts
@@ -87,6 +89,7 @@ func ReadPieces(sql string) (Reading, error) {
 			}
 			if piece.Err = err; err == nil {
 				piece.Placed, piece.Calls = r.placed(start), r.calls
+				piece.ExecutedCalls = r.executedCalls
 			}
 			reading.Pieces = append(reading.Pieces, piece)
 		}

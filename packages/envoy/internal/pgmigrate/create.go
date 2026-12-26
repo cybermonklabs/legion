@@ -373,6 +373,7 @@ func (s *stmt) createFunction(i int) error {
 		f.Body, decoded = literalValue(s.sql, s.toks[body])
 	}
 	s.emit(f, s.all())
+	defer s.r.declaration(s.toks)()
 	if parsedBody {
 		return s.r.body(true, -1, func() error { return s.r.readSQL(f.Body) })
 	}
