@@ -1,2 +1,2 @@
-< 'Cedar.Thm.asEntityUID_of_uid' depends on axioms: [propext]
-> 'Cedar.Thm.asEntityUID_of_uid' depends on axioms: [propext, Classical.choice]
+# the patch, on one toolchain: every constant
+# the move to this project's toolchain and batteries: the statements

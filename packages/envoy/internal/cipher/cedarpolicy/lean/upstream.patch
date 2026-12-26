@@ -1,16 +1,52 @@
-Repair one proof script of cedar-spec under Lean 4.37.0.
+Make the part of cedar-spec that this project imports build on this project's pins.
 
-This project pins Lean 4.37.0, Perennial's toolchain, so that Cedar's semantics and the Goose
-translation of Cipher's Go are checked in one project. cedar-spec pins 4.36.0, and under 4.37.0 the
-`unfold` in this proof already reduces the goal to `Except.ok uid = Except.ok uid`, so `split` has
-no `if` or `match` left to split and the tactic fails. `rfl` closes that goal.
+This project pins Lean 4.37.0 and Perennial's batteries, so that Cedar's semantics and the Goose
+translation of this package's Go are checked in one project. cedar-spec pins Lean 4.36.0 and the
+batteries tag v4.36.0. Neither batteries revision builds both libraries on Lean 4.37.0.
 
-The statement of `asEntityUID_of_uid` is untouched, and no other declaration in the file changes.
-The control for this patch is the unpatched file under the toolchain cedar-spec pins, 4.36.0.
+Seven files use Batteries' `by_contra` without importing the module that declares it, which another
+batteries revision does not hand on to them. Each gets that import, and its proofs stay as they are.
 
+In `asEntityUID_of_uid`, `unfold` already reduces the goal to `Except.ok uid = Except.ok uid` on
+4.37.0, so the `split` after it fails. `rfl` closes the goal.
+
+diff --git a/Cedar/Data/Int64.lean b/Cedar/Data/Int64.lean
+index 28653e6..555206d 100644
+--- a/Cedar/Data/Int64.lean
++++ b/Cedar/Data/Int64.lean
+@@ -17,6 +17,7 @@
+ module
+ 
+ public import Cedar.Data.LT
++import Batteries.Tactic.Init
+ 
+ /-!
+ This file defines a signed 64-bit integer datatype similar to Rust's `i64`
+diff --git a/Cedar/Thm/Authorization.lean b/Cedar/Thm/Authorization.lean
+index 99c1b2e..fb2c2b5 100644
+--- a/Cedar/Thm/Authorization.lean
++++ b/Cedar/Thm/Authorization.lean
+@@ -21,6 +21,7 @@ public import Cedar.Thm.Authorization.Authorizer
+ public import Cedar.Thm.Authorization.PolicySlice
+ public import Cedar.Thm.Authorization.Evaluator
+ import all Cedar.Spec.Authorizer
++import Batteries.Tactic.Init
+ 
+ @[expose] public section
+ 
+diff --git a/Cedar/Thm/Authorization/Authorizer.lean b/Cedar/Thm/Authorization/Authorizer.lean
+index 3bab97e..f2d07e5 100644
 --- a/Cedar/Thm/Authorization/Authorizer.lean
 +++ b/Cedar/Thm/Authorization/Authorizer.lean
-@@ -244,8 +244,7 @@
+@@ -24,6 +24,7 @@ import all Cedar.Data.Set
+ import all Cedar.Spec.Authorizer
+ import all Cedar.Spec.Policy
+ import all Cedar.Thm.Data.Set
++import Batteries.Tactic.Init
+ 
+ @[expose] public section
+ 
+@@ -244,8 +245,7 @@ theorem asEntityUID_of_uid (uid : EntityUID) :
    Value.asEntityUID (.prim (.entityUID uid)) = .ok uid
  := by
    unfold Value.asEntityUID
@@ -20,3 +56,51 @@ The control for this patch is the unpatched file under the toolchain cedar-spec 
  
  theorem mapM_asEntityUID_of_uid (uids : List EntityUID) :
    List.mapM Value.asEntityUID (uids.map (Value.prim ∘ Prim.entityUID)) = .ok uids
+diff --git a/Cedar/Thm/Authorization/PolicySlice.lean b/Cedar/Thm/Authorization/PolicySlice.lean
+index 3fe20c7..3455eee 100644
+--- a/Cedar/Thm/Authorization/PolicySlice.lean
++++ b/Cedar/Thm/Authorization/PolicySlice.lean
+@@ -19,6 +19,7 @@ module
+ public import Cedar.Slice.PolicySlice
+ public import Cedar.Thm.Authorization.Authorizer
+ import all Cedar.Spec.Authorizer
++import Batteries.Tactic.Init
+ 
+ @[expose] public section
+ 
+diff --git a/Cedar/Thm/Data/Set.lean b/Cedar/Thm/Data/Set.lean
+index 86222f0..07c9cdb 100644
+--- a/Cedar/Thm/Data/Set.lean
++++ b/Cedar/Thm/Data/Set.lean
+@@ -21,6 +21,7 @@ import all Cedar.Data.Set -- inside this module, we're allowed to unfold defs in
+ import Cedar.Thm.Data.Control
+ public import Cedar.Thm.Data.List
+ public import Cedar.Data.LT
++import Batteries.Tactic.Init
+ 
+ /-!
+ # Set properties
+diff --git a/Cedar/Thm/Data/String.lean b/Cedar/Thm/Data/String.lean
+index 8d2144d..ae74679 100644
+--- a/Cedar/Thm/Data/String.lean
++++ b/Cedar/Thm/Data/String.lean
+@@ -22,6 +22,7 @@ public import Cedar.Spec.Ext.Util
+ import all Cedar.Spec.Ext.Util
+ import all Init.Data.String.Search
+ import all Init.Data.String.Slice
++import Batteries.Tactic.Init
+ 
+ open Cedar.Spec.Ext
+ 
+diff --git a/Cedar/Thm/PolicySlice.lean b/Cedar/Thm/PolicySlice.lean
+index dbc0028..c504099 100644
+--- a/Cedar/Thm/PolicySlice.lean
++++ b/Cedar/Thm/PolicySlice.lean
+@@ -21,6 +21,7 @@ public import Cedar.Thm.Authorization.Authorizer
+ public import Cedar.Thm.Authorization.PolicySlice
+ import all Cedar.Spec.Authorizer
+ import all Cedar.Spec.Policy
++import Batteries.Tactic.Init
+ 
+ public section
+ 

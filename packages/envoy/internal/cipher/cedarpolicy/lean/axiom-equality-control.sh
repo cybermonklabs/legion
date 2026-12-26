@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Build the pinned cedar-spec twice and compare what its lemmas say and what they rest on.
+# Show that upstream.patch changes no statement, no definition and no assumption of cedar-spec.
 #
-#   unpatched  the pinned revision as it is, on 4.36.0, the toolchain cedar-spec itself pins
-#   patched    the pinned revision with upstream.patch, on 4.37.0, Perennial's toolchain
+# A hash of a term compares only within one toolchain, so the comparison has two steps:
+#   original  the pinned revision as it is, on cedar-spec's own toolchain and batteries
+#   patched   the same, with upstream.patch: isolates the patch. Every constant is compared.
+#   project   patched, on this project's toolchain and batteries: isolates the move. The printed
+#             statement and the axioms of each theorem below are compared with `original`.
 #
-# Exit 0: the only differences are the lines of axiom-equality-expected.txt.
-# Exit 1: another difference. Exit 2: unknown, because a side did not build, a readout is
-# incomplete, or a control did not fire.
+# Exit 0: the only differences are the recorded ones. Exit 1: another difference.
+# Exit 2: unknown, because a side did not build, a readout is incomplete or a control did not fire.
 #
-# It builds two copies of cedar-spec, so run it on a build Job, with elan on PATH.
+# It builds cedar-spec four times, so run it on a build Job, with elan on PATH.
 set -uo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -16,8 +18,13 @@ work=${1:?usage: axiom-equality-control.sh WORKDIR}
 mkdir -p "$work"
 
 rev=031ba9512ee863f709a3497b19133da7186c64ab
+upstream_toolchain=leanprover/lean4:v4.36.0
+project_toolchain=leanprover/lean4:v4.37.0
+project_batteries=18769424d1fbdc9c879be31a1c59d2f3aa5622b1
 unknown() { echo "UNKNOWN: $*" >&2; exit 2; }
 
+# What CipherProof/Proof/Slice.lean applies, what that rests on, and each patched theorem that has a
+# public name. `original` against `patched` covers the private one.
 theorems=(
   Cedar.Thm.isAuthorized_eq_for_sound_policy_slice
   Cedar.Thm.is_sound_policy_slice_def_equiv
@@ -26,68 +33,108 @@ theorems=(
   Cedar.Thm.satisfiedPolicies_eq_for_sound_policy_slice
   Cedar.Thm.errorPolicies_eq_for_sound_policy_slice
   Cedar.Thm.asEntityUID_of_uid
+  "Int64.ofInt?_some_toInt"
+  Cedar.Data.Set.empty_iff_not_exists
 )
 
-side() { # label toolchain patch(yes|no)
-  local label=$1 toolchain=$2 patch=$3
+project() { # label toolchain batteries-revision-or-empty patch(yes|no)
+  local label=$1 toolchain=$2 batteries=$3 patch=$4
   local p=$work/$label
-  mkdir -p "$p/Readout"
+  mkdir -p "$p"
   printf '%s\n' "$toolchain" >"$p/lean-toolchain"
-  cat >"$p/lakefile.toml" <<TOML
-name = "readout"
-
-[[require]]
-name = "Cedar"
-git = "https://github.com/cedar-policy/cedar-spec"
-rev = "$rev"
-subDir = "cedar-lean"
-
-[[lean_lib]]
-name = "Readout"
-globs = ["Readout.Axioms"]
-TOML
   {
-    printf 'module\n\npublic import Cedar.Thm.PolicySlice\npublic import Cedar.Thm.Authorization.Authorizer\n\n'
-    printf '#check @%s\n' "${theorems[@]}"
-    printf '#print axioms %s\n' "${theorems[@]}"
-  } >"$p/Readout/Axioms.lean"
+    printf 'name = "readout"\n'
+    if [[ -n $batteries ]]; then
+      printf '\n[[require]]\nname = "batteries"\ngit = "https://github.com/leanprover-community/batteries"\nrev = "%s"\n' "$batteries"
+    fi
+    printf '\n[[require]]\nname = "Cedar"\ngit = "https://github.com/cedar-policy/cedar-spec"\nrev = "%s"\nsubDir = "cedar-lean"\n' "$rev"
+  } >"$p/lakefile.toml"
   (cd "$p" && lake update) >"$work/$label-update.log" 2>&1 || unknown "$label: lake update failed"
   if [[ $patch == yes ]]; then
     bash "$here/apply-upstream-patch.sh" "$p/.lake/packages/Cedar/cedar-lean" \
       >"$work/$label-patch.log" 2>&1 || unknown "$label: the patch did not apply"
   fi
-  (cd "$p" && lake build Readout.Axioms) >"$work/$label-build.log" 2>&1 || unknown "$label: build failed"
-  # A statement spans lines, so keep everything from the first readout line to the end.
-  sed -n '/Readout\/Axioms\.lean:/,$p' "$work/$label-build.log" |
-    sed -e 's#^info: Readout/Axioms\.lean:[0-9]*:[0-9]*: ##' -e '/^Build completed/d' >"$work/$label.txt"
-  local n
-  n=$(grep -c 'depends on axioms' "$work/$label.txt")
-  [[ $n == "${#theorems[@]}" ]] || unknown "$label: $n axiom readouts, want ${#theorems[@]}"
-  # The last line of a statement: absent when the readout is truncated.
-  grep -qF 'isAuthorized req entities slice = Cedar.Spec.isAuthorized req entities policies' "$work/$label.txt" ||
-    unknown "$label: the readout does not hold whole statements"
+  (cd "$p" && lake build Cedar.Thm.PolicySlice) >"$work/$label-build.log" 2>&1 || unknown "$label: build failed"
 }
 
-side unpatched leanprover/lean4:v4.36.0 no
-side patched leanprover/lean4:v4.37.0 yes
+constants() { # label import: every constant of cedar-spec that the import reaches
+  local label=$1 import=$2
+  sed "s/^import Cedar\.Thm\.PolicySlice$/import $import/" "$here/EnvReadout.lean" >"$work/$label/EnvReadout.lean"
+  (cd "$work/$label" && READOUT_FILE="$work/$label-$import.constants" lake env lean -s 1048576 EnvReadout.lean) \
+    >"$work/$label-$import.log" 2>&1 || unknown "$label: the constants of $import were not read"
+  [[ -s $work/$label-$import.constants ]] || unknown "$label: $import declares no constant"
+  if grep -q 'unresolved' "$work/$label-$import.constants"; then unknown "$label: a constant did not resolve"; fi
+}
 
-cat >>"$work/patched/Readout/Axioms.lean" <<'LEAN'
+statements() { # label
+  local label=$1 n
+  {
+    printf 'import Cedar.Thm.PolicySlice\n\n'
+    printf '#check @%s\n' "${theorems[@]}"
+    printf '#print axioms %s\n' "${theorems[@]}"
+  } >"$work/$label/Statements.lean"
+  (cd "$work/$label" && lake env lean Statements.lean) >"$work/$label.statements" 2>&1 ||
+    unknown "$label: the statements were not read"
+  n=$(grep -cE "depends on axioms|does not depend on any axioms" "$work/$label.statements")
+  [[ $n == "${#theorems[@]}" ]] || unknown "$label: $n axiom readouts, want ${#theorems[@]}"
+  # The last line of a statement: absent when the readout is truncated.
+  grep -qF 'isAuthorized req entities slice = Cedar.Spec.isAuthorized req entities policies' \
+    "$work/$label.statements" || unknown "$label: the readout does not hold whole statements"
+}
 
-axiom plantedControl : True
-theorem plantedUser : True := plantedControl
-#print axioms plantedUser
-LEAN
-(cd "$work/patched" && lake build Readout.Axioms) >"$work/planted.log" 2>&1
-# The module system renames a theorem that is not public, so match the readout's tail.
-grep -qF "plantedUser' depends on axioms: [plantedControl]" "$work/planted.log" ||
-  unknown "the readout did not show a planted axiom"
+differences() { # left right out
+  diff "$1" "$2" >"$3.diff"
+  [[ $? -le 1 ]] || unknown "diff failed"
+  sed -n '/^[<>]/p' "$3.diff" >"$3"
+}
 
-diff "$work/unpatched.txt" "$work/patched.txt" >"$work/compare.diff"
-[[ $? -le 1 ]] || unknown "diff failed"
-grep '^[<>]' "$work/compare.diff" >"$work/differences.txt"
+project original "$upstream_toolchain" "" no
+project patched "$upstream_toolchain" "" yes
+project project "$project_toolchain" "$project_batteries" yes
+
+for label in original patched; do constants "$label" Cedar.Thm.PolicySlice; done
+for label in original project; do statements "$label"; done
+
+# Three faults, one of each kind, in a copy of `patched`. The readout must show all three.
+cp -a "$work/patched" "$work/faulty"
+python3 - "$work/faulty/.lake/packages/Cedar/cedar-lean/Cedar" <<'PY' || unknown "a control was not planted"
+import sys
+root = sys.argv[1]
+def edit(path, old, new):
+    text = open(f"{root}/{path}").read()
+    assert text.count(old) == 1, (path, old, text.count(old))
+    open(f"{root}/{path}", "w").write(text.replace(old, new, 1))
+edit("Spec/Authorizer.lean",
+     "(evaluate policy.toExpr req entities) = .ok true", "(evaluate policy.toExpr req entities) ≠ .ok false")
+edit("Data/Int64.lean",
+     "(h : ofInt? n = some i) : i.toInt = n := by\n",
+     "(h : ofInt? n = some i) (_planted : True) : i.toInt = n := by\n")
+edit("Data/Int64.lean",
+     "public theorem toInt_nonneg_of_ge_zero {v : Int64} (h : v ≥ 0) : v.toInt ≥ 0 := by\n",
+     "axiom plantedAxiom : True\n\n"
+     "public theorem toInt_nonneg_of_ge_zero {v : Int64} (h : v ≥ 0) : v.toInt ≥ 0 := by\n"
+     "  have _planted := plantedAxiom\n")
+PY
+(cd "$work/faulty" && lake build Cedar.Spec) >"$work/faulty-build.log" 2>&1 || unknown "faulty: build failed"
+for label in patched faulty; do constants "$label" Cedar.Spec; done
+differences "$work/patched-Cedar.Spec.constants" "$work/faulty-Cedar.Spec.constants" "$work/faulty.differences"
+grep -q '^> def Cedar.Spec.satisfied ' "$work/faulty.differences" || unknown "a changed definition did not show"
+grep -q '^> theorem Int64.ofInt?_some_toInt ' "$work/faulty.differences" || unknown "a changed statement did not show"
+grep -q '^> theorem Int64.toInt_nonneg_of_ge_zero .*plantedAxiom' "$work/faulty.differences" ||
+  unknown "a new assumption did not show"
+
+differences "$work/original-Cedar.Thm.PolicySlice.constants" "$work/patched-Cedar.Thm.PolicySlice.constants" "$work/patch.differences"
+differences "$work/original.statements" "$work/project.statements" "$work/move.differences"
+{
+  echo "# the patch, on one toolchain: every constant"
+  cat "$work/patch.differences"
+  echo "# the move to this project's toolchain and batteries: the statements"
+  cat "$work/move.differences"
+} >"$work/differences.txt"
+printf 'compared %s constants and %s theorems\n' \
+  "$(wc -l <"$work/original-Cedar.Thm.PolicySlice.constants")" "${#theorems[@]}"
 if diff "$here/axiom-equality-expected.txt" "$work/differences.txt"; then
-  echo "statements and axioms agree, but for the recorded difference:"
-  cat "$work/differences.txt"
+  echo "the only differences are the recorded ones"
   exit 0
 fi
 echo "a difference that axiom-equality-expected.txt does not record" >&2
