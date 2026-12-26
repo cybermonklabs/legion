@@ -2496,7 +2496,8 @@ Without that key it refuses every claim whose recorded process is a pod, and doe
 The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes/one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
 The instance lock of `legion start` is still a file on each machine, claim records are written by whichever daemon wrote last, and an issue pod, which outlives its daemon, is outside the hold and still the operator's to stop (step 1), so the order matters:
 
-1. Stop the Kubernetes daemon.
+1. If a release is still active, let the Kubernetes daemon finish it before you stop the daemon.
+   Stop the Kubernetes daemon.
    Its Sandboxes can outlive it.
    Before deleting a Sandbox, copy any work you need from its pod, including work in task copies.
    See
@@ -2551,9 +2552,9 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
    Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
 
-`legion project release` does not serve this move. It releases a project's pods for a move between
-Kubernetes clusters, and no test boots a daemon of the tmux runtime after a release, so take step 1
-by hand as it says
+`legion project release` releases a project's pods for a move between Kubernetes clusters, not for a move onto tmux.
+A tmux daemon cannot finish an active release and keeps starts held until a pod-runtime daemon with the workflow finishes it.
+Delete the Sandboxes as described in step 1
 ([Releasing a project's pods](kubernetes/releasing-a-projects-pods.md#releasing-a-projects-pods)).
 
 ## Rotating broker-held App keys

@@ -53,7 +53,8 @@ func TestProjectReleasePostAnswersTheEpisodeWhoseCommitWasUnknown(t *testing.T) 
 	faulted, fault := faultedStoreOf(t, st)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	mark := &projectRelease{}
-	releaser := testReleaser(t.Context(), mark, faulted, sup, &releasePods{})
+	pods := &releasePods{}
+	releaser := testReleaser(t.Context(), mark, faulted, sup, pods)
 	handler := api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: testOperatorToken, Controller: st, Trees: st, Releaser: rt, Pool: st.Pool(), Record: record.NewStore(),
@@ -68,19 +69,44 @@ func TestProjectReleasePostAnswersTheEpisodeWhoseCommitWasUnknown(t *testing.T) 
 		handler.ServeHTTP(answer, req)
 		return answer
 	}
+	finished := func(id int64) bool {
+		episode, found, err := st.ReadProjectRelease(t.Context(), "legion")
+		return err == nil && found && episode.ID == id && !episode.FinishedAt.IsZero()
+	}
+	inventoryReads := func() int {
+		pods.mu.Lock()
+		defer pods.mu.Unlock()
+		return pods.storeLists
+	}
+
+	first := post("1m")
+	var previous api.ProjectReleaseResponse
+	if err := json.Unmarshal(first.Body.Bytes(), &previous); first.Code != http.StatusAccepted || err != nil || previous.ID == 0 {
+		t.Fatalf("initial POST = %d %s (decode error %v), want an accepted episode", first.Code, first.Body, err)
+	}
+	testwait.Eventually(t, "the initial episode to finish", func() bool { return finished(previous.ID) })
+	runner := &outbox{pool: st.Pool(), project: "legion", dispatchProject: "LEGION", release: mark,
+		records: record.NewStore(), log: quietLogger(), runs: func(record.OutboxLane) bool { return false }}
+	if err := runner.reconcileRelease(t.Context(), &record.ReleaseCompleted{Project: "legion", Episode: previous.ID}); err != nil {
+		t.Fatalf("reconcile the initial episode's completion: %v", err)
+	}
+	before := inventoryReads()
+	if mark.held() || before == 0 {
+		t.Fatalf("initial episode %d: hold=%t, inventory reads=%d; want a finished run with its hold cleared", previous.ID, mark.held(), before)
+	}
 
 	cut := fault.Cut("insert into project_releases", testdb.CutAfterCommitRefusing)
-	first := post("15s")
+	lost := post("15s")
 	testdb.Met(t, cut)
-	if first.Code != http.StatusInternalServerError || !strings.Contains(first.Body.String(), pg.ErrCommitOutcomeUnknown.Error()) {
-		t.Fatalf("first POST = %d %s, want an unknown commit outcome", first.Code, first.Body)
+	if lost.Code != http.StatusInternalServerError || !strings.Contains(lost.Body.String(), pg.ErrCommitOutcomeUnknown.Error()) {
+		t.Fatalf("POST for the second episode = %d %s, want an unknown commit outcome", lost.Code, lost.Body)
 	}
 	if !mark.held() {
 		t.Error("the uncertain commit cleared the start hold")
 	}
 	active, found, err := st.ReadProjectRelease(t.Context(), "legion")
-	if err != nil || !found || !active.Runs() {
-		t.Fatalf("stored release = %+v, %t, %v; want the committed active episode", active, found, err)
+	if err != nil || !found || !active.Runs() || active.ID <= previous.ID {
+		t.Fatalf("stored release = %+v, %t, %v; want a committed active episode after %d", active, found, err, previous.ID)
 	}
 	fault.Refuse(false)
 	repeat := post("10m")
@@ -91,8 +117,12 @@ func TestProjectReleasePostAnswersTheEpisodeWhoseCommitWasUnknown(t *testing.T) 
 	if err := json.Unmarshal(repeat.Body.Bytes(), &view); err != nil || view.ID != active.ID || !view.BoundAt.Equal(active.BoundAt) {
 		t.Fatalf("retry POST = %+v, %v; want episode %d with its original bound %s", view, err, active.ID, active.BoundAt)
 	}
-	testwait.Eventually(t, "the same episode to finish without a reboot", func() bool {
-		done, found, err := st.ReadProjectRelease(t.Context(), "legion")
-		return err == nil && found && done.ID == active.ID && !done.FinishedAt.IsZero()
-	})
+	if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll, func() bool {
+		return inventoryReads() > before && finished(active.ID)
+	}) {
+		t.Fatalf("retry POST answered 200 for episode %d, but it did not run to completion; pod inventory reads before retry=%d, after=%d",
+			active.ID, before, inventoryReads())
+	}
+	t.Logf("retry POST answered 200 for episode %d and it ran to completion; pod inventory reads before retry=%d, after=%d",
+		active.ID, before, inventoryReads())
 }

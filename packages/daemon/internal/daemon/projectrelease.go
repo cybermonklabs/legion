@@ -196,6 +196,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	defer r.mark.publishMu.Unlock()
 	newMark := r.mark.mark()
 	if newMark {
+		r.run = nil
 		if err := r.mark.awaitSweep(ctx); err != nil {
 			r.mark.unmark()
 			return api.ProjectReleaseResponse{}, false, err
