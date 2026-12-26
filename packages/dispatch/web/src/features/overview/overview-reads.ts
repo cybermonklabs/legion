@@ -12,17 +12,23 @@ import type { OverviewRead } from "./overview-shape";
  * checkpoint reads again rather than serving the cached answer.
  */
 export function overviewQuery(params: URLSearchParams) {
-  const project = params.get("project") ?? undefined;
+  const project = params.get("project") ?? "";
   const since = params.get("since") ?? undefined;
   const to = params.get("to") ?? undefined;
   return {
+    // The route reads one project, so the page waits for one rather than asking for none.
+    enabled: project !== "",
     queryFn: ({ signal }: { signal: AbortSignal }): Promise<OverviewRead> =>
-      api.getActivityOverview({ project, since, to }, signal) as Promise<OverviewRead>,
-    queryKey: ["activity-overview", project ?? "", since ?? "", to ?? ""] as const,
+      api.getActivityOverview(
+        { project, ...(since === undefined ? {} : { since }), ...(to === undefined ? {} : { to }) },
+        signal
+      ) as Promise<OverviewRead>,
+    queryKey: ["activity-overview", project, since ?? "", to ?? ""] as const,
     retry: false,
   };
 }
 
 export function useOverviewRead() {
-  return useQuery(overviewQuery(useAddressParams()));
+  const params = useAddressParams();
+  return { ...useQuery(overviewQuery(params)), project: params.get("project") ?? "" };
 }

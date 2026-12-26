@@ -2455,15 +2455,14 @@ export class DispatchApiClient {
   }
 
   /**
-   * The Overview of one project at one cut. `project`, `since` and `to` are the page's address;
-   * the route reads them from the query, and its OpenAPI row declares only `session`, so the
-   * document checks the answer's shape but not these three.
+   * The Overview of one project at one cut. `project`, `since` and `to` are the page's address,
+   * and the route's own row declares them, so generation checks them with the answer's shape.
    */
   getActivityOverview(
-    query: { project?: string; since?: string; to?: string },
+    query: QueryParams<Op<"/api/v2/overview", "get">>,
     signal?: AbortSignal
   ) {
-    return this.get("/api/v2/overview", {}, query as never, { signal });
+    return this.get("/api/v2/overview", {}, query, { signal });
   }
 }
 

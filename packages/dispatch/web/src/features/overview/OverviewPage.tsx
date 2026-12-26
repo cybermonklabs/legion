@@ -455,7 +455,15 @@ export function OverviewView({ onMore, read }: { onMore: () => void; read: Overv
 
 export function OverviewPage(): ReactNode {
   useDocumentTitle("Overview · Dispatch");
-  const { data, error, isError, isPending, refetch } = useOverviewRead();
+  const { data, error, isError, isPending, project, refetch } = useOverviewRead();
+  if (project === "") {
+    return (
+      <EmptyState
+        label="Overview needs a project"
+        message="Name a project in the address to see its Overview, as ?project=KEY."
+      />
+    );
+  }
   if (isPending) return <LoadingSkeleton label="Loading the Overview" />;
   if (isError || data === undefined) {
     return (
