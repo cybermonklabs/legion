@@ -468,6 +468,7 @@ type Issue struct {
 	Assignments           []AssignmentView               `json:"assignments,omitempty"`
 	PodHold               *PodHoldView                   `json:"podHold,omitempty"`
 	CloseWait             *CloseWaitView                 `json:"closeWait,omitempty"`
+	Goal                  *GoalView                      `json:"goal,omitempty"`
 	BranchRefused         *BranchRefusedView             `json:"branchRefused,omitempty"`
 	ClaimLeft             *ClaimLeftView                 `json:"claimLeft,omitempty"`
 	CompletionPhase       phase.Phase                    `json:"completionPhase,omitempty"`
@@ -553,6 +554,11 @@ func PodHoldViewOf(hold store.PodHold) *PodHoldView {
 		chars++
 	}
 	return &PodHoldView{Reason: hold.Reason, FirstAt: hold.FirstAt, At: hold.At, Detail: detail}
+}
+
+type GoalView struct {
+	OpenedAt    time.Time `json:"openedAt"`
+	NextCheckAt time.Time `json:"nextCheckAt"`
 }
 
 type CloseWaitView struct {

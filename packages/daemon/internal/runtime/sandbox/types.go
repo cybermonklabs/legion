@@ -155,6 +155,7 @@ type Options struct {
 	CaptureSessionEvidence                   bool
 	Agent                                    []string
 	Setup                                    []string
+	Plugins                                  *runtime.PluginInstall
 	TestPostgres                             bool
 	TestPostgresDisk                         *resource.Quantity
 	MemoryGuard                              *shimwire.LauncherMemoryGuard

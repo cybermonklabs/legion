@@ -30,39 +30,38 @@ kind_sandbox_install_kind() {
 
 kind_sandbox_create() {
   kind_cluster=$1 kind_context=kind-$1 kind_kubeconfig=$2/kubeconfig kind_node=$1-control-plane
+  local host_kmsg mounts=
   if [ -n "${3:-}" ]; then
+    mounts+="
+      - hostPath: $3
+        containerPath: /var/local-path-provisioner"
+  fi
+  host_kmsg=$(docker run --rm --cpus 0.1 --memory 64m --userns=host -v /dev:/hostdev:ro "$kind_busybox" \
+    sh -c 'if [ -e /hostdev/kmsg ]; then echo present; else echo absent; fi') ||
+    fail "a container could not read the Docker host's /dev"
+  case $host_kmsg in
+    present) ;;
+    absent)
+      mounts+="
+      - hostPath: /dev/null
+        containerPath: /dev/kmsg"
+      note "the Docker host has no /dev/kmsg, so the node reads /dev/null there, and its kubelet reads no out-of-memory message from the kernel"
+      ;;
+    *) fail "a container that reads the Docker host's /dev printed '$host_kmsg', not present or absent" ;;
+  esac
+  if [ -n "$mounts" ]; then
     cat >"$2/kind-config.yaml" <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane
-    extraMounts:
-      - hostPath: $3
-        containerPath: /var/local-path-provisioner
+    extraMounts:$mounts
 EOF
   fi
-  local kmsg=
-  if [ ! -e /dev/kmsg ]; then
-    kind_sandbox_kmsg &
-    kmsg=$!
-  fi
-  "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${3:+--config "$2/kind-config.yaml"}
-  if [ -n "$kmsg" ]; then
-    wait "$kmsg" || fail "the host has no /dev/kmsg, and none could be made in $kind_node for its kubelet"
-    note "the host has no /dev/kmsg, so the node's kubelet reads one made in $kind_node"
-  fi
+  "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${mounts:+--config "$2/kind-config.yaml"}
   kind_k create namespace legion
   kind_k get storageclass standard -o name
   note "kind $("$kind_bin" version), node $(kind_k get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.allocatable.cpu} cpu {.status.allocatable.memory} memory')${3:+, local-path volumes in $3}"
-}
-
-kind_sandbox_kmsg() {
-  local _
-  for _ in $(seq 1 600); do
-    docker exec "$kind_node" sh -c '[ -e /dev/kmsg ] || mknod -m 600 /dev/kmsg c 1 11' >/dev/null 2>&1 && return 0
-    sleep 0.5
-  done
-  return 1
 }
 
 kind_sandbox_host_ip() {
