@@ -749,3 +749,72 @@ test("a card with no Rewrite draws its question once and never moves", async ({ 
     await alice.close();
   }
 });
+
+// A temporary read for INFRA-9221, on a scratch branch only: the refused decision-block row again,
+// reading the place's inline style on every frame beside the two heights, so an ease that never
+// started can be told from one that started late or towards the wrong number. It asserts nothing.
+interface StyleSample {
+  readonly drawing: number | null;
+  readonly original: boolean;
+  readonly place: number | null;
+  readonly style: string;
+  readonly t: number;
+  readonly wording: string | null;
+}
+
+declare global {
+  interface Window {
+    __styleSamples?: StyleSample[];
+  }
+}
+
+test("INFRA-9221 probe: the refused row's inline style, frame by frame", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await setModelRules([
+    rewriteRule(await relabelled(seeded.askId), { chunkMs: 50, delayMs: 1_000 }),
+  ]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const opened = await openPlace(page, "document page", seeded);
+    await placeBeforePress(page, opened, "document page");
+    await page.evaluate((frameSelector) => {
+      const samples: StyleSample[] = [];
+      window.__styleSamples = samples;
+      const tenths = (value: number) => Math.round(value * 10) / 10;
+      const read = (t: number) => {
+        const frame = document.querySelector(frameSelector);
+        const slot = frame?.querySelector("[data-dispatch-ask-question] [data-ask-question]");
+        const original = frame?.hasAttribute("data-ask-original") ?? false;
+        const shown = original ? slot : frame?.querySelector(":scope > [data-proof-block-content]");
+        const drawing = original ? shown?.firstElementChild : shown;
+        samples.push({
+          drawing: drawing == null ? null : tenths(drawing.getBoundingClientRect().height),
+          original,
+          place: shown == null ? null : tenths(shown.getBoundingClientRect().height),
+          style: (slot as HTMLElement | null)?.getAttribute("style") ?? "",
+          t,
+          wording: slot?.getAttribute("data-ask-wording") ?? null,
+        });
+        requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+    }, opened.frameSelector);
+    await pressRewrite(page, seeded.askId);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
+    await page.waitForTimeout(4_000);
+    const samples = await page.evaluate(() => window.__styleSamples ?? []);
+    expect(samples.length, "the probe read frames").toBeGreaterThan(100);
+    const drafted = samples.some((sample) => sample.original);
+    const swapped = samples.some((sample) => sample.wording === "saved");
+    // No swap is computed here; every frame is reported and the swap is found offline. These two
+    // flags only name what the recording holds, so a dump with neither is not read as a clean one.
+    test.info().annotations.push({
+      description: JSON.stringify({ drafted, frames: samples, swapped }),
+      type: "the refused row's frames, whole",
+    });
+  } finally {
+    await alice.close();
+  }
+});
