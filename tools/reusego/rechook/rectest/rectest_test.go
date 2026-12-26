@@ -216,6 +216,26 @@ func TestAFuzzTargetHoldsTheSeedsItRuns(t *testing.T) {
 	compare(t, held, map[string][]int{"FuzzRecorded": {8, 9}})
 }
 
+// A helper of another package registers the subtests of tests of many packages, as the contract
+// helpers of this repository do, so a subtest's line names the package of the test around it and
+// not the package of the file the call to Run is written in.
+func TestASubtestNamesThePackageOfTheTestAroundIt(t *testing.T) {
+	named := map[string]string{}
+	for _, held := range child(t, "^TestRecordedFromAHelper$", true) {
+		if held.Kind == "test" {
+			named[strings.Join(held.Parts, "/")] = held.Package
+		}
+	}
+	for name, want := range map[string]string{
+		"TestRecordedFromAHelper":        "example.com/rectest",
+		"TestRecordedFromAHelper/helped": "example.com/rectest",
+	} {
+		if named[name] != want {
+			t.Errorf("%s belongs to %q, and the test belongs to %q", name, named[name], want)
+		}
+	}
+}
+
 func compare(t *testing.T, held, want map[string][]int) {
 	t.Helper()
 	for name, ids := range want {

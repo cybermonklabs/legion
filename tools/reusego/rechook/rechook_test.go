@@ -417,6 +417,25 @@ func TestAnUnattributedLineHoldsWhatTheOneBeforeItDidNot(t *testing.T) {
 	}
 }
 
+// A mark that no record holds counts for every test of the file, so one made while a test runs is
+// written there and then. With t.Parallel the test that ends last can be any of them, nothing of
+// this package runs as the process ends, and a line that waits for the next test to end can
+// therefore wait for a test that never comes.
+func TestAMarkOutsideEveryRecordIsWrittenWhileTheTestRuns(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 8)
+
+	done := Enter(p, "TestRunning", pass)
+	pprof.Do(context.Background(), pprof.Labels("k", "v"), func(context.Context) { p.F(1) })
+	if got := ids(t, read(), "unattributed"); !slices.Equal(got, []int{p.base + 1}) {
+		t.Fatalf("the file holds %v while the test still runs, and %d was marked where no record was held", got, p.base+1)
+	}
+	done()
+	if got := ids(t, read(), "unattributed"); !slices.Equal(got, []int{p.base + 1}) {
+		t.Fatalf("the file holds %v once the test has ended, and such a mark is written once", got)
+	}
+}
+
 func TestAnIndexOutsideThePackageMarksNothing(t *testing.T) {
 	read := recordInto(t)
 	p := table(t, 4)
