@@ -22,6 +22,26 @@ const (
 
 const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
 
+const TaskGitHubReadinessChangedEvent = "workflow.task.github_readiness.changed"
+
+const (
+	GitHubReadinessYes     = "YES"
+	GitHubReadinessNo      = "NO"
+	GitHubReadinessStale   = "STALE"
+	GitHubReadinessUnknown = "UNKNOWN"
+)
+
+type GitHubReadiness struct {
+	Head  string `json:"head"`
+	State string `json:"state" enum:"YES,NO,STALE,UNKNOWN"`
+}
+
+type TaskGitHubReadinessWake struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Head       string `json:"head"`
+}
+
 const CheckoutMismatch = "checkout_mismatch"
 
 type Facts struct {

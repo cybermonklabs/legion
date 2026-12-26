@@ -863,7 +863,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
 	switch event.Type {
-	case "workflow.task.changed", "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
+	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
 	case "issue.updated":
 		payload, err := taskLifecyclePayloadOf(event)

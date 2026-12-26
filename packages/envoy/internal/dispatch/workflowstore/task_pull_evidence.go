@@ -189,13 +189,39 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	defer rows.Close()
 	for rows.Next() {
 		var p TaskPull
+		var readiness *taskPullWindowReadiness
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts); err != nil {
+			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts, &readiness); err != nil {
 			return err
 		}
+		p.GitHubReadiness = readiness.forPull(p)
 		w.PullRequests = append(w.PullRequests, p)
 	}
 	return rows.Err()
+}
+
+type taskPullWindowReadiness struct {
+	Head         string `json:"head"`
+	BaseRef      string `json:"base_ref"`
+	Review       string `json:"review"`
+	Conflict     string `json:"conflict"`
+	NonCandidate bool   `json:"non_candidate"`
+}
+
+func (o *taskPullWindowReadiness) forPull(p TaskPull) *report.GitHubReadiness {
+	if o == nil {
+		return nil
+	}
+	fact := &report.GitHubReadiness{Head: o.Head, State: report.GitHubReadinessUnknown}
+	switch {
+	case o.Head != p.Head || o.BaseRef != p.Base:
+		fact.State = report.GitHubReadinessStale
+	case o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" || o.Conflict == "CONFLICTING":
+		fact.State = report.GitHubReadinessNo
+	case !o.NonCandidate && o.Conflict == "MERGEABLE" && (o.Review == "APPROVED" || o.Review == "NONE"):
+		fact.State = report.GitHubReadinessYes
+	}
+	return fact
 }
 
 const taskPullEvidenceQuery = `
@@ -231,13 +257,17 @@ const taskPullEvidenceQuery = `
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
-	               and not c.joined_withdrawn and c.landed_sha = h.merge_commit_sha)
+	               and not c.joined_withdrawn and c.landed_sha = h.merge_commit_sha),
+	       case when r.default_branch = h.base_ref and w.github_readiness->>'base' is distinct from r.base_sha
+	            then w.github_readiness || '{"conflict":"UNKNOWN"}'::jsonb
+	            else w.github_readiness end
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
 	) h` + taskPullRepositoryJoins + `
 	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
+	left join pull_request_window_facts w on w.repo = lower(h.repo) and w.number = h.number
 	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
 	order by h.repo, h.number`
 
