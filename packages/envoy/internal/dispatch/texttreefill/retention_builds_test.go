@@ -108,6 +108,7 @@ var beforeTextTreePartitioning = storetest.Built{
 		if err != nil {
 			return err
 		}
+		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
 		return database.MigrateThrough(ctx, before)
 	},
@@ -118,6 +119,7 @@ func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *tes
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.OpenBuilt(t, beforeTextTreePartitioning)
+	storetest.WithTestDeadline(t, database)
 	for _, version := range []int{8, 9} {
 		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree) values (sha256('legacy/%d'), 0, %d, '\x7b7d')`, version, version),
 			fmt.Sprintf(`insert into text_tree_rebuild (version, through, done) values (%d, now(), true)`, version))

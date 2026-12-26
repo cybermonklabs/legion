@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A shim that reconnects after a daemon restart, to an agent whose turn is over, no longer makes
+    the daemon report the move to launching as outside the states its row names, at Error under
+    `supervise: an event failed`, when that turn's end runs the stale-plugin relaunch held for it.
+    The row "the shim reconnected mid-turn" ends the turn as "the turn ended" does, but named only
+    idle and working, so the relaunch's move to launching, or a failed relaunch's move to failed,
+    was reported that way. Both rows now name the same states. The relaunch itself ran before and
+    runs now, and a relaunch that fails still reports its own error.
+time: 2026-12-24T11:59:20Z
+custom:
+    Issue: INFRA-9191

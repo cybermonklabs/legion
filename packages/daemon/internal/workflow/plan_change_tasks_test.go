@@ -53,8 +53,8 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 		stops[0].Claim != agentClaim(t, root.Key, "impl-a") || stops[0].Reason != stopsBy {
 		t.Fatalf("the step stops of %s = %+v, want the one of a's agent impl-a, naming why", root.Key, stops)
 	}
-	if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
-		t.Fatalf("the stop wrote the suspends %+v, want none: the stopped agent keeps its session", suspends)
+	if ends := superviseRowsOf(t, pool, root.Key, "end_session"); len(ends) != 0 {
+		t.Fatalf("the stop wrote the session ends %+v, want none: the stopped agent keeps its session", ends)
 	}
 	var ends []record.StepRecord
 	for _, write := range stepWrites(t, pool, root.Key)[written:] {
