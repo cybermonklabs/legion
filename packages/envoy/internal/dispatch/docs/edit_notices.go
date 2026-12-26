@@ -73,8 +73,9 @@ func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID st
 
 const EditNoticesChannel = "dispatch_edit_notices"
 
+const EditNoticesLease = "edit-notices"
+
 const (
-	editNoticeLease     = "edit-notices"
 	editNoticeBatch     = 20
 	editNoticeDiffBytes = 4096
 )
@@ -111,7 +112,7 @@ func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <
 func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Lease:  editNoticeLease,
+		Lease:  EditNoticesLease,
 		Leases: leases,
 		Logger: s.logger,
 		Wake:   wake,

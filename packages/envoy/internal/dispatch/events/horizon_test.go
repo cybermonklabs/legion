@@ -639,12 +639,13 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	before := commitHorizonEvent(ctx, t, database)
+	observation := storetest.NewRunningStatements(pausedObservationStatement)
+	db := &pausedHorizonDB{Pool: storetest.Traced(t, database.Pool, observation, nil)}
 	gate := holdObservationGate(ctx, t, database)
-	db := &pausedHorizonDB{Pool: database.Pool}
 	db.armed.Store(true)
 	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)
-	awaitObservationAtGate(ctx, t, database, "between its two reads")
+	awaitObservationAtGate(t, gate, observation, answered, "between its two reads")
 	writer, _ := openEventWriter(ctx, t, database)
 	open := insertHorizonEvent(ctx, t, writer)
 	committed := commitHorizonEvent(ctx, t, database)
@@ -698,12 +699,13 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	}
 	open := insertHorizonEvent(ctx, t, writer)
 	committed := commitHorizonEvent(ctx, t, database)
+	observation := storetest.NewRunningStatements(pausedXactIDFunction)
+	db := &pausedHorizonDB{Pool: storetest.Traced(t, database.Pool, observation, nil), withinWriters: true}
 	gate := holdObservationGate(ctx, t, database)
-	db := &pausedHorizonDB{Pool: database.Pool, withinWriters: true}
 	db.armed.Store(true)
 	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)
-	awaitObservationAtGate(ctx, t, database, "inside its read of the event writers")
+	awaitObservationAtGate(t, gate, observation, answered, "inside its read of the event writers")
 	gid := fmt.Sprintf("horizon-test-%d", writerXid)
 	if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
@@ -778,23 +780,16 @@ func holdObservationGate(ctx context.Context, t *testing.T, database *store.Stor
 	return gate
 }
 
-func awaitObservationAtGate(ctx context.Context, t *testing.T, database *store.Store, where string) {
+func awaitObservationAtGate(t *testing.T, gate pgx.Tx, observation *storetest.RunningStatements, answered <-chan observationAnswer, where string) {
 	t.Helper()
-	testwait.Until(t, "the observation to reach the gate "+where, func() (bool, bool) {
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_locks
-				where locktype = 'advisory' and not granted
-					and database = (select oid from pg_database where datname = current_database())
-					and classid = 0 and objid = $1 and objsubid = 1)
-		`, pausedObservationLock).Scan(&waiting); err != nil {
-			t.Fatalf("read whether the observation waits on the gate: %v", err)
-		}
-		return waiting, waiting
-	})
+	if _, got, early := storetest.WaitForRunningQueuedBehind(t, gate, observation, answered); early {
+		t.Fatalf("the observation answered %d, %v before it reached the gate %s", got.safe, got.err, where)
+	}
 }
 
 const pausedObservationLock = 4913
+
+const pausedObservationStatement = `select pg_advisory_xact_lock($1)`
 
 const observerXactIDCall = "pg_current_xact_id_if_assigned()"
 
@@ -821,7 +816,7 @@ func (db *pausedHorizonDB) send(ctx context.Context, conn HorizonConn, batch *pg
 		case index == 3 && db.withinWriters:
 			sql = strings.Replace(sql, observerXactIDCall, pausedXactIDFunction+"()", 1)
 		case index == 3:
-			paused.Queue(`select pg_advisory_xact_lock($1)`, pausedObservationLock)
+			paused.Queue(pausedObservationStatement, pausedObservationLock)
 		}
 		paused.Queue(sql, query.Arguments...)
 	}
@@ -1891,8 +1886,9 @@ func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *test
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
+	observation := storetest.NewRunningStatements(pausedObservationStatement)
+	db := &pausedHorizonDB{Pool: storetest.Traced(t, database.Pool, observation, nil)}
 	gate := holdObservationGate(ctx, t, database)
-	db := &pausedHorizonDB{Pool: database.Pool}
 	db.armed.Store(true)
 	horizon := newHeldHorizon(db)
 	parked := make(chan struct{}, 1)
@@ -1901,7 +1897,7 @@ func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *test
 		_, _, err := horizon.observe(ctx, 0, &ownRuns{})
 		return err
 	})
-	awaitObservationAtGate(ctx, t, database, "between its two reads")
+	awaitObservationAtGate(t, gate, observation, nil, "between its two reads")
 	joined := make(chan observeAnswer, 1)
 	go observeInto(ctx, horizon, 0, joined)
 	testwait.Receive(t, "the other caller to park on the observation at the gate", parked)

@@ -990,7 +990,8 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
+	projectionB := storetest.NewRunningStatements(`from architecture_sources where project_key = $1 order by id for update`)
+	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(storetest.TracedStore(t, database, projectionB), client, events.NewBroker())
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
 	held := make(chan pgx.Tx, 1)
@@ -1022,11 +1023,14 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 		if locks.Load() >= 2 {
 			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
 		}
-		waiters, err := storetest.LockWaiters(ctx, holder)
+		pid, queued, err := storetest.RunningQueuedBehind(ctx, holder, projectionB)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return fmt.Sprintf("%d backends queued behind A's lock", waiters), waiters >= 1
+		if queued {
+			return fmt.Sprintf("B's projection's backend %d queued behind A's lock", pid), true
+		}
+		return fmt.Sprintf("B's projection runs its lock of the source rows on backends %v, none queued behind A's lock", projectionB.Backends()), false
 	})
 	t.Logf("as A held the lock of the source rows: %s", met)
 	letGo()

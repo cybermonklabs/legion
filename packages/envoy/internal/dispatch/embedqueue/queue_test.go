@@ -805,6 +805,8 @@ func TestClaimRenewalExtendsNextAttemptAtPastClaimWindow(t *testing.T) {
 	}
 }
 
+const reservationUpdate = "update embeddings_rate_limit"
+
 // TestReserveTokensSharesItsBudgetAcrossConnections proves the cross-process design:
 // embeddings_rate_limit (migration 0078) is one row in the shared database, not in-process
 // memory, so two distinct Deps values - standing in for the pollers of two envoy-dispatch
@@ -843,12 +845,16 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	// reserved before the clock moves is what tells it from one that waits.
 	fake := newQueueClock(t, database)
 	start := fake.Now()
+	reservation := storetest.NewRunningStatements(reservationUpdate)
+	reserving := storetest.TracedStore(t, database, reservation)
 	reserved := make(chan struct{})
 	go func() {
 		defer close(reserved)
-		reserveTokens(ctx, Deps{Store: database, Clock: fake}, 2, ceiling, nil)
+		reserveTokens(ctx, Deps{Store: reserving, Clock: fake}, 2, ceiling, nil)
 	}()
-	storetest.WaitForLockWaiters(t, seed, 1)
+	if _, _, early := storetest.WaitForRunningQueuedBehind(t, seed, reservation, reserved); early {
+		t.Fatal("the reservation returned before it queued behind the seeded deficit's lock")
+	}
 	var seeded time.Time
 	if err := seed.QueryRow(ctx, `update embeddings_rate_limit set last_refill_at = clock_timestamp() returning last_refill_at`).Scan(&seeded); err != nil {
 		t.Fatalf("stamp the deficit's refill time: %v", err)
@@ -2031,8 +2037,9 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	fake := newQueueClock(t, database)
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
+	claims := storetest.NewRunningStatements("claimed as (")
 	stop := loop.start(t, ctx, Deps{
-		Store:          database,
+		Store:          storetest.TracedStore(t, database, claims),
 		Embedder:       newSyncEmbedder(configuredIdentity),
 		coverageParked: closeOnceSettled(parked),
 	})
@@ -2056,7 +2063,7 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 		t.Fatalf("the scan loop rests after the test's signal, want the scan the signal earns armed")
 	}
 	loop.fire(wait)
-	storetest.WaitForLockWaiters(t, hold, 1)
+	storetest.WaitForRunningQueuedBehind[struct{}](t, hold, claims, nil)
 
 	stop()
 	requireNoTimer(t, fake)

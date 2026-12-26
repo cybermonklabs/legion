@@ -248,7 +248,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	waitForRenameBehind(t, database, holder)
 
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
@@ -1541,6 +1541,35 @@ type dispatchOptions struct {
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
+}
+
+func namedApplication(t *testing.T, env map[string]string, databaseURL, application string) map[string]string {
+	t.Helper()
+	named := maps.Clone(env)
+	if named == nil {
+		named = map[string]string{}
+	}
+	if configured, ok := named["DATABASE_URL"]; ok {
+		databaseURL = configured
+	}
+	connection, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal("the test database's connection string does not parse as a URL")
+	}
+	var kept []string
+	for _, pair := range strings.Split(connection.RawQuery, "&") {
+		if pair == "" {
+			continue
+		}
+		key, _, _ := strings.Cut(pair, "=")
+		if name, err := url.PathUnescape(strings.Trim(key, " ")); err == nil && strings.EqualFold(name, "application_name") {
+			continue
+		}
+		kept = append(kept, pair)
+	}
+	connection.RawQuery = strings.Join(append(kept, "application_name="+strings.ReplaceAll(url.QueryEscape(application), "+", "%20")), "&")
+	named["DATABASE_URL"] = connection.String()
+	return named
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {

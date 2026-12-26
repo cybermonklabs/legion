@@ -196,6 +196,18 @@ var countsGroups = func() []countsGroup {
 	return groups
 }()
 
+// RecountStatementOf answers the statement the recount and the fill recount the group of kind with
+// (countsGroups), and "" for a kind no group counts, exported so a test can find a session waiting
+// on it in pg_stat_activity (cmd/dispatch/coverage_counts_test.go).
+func RecountStatementOf(kind string) string {
+	for _, group := range countsGroups {
+		if slices.Contains(group.kinds, kind) {
+			return group.statement
+		}
+	}
+	return ""
+}
+
 // staleIssueKeys answers, in key order, up to $2 keys of issues whose key sorts after $1 and whose
 // state row is missing or records other inputs than the issue's own now:
 // search_coverage_issue_inputs over issueSource, the issue's created_at and its embeddings row's id

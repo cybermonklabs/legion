@@ -146,17 +146,23 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 				t.Fatalf("plan the edited comment's references: %v", err)
 			}
 
+			drain := storetest.NewRunningStatements(ownerLockCall)
+			drainStore := storetest.TracedStore(t, database, drain)
 			drained := make(chan drainAnswer, 1)
 			go func() {
-				drained <- drainer.drain(ctx, database, comment, enqueuedAt)
+				drained <- drainer.drain(ctx, drainStore, comment, enqueuedAt)
 			}()
-			answer, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the drain", drained)
+			drainPID, answer, early := storetest.WaitForRunningQueuedBehind(t, editor, drain, drained)
 			if early {
 				t.Fatalf("the drain answered (indexed %v, error %v) without waiting for the comment's owner lock, which the edit holds through its read phase",
 					answer.indexed, answer.err)
 			}
-			if holdingXid != 0 {
-				t.Fatalf("%d backends hold a transaction id while they wait on the owner lock, want none: the drain reads and plans before its first write", holdingXid)
+			holdingXid, err := storetest.HoldsTransactionID(ctx, database, drainPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdingXid {
+				t.Fatalf("the drain's backend %d holds a transaction id while it waits on the owner lock, want none: the drain reads and plans before its first write", drainPID)
 			}
 			var revision int
 			var owedAt *time.Time
@@ -238,3 +244,5 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 		})
 	}
 }
+
+const ownerLockCall = "public.owner_lock("

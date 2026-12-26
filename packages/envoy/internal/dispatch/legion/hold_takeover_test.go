@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/multitracer"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -293,7 +296,10 @@ func TestATakeOverWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinut
 	away := len(rig.logRecords(heldLine))
 	clamped := rig.withholdOf(holder)
 	var back atomic.Bool
-	rig.startOn(func() time.Time {
+	redelivery := storetest.NewRunningStatements(`from legion_settings where project = $1 for share`)
+	lister := storetest.NewRunningStatements(`from legion_settings order by project`)
+	pool := storetest.Traced(t, rig.database.Pool, multitracer.New(redelivery, lister), nil)
+	rig.begin(clocktest.WithNow(rig.clock, func() time.Time {
 		now := rig.clock.Now()
 		if !back.Load() && len(rig.logRecords(heldLine)) == away {
 			if still := due.Add(-clamp); now.After(still) {
@@ -303,20 +309,20 @@ func TestATakeOverWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinut
 		}
 		back.Store(true)
 		return now
-	})
-	var readers, lister int
-	rig.waitFor(10*time.Second, func() bool {
-		if err := rig.database.Pool.QueryRow(t.Context(), `
-			select count(*) filter (where mode = 'RowShareLock'), count(*) filter (where mode = 'AccessShareLock')
-			from pg_locks
-			where relation = 'legion_settings'::regclass and not granted
-				and database = (select oid from pg_database where datname = current_database())
-		`).Scan(&readers, &lister); err != nil {
+	}), func(in *Intake) { in.pool = pool })
+	rig.awaitTakeOver()
+	queued := func(statement *storetest.RunningStatements) bool {
+		_, queued, err := storetest.RunningQueuedBehind(t.Context(), lock, statement)
+		if err != nil {
 			t.Fatalf("read the waits on legion_settings: %v", err)
 		}
-		return readers >= 1 && lister >= 1
+		return queued
+	}
+	rig.waitFor(10*time.Second, func() bool {
+		return queued(redelivery) && queued(lister)
 	}, func() string {
-		return fmt.Sprintf("%d statements wait for legion_settings for share and %d to read it, want the redelivery's and the take-over's settings read", readers, lister)
+		return fmt.Sprintf("the redelivery's read of INFRA's setting for share runs on backends %v and the take-over's settings read on %v, want each queued behind the lock of legion_settings",
+			redelivery.Backends(), lister.Backends())
 	})
 	before := daemon.served()
 	if err := lock.Commit(t.Context()); err != nil {

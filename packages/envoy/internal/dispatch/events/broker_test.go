@@ -846,22 +846,25 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 				t.Fatalf("first append: %v", err)
 			}
 
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the second write: %v", err)
+			}
+			secondPID := tx.Conn().PgConn().PID()
 			written := make(chan error, 1)
 			var second model.Event
 			go func() {
-				tx, err := database.Pool.Begin(ctx)
-				if err != nil {
-					written <- err
-					return
-				}
 				defer tx.Rollback(context.Background())
+				var err error
 				if second, err = broker.Append(ctx, tx, owner.event); err != nil {
 					written <- err
 					return
 				}
 				written <- tx.Commit(ctx)
 			}()
-			storetest.WaitForLockWaiters(t, open, 1)
+			if err, early := storetest.WaitForQueuedBehind(t, open, secondPID, written); early {
+				t.Fatalf("the second write on the owner ended (%v) while the first was open; want it to wait for the first", err)
+			}
 			if err := open.Commit(ctx); err != nil {
 				t.Fatalf("commit the first write: %v", err)
 			}

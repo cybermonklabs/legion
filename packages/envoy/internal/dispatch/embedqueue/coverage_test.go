@@ -666,12 +666,15 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 		t.Fatalf("claim the live row: %v", err)
 	}
 
-	second := storetest.SecondProcess(t, database)
+	pass := storetest.NewRunningStatements(repairStaleIssues)
+	second := storetest.TracedStore(t, database, pass)
 	passDone := make(chan error, 1)
 	go func() {
 		passDone <- Cover(ctx, Deps{Store: second, Embedder: newPlaceEmbedder(configuredIdentity)})
 	}()
-	storetest.WaitForLockWaiters(t, writer, 1)
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, writer, pass, passDone); early {
+		t.Fatalf("Cover returned (%v) before it queued behind the live write", err)
+	}
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the live write: %v", err)
 	}
@@ -1582,6 +1585,8 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 	// Run reaches the database through the proxy, which holds the scan loop's claim open once
 	// the claim's row, the only message longer than the long title, reaches the client.
 	config := database.Pool.Config().Copy()
+	inserts := storetest.NewRunningStatements(insertMissingIssues)
+	config.ConnConfig.Tracer = inserts
 	proxy := startPausingProxy(t, net.JoinHostPort(config.ConnConfig.Host, strconv.Itoa(int(config.ConnConfig.Port))), len(longTitle))
 	released := false
 	releaseProxy := func() {
@@ -1625,7 +1630,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 
 	testwait.Receive(t, "the scan loop's claim of SIDE-2 to reach the client", proxy.paused)
 	// The pass's insert of the issue kind's missing rows queues behind the test's uncommitted one.
-	storetest.WaitForLockWaiters(t, insert, 1)
+	storetest.WaitForRunningQueuedBehind[struct{}](t, insert, inserts, nil)
 	if err := insert.Commit(ctx); err != nil {
 		t.Fatalf("commit SIDE-1's row: %v", err)
 	}

@@ -90,6 +90,19 @@ func (p *dispatchPair) startSettling(t *testing.T, env map[string]string, settle
 	p.b.waitHealthy(t)
 }
 
+const (
+	pairApplicationA = "dispatch-pair-a"
+	pairApplicationB = "dispatch-pair-b"
+)
+
+func (p *dispatchPair) startNamed(t *testing.T, env map[string]string, settleA, settleB time.Duration) {
+	t.Helper()
+	p.a = p.startProcessSettling(t, namedApplication(t, env, p.databaseURL(t), pairApplicationA), settleA)
+	p.b = p.startProcessSettling(t, namedApplication(t, env, p.databaseURL(t), pairApplicationB), settleB)
+	p.a.waitHealthy(t)
+	p.b.waitHealthy(t)
+}
+
 func (p *dispatchPair) startEach(t *testing.T, envA, envB map[string]string) {
 	t.Helper()
 	p.a = p.startProcess(t, envA)
@@ -3469,14 +3482,16 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	gate := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	pair.start(t, nil)
+	pair.startNamed(t, nil, 0, 0)
 
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, gate, 2)
+	sweepA := storetest.WaitForSessionBehind(t, pair.database, gate, pairApplicationA, suggestionOutcomeCursorLock)
+	sweepB := storetest.WaitForSessionBehind(t, pair.database, gate, pairApplicationB, suggestionOutcomeCursorLock)
+	storetest.WaitForEachQueuedBehind(t, gate, sweepA, sweepB)
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the cursor the passes are waiting on: %v", err)
 	}
@@ -3493,6 +3508,8 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		}
 	}
 }
+
+const suggestionOutcomeCursorLock = "select event_id from suggestion_outcome_cursor for update"
 
 // If this test fails because it is brittle, delete it.
 func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
@@ -5610,6 +5627,37 @@ func rebuildPath(artifactID string) string {
 	return "/api/v1/artifacts/" + artifactID + "/rebuild"
 }
 
+func rebuildBehind(t *testing.T, database *store.Store, gate pgx.Tx, application string) uint32 {
+	t.Helper()
+	ctx := context.Background()
+	type reading struct {
+		Queued     []uint32
+		Rebuilding uint32
+	}
+	return testwait.Until(t, fmt.Sprintf("the rebuild of %s to queue behind the issue's lock (the backends of %[1]s queued there in the owner-lock statement)", application), func() (reading, bool) {
+		queued, err := storetest.SessionsBehind(ctx, database, gate, application, store.OwnerLockStatement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pid := range queued {
+			var read bool
+			if err := database.Pool.QueryRow(ctx, readTheRoomSyncMembers, pid).Scan(&read); err != nil {
+				t.Fatalf("read whether backend %d read the room-sync members: %v", pid, err)
+			}
+			if read {
+				return reading{Queued: queued, Rebuilding: pid}, true
+			}
+		}
+		return reading{Queued: queued}, false
+	}).Rebuilding
+}
+
+const readTheRoomSyncMembers = `
+	select exists (
+		select 1 from pg_locks
+		where pid = $1 and granted and locktype = 'relation' and relation = 'pg_catalog.pg_stat_activity'::regclass
+	)`
+
 func (p *dispatchPair) resumedBetween(t *testing.T, artifactID string, from, to time.Time) []string {
 	t.Helper()
 	var resumed []string
@@ -5627,7 +5675,7 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startSettling(t, fastSettlementResumption(), 10*time.Minute, 10*time.Minute)
+	pair.startNamed(t, fastSettlementResumption(), 10*time.Minute, 10*time.Minute)
 	project := uniqueProjectKey(t, "MAIN")
 	pair.a.createProject(t, project, "Maintenance across processes")
 
@@ -5655,7 +5703,9 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 				t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 			}
 		})
-		storetest.WaitForLockWaiters(t, gate, 2)
+		rebuildA := rebuildBehind(t, pair.database, gate, pairApplicationA)
+		rebuildB := rebuildBehind(t, pair.database, gate, pairApplicationB)
+		storetest.WaitForEachQueuedBehind(t, gate, rebuildA, rebuildB)
 		if err := gate.Rollback(context.Background()); err != nil {
 			t.Fatalf("release the issue's row: %v", err)
 		}
@@ -7448,8 +7498,9 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	url := databaseURLOf(t, database)
 	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, 30*time.Second) }
 
-	step := keywordFillStepper(t, database)
+	step := keywordFillStepper(t, database, keywordFillFirstApplication)
 	options := keywordFillFailoverOptions()
+	options.Env = namedApplication(t, options.Env, url, keywordFillFirstApplication)
 	first := startDispatchProcessWith(t, url, options)
 	firstHolder := keywordFillHolder(t, first, patience())
 	left := step.through(t, ids[checkpoint-1])
@@ -7611,14 +7662,17 @@ func requireKeywordFillWritersInTurn(t *testing.T, recorded []keywordFillWrite, 
 }
 
 type keywordFillSteps struct {
-	database *store.Store
-	held     pgx.Tx
+	database    *store.Store
+	held        pgx.Tx
+	application string
 }
 
-func keywordFillStepper(t *testing.T, database *store.Store) *keywordFillSteps {
+func keywordFillStepper(t *testing.T, database *store.Store, application string) *keywordFillSteps {
 	t.Helper()
-	return &keywordFillSteps{database: database, held: keywordFillLockCursorTable(t, database)}
+	return &keywordFillSteps{database: database, held: keywordFillLockCursorTable(t, database), application: application}
 }
+
+const keywordFillFirstApplication = "dispatch-keyword-fill-first"
 
 func keywordFillLockCursorTable(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
@@ -7645,13 +7699,7 @@ func (s *keywordFillSteps) through(t *testing.T, target int64) int64 {
 		if cursor >= target {
 			return cursor
 		}
-		testwait.Until(t, "a batch of the keyword fill to wait on its cursor", func() (int, bool) {
-			waiting, err := storetest.LockWaiters(ctx, s.held)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return waiting, waiting >= 1
-		})
+		storetest.WaitForSessionBehind(t, s.database, s.held, s.application, textversions.LockCursorStatement)
 		next, err := s.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the next lock of the keyword fill's cursor: %v", err)

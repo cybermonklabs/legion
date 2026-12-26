@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,12 +104,16 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 		err     error
 	}
 	answered := make(chan answer, 1)
+	batch := storetest.NewRunningStatementsWhere(func(sql string, _ []any) bool {
+		return strings.Contains(sql, store.OwnerLockStatement) || strings.Contains(sql, batchNodeWrite)
+	})
+	batchStore := storetest.TracedStore(t, database, batch)
 	go func() {
-		written, err := writeObjectBatch(ctx, database, kind, nodes)
+		written, err := writeObjectBatch(ctx, batchStore, kind, nodes)
 		answered <- answer{written, err}
 	}()
-	if queued := storetest.WaitForLockWaiters(t, removal, 1); queued < 1 {
-		t.Fatal("the batch never queued behind the removal, so this test proves nothing")
+	if _, got, early := storetest.WaitForRunningQueuedBehind(t, removal, batch, answered); early {
+		t.Fatalf("the batch answered %+v, %v and never queued behind the removal, so this test proves nothing", got.written, got.err)
 	}
 	if err := removal.Commit(ctx); err != nil {
 		t.Fatalf("commit the removal: %v", err)
@@ -119,6 +124,8 @@ func TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode(t *testing.T
 	}
 	requireComplete(t, ctx, database, "after the removal and the batch")
 }
+
+const batchNodeWrite = "insert into graph_nodes ("
 
 func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) {
 	database := storetest.Open(t)

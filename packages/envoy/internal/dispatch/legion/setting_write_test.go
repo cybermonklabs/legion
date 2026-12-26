@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -764,20 +765,15 @@ func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 	}
 
 	second := make(chan error, 1)
+	writing := storetest.NewRunningStatements(settingInsert)
+	secondPool := storetest.Traced(t, database.Pool, writing, nil)
 	go func() {
-		_, err := PutSettings(context.Background(), database.Pool, "LINUX", settingURL, model.Actor{Kind: "user", ID: "bob@example.com"})
+		_, err := PutSettings(context.Background(), secondPool, "LINUX", settingURL, model.Actor{Kind: "user", ID: "bob@example.com"})
 		second <- err
 	}()
-	testwait.Eventually(t, "the second write waits for the first", func() bool {
-		var waits int
-		if err := database.Pool.QueryRow(t.Context(), `
-			select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where not l.granted and a.datname = current_database()
-		`).Scan(&waits); err != nil {
-			t.Fatalf("read the waits on the database: %v", err)
-		}
-		return waits > 0
-	})
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, first, writing, second); early {
+		t.Fatalf("the second write of LINUX's setting ended (%v) while the first was open; want it to wait for the first", err)
+	}
 	if err := first.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the first write: %v", err)
 	}
@@ -789,6 +785,8 @@ func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 		t.Errorf("LINUX's cursor after the second write of the URL the first wrote is %s, want it as the first left it: following no daemon yet, the starting read owed and held by 42, gone back 3 times, and no release recorded", c)
 	}
 }
+
+const settingInsert = "insert into legion_settings (project, state_url, created_by, updated_at)"
 
 func daemonStateIn(project string, stateSeq int, issues, store, run string) string {
 	return strings.Replace(strings.Replace(daemonState(project, stateSeq, issues), rigStateID, store, 1), rigRun, run, 1)

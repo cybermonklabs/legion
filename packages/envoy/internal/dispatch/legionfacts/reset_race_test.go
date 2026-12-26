@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -200,15 +201,14 @@ func TestAWriteWaitsOutAResetThatHasDeletedTheCursorsAndWritesNothingAfterIt(t *
 			len(page.computed), page.committed)
 	}
 
+	writing := storetest.NewRunningStatements(cursorTable)
+	deps := run.deps
+	deps.Pool = storetest.Traced(t, run.database.Pool, writing, nil)
 	reset, err := run.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin the reset: %v", err)
 	}
 	t.Cleanup(func() { _ = reset.Rollback(context.Background()) })
-	var resetBackend int
-	if err := reset.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&resetBackend); err != nil {
-		t.Fatalf("read the reset's backend: %v", err)
-	}
 	for _, statement := range resetStatements {
 		if _, err := reset.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("reset the logs as e2e/reset.ts does: %s: %v", statement, err)
@@ -222,25 +222,12 @@ func TestAWriteWaitsOutAResetThatHasDeletedTheCursorsAndWritesNothingAfterIt(t *
 	}
 	done := make(chan write, 1)
 	go func() {
-		changed, next, err := writePage(t.Context(), run.deps, run.sched, page)
+		changed, next, err := writePage(t.Context(), deps, run.sched, page)
 		done <- write{changed, next, err}
 	}()
-	testwait.Until(t, "the pass's write to wait on the reset's locks", func() (bool, bool) {
-		select {
-		case early := <-done:
-			t.Fatalf("the pass's write ended while the reset was open, answering %+v, so it did not wait for it", early)
-		default:
-		}
-		var blocked bool
-		if err := run.database.Pool.QueryRow(t.Context(), `
-			select exists (
-				select 1 from pg_locks lock join pg_stat_activity backend on backend.pid = lock.pid
-				where not lock.granted and lock.pid <> $1 and backend.datname = current_database())
-		`, resetBackend).Scan(&blocked); err != nil {
-			t.Fatalf("read the locks the database waits on: %v", err)
-		}
-		return blocked, blocked
-	})
+	if _, early, ended := storetest.WaitForRunningQueuedBehind(t, reset, writing, done); ended {
+		t.Fatalf("the pass's write ended while the reset was open, answering %+v, so it did not wait for it", early)
+	}
 	if err := reset.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the reset: %v", err)
 	}
@@ -257,3 +244,5 @@ func TestAWriteWaitsOutAResetThatHasDeletedTheCursorsAndWritesNothingAfterIt(t *
 	}
 	run.requireNoCursorAboveItsLog(t, "after the write that waited out the reset,")
 }
+
+const cursorTable = "issue_facts_cursor"

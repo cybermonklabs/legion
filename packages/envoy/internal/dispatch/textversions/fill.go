@@ -384,6 +384,11 @@ const (
 	raiseRulesQuery = `update public.search_text_versions_fill set rules = $1::smallint, updated_at = now() where id = 1`
 )
 
+// LockCursorStatement is the statement each batch of the fill locks the cursor row with
+// (lockCursorQuery), exported so a test can find a session waiting on it in pg_stat_activity
+// (cmd/dispatch/multiprocess_test.go).
+const LockCursorStatement = lockCursorQuery
+
 // askBodySQL is the body of the ask event e, as the ask's own search column makes it of the
 // ask's row (asks_search, migrations 0019 and 0087): the question, a space and ask_search_suffix
 // of the options and the answer, over the event's payload; null where the payload holds no

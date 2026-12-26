@@ -3025,23 +3025,32 @@ var quickSearchFillEnv = map[string]string{
 func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	lockKeywordFillCursorTable(t, database)
+	reads := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		for name := range config.ConnConfig.RuntimeParams {
+			if strings.EqualFold(name, "application_name") {
+				delete(config.ConnConfig.RuntimeParams, name)
+			}
+		}
+		config.ConnConfig.RuntimeParams["application_name"] = keywordFillReadsApplication
+	})
+	holder := lockKeywordFillCursorTable(t, database)
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE ` + pgerrcode.LockNotAvailable + `)`
 
-	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), reads.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", pgerrcode.LockNotAvailable, "lock timeout", quickSearchFill)
-	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
+	requireTheServerEndsTheRead(t, benchtime.EveryRun, reads, "search_text_versions_fill", pgerrcode.LockNotAvailable, "lock timeout", quickSearchFill)
+	requireNoKeywordFillCursorLockWait(t, database, holder, "after the reads returned", keywordFillReadsApplication)
 
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
+	databaseURL := databaseURLOf(t, database)
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: namedApplication(t, quickSearchFillEnv, databaseURL, keywordFillBootApplication)})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
 	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to lock timeout (SQLSTATE ` + pgerrcode.LockNotAvailable + `)"`
 	if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("the process logged the deferral %d times; want once, holding\n  %s\nin:\n%s", len(lines), want, process.Output.String())
 	}
-	requireNoKeywordFillCursorLockWait(t, database, "after the booted process logged the deferral")
+	requireNoKeywordFillCursorLockWait(t, database, holder, "after the booted process logged the deferral", keywordFillReadsApplication, keywordFillBootApplication)
 }
 
 func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) {
@@ -3073,7 +3082,7 @@ func keywordFillTableReadsAtADeploymentsBounds(t *testing.T, lane benchtime.Lane
 		name, code, timeout string
 		prepare             func(t *testing.T, database *store.Store)
 	}{
-		{"a locked cursor table", pgerrcode.LockNotAvailable, "lock timeout", lockKeywordFillCursorTable},
+		{"a locked cursor table", pgerrcode.LockNotAvailable, "lock timeout", func(t *testing.T, database *store.Store) { lockKeywordFillCursorTable(t, database) }},
 		{"a cursor table read that runs on", pgerrcode.QueryCanceled, "statement timeout", slowKeywordFillCursorTable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -3084,7 +3093,7 @@ func keywordFillTableReadsAtADeploymentsBounds(t *testing.T, lane benchtime.Lane
 	}
 }
 
-func lockKeywordFillCursorTable(t *testing.T, database *store.Store) {
+func lockKeywordFillCursorTable(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -3095,6 +3104,7 @@ func lockKeywordFillCursorTable(t *testing.T, database *store.Store) {
 	if _, err := holder.Exec(ctx, `lock table public.search_text_versions_fill in access exclusive mode`); err != nil {
 		t.Fatalf("lock search_text_versions_fill: %v", err)
 	}
+	return holder
 }
 
 func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
@@ -3165,18 +3175,23 @@ func (b *readBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 
 func (b *readBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func requireNoKeywordFillCursorLockWait(t *testing.T, database *store.Store, when string) {
+const keywordFillCursorRead = "select exists(select 1 from public.search_text_versions_fill)"
+
+const (
+	keywordFillReadsApplication = "dispatch-test-keyword-fill-reads"
+	keywordFillBootApplication  = "dispatch-keyword-fill-boot"
+)
+
+func requireNoKeywordFillCursorLockWait(t *testing.T, database *store.Store, holder pgx.Tx, when string, applications ...string) {
 	t.Helper()
-	var waiting int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from pg_locks
-		 where database = (select oid from pg_database where datname = current_database())
-		   and relation = 'public.search_text_versions_fill'::regclass
-		   and not granted`).Scan(&waiting); err != nil {
-		t.Fatalf("read the lock waits on search_text_versions_fill: %v", err)
-	}
-	if waiting != 0 {
-		t.Fatalf("%s, %d backends still wait for a lock on search_text_versions_fill; want none", when, waiting)
+	for _, application := range applications {
+		waiting, err := storetest.SessionsBehind(context.Background(), database, holder, application, keywordFillCursorRead)
+		if err != nil {
+			t.Fatalf("read the reads of search_text_versions_fill still waiting on its lock: %v", err)
+		}
+		if len(waiting) != 0 {
+			t.Fatalf("%s, backends %v of %s still wait for the lock on search_text_versions_fill in a read of it; want none", when, waiting, application)
+		}
 	}
 }
 

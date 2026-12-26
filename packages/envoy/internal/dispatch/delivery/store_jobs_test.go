@@ -361,10 +361,23 @@ func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *tes
 		t.Fatalf("take the pause's lock: %v", err)
 	}
 
-	first := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, forward, ListedAfterEnd(nil)) })
-	storetest.WaitForLockWaiters(t, gate, 1)
-	second := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, reversed, ListedAfterEnd(nil)) })
-	storetest.WaitForLockWaiters(t, gate, 2)
+	firstWrite, secondWrite := storetest.NewRunningStatements(runJobsWrite), storetest.NewRunningStatements(runJobsWrite)
+	firstPool, secondPool := storetest.Traced(t, pool, firstWrite, nil), storetest.Traced(t, pool, secondWrite, nil)
+	first := goTimed(func() error {
+		return UpsertRunJobs(ctx, firstPool, "acme/widgets", 813, nil, forward, ListedAfterEnd(nil))
+	})
+	firstPID, firstEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, firstWrite, first)
+	if early {
+		t.Fatalf("the first jobs write answered (%v) before its first job's update queued behind the pause", firstEarly.err)
+	}
+	second := goTimed(func() error {
+		return UpsertRunJobs(ctx, secondPool, "acme/widgets", 813, nil, reversed, ListedAfterEnd(nil))
+	})
+	secondPID, secondEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, secondWrite, second)
+	if early {
+		t.Fatalf("the jobs write in the opposite order answered (%v) before it queued behind the first write", secondEarly.err)
+	}
+	storetest.WaitForEachQueuedBehind(t, gate, firstPID, secondPID)
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the writes on: %v", err)
 	}
@@ -420,8 +433,12 @@ func TestAJobsWriteOfThePreviousReleaseAndOneOfThisBuildNeverDeadlock(t *testing
 		where repo = $1 and run_id = $2`, repo, runID, true); err != nil {
 		t.Fatal(err)
 	}
-	head := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
-	storetest.WaitForLockWaiters(t, previous, 1)
+	headWrite := storetest.NewRunningStatements(runJobsWrite)
+	headPool := storetest.Traced(t, pool, headWrite, nil)
+	head := goTimed(func() error { return UpsertRunJobs(ctx, headPool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
+	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, previous, headWrite, head); early {
+		t.Fatalf("this build's jobs write answered (%v) before it queued behind the previous release's run row", answer.err)
+	}
 
 	_, err = previous.Exec(ctx, `
 		insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
@@ -455,8 +472,12 @@ func TestAJobsWriteTakesItsJobRowsInNameOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Reverse(jobs)
-	head := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
-	storetest.WaitForLockWaiters(t, reader, 1)
+	headWrite := storetest.NewRunningStatements(runJobsWrite)
+	headPool := storetest.Traced(t, pool, headWrite, nil)
+	head := goTimed(func() error { return UpsertRunJobs(ctx, headPool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
+	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, reader, headWrite, head); early {
+		t.Fatalf("the jobs write answered (%v) before it queued behind the reader's lock of the build job", answer.err)
+	}
 
 	err = reader.QueryRow(ctx, lockJob, repo, runID, "test").Scan(new(int))
 	requireNotDeadlocked(t, "the reader locking the next job", err)

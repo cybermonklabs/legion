@@ -8,26 +8,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answered <-chan error) {
-	t.Helper()
-	testwait.Until(t, what+" to wait on its group's name lock (the waiters last read)", func() (int, bool) {
-		select {
-		case err := <-answered:
-			t.Fatalf("%s finished (%v) while a write naming its group held the group's name lock; want it to wait", what, err)
-		default:
-		}
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%'access_group:'%")
-		if err != nil {
-			t.Fatalf("count the waiters on a group's name lock: %v", err)
-		}
-		return waiting, waiting > 0
-	})
-}
 
 type listWrite func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error)
 
@@ -47,13 +30,14 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 		t.Fatalf("lock %s for its list write: %v", project, err)
 	}
 
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the delete of crew: %v", err)
+	}
+	deletePID := tx.Conn().PgConn().PID()
 	deleted := make(chan error, 1)
 	go func() {
 		deleted <- func() error {
-			tx, err := database.Pool.Begin(context.Background())
-			if err != nil {
-				return err
-			}
 			defer tx.Rollback(context.Background())
 			if _, err := DeleteGroup(context.Background(), tx, broker, "crew", by); err != nil {
 				return err
@@ -61,7 +45,24 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 			return tx.Commit(context.Background())
 		}()
 	}()
-	awaitGroupLockWaiter(t, database, "the delete of crew", deleted)
+	if err, early := storetest.WaitForQueuedBehind(t, open, deletePID, deleted); early {
+		t.Fatalf("the delete of crew finished (%v) while a write naming its group held the group's name lock; want it to wait", err)
+	}
+	var groupWait bool
+	if err := open.QueryRow(ctx, `
+		select exists (
+			select 1 from pg_locks
+			where pid = $1 and not granted and locktype = 'advisory' and objsubid = 1
+			  and database = (select oid from pg_database where datname = current_database())
+			  and classid = ((hashtextextended('access_group:crew', 0) >> 32) & 4294967295)::oid
+			  and objid = (hashtextextended('access_group:crew', 0) & 4294967295)::oid
+			  and pg_backend_pid() = any(pg_blocking_pids(pid))
+		)`, deletePID).Scan(&groupWait); err != nil {
+		t.Fatalf("read whether the delete of crew waits on its group's name lock: %v", err)
+	}
+	if !groupWait {
+		t.Fatalf("the delete of crew on backend %d waits on a lock other than its group's name lock", deletePID)
+	}
 	if _, _, err := write(ctx, open, broker, project, PrincipalGroup, "crew", by); err != nil {
 		t.Fatalf("write crew on %s's list while its delete waits: %v", project, err)
 	}
@@ -110,13 +111,13 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 		events []model.Event
 		err    error
 	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the delete of crew: %v", err)
+	}
+	deletePID := tx.Conn().PgConn().PID()
 	deleted := make(chan result, 1)
 	go func() {
-		tx, err := database.Pool.Begin(context.Background())
-		if err != nil {
-			deleted <- result{err: err}
-			return
-		}
 		defer tx.Rollback(context.Background())
 		appended, err := DeleteGroup(context.Background(), tx, broker, "crew", by)
 		if err == nil {
@@ -124,7 +125,7 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 		}
 		deleted <- result{events: appended, err: err}
 	}()
-	if got, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the delete of crew", deleted); answered {
+	if got, answered := storetest.WaitForQueuedBehind(t, open, deletePID, deleted); answered {
 		t.Fatalf("the delete of crew finished (%v) while a write of OTHER's list held OTHER's lock; want it to wait", got.err)
 	}
 	if _, _, err := SetOwner(ctx, open, broker, "OTHER", carol, by); err != nil {
