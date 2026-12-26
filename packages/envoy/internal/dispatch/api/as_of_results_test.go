@@ -103,7 +103,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	handler, database, served := rig.handler, rig.database, rig.served
 	issue := issueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut")
 	uploaded := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept)+"\n"+ciCheckBlock("c2", `negative_control="Make the fixture fail." ci_check="runme"`)+
+		ciCheckBlock("c2", `negative_control="Make the fixture fail." ci_check="runme"`)+"\n"+pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept)+
 			"\n"+ciCheckBlock("c3", `negative_control="Make the fixture fail." ci_check="runme-no-role"`)+
 			"\n"+ciCheckBlock("c4", `negative_control="Make the fixture fail." ci_check="runme-acceptance"`))
 	for _, result := range []struct{ check, commit string }{{"k1", newHeadCommit}, {"k2", mergeCommit}} {
@@ -167,6 +167,20 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 			t.Fatalf("%s before the cut: %+v, want %s refused by its stored role %q", check, got, wanted.id, notCIResultRole)
 		}
 	}
+	c4Reviewer := recordResult(t, handler, issue.Key, resultBody("c4", "pass", headCommit, map[string]any{"role": "reviewer"}))
+	if c4Reviewer.Code != http.StatusCreated {
+		t.Fatalf("record the mixed-role reviewer result: status=%d body=%s", c4Reviewer.Code, c4Reviewer.Body.String())
+	}
+	c4ReviewerID := decodeBody[recordedResult](t, c4Reviewer).Result.ID
+	holdRole(t, handler, issue.Key, workflowstore.RoleAcceptance, "ses-c4")
+	for range 2 {
+		recorded := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
+			resultBody("c4", "pass", headCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-c4"}}))
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("record a newer acceptance result: status=%d body=%s", recorded.Code, recorded.Body.String())
+		}
+		resultOnly["c4"] = resultOnlyRole{id: decodeBody[recordedResult](t, recorded).Result.ID, role: workflowstore.RoleAcceptance}
+	}
 	cut := settledResultsCut(t, database, served)
 	putPlanRecordOK(t, handler, issue.Key, uuid.NewString(), map[string]any{
 		"actor": daemonSessionOf("RPST"), "generation": 2, "source": "default",
@@ -224,8 +238,13 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 			}
 		}
 		held, _ := check["results"].([]any)
-		if want := map[bool]int{true: 0, false: 1}[check["block_id"] == "c1"]; len(held) != want {
-			t.Errorf("check %v holds the results %v at the cut, want %d: the read at the cut derives no result from CI's run", check["block_id"], held, want)
+		want := map[string]int{"c1": 0, "c4": 4}
+		expected, special := want[fmt.Sprint(check["block_id"])]
+		if !special {
+			expected = 1
+		}
+		if len(held) != expected {
+			t.Errorf("check %v holds the results %v at the cut, want %d: the read at the cut derives no result from CI's run", check["block_id"], held, expected)
 		}
 		for _, element := range held {
 			result, _ := element.(map[string]any)
@@ -242,8 +261,8 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 					t.Errorf("absent-job result of check c2 gives not_counted %v at the cut, want it left out (post-cut plan must not qualify past-time results)", value)
 				}
 			}
-			if wanted, held := resultOnly[fmt.Sprint(check["block_id"])]; held {
-				if result["id"] != wanted.id || result["role"] != wanted.role {
+			if wanted, held := resultOnly[fmt.Sprint(check["block_id"])]; held && result["role"] != "reviewer" {
+				if (check["block_id"] != "c4" && result["id"] != wanted.id) || result["role"] != wanted.role {
 					t.Errorf("%v result at the cut = %v, want id %s role %q", check["block_id"], result, wanted.id, wanted.role)
 				}
 				if value, given := result["not_counted"]; !given || value != notCIResultRole {
@@ -258,6 +277,47 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		status: tokenResponse.Code, header: tokenResponse.Header(), body: tokenResponse.Body.Bytes(),
 	}); difference != "" {
 		t.Errorf("the broker-token results read differs from the explicit cut: %s", difference)
+	}
+	for _, query := range []string{"?check=c2", "?check=c3", "?check=c4", "?results=standing"} {
+		target := results + query
+		projected := read(withAsOf(t, target, cut))
+		if projected.Code != http.StatusOK {
+			t.Fatalf("the projected cut read %s: status=%d body=%s", query, projected.Code, projected.Body.String())
+		}
+		answer := decodeBody[issueResults](t, projected)
+		if strings.HasPrefix(query, "?check=") && (len(answer.Checks) != 1 || answer.Checks[0].BlockID != strings.TrimPrefix(query, "?check=")) {
+			t.Errorf("%s: the response holds other checks: %+v", query, answer.Checks)
+		}
+		for _, check := range answer.Checks {
+			for _, result := range check.Results {
+				if wanted, held := resultOnly[check.BlockID]; held && result.Role != "reviewer" && result.NotCounted != notCIResultRole {
+					t.Errorf("%s: stored-role result %s lost its refusal: %+v", query, wanted.id, result)
+				}
+				if result.Role == "reviewer" && result.NotCounted != "" {
+					t.Errorf("%s: reviewer result %s gained current qualification: %q", query, result.ID, result.NotCounted)
+				}
+			}
+			if query == "?results=standing" && check.BlockID == "c4" {
+				if check.ResultCount == nil || *check.ResultCount != 4 || len(check.Results) != 2 ||
+					check.Results[0].ID != resultOnly["c4"].id || check.Results[1].ID != c4ReviewerID ||
+					check.Results[0].Role != workflowstore.RoleAcceptance || check.Results[1].Role != "reviewer" {
+					t.Errorf("standing must compact four mixed-role results to the newest acceptance and reviewer: %+v", check)
+				}
+			}
+		}
+		if query == "?check=c3" {
+			if strings.Contains(projected.Header().Get(contracts.DispatchAsOfAbsentHeader), "/not_counted") {
+				t.Errorf("%s: a stored-role-only refusal is named as omitted: %s", query, projected.Header().Get(contracts.DispatchAsOfAbsentHeader))
+			}
+		}
+		projectedToken := rig.serve(caller.presenting(t, http.MethodGet, target, token, nil))
+		if difference := cutTokenAnswerDifference(asOfAnswer{
+			status: projected.Code, header: projected.Header(), body: projected.Body.Bytes(),
+		}, asOfAnswer{
+			status: projectedToken.Code, header: projectedToken.Header(), body: projectedToken.Body.Bytes(),
+		}); difference != "" {
+			t.Errorf("%s: broker-token projected cut differs: %s", query, difference)
+		}
 	}
 	if rows := storedRowContents(t, database); rows != beforeRows {
 		t.Errorf("the read at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
