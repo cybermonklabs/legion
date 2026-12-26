@@ -186,6 +186,7 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 	case err != nil:
 		return held, fmt.Errorf("read it whole: %w", err)
 	}
+	held.revision = revision
 	var record KnownSession
 	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
 	if err != nil {

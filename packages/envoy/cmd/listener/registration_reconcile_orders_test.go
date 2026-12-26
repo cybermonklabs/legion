@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -16,7 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -353,6 +356,173 @@ func TestATerminalCommittedRecordAnswerStillCompletesReconciliation(t *testing.T
 			}
 			if clk.Now().After(final) {
 				t.Errorf("the terminal answer exceeded final by %v", clk.Now().Sub(final))
+			}
+		})
+	}
+}
+
+func TestAnEarlyAdmittedRegistrationCannotAcknowledgeATopicAnOlderReconcileCanRemove(t *testing.T) {
+	t.Parallel()
+	const (
+		kept   = "notifications.team.early-admission-kept"
+		topicT = "notifications.team.early-admission-t"
+		titleA = "A owns the first full known-session record"
+		titleB = "B re-adds T after an earlier admission"
+	)
+	for _, row := range []struct {
+		name           string
+		earlyAdmission bool
+	}{
+		{name: "admission_zero_precommit_timeout_with_older_reconcile_pending", earlyAdmission: true},
+		{name: "control_no_older_reconcile_pending"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newReconcileRig(t, nil, nil)
+			s := newCauseSession(t, "early_admission_fence")
+			s.body = s.body.with("title", titleA)
+			older := newCausePause(t, s.id)
+			beforeBRow := newCausePause(t, s.id)
+			beforeBRetry := newCausePause(t, s.id)
+			interests := &bucketWriteProbe{beforeSend: func(kind, key string) error {
+				if key == s.id && kind != "Delete" {
+					beforeBRow.hold(key)
+				}
+				return nil
+			}}
+			var first, timedOut atomic.Bool
+			first.Store(true)
+			known := &bucketWriteProbe{beforeSend: func(kind, key string) error {
+				if key == s.id && kind != "Delete" && first.CompareAndSwap(true, false) {
+					timedOut.Store(true)
+					return natsgo.ErrTimeout
+				}
+				return nil
+			}}
+			b := r.c.second(t, causeRigConfig{
+				storeOptions: []store.OpenOption{store.WithBucketWrap(interests.wrap)},
+				knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(known.wrap)},
+			})
+			var attempts atomic.Int32
+			b.known.SetRegistrationWriteFault(func(_ context.Context, target string) error {
+				if target == s.id && attempts.Add(1) == 2 {
+					beforeBRetry.hold(target)
+				}
+				return nil
+			})
+			t.Cleanup(func() { b.known.SetRegistrationWriteFault(nil) })
+			bodyB := s.encoded(t, s.body.with("title", titleB).with("topics", []string{kept, topicT}))
+			startB := func() chan *httptest.ResponseRecorder {
+				answer := make(chan *httptest.ResponseRecorder, 1)
+				go func() { answer <- b.send(http.MethodPost, subscribeRoute, bodyB, nil) }()
+				return answer
+			}
+			reached, release := r.holdRecordWrite(t, s.id, func() {
+				r.reads.arm(s.id, nil, nil, func() { older.hold(s.id) })
+			})
+			releaseRecord := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseRecord)
+			answerA := r.register(t, s, kept, topicT)
+			testwait.Receive(t, "A's first known-record write before commit", reached)
+			initial, _, err := r.c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+			if err != nil || !sameManifestTopics(initial.Topics, []string{kept, topicT, contracts.LegacyAgentSubject(s.id)}) {
+				t.Fatalf("A did not commit its initial row: %+v, %v", initial, err)
+			}
+			if code := testwait.Receive(t, "the unsubscribe before any known record exists", r.unsubscribe(t, s, topicT)); code != http.StatusOK {
+				t.Fatalf("removing T before A's known write answered %d, want 200", code)
+			}
+			removed, removedRevision, err := r.c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+			if err != nil || !sameManifestTopics(removed.Topics, []string{kept, contracts.LegacyAgentSubject(s.id)}) {
+				t.Fatalf("the unsubscribe did not leave only G and the agent topic: %+v, %v", removed, err)
+			}
+			if _, revision := storedReconcileKnown(t, r.c.url, s.id); revision != 0 {
+				t.Fatalf("a known record already exists at revision %d before A's first write", revision)
+			}
+			var answerB chan *httptest.ResponseRecorder
+			var admittedRevision uint64
+			if row.earlyAdmission {
+				answerB = startB()
+				testwait.Receive(t, "B after admission and before its first row write", beforeBRow.reached)
+				_, admittedRevision = storedReconcileKnown(t, r.c.url, s.id)
+				if admittedRevision != 0 || known.writes.Load() != 0 {
+					t.Fatalf("B reached its pre-row gate at known revision %d after %d writes, want admission 0", admittedRevision, known.writes.Load())
+				}
+			}
+			releaseRecord()
+			testwait.Receive(t, "A's reconcile after its leader read of G without T", older.reached)
+			owner, ownerRevision := storedReconcileKnown(t, r.c.url, s.id)
+			if ownerRevision != 1 || owner.Title != titleA || !owner.PrincipalRecorded || !owner.ScopeRecorded() || !sameManifestTopics(owner.Topics, []string{kept, topicT, contracts.LegacyAgentSubject(s.id)}) {
+				t.Fatalf("A does not own full known revision 1 containing G,T: revision %d, %+v", ownerRevision, owner)
+			}
+			standing, standingRevision := owner, ownerRevision
+			var gotA *httptest.ResponseRecorder
+			if !row.earlyAdmission {
+				older.release()
+				gotA = testwait.Receive(t, "control: A's reconcile before B is admitted", answerA)
+				standing, standingRevision = storedReconcileKnown(t, r.c.url, s.id)
+				if standingRevision <= ownerRevision || standing.Title != titleA || !sameManifestTopics(standing.Topics, []string{kept, contracts.LegacyAgentSubject(s.id)}) {
+					t.Fatalf("control: A did not finish removing T: revision %d, %+v", standingRevision, standing)
+				}
+				answerB = startB()
+				testwait.Receive(t, "control: B after admission and before its row write", beforeBRow.reached)
+				atAdmission, revision := storedReconcileKnown(t, r.c.url, s.id)
+				admittedRevision = revision
+				if revision != standingRevision || !reflect.DeepEqual(atAdmission, standing) || known.writes.Load() != 0 {
+					t.Fatalf("control: B was not admitted over A's completed revision %d: got %d, %+v", standingRevision, revision, atAdmission)
+				}
+			}
+			beforeBRow.release()
+			testwait.Receive(t, "B's retry after its precommit timeout", beforeBRetry.reached)
+			readded, readdedRevision, err := r.c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+			afterTimeout, timeoutRevision := storedReconcileKnown(t, r.c.url, s.id)
+			if err != nil || readdedRevision <= removedRevision || !sameManifestTopics(readded.Topics, []string{kept, topicT, contracts.LegacyAgentSubject(s.id)}) {
+				t.Fatalf("B did not re-add T before its known write: row %+v at %d, removal at %d, %v", readded, readdedRevision, removedRevision, err)
+			}
+			if !timedOut.Load() || attempts.Load() != 2 || known.writes.Load() != 1 || known.conflicts.Load() != 0 || timeoutRevision != standingRevision || !reflect.DeepEqual(afterTimeout, standing) {
+				t.Fatalf("B's first attempt must time out before commit without changing A's record: timeout %t, attempts %d, writes %d, conflicts %d, revision %d, want %d", timedOut.Load(), attempts.Load(), known.writes.Load(), known.conflicts.Load(), timeoutRevision, standingRevision)
+			}
+			beforeBRetry.release()
+			gotB := testwait.Receive(t, "B's answer before the older reconcile resumes", answerB)
+			afterB, afterBRevision := storedReconcileKnown(t, r.c.url, s.id)
+			older.release()
+			if gotA == nil {
+				gotA = testwait.Receive(t, "A's answer after its older reconcile resumes", answerA)
+			}
+			finalRow, _, err := r.c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+			finalKnown, finalRevision := storedReconcileKnown(t, r.c.url, s.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireStatus(t, gotA, http.StatusOK, "A's readable-row reconcile")
+			if row.earlyAdmission {
+				if known.conflicts.Load() == 0 {
+					t.Error("B's retry did not reach the real CAS conflict at admission 0 over A's revision 1")
+				}
+				if afterB.SessionID != standing.SessionID || afterB.Title != titleA || !slices.Equal(afterB.Capabilities, standing.Capabilities) || afterB.Principal != standing.Principal || afterB.PrincipalRecorded != standing.PrincipalRecorded || afterB.KeyThumbprint != standing.KeyThumbprint || afterB.ProofHash != standing.ProofHash || afterB.ScopeRecorded() != standing.ScopeRecorded() || !slices.Equal(afterB.ScopeProjects(), standing.ScopeProjects()) {
+					t.Errorf("B replaced the metadata of A's newer record: before %+v, after %+v", standing, afterB)
+				}
+			} else {
+				if known.conflicts.Load() != 0 {
+					t.Errorf("control: the retry over A's completed record conflicted %d times", known.conflicts.Load())
+				}
+				requireStatus(t, gotB, http.StatusOK, "the control with no older reconcile pending")
+			}
+			switch gotB.Code {
+			case http.StatusOK:
+				if row.earlyAdmission && afterBRevision <= standingRevision {
+					t.Errorf("B answered 200 without fencing A's pending revision %d: after B revision %d", standingRevision, afterBRevision)
+				}
+				if !sameManifestTopics(finalRow.Topics, []string{kept, topicT, contracts.LegacyAgentSubject(s.id)}) || !sameManifestTopics(finalKnown.Topics, []string{kept, topicT, contracts.LegacyAgentSubject(s.id)}) {
+					t.Errorf("B acknowledged T, but the older reconcile left row %v and known topics %v at revision %d", finalRow.Topics, finalKnown.Topics, finalRevision)
+				}
+			case http.StatusServiceUnavailable:
+				if gotB.Header().Get("Retry-After") != "1" {
+					t.Errorf("the truthful refusal carries Retry-After %q, want 1", gotB.Header().Get("Retry-After"))
+				}
+				if afterBRevision != standingRevision || !reflect.DeepEqual(afterB, standing) {
+					t.Errorf("the refused B changed A's newer record from revision %d %+v to %d %+v", standingRevision, standing, afterBRevision, afterB)
+				}
+			default:
+				t.Errorf("B answered %d %s, want retryable 503 or a fenced 200 whose T survives", gotB.Code, gotB.Body.String())
 			}
 		})
 	}

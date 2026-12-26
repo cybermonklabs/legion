@@ -2213,6 +2213,9 @@ stored in chunks is joined and written again with every topic it held.
 If chunks are gone, principal clear preserves topics and newer-build fields only from a verified
 full copy matching the head's revision, bucket epoch and generation, otherwise no topics;
 the manifest's reduced or synthesized wildcard topics are never full-record evidence.
+A full registration admitted over unreadable metadata can replace it only at that exact admitted
+revision, with its own complete topics and fields, never the manifest's summary topics or an
+unverified layout used to delete chunks.
 A leader that does not answer, and a clear the
 bucket refuses, answer the registration `503` with `Retry-After: 1`
 (`session.ErrPrincipalUnrecorded`) with nothing of it admitted.
@@ -2245,22 +2248,33 @@ record admitted by this call matches, its principal, projects and key match, the
 holds that revision, and no pass of the operation changed or may have changed the interest row.
 That monotonic row-write fact survives lost acknowledgements, reconnects, replans and entry-write
 failures; it is not reconstructed from the last pass's revisions.
-Every operation completes required maintenance before selecting its HTTP answer, including a
-registration whose committed record answer was lost with no retry room left.
+Every operation attempts required maintenance within its remaining budget before selecting its
+HTTP answer, including a registration whose committed record answer was lost with no retry room
+left.
+An already-spent request budget can prevent sending forced repair before its `503`; the operation
+acquires no new budget or detached repair.
 For an uncertain write or a record written since admission, matching identity protects the
 standing record but proves no successful topic registration.
-After reconciliation, a separate read-only full leader record must contain the requested topics
-still present in the leader row before that operation can answer `200`; otherwise it preserves
-the standing record and answers `503` with `Retry-After: 1`, without re-admission or overwrite.
+The admission revision must still stand at the leader after the row mutation, before the known
+write, and a later read-only full leader record in that admission's bucket incarnation must have a
+strictly newer revision and contain the requested topics still present in the leader row before
+that operation can answer `200`; otherwise it preserves the standing record and answers `503`
+with `Retry-After: 1`, without re-admission or overwrite.
 The settled permanent-refusal warning/`200` and unopened-known-store exceptions remain.
 Optional proof metadata is omitted on timeout and uses the earlier of its existing timeout and
 the registration's final deadline.
 A refused private-topic registration still judges a missing row and narrows the live credential
 when the known record is absent, undecodable or unopened, without creating a record.
-An unknown-outcome removal attempts forced reconciliation before its `503`, including named,
-remove-all and administrator DELETE; a conclusively empty remove-all replay forces no write.
+The same typed missing-row judgment applies after an uncertain removal or failed filter repair:
+its recorded delivery chooses the consumer hold, its cause is logged, the registration cache is
+invalidated and the credential is narrowed, while the original `503` with `Retry-After: 1` remains.
+An unknown-outcome removal attempts forced reconciliation within its remaining budget before its
+`503`, including named, remove-all and administrator DELETE; a conclusively empty remove-all
+replay forces no write.
 If that attempted repair fails and a held registration's own attempted repair also fails, truthful
 `503` responses can leave stale known topics until a successful reconciliation.
+A successful removal whose required reconciliation fails instead keeps its existing 2xx answer
+with WARN and can leave stale known topics until a later successful reconciliation.
 What no step fences is a registration whose listener stops between the session entry's write and
 the record's write: the record another registration wrote since stands beside its entry until
 its client registers again.

@@ -185,17 +185,21 @@ The three share one module, which pins their dependency versions, and one image;
   That removal's write, and an interest change over a record past the 10-minute refresh age, moves the record's time where the record is inside its 30-day retention and its recorded scope covers the session's entry (`KnownSession.covers`); without a recorded scope, extending its time could retain metadata whose registration no credential establishes, so it keeps its time.
   Where the scope does not cover a registration, a token that may see that registration misses only its newer details, and the record can age out of its 30-day retention.
 
-- Each listener operation completes its required reconciliation before selecting its answer, carrying the monotonic fact that its row may have been written across registration reconnects, replans and entry-write failures.
+- Each listener operation attempts its required reconciliation within its remaining budget before selecting its answer, carrying the monotonic fact that its row may have been written across registration reconnects, replans and entry-write failures.
+  An already-spent request budget can prevent sending forced repair before its `503`; the operation acquires no new budget or detached repair.
   An absent, undecodable or unopened known record never suppresses the terminal missing-row judgment of a refused private-topic registration, which creates no record.
+  An uncertain removal or failed filter repair applies that same typed judgment's cause and delivery through the existing hold and credential-narrowing path while retaining its original retryable `503`.
   A registration runs the same reconcile once its record lands, a standing record and a terminal lost answer included, within its answer's final deadline.
-  Identity protects a standing record but does not establish success after an uncertain write or a write since admission: a `200` also requires a read-only full leader record containing the requested topics still present in the leader row, without re-admission or replacement of that standing record.
+  Identity protects a standing record but does not establish success after an uncertain write or a write since admission: a `200` also requires the admission revision still at the leader after the row mutation, then a read-only full leader record at a strictly newer revision in the same bucket incarnation, containing the requested topics still present in the leader row, without re-admission or replacement of that standing record.
   The settled permanent-refusal warning/`200` and unopened-known-store exceptions remain; required maintenance still precedes response selection, and optional proof metadata shares the earlier of its own timeout and final.
 
 - Over a record whose chunks are gone, admission, principal clear and reconcile use the head's own fields, its scope, principal, key thumbprint and proof hash included, with topics and newer-build fields only from a full copy read before the leader read matching revision, bucket epoch and chunk generation, and no topic otherwise, since a manifest's view can carry a wildcard no registration followed.
   The write carries the known bucket's creation time, which its leader confirms before it writes, as an admission does; the window between that check and the write is the one a registration's own write has, closed by the rule that no listener recreates a bucket it copies.
+  A full registration admitted over unreadable metadata replaces it only at the exact admitted revision, using its supplied complete record and no unverified layout for chunk deletion.
 
 - An unknown-outcome removal attempts forced reconciliation within its budget before returning `503`, including remove-all, administrator DELETE, named removal, private refusal and edge prune; a conclusively empty remove-all replay does not force a known-record write.
   An attempted repair that also fails can leave stale known topics beside an empty row under its truthful `503`; a later held registration whose own reconciliation also fails can retain that stale metadata until a successful reconciliation.
+  A successful removal whose required reconciliation fails keeps its existing 2xx answer with WARN and can likewise leave stale known topics until a later successful reconciliation; it is not changed into a `503`.
 
 - Only a registration creates a known-session record: over no record, or a delete or purge marker, an interest change and a clean stop write nothing, so a handover from a session with no record stays pending rather than refused.
   A first registration's write held behind such an interest change is fenced by the registration's own reconcile once it lands.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1821,5 +1822,224 @@ func TestARefusedPrivateRegistrationCompletesAnUnknownRemovalBeforeIts503(t *tes
 	record, found, err := a.deps.known.Read(testwait.Context(t), target)
 	if err != nil || !found || slices.Contains(interest.Topics, privateTopic) || slices.Contains(record.Topics, privateTopic) || !slices.Contains(record.Topics, publicTopic) {
 		t.Errorf("the failed refusal left row %v and known topics %v, found %t, error %v", interest.Topics, record.Topics, found, err)
+	}
+}
+
+func TestAPrivateCleanupFailureStillHoldsALostRowAndWithholdsPrivateFrames(t *testing.T) {
+	t.Parallel()
+	const (
+		target       = "ses_private_cleanup_held"
+		privateTopic = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+		publicTopic  = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
+		refusedTopic = "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
+	)
+	for _, failure := range []string{"unknown_removal", "failed_filter"} {
+		for _, lateLoss := range []bool{true, false} {
+			name := "late_actual_row_loss"
+			if !lateLoss {
+				name = "control_same_failure_without_row_loss"
+			}
+			t.Run(failure+"/"+name, func(t *testing.T) {
+				a := newPrivateRig(t)
+				standIn := startSessionStandIn(t, a.url, target, answerDone)
+				a.makePrivate(t, "PRIV")
+				requireStatus(t, a.subscribe(t, a.personToken(target, "INFRA", "PRIV"), target, privateTopic, publicTopic), http.StatusOK, "the broad registration")
+				beforeEntry := leaderEntry(t, a, target)
+				if beforeEntry.Delivery != session.DeliveryConsumer || !beforeEntry.CredentialRecorded() || !slices.Equal(beforeEntry.Projects, []string{"INFRA", "PRIV"}) || !notGone(a.deps.sessions.EntryState(beforeEntry)) {
+					t.Fatalf("the fixture has no live consumer with a broad credential: %+v", beforeEntry)
+				}
+				interests := openInterestBucket(t, a.url)
+				known := openKnownBucket(t, a.url)
+				beforeRecord, err := known.Get(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows := &rowReads{}
+				var armed, committed, lostAnswer, filterFailed, completionRead, deleted atomic.Bool
+				var b *causeRig
+				kept := &keptRegistration{}
+				armCompletion := func() {
+					rows.arm(target, func(context.Context) {
+						generation := b.deps.consumers.registrations.begin(target)
+						b.deps.consumers.registrations.finish(target, generation, kept)
+						if lateLoss {
+							if err := interests.Delete(target); err != nil {
+								t.Fatal(err)
+							}
+							deleted.Store(true)
+						}
+						completionRead.Store(true)
+					}, nil, nil)
+				}
+				writes := &bucketWriteProbe{answer: func(w observedBucketWrite) error {
+					if w.key != target || w.kind == "Delete" || !armed.CompareAndSwap(true, false) {
+						return nil
+					}
+					var row store.Interest
+					if err := json.Unmarshal(w.value, &row); err != nil || w.revision == 0 || row.SessionID != target || !sameManifestTopics(row.Topics, []string{publicTopic, contracts.LegacyAgentSubject(target)}) {
+						t.Fatalf("the cleanup did not commit its narrowed row: revision %d, row %+v, error %v", w.revision, row, err)
+					}
+					committed.Store(true)
+					if failure == "unknown_removal" {
+						armCompletion()
+						lostAnswer.Store(true)
+						return natsgo.ErrTimeout
+					}
+					return nil
+				}}
+				b = newCauseRig(t, a.url, false, causeRigConfig{storeOptions: []store.OpenOption{
+					store.WithBucketWrap(func(kv bus.KeyValue) bus.KeyValue { return rows.wrap(writes.wrap(kv)) }),
+				}})
+				b.deps.privateProjects = a.private
+				onStillClock(b.deps, a.harness.sessionClock)
+				if failure == "failed_filter" {
+					testwait.Eventually(t, "the cleanup listener to cache the live consumer entry", func() bool {
+						entry, err := b.deps.sessions.Get(target)
+						return err == nil && entry.Delivery == session.DeliveryConsumer
+					})
+					consumerName, ok := bus.SessionConsumerName(target)
+					if !ok {
+						t.Fatal("the fixture session names no consumer")
+					}
+					b.deps.consumers.consumers.SetUpdateFault(func(consumer string) error {
+						if consumer != consumerName {
+							return nil
+						}
+						if !committed.Load() {
+							t.Fatal("the filter update preceded the cleanup's committed row")
+						}
+						if !filterFailed.CompareAndSwap(false, true) {
+							t.Fatal("the denied filter update was retried instead of completing the failed cleanup")
+						}
+						armCompletion()
+						return fmt.Errorf("%w: %w", bus.ErrConsumerNotGranted, bus.ErrPublishDenied)
+					})
+					t.Cleanup(func() { b.deps.consumers.consumers.SetUpdateFault(nil) })
+				}
+				counted, held := heldMetrics(t, b.sessionConsumerRig)
+				filters := func() []string {
+					t.Helper()
+					info, err := b.deps.consumers.consumers.Info(testwait.Context(t), target)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return slices.Sorted(slices.Values(append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject)))
+				}
+				beforeFilter := filters()
+				if !slices.Contains(beforeFilter, privateTopic) || !slices.Contains(beforeFilter, publicTopic) {
+					t.Fatalf("the real consumer does not match both fixture topics: %v", beforeFilter)
+				}
+				publishPrivate := func(mark string) contracts.Envelope {
+					item := listenerTestEnvelope(privateTopic, "private-cleanup-"+failure+"-"+mark)
+					if _, err := a.harness.client.JS().Publish(contracts.LegacyAgentSubject(target), marshalListenerEnvelope(t, item)); err != nil {
+						t.Fatal(err)
+					}
+					return item
+				}
+				testwait.Eventually(t, "the independent relay to cache the broad credential", func() bool {
+					entry, err := a.deps.sessions.Get(target)
+					return err == nil && slices.Equal(entry.Projects, []string{"INFRA", "PRIV"}) && entry.CredentialRecorded()
+				})
+				beforeFrame := publishPrivate("before")
+				requireFrames(t, standIn.receive(t, 1), beforeFrame)
+				marker, _ := a.storeEvent(t, publicTopic)
+				requireFrames(t, standIn.receive(t, 1), marker)
+				armed.Store(true)
+				handler := apiAuth(listenerAPIAuth{brokers: a.brokers, logger: b.harness.config.logger}, b.mux)
+				request := brokerTokenRequest(t, a.caller, http.MethodPost, subscribeRoute, a.namedToken(target, "INFRA"), consumerRegistration(target, "epoch-1", refusedTopic))
+				answer := httptest.NewRecorder()
+				handler.ServeHTTP(answer, request)
+				if !committed.Load() || lostAnswer.Load() != (failure == "unknown_removal") || filterFailed.Load() != (failure == "failed_filter") || !completionRead.Load() || rows.leader.Load() != 1 || deleted.Load() != lateLoss {
+					t.Fatalf("the ordered failure did not reach completion: committed %t, lost answer %t, failed filter %t, completion read %t, armed reads %d, deleted %t", committed.Load(), lostAnswer.Load(), filterFailed.Load(), completionRead.Load(), rows.leader.Load(), deleted.Load())
+				}
+				requireStatus(t, answer, http.StatusServiceUnavailable, "the original cleanup failure")
+				if answer.Header().Get("Retry-After") != "1" || !strings.Contains(answer.Body.String(), registrationRepairFailed) {
+					t.Errorf("completion lost the original retryable failure: %s, Retry-After %q", answer.Body.String(), answer.Header().Get("Retry-After"))
+				}
+				step := "remove the stored topics of a private project"
+				if failure == "failed_filter" {
+					step = "set the consumer filter"
+				}
+				if !strings.Contains(b.harness.logs.String(), `"step":"`+step+`"`) {
+					t.Errorf("the original %s failure was not logged: %s", step, b.harness.logs.String())
+				}
+				if after := filters(); !slices.Equal(after, beforeFilter) {
+					t.Errorf("the failed cleanup changed the consumer filter: %v -> %v", beforeFilter, after)
+				}
+				after := leaderEntry(t, a, target)
+				wantProjects, wantHeld := []string{"INFRA", "PRIV"}, int64(0)
+				if lateLoss {
+					wantProjects, wantHeld = []string{"INFRA"}, 1
+					if _, _, err := a.deps.registry.RefreshAtLeader(testwait.Context(t), target); !errors.Is(err, natsgo.ErrKeyNotFound) {
+						t.Fatalf("the leader no longer confirms the interest row absent: %v", err)
+					}
+					if !notGone(a.deps.sessions.EntryState(after)) || after.Delivery != session.DeliveryConsumer {
+						t.Fatalf("the missing row belongs to no live consumer: %+v", after)
+					}
+					if got := counted(filterAfterUnsubscribe, rowAbsent); got != 1 {
+						t.Errorf("completion counted %d missing-row holds, want 1", got)
+					}
+					requireHeldLine(t, b.sessionConsumerRig, target, filterAfterUnsubscribe, rowAbsent)
+					if cached, _ := b.deps.consumers.registrations.get(target); cached != nil {
+						t.Error("the confirmed hold left the late-seeded cache sentinel intact")
+					}
+					stored, err := known.Get(target)
+					if err != nil || stored.Revision() != beforeRecord.Revision() || !bytes.Equal(stored.Value(), beforeRecord.Value()) {
+						t.Errorf("held completion changed the known record at revision %d: %v", beforeRecord.Revision(), err)
+					}
+				} else {
+					row, _, err := a.deps.registry.RefreshAtLeader(testwait.Context(t), target)
+					if err != nil || !sameManifestTopics(row.Topics, []string{publicTopic, contracts.LegacyAgentSubject(target)}) {
+						t.Errorf("control: completion lost the narrowed interest row: %+v, %v", row, err)
+					}
+					record, found, err := b.deps.known.Read(testwait.Context(t), target)
+					if err != nil || !found || !sameManifestTopics(record.Topics, []string{publicTopic, contracts.LegacyAgentSubject(target)}) {
+						t.Errorf("control: completion did not reconcile the known topics: %+v, found %t, %v", record, found, err)
+					}
+					if cached, _ := b.deps.consumers.registrations.get(target); cached != kept {
+						t.Error("control: completion invalidated the late-seeded sentinel without a hold")
+					}
+					if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
+						t.Errorf("control: completion counted %d missing-row holds, want 0", got)
+					}
+					if lines := heldLines(t, b.sessionConsumerRig, target); len(lines) != 0 {
+						t.Errorf("control: completion logged unexpected hold errors: %v", lines)
+					}
+				}
+				if got := held(); got != wantHeld {
+					t.Errorf("completion serves %d held consumers, want %d", got, wantHeld)
+				}
+				if _, found := b.deps.consumers.rowsHeld.held(target); found != lateLoss {
+					t.Errorf("the held set contains the consumer %t, want %t", found, lateLoss)
+				}
+				if !slices.Equal(after.Projects, wantProjects) || !after.CredentialRecorded() {
+					t.Errorf("completion left projects %v, recorded %t, want %v recorded", after.Projects, after.CredentialRecorded(), wantProjects)
+				}
+				if after.MachineID != beforeEntry.MachineID || after.Delivery != beforeEntry.Delivery || after.Epoch != beforeEntry.Epoch || after.ConsumerStart != beforeEntry.ConsumerStart || after.UpdatedAt != beforeEntry.UpdatedAt || after.AdmissionToken != beforeEntry.AdmissionToken || after.BrokerToken != beforeEntry.BrokerToken {
+					t.Errorf("completion changed the live entry's ownership or delivery: before %+v, after %+v", beforeEntry, after)
+				}
+				testwait.Eventually(t, "the independent relay cache to observe the answered credential", func() bool {
+					entry, err := a.deps.sessions.Get(target)
+					return err == nil && slices.Equal(entry.Projects, after.Projects) && entry.CredentialRecorded() == after.CredentialRecorded()
+				})
+				wantPrivate := framePass
+				if lateLoss {
+					wantPrivate = frameDrop
+				}
+				if got := a.relays.privateWithholds(target, bus.SessionMessage{Subject: privateTopic}); got.action != wantPrivate {
+					t.Errorf("the independent relay judges PRIV as %v (%q), want %v", got.action, got.reason, wantPrivate)
+				}
+				if got := a.relays.privateWithholds(target, bus.SessionMessage{Subject: publicTopic}); got.action != framePass {
+					t.Errorf("the independent relay judges PUB as %v (%q), want pass", got.action, got.reason)
+				}
+				privateFrame := publishPrivate("after")
+				marker, _ = a.storeEvent(t, publicTopic)
+				if lateLoss {
+					standIn.noneBefore(t, marker)
+				} else {
+					requireFrames(t, standIn.receive(t, 2), privateFrame, marker)
+				}
+			})
+		}
 	}
 }

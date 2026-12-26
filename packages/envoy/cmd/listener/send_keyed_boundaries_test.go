@@ -102,8 +102,12 @@ func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 				t.Fatalf("remove the original target's role claim: %v", err)
 			}
 
-			first := keyedBoundaryServe(rig.mux, keyedBoundaryDispatchRequest(testwait.Context(t), original, entry.RoleToken, key, ""))
-			requireStatus(t, first, http.StatusOK, "Dispatch's marked send after its target lost the role")
+			first := callerKeyPost(t, rig.deps, "send", map[string]any{
+				"target_session": original, "role": entry.RoleToken,
+				"source": "agent", "source_session": "ses_keyed_original_sender",
+				"message": "for the role's recipient", "idempotency_key": key,
+			}, callerKeyCredential{principal: rigDispatchPrincipal})
+			requireStatus(t, first, http.StatusOK, "the marked agent send after its target lost the role")
 			stored := keyedBoundaryAnswer(t, first)
 			if stored.Recipient != actual || stored.Duplicate {
 				t.Fatalf("first send = %s; want a new handoff to %s", first.Body.String(), actual)

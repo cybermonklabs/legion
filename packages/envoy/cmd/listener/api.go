@@ -3341,7 +3341,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if registered.wroteRow {
 			admission = admission.WroteRow()
 		}
-		stored := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, notice, move, logger)
+		admissionAfterRow := d.known.LeaderHoldsAdmission(ctx, record.SessionID, admission)
+		stored := answerRegistration(w, r, d, budgetEnds, admission, admissionAfterRow, record, answer, proof, &body, notice, move, logger)
 		accepted = stored
 		if stored && registered.entryRevision != 0 && registered.entry.SessionID == body.SessionID && registered.repairSettled {
 			d.keepRegistration(body, projects, brokerToken, principal, machineID, generation, registered, uncaptured)
@@ -3424,7 +3425,7 @@ func knownRecordUnsettled(err error) bool {
 	return err != nil && !storeAnswer(err) && !errors.Is(err, session.ErrRecordWrittenSince) && !errors.Is(err, session.ErrKnownSessionsUnavailable)
 }
 
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger) bool {
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, admissionAfterRow bool, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger) bool {
 	if d.consumers != nil && d.consumers.beforeAnswer != nil {
 		d.consumers.beforeAnswer()
 	}
@@ -3458,7 +3459,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	var completionErr error
 	if d.known != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		reconcileCtx, cancelReconcile := d.clk().WithDeadline(r.Context(), final)
-		completionErr = completeRegisteredTopics(reconcileCtx, d, record, standing && !settled, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
+		completionErr = completeRegisteredTopics(reconcileCtx, d, record, admission, standing && !settled, admissionAfterRow, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
 		cancelReconcile()
 	}
 	if completionErr != nil && (err == nil || standing) {

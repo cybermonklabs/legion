@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -287,14 +288,7 @@ func TestADeregistrationThatKeepsASupersededLaneRemovesATopicSubscribedSinceItsR
 				if err := reg.roles().RefusesRead(refusedRole); err == nil {
 					t.Errorf("the role bucket reads the claim key %.20s..., so the scan would read its claim and the case proves nothing", refusedRole)
 				}
-				claim, err := encodeRoleClaim(RoleClaim{HolderSessionID: holder, ClientInstanceID: roleClaimInstance, ClaimedAt: reg.now().UnixMilli()})
-				if err != nil {
-					t.Errorf("encode %s's claim of the role whose key the bucket refuses to read: %v", holder, err)
-					return
-				}
-				if _, err := reg.roleKV.Legacy().Put(refusedRole, claim); err != nil {
-					t.Errorf("store %s's claim under a key the bucket refuses to read: %v", holder, err)
-				}
+				storeRoleClaimsUnderRefusedKeys(t, reg.roles().Legacy(), holder, []string{"r"})
 				storeRowElsewhere(t, reg, kv, holder, releaseKeptTopic, supersededLane, contracts.RoleTopicPrefix+refusedRole)
 			},
 		},
@@ -325,6 +319,61 @@ func TestADeregistrationThatKeepsASupersededLaneRemovesATopicSubscribedSinceItsR
 			}
 			assertRoleHolder(t, reg, supersededRole, holds)
 		})
+	}
+}
+
+func TestADeregistrationWithAServableRoleViewRemovesARefusedClaimsLaneWithoutReleasingItsClaim(t *testing.T) {
+	t.Parallel()
+	const (
+		holder  = "ses_deregistered_over_a_refused_view_claim"
+		between = "ses_held_the_role_before_the_refused_read"
+	)
+	reg, reads, lost, _ := supersededClaimRow(t, holder, between, holder)
+	refusedRole := storeRoleClaimsUnderRefusedKeys(t, reg.roles().Legacy(), holder, []string{"r"})[0]
+	refusedLane := contracts.RoleTopicPrefix + refusedRole
+	if _, err := reg.RoleClaim(t.Context(), refusedRole); !errors.Is(err, bus.ErrRefused) {
+		t.Fatalf("read the refused role's claim: %v, want bus.ErrRefused", err)
+	}
+	js, err := reg.roles().Conn().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the role bucket's stream: %v", err)
+	}
+	subject := testnats.KVSubject(bus.RoleClaimBucket, refusedRole)
+	before, err := js.GetLastMsg("KV_"+bus.RoleClaimBucket, subject, natsgo.Context(t.Context()))
+	if err != nil {
+		t.Fatalf("read the refused role's stored claim from the stream leader: %v", err)
+	}
+	if want := `{"holder_session_id":"` + holder + `"}`; string(before.Data) != want {
+		t.Fatalf("the refused role's stored claim is %q, want %q", before.Data, want)
+	}
+
+	reg.resetRoleHolders()
+	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), gatedRoleClaims{r: reg})
+	reg.roleWatcher.Start()
+	t.Cleanup(reg.roleWatcher.Stop)
+	waitForHeld(t, reg, holder, supersededRole, refusedRole)
+
+	deregisterAfterItsRead(t, reg, reads, holder, lost.HolderEpoch(), []string{supersededRole}, func() {
+		storeRowElsewhere(t, reg, reads.KeyValue, holder, releaseKeptTopic, supersededLane, refusedLane)
+		if err := reg.RoleViewErr(); err != nil {
+			t.Errorf("the role view cannot be served: %v, so the deregistration would scan instead", err)
+		}
+	})
+
+	row, _, err := reg.FromLeader(t.Context(), holder)
+	if err != nil {
+		t.Fatalf("read %s's row from the bucket stream's leader: %v", holder, err)
+	}
+	if !slices.Equal(row.Topics, []string{supersededLane}) {
+		t.Fatalf("after the deregistration the leader holds %s's row as %.200q, want only %q: the ordinary topic and the weighed refused role's lane go", holder, row.Topics, supersededLane)
+	}
+	assertRoleHolder(t, reg, supersededRole, holder)
+	after, err := js.GetLastMsg("KV_"+bus.RoleClaimBucket, subject, natsgo.Context(t.Context()))
+	if err != nil {
+		t.Fatalf("read the refused role's stored claim after the deregistration from the stream leader: %v", err)
+	}
+	if after.Sequence != before.Sequence || !bytes.Equal(after.Data, before.Data) {
+		t.Fatalf("the refused role's latest stored claim is at sequence %d with value %q, want sequence %d with value %q left unreleased", after.Sequence, after.Data, before.Sequence, before.Data)
 	}
 }
 

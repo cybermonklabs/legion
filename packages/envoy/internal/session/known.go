@@ -612,11 +612,14 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 	if held.found && !held.full {
 		var err error
 		held, err = s.readHeld(ctx, watcher, record.SessionID)
-		if err != nil && !errors.Is(err, kvchunk.ErrDamaged) {
+		if err != nil && !errors.Is(err, kvchunk.ErrDamaged) && !errors.Is(err, errKnownUndecodable) {
 			return err
 		}
 		if held.revision != admission.revision {
 			return fmt.Errorf("%w: %w (session %s, revision %d)", ErrPrincipalUnrecorded, ErrRecordWrittenSince, record.SessionID, admission.revision)
+		}
+		if errors.Is(err, errKnownUndecodable) {
+			held = knownHeld{kv: held.kv, epoch: held.epoch, revision: held.revision}
 		}
 	}
 	if !admission.wroteRow && held.full && storedWithinRefresh(held.record, record, held.unknown, now) && admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {

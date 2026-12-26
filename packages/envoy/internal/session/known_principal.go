@@ -45,22 +45,32 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	return record, true, nil
 }
 
-// ReadFullWithin reads topic evidence from the leader without writing a record.
+// ReadFullWithin reads topic evidence and its revision from the leader in the admission's bucket.
 // A damaged head supplies topics only through a full copy of its revision, bucket epoch and generation.
-func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string) (KnownSession, bool, error) {
+func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string, admission Admission) (KnownSession, uint64, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
-		return KnownSession{}, false, ErrKnownSessionsUnavailable
+		return KnownSession{}, 0, false, ErrKnownSessionsUnavailable
 	}
 	held, err := s.readHeld(ctx, watcher, sessionID)
 	if err != nil && !(errors.Is(err, kvchunk.ErrDamaged) && held.full) {
-		return KnownSession{}, false, err
+		return KnownSession{}, 0, false, err
 	}
 	if !held.found || !held.full || held.record.LastSeen < s.cutoff() {
-		return KnownSession{}, false, nil
+		return KnownSession{}, held.revision, false, nil
+	}
+	if held.epoch != admission.admitted.epoch {
+		return KnownSession{}, 0, false, errors.New("the known-session bucket's epoch changed after admission")
+	}
+	state, err := held.kv.ReadStreamState(ctx)
+	if err != nil {
+		return KnownSession{}, 0, false, err
+	}
+	if !state.FromLeader || !state.Created.Equal(admission.streamCreated) {
+		return KnownSession{}, 0, false, errors.New("the known-session bucket's creation time does not establish the admission")
 	}
 	held.record.SessionID = sessionID
-	return held.record, true, nil
+	return held.record, held.revision, true, nil
 }
 
 func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {

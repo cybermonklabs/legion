@@ -4,19 +4,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -283,6 +288,188 @@ func TestAPrincipalClearNeverPromotesASynthesizedManifestWildcard(t *testing.T) 
 			}
 			if slices.Contains(record.Topics, synthesizedManifestTopic) {
 				t.Error("the principal clear made a synthesized wildcard an ordinary readable topic")
+			}
+		})
+	}
+}
+
+func TestAFullRegistrationReplacesAnUnreadableChunkedRecordOnlyAtItsAdmittedRevision(t *testing.T) {
+	t.Parallel()
+	const (
+		topicA = "notifications.team.typed-registration.requested-a"
+		topicB = "notifications.team.typed-registration.requested-b"
+		title  = "a full registration supplies readable metadata"
+	)
+	for _, row := range []struct {
+		name       string
+		chunked    bool
+		wrongTitle bool
+		superseded bool
+	}{
+		{name: "control_ordinary_malformed_known_value"},
+		{name: "control_valid_chunked_known_record", chunked: true},
+		{name: "intact_chunked_known_record_wrong_typed_title", chunked: true, wrongTitle: true},
+		{name: "control_newer_record_after_unreadable_admission", chunked: true, wrongTitle: true, superseded: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client, url := recordSizeBus(t, 0)
+			s := newCauseSession(t, "typed_chunked", topicA, topicB)
+			s.body = s.body.with("title", title).with("capabilities", []string{"steer"})
+			beforeRow := newCausePause(t, s.id)
+			interests := &bucketWriteProbe{beforeSend: func(kind, key string) error {
+				if kind != "Delete" {
+					beforeRow.hold(key)
+				}
+				return nil
+			}}
+			rig := newCauseRig(t, url, true, causeRigConfig{
+				storeOptions: []store.OpenOption{store.WithBucketWrap(interests.wrap)},
+			})
+			ctx := testwait.Context(t)
+			kv, err := bus.OpenKeyValueWaiting(ctx, client.Conn, client.JS(), bus.KnownSessionBucket, testwait.UntilGiveUp(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed := []byte("not a known-session record")
+			var seedRevision uint64
+			if row.chunked {
+				old := session.KnownSession{
+					SessionID: s.id, Title: "the title before schema damage",
+					Capabilities: []string{"steer"}, Topics: kvchunktest.Topics("typed_chunked_seed", 300),
+					LastSeen: time.Now().UnixMilli(), PrincipalRecorded: true,
+					Scope: session.NewKnownScope("", nil),
+				}
+				encode := func(topics []string) ([]byte, error) {
+					record := old
+					record.Topics = topics
+					value, err := json.Marshal(record)
+					if err != nil || !row.wrongTitle {
+						return value, err
+					}
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(value, &fields); err != nil {
+						return nil, err
+					}
+					fields["title"] = json.RawMessage("42")
+					return json.Marshal(fields)
+				}
+				seed, err = encode(old.Topics)
+				if err != nil {
+					t.Fatal(err)
+				}
+				written, err := kvchunk.Write(ctx, kv, s.id, seed, func(room int) ([]byte, error) {
+					return store.ChunkedRecordView(room, old.Topics, encode)
+				}, kvchunk.Layout{}, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+					return kv.CreateWithin(ctx, s.id, value)
+				}, time.Now, slog.Default(), "typed registration fixture", nil)
+				if err != nil || !written.Stored || written.Layout.Chunks != 3 {
+					t.Fatalf("store the three intact fixture chunks: %+v, %v", written, err)
+				}
+				seedRevision = written.Revision
+			} else {
+				seedRevision, err = kv.CreateWithin(ctx, s.id, seed)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := kv.ReadFromLeader(ctx, s.id)
+			if err != nil || before.Kind != bus.LeaderPut || before.Revision != seedRevision || kvchunk.IsManifest(before.Value) != row.chunked {
+				t.Fatalf("fixture head: kind %v, revision %d, manifest %t, error %v", before.Kind, before.Revision, kvchunk.IsManifest(before.Value), err)
+			}
+			joined, layout, revision, err := kvchunk.Read(ctx, kv, s.id, before.Value, before.Revision)
+			if err != nil || revision != seedRevision || layout.Chunked() != row.chunked || !bytes.Equal(joined, seed) {
+				t.Fatalf("fixture chunks do not join with valid layout and hashes: revision %d, layout %+v, equal %t, error %v", revision, layout, bytes.Equal(joined, seed), err)
+			}
+			if row.chunked {
+				decodeFixture := func(label string, value []byte) session.KnownSession {
+					t.Helper()
+					var decoded session.KnownSession
+					err := json.Unmarshal(value, &decoded)
+					if !row.wrongTitle {
+						if err != nil {
+							t.Fatalf("decode valid %s: %v", label, err)
+						}
+						return decoded
+					}
+					var fieldError *json.UnmarshalTypeError
+					if !errors.As(err, &fieldError) || fieldError.Value != "number" || (fieldError.Field != "title" && !strings.HasSuffix(fieldError.Field, ".title")) {
+						t.Fatalf("%s must fail only on the numeric title: %v", label, err)
+					}
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(value, &fields); err != nil || string(fields["title"]) != "42" {
+						t.Fatalf("%s is not valid JSON with title:42: %v", label, err)
+					}
+					fields["title"] = json.RawMessage(`"the title before schema damage"`)
+					repaired, err := json.Marshal(fields)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := json.Unmarshal(repaired, &decoded); err != nil {
+						t.Fatalf("restoring only the %s title leaves another decode failure: %v", label, err)
+					}
+					return decoded
+				}
+				whole := decodeFixture("joined body", joined)
+				view := decodeFixture("manifest view", before.Value)
+				if len(whole.Topics) != 301 || !slices.Equal(whole.Topics, kvchunktest.Topics("typed_chunked_seed", 300)) || !slices.Equal(view.Topics, []string{"notifications.team.typed_chunked_seed.>"}) {
+					t.Fatalf("fixture topics: full %d, view %v; want 301 full topics and only the summary wildcard", len(whole.Topics), view.Topics)
+				}
+			}
+			body := s.encoded(t, s.body)
+			answers := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answers <- rig.send(http.MethodPost, subscribeRoute, body, nil) }()
+			testwait.Receive(t, "the admitted registration before its first row write", beforeRow.reached)
+			admitted, err := kv.ReadFromLeader(ctx, s.id)
+			if err != nil || admitted.Revision != seedRevision || !bytes.Equal(admitted.Value, before.Value) {
+				t.Fatalf("admission did not retain the seeded revision %d: %+v, %v", seedRevision, admitted, err)
+			}
+			var newerValue []byte
+			var newerRevision uint64
+			if row.superseded {
+				newerValue, err = json.Marshal(session.KnownSession{
+					SessionID: s.id, Title: "a newer registration owns this record",
+					Topics:   []string{topicA},
+					LastSeen: time.Now().UnixMilli(), Principal: "service:other-registration", PrincipalRecorded: true,
+					Scope: session.NewKnownScope("service:other-registration", []string{"PRIV"}),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				newerRevision, err = kv.UpdateWithin(ctx, s.id, newerValue, seedRevision)
+				if err != nil || newerRevision != seedRevision+1 {
+					t.Fatalf("store the newer record over the exact admitted revision: revision %d, %v", newerRevision, err)
+				}
+			}
+			beforeRow.release()
+			answer := testwait.Receive(t, "the full registration answer", answers)
+			after, err := kv.ReadFromLeader(ctx, s.id)
+			if err != nil || after.Kind != bus.LeaderPut {
+				t.Fatalf("read the final known head: kind %v, %v", after.Kind, err)
+			}
+			if row.superseded {
+				requireStatus(t, answer, http.StatusServiceUnavailable, "the registration whose admitted record was superseded")
+				if answer.Header().Get("Retry-After") != "1" || after.Revision != newerRevision || !bytes.Equal(after.Value, newerValue) {
+					t.Errorf("the stale admission replaced the newer record or lost Retry-After 1: revision %d, body %s, Retry-After %q", after.Revision, after.Value, answer.Header().Get("Retry-After"))
+				}
+				return
+			}
+			requireStatus(t, answer, http.StatusOK, "the full registration over its admitted record")
+			if after.Revision != seedRevision+1 {
+				t.Errorf("known revision %d, want the exact replacement at %d", after.Revision, seedRevision+1)
+			}
+			value, _, _, err := kvchunk.Read(ctx, kv, s.id, after.Value, after.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record session.KnownSession
+			if err := json.Unmarshal(value, &record); err != nil {
+				t.Fatalf("the full registration left an unreadable known record: %v", err)
+			}
+			if !sameManifestTopics(record.Topics, []string{topicA, topicB, contracts.LegacyAgentSubject(s.id)}) {
+				t.Errorf("full topics %v, want exactly both requested topics and the agent topic", record.Topics)
+			}
+			if record.SessionID != s.id || record.Title != title || !slices.Equal(record.Capabilities, []string{"steer"}) || record.Principal != "" || !record.PrincipalRecorded || !record.ScopeRecorded() || len(record.ScopeProjects()) != 0 {
+				t.Errorf("the full registration did not store its supplied metadata and anonymous scope: %+v", record)
 			}
 		})
 	}

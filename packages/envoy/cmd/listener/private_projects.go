@@ -87,6 +87,17 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
 		}
 	}
+	var failedStep string
+	var originalFailure error
+	var completionErr error
+	reconcileAfterFailure := func(sent bus.Sent) error {
+		err := reconcileFollowedTopics(ctx, d, sessionID, sent, true)
+		if err != nil {
+			logger.Warn("known-session record not written after an interest change",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		return err
+	}
 	filterHeld := false
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
 	switch {
@@ -122,39 +133,56 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, mutation)
 			if err != nil {
 				if mutation.mayHaveWritten.Load() && !storeAnswer(err) {
-					recordFollowedTopics(ctx, d, sessionID, mutation.sent, true, logger)
+					completionErr = reconcileAfterFailure(mutation.sent)
 				}
-				return unavailable("remove the stored topics of a private project", err)
+				failedStep, originalFailure = "remove the stored topics of a private project", err
 			}
-			rowChanged = removalChangedRow(removal)
-			logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
-				slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
+			if originalFailure == nil {
+				rowChanged = removalChangedRow(removal)
+				logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
+					slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
+			}
 		}
-		err = d.consumers.refollowStrict(ctx, d, sessionID)
-		filterHeld = errors.Is(err, errFilterHeld)
-		if err != nil && !filterHeld {
-			if rowChanged {
-				recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true, logger)
+		if originalFailure == nil {
+			err = d.consumers.refollowStrict(ctx, d, sessionID)
+			filterHeld = errors.Is(err, errFilterHeld)
+			if err != nil && !filterHeld {
+				if rowChanged {
+					completionErr = reconcileAfterFailure(sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+				}
+				failedStep, originalFailure = "set the consumer filter", err
 			}
-			return unavailable("set the consumer filter", err)
 		}
 	}
 	if !filterHeld {
-		err = reconcileFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), rowChanged)
-		if err == nil {
+		if originalFailure == nil {
+			completionErr = reconcileFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), rowChanged)
+		}
+		if !errors.Is(completionErr, errInterestRowMissing) {
+			if originalFailure != nil {
+				return unavailable(failedStep, originalFailure)
+			}
+			if completionErr != nil {
+				return unavailable("write the known-session record's topics", completionErr)
+			}
 			return refusedNarrowing{}, nil
 		}
-		if !errors.Is(err, errInterestRowMissing) {
-			return unavailable("write the known-session record's topics", err)
-		}
 		var held *interestRowHeldError
-		if errors.As(err, &held) && held.delivery == session.DeliveryConsumer {
+		if errors.As(completionErr, &held) && held.delivery == session.DeliveryConsumer {
 			d.consumers.recordInterestRowHold(sessionID, filterAfterUnsubscribe, held.cause)
 		}
 	}
 	projects, made, err := d.sessions.NarrowCredentialWithin(ctx, sessionID, hold.private.named)
 	if err != nil {
+		if originalFailure != nil {
+			logger.Warn("listener could not narrow the session's recorded projects after its cleanup failed",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return unavailable(failedStep, originalFailure)
+		}
 		return unavailable("narrow the session's recorded projects", err)
+	}
+	if originalFailure != nil {
+		return unavailable(failedStep, originalFailure)
 	}
 	return refusedNarrowing{made: made, projects: projects}, nil
 }

@@ -1457,7 +1457,7 @@ func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID str
 	return err
 }
 
-func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested session.KnownSession, prove bool, sent bus.Sent) error {
+func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested session.KnownSession, admission session.Admission, prove, admissionAfterRow bool, sent bus.Sent) error {
 	var rowTopics []string
 	judged := false
 	readRow := func(ctx context.Context) ([]string, bool, error) {
@@ -1480,9 +1480,15 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 	if !prove {
 		return nil
 	}
-	held, found, err := d.known.ReadFullWithin(ctx, requested.SessionID)
+	if !admissionAfterRow {
+		return errors.New("the known-session record moved before this registration's post-row fence")
+	}
+	held, revision, found, err := d.known.ReadFullWithin(ctx, requested.SessionID, admission)
 	if err != nil {
 		return err
+	}
+	if revision <= admission.Revision() {
+		return errors.New("the known-session record does not fence this registration's row mutation")
 	}
 	if !found || !held.PrincipalRecorded || held.Principal != requested.Principal || held.KeyThumbprint != requested.KeyThumbprint || !held.ScopeRecorded() || !slices.Equal(held.ScopeProjects(), requested.ScopeProjects()) {
 		return errors.New("the leader's full known-session record does not establish this registration")
