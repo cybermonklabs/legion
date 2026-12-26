@@ -17,11 +17,18 @@ const TYPE_GLYPHS: Record<InboxThreadType, string> = {
   question: "?",
 };
 
-export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
+export function RowKindIcon({
+  inCard = false,
+  type,
+}: {
+  inCard?: boolean;
+  type: InboxThreadType;
+}): ReactNode {
   return (
     <span
       aria-label={TYPE_LABELS[inboxFilterType(type)]}
       className={`grid size-5 shrink-0 place-items-center rounded text-xs leading-none ${badgeMed.bg} ${badgeMed.text}`}
+      data-card-kind={inCard ? type : undefined}
       data-inbox-kind={type}
       role="img"
     >

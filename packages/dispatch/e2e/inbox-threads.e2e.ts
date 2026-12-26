@@ -1,10 +1,17 @@
 /** @stack real the drawer's own bar is read after a navigation cancels the first agents read, which
  *  a recording answers with the cancelled entry */
 import { openAgents, setLiveSessions } from "./agents";
-import { createIssue, createProject } from "./api";
-import { openFilterPanel } from "./filters";
-import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { replyRowId, seedCommentThread, seedThirteen, THREAD_SESSION } from "./inbox-threads";
+import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
+import { listTrigger, openFilterPanel, pickFromList } from "./filters";
+import { inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
+import {
+  asSession,
+  replyRowId,
+  seedAskThread,
+  seedCommentThread,
+  seedThirteen,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -119,4 +126,282 @@ async function expectWholeReply(body: Locator): Promise<void> {
   await last.scrollIntoViewIfNeeded();
   await expect(last).toBeInViewport();
   expect(await clampedParts(turn)).toEqual([]);
+}
+
+// SLOW(>=2s): open a live issue thread, change its priority, then reload to check the persisted value.
+test("an issue thread's expanded Inbox header can change its issue priority @phone", async ({ page }) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ priority: 3, project: "CORE", title: "Replay budget" });
+  const thread = await seedCommentThread(issue.key, "What is the replay limit?", "Try the mirror.");
+  const id = replyRowId(thread);
+  for (const [width, previous, next] of [
+    [1024, 3, 1],
+    [390, 1, 2],
+  ] as const) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto("/");
+    await expect(inboxRow(page, id)).toBeVisible();
+    await selectRow(page, id);
+    const pane = inboxPane(page);
+    const scope = width < 1024 ? page.locator("[data-inbox-more-menu]") : pane;
+    if (width < 1024) {
+      const more = page.getByRole("button", { name: "More", exact: true });
+      await expect(more).toHaveCount(1);
+      await more.click();
+      const copy = scope.getByRole("button", { name: /^Copy reference / });
+      await expect(copy).toHaveCount(1);
+      await expect(copy).toBeVisible();
+    }
+    const picker = listTrigger(scope, `Priority of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P${previous}`);
+    await pickFromList(picker, `P${next}`);
+    await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(next);
+    await expect(pane.getByText("Try the mirror.")).toBeVisible();
+  }
+});
+
+// SLOW(>=2s): the drawer loads a real issue thread and writes its new priority.
+test("an issue thread's Inbox drawer card can change its issue priority @phone", async ({ page }) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ priority: 0, project: "CORE", title: "Mirror lag" });
+  await patchIssue(issue.key, { status: "in_progress" });
+  const thread = await seedCommentThread(issue.key, "Does the mirror lag?", "Read the checkpoint.");
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  await openAgents(page);
+  await pressOnceTheShellListens(page, "i");
+  const drawer = page.getByRole("dialog", { name: "Inbox" });
+  const card = drawer.locator(`[data-inbox-row="${replyRowId(thread)}"]`);
+  await expect(card.getByText("Read the checkpoint.")).toBeVisible();
+  const head = card.locator("header");
+  await expect(head.getByRole("img", { name: /^In progress$/i })).toBeVisible();
+  const picker = listTrigger(card, `Priority of ${issue.key}`);
+  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P0`);
+  let refused = false;
+  await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
+    if (route.request().method() !== "PATCH" || refused) return route.fallback();
+    refused = true;
+    await route.fulfill({ status: 422, json: { error: "Priority unavailable" } });
+  });
+  await pickFromList(picker, "P2");
+  const retry = head.getByRole("button", { name: "Retry" });
+  await expect(retry).toBeVisible();
+  expect(refused).toBe(true);
+  expect((await getIssue(issue.key)).priority).toBe(0);
+  const headBox = await head.boundingBox();
+  if (headBox === null) throw new Error("The drawer card head has no box");
+  for (const element of [
+    head.getByRole("img", { name: /^In progress$/i }),
+    head.locator("[data-card-kind]"),
+    retry,
+  ]) {
+    const box = await element.boundingBox();
+    if (box === null) throw new Error("The status, kind or Retry has no box");
+    expect(box.x).toBeGreaterThanOrEqual(headBox.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(Math.min(390, headBox.x + headBox.width));
+  }
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(2);
+  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P2`);
+  await pickFromList(picker, "P1");
+  await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(1);
+  await expect(card.getByText("Read the checkpoint.")).toBeVisible();
+  await drawer.getByRole("button", { name: "Close" }).click();
+  await expect(drawer).toHaveCount(0);
+  await expect(page).toHaveURL(/\/agents$/);
+});
+
+for (const host of ["split pane", "drawer"] as const) {
+  // SLOW(>=2s): a real issue and question, followed by opening and dismissing the card's More.
+  test(`an Inbox question in the ${host} has one More with Copy reference`, async ({ page }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Mirror plan" });
+    const question = "Which checkpoint should we keep?";
+    const ask = await createAsk(issue.key, { question }, asSession());
+    await page.setViewportSize({ height: 900, width: 1024 });
+    await createAsk(issue.key, { question: "What changed in the other reply?" }, asSession());
+    let card: Locator;
+    if (host === "split pane") {
+      await page.goto("/");
+      await selectRow(page, ask.id);
+      card = inboxPane(page);
+    } else {
+      await openAgents(page);
+      await pressOnceTheShellListens(page, "i");
+      card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${ask.id}"]`);
+    }
+    await expect(card.getByText(question, { exact: true })).toBeVisible();
+    const more = card.getByRole("button", { exact: true, name: "More" });
+    await expect(more).toBeVisible();
+    const copy = card.getByRole("button", { name: /^Copy reference / });
+    await expect(copy).toHaveCount(0);
+    await more.click();
+    await expect(copy).toHaveCount(1);
+    await expect(copy).toBeVisible();
+    await copy.focus();
+    const openedAddress = page.url();
+    await page.keyboard.press("j");
+    await expect.soft(page).toHaveURL(openedAddress);
+    await page.keyboard.press("k");
+    await page.keyboard.press("x");
+    await expect.soft(page).toHaveURL(openedAddress);
+    await expect.soft(page.getByRole("toolbar", { name: "Selected rows" })).toHaveCount(0);
+    await expect.soft(copy).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(copy).toHaveCount(0);
+    await expect(more).toBeFocused();
+    if (host === "drawer") await page.setViewportSize({ height: 844, width: 390 });
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error("Clipboard denied"));
+      document.execCommand = () => false;
+    });
+    if (host === "split pane") await paneScroller(page).focus();
+    else await card.focus();
+    await page.keyboard.press("y");
+    const failure = card.locator('[data-copy-status="failed"]');
+    await expect(failure).toBeVisible();
+    await expect(failure).toContainText(`dispatch://${issue.key}/ask/${ask.id}`);
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await expectCopyFallbackFits(failure);
+    await more.click();
+    await expect(copy).toBeVisible();
+    await expectCopyFallbackFits(failure);
+  });
+}
+
+async function expectCopyFallbackFits(failure: Locator): Promise<void> {
+  const fallback = failure.locator("code");
+  await expect(fallback).toBeVisible();
+  const visibleReference = await fallback.evaluate((element) => {
+    const frame = element.closest("header")?.getBoundingClientRect();
+    if (frame === undefined) throw new Error("Copy feedback is outside the card head");
+    const text = document.createRange();
+    text.selectNodeContents(element);
+    const lines = [...text.getClientRects()];
+    return (
+      getComputedStyle(element).userSelect === "all" &&
+      lines.length !== 0 &&
+      lines.every((line) => line.left >= frame.left && line.right <= Math.min(frame.right, innerWidth))
+    );
+  });
+  expect(visibleReference).toBe(true);
+}
+
+for (const host of ["split pane", "drawer"] as const) {
+  // SLOW(>=2s): seed a real issue and check the opened card's named controls and geometry.
+  test(`an Inbox card in the ${host} leads with issue, priority and status`, async ({ page }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ priority: 1, project: "CORE", title: "Mirror plan" });
+    const ask = await createAsk(
+      issue.key,
+      { question: "Which checkpoint?", urgency: "high" },
+      asSession()
+    );
+    await page.setViewportSize({ height: 900, width: 1440 });
+    let card: Locator;
+    if (host === "split pane") {
+      await page.goto("/");
+      await selectRow(page, ask.id);
+      card = inboxPane(page);
+    } else {
+      await openAgents(page);
+      await pressOnceTheShellListens(page, "i");
+      card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${ask.id}"]`);
+    }
+    const owner = card.getByRole("link", { exact: true, name: `${issue.key} Mirror plan` });
+    await expect(owner).toBeVisible();
+    const head = owner.locator("xpath=ancestor::header[1]");
+    const priority = head.getByRole("button", { name: `Priority of ${issue.key} P1` });
+    const status = head.getByRole("img", { exact: true, name: "Triage" });
+    const kind = head.locator("[data-card-kind]");
+    await expect(priority).toBeVisible();
+    const urgency = head.getByText("High", { exact: true });
+    await expect(urgency).toBeVisible();
+    const [priorityBox, urgencyBox] = await Promise.all([priority.boundingBox(), urgency.boundingBox()]);
+    if (priorityBox === null || urgencyBox === null) throw new Error("Priority or urgency has no box");
+    expect(urgencyBox.y).toBeLessThan(priorityBox.y + priorityBox.height);
+    expect(urgencyBox.y + urgencyBox.height).toBeGreaterThan(priorityBox.y);
+    expect(urgencyBox.x - (priorityBox.x + priorityBox.width)).toBeGreaterThanOrEqual(0);
+    expect(urgencyBox.x - (priorityBox.x + priorityBox.width)).toBeLessThanOrEqual(16);
+    await expect(status).toBeVisible();
+    await expect(kind).toHaveAccessibleName("Question");
+    const [headBox, markBox] = await Promise.all([head.boundingBox(), kind.boundingBox()]);
+    if (headBox === null || markBox === null) throw new Error("The card head or kind mark has no box");
+    const rightGap = headBox.x + headBox.width - (markBox.x + markBox.width);
+    const topGap = markBox.y - headBox.y;
+    expect(rightGap).toBeGreaterThanOrEqual(0);
+    expect(rightGap).toBeLessThanOrEqual(8);
+    expect(topGap).toBeGreaterThanOrEqual(0);
+    expect(topGap).toBeLessThanOrEqual(8);
+    const order = await head.evaluate((element) =>
+      Array.from(element.querySelectorAll("[data-inbox-owner], [data-issue-priority], [data-status-glyph]"))
+        .map((control) =>
+          control.hasAttribute("data-inbox-owner")
+            ? "issue"
+            : control.hasAttribute("data-issue-priority")
+              ? "priority"
+              : "status"
+        )
+    );
+    expect(order.slice(0, 3)).toEqual(["issue", "priority", "status"]);
+  });
+}
+
+// SLOW(>=2s): load an ask through its real reply-thread row.
+test("the opened reply to a question has one reference action", async ({ page }) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Mirror plan" });
+  const question = "Which checkpoint should we keep?";
+  const askId = await seedAskThread(issue.key, question, "Keep the morning checkpoint.");
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.goto(`/?${new URLSearchParams({ item: replyRowId(askId) })}`);
+  const card = inboxPane(page);
+  await expect(card.getByText("Keep the morning checkpoint.")).toBeVisible();
+  const name = `Copy reference dispatch://${issue.key}/ask/${askId}`;
+  const copy = card.getByRole("button", { exact: true, name });
+  await expect(copy).toHaveCount(0);
+  await card.getByRole("button", { exact: true, name: "More" }).click();
+  await expect(copy).toHaveCount(1);
+  await expect(copy).toBeVisible();
+});
+
+// SLOW(>=2s): seed a long issue title and open its question in the split and phone layouts.
+test("the Inbox card head keeps the whole issue key and shortens its title at a word", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const title =
+    "Replay the corrected mirror checkpoint before the maintenance window so downstream readers can finish reconciling the archived records after the rollout";
+  const issue = await createIssue({ project: "CORE", title });
+  const question = "Which checkpoint should we keep?";
+  const ask = await createAsk(issue.key, { question }, asSession());
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.goto("/");
+  await selectRow(page, ask.id);
+  const splitOwner = inboxPane(page).getByRole("link", { exact: true, name: `${issue.key} ${title}` });
+  await expectWordBoundaryTitle(splitOwner, issue.key, title);
+  await page.setViewportSize({ height: 844, width: 390 });
+  const phoneOwner = page
+    .locator("[data-inbox-reading-title]")
+    .getByRole("link", { exact: true, name: `${issue.key} ${title}` });
+  await expectWordBoundaryTitle(phoneOwner, issue.key, title);
+});
+
+async function expectWordBoundaryTitle(owner: Locator, issueKey: string, title: string) {
+  await expect(owner).toBeVisible();
+  const key = owner.getByText(issueKey, { exact: true });
+  await expect(key).toBeVisible();
+  const displayed = owner.locator("span").last();
+  await expect(displayed).toHaveText(/…$/);
+  const words = (await displayed.textContent())?.trim().slice(0, -1);
+  expect(words).toBeTruthy();
+  expect(title.startsWith(`${words} `)).toBe(true);
+  await expect(owner).toHaveAttribute("title", `${issueKey} ${title}`);
 }
