@@ -27,6 +27,7 @@ type StoredWait struct {
 	Beneath                []WaitIssue       `json:"beneath,omitempty"`
 	OpenChildren           []WaitIssue       `json:"openChildren,omitempty"`
 	PullRequests           []WaitPullRequest `json:"pullRequests,omitempty"`
+	TaskAncestry           *TaskAncestryRead `json:"taskAncestry,omitempty"`
 	Defects                []WaitReason      `json:"defects,omitempty"`
 	NextChange             *WaitChange       `json:"nextChange,omitempty"`
 	Unread                 *WaitUnread       `json:"unread,omitempty"`
@@ -176,6 +177,7 @@ const (
 	openLineForm      = "Change %d is open since %s. It carries these reasons:"
 	reasonLineForm    = itemMark + "%s %d"
 	reasonCheckForm   = " about %s"
+	reasonHeadForm    = " at head %s"
 	withdrawnLineForm = itemMark + "%s %d, withdrawn at %s, because:"
 	withdrawnTextForm = itemIndent + "The %s was:"
 )
@@ -203,6 +205,17 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	}
 	if !wait.Entered.IsZero() {
 		fmt.Fprintf(&doc, "It entered verifying at %s.\n", waitTime(wait.Entered))
+	}
+	if read := wait.TaskAncestry; read != nil {
+		if len(read.MergedHeads) == 0 {
+			doc.WriteString("\nThe task ancestry read had no merged heads.\n")
+		} else {
+			heads := make([]string, len(read.MergedHeads))
+			for i, head := range read.MergedHeads {
+				heads[i] = codeSpan(head)
+			}
+			fmt.Fprintf(&doc, "\nThe merged heads supplied to the task ancestry read were %s.\n", strings.Join(heads, ", "))
+		}
 	}
 	if wait.Ended != nil {
 		writeHeading(&doc, endedHeading)
@@ -334,7 +347,7 @@ func writeWaitReason(doc *strings.Builder, reason WaitReason) {
 		fmt.Fprintf(doc, ", reported by the %s", reason.Role)
 	}
 	if reason.Head != "" {
-		fmt.Fprintf(doc, " at head %s", codeSpan(reason.Head))
+		fmt.Fprintf(doc, reasonHeadForm, codeSpan(reason.Head))
 	}
 	fmt.Fprintf(doc, ", since %s", waitTime(reason.Since))
 	if text := strings.TrimSpace(lineending.ToLF(reason.Text)); text != "" {

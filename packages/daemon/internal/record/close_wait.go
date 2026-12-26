@@ -158,13 +158,19 @@ type CheckWait struct {
 }
 
 type CheckReadAnswer struct {
-	Results          dispatch.IssueResults  `json:"results"`
-	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children         []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval         *CheckApproval         `json:"approval,omitempty"`
-	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
-	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
-	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
+	Results             dispatch.IssueResults  `json:"results"`
+	AtMergeHead         *dispatch.IssueResults `json:"at_merge_head,omitempty"`
+	Children            []dispatch.IssueChild  `json:"children,omitempty"`
+	Approval            *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry       []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Unmerged            []UnmergedHead         `json:"unmerged,omitempty"`
+	ProvedUnmergedHeads []string               `json:"held_carried_heads,omitempty"`
+	TaskAncestry        *TaskAncestryRead      `json:"task_ancestry,omitempty"`
+}
+
+type TaskAncestryRead struct {
+	Repo        string   `json:"repo"`
+	MergedHeads []string `json:"merged_heads,omitempty"`
 }
 
 type MergeAncestry struct {

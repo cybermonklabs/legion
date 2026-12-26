@@ -68,6 +68,9 @@ const liveUnmergedHead = `kind = 'unmerged_head' and withdrawn_at is null and un
 
 const pendingUnmergedHeadProof = liveUnmergedHead + ` and merged_at is not null`
 
+// Carriage and merge mark the disposition of the change. Only ancestry proves a task's head.
+const unprovedHeadInGeneration = liveUnmergedHead + ` and generation <= $2 and (carried_by is null or carried_by <= $2)`
+
 func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error) {
 	switch {
 	case defect.Issue == "":
@@ -117,15 +120,15 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
-func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
+func (s *Postgres) UnprovedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
 	if generation > maxInt64 {
-		return nil, fmt.Errorf("read carried task heads of %s: generation %d does not fit a bigint", issue, generation)
+		return nil, fmt.Errorf("read unproved task heads of %s: generation %d does not fit a bigint", issue, generation)
 	}
 	rows, err := tx.Query(ctx, `select head, unmerged_task from defects
-		where issue = $1 and carried_by <= $2 and `+pendingUnmergedHeadProof+` and head <> ''
+		where issue = $1 and head <> '' and `+unprovedHeadInGeneration+`
 		order by head`, issue, int64(generation))
 	if err != nil {
-		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
+		return nil, fmt.Errorf("read unproved task heads of %s: %w", issue, err)
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UnmergedHead, error) {
 		var head UnmergedHead
@@ -133,22 +136,22 @@ func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue st
 		return head, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
+		return nil, fmt.Errorf("read unproved task heads of %s: %w", issue, err)
 	}
 	return heads, nil
 }
 
-func (s *Postgres) ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error {
+func (s *Postgres) ProveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error {
 	if len(heads) == 0 {
 		return nil
 	}
 	if generation > maxInt64 {
-		return fmt.Errorf("record containment of %s's carried heads: generation %d does not fit a bigint", issue, generation)
+		return fmt.Errorf("record containment of %s's task heads: generation %d does not fit a bigint", issue, generation)
 	}
-	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $4
-		where issue = $1 and carried_by <= $2 and head = any($3) and `+pendingUnmergedHeadProof,
+	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $4, merged_at = coalesce(merged_at, $4)
+		where issue = $1 and head = any($3) and `+unprovedHeadInGeneration,
 		issue, int64(generation), heads, at); err != nil {
-		return fmt.Errorf("record containment of %s's carried heads: %w", issue, err)
+		return fmt.Errorf("record containment of %s's task heads: %w", issue, err)
 	}
 	return nil
 }
