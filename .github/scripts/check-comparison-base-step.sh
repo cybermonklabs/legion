@@ -27,6 +27,21 @@
 # $GITHUB_ENV, so a check over all of them has to read those writes before it can say a name is
 # unset. This step is also the one place check-ci-workflow-steps.sh never reads, since that check
 # compares ci.yaml's steps against main-cache.yaml's and excludes this step by name.
+#
+# ## What it is for, and what it is not
+#
+# It catches an honest mistake: a name a writer forgot to put in `env:`, which is what #13945
+# was. It is not a defence against an author who wants to hide an unbound read, and three review
+# rounds settled that it should not try to become one. Known ways a determined writer still gets
+# past it, each found by a reviewer and left here on purpose rather than patched:
+#
+#   - `: "$DISPLAY"` and other names ShellCheck treats as a shell's own environment but
+#     SHELL_ASSUMED does not list. The list closes the ones a step might plausibly reach for.
+#   - `${!NAME}`, which expands a name held in another variable, and `$((NAME + 0))`, which reads
+#     one in arithmetic. ShellCheck reports neither as SC2154.
+#
+# Each costs the writer a deliberate act with no reason behind it. The fault this exists to stop
+# costs a writer nothing and happened once already.
 set -euo pipefail
 
 SHELLCHECK=${SHELLCHECK:-$(command -v shellcheck)}
@@ -64,7 +79,9 @@ PROVIDED = (
 # command. Neither copy of this step needs one.
 EXPRESSION = re.compile(r"\$\{\{")
 # A ShellCheck directive inside the step would silence the check that is the whole point of this.
-DIRECTIVE = re.compile(r"^\s*#\s*shellcheck\b", re.MULTILINE)
+# It is matched anywhere, not only at the start of a line: `:; # shellcheck disable=SC2154` after
+# a command silences the next line just as well, and an earlier revision missed exactly that.
+DIRECTIVE = re.compile(r"#\s*shellcheck\b", re.IGNORECASE)
 # ShellCheck never reports SC2154 for the names it treats as a shell's own environment, so
 # removing one from PROVIDED does not make it visible: a step reading `$TMPDIR` passes ShellCheck
 # whatever this file says. A reviewer found that with TMPDIR, which Actions does not document.
@@ -124,6 +141,11 @@ for name in FILES:
             with tempfile.TemporaryDirectory() as directory:
                 written = Path(directory) / "step.sh"
                 written.write_text(preamble + script)
+                # SHELLCHECK_OPTS from the environment can change what ShellCheck reports and
+                # how: `--format=quiet` makes it exit 1 with nothing on either stream, which
+                # this check read as a clean run. The instrument takes its options from here.
+                environment = dict(os.environ)
+                environment.pop("SHELLCHECK_OPTS", None)
                 found = subprocess.run(
                     [
                         shellcheck, "--shell=bash", "--severity=warning",
@@ -131,13 +153,23 @@ for name in FILES:
                     ],
                     capture_output=True,
                     text=True,
+                    env=environment,
                 )
             # EVERY finding is a problem, not only SC2154. A script ShellCheck cannot parse
             # reports SC1072 and SC1073 and no SC2154 at all, so filtering by code let an
             # unparseable step read as clean.
+            reported = 0
             for line in found.stdout.splitlines():
                 said = line.split(":", 3)[-1].strip() if line.count(":") >= 3 else line.strip()
                 problems.append(f"{where}: {said}")
+                reported += 1
+            # A non-zero exit with nothing read is this check failing to see, not the step
+            # passing. Say so rather than printing the clean message.
+            if found.returncode != 0 and reported == 0:
+                problems.append(
+                    f"{where}: shellcheck exited {found.returncode} and this check read no "
+                    f"finding from it, so it cannot say whether the step is sound"
+                )
             if found.returncode not in (0, 1):
                 problems.append(f"{where}: shellcheck exited {found.returncode}: {found.stderr.strip()[:200]}")
 
