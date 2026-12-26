@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -250,7 +251,15 @@ func TestRequestDecisionsSweep(t *testing.T) {
 	if err != nil || len(cases) != 1 || cases[0].Principal != kept.Principal {
 		t.Fatalf("cases since the cutoff = %+v, %v; want the kept decision alone", cases, err)
 	}
-	if string(cases[0].GraphQL) != string(kept.GraphQL) || cases[0].Kind != kept.Kind ||
+	// jsonb is stored parsed, so it reads back re-formatted: compare what it means, not its bytes.
+	var gotGraphQL, wantGraphQL any
+	if err := json.Unmarshal(cases[0].GraphQL, &gotGraphQL); err != nil {
+		t.Fatalf("the kept case's GraphQL does not parse: %v", err)
+	}
+	if err := json.Unmarshal(kept.GraphQL, &wantGraphQL); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotGraphQL, wantGraphQL) || cases[0].Kind != kept.Kind ||
 		cases[0].LifetimeSeconds != kept.LifetimeSeconds {
 		t.Errorf("kept case = %+v, want its GraphQL, kind and lifetime of %+v", cases[0], kept)
 	}
