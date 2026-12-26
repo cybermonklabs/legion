@@ -114,13 +114,18 @@ def expanded(label, value):
 
 
 def output_path(graph, label):
+    """The executable of a Go rule under bazel-bin. A rule's own executable carries the rule's
+    label, so it is in no `ruleOutput`; rules_go lays it out as `<package>/<name>_/<name>`, which
+    `cquery --output=files` confirms."""
     files = [child for child in graph.dependents.get(label, ()) if child not in graph.rules]
-    name = label.partition(":")[2]
+    package, _, name = label.removeprefix("//").partition(":")
     for child in files:
         path = path_of(child)
         if path and path.rsplit("/", 1)[-1] == name:
             return path
-    return path_of(files[0]) if len(files) == 1 else None
+    if len(files) == 1:
+        return path_of(files[0])
+    return f"{package}/{name}_/{name}" if package and name else None
 
 
 def write(job, name, text):

@@ -47,15 +47,18 @@ print(json.dumps({"type": "RULE", "rule": {
 ' "$@"
 }
 
+# A real `bazel query` answer gives a Go rule's own executable no ruleOutput: the file carries the
+# rule's label, and rules_go lays it out as <package>/<name>_/<name>. The fixture says the same, so
+# a reader that depends on an invented output entry fails here as it does on the build service.
 {
   rule //demo:alpha_test sh_test env=DEMO_ENV:from-graph,LEGION_SOURCE:'$(rootpath //demo:alpha.txt)'
-  rule //demo:alpha_test_inner go_test_binary out=//demo:alpha_test_inner_/alpha_test_inner
+  rule //demo:alpha_test_inner go_test_binary
   rule //demo:beta_test timed_service_test service=//demo:beta_test_service
   rule //demo:beta_test_service service_test_binary test=//demo:beta_test_run env=DEMO_SHARDED:yes
   rule //demo:beta_test_run sh_binary
-  rule //demo:beta_test_inner go_test_binary out=//demo:beta_test_inner_/beta_test_inner
-  rule //bazel/casecap/census:census go_binary out=//bazel/casecap/census:census_/census
-  rule //tools/inventory/cases:cases go_binary out=//tools/inventory/cases:cases_/cases
+  rule //demo:beta_test_inner go_test_binary
+  rule //bazel/casecap/census:census go_binary
+  rule //tools/inventory/cases:cases go_binary
 } > "$root/rules.jsonl"
 
 cat > "$stubs/bazel" <<'STUB'
