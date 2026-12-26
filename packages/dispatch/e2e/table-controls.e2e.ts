@@ -2702,8 +2702,10 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   );
   await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await blocked.click();
-  await expect(page, "Blocked on you changed the Inbox view").not.toHaveURL(/[?&]show=/);
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
+  await expect(page, "Blocked on you changed the explicit Inbox view").toHaveURL(
+    /[?&]show=inbox(&|$)/
+  );
   for (const param of ["assignee", "type", "priority", "urgency", "project", "q"]) {
     await expect(page, `Blocked on you left ?${param}= on`).not.toHaveURL(
       new RegExp(`[?&]${param}=`)
@@ -2738,6 +2740,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
 
   await all.click();
   await expect(page).not.toHaveURL(/section=/);
+  await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await expect(page).toHaveURL(/[?&]sort=urgency(&|$)/);
   await expect(all).toHaveAttribute("aria-pressed", "true");
   await expect(rows).toHaveCount(mine.length + 2);
