@@ -118,6 +118,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Invariants
 
+- An uploaded file's scripts must not run with Dispatch's origin. A version address serves a file
+  as an attachment; a file page address serves it inline only to a frame, with an opaque-origin
+  `sandbox allow-scripts` policy. Other callers receive an attachment.
+
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 

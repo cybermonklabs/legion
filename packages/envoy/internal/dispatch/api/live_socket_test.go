@@ -710,6 +710,11 @@ func TestAForeignOriginIsRefused(t *testing.T) {
 	if status := rig.refusedBuild(t, "dev", foreign); status != http.StatusForbidden {
 		t.Fatalf("another site's page opening the socket with alice's credential was answered %d, want 403", status)
 	}
+	opaque := asUser("alice")
+	opaque.Set("Origin", "null")
+	if status := rig.refusedBuild(t, "dev", opaque); status != http.StatusForbidden {
+		t.Fatalf("an opaque origin with alice's credential was answered %d, want 403", status)
+	}
 
 	own := asUser("alice")
 	own.Set("Origin", "http://"+rig.host)

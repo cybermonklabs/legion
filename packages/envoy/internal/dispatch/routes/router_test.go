@@ -2582,6 +2582,18 @@ func TestCookieAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		}
 	})
 
+	t.Run("opaque origin is forbidden", func(t *testing.T) {
+		handler, cookie, _ := cookieRouter(t, "https://dispatch.example")
+		request := httptest.NewRequest(http.MethodPost, "https://dispatch.example/auth/logout", nil)
+		request.AddCookie(cookie)
+		request.Header.Set("Origin", "null")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusForbidden {
+			t.Fatalf("opaque-origin logout status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusForbidden)
+		}
+	})
+
 	t.Run("same origin is permitted", func(t *testing.T) {
 		handler, cookie, _ := cookieRouter(t, "https://dispatch.example")
 		request := httptest.NewRequest(http.MethodPost, "https://dispatch.example/auth/logout", nil)

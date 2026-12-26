@@ -78,15 +78,28 @@ func TestAPageVersionAnswers304ToItsOwnTag(t *testing.T) {
 	if second.Code != http.StatusNotModified || second.Body.Len() != 0 {
 		t.Errorf("conditional answer %d, body %q", second.Code, second.Body.String())
 	}
+	if got := second.Header().Get("Content-Security-Policy"); got != "sandbox allow-scripts; frame-ancestors 'self'" {
+		t.Errorf("304 Content-Security-Policy = %q", got)
+	}
+	if !strings.Contains(strings.Join(second.Header().Values("Vary"), ","), "Sec-Fetch-Dest") {
+		t.Errorf("304 Vary = %q", second.Header().Values("Vary"))
+	}
+	topRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+	topRequest.Header.Set("If-None-Match", first.Header().Get("ETag"))
+	top := httptest.NewRecorder()
+	handler.ServeHTTP(top, topRequest)
+	if top.Code != http.StatusOK || !strings.HasPrefix(top.Header().Get("Content-Disposition"), "attachment;") {
+		t.Errorf("top-level read with frame tag: status %d disposition %q, want a new attachment", top.Code, top.Header().Get("Content-Disposition"))
+	}
 }
 
 func TestADocumentVersionIsNotAPage(t *testing.T) {
 	handler, routes := downloadRoutes(t)
 	for _, route := range routes {
+		if strings.Contains(route.owner, "/agents/") {
+			continue // Agent conversations store files and images, not documents.
+		}
 		t.Run(route.name, func(t *testing.T) {
-			if strings.Contains(route.owner, "/agents/") {
-				t.Skip("agent conversations cannot hold documents")
-			}
 			artifact := uploadVersions(t, handler, route.owner, "notes.md", "text/markdown", []byte("# Notes\n"))
 			target := fmt.Sprintf("/api/v2/artifacts/%s/versions/1/page", artifact.ID)
 			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -94,5 +107,40 @@ func TestADocumentVersionIsNotAPage(t *testing.T) {
 				t.Errorf("document page: status %d body %s, want 415", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestAPrivateFilePageIsVisibleOnlyToAuthorizedReaders(t *testing.T) {
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	content := []byte("<p>private synthetic file</p>")
+	upload := multipartRequest(t, rig.handler, "/api/v1/projects/"+rig.private.project+"/artifacts",
+		map[string]string{"name": "private-page.html"}, "private-page.html", "text/html", content, brokerTestPerson)
+	if upload.Code != http.StatusCreated {
+		t.Fatalf("upload private fixture: status %d body %s", upload.Code, upload.Body.String())
+	}
+	artifact := decodeBody[struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}](t, upload).Artifact
+	target := fmt.Sprintf("/api/v2/artifacts/%s/versions/1/page", artifact.ID)
+	read := func(id, login string) *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodGet, id, nil, login)
+		request.Header.Set("Sec-Fetch-Dest", "iframe")
+		answer := httptest.NewRecorder()
+		rig.handler.ServeHTTP(answer, request)
+		return answer
+	}
+	authorized := read(target, listedPerson)
+	if authorized.Code != http.StatusOK || authorized.Body.String() != string(content) {
+		t.Fatalf("authorized file read: status %d body %q", authorized.Code, authorized.Body.String())
+	}
+	hidden := read(target, unlistedPerson)
+	missing := read(fmt.Sprintf("/api/v2/artifacts/%s/versions/1/page", missingDocument), unlistedPerson)
+	if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code {
+		t.Errorf("hidden and missing files: status %d and %d, want both 404", hidden.Code, missing.Code)
+	}
+	if strings.Contains(hidden.Body.String(), string(content)) {
+		t.Error("the hidden file's bytes were returned to an unauthorized reader")
 	}
 }
