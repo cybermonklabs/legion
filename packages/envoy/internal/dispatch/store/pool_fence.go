@@ -28,12 +28,15 @@ func FenceStepOf(ctx context.Context) BeforeCommit {
 
 // WithStepRefused returns ctx carrying refused, which Commit called with ctx, or a context derived
 // from it, calls with a BeforeCommit step's error once that step has refused the transaction and
-// before it rolls the transaction back, so while the transaction still holds every lock it took.
-// A caller that moved state of its own in memory on the commit's behalf before calling Commit sets
-// it back there, where no writer waiting on one of those locks can read it yet: the document
-// ledger sets back the room cursors it advanced for the commit (docs' roomCursorMarks). Commit then
-// rolls back and returns the refusal as a *BeforeCommitError, as it does without refused. It
-// is read from Commit's own context, not from the one the transaction was opened with.
+// before it rolls the transaction back. A caller that moved state of its own in memory on the
+// commit's behalf before calling Commit sets it back there: the document ledger sets back the room
+// cursors it advanced for the commit (docs' roomCursorMarks). The transaction still holds the locks
+// it took only where every statement of the step succeeded. PostgreSQL releases them as soon as one
+// fails, so a writer that waits on one of them can go on before refused runs, and a caller whose
+// state that writer reads keeps it from the writer with a lock of its own, as docs' commitConsuming
+// holds the state of each room it captured until Commit returns. Commit then rolls back and returns
+// the refusal as a *BeforeCommitError, as it does without refused. It is read from Commit's own
+// context, not from the one the transaction was opened with.
 func WithStepRefused(ctx context.Context, refused func(error)) context.Context {
 	return context.WithValue(ctx, stepRefusedKey{}, refused)
 }
