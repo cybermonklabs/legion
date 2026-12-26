@@ -74,7 +74,7 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		}
 		event := events[i]
 		if event.Repo != s.Repo || event.Staging != ref.Staging || event.Push != ref.Push ||
-			(main && (event.MainCommit != s.BaseSHA || event.MainBase == "")) ||
+			(main && (event.MainCommit != s.BaseSHA || event.MainBase == "" || event.MainTree == "")) ||
 			(!main && event.MainCommit != "") {
 			return BuildRead{}, false, nil
 		}

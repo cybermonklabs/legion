@@ -25,27 +25,23 @@ func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging
 	return s.mainFailureWriter(ctx, staging, push, commit, failures)
 }
 
+const groupMainFailureFrom = `from merge_bot_build_journal j
+	join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
+	cross join ` + confirmedLastLayer
+
+const groupMainFailureScope = `j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label'<>''
+	and ` + landBuildStaging + ` and s.ended_at is not null and s.discarded_at is null and s.landing_failure=''
+	and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed + ` and j.push=` + lastStagingPush
+
 const acceptedMainFailure = `r.payload->>'Result'='failed' and r.payload->'Cause'->'Targets'->0->>'Label'<>''`
 
 func (s *Store) PendingMainFailureRecords(ctx context.Context, repo string, after int64, limit int) ([]mergebot.MainFailureBatch, error) {
 	rows, err := s.pool.Query(ctx, `with owed(id,group_id,staging,push,commit,tree,main) as (
 		select j.id,s.group_id,j.staging,j.push,landed.commit,s.tree,false
-		from merge_bot_build_journal j join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
-		join lateral (
-			select a.layers->(-1)->>'commit' as commit
-			from merge_bot_merges a
-			where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null
-			  and a.layers->(-1)->>'number'=s.members->(-1)->>'number'
-			  and a.layers->(-1)->>'head'=s.members->(-1)->>'head'
-			order by a.id desc limit 1
-		) landed on true
-		where j.repo=$1 and j.id>$2 and j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label'<>''
-		  and s.tester='build' and s.started_mode='land' and s.ended_mode='land'
-		  and s.ended_at is not null and s.discarded_at is null and s.landing_failure='' and s.verdict in ('passed','lands')
-		  and `+allStagingMembersConfirmed+`
-		  and j.push=(select max(p.n) from merge_bot_staging_pushes p where (p.repo,p.staging)=(j.repo,j.staging))
+		`+groupMainFailureFrom+`
+		where j.repo=$1 and j.id>$2 and `+groupMainFailureScope+`
 		union all
-		select r.id,s.group_id,i.staging,i.push,i.payload->>'main_commit','',true
+		select r.id,s.group_id,i.staging,i.push,landed.commit,landed.tree,true
 		`+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
 		where i.repo=$1 and r.id>$2 and `+mainBuildIntentScope+` and `+acceptedMainFailure+`
 		)
@@ -74,14 +70,12 @@ func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, r
 		return err
 	}
 	var pending int
-	if err := tx.QueryRow(ctx, `select 1 from merge_bot_build_journal e
-		where (e.repo,e.staging,e.push)=($1,$2,$3)
-		and ((e.kind='evidence' and e.job='' and e.payload ? 'Cause'
-			and not exists (select 1 from merge_bot_build_journal i
-				where (i.repo,i.staging,i.push)=(e.repo,e.staging,e.push) and i.kind='main_intent'))
-			or e.id in (select r.id `+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
-				where (i.repo,i.staging,i.push)=($1,$2,$3) and `+mainBuildIntentScope+` and `+acceptedMainFailure+`))
-		order by e.id limit 1`, repo, run.Staging, run.Push).Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, `select 1 `+groupMainFailureFrom+`
+		where (j.repo,j.staging,j.push)=($1,$2,$3) and `+groupMainFailureScope+`
+		union all
+		select 1 `+mainBuildIntentFrom+` `+acceptedMainBuildResult+`
+		where (i.repo,i.staging,i.push)=($1,$2,$3) and `+mainBuildIntentScope+` and `+acceptedMainFailure+`
+		limit 1`, repo, run.Staging, run.Push).Scan(&pending); err != nil {
 		return err
 	}
 	var written bool

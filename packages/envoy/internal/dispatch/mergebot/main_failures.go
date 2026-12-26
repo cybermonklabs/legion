@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// MainFailureBatch is owed only after a successful landing, even if the merges confirm earlier.
+// A failed staging verdict has no group failure obligation. Its actual main build is separate.
 type MainFailureBatch struct {
 	ID     int64
 	Group  uuid.UUID

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -131,8 +132,6 @@ func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 	}
 }
 
-// TestMergeBotGetsTheBuildTesterOfItsSettings builds the bot as startup does: from a settings file
-// and application default credentials, the bot holds the build-service tester and chooses it.
 func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	credentials := filepath.Join(t.TempDir(), "adc.json")
 	if err := os.WriteFile(credentials, []byte(`{"type":"authorized_user","client_id":"id","client_secret":"secret","refresh_token":"token"}`), 0o600); err != nil {
@@ -155,35 +154,54 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	if bot.BuildTester.MainRunsAt == nil || bot.BuildTester.PredecessorRunAt == nil {
 		t.Fatal("the configured build tester cannot read its recorded base results")
 	}
-	const repo, base, parent = "acme/widgets", "627f62a5d6c7b2c7c4eca5d3fea748c2180d0859", "b8f576130e0d37560566ce59d981cf00644bfcaf"
+	const repo = "acme/widgets"
+	const landed = "627f62a5d6c7b2c7c4eca5d3fea748c2180d0859"
+	const parent = "b8f576130e0d37560566ce59d981cf00644bfcaf"
+	const tree = "cccccccccccccccccccccccccccccccccccccccc"
 	run := mergebot.BuildRunRef{Staging: uuid.Must(uuid.NewV7()), Push: 2}
 	ctx := t.Context()
 	if _, err := db.Pool.Exec(ctx, `insert into merge_bot_stagings
 		(repo,id,group_id,base_sha,members,sha,tree,commits,started_mode,ended_mode,ended_at,verdict,tester)
-		values ($1,$2,$3,$4,'[{"number":1,"head":"head"}]','staged-sha','test-tree','["staged-sha"]','land','land',now(),'passed','build')`,
-		repo, run.Staging, uuid.New(), parent); err != nil {
+		values ($1,$2,$3,$4,'[{"number":1,"head":"head"}]','staged-sha',$5,'["staged-sha"]','land','land',null,'passed','build')`,
+		repo, run.Staging, uuid.New(), parent, tree); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at)
 		values ($1,$2,1,$3,'first',now())`, repo, run.Staging, "automation/merge-bot-build/"+run.Staging.String()+"/1"); err != nil {
 		t.Fatal(err)
 	}
-	for _, event := range []mergebot.BuildEvent{
-		{Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildMainIntent, MainCommit: base, MainBase: parent},
-		{Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildResult, Result: "failed", MainCommit: base, MainBase: parent},
-	} {
-		if err := bot.BuildTester.Journal.AppendBuildEvent(ctx, event); err != nil {
-			t.Fatal(err)
-		}
+	records, ok := bot.Stagings.(mergebot.LandStore)
+	if !ok {
+		t.Fatal("the configured bot cannot confirm a merge")
 	}
-	found, err := bot.BuildTester.MainRunsAt(t.Context(), repo, base)
+	merge, err := records.IntendMerge(ctx, repo, run.Staging, []mergebot.Member{{Number: 1, Head: "head"}}, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := records.PostedSuccess(ctx, merge); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.ConfirmMerge(ctx, merge, []mergebot.MergeLayer{{
+		Commit: landed, Parent: parent, Tree: tree, LandedAt: time.Now(),
+	}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := records.FinishLanding(ctx, repo, run.Staging); err != nil || !closed {
+		t.Fatalf("finish the staging's landing: %t, %v", closed, err)
+	}
+	if err := bot.BuildTester.Journal.AppendBuildEvent(ctx, mergebot.BuildEvent{
+		Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildResult, Result: "failed",
+		MainCommit: landed, MainBase: parent, MainTree: tree,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	found, err := bot.BuildTester.MainRunsAt(ctx, repo, landed)
 	if err != nil || len(found) != 1 || found[0] != run {
-		t.Fatalf("accepted full run of %s = %v, %v; want %v", base, found, err, run)
+		t.Fatalf("accepted full run of %s = %v, %v; want %v", landed, found, err, run)
 	}
-	if found, err = bot.BuildTester.MainRunsAt(t.Context(), "acme/other", base); err != nil || len(found) != 0 {
+	if found, err = bot.BuildTester.MainRunsAt(ctx, "acme/other", landed); err != nil || len(found) != 0 {
 		t.Fatalf("another repository's base runs = %v, %v; want none", found, err)
 	}
-	// With no credentials the tester is not built, and the bot, set to it, starts no staging.
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
 	bot = newMergeBot(boot, nil, nil, api.Deps{}, nil, mergeBotWriter{})
 	if bot.BuildTester != nil || bot.NewStagingTester != mergebot.TesterBuild {

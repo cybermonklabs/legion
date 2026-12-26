@@ -23,6 +23,9 @@ create index merge_bot_build_journal_job on merge_bot_build_journal (repo, job, 
 create unique index merge_bot_build_journal_job_intent
     on merge_bot_build_journal(repo, staging, push, (payload->>'Role'), (coalesce(payload->>'Part', '0')))
     where kind='job_intent';
+create unique index merge_bot_build_journal_main_intent
+    on merge_bot_build_journal(repo, staging, push)
+    where kind='main_intent';
 
 create function merge_bot_build_journal_append_only() returns trigger language plpgsql as $$
 begin

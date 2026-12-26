@@ -72,11 +72,6 @@ type BuildRunRef struct {
 
 func (r BuildRunRef) valid() bool { return r.Staging != uuid.Nil && r.Push > 0 }
 
-// MainBuildSubject is the landed commit and its first parent, not the equivalent staging tree.
-type MainBuildSubject struct {
-	Commit, Base string
-}
-
 // Roles of a build-service Job.
 const (
 	BuildRolePlan = "plan"
@@ -110,6 +105,7 @@ type BuildEvent struct {
 	TargetReportsDigest string            `json:"target_reports_digest,omitempty"`
 	MainCommit          string            `json:"main_commit,omitempty"`
 	MainBase            string            `json:"main_base,omitempty"`
+	MainTree            string            `json:"main_tree,omitempty"`
 	MissingTestOutput   string            `json:"missing_test_output,omitempty"`
 	At                  time.Time
 	RecordedAt          time.Time `json:"-"`

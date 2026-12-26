@@ -465,10 +465,11 @@ The bot matches the target and Bazel options across both runs.
 The target can be in a different part of the base run.
 The bot decides with the evidence available when the staging ends.
 
-After a build-service group lands in land mode, Dispatch records a full run for the confirmed squash commit and its first parent.
-The same build-service tester runs that commit without pushing a new staging ref.
+When Dispatch confirms the final squash of a build-service group in land mode, it records a full run for that commit, its tree and its first parent.
+The same tester runs that exact commit without pushing a new staging ref, even if `main` advances or the final tree check fails the staging.
 The staging response lists the run under `main_runs`, separately from the group's tested push.
 An unfinished or lost run supplies no base evidence and does not hold the next group.
+Dispatch records a lost run as `none` with its diagnostic. It does not submit a replacement automatically.
 A red run records its failed tests with their fix owners.
 Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before configuring a Build Service tester in land mode.
 The document records failures only after a confirmed landing has finished or its full run on `main` reports a failure.

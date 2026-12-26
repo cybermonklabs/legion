@@ -158,6 +158,10 @@ const (
 
 func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Member, mainAt string) (unitState, string, []PullRequestState, error) {
 	if a, confirmed := confirmedIn(merges, unit); confirmed {
+		if parent := a.Layers[0].Parent; parent != "" && parent != a.Main {
+			return unitStopped, "", nil, l.fail(ctx, fmt.Sprintf("main moved under the merge of #%d: squash parent is %s, not %s",
+				a.top().Number, parent, a.Main))
+		}
 		return unitLanded, a.top().Commit, nil, nil
 	}
 	pulls, layers := make([]PullRequestState, len(unit)), make([]MergeLayer, len(unit))
@@ -195,6 +199,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if err != nil {
 		return unitOpen, "", nil, err
 	}
+	bindLayerCommits(layers, commits)
 	if err := l.store.ConfirmMerge(ctx, id, layers, found); err != nil {
 		return unitOpen, "", nil, err
 	}
@@ -255,6 +260,15 @@ func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullReque
 		return 0, nil, reason, err
 	}
 	return run, commits, "", nil
+}
+
+func bindLayerCommits(layers []MergeLayer, commits []Commit) {
+	for i, commit := range commits {
+		layers[i].Tree = commit.Tree
+		if len(commit.Parents) == 1 {
+			layers[i].Parent = commit.Parents[0]
+		}
+	}
 }
 
 func mergeParent(merges []MergeAction, unit []Member, mainAt string) string {
@@ -399,6 +413,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", err
 	}
 	layers := []MergeLayer{{Number: top.Number, Head: top.Head, Commit: commit, LandedAt: squash.CommittedAt}}
+	bindLayerCommits(layers, []Commit{squash})
 	if err := l.store.ConfirmMerge(ctx, id, layers, false); err != nil {
 		return false, "", err
 	}
@@ -604,6 +619,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				return settlement{}, err
 			}
 			if reason == "" {
+				bindLayerCommits(layers, commits)
 				if err := store.ConfirmMerge(ctx, a.ID, layers, !found.merged[a.Request]); err != nil {
 					return settlement{}, err
 				}
@@ -682,32 +698,27 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
 	if head != mainAt {
 		return l.fail(ctx, fmt.Sprintf("main moved past the group's last merge: it is at %s, not %s", head, mainAt))
 	}
-	commit, err := l.reads.Commit(ctx, l.s.Repo, head)
+	commit, err := l.reads.Commit(ctx, l.s.Repo, mainAt)
 	if err != nil {
 		return err
 	}
 	if commit.Tree != l.s.Tree {
-		reason := fmt.Sprintf("main's tree after the last merge is %s, not the tested tree %s", commit.Tree, l.s.Tree)
-		l.b.log().Error("dispatch: merge bot: main holds a tree no staging tested", "repo", l.s.Repo, "staging", l.s.ID, "commit", head, "reason", reason)
+		reason := fmt.Sprintf("the merged commit's tree is %s, not the tested tree %s", commit.Tree, l.s.Tree)
+		l.b.log().Error("dispatch: merge bot: the merged commit holds an untested tree", "repo", l.s.Repo, "staging", l.s.ID, "commit", mainAt, "reason", reason)
 		return l.fail(ctx, reason)
 	}
-	var main *MainBuildSubject
-	if l.s.Tester == TesterBuild && l.s.StartedMode == ModeLand && l.s.EndedMode == ModeLand {
-		if len(commit.Parents) != 1 {
-			return fmt.Errorf("the landed commit %s has no unique parent", head)
-		}
-		main = &MainBuildSubject{Commit: head, Base: commit.Parents[0]}
-	}
-	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID, main)
-	if err == nil && main != nil && !finished {
-		return fmt.Errorf("the landing of %s could not record its main build", head)
+	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
+	if err == nil && !finished && l.s.Tester == TesterBuild {
+		return fmt.Errorf("the staging of %s could not be closed after its confirmed merge", mainAt)
 	}
 	return err
 }
 
 func (l *landing) end(ctx context.Context, reason string) error {
-	if finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID, nil); err != nil || finished {
-		return err
+	if l.s.Tester != TesterBuild || l.s.StartedMode != ModeLand || l.s.EndedMode != ModeLand {
+		if finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID); err != nil || finished {
+			return err
+		}
 	}
 	_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)
 	return err

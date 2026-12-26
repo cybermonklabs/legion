@@ -94,6 +94,8 @@ type MergeLayer struct {
 	Number   int       `json:"number"`
 	Head     string    `json:"head"`
 	Commit   string    `json:"commit"`
+	Parent   string    `json:"parent,omitempty"`
+	Tree     string    `json:"tree,omitempty"`
 	LandedAt time.Time `json:"landed_at,omitzero"`
 }
 
@@ -133,7 +135,7 @@ type LandStore interface {
 	JournalDrained(ctx context.Context, repo string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
 	FailLanding(context.Context, string, uuid.UUID, string) error
-	FinishLanding(context.Context, string, uuid.UUID, *MainBuildSubject) (bool, error)
+	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
 	RecordLandingDeparture(context.Context, StagingLeft) error

@@ -844,6 +844,44 @@ func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
 	if len(g.merges()) != len(r.group.Members) || landed(t, r) || !strings.Contains(r.logs.String(), "another-tree") {
 		t.Fatalf("an untested tree on main landed: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
 	}
+	requireActualMainIntent(t, r, g, g.main)
+}
+
+func TestMergeBotRunsMainAfterItsLastSquashUsesAnUnexpectedParent(t *testing.T) {
+	r, g := newLandingRig(t)
+	r.b.BuildTester, _ = mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
+	const outside = "outside-last-parent"
+	last := r.group.Members[len(r.group.Members)-1]
+	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.HeadSHA == last.Head && post.Conclusion == "success" {
+			g.commits[outside] = mergebot.Commit{Tree: "outside-tree", Parents: []string{g.main}}
+			g.main = outside
+		}
+	}
+	r.step(t)
+	if g.main == outside || landed(t, r) || !strings.Contains(landingFailure(t, r), "main moved under the merge") {
+		t.Fatalf("the race did not fail staging: tip=%s verdict=%s failure=%s", g.main, r.first(t).Verdict, landingFailure(t, r))
+	}
+	intent := requireActualMainIntent(t, r, g, g.main)
+	if intent.MainBase != outside {
+		t.Fatalf("the main build uses %q instead of the squash's actual parent %q", intent.MainBase, outside)
+	}
+	requireSubmittedMainPlan(t, r, intent)
+}
+
+func requireActualMainIntent(t *testing.T, r *stagingRig, g *landingGitHub, sha string) mergebot.BuildEvent {
+	t.Helper()
+	staging := r.first(t)
+	commit := g.commits[sha]
+	if len(commit.Parents) != 1 {
+		t.Fatalf("fixture did not produce a squash at %s", sha)
+	}
+	intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, staging.ID)
+	if err != nil || len(intents) != 1 || intents[0].MainCommit != sha ||
+		intents[0].MainBase != commit.Parents[0] || intents[0].MainTree != commit.Tree {
+		t.Fatalf("main intents = %+v, %v; want actual squash %s, tree %s, parent %s", intents, err, sha, commit.Tree, commit.Parents[0])
+	}
+	return intents[0]
 }
 
 func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {

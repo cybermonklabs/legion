@@ -214,44 +214,19 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 			t.Fatalf("main build intents = %+v, %v; want exactly one after landing", intents, err)
 		}
 		main := intents[0]
-		if main.MainCommit != landed || main.MainBase != g.commits[landed].Parents[0] || main.Push <= first.Pushes[0].N {
+		if main.MainCommit != landed || main.MainBase != g.commits[landed].Parents[0] ||
+			main.MainTree != g.commits[landed].Tree || main.Push <= first.Pushes[0].N {
 			t.Fatalf("main intent = %+v; want distinct run of landed %s and its parent", main, landed)
 		}
 		tester := r.b.BuildTester
-		submitted, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, main.Push)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var plan mergebot.BuildEvent
-		plans := 0
-		for _, event := range submitted {
-			if event.Kind == mergebot.BuildJobIntent && event.Role == mergebot.BuildRolePlan {
-				plan = event
-				plans++
-			}
-		}
-		if plans != 1 {
-			t.Fatalf("the landed main intent submitted %d plan Jobs before worker evidence; want one", plans)
-		}
-		idx := slices.IndexFunc(submitted, func(event mergebot.BuildEvent) bool {
-			return event.Kind == mergebot.BuildJobCreated && event.Job == plan.Job && event.UID != ""
-		})
-		if idx < 0 {
-			t.Fatalf("the landed main intent has no accepted manager create for its plan Job %q", plan.Job)
-		}
-		created := submitted[idx]
-		job, found, err := tester.Manager.GetJob(t.Context(), created.Name)
-		if err != nil || !found || job.UID != created.UID || plan.Token == "" ||
-			job.Labels[tester.Settings.TokenLabel] != plan.Token {
-			t.Fatalf("the manager did not hold the exact main plan Job: journal=%+v job=%+v found=%t err=%v", created, job, found, err)
-		}
+		requireSubmittedMainPlan(t, r, main)
 		r.b.BuildTester = &mergebot.BuildTester{
 			Settings: tester.Settings, Manager: tester.Manager, Worker: tester.Worker, Bucket: tester.Bucket,
 			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt, PredecessorRunAt: r.s.PredecessorBuildRunAt,
 			PublishTargetReports: tester.PublishTargetReports,
 		}
 		failure := testerBuildFailure(testerReachedTarget, "pkg/x.go")
-		mainStaging := mergebot.Staging{Repo: stagingRepo, ID: first.ID, SHA: landed, BaseSHA: main.MainBase,
+		mainStaging := mergebot.Staging{Repo: stagingRepo, ID: first.ID, SHA: landed, BaseSHA: main.MainBase, Tree: main.MainTree,
 			Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: main.Push, SentAt: main.At, Ref: "refs/heads/main"}}}
 		finish(mainStaging, failure)
 		calls := slices.Clone(g.calls)
@@ -281,7 +256,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 		result := mainEvents[mainResult]
 		if result.Result != "failed" || result.Staging != first.ID || result.Push != main.Push ||
-			result.MainCommit != landed || result.MainBase != main.MainBase || result.MissingTestOutput != "" ||
+			result.MainCommit != landed || result.MainBase != main.MainBase || result.MainTree != main.MainTree || result.MissingTestOutput != "" ||
 			result.TargetReportsDigest != "" || len(records.targetReports) != 1 {
 			t.Fatalf("main result = %+v, group publications = %v; want the distinct main receipt without a group publication", result, slices.Sorted(maps.Keys(records.targetReports)))
 		}
@@ -314,6 +289,86 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 		requireTesterBuildBase(t, events, mainRun)
 	})
+}
+
+func requireSubmittedMainPlan(t *testing.T, r *stagingRig, main mergebot.BuildEvent) {
+	t.Helper()
+	submitted, err := r.s.BuildEvents(t.Context(), main.Repo, main.Staging, main.Push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan mergebot.BuildEvent
+	plans := 0
+	for _, event := range submitted {
+		if event.Kind == mergebot.BuildJobIntent && event.Role == mergebot.BuildRolePlan {
+			plan = event
+			plans++
+		}
+	}
+	if plans != 1 {
+		t.Fatalf("the landed main intent submitted %d plan Jobs before worker evidence; want one", plans)
+	}
+	idx := slices.IndexFunc(submitted, func(event mergebot.BuildEvent) bool {
+		return event.Kind == mergebot.BuildJobCreated && event.Job == plan.Job && event.UID != ""
+	})
+	if idx < 0 {
+		t.Fatalf("the landed main intent has no accepted manager create for its plan Job %q", plan.Job)
+	}
+	created := submitted[idx]
+	tester := r.b.BuildTester
+	job, found, err := tester.Manager.GetJob(t.Context(), created.Name)
+	if err != nil || !found || job.UID != created.UID || plan.Token == "" ||
+		job.Labels[tester.Settings.TokenLabel] != plan.Token {
+		t.Fatalf("the manager did not hold the exact main plan Job: journal=%+v job=%+v found=%t err=%v", created, job, found, err)
+	}
+	ref, command := mergebot.BuildPlanCheckoutForTest(t, tester, created.Name)
+	if ref != main.MainCommit || !strings.HasPrefix(command, "MB_ROLE='plan'\n") ||
+		!strings.Contains(command, "\nMB_BASE='"+main.MainBase+"'\n") {
+		t.Fatalf("the manager request did not pin the landed squash %q and its first parent %q: ref=%q", main.MainCommit, main.MainBase, ref)
+	}
+}
+
+func TestMergeBotRecordsLostMainBuildAsUnknownWithoutRelaunch(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, _, finish := testerBuildStaging(t)
+	r.step(t)
+	first := r.first(t)
+	finish(first, nil)
+	r.step(t)
+	r.step(t)
+	intent := requireActualMainIntent(t, r, g, g.main)
+	events, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, intent.Push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool {
+		return e.Kind == mergebot.BuildJobIntent && e.Role == mergebot.BuildRolePlan
+	})
+	if plan < 0 {
+		t.Fatalf("no plan Job for the confirmed main run: %+v", events)
+	}
+	const reason = "the worker removed the admitted Job without a receipt"
+	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: stagingRepo, Staging: first.ID,
+		Push: intent.Push, Kind: mergebot.BuildJobLost, Job: events[plan].Job, Reason: reason}); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	r.step(t)
+	after, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, intent.Push)
+	if err != nil || len(after) != len(events)+2 {
+		t.Fatalf("a lost main run should retain its loss and one result without resubmitting: before=%+v after=%+v err=%v", events, after, err)
+	}
+	result := after[len(after)-1]
+	if result.Kind != mergebot.BuildResult || result.Result != "none" || result.Reason != reason ||
+		result.MainCommit != intent.MainCommit || result.MainBase != intent.MainBase || result.MainTree != intent.MainTree {
+		t.Fatalf("lost main result = %+v; want its exact identity and diagnostic", result)
+	}
+	if found, err := r.s.MainBuildRunsAt(t.Context(), stagingRepo, intent.MainCommit); err != nil || len(found) != 0 {
+		t.Fatalf("lost main build supplied base evidence: %v, %v", found, err)
+	}
+	if log := r.logs.String(); !strings.Contains(log, "landed main build has no accepted result") || !strings.Contains(log, reason) {
+		t.Fatalf("the lost main run should be diagnosed as unknown: %s", log)
+	}
 }
 
 func TestMergeBotRedGroupRetriesTheFailureRecordAfterMerging(t *testing.T) {
@@ -599,7 +654,7 @@ func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTar
 	id := uuid.Must(uuid.NewV7())
 	_, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings
 		(repo,id,group_id,base_sha,members,sha,tree,commits,started_at,ended_at,started_mode,ended_mode,verdict,tester)
-		values ($1,$2,$3,'earlier','[]','earlier-staging-tip','base-tree','[]',now()-interval '2 days',now()-interval '1 day','land','land','lands','build')`,
+		values ($1,$2,$3,'earlier','[{"number":99,"head":"prior-head"}]','earlier-staging-tip','base-tree','["earlier-staging-tip"]',now()-interval '2 days',now()-interval '1 day','land','land','lands','build')`,
 		stagingRepo, id, uuid.New())
 	if err != nil {
 		t.Fatal(err)
@@ -609,9 +664,16 @@ func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTar
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, err = r.p.Exec(t.Context(), `insert into merge_bot_merges (repo,staging,action,main_before,confirmed_at,layers)
+		values ($1,$2,'found_done','earlier',now()-interval '1 day',
+			jsonb_build_array(jsonb_build_object('number',99,'head','prior-head','commit',$3::text,'parent','earlier','tree','base-tree')))`,
+		stagingRepo, id, r.group.BaseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ref := mergebot.BuildRunRef{Staging: id, Push: 2}
 	intent := mergebot.BuildEvent{Repo: stagingRepo, Staging: id, Push: ref.Push, Kind: mergebot.BuildMainIntent,
-		MainCommit: r.group.BaseSHA, MainBase: "earlier"}
+		MainCommit: r.group.BaseSHA, MainBase: "earlier", MainTree: "base-tree"}
 	if err := r.s.AppendBuildEvent(t.Context(), intent); err != nil {
 		t.Fatal(err)
 	}

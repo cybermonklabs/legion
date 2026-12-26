@@ -529,14 +529,14 @@ func (read BuildRead) forDecision() BuildRead {
 	return read
 }
 
-func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int, read BuildRead, dbNow time.Time, main *MainBuildSubject) error {
+func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int, read BuildRead, dbNow time.Time, main bool) error {
 	result := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}[read.State]
 	if result == "" || read.Replayed {
 		return nil
 	}
 	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, MissingTestOutput: read.MissingTestOutput}
-	if main != nil {
-		e.MainCommit, e.MainBase = main.Commit, main.Base
+	if main {
+		e.MainCommit, e.MainBase, e.MainTree = s.SHA, s.BaseSHA, s.Tree
 		if read.State == BuildFailed {
 			cause := FindCause(read.Failures.Jobs, nil)
 			cause.Complete = cause.Complete && read.MissingTestOutput == ""
@@ -578,10 +578,10 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 	}
 	ref := BuildRunRef{Staging: intent.Staging, Push: intent.Push}
 	if intent.Kind != BuildMainIntent || intent.Repo != repo || intent.MainCommit == "" || intent.MainBase == "" ||
-		intent.MainCommit == intent.MainBase || !ref.valid() {
-		return errors.New("the recorded main build has no exact commit, parent or run")
+		intent.MainTree == "" || intent.MainCommit == intent.MainBase || !ref.valid() {
+		return errors.New("the recorded main build has no exact commit, parent, tree or run")
 	}
-	s := Staging{Repo: repo, ID: intent.Staging, SHA: intent.MainCommit, BaseSHA: intent.MainBase}
+	s := Staging{Repo: repo, ID: intent.Staging, SHA: intent.MainCommit, BaseSHA: intent.MainBase, Tree: intent.MainTree}
 	push := StagingPush{N: intent.Push, Ref: "refs/heads/main"}
 	now := time.Now().UTC()
 	t := b.BuildTester
@@ -592,8 +592,16 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 	if err != nil {
 		return err
 	}
-	main := MainBuildSubject{Commit: s.SHA, Base: s.BaseSHA}
-	return t.recordBuildResult(ctx, s, push.N, read.forDecision(), now, &main)
+	read = read.forDecision()
+	if err := t.recordBuildResult(ctx, s, push.N, read, now, true); err != nil {
+		return err
+	}
+	if read.State == BuildNoResult && !read.Replayed {
+		b.log().Warn("dispatch: merge bot: landed main build has no accepted result",
+			"repo", repo, "commit", s.SHA, "base", s.BaseSHA, "tree", s.Tree, "staging", s.ID, "push", push.N,
+			"outcome", "unknown", "reason", read.Reason)
+	}
+	return nil
 }
 
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
@@ -602,7 +610,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		return false, err
 	}
 	read = read.forDecision()
-	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, nil); err != nil {
+	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {
 		return false, err
 	}
 	switch read.State {

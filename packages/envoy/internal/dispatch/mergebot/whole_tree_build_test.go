@@ -71,7 +71,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 				if tc.baseOutcome != "" {
 					result := mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildResult, Result: tc.baseOutcome, FailedParts: parts}
 					if tc.via == viaMain {
-						result.MainCommit, result.MainBase = sha, "earlier-main"
+						result.MainCommit, result.MainBase, result.MainTree = sha, "earlier-main", "base-tree"
 					}
 					appendWholeTreeBuildEvent(t, r, result)
 				} else {
@@ -87,7 +87,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 				if tc.disagree || tc.mainPassed {
 					otherID := recordWholeTreeBuildBase(t, r, sha, baseJob)
 					otherResult := mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "passed",
-						MainCommit: sha, MainBase: "earlier-main"}
+						MainCommit: sha, MainBase: "earlier-main", MainTree: "base-tree"}
 					if !tc.mainPassed {
 						other := wholeTreeLegFile(t)
 						other.Targets[0].Records = append(other.Targets[0].Records, "one more record from the full run on main")

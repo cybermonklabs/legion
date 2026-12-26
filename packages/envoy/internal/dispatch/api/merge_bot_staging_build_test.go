@@ -157,29 +157,43 @@ func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 	const otherRepo = "acme/other"
 	const landedCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const landedBase = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const landedTree = "cccccccccccccccccccccccccccccccccccccccc"
+	const stagingBase = "dddddddddddddddddddddddddddddddddddddddd"
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	members := []mergebot.Member{{Number: 7, Head: "pr-head"}}
 	staging := stagingDayRow(t, db, repo, day, members)
 	noMain := stagingDayRow(t, db, repo, day.Add(time.Minute), nil)
 	github := stagingDayRow(t, db, repo, day.Add(2*time.Minute), nil)
 	seedExec(t, db, "staging awaiting landing", `update merge_bot_stagings
-		set tester='build', verdict='passed', started_mode='land', ended_mode='land', ended_at=null, base_sha=$3
-		where repo=$1 and id=$2`, repo, staging, landedBase)
+		set tester='build', verdict='passed', started_mode='land', ended_mode='land', ended_at=null, base_sha=$3, tree=$4
+		where repo=$1 and id=$2`, repo, staging, stagingBase, landedTree)
 	seedExec(t, db, "build staging with no main intent", `update merge_bot_stagings set tester='build' where repo=$1 and id=$2`, repo, noMain)
 	seedExec(t, db, "staged batch push", `insert into merge_bot_staging_pushes
 		(repo,staging,n,ref,reason,intended_at,sent_at) values ($1,$2,4,$3,'retry',$4,$4)`,
 		repo, staging, "automation/merge-bot-build/"+staging.String()+"/4", day)
 
 	records := mergebotstore.New(db.Pool)
-	merge, err := records.IntendMerge(t.Context(), repo, staging, members, landedBase)
+	merge, err := records.IntendMerge(t.Context(), repo, staging, members, stagingBase)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := records.ConfirmMerge(t.Context(), merge, []mergebot.MergeLayer{{Commit: landedCommit, LandedAt: databaseClock(t, db)}}, true); err != nil {
+	if err := records.ConfirmMerge(t.Context(), merge, []mergebot.MergeLayer{{
+		Commit: landedCommit, Parent: landedBase, Tree: landedTree, LandedAt: databaseClock(t, db),
+	}}, true); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := records.FinishLanding(t.Context(), repo, staging, &mergebot.MainBuildSubject{Commit: landedCommit, Base: landedBase}); err != nil || !ok {
+	events, err := records.BuildEvents(t.Context(), repo, staging, 5)
+	if err != nil || len(events) != 1 || events[0].Kind != mergebot.BuildMainIntent ||
+		events[0].MainCommit != landedCommit || events[0].MainBase != landedBase || events[0].MainTree != landedTree {
+		t.Fatalf("main intent at confirmation = %+v, %v; want %s/5 for %s with parent %s and tree %s",
+			events, err, staging, landedCommit, landedBase, landedTree)
+	}
+	intendedAt := events[0].At.UTC().Format(time.RFC3339Nano)
+	if ok, err := records.FinishLanding(t.Context(), repo, staging); err != nil || !ok {
 		t.Fatalf("finish the staging's landing: %t, %v", ok, err)
+	}
+	if events, err := records.BuildEvents(t.Context(), repo, staging, 5); err != nil || len(events) != 1 {
+		t.Fatalf("main journal after closing the staging = %+v, %v; want only the confirmation's intent", events, err)
 	}
 
 	appendEvent := func(repository string, push int, event mergebot.BuildEvent) {
@@ -190,8 +204,8 @@ func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 		}
 	}
 	appendEvent(repo, 4, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "passed"})
-	appendEvent(otherRepo, 6, mergebot.BuildEvent{Kind: mergebot.BuildMainIntent, MainCommit: "other-commit", MainBase: landedBase})
-	appendEvent(otherRepo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "passed", MainCommit: landedCommit, MainBase: landedBase})
+	appendEvent(otherRepo, 6, mergebot.BuildEvent{Kind: mergebot.BuildMainIntent, MainCommit: "other-commit", MainBase: landedBase, MainTree: landedTree})
+	appendEvent(otherRepo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "passed", MainCommit: landedCommit, MainBase: landedBase, MainTree: landedTree})
 	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Job: "main-part", Role: mergebot.BuildRolePart, Part: 1})
 
 	read := func() map[string]any {
@@ -224,8 +238,9 @@ func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 			t.Fatalf("staging answered main_runs = %#v, want exactly one", row["main_runs"])
 		}
 		run := runs[0].(map[string]any)
-		if row["sha"] != "staging-sha" || run["commit"] != landedCommit || run["intended_at"] == nil || run["intended_at"] != row["ended_at"] {
-			t.Fatalf("main run %v is not the run intended at landing of commit %s, distinct from staging %v", run, landedCommit, row["sha"])
+		if row["sha"] != "staging-sha" || row["ended_at"] == nil || len(run) != 3 || run["commit"] != landedCommit || run["intended_at"] != intendedAt {
+			t.Fatalf("main run = %v, want only commit %s, intended_at %s, and build for the staging that ended at %v",
+				run, landedCommit, intendedAt, row["ended_at"])
 		}
 		return run["build"].(map[string]any)
 	}
@@ -235,7 +250,8 @@ func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 
 	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildJobCreated, Job: "main-part", Name: "main-part-created", UID: "main-manager-uid"})
 	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildEvidence, Job: "main-part", Objects: []mergebot.BuildObjectRef{{Name: "bep.json", Generation: 23}}})
-	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "failed", MainCommit: landedCommit, MainBase: landedBase, Cause: &mergebot.Cause{Complete: true}})
+	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "failed",
+		MainCommit: landedCommit, MainBase: landedBase, MainTree: landedTree, Cause: &mergebot.Cause{Complete: true}})
 	accepted, err := records.MainBuildRunsAt(t.Context(), repo, landedCommit)
 	if err != nil || !slices.Equal(accepted, []mergebot.BuildRunRef{{Staging: staging, Push: 5}}) {
 		t.Fatalf("the accepted landed-commit runs = %v, %v; want %s/5", accepted, err, staging)
@@ -243,8 +259,8 @@ func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 
 	build := read()
 	result, ok := build["result"].(map[string]any)
-	if !ok || result["outcome"] != "failed" {
-		t.Fatalf("accepted main result = %v, want failed", build["result"])
+	if !ok || len(result) != 3 || result["outcome"] != "failed" || result["reason"] != "" || result["recorded_at"] == nil {
+		t.Fatalf("main result = %v, want failed with an empty reason and a recorded_at timestamp", build["result"])
 	}
 	jobs, ok := build["jobs"].([]any)
 	if !ok || len(jobs) != 1 {
@@ -263,26 +279,48 @@ func TestMergeBotStagingDoesNotAcceptAnUnboundMainResult(t *testing.T) {
 	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	staging := uuid.New()
 	const repo = "acme/widgets"
-	intent := mergebot.BuildEvent{Repo: repo, Kind: mergebot.BuildMainIntent, Staging: staging, Push: 2, At: at, MainCommit: "landed", MainBase: "parent"}
-	accepted := mergebot.BuildEvent{Repo: repo, Kind: mergebot.BuildResult, Staging: staging, Push: 2, Result: "passed", MainCommit: "landed", MainBase: "parent"}
-	wrong := accepted
-	wrong.MainBase = "other-parent"
+	intent := mergebot.BuildEvent{Repo: repo, Kind: mergebot.BuildMainIntent, Staging: staging, Push: 2, At: at,
+		MainCommit: "landed", MainBase: "parent", MainTree: "tree"}
+	accepted := mergebot.BuildEvent{Repo: repo, Kind: mergebot.BuildResult, Staging: staging, Push: 2, RecordedAt: at,
+		Result: "passed", MainCommit: "landed", MainBase: "parent", MainTree: "tree"}
+	wrongParent := accepted
+	wrongParent.MainBase = "other-parent"
+	wrongTree := accepted
+	wrongTree.MainTree = "other-tree"
+	wrongTreeIntent := intent
+	wrongTreeIntent.MainTree = "other-tree"
+	wrongStagingIntent := intent
+	wrongStagingIntent.Staging = uuid.New()
+	unboundIntent, unboundResult := intent, accepted
+	unboundIntent.MainTree, unboundResult.MainTree = "", ""
 	lost := accepted
 	lost.Result = "none"
+	lost.Reason = "main part was lost"
 	for _, tc := range []struct {
 		name    string
 		journal []mergebot.BuildEvent
+		subject *mergebot.BuildEvent
 		outcome string
+		reason  string
 	}{
 		{name: "result precedes intent", journal: []mergebot.BuildEvent{accepted, intent, accepted}},
-		{name: "first result names the wrong parent", journal: []mergebot.BuildEvent{intent, wrong, accepted}},
-		{name: "terminal without accepted evidence", journal: []mergebot.BuildEvent{intent, lost}, outcome: "none"},
+		{name: "first result names the wrong parent", journal: []mergebot.BuildEvent{intent, wrongParent, accepted}},
+		{name: "first result names the wrong tree", journal: []mergebot.BuildEvent{intent, wrongTree, accepted}},
+		{name: "intent names the wrong tree", journal: []mergebot.BuildEvent{wrongTreeIntent, accepted}},
+		{name: "intent names another staging", journal: []mergebot.BuildEvent{wrongStagingIntent, accepted}},
+		{name: "both records lack the landed tree", journal: []mergebot.BuildEvent{unboundIntent, unboundResult}, subject: &unboundIntent},
+		{name: "matching result", journal: []mergebot.BuildEvent{intent, accepted}, outcome: "passed"},
+		{name: "terminal without accepted evidence", journal: []mergebot.BuildEvent{intent, lost, accepted}, outcome: "none", reason: "main part was lost"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			subject := intent
+			if tc.subject != nil {
+				subject = *tc.subject
+			}
 			reads := &buildStagingReads{
 				stagings:    []mergebot.Staging{{ID: staging, Tester: mergebot.TesterBuild}},
 				events:      map[int][]mergebot.BuildEvent{2: tc.journal},
-				mainIntents: []mergebot.BuildEvent{intent},
+				mainIntents: []mergebot.BuildEvent{subject},
 			}
 			answer, err := mergeBotStagingDay(t.Context(), reads, model.Viewer{}, repo, at, false)
 			if err != nil {
@@ -293,8 +331,14 @@ func TestMergeBotStagingDoesNotAcceptAnUnboundMainResult(t *testing.T) {
 				t.Fatalf("main runs = %v, want the intended run", runs)
 			}
 			result := runs[0].Build.Result
-			if tc.outcome == "" && result != nil || tc.outcome != "" && (result == nil || result.Outcome != tc.outcome) {
-				t.Fatalf("main result = %+v, want outcome %q (empty means no result)", result, tc.outcome)
+			if tc.outcome == "" {
+				if result != nil {
+					t.Fatalf("main result = %+v, want no result", result)
+				}
+				return
+			}
+			if result == nil || result.Outcome != tc.outcome || result.Reason != tc.reason || !result.RecordedAt.Equal(at) {
+				t.Fatalf("main result = %+v, want outcome %q, reason %q, and recorded_at %s", result, tc.outcome, tc.reason, at)
 			}
 		})
 	}

@@ -304,16 +304,23 @@ func mergeBotID(id uuid.UUID) *string {
 	return &value
 }
 
+func mergeBotMainBuildMatches(e, intent *mergebot.BuildEvent) bool {
+	return intent.MainCommit != "" && intent.MainBase != "" && intent.MainTree != "" && intent.MainCommit != intent.MainBase &&
+		e.Job == "" && e.Repo == intent.Repo && e.Staging == intent.Staging && e.Push == intent.Push &&
+		e.MainCommit == intent.MainCommit && e.MainBase == intent.MainBase && e.MainTree == intent.MainTree
+}
+
 func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent) mergeBotBuildRunV2 {
 	run := mergeBotBuildRunV2{Jobs: []mergeBotBuildJobV2{}}
 	jobs := map[string]int{}
 	pods := map[string]map[string]int{}
 	var cause *mergebot.Cause
 	var sawMainIntent, sawResult bool
-	for _, e := range events {
+	for i := range events {
+		e := &events[i]
 		switch e.Kind {
 		case mergebot.BuildMainIntent:
-			if main != nil && e.MainCommit == main.MainCommit && e.MainBase == main.MainBase {
+			if main != nil && mergeBotMainBuildMatches(e, main) {
 				sawMainIntent = true
 			}
 			continue
@@ -322,8 +329,7 @@ func mergeBotBuildRunOf(events []mergebot.BuildEvent, main *mergebot.BuildEvent)
 				continue
 			}
 			sawResult = true
-			if main != nil && (!sawMainIntent || e.Job != "" || e.MainCommit != main.MainCommit || e.MainBase != main.MainBase ||
-				e.Repo != main.Repo || e.Staging != main.Staging || e.Push != main.Push) {
+			if main != nil && (!sawMainIntent || !mergeBotMainBuildMatches(e, main)) {
 				continue
 			}
 			run.Result = &mergeBotBuildResultV2{Outcome: e.Result, Reason: e.Reason, RecordedAt: e.RecordedAt.UTC()}

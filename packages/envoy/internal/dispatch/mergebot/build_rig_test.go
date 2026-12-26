@@ -417,6 +417,36 @@ func NewBuildLandingRigForTest(t *testing.T, journal BuildJournal, options []str
 	return r.tester, finish
 }
 
+func BuildPlanCheckoutForTest(t *testing.T, tester *BuildTester, name string) (ref, command string) {
+	t.Helper()
+	manager := tester.Manager.(*fakeManager)
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	recorded := manager.jobs[name]
+	if recorded == nil {
+		t.Fatalf("no captured manager request for %q", name)
+	}
+	var job map[string]any
+	if err := json.Unmarshal(recorded.raw, &job); err != nil {
+		t.Fatal(err)
+	}
+	container, err := testContainer(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, _ := container["env"].([]any)
+	for _, e := range env {
+		entry := e.(map[string]any)
+		switch entry["name"] {
+		case "RT_REF":
+			ref, _ = entry["value"].(string)
+		case "RT_CMD":
+			command, _ = entry["value"].(string)
+		}
+	}
+	return ref, command
+}
+
 func (r *buildRig) read() BuildRead {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)

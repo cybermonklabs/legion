@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,22 +49,75 @@ func (s *Store) BuildEvents(ctx context.Context, repo string, staging uuid.UUID,
 	return s.buildEvents(ctx, `where repo=$1 and staging=$2 and push=$3 order by id`, repo, staging, push)
 }
 
-const mainBuildIntentFrom = `from merge_bot_build_journal i
-	join merge_bot_stagings s on (s.repo,s.id)=(i.repo,i.staging)`
+const landBuildStaging = `s.tester='build' and s.started_mode='land' and s.ended_mode='land'`
 
-const mainBuildIntentScope = `i.kind='main_intent' and i.job='' and i.push>1
-	and i.payload->>'main_commit'<>'' and i.payload->>'main_base'<>''
-	and i.payload->>'main_commit'<>i.payload->>'main_base'
-	and s.tester='build' and s.started_mode='land' and s.ended_mode='land'
-	and s.ended_at is not null and s.discarded_at is null and s.landing_failure='' and s.verdict in ('passed','lands')
-	and i.push=(select max(p.n)+1 from merge_bot_staging_pushes p where (p.repo,p.staging)=(i.repo,i.staging))`
+const lastStagingPush = `(select max(p.n) from merge_bot_staging_pushes p where (p.repo,p.staging)=(s.repo,s.id))`
+
+const confirmedLastLayer = `lateral (
+	select a.layers->(-1)->>'commit' as commit, a.layers->(-1)->>'parent' as parent, a.layers->(-1)->>'tree' as tree
+	from merge_bot_merges a
+	where (a.repo,a.staging)=(s.repo,s.id) and a.confirmed_at is not null
+		and a.layers->(-1)->>'number'=s.members->(-1)->>'number'
+		and a.layers->(-1)->>'head'=s.members->(-1)->>'head'
+	order by a.id desc limit 1
+) landed`
+
+const boundMainBuildIntent = `i.kind='main_intent' and i.job='' and i.push>1 and i.push=` + lastStagingPush + `+1
+	and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent
+	and i.payload->>'main_commit'=landed.commit and i.payload->>'main_base'=landed.parent and i.payload->>'main_tree'=landed.tree`
+
+func appendConfirmedMainIntent(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error {
+	e := mergebot.BuildEvent{Kind: mergebot.BuildMainIntent, At: at.UTC()}
+	err := tx.QueryRow(ctx, `select s.repo, s.id, p.n+1, coalesce(landed.commit,''), coalesce(landed.parent,''), coalesce(landed.tree,'')
+		from merge_bot_merges confirmed join merge_bot_stagings s on (s.repo,s.id)=(confirmed.repo,confirmed.staging)
+		left join `+confirmedLastLayer+` on true
+		cross join lateral (select `+lastStagingPush+` as n) p
+		where confirmed.id=$1 and p.n>0 and `+landBuildStaging+` and `+allStagingMembersConfirmed,
+		id).Scan(&e.Repo, &e.Staging, &e.Push, &e.MainCommit, &e.MainBase, &e.MainTree)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if e.MainCommit == "" || e.MainBase == "" || e.MainTree == "" || e.MainCommit == e.MainBase {
+		return fmt.Errorf("the final confirmed layer of %s staging %s needs a commit, its first parent, and its tree", e.Repo, e.Staging)
+	}
+	payload, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, appendBuildEventSQL+` on conflict (repo,staging,push) where kind='main_intent' do nothing`,
+		e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	var same bool
+	if err := tx.QueryRow(ctx, `select coalesce(job='' and payload->>'main_commit'=$4
+		and payload->>'main_base'=$5 and payload->>'main_tree'=$6, false)
+		from merge_bot_build_journal where (repo,staging,push)=($1,$2,$3) and kind='main_intent'`,
+		e.Repo, e.Staging, e.Push, e.MainCommit, e.MainBase, e.MainTree).Scan(&same); err != nil {
+		return err
+	}
+	if !same {
+		return fmt.Errorf("main build intent for %s staging %s push %d names a different subject", e.Repo, e.Staging, e.Push)
+	}
+	return nil
+}
+
+const mainBuildIntentFrom = `from merge_bot_build_journal i
+	join merge_bot_stagings s on (s.repo,s.id)=(i.repo,i.staging)
+	cross join ` + confirmedLastLayer
+
+const mainBuildIntentScope = boundMainBuildIntent + ` and ` + landBuildStaging + ` and ` + allStagingMembersConfirmed
 
 const acceptedMainBuildResult = `join lateral (
 	select r.id,r.job,r.payload from merge_bot_build_journal r
 	where (r.repo,r.staging,r.push)=(i.repo,i.staging,i.push) and r.kind='result'
 	order by r.id limit 1
 ) r on r.id>i.id and r.job='' and r.payload->>'Result' in ('passed','failed')
-	and r.payload->>'main_commit'=i.payload->>'main_commit' and r.payload->>'main_base'=i.payload->>'main_base'`
+	and r.payload->>'main_commit'=i.payload->>'main_commit' and r.payload->>'main_base'=i.payload->>'main_base'
+	and r.payload->>'main_tree'=i.payload->>'main_tree'`
 
 // MainBuildIntents lists a staging's recorded main build intents, including runs that have not ended.
 func (s *Store) MainBuildIntents(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.BuildEvent, error) {

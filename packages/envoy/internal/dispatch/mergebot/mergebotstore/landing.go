@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ mergebot.LandStore = (*Store)(nil)
@@ -88,9 +89,13 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 }
 
 func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, found bool) error {
-	commits := commitsOf(layers)
-	if len(commits) == 0 || slices.Contains(commits, "") {
+	if len(layers) == 0 {
 		return errors.New("a confirmed merge needs each layer's commit")
+	}
+	for _, layer := range layers {
+		if layer.Commit == "" {
+			return errors.New("a confirmed merge needs each layer's commit")
+		}
 	}
 	action := mergebot.MergeSuccessPosted
 	if found {
@@ -98,13 +103,19 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 	}
 	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, encoded string) error {
 		if !a.ConfirmedAt.IsZero() {
-			if slices.Equal(commitsOf(a.Layers), commits) {
-				return nil
+			if slices.EqualFunc(a.Layers, layers, func(recorded, given mergebot.MergeLayer) bool {
+				return recorded.Commit == given.Commit && recorded.Parent == given.Parent && recorded.Tree == given.Tree
+			}) {
+				return appendConfirmedMainIntent(ctx, tx, id, a.ConfirmedAt)
 			}
-			return fmt.Errorf("merge %d is confirmed with other commits", id)
+			return fmt.Errorf("merge %d is confirmed with a different commit, parent, or tree", id)
 		}
-		_, err := tx.Exec(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb where id=$1`, id, action, encoded)
-		return err
+		var at time.Time
+		if err := tx.QueryRow(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb
+			where id=$1 returning confirmed_at`, id, action, encoded).Scan(&at); err != nil {
+			return err
+		}
+		return appendConfirmedMainIntent(ctx, tx, id, at)
 	})
 }
 
@@ -136,6 +147,15 @@ func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.Mer
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := store.ExecLockWaitTag(ctx, tx, `select 1 from merge_bot_stagings s
+		join merge_bot_merges a on (a.repo,a.staging)=(s.repo,s.id)
+		where a.id=$1 for update of s`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("merge %d is absent", id)
+	}
 	rows, err := scanMerges(tx.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where id=$1 and staging is not null for update`, id))
 	if err != nil {
 		return err
@@ -150,6 +170,7 @@ func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.Mer
 	written := slices.Clone(a.Layers)
 	for i, layer := range layers {
 		written[i].Commit, written[i].LandedAt = layer.Commit, layer.LandedAt.UTC()
+		written[i].Parent, written[i].Tree = layer.Parent, layer.Tree
 	}
 	encoded, err := json.Marshal(written)
 	if err != nil {
@@ -159,14 +180,6 @@ func (s *Store) updateMerge(ctx context.Context, id int64, layers []mergebot.Mer
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-func commitsOf(layers []mergebot.MergeLayer) []string {
-	out := make([]string, len(layers))
-	for i, l := range layers {
-		out[i] = l.Commit
-	}
-	return out
 }
 
 func (s *Store) Drained(ctx context.Context, repo string) (bool, error) {
@@ -302,50 +315,17 @@ func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.Stagin
 
 const allStagingMembersConfirmed = `not exists (select 1 from jsonb_array_elements(s.members) m
 	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
-		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null
+		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
 		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
 
 const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
 	and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed
 
-func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID, main *mergebot.MainBuildSubject) (bool, error) {
-	if main == nil {
-		tag, err := s.pool.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
-			and not (s.tester='build' and s.started_mode='land' and s.ended_mode='land')`, repo, staging)
-		return tag.RowsAffected() == 1, err
-	}
-	if main.Commit == "" || main.Base == "" || main.Commit == main.Base {
-		return false, nil
-	}
-	return s.transition(ctx, repo, staging, -1, 0, func(tx pgx.Tx) (bool, error) {
-		var push int
-		var at time.Time
-		err := tx.QueryRow(ctx, `with last_push as (
-			select max(n) as n from merge_bot_staging_pushes where repo=$1 and staging=$2
-		)
-		update merge_bot_stagings s set ended_at=clock_timestamp()
-		from last_push where `+openSuccessfulLanding+` and last_push.n>0
-			and s.tester='build' and s.started_mode='land' and s.ended_mode='land'
-			and exists (select 1 from merge_bot_merges a where a.repo=s.repo and a.staging=s.id
-				and a.confirmed_at is not null
-				and a.layers->(-1)->>'number'=s.members->(-1)->>'number'
-				and a.layers->(-1)->>'head'=s.members->(-1)->>'head'
-				and a.layers->(-1)->>'commit'=$3
-				and coalesce(a.layers->(-2)->>'commit', a.main_before)=$4)
-		returning last_push.n+1, s.ended_at`, repo, staging, main.Commit, main.Base).Scan(&push, &at)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		e := mergebot.BuildEvent{Repo: repo, Staging: staging, Push: push, Kind: mergebot.BuildMainIntent,
-			MainCommit: main.Commit, MainBase: main.Base, At: at.UTC()}
-		payload, err := json.Marshal(e)
-		if err != nil {
-			return false, err
-		}
-		_, err = tx.Exec(ctx, appendBuildEventSQL, repo, staging, push, e.Kind, e.Job, payload)
-		return err == nil, err
-	})
+func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
+		and (not (`+landBuildStaging+`) or exists (
+			select 1 from merge_bot_build_journal i cross join `+confirmedLastLayer+`
+			where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+` and landed.tree=s.tree
+		))`, repo, staging)
+	return tag.RowsAffected() == 1, err
 }
