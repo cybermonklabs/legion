@@ -21,7 +21,7 @@ INCOMPLETE_KINDS = {
     "observation-unknown", "observation-commit", "observation-configuration", "observation-role",
     "reference-missing", "reference-empty", "reference-cached", "reference-unknown",
     "reference-commit", "reference-configuration", "reference-role", "reference-filtered",
-    "reference-is-observed", "reference-repeated", "reference-disagrees",
+    "reference-is-observed", "reference-repeated", "reference-disagrees", "reference-uncovered",
 }
 TERMINAL = {"pass", "fail"}
 BY_NAME = ("-test.run", "-test.skip", "--test_filter")
@@ -161,8 +161,10 @@ def _against_reference(findings, expected, reference):
 
 
 def _reference_agreement(findings, references):
-    """Where two reference runs ended different names of a target, the comparison says so: a run
-    that executed another subtest would read as complete against a count."""
+    """Where two reference runs of one target ended different names, the comparison says so: a
+    run that executed another subtest would read as complete against a count. A reference that
+    ended no test of a target ran none of it, so it holds that target's names to nothing rather
+    than disagreeing with the reference that did run it."""
     runs = [reference.get("run") for reference in references]
     for first, run in enumerate(runs):
         if run in runs[:first]:
@@ -172,16 +174,31 @@ def _reference_agreement(findings, references):
     ended = [_ended(reference) for reference in references]
     labels = sorted({label for document in ended for label in document})
     for label in labels:
-        names = sorted({name for document in ended for name in document.get(label, ())})
-        for name in names:
-            held = [run for run, document in zip(runs, ended) if name in document.get(label, ())]
-            if len(held) == len(runs):
+        covering = [(run, document[label]) for run, document in zip(runs, ended)
+                    if document.get(label)]
+        if len(covering) < 2:
+            continue
+        for name in sorted({name for _, names in covering for name in names}):
+            held = [run for run, names in covering if name in names]
+            if len(held) == len(covering):
                 continue
-            without = [run for run in runs if run not in held]
+            without = [run for run, _ in covering if run not in held]
             _finding(findings, "reference-disagrees",
                      f"{name}: the reference runs {', '.join(sorted(held))} ended it and "
                      f"{', '.join(sorted(without))} did not",
                      label=label)
+
+
+def _reference_coverage(findings, compared, references):
+    """Each target needs a reference run that ended a test of it: a reference of one target says
+    nothing about the names of another, and a skip is no baseline."""
+    covered = {label for reference in references
+               for label, names in _ended(reference).items() if names}
+    for target, _ in compared:
+        if target["label"] not in covered:
+            _finding(findings, "reference-uncovered",
+                     "no reference run ended a test of it, so nothing holds its expected names",
+                     label=target["label"])
 
 
 def compare(inventory, observations, *, require_uncached=False, references=()):
@@ -220,6 +237,8 @@ def compare(inventory, observations, *, require_uncached=False, references=()):
                  "would agree with a run that never executed the test")
     for reference in references:
         _reference_problems(findings, reference, commit, observed_runs)
+    if references:
+        _reference_coverage(findings, compared, references)
     if len(references) > 1:
         _reference_agreement(findings, references)
     expected = {target["label"]: {test["name"] for test in target.get("tests", ())}

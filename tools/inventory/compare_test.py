@@ -306,6 +306,25 @@ class ReferenceQualityTests(unittest.TestCase):
         self.assertEqual(document["verdict"], "incomplete")
         self.assertIn("reference-configuration", kinds(document))
 
+    def test_a_reference_that_ended_no_test_of_a_target_holds_its_names_to_nothing(self):
+        held = reference()
+        held["targets"] = [entry for entry in held["targets"]
+                           if entry["label"] != "//b:bun_test"]
+        document = compare.compare(inventory(), [full()], references=[held])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-uncovered")
+        self.assertEqual(finding["label"], "//b:bun_test")
+
+    def test_a_second_reference_that_covers_it_holds_it(self):
+        first = reference("ref-a")
+        first["targets"] = [entry for entry in first["targets"]
+                            if entry["label"] != "//b:bun_test"]
+        second = reference("ref-b")
+        second["targets"] = [entry for entry in second["targets"]
+                             if entry["label"] == "//b:bun_test"]
+        document = compare.compare(inventory(), [full()], references=[first, second])
+        self.assertEqual(document["verdict"], "pass")
+
     def test_a_run_that_does_not_name_itself_a_reference_is_incomplete(self):
         document = compare.compare(inventory(), [full()],
                                    references=[reference(role="under-test")])

@@ -67,7 +67,8 @@ An observation of another commit than the inventory, or one that names no commit
 `--reference` names the unchanged uncached runs the inventory was derived from, and takes more than one.
 Every name a reference ended in a pass or a failure must be in the inventory, so a name taken out of it by hand is caught by the run that executed the test.
 A reference is judged before it is believed: one that enumerated nothing, that came from a cache, that names an unread item, that is of another commit, that ran with `-test.run`, `-test.skip` or `--test_filter`, that does not call itself a reference, or that is the very run under test holds the inventory to nothing, and the comparison says which.
-Where two references are given, a name one ended and the other did not is a disagreement: the comparison names it and is incomplete, rather than falling back to a count.
+A target no reference ended a test of is held to nothing either, and is named: a reference of one target says nothing about the names of another.
+Where two references ran the same target, a name one ended and the other did not is a disagreement: the comparison names it and is incomplete, rather than falling back to a count.
 
 ## What UNKNOWN means
 
