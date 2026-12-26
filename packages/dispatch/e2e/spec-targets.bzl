@@ -24,6 +24,7 @@ E2E_SPEC_PARTS = {
     "e2e/editor-flush.e2e.ts": 3,
     "e2e/focus-after-landing.e2e.ts": 2,
     "e2e/foot-sweep.e2e.ts": 6,
+    "e2e/held-focus.e2e.ts": 2,
     "e2e/inbox-phone.e2e.ts": 2,
     "e2e/inbox.e2e.ts": 2,
     "e2e/issue-page-d.e2e.ts": 2,
