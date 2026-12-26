@@ -507,14 +507,15 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_worker_authority_test",
-    size = "medium",
+    size = "small",
+    timeout = "short",
     of = "api_test",
     args = [
         "-test.run",
         anchored(_TEST_MEMBERSHIP["worker_authority"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 300,
+    deadline = 60,
     services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,
