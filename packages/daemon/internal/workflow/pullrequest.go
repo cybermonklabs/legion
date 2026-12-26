@@ -768,7 +768,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, e.mergedNotOwn(ctx, tx, s, pr, prior)
 	}
 	if s.walk.Merges {
-		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}
+		merge := pr.MergeSnapshot()
+		merge.Repo, merge.MergedAt = fact.Repo, fact.MergedAt.UTC()
 		written, err := e.store.PutMergeSnapshot(ctx, tx, pr.Issue, merge)
 		if err != nil {
 			return intake.Result{}, err
@@ -807,6 +808,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	pr.HeadSHA = fact.HeadSHA
+	pr.HeadConfirmed = validMergeHead(fact.HeadSHA)
+	if pr.HeadSHA == "" {
+		pr.Run = nil
+	}
 	pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
 }
 

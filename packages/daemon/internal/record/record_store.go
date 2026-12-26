@@ -173,6 +173,7 @@ type Store interface {
 	ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error)
 
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	CompletePullRequestMerge(ctx context.Context, tx pgx.Tx, issue string, generation uint64, merge Merge) error
 
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
@@ -312,6 +313,7 @@ type Store interface {
 	FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
 
 	CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
+	CompleteMergeSnapshotFromGitHub(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
 
 	MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (MergeHistoryRow, error)
 

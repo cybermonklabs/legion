@@ -17,6 +17,7 @@ type PullRequest struct {
 	Base               string
 	BaseMoved          string
 	HeadSHA            string
+	HeadConfirmed      bool
 	HeadUpdatedAt      time.Time
 	Draft              bool
 	DraftAt            time.Time
@@ -75,7 +76,7 @@ func CompareMergeTimes(a, b *PullRequest) int {
 }
 
 func (p PullRequest) MergeSnapshot() Merge {
-	return Merge{Number: p.Number, Head: p.HeadSHA, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
+	return Merge{Number: p.Number, Head: p.HeadSHA, HeadConfirmed: p.HeadConfirmed, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
 }
 
 type PullRequestState string
