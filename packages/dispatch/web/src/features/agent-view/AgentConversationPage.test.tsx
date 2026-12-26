@@ -1738,8 +1738,11 @@ test.each(["live", "on replay", "in earlier turns"])(
     expect(within(row).getByText("Oh My Pi", { exact: true })).toBeVisible();
     expect(within(row).getByTestId("agent-event-source")).toHaveClass("sr-only");
     const toggle = within(row).getByRole("button", {
-      name: /Background job completed \[bash\] bg_9 \(8\.7s\).*Background job failed \[bash\] bg_10.*Background job result bg_11/,
+      name: /^Oh My Pi Completed \[bash\] bg_9 8\.7s/,
     });
+    expect(toggle).toHaveAccessibleName(
+      /Background job completed.*Background job failed.*Background job result/
+    );
     expect(toggle).toHaveAccessibleName(new RegExp(source));
     const success = within(toggle).getAllByTestId("agent-background-job-summary")[0];
     expect(success).toHaveTextContent("Completed");

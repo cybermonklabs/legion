@@ -22,18 +22,26 @@ const JOB_STATUS = {
   failed: { label: "Failed", mark: "×", tone: dangerText },
   result: { label: "Result", tone: textSecondaryOnCanvas },
 };
+const PRODUCER = "Oh My Pi";
 
 function jobDuration(durationMs: number | undefined): string | undefined {
   return durationMs === undefined ? undefined : `${(durationMs / 1_000).toFixed(1)}s`;
 }
 
-function jobSummary({ durationMs, jobId, status, toolName }: AgentStreamBackgroundJob): string {
+function fullStatus(status: AgentStreamBackgroundJob["status"]): string {
+  return `Background job ${status ?? "result"}`;
+}
+
+function jobSummary(
+  { durationMs, jobId, status, toolName }: AgentStreamBackgroundJob,
+  compact = false
+): string {
   const duration = jobDuration(durationMs);
   return [
-    `Background job ${status ?? "result"}`,
+    compact ? JOB_STATUS[status ?? "result"].label : fullStatus(status),
     toolName === undefined ? undefined : `[${toolName}]`,
     jobId,
-    duration === undefined ? undefined : `(${duration})`,
+    duration === undefined || compact ? duration : `(${duration})`,
   ]
     .filter((part) => part !== undefined)
     .join(" ");
@@ -78,7 +86,7 @@ function JobSummary({
         <span
           className={`order-first font-medium whitespace-nowrap md:order-last ${textSecondaryOnCanvas}`}
         >
-          Oh My Pi
+          {PRODUCER}
         </span>
       ) : null}
     </span>
@@ -99,13 +107,23 @@ export function BackgroundResult({
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
+  const nameId = useId();
+  const sourceId = useId();
   const summaries: readonly AgentStreamBackgroundJob[] = jobs.length === 0 ? [{}] : jobs;
+  const [first, ...rest] = summaries.map((job) => jobSummary(job));
+  const desktopName =
+    rest.length === 0 && source.startsWith(PRODUCER) ? first : [first, PRODUCER, ...rest].join(" ");
+  const phoneName = [
+    PRODUCER,
+    ...summaries.map((job) => jobSummary(job, true)),
+    ...new Set(summaries.map((job) => fullStatus(job.status))),
+  ].join(" ");
   return (
     <>
       <button
         aria-controls={bodyId}
         aria-expanded={expanded}
-        aria-label={[...summaries.map(jobSummary), source].join(" ")}
+        aria-labelledby={`${nameId} ${sourceId}`}
         className={`flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded py-1 text-left text-xs focus-visible:outline-none focus-visible:ring-2 md:min-h-6 md:items-start ${focusVisibleRing}`}
         data-testid="agent-event-toggle"
         onClick={() => setExpanded((open) => !open)}
@@ -116,7 +134,11 @@ export function BackgroundResult({
             <JobSummary job={job} key={job.jobId ?? index} showSource={index === 0} />
           ))}
         </span>
-        <span className="sr-only" data-testid="agent-event-source">
+        <span className="sr-only" id={nameId}>
+          <span className="md:hidden">{phoneName}</span>
+          <span className="hidden md:inline">{desktopName}</span>
+        </span>
+        <span className="sr-only" data-testid="agent-event-source" id={sourceId}>
           {source}
         </span>
         <span className={disclosureButtonText}>
