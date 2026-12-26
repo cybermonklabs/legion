@@ -2327,6 +2327,21 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	text := prefix + collectionTopic(t, c.ctx, topic)
 	index := prefix + follower
 	budget := prefix + budgetKey(t, c)
+	controlConn := testnats.Connect(t, a.pinned.URL(), r.cluster.Writer.Options(t)...)
+	t.Cleanup(controlConn.Close)
+	controlClient := &bus.Client{Conn: controlConn}
+	forbidden := prefix + "fixture_forbidden"
+	first, err := controlClient.PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, bus.SubjectWrite{Subject: forbidden, Data: []byte("first")}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controlClient.PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, bus.SubjectWrite{Subject: forbidden, Data: []byte("overwritten")}, "", first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.MessageAt(testnats.Context(t), catchuptest.ContextRecordsStream, first); !errors.Is(err, bus.ErrNoMessage) {
+		t.Fatalf("the overwritten control publication remains readable: %v", err)
+	}
+	t.Log("recorder control planted an overwritten forbidden publication")
 	textWrites, indexWrites := 0, 0
 	for _, subject := range slices.Concat(a.subjects(t)[published:], a.pinnedSubjects(t)[pinned:]) {
 		if !strings.HasPrefix(subject, prefix) {
