@@ -8,6 +8,8 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 ARG OMP_SHA256=0f819e10e54453fe515e656a6fd2403a2017d6c2436dec60d937768c601ef5a5
+ARG OMP_MIN_VERSION=18.18.6-sami.20261225-051717
+ARG CLAUDE_MIN_VERSION=2.1.311
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -825,9 +827,9 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
       "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
       "Bun ${BUN_VERSION}, /usr/local/bin/bun: LICENSE.md of github.com/oven-sh/bun at bun-v${BUN_VERSION}" /in/bun-LICENSE.md \
-      "Oh My Pi, /opt/omp and the native module it extracted into /home/legion/.omp/natives: LICENSE of github.com/${omp_repo} at ${omp_tag}" /in/omp-LICENSE \
-      "Oh My Pi, /opt/omp: packages/coding-agent/THIRD-PARTY-NOTICES.txt of github.com/${omp_repo} at ${omp_tag}" /in/omp-coding-agent-THIRD-PARTY-NOTICES.txt \
-      "Oh My Pi's native module, embedded in /opt/omp/bin/omp and extracted into /home/legion/.omp/natives: packages/natives/THIRD-PARTY-NOTICES.txt of github.com/${omp_repo} at ${omp_tag}" /in/omp-natives-THIRD-PARTY-NOTICES.txt \
+      "Oh My Pi used in build probes, fetched at runtime: LICENSE of github.com/${omp_repo} at ${omp_tag}" /in/omp-LICENSE \
+      "Oh My Pi fetched at runtime: packages/coding-agent/THIRD-PARTY-NOTICES.txt of github.com/${omp_repo} at ${omp_tag}" /in/omp-coding-agent-THIRD-PARTY-NOTICES.txt \
+      "Oh My Pi's runtime native module: packages/natives/THIRD-PARTY-NOTICES.txt of github.com/${omp_repo} at ${omp_tag}" /in/omp-natives-THIRD-PARTY-NOTICES.txt \
       "jj, /usr/local/bin/jj: LICENSE of github.com/${jj_repo} at ${jj_tag}" /in/jj-LICENSE \
       "jj: the Rust crates it links" /in/jj-crates \
       "watchman, /usr/local/bin/watchman: LICENSE of github.com/${watchman_repo} at ${watchman_tag}" /in/watchman-LICENSE \
@@ -926,6 +928,8 @@ RUN --mount=type=bind,from=tar-checked,source=/out/openat2-enosys,target=/tmp/ta
 
 FROM runtime-base AS worker-base
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
+ARG OMP_MIN_VERSION
+ARG CLAUDE_MIN_VERSION
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
 RUN set -eu; \
@@ -984,7 +988,19 @@ COPY --from=bazel /out/bazelisk /opt/bazelisk
 COPY --from=bazel /out/bazeliskrc /home/legion/.bazeliskrc
 COPY --from=plugin-deps /out/codegraph /opt/codegraph
 COPY --from=plugin-deps /opt/omp-plugins /opt/omp-plugins
-COPY --from=tools /opt/omp /opt/omp
+COPY --chmod=0555 packages/daemon/docker/harness-runtime.py /opt/legion/bin/harness-runtime
+COPY --chmod=0555 packages/daemon/docker/omp-runtime.sh /opt/legion/lib/omp-runtime
+COPY --chmod=0555 packages/daemon/docker/claude-runtime.sh /opt/legion/bin/claude-runtime
+COPY --chmod=0555 packages/daemon/docker/omp-runtime.sh /opt/omp/bin/omp
+RUN --mount=type=bind,source=.omp-pin,target=/tmp/omp-pin \
+    --mount=type=bind,from=tools,source=/opt/omp/bin/omp,target=/tmp/checked-omp \
+    set -eu; \
+    pin="$(cat /tmp/omp-pin)"; hash="$(sha256sum /tmp/checked-omp)"; \
+    install -d -m 0755 /opt/legion/harness-defaults; \
+    printf '%s %s\n' "${pin##*@}" "${hash%% *}" > /opt/legion/harness-defaults/omp; \
+    printf '%s\n' "$OMP_MIN_VERSION" > /opt/legion/harness-defaults/min-omp; \
+    printf '%s\n' "$CLAUDE_MIN_VERSION" > /opt/legion/harness-defaults/min-claude; \
+    touch /opt/legion/harness-defaults/runtime
 COPY --chmod=555 packages/daemon/docker/legion-testpg /usr/local/bin/legion-testpg
 RUN install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
 RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
@@ -1002,16 +1018,17 @@ ENV OMP_PROFILE=legion \
     PATH=/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin
 USER 1000:1000
 WORKDIR /home/legion
-RUN set -eu; \
-    bun --version; omp --version; omp --help | grep -q -e '--session-id'; jj --version; watchman --version; gh --version; git --version; codegraph --version; \
+RUN --mount=type=bind,from=tools,source=/opt/omp/bin/omp,target=/tmp/checked-omp \
+    set -eu; \
+    bun --version; /tmp/checked-omp --version; /tmp/checked-omp --help | grep -q -e '--session-id'; jj --version; watchman --version; gh --version; git --version; codegraph --version; \
     test "$("$PUBLIC_LEAK_CHECK_GITLEAKS" version)" = "$GITLEAKS_VERSION"; \
     scratch="$(mktemp -d)"; \
     MISE_CACHE_DIR="$scratch/mise-cache" MISE_DATA_DIR="$scratch/mise-data" mise --version; \
     git init --quiet --bare "$scratch/origin.git"; \
     jj git clone "$scratch/origin.git" "$scratch/clone"; \
     rm -rf "$scratch"; \
-    omp plugin link /opt/omp-plugins/node_modules/@bopstack/pi-codegraph; \
-    rm -rf /home/legion/.omp/profiles/legion/logs
+    /tmp/checked-omp plugin link /opt/omp-plugins/node_modules/@bopstack/pi-codegraph; \
+    rm -rf /home/legion/.omp/natives /home/legion/.omp/profiles/legion/logs
 COPY --from=go-modules --chown=1000:1000 /gomodcache/cache/download /home/legion/go/pkg/mod/cache/download
 ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=0 CGO_ENABLED=0
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
@@ -1080,6 +1097,11 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
     esac
 
 FROM worker-base AS runtime
+ARG OMP_MIN_VERSION
+ARG CLAUDE_MIN_VERSION
+LABEL dev.legion.harness-mode=runtime \
+      dev.legion.omp-min-version=${OMP_MIN_VERSION} \
+      dev.legion.claude-code-min-version=${CLAUDE_MIN_VERSION}
 COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
 COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
@@ -1127,6 +1149,7 @@ ARG JJ_TOOL
 RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
     --mount=type=bind,source=packages/pi-legion/package.json,target=/tmp/source/pi-legion.json \
     --mount=type=bind,source=packages/contracts/fixtures/daemon-api/released-contracts.json,target=/tmp/source/released-contracts.json \
+    --mount=type=bind,from=tools,source=/opt/omp/bin/omp,target=/tmp/checked-omp \
     set -eu; \
     for plugin in pi-envoy pi-legion; do \
       case "$plugin" in pi-envoy) want="${PI_ENVOY_VERSION:-}" ;; *) want="${PI_LEGION_VERSION:-}" ;; esac; \
@@ -1229,10 +1252,15 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     daemon_contracts="$(legiond version --contracts)"; echo "$daemon_contracts"; \
     test "$(printf '%s\n' "$daemon_contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
-    legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
+    read -r release digest < /opt/legion/harness-defaults/omp; \
+    scratch="$(mktemp -d)"; \
+    install -D -m 0555 /tmp/checked-omp "$scratch/omp/$release/$digest/omp"; \
+    LEGION_HARNESS_CACHE_DIR="$scratch" legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
+    rm -rf "$scratch"; \
     agent-secrets --help >/dev/null; \
-    rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
+    rm -rf /home/legion/.omp/natives /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
+RUN test ! -e /home/legion/.omp/natives && test ! -e /opt/omp/bin/omp.baked
 USER root
 RUN python3 - <<'PY'
 import os

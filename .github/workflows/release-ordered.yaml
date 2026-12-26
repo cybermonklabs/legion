@@ -553,8 +553,6 @@ jobs:
           PREVIOUS: ${{ needs.plan_legion.outputs.previous }}
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
-          omp_pin=$(<.omp-pin)
-          printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
           printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${GITHUB_SHA::12}}" >> "$GITHUB_OUTPUT"
           if [[ $PREVIOUS =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && $PREVIOUS != 0.0.0 ]]; then
             previous_digest=$(timeout 30s docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$PREVIOUS") || previous_digest=
@@ -616,7 +614,6 @@ jobs:
             org.opencontainers.image.version=${{ steps.image.outputs.label }}
             dev.legion.pi-envoy-version=${{ needs.plan_legion.outputs.pi_envoy_version }}
             dev.legion.pi-legion-version=${{ needs.plan_legion.outputs.pi_legion_version }}
-            dev.legion.omp-version=${{ steps.image.outputs.omp_version }}
             dev.legion.daemon-api-floor=${{ steps.daemon_api.outputs.floor }}
             dev.legion.daemon-api-version=${{ steps.daemon_api.outputs.version }}
           build-args: *worker_build_args
