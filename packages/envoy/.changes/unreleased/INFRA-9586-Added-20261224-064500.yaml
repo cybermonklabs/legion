@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Dispatch's NATS grant (`natsgrant.Dispatch`, rendered by `gcp:NatsHub` for `dispatchMachineId`
+  and by the secrets broker for `dispatch/<machine id>`) subscribes every subject under Dispatch's
+  reply prefix, `_INBOX_envoy.dispatch.<machine id>` (`natsgrant.DispatchReplyPrefix`), and no
+  other grant's allow entry reaches its `outbox` token. No Dispatch build uses the prefix yet; a
+  later Dispatch release sends its outbox on a connection whose inbox is under it, so this grant
+  reaches each stack's hub users and broker first. Moving a VM hub with a `dispatchMachineId` user
+  to this release replaces its VM once; a clustered hub reloads its users.
+time: 2026-12-24T06:45:00Z
+custom:
+    Issue: INFRA-9586
