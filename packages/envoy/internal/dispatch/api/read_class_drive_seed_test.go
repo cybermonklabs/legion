@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -72,6 +73,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedWorkflowReads(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
@@ -283,6 +285,47 @@ func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
 	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
 	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
 	return run
+}
+
+const readProbeTask = "read-probe"
+
+func taskReportReadRig(t *testing.T, broker *brokerTokenRig, issue string) taskWorkflowRig {
+	t.Helper()
+	tour := &routeTour{handler: broker.handler, brokerTokens: broker.broker}
+	return taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: issue},
+		daemon: outageByItsDaemon(t, tour, legionProjectOf(issue), nil).As}
+}
+
+func seedTaskReportRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) report.Receipt {
+	t.Helper()
+	rig.setPlan(t, map[string]any{"id": readProbeTask, "role": "implementer"})
+	team := uuid.NewString()
+	run := rig.take(t, readProbeTask, team)
+	binding := rig.confirm(t, run, team, worker)
+	facts := report.Facts{Summary: "Work for the read audits", Commit: taskWorkflowHead, Body: "{}"}
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "seed a report for the confirmed launch",
+		rig.submit(t, run, binding, worker, facts), http.StatusOK))
+	if receipt.ID == "" || receipt.Issue != rig.issue.Key || receipt.Run != run ||
+		receipt.Launch != 1 || receipt.Session != worker.Token || receipt.Status != report.Accepted {
+		t.Fatalf("the seeded report returned %+v, want an accepted receipt for %s/%s/1 from %s",
+			receipt, rig.issue.Key, run, worker.Token)
+	}
+	return receipt
+}
+
+func (w *driveWorld) seedWorkflowReads(t *testing.T) {
+	t.Helper()
+	created := w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads a task workflow", "force": true,
+	}, http.StatusCreated)
+	issue := decodeBody[tourIssue](t, created)
+	rig := taskReportReadRig(t, w.rig, issue.Key)
+	worker := tourCaller{Token: driveSession, Broker: w.caller}
+	answer := liveNamedToken(w.caller.jkt)
+	answer.Session, answer.Person, answer.Projects = driveSession, drivePerson, []string{driveProject}
+	rig.brokerSays(worker.Token, answer)
+	receipt := seedTaskReportRead(t, rig, worker)
+	w.values["workflowIssue"], w.values["workflowRun"], w.values["workflowReceipt"] = issue.Key, receipt.Run, receipt.ID
 }
 
 const driveSpec = "# The drive\n\n" +
