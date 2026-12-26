@@ -182,7 +182,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	defer rows.Close()
 	for rows.Next() {
 		var p TaskPull
-		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
+		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts); err != nil {
 			return err
 		}
@@ -209,6 +209,11 @@ const taskPullEvidenceQuery = `
 	)
 	select h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
 	       coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
+	       case when (not s.bound or proof.own)
+	                 and not h.base_sha_unordered
+	                 and h.base_sha_head = h.head_sha and h.base_sha_ref = h.base_ref
+	                 and h.base_sha_event_at is not distinct from h.event_at
+	            then coalesce(h.base_sha, '') else '' end,
 	       proof.own and coalesce(r.default_branch = h.base_ref, false)
 	         and h.state = 'merged' and coalesce(h.merge_commit_sha, '') <> '',
 	       case when proof.own then h.repo else '' end,

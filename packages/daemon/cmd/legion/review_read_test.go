@@ -133,3 +133,29 @@ func TestReviewReadBaseReadsTheLaunchBaseTip(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewReadUsesBothDivergentTipsWithoutTheirCommonAncestor(t *testing.T) {
+	t.Parallel()
+	f := newReviewReadFixture(t)
+	f.runner.Run(f.ws.Clone, f.git, "checkout", "--quiet", "-b", "divergent", f.base)
+	if err := os.WriteFile(filepath.Join(f.ws.Clone, reviewReadName), []byte("recorded base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.runner.Run(f.ws.Clone, f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+		"commit", "-qam", "Advance the base branch")
+	base := f.runner.Run(f.ws.Clone, f.git, "rev-parse", "HEAD")
+	ancestor := f.base
+	if err := os.Remove(filepath.Join(f.ws.Clone, ".git", "objects", ancestor[:2], ancestor[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.runner.Try(f.ws.Clone, f.git, "cat-file", "-e", ancestor); err == nil {
+		t.Fatalf("the common ancestor %s remains readable", ancestor)
+	}
+	f.runner = f.runner.With(workspace.ReviewBaseEnv + "=" + base)
+	if got := f.read("file", "--base", reviewReadName); got != "recorded base\n" {
+		t.Errorf("file at the recorded base %s = %q", base, got)
+	}
+	if got := f.read("file", reviewReadName); got != "submitted\n" {
+		t.Errorf("file at the recorded head %s = %q", f.head, got)
+	}
+}

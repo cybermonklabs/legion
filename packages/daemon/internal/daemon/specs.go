@@ -64,6 +64,7 @@ type specs struct {
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit               string
+	reviewFetchRepo         func(ghrepo.Repository) ghrepo.Repository
 	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
@@ -233,10 +234,21 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, issue)
 	if exact {
 		spec.ReviewHead = task.Placement.Revision
-		for _, pull := range task.Snapshot.PullRequests {
-			if pull.Number == task.Placement.PullRequest && strings.EqualFold(pull.Repository, task.Placement.Repository) &&
-				commitid.Valid(pull.Base) {
-				spec.ReviewBase = pull.Base
+		reviewTask := taskUsesReviewRange(task.Definition)
+		spec.ReviewTask = &reviewTask
+		if reviewTask || !s.hostWorkspaces {
+			for _, pull := range task.Snapshot.PullRequests {
+				if pull.Number != task.Placement.PullRequest || !strings.EqualFold(pull.Repository, task.Placement.Repository) ||
+					reviewTask && pull.Head != spec.ReviewHead {
+					continue
+				}
+				if reviewTask {
+					spec.ReviewBaseRef = pull.Base
+				}
+				if len(pull.BaseCommit) == len(spec.ReviewHead) && commitid.Valid(pull.BaseCommit) {
+					spec.ReviewBase = pull.BaseCommit
+					spec.ReviewCheckoutOnly = !reviewTask
+				}
 				break
 			}
 		}
@@ -333,11 +345,18 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
 	}
-	return map[string]string{
+	env := map[string]string{
 		workspace.ReviewHeadEnv:    spec.ReviewHead,
 		workspace.ReviewBaseEnv:    spec.ReviewBase,
 		workspace.ReviewGitExecEnv: executable,
-	}, nil
+	}
+	if spec.ReviewBaseRef != "" {
+		env[workspace.ReviewBaseRefEnv] = spec.ReviewBaseRef
+	}
+	if spec.ReviewHead != "" && s.reviewFetchRepo != nil {
+		env[workspace.ReviewFetchRepoEnv] = s.reviewFetchRepo(spec.Repository).String()
+	}
+	return env, nil
 }
 
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews, assigned bool, err error) {

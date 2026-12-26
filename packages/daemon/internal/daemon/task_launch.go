@@ -387,6 +387,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		defer unpin()
 	}
 	c := m.View().Claim
+	reviewTask := taskUsesReviewRange(attempt.Definition)
 	adoptQueued := c.Pending != nil && c.Pending.TaskLaunch == nil && c.Pending.ID == queued.ID &&
 		string(c.Token) == queued.Claim && c.Issue == issue &&
 		int64(c.Pending.Generation) == queued.Generation && cmp.Or(c.Pending.Entry, c.Pending.PhaseAssignmentEntry) ==
@@ -398,7 +399,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if c.Pending.TaskLaunch == nil || *c.Pending.TaskLaunch != launch.TaskLaunch {
 			return nil
 		}
-		return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
+		if !reviewTask || launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
+			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
+		}
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	if binding.PullRequest != 0 && binding.Revision == "" {
@@ -442,7 +445,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
-	if readyProcess && replaceSession == "" {
+	restartReview := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
+		binding.PullRequest > 0 && reviewTask
+	if readyProcess && replaceSession == "" && !restartReview {
 		binding.Session = c.Session
 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
@@ -496,7 +501,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		return m.Handle(ctx, delivery)
 	}
-	if launch.ProcessGeneration != 0 || replaceSession == "" && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	if launch.ProcessGeneration != 0 || replaceSession == "" && !restartReview && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		return nil
 	}
 	if !modelChecked {
@@ -506,11 +511,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	launchSpec.Placement = *confirmed.Placement
-	if replaceSession != "" {
+	if replaceSession != "" || restartReview {
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
 		}
-		if err := m.EndIncompatibleTaskSession(ctx, c, role, replaceSession); err != nil {
+		if restartReview {
+			if err := m.StopReadyTaskProcess(ctx, c); err != nil {
+				return err
+			}
+		} else if err := m.EndIncompatibleTaskSession(ctx, c, role, replaceSession); err != nil {
 			return err
 		}
 	}
@@ -553,6 +562,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return err
 			}
 			return w.bootStore.BindTaskProcessAt(ctx, launch, loc)
+		}
+		prepare = nil
+	} else if _, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement); podRuntime && reviewTask {
+		bind := prepare
+		launchSpec.PreparePod = func(ctx context.Context, loc runtime.Locator, roleType string) error {
+			if loc.Sandbox == nil {
+				return store.ErrTaskCustodyChanged
+			}
+			return bind(ctx, loc.Sandbox.Generation, roleType)
 		}
 		prepare = nil
 	}
@@ -697,7 +715,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	}
 	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest); pull != nil {
 		b.Revision = pull.Head
-		if attempt.Definition.Type == "production" {
+		if attempt.Definition.Type == "production" && !taskUsesReviewRange(attempt.Definition) {
 			b.Revision = pull.Merge
 		}
 		return b

@@ -1480,7 +1480,9 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GIT_COMMITTER_EMAIL` | sets | The same identity's address for a plain `git commit`'s committer. |
 | `LEGION_REVIEW_HEAD` | sets | On a reviewer's pane, the head of the issue's pull request the daemon records, the commit the reviewer reads in the issue's shared workspace; empty where the daemon records no head. |
 | `LEGION_REVIEW_BASE` | sets | On a reviewer's pane, the base tip of that same pull request, read from the forge, against which the reviewer reads the change. |
+| `LEGION_REVIEW_BASE_REF` | sets | The recorded pull request's base branch name. The reviewer reads files from the commit in `LEGION_REVIEW_BASE`. |
 | `LEGION_REVIEW_GIT` | sets | On a reviewer's pane, the compiled git the daemon put the two commits into the shared object store with, which the optional `legion review-read` runs; empty where the daemon records no head. |
+| `LEGION_REVIEW_FETCH_REPOSITORY` | sets | The repository the worker uses for on-demand review fetches when a deployment Git origin is absent. It can differ from the repository named in the issue after a rename. |
 | `LEGION_STALL_ARCHITECT_AFTER` | sets | How many delivered reminders in a row change nothing before the pane's plugin tells the architect; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_CALL_BOUND_MS` | sets | The bound the pane's plugin gives a tool call that no deadline judges; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_CALL_GRACE_MS` | sets | The grace the pane's plugin gives a tool call over the deadline the call declared for itself; told only where the daemon's own environment holds it. |
@@ -2448,6 +2450,7 @@ If the daemon's workspace Git is a wrapper, the review uses the first compiled G
 If none is available, the review role's launch stops and names `LEGION_GIT_PATH`.
 
 Review evidence identifies the recorded head in `LEGION_REVIEW_HEAD`, the base tip in `LEGION_REVIEW_BASE`, and the exact range.
+Before the reviewer starts, the current launcher checks the exact snapshots at those two commits and fetches any missing snapshot with depth one.
 The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"` and the full change with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
 It reads the repository rules at the recorded base, for example with `git show "$LEGION_REVIEW_BASE:<path>"`.
 For each build, test or debug run, it records the command, output, source commit and tracked or untracked local edits.
@@ -2457,6 +2460,7 @@ Shared writes require coordination, and a kept session does not preserve uncommi
 The optional `legion review-read` helper reads recorded files, paths and diffs.
 `legion review-read file --base <path>` and `legion review-read ls --base` read the recorded base.
 The helper verifies the Git objects it reads without loading workspace Git configuration or running repository programs.
+`legion review-read diff` verifies the history when the reviewer asks for the diff. It can fetch missing history into the shared object store without moving refs or editing the worktree.
 Its input bounds and verification checks apply to the helper alone.
 A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
 

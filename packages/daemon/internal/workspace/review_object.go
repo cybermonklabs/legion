@@ -322,7 +322,7 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 			chunkBytes += sizes[end]
 			end++
 		}
-		bodies, err := store.readChunk(ctx, kind, oids[start:end], sizes[start:end], chunkBytes)
+		bodies, err := store.readChunk(ctx, store.objects, kind, oids[start:end], sizes[start:end], chunkBytes)
 		if err != nil {
 			return err
 		}
@@ -334,6 +334,65 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 			if err := each(start+i, body); err != nil {
 				return err
 			}
+		}
+		start = end
+	}
+	return nil
+}
+
+func (store *reviewObjectStore) readPackedReviewCommits(ctx context.Context, oids []string) error {
+	const (
+		kind                 = "commit"
+		packHeaderBytes      = 12
+		maxObjectHeaderBytes = 10
+	)
+	if len(oids) == 0 {
+		return nil
+	}
+	for _, oid := range oids {
+		if !store.format.valid(oid) {
+			return fmt.Errorf("invalid review %s object ID %q", kind, oid)
+		}
+	}
+	sizes, err := store.sizes(ctx, kind, oids)
+	if err != nil {
+		return err
+	}
+	own := store.own()
+	for start := 0; start < len(oids); {
+		end, chunkBytes := start, int64(0)
+		packLimit := int64(packHeaderBytes + store.format.bytes)
+		for end < len(oids) && sizes[end] <= store.limits.objectBytes-chunkBytes {
+			size := sizes[end]
+			chunkBytes += size
+			zlibBound := size + (size >> 12) + (size >> 14) + (size >> 25) + 13
+			packLimit += maxObjectHeaderBytes + zlibBound
+			end++
+		}
+		chunk := oids[start:end]
+		pack, err := store.gitOKBounded(ctx, store.objects, strings.Join(chunk, "\n")+"\n", packLimit,
+			"pack-objects", "--stdout", "--no-reuse-object", "--no-reuse-delta", "--window=0", "--compression=0")
+		if errors.Is(err, errCommandStdoutTooLarge) {
+			return reviewTooLarge("the review commit pack bytes", packLimit, "bytes")
+		}
+		if err != nil {
+			return fmt.Errorf("pack review %s objects: %w", kind, err)
+		}
+		if _, err := store.gitOK(ctx, own, string(pack.stdoutBytes), "index-pack", "--stdin"); err != nil {
+			return fmt.Errorf("verify review %s objects: %w", kind, err)
+		}
+		bodies, err := store.readChunk(ctx, own, kind, chunk, sizes[start:end], chunkBytes)
+		if err != nil {
+			return err
+		}
+		for i, body := range bodies {
+			oid := chunk[i]
+			commit, err := parseReviewCommit(store.format, oid, body)
+			if err != nil {
+				return &reviewObjectError{kind, oid, err}
+			}
+			store.commits[oid] = commit
+			store.verified[oid] = true
 		}
 		start = end
 	}
@@ -398,9 +457,9 @@ func catFileBatchOutputLimit(kind string, oids []string, sizes []int64, bodyByte
 	return bodyBytes
 }
 
-func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids []string, sizes []int64, bodyBytes int64) ([][]byte, error) {
+func (store *reviewObjectStore) readChunk(ctx context.Context, objects, kind string, oids []string, sizes []int64, bodyBytes int64) ([][]byte, error) {
 	stdoutLimit := catFileBatchOutputLimit(kind, oids, sizes, bodyBytes)
-	result, err := store.gitOKBounded(ctx, store.objects, strings.Join(oids, "\n")+"\n", stdoutLimit, "cat-file", "--batch")
+	result, err := store.gitOKBounded(ctx, objects, strings.Join(oids, "\n")+"\n", stdoutLimit, "cat-file", "--batch")
 	if errors.Is(err, errCommandStdoutTooLarge) {
 		return nil, fmt.Errorf("read review %s objects: %w", kind, reviewTooLarge("the object batch output", stdoutLimit, "bytes"))
 	}

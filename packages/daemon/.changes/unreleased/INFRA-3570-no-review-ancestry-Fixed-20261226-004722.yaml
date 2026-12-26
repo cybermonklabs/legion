@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Host and pod launchers verify the recorded snapshots without walking commit history.
+  The review diff verifies the commit range and can repair missing history when the reviewer asks for it.
+time: 2026-12-26T00:47:22Z
+custom:
+  Issue: INFRA-3570

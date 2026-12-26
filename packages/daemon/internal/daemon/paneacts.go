@@ -103,7 +103,7 @@ func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review revi
 	if origin.URL != "" {
 		fetch = workspace.OriginWithToken(origin.URL, tokenOf(ctx, origin.Token), a.credentialDir(stateDir)).Trusting(origin.Git)
 	}
-	return workspace.PrepareReviewObjects(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
+	return workspace.PrepareReviewSnapshots(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
 }
 
 func (a ownActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {

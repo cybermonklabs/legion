@@ -97,7 +97,8 @@ func newReviewReadCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command 
 			if len(args) != 0 {
 				previous = args[0]
 			}
-			review, err := workspace.ReadReviewPullDiff(cmd.Context(), procgroup.NoReaper, launch.git, launch.workspace, launch.base, launch.head, previous)
+			review, err := workspace.ReadWorkerReviewPullDiff(cmd.Context(), procgroup.NoReaper, launch.git, launch.workspace,
+				launch.base, launch.head, previous, ws.environ)
 			if err != nil {
 				return fmt.Errorf("diff the recorded head %s in %s=%s: %w", launch.head, reviewWorkspaceEnv, launch.workspace, err)
 			}

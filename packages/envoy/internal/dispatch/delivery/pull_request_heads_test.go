@@ -1667,6 +1667,184 @@ const previousReleaseHeadWrite = `
 		(excluded.head_sha, excluded.head_ref, excluded.base_ref, excluded.state, excluded.event_at, excluded.checked_at)
 	where excluded.event_at >= stored.event_at`
 
+func TestSameEventPullWebhookLeavesTheStoredBaseForAConfirmingRead(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name    string
+		baseRef string
+		baseSHA string
+	}{
+		{name: "base moved on the same branch", baseRef: "main", baseSHA: formerH1},
+		{name: "pull request retargeted", baseRef: "release", baseSHA: formerH2},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			eventAt, checkedAt := formerHeadsAt(0), formerHeadsAt(1)
+			head := foldHead(deliveryRepo, 73, formerH0)
+			head.EventAt, head.CheckedAt, head.BaseSHA = &eventAt, &checkedAt, formerH2
+			write := func(observation PullRequestHead) {
+				t.Helper()
+				if err := UpsertPullRequestHead(ctx, pool, nil, observation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expect := func(ref, base string, checked bool) {
+				t.Helper()
+				var gotRef, gotBase string
+				var gotChecked bool
+				if err := pool.QueryRow(ctx, `
+					select base_ref, coalesce(base_sha, ''), checked_at is not null
+					from pull_request_heads where repo = $1 and number = $2`,
+					head.Repo, head.Number).Scan(&gotRef, &gotBase, &gotChecked); err != nil {
+					t.Fatal(err)
+				}
+				if gotRef != ref || gotBase != base || gotChecked != checked {
+					t.Fatalf("stored base = %s@%s, checked = %v, want %s@%s, checked = %v",
+						gotRef, gotBase, gotChecked, ref, base, checked)
+				}
+			}
+			write(head)
+			duplicate := head
+			duplicate.FromEvent = true
+			write(duplicate)
+			expect("main", formerH2, true)
+
+			conflicting := duplicate
+			conflicting.BaseRef, conflicting.BaseSHA = scenario.baseRef, scenario.baseSHA
+			write(conflicting)
+			expect("main", formerH2, false)
+			expectUsable := func(want bool) {
+				t.Helper()
+				var usable bool
+				if err := pool.QueryRow(ctx, `
+					select not base_sha_unordered from pull_request_heads where repo = $1 and number = $2`,
+					head.Repo, head.Number).Scan(&usable); err != nil {
+					t.Fatal(err)
+				}
+				if usable != want {
+					t.Fatalf("stored base usable = %v, want %v", usable, want)
+				}
+			}
+			expectUsable(false)
+			write(duplicate)
+			expect("main", formerH2, false)
+			expectUsable(false)
+
+			confirmedAt := formerHeadsAt(2)
+			conflicting.FromEvent, conflicting.CheckedAt = false, &confirmedAt
+			write(conflicting)
+			expect(scenario.baseRef, scenario.baseSHA, true)
+			expectUsable(true)
+		})
+	}
+}
+
+func TestPreviousReleaseCannotRevalidateAnOldPullBase(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name string
+		head string
+		ref  string
+	}{
+		{name: "head change", head: formerH1, ref: "main"},
+		{name: "base retarget", head: formerH0, ref: "release"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			eventAt := formerHeadsAt(0)
+			head := foldHead(deliveryRepo, 73, formerH0)
+			head.EventAt, head.CheckedAt, head.BaseSHA = &eventAt, &eventAt, formerH2
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatal(err)
+			}
+			witness := func() string {
+				t.Helper()
+				var base string
+				if err := pool.QueryRow(ctx, `
+					select case when base_sha_head = head_sha and base_sha_ref = base_ref
+						and base_sha_event_at is not distinct from event_at then coalesce(base_sha, '') else '' end
+					from pull_request_heads where repo = $1 and number = $2`,
+					head.Repo, head.Number).Scan(&base); err != nil {
+					t.Fatal(err)
+				}
+				return base
+			}
+			if got := witness(); got != formerH2 {
+				t.Fatalf("initial witness = %q, want %q", got, formerH2)
+			}
+			for _, update := range [][2]string{{scenario.head, scenario.ref}, {head.HeadSHA, head.BaseRef}} {
+				if _, err := pool.Exec(ctx, `
+					update pull_request_heads set head_sha = $3, base_ref = $4 where repo = $1 and number = $2`,
+					head.Repo, head.Number, update[0], update[1]); err != nil {
+					t.Fatal(err)
+				}
+				if got := witness(); got != "" {
+					t.Fatalf("previous release stored %s targeting %s, revived base %q", update[0], update[1], got)
+				}
+			}
+		})
+	}
+}
+
+func TestReconcileRevisitsAnAttributedPullWithoutABaseObservationOnce(t *testing.T) {
+	t.Parallel()
+	t.Run("GitHub omits the base SHA", func(t *testing.T) {
+		checkReconcilePullWithoutBase(t, map[string]any{"ref": "main"})
+	})
+	t.Run("GitHub returns a base SHA of a different width", func(t *testing.T) {
+		checkReconcilePullWithoutBase(t, map[string]any{"ref": "main", "sha": strings.Repeat("b", 64)})
+	})
+}
+
+func checkReconcilePullWithoutBase(t *testing.T, base map[string]any) {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 1)
+	const number = 73
+	eventAt := formerHeadsAt(0)
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
+			event_at, checked_at, issue_key, attribution_source, attribution_rule)
+		values ($1, $2, $3, 'legion/HEAD-1', 'main', 'open', $4, $4, $5, 'branch', $6)`,
+		deliveryRepo, number, formerH0, eventAt, issue, AttributionRuleVersion); err != nil {
+		t.Fatal(err)
+	}
+	var reads atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		mustEncode(t, w, map[string]any{
+			"number": number, "title": issue + " the work", "body": "",
+			"html_url": "https://github.com/acme/widgets/pull/73",
+			"state":    "open", "updated_at": eventAt.Format(time.RFC3339),
+			"head": map[string]any{
+				"ref": "legion/HEAD-1", "sha": formerH0,
+				"repo": map[string]any{"full_name": deliveryRepo},
+			},
+			"base": base,
+		})
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	for _, at := range []time.Time{formerHeadsAt(1), formerHeadsAt(2)} {
+		if err := reconcile.reconcilePullRequestHeads(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+		if got := reads.Load(); got != 1 {
+			t.Fatalf("GitHub reads = %d, want one after each pass", got)
+		}
+	}
+	var observedHead string
+	var observedBase *string
+	if err := pool.QueryRow(ctx, `
+		select base_sha_head, base_sha from pull_request_heads where repo = $1 and number = $2`,
+		deliveryRepo, number).Scan(&observedHead, &observedBase); err != nil {
+		t.Fatal(err)
+	}
+	if observedHead != formerH0 || observedBase != nil {
+		t.Fatalf("observed head = %q, base = %v, want %s with no base SHA", observedHead, observedBase, formerH0)
+	}
+}
+
 func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

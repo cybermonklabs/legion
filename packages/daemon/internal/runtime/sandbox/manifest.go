@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -103,6 +102,8 @@ var runtimeOwned = func() map[string]bool {
 	}
 	owned[workspace.ReviewHeadEnv] = true
 	owned[workspace.ReviewBaseEnv] = true
+	owned[workspace.ReviewBaseRefEnv] = true
+	owned[workspace.ReviewCheckoutOnlyEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
 	owned[workspace.TaskRepositoryVariable] = true
 	owned[workspace.TaskDefaultBranchVariable] = true
@@ -249,10 +250,6 @@ type launch struct {
 type gatewayMark struct {
 	high bool
 	seq  int64
-}
-
-func (l launch) reviewRole() bool {
-	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
 }
 
 func (l launch) workingDir() string {

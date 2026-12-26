@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
@@ -126,6 +128,19 @@ func TestTaskPlanReviewReportRequiresItsBoundCommit(t *testing.T) {
 				t.Fatalf("audit = %+v, want the configured reviewer's pass at %s from receipt %s", audit, taskWorkflowHead, receipt.ID)
 			}
 		})
+	}
+}
+
+func TestOrdinaryReviewerStillRequiresItsCommitWithACustomType(t *testing.T) {
+	t.Parallel()
+	attempt := &workflowstore.TaskAttempt{
+		TaskKey:    "audit",
+		Definition: workflowstore.PlanTask{Role: "reviewer", Type: "production"},
+	}
+	placement := &report.Placement{Revision: taskWorkflowHead}
+	_, _, _, err := taskReportDecision(&workflowstore.TaskWorkflow{}, attempt, placement, report.Facts{Verdict: "pass"}, true)
+	if err == nil || !strings.Contains(err.Error(), "a review task requires the commit it reviewed") {
+		t.Fatalf("ordinary reviewer report without its commit: %v", err)
 	}
 }
 

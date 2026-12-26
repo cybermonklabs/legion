@@ -19,11 +19,13 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 		name   string
 		made   sandbox.PodContract
 		digits int
+		stale  bool
 		waits  bool
 	}{
 		{name: "a 64-digit head and a pod made below the entry", made: madeAt(entry - 1), digits: 64, waits: true},
 		{name: "a 64-digit head and a pod recording no maker", made: madeWithNoRecord, digits: 64, waits: true},
 		{name: "a 40-digit head and a pod made below the entry", made: madeAt(entry - 1), digits: 40},
+		{name: "a previous review waited on a pod made below the entry", made: madeAt(entry - 1), digits: 64, stale: true},
 		{name: "a 64-digit head and a pod made at the entry", made: madeAt(entry), digits: 64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -31,6 +33,10 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: tc.made}})
 			waiting := waitingOn(t, claim.RoleReviewer, podUpdatePod, "", true)
 			waiting.ReviewLaunchHead, waiting.AwaitsPodSince = strings.Repeat("c", tc.digits), podUpdateStart
+			waiting.Generation, waiting.ReviewLaunchGeneration = 3, 3
+			if tc.stale {
+				waiting.ReviewLaunchGeneration--
+			}
 			rig.rt.ScriptPodDrift(waiting.Token)
 			s, rt := rig.s, rig.s.runtime
 			group := []supervise.Claim{waiting}
@@ -69,6 +75,7 @@ func TestABootReadingGivesAPodBelowTheSHA256ReviewHeadsEntryTheReviewersWait(t *
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPISHA256ReviewHeads() - 1)}})
 	waiting := waitingOn(t, claim.RoleReviewer, podUpdatePod, podUpdateRound, true)
 	waiting.ReviewLaunchHead = strings.Repeat("d", 64)
+	waiting.ReviewLaunchGeneration = waiting.Generation
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
 	reader := rig.s.runtime.(runtime.IssuePodDriftReader)

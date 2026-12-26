@@ -2145,7 +2145,8 @@ func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []super
 // reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
 func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
 	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
-	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || len(c.ReviewLaunchHead) != 64 || !commitid.Valid(c.ReviewLaunchHead) {
+	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod ||
+		c.ReviewLaunchGeneration != c.Generation || len(c.ReviewLaunchHead) != 64 || !commitid.Valid(c.ReviewLaunchHead) {
 		return runtime.DriftReason{}, false
 	}
 	live, reason, lacks := heads.PodLacksSHA256ReviewHeads(issue)

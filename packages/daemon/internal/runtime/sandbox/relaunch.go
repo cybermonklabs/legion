@@ -110,7 +110,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if failed != nil && r.takeLostCreate(l.name) {
 			lostCreateDue = true
 		}
-		if taskPod && errors.Is(failed, runtime.ErrAwaitingPodRound) {
+		var waiting *runtime.AwaitingPodRound
+		if taskPod && errors.Is(failed, runtime.ErrAwaitingPodRound) &&
+			(!errors.As(failed, &waiting) || !waiting.ReviewWorker) {
 			failed = fmt.Errorf("%w: %v", runtime.ErrTaskPodHeld, failed)
 		}
 		failed = appauth.LaunchFailure(tellDue(failed))
@@ -471,6 +473,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
+		if err := prepareTaskPodStart(starting, spec, loc); err != nil {
+			return fail("confirm the task in its selected role slot", err)
+		}
 		r.join(loc)
 		return loc, nil
 	}
@@ -567,11 +572,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if current := r.storedPod(s.Name); current == nil || string(current.UID) != spec.TaskPodUID || !r.livePod(s, current) {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
-		if spec.PrepareTaskPodStart != nil {
-			if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
-				return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
-			}
-		}
+	}
+	if err := prepareTaskPodStart(starting, spec, loc); err != nil {
+		return fail("confirm the task in its selected role slot", err)
+	}
+	if taskPod {
 		r.forget(spec.Claim)
 	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
@@ -586,6 +591,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	r.launchedDispatchToken(loc, carried)
 	r.join(loc)
 	return loc, nil
+}
+
+func prepareTaskPodStart(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) error {
+	if spec.PrepareTaskPodStart == nil {
+		return nil
+	}
+	if err := spec.PrepareTaskPodStart(ctx, loc); err != nil {
+		return errors.Join(runtime.ErrTaskPreparation, err)
+	}
+	return nil
 }
 
 func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {
@@ -759,7 +774,7 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 }
 
 func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.reviewRole() {
+	if !l.spec.ReviewsRecordedCommits() {
 		return nil
 	}
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
@@ -771,8 +786,9 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 		return nil
 	}
 	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
+		Pod:          r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Reason:       fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
+		ReviewWorker: true,
 	})
 }
 

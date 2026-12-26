@@ -584,7 +584,7 @@ func prepareReview(ctx context.Context, run workspace.Runner, wanted paneuser.Wo
 	if wanted.OriginURL != "" {
 		origin = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir).Trusting(gitOrigin)
 	}
-	return workspace.PrepareReviewObjects(ctx, run, located.Dir, wanted.Base, wanted.Head, origin)
+	return workspace.PrepareReviewSnapshots(ctx, run, located.Dir, wanted.Base, wanted.Head, origin)
 }
 
 func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {

@@ -49,14 +49,18 @@ func TestAReviewReadsAndDiffsTheRecordedCommitsInEitherFormat(t *testing.T) {
 			t.Parallel()
 			f := newFormatReviewFixture(t, format)
 			base := f.commit("base", map[string]string{"README.md": "readme\n", "docs/a.md": "a\n"})
+			f.commit("intermediate", map[string]string{"docs/a.md": "intermediate\n"})
 			head := f.commit("head", map[string]string{"notes.txt": "recorded\n", "docs/a.md": "a changed\n"})
 			if digits := formatDigits(t, format); len(base) != digits || len(head) != digits {
 				t.Fatalf("control: the %s clone's commits are %s and %s, want %d digits each", format, base, head, digits)
 			}
 			f.checkout(head)
 			run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})
-			if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+			if err := PrepareReviewSnapshots(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
 				t.Fatalf("prepare the recorded commits %s and %s: %v", base, head, err)
+			}
+			if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, "docs/a.md"); err != nil || string(data) != "a\n" {
+				t.Errorf("review read of docs/a.md at the recorded base %s = %q, %v; want its recorded bytes", base, data, err)
 			}
 			if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head, "notes.txt"); err != nil || string(data) != "recorded\n" {
 				t.Errorf("review read of notes.txt at %s = %q, %v; want its recorded bytes", head, data, err)
@@ -137,7 +141,7 @@ func TestAReviewFetchesAHeadItsCloneLacksFromAnOriginInEitherFormat(t *testing.T
 			}
 			run := NewRunnerIn(procgroup.NoReaper, fixture.Env, CommandTimeout, map[string]string{"git": git})
 			fetch := ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }}
-			if err := PrepareReviewObjects(t.Context(), run, ws.Dir, base, head, fetch); err != nil {
+			if err := PrepareReviewSnapshots(t.Context(), run, ws.Dir, base, head, fetch); err != nil {
 				t.Fatalf("prepare a review of %s, which the clone lacks, from the %s origin: %v", head, format, err)
 			}
 			diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, git, ws.Dir, base, head, "")

@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const originalPullBaseCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
 func TestTaskPlanReadsNamedOriginalPullThroughGitHubApp(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -66,9 +68,20 @@ func TestTaskPlanReadsNamedOriginalPullThroughGitHubApp(t *testing.T) {
 				t.Fatalf("selected plan = %+v, want the check on original pull request 73", after.Plan)
 			}
 			want := originalPullSnapshot{Repository: repo, Number: 73, Head: taskWorkflowHead,
+				Base: "main", BaseCommit: originalPullBaseCommit,
 				HeadRepository: repo, OriginalAuthor: "renovate[bot]", OriginalBranch: "deps/x"}
 			if len(after.PullRequests) != 1 || after.PullRequests[0] != want {
 				t.Fatalf("assigned pull requests = %+v, want %+v only", after.PullRequests, want)
+			}
+			const advanced = "cccccccccccccccccccccccccccccccccccccccc"
+			seedExec(t, rig.database, "record a new head without base commit evidence as an older writer would", `
+				update pull_request_heads set head_sha = $2, event_at = event_at + interval '1 second',
+					verified_repository_head_sha = $2, verified_repository_event_at = event_at + interval '1 second'
+				where repo = $1 and number = 73`, repo, advanced)
+			moved := readOriginalPullWorkflow(t, rig)
+			want.Head, want.BaseCommit = advanced, ""
+			if len(moved.PullRequests) != 1 || moved.PullRequests[0] != want {
+				t.Fatalf("advanced pull requests = %+v, want %+v only", moved.PullRequests, want)
 			}
 		})
 	}
@@ -79,6 +92,8 @@ type originalPullSnapshot struct {
 	Number         int    `json:"number"`
 	Head           string `json:"head"`
 	Merge          string `json:"merge"`
+	Base           string `json:"base"`
+	BaseCommit     string `json:"base_commit"`
 	HeadRepository string `json:"head_repository"`
 	OriginalAuthor string `json:"original_author"`
 	OriginalBranch string `json:"original_branch"`
@@ -142,7 +157,7 @@ func serveOriginalPullWithBody(t *testing.T, rig taskWorkflowRig, status int, he
 			fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
 			return
 		}
-		fmt.Fprintf(w, `{"number":73,"title":"Bump dependencies","body":%q,"html_url":"https://github.com/acme/widgets/pull/73","user":{"login":"renovate[bot]"},"state":"open","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T01:00:00Z","head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}`, body, taskWorkflowHead, headRepo)
+		fmt.Fprintf(w, `{"number":73,"title":"Bump dependencies","body":%q,"html_url":"https://github.com/acme/widgets/pull/73","user":{"login":"renovate[bot]"},"state":"open","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T01:00:00Z","head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q}},"base":{"sha":%q,"ref":"main","repo":{"full_name":"acme/widgets"}}}`, body, taskWorkflowHead, headRepo, originalPullBaseCommit)
 	})
 	return calls
 }

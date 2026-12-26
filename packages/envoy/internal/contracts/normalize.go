@@ -1327,6 +1327,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_ref":         nestedString(body, "pull_request", "head", "ref"),
 			"head_repo":        nestedString(body, "pull_request", "head", "repo", "full_name"),
 			"base_ref":         nestedString(body, "pull_request", "base", "ref"),
+			"base_sha":         nestedString(body, "pull_request", "base", "sha"),
 			"state":            nestedString(body, "pull_request", "state"),
 			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
 			"stack_read":       "true",

@@ -157,8 +157,9 @@ While no pull request is recorded, a role of type `review` that the issue's plan
 Its own step after that implementer step is refused a launch with no pull request, as a built-in reviewer is in every state.
 When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 
-Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
-It does so for every role told `LEGION_REVIEW_HEAD`, which the runtime tells review roles alone; it reads that variable, not its `--role` flag, which names the agent's pod slot and may differ when an agent is numbered or runs another role's step.
+Role initialization fills missing snapshots at the recorded pull request head and base in the existing object store. It verifies both snapshots without walking parent commits.
+Role initialization reads `LEGION_REVIEW_HEAD` and any supplied `LEGION_REVIEW_BASE`. The `--role` flag names the pod slot, which can differ from the task's role.
+For a task that needs only its selected commit, `LEGION_REVIEW_CHECKOUT_ONLY=1` tells the current launcher to check only the head and remove the base before starting the role. A retained launcher that does not read this setting can still receive the commit pair.
 It fetches each commit by its full ID with the role's own GitHub credential helper, never by a branch, so the last head of a pull request whose branch was deleted when it merged still reaches the store.
 After verification, role-init writes the workspace path and both full commit IDs to the pod's `roles` log:
 `role-init: recorded review commits verified in <dir>: head <head>, base <base>` (`prepareReviewObjects`, `internal/launcher/roleinit_linux.go`).
@@ -166,12 +167,14 @@ A refused preparation writes no success line.
 The line proves verification, not the role's registration, which a check reads separately.
 A pod's log disappears with the pod, so a check must save the line while the pod runs.
 The launch supplies the recorded head as `LEGION_REVIEW_HEAD` and base tip as `LEGION_REVIEW_BASE`.
+When Dispatch supplies the base branch name, the launch passes it separately as `LEGION_REVIEW_BASE_REF`.
 The review role identifies those commits and the exact range in its evidence.
 Ordinary Git can read the recorded change, for example with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
 For each build, test or debug run, the review role records the command, output, source commit and tracked or untracked local edits.
 It distinguishes those edited runs from reads of the recorded commits and preserves other roles' work.
 
 The optional `legion review-read file`, `legion review-read diff` and `legion review-read ls` commands verify recorded objects without loading workspace Git configuration.
+Only the diff command needs the history between the recorded commits. It can fetch missing history when the reviewer asks for the diff.
 Their input bounds and verification checks apply only to the helper, not to other tools or directories.
 A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
 
@@ -209,11 +212,15 @@ The runtime's drift judges no role: the daemon's pod-update sweep gives the miss
 A task or message held for such a role whose process runs in the pod dates that wait from that claim's hold, which ends when a delivery gets through, when the held delivery ends undelivered, or when the claim fails or retires (`reviewRolePods`); so a decline read before the hold holds the round back no longer, and a decline, a limit or a pause that holds the round back names the wait in its notice, saying that the role runs in the pod and the daemon holds its tasks and messages there ("before it could prepare the recorded review commits of" the role).
 The daemon logs the wait once for the pod:
 `supervise: the issue pod is replaced before a review role the issue's plan defines starts, because its role-init prepares no recorded review commits for that role`.
-This does not raise the project's general API floor, and it delays no reviewer, tester, implementer, architect or controller start.
+The project checks this capability for review launches and deliveries.
 
-A review at a SHA-256 repository's 64-digit head needs a pod made at or above contract entry `20261224203006_sha256-review-heads`, whose role-init prepares such a head (`sandbox.Contracts.SHA256ReviewHeadsGap`); an older pod's role-init refuses any head but 40 digits, for every review role, the built-in reviewer included.
-The Sandbox runtime refuses a review launch at a 64-digit head into an older pod until the pod's update round replaces it (`reviewRoleAwaitsCommits`), and the daemon's pod-update sweep gives that missing capability as a reason for each claim whose launch waits on the pod at a 64-digit head (`sha256ReviewHeadsDrift`, `internal/daemon/podupdate.go`), so the normal update round opens over it and the launch starts in the replacement.
-A review at a 40-digit head still starts in an older pod.
+A review at a SHA-256 repository's 64-digit head needs a pod made at or above contract entry `20261224203006_sha256-review-heads` (`sandbox.Contracts.SHA256ReviewHeadsGap`).
+This includes built-in reviews, custom reviewing tasks and reviews assigned to the issue's architect.
+The Sandbox runtime holds those launches on an older pod until its update round replaces it (`reviewRoleAwaitsCommits`, `internal/runtime/sandbox/relaunch.go`).
+The daemon records which claim generation is waiting on that pod so its normal update round can open (`sha256ReviewHeadsDrift`, `internal/daemon/podupdate.go`).
+The selected task can try again on the replacement with the same confirmed revision.
+An older pod can still prepare a review with the two exact SHA-1 commit IDs it supports.
+A base branch label supplies no exact base commit.
 
 Pin the daemon and matching worker image together.
 A retained pod on another image whose maker is below the task-branch-adoption threshold resumes no Oh My Pi session (`resumeDirectoryUnknown`); the claim starts a fresh session instead ([Resume](session-store.md#resume)).

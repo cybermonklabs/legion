@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,17 +16,23 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -180,6 +187,356 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 		if name == "PATH" || strings.HasPrefix(name, "GIT_CONFIG_") {
 			t.Errorf("a pod reviewer's spec carries %s, which the Sandbox runtime sets itself", name)
 		}
+	}
+}
+
+func TestATesterPreparesTheSelectedRevisionWithoutReviewAncestry(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, true)
+	if err := os.Remove(filepath.Join(f.working.Clone, ".git", "objects", f.ancestor[:2], f.ancestor[2:])); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := f.spawn(claim.RoleTester)
+	if err != nil {
+		t.Fatalf("tester preparation failed at its available revision: %v", err)
+	}
+	if spec.Env[workspace.ReviewHeadEnv] != f.head || spec.Env[workspace.ReviewBaseEnv] != "" {
+		t.Fatalf("tester launch carries %q..%q, want only selected revision %s",
+			spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv], f.head)
+	}
+	data, err := workspace.ReadReviewFile(t.Context(), procgroup.NoReaper, spec.Env[workspace.ReviewGitExecEnv], f.working.Dir,
+		spec.Env[workspace.ReviewHeadEnv], "notes.txt")
+	if err != nil || string(data) != "head\n" {
+		t.Fatalf("tester read at its selected revision = %q, %v, want the head's file", data, err)
+	}
+}
+
+func TestAReviewerStillReadsTheSelectedPullRequestRange(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, true)
+	spec, err := f.spawn(claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Env[workspace.ReviewHeadEnv] != f.head || spec.Env[workspace.ReviewBaseEnv] != f.base {
+		t.Fatalf("reviewer launch carries %q..%q, want recorded base %s and selected head %s",
+			spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv], f.base, f.head)
+	}
+	diff, err := workspace.ReadReviewPullDiff(t.Context(), procgroup.NoReaper, spec.Env[workspace.ReviewGitExecEnv], f.working.Dir,
+		spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv], "")
+	if err != nil || diff.From != f.ancestor || !strings.Contains(string(diff.Patch), "\n-ancestor\n+head\n") {
+		t.Fatalf("reviewer diff = %q from %q, %v, want the selected pull request's change", diff.Patch, diff.From, err)
+	}
+}
+
+func TestAHostReviewerCanReadBothRecordedSnapshotsWithoutAncestry(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, true)
+	if err := os.Remove(filepath.Join(f.working.Clone, ".git", "objects", f.ancestor[:2], f.ancestor[2:])); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := f.spawn(claim.RoleReviewer)
+	if err != nil {
+		t.Fatalf("prepare the recorded base and head with their common ancestor absent: %v", err)
+	}
+	if spec.Env[workspace.ReviewBaseEnv] != f.base || spec.Env[workspace.ReviewHeadEnv] != f.head {
+		t.Fatal("the launch did not supply both recorded snapshots")
+	}
+	if got := spec.Env[workspace.ReviewBaseRefEnv]; got != "main" {
+		t.Fatalf("recorded base branch = %q, want main", got)
+	}
+	if got := spec.Env[workspace.ReviewFetchRepoEnv]; got != "renamed/widgets" {
+		t.Fatalf("worker historical fetch repository = %q, want the served repository", got)
+	}
+	for _, snapshot := range []struct{ id, file string }{{f.base, "base\n"}, {f.head, "head\n"}} {
+		data, err := workspace.ReadReviewFile(t.Context(), procgroup.NoReaper, spec.Env[workspace.ReviewGitExecEnv],
+			f.working.Dir, snapshot.id, "notes.txt")
+		if err != nil || string(data) != snapshot.file {
+			t.Fatalf("read at recorded commit %s = %q, %v, want %q", snapshot.id, data, err, snapshot.file)
+		}
+	}
+	t.Logf("host launch exposes base %s and head %s while their common ancestor %s is absent", f.base, f.head, f.ancestor)
+	_, err = workspace.ReadReviewPullDiff(t.Context(), procgroup.NoReaper, spec.Env[workspace.ReviewGitExecEnv], f.working.Dir, f.base, f.head, "")
+	if err == nil || !strings.Contains(err.Error(), f.ancestor) {
+		t.Fatalf("diff with missing history = %v, want the absent ancestor %s", err, f.ancestor)
+	}
+}
+
+func TestAHostReviewDoesNotUseTheBaseOfADifferentHead(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, true)
+	f.pull.Head = f.ancestor
+	spec, err := f.spawn(claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.ReviewHead != f.head || spec.ReviewBase != "" || spec.ReviewBaseRef != "" {
+		t.Fatalf("review launch carries %q..%q, want selected head %s with no base from a different head",
+			spec.ReviewBase, spec.ReviewHead, f.head)
+	}
+}
+
+func TestAReviewWithOnlyABaseBranchCarriesTheBranchButNoCommit(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, true)
+	f.pull.BaseCommit = ""
+	spec, err := f.spawn(claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.ReviewHead != f.head || spec.ReviewBase != "" || spec.Env[workspace.ReviewBaseRefEnv] != "main" {
+		t.Fatalf("review with branch-only metadata got head %q, base %q, ref %q",
+			spec.ReviewHead, spec.ReviewBase, spec.Env[workspace.ReviewBaseRefEnv])
+	}
+}
+
+func TestAnOwnerRunningAReviewReceivesTheRecordedRange(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, true)
+	for _, definition := range []dispatch.WorkflowTask{
+		{Role: string(claim.RoleReviewer), Agent: "owner"},
+		{Role: "critic", Type: string(planwords.TypeReview), Agent: "owner"},
+	} {
+		t.Run(definition.Role, func(t *testing.T) {
+			spec, err := f.spawnTask(claim.RoleArchitect, definition)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spec.Env[workspace.ReviewHeadEnv] != f.head || spec.Env[workspace.ReviewBaseEnv] != f.base {
+				t.Fatalf("owner reviewing as %s carries %q..%q, want recorded base %s and selected head %s",
+					definition.Role, spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv], f.base, f.head)
+			}
+		})
+	}
+}
+
+func TestHostTaskPreparationUsesTheDispatchReviewRole(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, true)
+	for _, tc := range []struct {
+		role     claim.Role
+		roleType string
+		base     string
+	}{
+		{role: "critic", roleType: "reviewing", base: f.base},
+		{role: claim.RoleTester, roleType: "review"},
+		{role: "acceptance", roleType: "review"},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			spec, err := f.spawnTask(claim.RoleArchitect, dispatch.WorkflowTask{
+				Role: string(tc.role), Type: tc.roleType, Agent: "owner",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spec.ReviewHead != f.head || spec.ReviewBase != tc.base {
+				t.Fatalf("%s of type %s got base %q and head %q, want base %q and head %q",
+					tc.role, tc.roleType, spec.ReviewBase, spec.ReviewHead, tc.base, f.head)
+			}
+		})
+	}
+}
+
+func TestASandboxTesterKeepsTheCheckoutInputsOfItsWorkerImage(t *testing.T) {
+	t.Parallel()
+	f := newSelectedReviewRange(t, false)
+	spec, err := f.spawn(claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.ReviewHead != f.head || spec.ReviewBase != f.base || !spec.ReviewCheckoutOnly || spec.ReviewBaseRef != "" {
+		t.Fatalf("sandbox tester launch carries %q..%q with checkout-only %t, want the compatibility pair and checkout-only",
+			spec.ReviewBase, spec.ReviewHead, spec.ReviewCheckoutOnly)
+	}
+}
+
+func TestAnExactReviewWaitsForItsRetainedWorkersCommitFormat(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	sha1 := newSelectedReviewRange(t, false)
+	sha256 := newSelectedReviewRangeInFormat(t, false, "sha256")
+	if len(sha1.base) != 40 || len(sha1.head) != 40 || len(sha256.base) != 64 || len(sha256.head) != 64 {
+		t.Fatal("fixtures did not create distinct SHA-1 and SHA-256 ranges")
+	}
+	for _, tc := range []struct {
+		name       string
+		role       claim.Role
+		definition dispatch.WorkflowTask
+		worker     int
+		wait       bool
+		branchOnly bool
+	}{
+		{name: "reviewer on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240, wait: true},
+		{name: "owner on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, wait: true},
+		{name: "owner custom review on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 240, wait: true},
+		{name: "ordinary architect on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "architect", Agent: "owner"}, worker: 240},
+		{name: "owner custom review on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 245},
+		{name: "SHA-1 branch only on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, branchOnly: true},
+		{name: "SHA-1 branch only on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 245, branchOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			claimToken := mustClaimToken(t, issue, tc.role)
+			f := sha256
+			pull := *f.pull
+			if tc.branchOnly {
+				f = sha1
+				pull = *f.pull
+				pull.BaseCommit = ""
+			}
+			definition := tc.definition
+			definition.Repository, definition.PullRequest = pull.Repository, pull.Number
+			builder := f.builder
+			builder.project = "legion"
+			builder.repository = func(context.Context, string) (launchRepository, error) {
+				return launchRepository{Repo: ghrepo.MustParse(pull.Repository), DefaultBranch: "main"}, nil
+			}
+			spawnCtx := withTaskLaunch(ctx, taskLaunchSpec{
+				Definition: definition,
+				Placement:  report.Placement{Repository: pull.Repository, PullRequest: pull.Number, Revision: f.head},
+				Snapshot:   dispatch.WorkflowSnapshot{Issue: issue, PullRequests: []dispatch.WorkflowPull{pull}},
+			})
+			spec, err := builder.SpawnSpec(spawnCtx, supervise.Claim{Token: claimToken, Project: "legion", Issue: issue, Tree: issue, Role: tc.role})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spec.ReviewHead != f.head || spec.ReviewBase != pull.BaseCommit {
+				t.Fatalf("native launch provided %q..%q, want %q..%q", spec.ReviewBase, spec.ReviewHead, pull.BaseCommit, f.head)
+			}
+			if tc.branchOnly && spec.ReviewBaseRef != "main" {
+				t.Fatalf("branch-only launch provided base branch %q, want main", spec.ReviewBaseRef)
+			}
+			spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role, spec.Generation, spec.BootToken =
+				claimToken, "legion", issue, issue, tc.role, 2, "second-start"
+
+			api := newIssueSandboxAPI()
+			url := api.serve(t)
+			api.run(t)
+			opts := issueSandboxOptions(t, firstLaunchStore{}, quietLogger())
+			opts.BootTimeout, opts.TerminationGrace = 500*time.Millisecond, 100*time.Millisecond
+			opts.Contracts = sandbox.Contracts{Daemon: tc.worker, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245}
+			creator, err := sandbox.New(ctx, sandboxRESTConfig(url), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := spec
+			first.Generation, first.BootToken = 1, "first-start"
+			first.ReviewHead, first.ReviewBase, first.ReviewBaseRef = "", "", ""
+			if _, err := creator.Spawn(ctx, first); err == nil || !strings.Contains(err.Error(), "wait for its role launcher") {
+				t.Fatalf("create the fixture's Sandbox = %v, want the pod with bound launchers to wait for its role launcher", err)
+			}
+			name := sandbox.SandboxName(claimToken)
+			pod, found := api.controllerSandboxPodOf(name)
+			if !found || pod.uid == "" {
+				t.Fatal("the first launch left no live pod for the next launch to retain")
+			}
+			podUID := pod.uid
+			opts.Contracts.Daemon = 250
+			keeper, err := sandbox.New(ctx, sandboxRESTConfig(url), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = keeper.Spawn(ctx, spec)
+			var wait *runtime.AwaitingPodRound
+			if tc.wait {
+				if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != podUID ||
+					!strings.Contains(wait.Reason, "64-digit") {
+					t.Fatalf("launch from the exact %s task into retained pod %s = %v, want the SHA-256 worker wait",
+						definition.Role, podUID, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "wait for its role launcher") {
+				t.Fatalf("launch from the exact %s task into retained pod %s = %v, want it to pass the capability check and reach its role launcher",
+					definition.Role, podUID, err)
+			}
+			if pod, found := api.controllerSandboxPodOf(name); !found || pod.uid != podUID {
+				t.Fatalf("the second launch did not retain pod %s, current pod = %s", podUID, pod.uid)
+			}
+		})
+	}
+}
+
+type selectedReviewRange struct {
+	working   workspace.Workspace
+	builder   specs
+	ancestor  string
+	base      string
+	head      string
+	pull      *dispatch.WorkflowPull
+	spawn     func(claim.Role) (runtime.SpawnSpec, error)
+	spawnTask func(claim.Role, dispatch.WorkflowTask) (runtime.SpawnSpec, error)
+}
+
+func newSelectedReviewRange(t *testing.T, hostWorkspaces bool) selectedReviewRange {
+	t.Helper()
+	return newSelectedReviewRangeInFormat(t, hostWorkspaces, "sha1")
+}
+
+func newSelectedReviewRangeInFormat(t *testing.T, hostWorkspaces bool, format string) selectedReviewRange {
+	t.Helper()
+	const issue = "S1-2"
+	state := t.TempDir()
+	repo := ghrepo.MustParse("acme/widgets")
+	working := workspaceOf(t, state, repo, issue)
+	if err := os.MkdirAll(working.Clone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	git := fixturegit.CompiledGit(t)
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	init := append(fixturegit.InitWorkTree("", "main"), "--object-format="+format)
+	init[0] = git
+	fixture.Run(working.Clone, init...)
+	commit := func(content string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(working.Clone, "notes.txt"), []byte(content+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fixture.Run(working.Clone, git, "add", "notes.txt")
+		fixture.Run(working.Clone, git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", content)
+		return fixture.Run(working.Clone, git, "rev-parse", "HEAD")
+	}
+	ancestor, base := commit("ancestor"), commit("base")
+	fixture.Run(working.Clone, git, "checkout", "-qb", "review", ancestor)
+	head := commit("head")
+	fixture.Run(working.Clone, git, "worktree", "add", "--detach", working.Dir, base)
+	composer, err := prompts.New(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pull dispatch.WorkflowPull
+	row := fmt.Sprintf(`{"repository":%q,"number":7,"base":"main","base_commit":%q,"head":%q}`, repo.String(), base, head)
+	if err := json.Unmarshal([]byte(row), &pull); err != nil {
+		t.Fatal(err)
+	}
+	s := specs{
+		stateDir: state, project: "s1", prompts: composer, appOwners: noAppOwners, hostWorkspaces: hostWorkspaces, reviewGit: git,
+		reviewFetchRepo: func(ghrepo.Repository) ghrepo.Repository { return ghrepo.MustParse("renamed/widgets") },
+		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
+		prepareReview: func(ctx context.Context, _ string, _ ghrepo.Repository, _, base, head string) error {
+			return (ownActs{path: filepath.Dir(git) + ":" + os.Getenv("PATH")}).PrepareReview(ctx, state,
+				reviewObjects{located: working, git: git, base: base, head: head, store: workspace.CloneLock(working.Clone)}, reviewOrigin{}, paneuser.Lines{})
+		},
+	}
+	spawnTask := func(role claim.Role, definition dispatch.WorkflowTask) (runtime.SpawnSpec, error) {
+		t.Helper()
+		token, err := claim.NewToken("s1", issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
+			Definition: definition,
+			Placement:  report.Placement{Repository: repo.String(), Revision: head, PullRequest: 7},
+			Snapshot: dispatch.WorkflowSnapshot{
+				Issue: issue, PullRequests: []dispatch.WorkflowPull{pull},
+			},
+		})
+		return s.SpawnSpec(ctx, supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
+	}
+	return selectedReviewRange{
+		working: working, builder: s, ancestor: ancestor, base: base, head: head, pull: &pull, spawnTask: spawnTask,
+		spawn: func(role claim.Role) (runtime.SpawnSpec, error) {
+			return spawnTask(role, dispatch.WorkflowTask{Role: string(role)})
+		},
 	}
 }
 

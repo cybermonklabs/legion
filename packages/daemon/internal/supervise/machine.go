@@ -1088,6 +1088,7 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 		m.forgetSession("the shared slot ended its outside task process")
 	}
 	charged := m.claim.Budgets.LaunchFailures != 0
+	priorPodWait := m.awaitsPod
 	m.awaitRecord(m.letGo(ctx, noEnd))
 	boot, err := m.writeTry(starting, launchTry{charged: charged})
 	if err != nil {
@@ -1111,6 +1112,12 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 	if starting.Err() != nil {
 		return err
 	}
+	var podWait *runtime.AwaitingPodRound
+	if prepare == nil && errors.As(err, &podWait) && podWait.ReviewWorker {
+		m.recordAwaitedPod(priorPodWait, podWait)
+		m.claim.State = StateQueued
+		return errors.Join(err, m.persist(starting))
+	}
 	var missing runtime.MissingCheckout
 	if errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
@@ -1132,6 +1139,31 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	if err := m.withheld(); err != nil {
 		return err
 	}
+	return m.stopTaskProcess(ctx, generation)
+}
+
+// StopReadyTaskProcess ends the expected idle process and keeps its session for resume.
+func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != expected.Generation || c.Session != expected.Session || c.Locator == nil ||
+		expected.Locator == nil || c.Locator.Incarnation != expected.Locator.Incarnation {
+		return errors.New("the ready task process changed before it could restart")
+	}
+	if c.ProcessEndedAt().IsZero() && (c.State != StateReady && c.State != StateIdle || m.send != nil || m.awaitsResult()) {
+		return errors.New("the task process received work before it could restart")
+	}
+	return m.stopTaskProcess(ctx, expected.Generation)
+}
+
+func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
 	}
@@ -2660,13 +2692,17 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 	m.awaitsPod = nil
 	var refusal *runtime.AwaitingPodRound
 	if errors.As(cause, &refusal) {
-		since := m.deps.Clock.Now()
-		if prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod) {
-			since = prior.since
-		}
-		m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
+		m.recordAwaitedPod(prior, refusal)
 	}
 	return errors.Join(err, m.persist(ctx))
+}
+
+func (m *Machine) recordAwaitedPod(prior *podRoundWait, refusal *runtime.AwaitingPodRound) {
+	since := m.deps.Clock.Now()
+	if prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod) {
+		since = prior.since
+	}
+	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
 }
 
 type podRoundWait struct {
@@ -2922,7 +2958,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
-	if plan.ReviewWorker(m.claim.Role, commits) {
+	if spec.ReviewsRecordedCommits() {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		if m.reviewRaisedFor.known && spec.ReviewHead != "" && spec.ReviewHead != m.reviewRaisedFor.head {
 			m.reviewRaisedFor = reviewAt{}

@@ -68,6 +68,19 @@ func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
 	}
 }
 
+func TestAnOrdinaryReviewWithACustomProductionTypeUsesThePullHead(t *testing.T) {
+	t.Parallel()
+	const head = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
+	const merge = "a3e5818e9fa4d820128340a09f6fee2ad93594d8"
+	snapshot := dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{{Repository: "example/widgets", Number: 41, Head: head, Merge: merge}}}
+	attempt := dispatch.WorkflowAttempt{TaskKey: "audit", Definition: dispatch.WorkflowTask{
+		Role: "reviewer", Type: "production", Repository: "example/widgets", PullRequest: 41,
+	}}
+	if got := taskLaunchBinding(snapshot, attempt, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "owner").Revision; got != head {
+		t.Fatalf("review of a pull at %s binds revision %s, want its head", head, got)
+	}
+}
+
 func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

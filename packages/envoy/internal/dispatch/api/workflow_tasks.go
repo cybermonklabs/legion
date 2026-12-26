@@ -870,9 +870,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		}
 		return facts.Verdict, 0, nil, nil
 	}
-	role, roleType := a.Definition.Role, a.Definition.Type
-	reviewing := role != "acceptance" && !a.Definition.Testing() &&
-		(role == "reviewer" || roleType == "review" || roleType == "reviewing")
+	reviewing := report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type)
 	if reviewing && placement.Revision != "" && facts.Commit == "" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
 	}
