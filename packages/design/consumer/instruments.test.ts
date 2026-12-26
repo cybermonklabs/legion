@@ -76,12 +76,7 @@ test("built-style checking: refuses a source class without a rule and a missing 
   expect(missingBuiltColorTokens(cleanCss, theme)).toEqual([]);
 
   const missing = "instrument-proof-unbuilt";
-  const probe = join(consumer.root, "pages/unbuilt-class.tsx");
-  writeFileSync(probe, `export const Probe = () => <aside className="${missing}" />;\n`);
-  const use = readFileSync(probe, "utf8").match(/<aside className="([^"]+)" \/>/)?.[1];
-  expect(use).toBe(missing);
-  if (use === undefined) throw new Error("the consumer source did not contain the planted class");
-  expect(missingBuiltClasses(cleanCss, [use])).toEqual([missing]);
+  expect(missingBuiltClasses(cleanCss, [missing])).toEqual([missing]);
 
   for (const file of ["index.html", ...readBuiltStyles(cleanDist).hrefs]) {
     mkdirSync(dirname(join(consumer.out, file)), { recursive: true });

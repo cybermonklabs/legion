@@ -60,7 +60,7 @@ export interface ConsumerCopy {
   readonly out: string;
 }
 
-export function copyConsumerTo(dir: string, { contrast = false } = {}): ConsumerCopy {
+export function copyConsumerTo(dir: string, transformTheme?: (css: string) => string): ConsumerCopy {
   const root = join(dir, "consumer");
   mkdirSync(root, { recursive: true });
   copyFileSync(join(PACKAGE, "package.json"), join(dir, "package.json"));
@@ -70,9 +70,16 @@ export function copyConsumerTo(dir: string, { contrast = false } = {}): Consumer
   cpSync(
     src,
     join(dir, "src"),
-    contrast ? { recursive: true, filter: (file) => file !== themeInput } : { recursive: true }
+    transformTheme === undefined
+      ? { recursive: true }
+      : { recursive: true, filter: (file) => file !== themeInput }
   );
-  if (contrast) writeContrastTheme(themeInput, theme);
+  if (transformTheme !== undefined) {
+    writeFileSync(theme, transformTheme(readFileSync(themeInput, "utf8")), {
+      flag: "wx",
+      mode: statSync(themeInput).mode & 0o777,
+    });
+  }
   symlinkSync(join(PACKAGE, "node_modules"), join(dir, "node_modules"), "dir");
   for (const file of RUNTIME_FILES) {
     cpSync(join(CONSUMER, file), join(root, file), { recursive: true });
@@ -80,28 +87,31 @@ export function copyConsumerTo(dir: string, { contrast = false } = {}): Consumer
   return { root, theme, out: join(dir, "dist") };
 }
 
-function withProbeFont({ root }: ConsumerCopy, font: string): void {
-  mkdirSync(join(root, "public"));
-  writeFileSync(join(root, "public/probe.bdf"), font);
+function withProbeFont(copy: ConsumerCopy, font: string): ConsumerCopy {
+  mkdirSync(join(copy.root, "public"));
+  writeFileSync(join(copy.root, "public/probe.bdf"), font);
+  return copy;
 }
 
-function writeContrastTheme(input: string, output: string): void {
-  const source = readFileSync(input, "utf8");
+function changedTextRole(source: string): string {
   const changed = source.replace(TEXT_ROLE, CHANGED_TEXT_ROLE);
-  if (changed === source) throw new Error(`${input} does not declare ${TEXT_ROLE}`);
-  writeFileSync(output, changed, { flag: "wx", mode: statSync(input).mode & 0o777 });
+  if (changed === source) throw new Error(`src/theme.css does not declare ${TEXT_ROLE}`);
+  return changed;
 }
 
-const VARIANTS = ["clean", "contrast", "font"] as const;
+const VARIANTS: Readonly<Record<string, (dir: string) => ConsumerCopy>> = {
+  clean: (dir) => withProbeFont(copyConsumerTo(dir), PROBE_FONT),
+  contrast: (dir) => copyConsumerTo(dir, changedTextRole),
+  font: (dir) => withProbeFont(copyConsumerTo(dir), CHANGED_PROBE_FONT),
+};
 
 if (import.meta.main) {
   const [out] = process.argv.slice(2);
   if (out === undefined) throw new Error("usage: bun scripts/instrument-builds.ts <out>");
   const scratch = mkdtempSync(join(tmpdir(), "design-instrument-builds-"));
   try {
-    for (const name of VARIANTS) {
-      const copy = copyConsumerTo(join(scratch, name), { contrast: name === "contrast" });
-      if (name !== "contrast") withProbeFont(copy, name === "font" ? CHANGED_PROBE_FONT : PROBE_FONT);
+    for (const [name, stage] of Object.entries(VARIANTS)) {
+      const copy = stage(join(scratch, name));
       await build({
         configFile: join(CONSUMER, "vite.config.ts"),
         root: copy.root,
