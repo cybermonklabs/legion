@@ -110,15 +110,12 @@ type statementTimer struct {
 
 	seriesMu sync.RWMutex
 	series   map[statementSeriesKey]*metrics.HistogramSeries
-
-	freeSpans chan *statementSpan
 }
 
 func newStatementTimer() *statementTimer {
 	return &statementTimer{
 		fingerprints: make(map[string]string, 128),
 		series:       make(map[statementSeriesKey]*metrics.HistogramSeries, 128),
-		freeSpans:    make(chan *statementSpan, 8),
 	}
 }
 
@@ -221,16 +218,7 @@ func (t *statementTimer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 		slot.queryStarted = now
 		return ctx
 	}
-	var span *statementSpan
-	select {
-	case span = <-t.freeSpans:
-	default:
-		span = new(statementSpan)
-	}
-	span.Context = ctx
-	span.series = series
-	span.started = now
-	return span
+	return &statementSpan{Context: ctx, series: series, started: now}
 }
 
 // TraceQueryEnd implements pgx.QueryTracer.
@@ -244,20 +232,6 @@ func (t *statementTimer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pg
 		slot.querySeries = nil
 		if series != nil {
 			series.Observe(time.Since(started).Seconds())
-		}
-		return
-	}
-	if span, ok := ctx.(*statementSpan); ok {
-		series, started := span.series, span.started
-		if series != nil {
-			series.Observe(time.Since(started).Seconds())
-		}
-		span.Context = nil
-		span.series = nil
-		span.started = time.Time{}
-		select {
-		case t.freeSpans <- span:
-		default:
 		}
 		return
 	}

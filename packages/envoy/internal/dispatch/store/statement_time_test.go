@@ -136,6 +136,148 @@ func TestStatementTimerObservesAFailedConnectStatement(t *testing.T) {
 	}
 }
 
+func TestStatementTimerPreservesFallbackContextAfterEnd(t *testing.T) {
+	t.Parallel()
+	for _, decorated := range []bool{false, true} {
+		name := "direct"
+		if decorated {
+			name = "decorated"
+		}
+		t.Run(name, func(t *testing.T) {
+			timer := newStatementTimer()
+			registry := metrics.New()
+			timer.observe(registry)
+
+			type parentValueKey struct{}
+			type decorationKey struct{}
+			firstDeadline := time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+			secondDeadline := firstDeadline.Add(time.Hour)
+			firstParent, cancelFirst := context.WithDeadline(context.WithValue(context.Background(), parentValueKey{}, "first"), firstDeadline)
+			firstData := pgx.TraceQueryStartData{SQL: "select 1 as retained_first_parent"}
+			firstStarted := time.Now()
+			first := timer.TraceQueryStart(firstParent, nil, firstData)
+			firstChild, cancelFirstChild := context.WithCancel(first)
+			defer func() {
+				cancelFirst()
+				cancelFirstChild()
+			}()
+			firstEnd := first
+			if decorated {
+				firstEnd = context.WithValue(first, decorationKey{}, true)
+			}
+			firstDone, firstChildDone := firstParent.Done(), firstChild.Done()
+
+			checkContext := func(stage string, ctx context.Context, value string, deadline time.Time, done <-chan struct{}, wantErr error) {
+				t.Helper()
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						t.Errorf("%s: retained context panicked: %v", stage, recovered)
+					}
+				}()
+				if got := ctx.Value(parentValueKey{}); got != value {
+					t.Errorf("%s: parent value = %v, want %q", stage, got, value)
+				}
+				if got, ok := ctx.Deadline(); !ok || !got.Equal(deadline) {
+					t.Errorf("%s: deadline = %v, %v, want %v, true", stage, got, ok, deadline)
+				}
+				if got := ctx.Done(); got != done {
+					t.Errorf("%s: cancellation channel changed", stage)
+				}
+				if got := ctx.Err(); got != wantErr {
+					t.Errorf("%s: cancellation error = %v, want %v", stage, got, wantErr)
+				}
+				select {
+				case <-ctx.Done():
+					if wantErr == nil {
+						t.Errorf("%s: context canceled before its parent", stage)
+					}
+				default:
+					if wantErr != nil {
+						t.Errorf("%s: context did not cancel with its parent", stage)
+					}
+				}
+			}
+			checkFirst := func(stage string, wantErr error) {
+				t.Helper()
+				checkContext(stage+" start", first, "first", firstDeadline, firstDone, wantErr)
+				checkContext(stage+" end", firstEnd, "first", firstDeadline, firstDone, wantErr)
+				checkContext(stage+" child", firstChild, "first", firstDeadline, firstChildDone, wantErr)
+			}
+			firstKey := statementSeriesKeyTest{module: "store", statement: "TestStatementTimerPreservesFallbackContextAfterEnd/" + StatementFingerprint(firstData.SQL)}
+			secondData := pgx.TraceQueryStartData{SQL: "select 1 as retained_second_parent"}
+			secondKey := statementSeriesKeyTest{module: "store", statement: "TestStatementTimerPreservesFallbackContextAfterEnd/" + StatementFingerprint(secondData.SQL)}
+			var firstElapsed, secondElapsed time.Duration
+			checkObservations := func(wantFirst, wantSecond int64) {
+				t.Helper()
+				observations := readStatementSeries(t, registry)
+				for _, row := range []struct {
+					key     statementSeriesKeyTest
+					count   int64
+					elapsed time.Duration
+				}{
+					{firstKey, wantFirst, firstElapsed},
+					{secondKey, wantSecond, secondElapsed},
+				} {
+					got := observations[row.key]
+					if got.count != row.count {
+						t.Errorf("%s: observations = %d, want %d", row.key.statement, got.count, row.count)
+					}
+					if math.IsNaN(got.sum) || math.IsInf(got.sum, 0) || got.sum < 0 || got.sum > row.elapsed.Seconds() {
+						t.Errorf("%s: observed duration = %v, want between 0 and %v", row.key.statement, got.sum, row.elapsed.Seconds())
+					}
+					delete(observations, row.key)
+				}
+				if len(observations) != 0 {
+					t.Errorf("unexpected statement observations: %v", observations)
+				}
+			}
+
+			checkFirst("before end", nil)
+			timer.TraceQueryEnd(firstEnd, nil, pgx.TraceQueryEndData{})
+			firstElapsed = time.Since(firstStarted)
+			checkObservations(1, 0)
+			checkFirst("after end", nil)
+
+			secondParent, cancelSecond := context.WithDeadline(context.WithValue(context.Background(), parentValueKey{}, "second"), secondDeadline)
+			secondStarted := time.Now()
+			second := timer.TraceQueryStart(secondParent, nil, secondData)
+			secondChild, cancelSecondChild := context.WithCancel(second)
+			defer func() {
+				cancelSecond()
+				cancelSecondChild()
+			}()
+			secondEnd := second
+			if decorated {
+				secondEnd = context.WithValue(second, decorationKey{}, true)
+			}
+			secondDone, secondChildDone := secondParent.Done(), secondChild.Done()
+			checkSecond := func(stage string, wantErr error) {
+				t.Helper()
+				checkContext(stage+" start", second, "second", secondDeadline, secondDone, wantErr)
+				checkContext(stage+" end", secondEnd, "second", secondDeadline, secondDone, wantErr)
+				checkContext(stage+" child", secondChild, "second", secondDeadline, secondChildDone, wantErr)
+			}
+
+			checkFirst("during later query", nil)
+			checkSecond("during later query", nil)
+			cancelFirst()
+			checkFirst("after first parent cancellation", context.Canceled)
+			checkSecond("after first parent cancellation", nil)
+			checkObservations(1, 0)
+
+			timer.TraceQueryEnd(secondEnd, nil, pgx.TraceQueryEndData{})
+			secondElapsed = time.Since(secondStarted)
+			checkObservations(1, 1)
+			checkFirst("after later end", context.Canceled)
+			checkSecond("after later end", nil)
+			cancelSecond()
+			checkFirst("after both parent cancellations", context.Canceled)
+			checkSecond("after both parent cancellations", context.Canceled)
+			checkObservations(1, 1)
+		})
+	}
+}
+
 func TestStatementFingerprintIgnoresValues(t *testing.T) {
 	t.Parallel()
 
@@ -416,8 +558,8 @@ func TestStatementFingerprintIgnoresValues(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // testing.AllocsPerRun measures the process-wide heap.
 func TestStatementTimerAllocatesNothingAfterItsFirstStatement(t *testing.T) {
-	// Not parallel: testing.AllocsPerRun counts process-wide allocations and panics during parallel tests.
 	ctx := context.Background()
 	data := pgx.TraceQueryStartData{SQL: "select id from issues where key = $1"}
 	endData := pgx.TraceQueryEndData{}
@@ -431,18 +573,28 @@ func TestStatementTimerAllocatesNothingAfterItsFirstStatement(t *testing.T) {
 		t.Fatalf("dormant statementTimer allocated %v times per query, want 0", dormantAllocs)
 	}
 
-	active := newStatementTimer()
+	database := openEmptyTestStore(t)
+	conn := connectForTest(t, ctx, database)
+	database.Pool.Close()
+	active := findStatementTimer(conn.Config().Tracer)
+	if active == nil {
+		t.Fatal("the connected session has no statement timer")
+	}
 	registry := metrics.New()
 	active.observe(registry)
 
 	runOnce := func() {
-		c := active.TraceQueryStart(ctx, nil, data)
-		active.TraceQueryEnd(c, nil, endData)
+		c := active.TraceQueryStart(ctx, conn, data)
+		active.TraceQueryEnd(c, conn, endData)
 	}
 	runOnce()
 	allocs := testing.AllocsPerRun(100, runOnce)
 	if allocs != 0 {
-		t.Fatalf("active statementTimer allocated %v times per query after first statement, want 0", allocs)
+		t.Fatalf("active connected statementTimer allocated %v times per query after first statement, want 0", allocs)
+	}
+	key := statementSeriesKeyTest{module: "store", statement: "TestStatementTimerAllocatesNothingAfterItsFirstStatement/" + StatementFingerprint(data.SQL)}
+	if count := readStatementSeries(t, registry)[key].count; count != 102 {
+		t.Fatalf("the warm-up and allocation measurement have %d observations, want 102", count)
 	}
 }
 
