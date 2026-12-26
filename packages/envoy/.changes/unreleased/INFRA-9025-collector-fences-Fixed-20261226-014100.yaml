@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up fences a retired context's head before removing its slot entry, so a
+  stale retirement cannot remove a reused context's slot. Collection retries
+  sessions whose read-fence keys remain without heads and leaves unresolved
+  registered heads for a later pass.
+time: 2026-12-26T01:41:00Z
+custom:
+  Issue: INFRA-9025

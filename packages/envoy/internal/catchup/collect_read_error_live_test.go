@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"sync/atomic"
@@ -102,4 +103,89 @@ func TestAPassThatCannotReadAContextsKeysCollectsTheOtherAndTheNextPassMeetsItAg
 	}
 	headMarked(t, r, failed.ctx)
 	collectionDeleted(t, r, collectionTopic(t, failed.ctx, failedTopic), "72h")
+}
+
+func TestTheNextPassRetriesAFailedFenceDeleteOfACreationOnlySession(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	fence := fenceSubject(t, rigSession)
+	var refuse atomic.Bool
+	var attempts atomic.Int64
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{
+		ConditionalWrite: func(_ context.Context, kind, subject string, _ uint64) error {
+			if kind == "collect-delete" && subject == fence {
+				attempts.Add(1)
+				if refuse.Swap(false) {
+					return bus.ErrBucketFull
+				}
+			}
+			return nil
+		},
+	}})
+	c := r.contextOf(1, rigSession, 0)
+	tailChallenge(t, "the creation-only context before its part request", native.ContextChallengeUnknown, c.tailCheck())
+	stagedPart(t, r, c)
+	if h := r.writer.Head(c.sid, c.ctx); h.Creation == nil || h.Value != nil {
+		t.Fatalf("the abandoned part request left %+v, want a creation record", h)
+	}
+	slot, err := native.ContextSlotKey(c.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg, held := collectionKey(t, r, slot); held {
+		t.Fatalf("the creation-only session holds a slot record: %+v", msg)
+	}
+	before := collectionPresent(t, r, fenceKeyOf(t, c.sid))
+	clock.advance(73 * time.Hour)
+	refuse.Store(true)
+	collector := passCollector(a)
+	collectionPass(t, collector)
+	headMarked(t, r, c.ctx)
+	if got := collectionPresent(t, r, fenceKeyOf(t, c.sid)); got.Sequence != before.Sequence || attempts.Load() != 1 {
+		t.Fatalf("the refused fence delete left revision %d after %d attempts, want revision %d after one", got.Sequence, attempts.Load(), before.Sequence)
+	}
+	clock.advance(time.Hour)
+	collectionPass(t, collector)
+	collectionDeleted(t, r, fenceKeyOf(t, c.sid), "72h")
+	if got := attempts.Load(); got != 2 {
+		t.Errorf("the two passes attempted %d fence deletes, want the refused delete and its next-pass retry", got)
+	}
+}
+
+func TestTheNextPassRetriesAYoungHeadsUnavailableResolutionBefore48Hours(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	state := testWrittenResolution(t, r, "24d")
+	c := state.c
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	var firstReads atomic.Int64
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
+		PassEntered: func(ctx context.Context) {
+			if catchup.CollectionPassOf(ctx) == nil {
+				<-ctx.Done()
+			}
+		},
+		EvidenceFirstRecord: func(_ context.Context, _ uint64, at *time.Time) (*time.Time, error) {
+			firstReads.Add(1)
+			if unavailable.Load() {
+				old := time.Now().Add(-72 * time.Hour)
+				return &old, nil
+			}
+			return at, nil
+		},
+	}})
+	collector := passCollector(a)
+	collectionPass(t, collector)
+	if firstReads.Load() == 0 {
+		t.Fatal("the first pass read no first-record time for the excluded witness")
+	}
+	if witness := r.writer.Head(c.sid, c.ctx).Value.Registration.Witness; witness == nil || witness.Seq != 35 {
+		t.Fatalf("the unavailable first pass left witness %+v, want the old35 witness unchanged", witness)
+	}
+	unavailable.Store(false)
+	collectionPass(t, collector)
+	head := r.writer.Head(c.sid, c.ctx)
+	if head.Value == nil || head.Value.Registration.Witness == nil || head.Value.Registration.Witness.Seq != 40 || head.Value.Registration.Witness.Stream != r.writer.RegistrationStream() {
+		t.Fatalf("the next pass, with every key younger than 48 hours, left %+v, want the resolved new40 witness", head)
+	}
 }

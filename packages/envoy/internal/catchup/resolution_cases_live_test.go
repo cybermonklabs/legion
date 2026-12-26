@@ -136,7 +136,6 @@ func fillResolutionThrough(t *testing.T, r *rig, seq uint64) {
 	}
 }
 
-// restoreStreamFrom deletes the stream name and restores it from snapshot.
 func restoreStreamFrom(t *testing.T, r *rig, name string, snapshot testnats.StreamSnapshot) {
 	t.Helper()
 	if err := r.js.DeleteStream(testnats.Context(t), name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
