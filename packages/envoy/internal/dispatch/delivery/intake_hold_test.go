@@ -83,18 +83,19 @@ const holdRowDay = 24 * time.Hour
 type dayLongHoldRows struct{ DurableLeases }
 
 func (l dayLongHoldRows) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	ttl := -1
-	switch {
-	case strings.HasPrefix(sql, holdTake):
-		ttl = 3
-	case strings.HasPrefix(sql, holdRenewal):
-		ttl = 2
-	}
-	if ttl >= 0 {
+	if strings.HasPrefix(sql, holdRenewal) {
 		arguments = append([]any(nil), arguments...)
-		arguments[ttl] = holdRowDay.Seconds()
+		arguments[2] = holdRowDay.Seconds()
 	}
 	return l.DurableLeases.Exec(ctx, sql, arguments...)
+}
+
+func (l dayLongHoldRows) QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
+	if strings.HasPrefix(sql, holdTake) {
+		arguments = append([]any(nil), arguments...)
+		arguments[3] = holdRowDay.Seconds()
+	}
+	return l.DurableLeases.QueryRow(ctx, sql, arguments...)
 }
 
 type cutOffRow struct{}

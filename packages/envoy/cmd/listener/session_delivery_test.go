@@ -483,7 +483,7 @@ func TestSessionConsumerOverlappingFollowsAreAccepted(t *testing.T) {
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		t.Fatalf("answer %s, want delivery mode consumer", answer.raw)
 	}
-	want := []string{"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.>"}
+	want := []string{"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.>", "private.*.notifications.dispatch.record.>"}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v", got, want)
 	}

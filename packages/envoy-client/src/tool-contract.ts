@@ -105,7 +105,9 @@ const TOPIC_GUIDE =
   "dispatch.issue.<PROJECT>.<KEY>.> (every event of one issue, each leaf its type: comments, asks, " +
   "documents, claims, status); dispatch.record.<PROJECT>.<KEY>.> (a Legion run's plan.recorded and " +
   "step.recorded, one per write of its plan or a step's run, with its result and returned_to; no " +
-  "event of the issue, and quiet, so an agent's plugin shows them only to a Legion controller: read " +
+  "event of the issue, and quiet, so an agent's plugin shows them only to a Legion controller. " +
+  "A private project's records use private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.>; " +
+  "follow the canonical record topic and the listener enforces the session's project access. Read " +
   "a run's state at GET /api/v2/issues/<KEY>/steps); dispatch.document.<PROJECT>.<slug>.>; " +
   "dispatch.project.<PROJECT>.>.";
 

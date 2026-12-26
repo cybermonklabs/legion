@@ -269,9 +269,10 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		cutoff error
+		noSend bool
 	}{
-		{"not started", errQueuedPublishNotStartedAtExit},
-		{"wait ended", errQueuedPublishWaitAtExit},
+		{"not started", errQueuedPublishNotStartedAtExit, true},
+		{"wait ended", errQueuedPublishWaitAtExit, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			listener := stoppedAndLive(t)
@@ -282,8 +283,12 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 			message := requireCreatedMessage(t, postAgentMessage(t, handler, "ghost", map[string]any{
 				"body": "Can you pick up the deploy?", "delivery": "steer",
 			}, "alice"))
-			if err := relayOnce(t, served, database, message.ID); !errors.Is(err, row.cutoff) {
+			err := relayOnce(t, served, database, message.ID)
+			if !errors.Is(err, row.cutoff) {
 				t.Fatalf("the relay's try answered %v, want the cutoff %v", err, row.cutoff)
+			}
+			if marked := errors.Is(err, model.ErrRelayUnsent); marked != row.noSend {
+				t.Fatalf("the relay's try answered %v, saying it made no send: %t; want %t", err, marked, row.noSend)
 			}
 			if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
 				got[0].State != model.DeliveryStatePending || got[0].Error != nil || got[0].EnvelopeID != nil {

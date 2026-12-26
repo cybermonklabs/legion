@@ -1,0 +1,7 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Sessions following canonical record topics can receive validated private record frames without
+  replacing their stored interests. Ordinary conversations still skip quiet records; controllers
+  render their payload through the shared renderer.

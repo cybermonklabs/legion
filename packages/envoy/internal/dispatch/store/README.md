@@ -270,6 +270,14 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 When a migration adds a column holding a credential or its hash, name it in the pull request to whoever maintains the deployment's exclusion list.
 Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.
 
+`event_message_ids` is append-owned metadata, committed atomically with its event and removed by that event's cascading deletion.
+The outbox updates only its recorded form; an earlier build's event without a companion remains a single publish under the existing form.
+The migration takes its `duty_holds` alteration lock before the companion foreign key's bounded `SHARE ROW EXCLUSIVE` lock on `events`.
+An image rollback preserves this metadata; the paired down script requires every metadata-using process stopped because removing the foreign key takes `ACCESS EXCLUSIVE` on `events`.
+`reader-preparation.json` beside this schema declares the exact deployment capability and excluded column required before companion creation in the protected database.
+The declaration is resolved from the selected image's verified source, not from a mutable tag or an operator override.
+The deployment component owns admission; the readiness publisher supplies execution evidence and does not choose deployment policy.
+
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
 **Copied approvals retain the review's carried version.**

@@ -123,6 +123,14 @@ pinned_go_module_proxy(
 )
 
 pinned_go_module_proxy(
+    name = "go_jsonschema_proxy",
+    srcs = [
+        "//tools:pinned/go-jsonschema/go.mod",
+        "//tools:pinned/go-jsonschema/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
     name = "pmdoc_head_proxy",
     srcs = [
         "//packages/envoy:go.mod",
@@ -231,6 +239,7 @@ use_repo(
     "com_github_stretchr_testify",
     "com_github_swaggest_jsonschema_go",
     "com_github_swaggest_openapi_go",
+    "com_github_synadia_io_orbit_go_jetstreamext",
     "com_github_testcontainers_testcontainers_go",
     "com_github_testcontainers_testcontainers_go_modules_nats",
     "com_github_wasilibs_go_pgquery",

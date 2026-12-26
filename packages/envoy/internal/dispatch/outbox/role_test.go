@@ -1042,6 +1042,25 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 	return relayed
 }
 
+func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+	sends := w.Sender.PublishBatchAsync(ctx, items)
+	relayed := make(chan bus.BatchOutcome, 1)
+	go func() {
+		answered := <-sends.Outcome
+		relayed <- answered
+		for i, item := range items {
+			if _, legacy, _ := contracts.IssueEventKey(item.Item.Topic); legacy {
+				continue
+			}
+			select {
+			case w.result <- topicAnswer{topic: item.Item.Topic, err: bus.BatchItemAnswer(i, answered)}:
+			default:
+			}
+		}
+	}()
+	return bus.BatchSends{Answers: sends.Answers, Outcome: relayed}
+}
+
 // Waiting on an earlier copy races the project acknowledgement against the forward's deadline.
 func awaitTopicAck(t *testing.T, result <-chan topicAnswer, projectTopic string) {
 	t.Helper()

@@ -762,6 +762,8 @@ go_test(
         "private_faults_test.go",
         "private_frames_test.go",
         "private_projects_test.go",
+        "private_record_durable_test.go",
+        "private_records_test.go",
         "private_scope_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",

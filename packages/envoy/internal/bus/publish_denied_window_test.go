@@ -2,12 +2,14 @@ package bus_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -136,5 +138,21 @@ func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
 	}
 	if info.State.Msgs != 2 {
 		t.Fatalf("the stream holds %d messages of the granted sends, want both", info.State.Msgs)
+	}
+}
+
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
+func TestAFastBatchWhoseSendIsDeniedStops(t *testing.T) {
+	client := jetStreamGrantedClient(t, "notifications.dispatch.issue.ACME-8.>")
+	bustest.SetStreamAllowsBatches(t, client.Conn, true)
+	items := make([]bus.BatchItem, 4)
+	for i := range 3 {
+		items[i] = bus.BatchItem{Item: batchEnvelope("notifications.dispatch.issue.ACME-8.message.created", fmt.Sprint("granted-", i))}
+	}
+	items[3] = bus.BatchItem{Item: batchEnvelope(deniedIssueTopic, "denied")}
+	outcome := testwait.Receive(t, "the batch whose last send is denied", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
+	var stopped *bus.BatchStopError
+	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, bus.ErrPublishDenied) {
+		t.Fatalf("the batch whose last send is denied = %+v, want a stop caused by the denial", outcome)
 	}
 }

@@ -1,0 +1,6 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Parent conversations and task subagents match validated private record frames against their
+  existing canonical interests. Controllers keep the shared renderer's full record payload.

@@ -541,6 +541,5 @@
         {"class":"out_of_tree","filed_at":"2026-11-09T12:00:00+00:00","root_key":"LEGION-953","issue_key":"LEGION-953","filer_role":"tester","filer_issue":"LEGION-4","filer_phase":"implementing","project_key":"LEGION","written_build":"legion-envoy-v0.0.0-test-build"}
       ]
     }
-  ],
-  "statements": []
+  ]
 }

@@ -45,6 +45,8 @@ the new value alone.
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
+With NATS on, Dispatch also needs `ENVOY_MACHINE_ID`, the machine id its NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` renders it from `hostname`.
+Against a NATS server that grants nothing, any id serves that holds no wildcard, space, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
 A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet sidecar's, sets
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
@@ -536,26 +538,59 @@ A server with the step off serves before it builds six optional indexes
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
-yet built), or naming only `database` when that read fails.
-After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
-`200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
-connection within one second, and `503` with `"missing":["database"]` otherwise. It does not
-check the release prerequisites again, and neither NATS nor the file store decides readiness.
+yet built), or `database` when that read fails, with `outbox_inbox` beside either while the
+outbox's reply path is not ready.
+After the gate opens, or once that read of a server with the step off finds nothing missing,
+`/readyz` answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a
+dedicated health connection within one second and the outbox's reply path is ready, and `503`
+otherwise, with `missing` naming each part that is not: `database`, `outbox_inbox` or both. It
+does not check the release prerequisites again, and the file store does not decide readiness.
+NATS decides it only through the outbox's reply path: the outbox's own connection, its inbox and
+the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
+`ENVOY_MACHINE_ID` admits. `/readyz` reads the reply path's last settled outcome directly, with
+no cache, so it answers without waiting on NATS. A subscription the NATS server confirmed is
+ready; while the server's refusal is the last settled outcome, `missing` names `outbox_inbox`
+and the outbox sends nothing. Before any outcome has settled, a subscription sent and not yet
+confirmed is not ready, and one not yet sent, as while NATS is down, is ready. After a refusal,
+the outbox's connection reconnects by itself once the grant admits the inbox, and the outbox
+sends again once the subscription is confirmed after that reconnect.
+A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
+readiness at the last settled outcome, so an outage takes no confirmed server out of service.
+During an outage the deploy order is the only guard against a release whose grant lacks the
+outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
+started during the outage is not ready until its first confirmation after NATS returns.
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
-fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
+fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers and
+the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
-- `ok` is whether this server can serve requests, the same as `db`.
+- `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
+  ready, as `/readyz` reads it. `envoy-infra`'s `gcp:Dispatch` readiness probe without
+  `migrateStep`, `aws:Dispatch`'s load balancer target group, the Compose health check and its
+  auto-deployer read this status, so while NATS is up a release whose grant lacks the outbox's
+  inbox does not pass them.
 - `db` is whether Postgres answered within two seconds. When it does not, the answer is `503` with
   `db: false`.
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` within three seconds.
+- `outbox_nats` is whether the outbox's own NATS connection is connected, or `null` when NATS is
+  turned off. It never decides `ok`, the status or readiness.
+- `outbox_inbox` is the state of the subscription under the outbox connection's inbox since that
+  connection last connected: `not_subscribed` (no connection, or a subscription not yet sent),
+  `pending` (sent and not yet confirmed), `confirmed` or `refused`, or `null` when NATS is turned
+  off. It decides `ok` and readiness only while no outcome has settled, when `pending` is not
+  ready.
+- `outbox_inbox_refused` is the server's refusal of that subscription while a refusal is the last
+  settled outcome, or `null` otherwise and when NATS is turned off. While it is set, `/healthz`
+  answers `503` with `ok: false`, `/readyz` answers `503`, and the outbox sends nothing. A
+  connection that is lost, reconnecting or closed neither sets nor clears it: only a confirmation
+  after the connection has connected again does.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.
   It reports a cached result and does not decide `ok` or the status.
@@ -710,7 +745,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It serves counters and gauges in the Prometheus text format.
+It serves counters, gauges and histograms in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
@@ -731,6 +766,17 @@ here rather than with the failures above, and its event's back-off is logged at 
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
 holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
 event that reaches the dead-letter threshold logs at ERROR however it was held.
+
+`envoy_dispatch_outbox_send_seconds` is a histogram, with no label, of the seconds from each acknowledged send of the outbox's NATS client to its answer: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
+Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
+`envoy_dispatch_outbox_windows_total` counts each run of one issue's topic publishes the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
+`DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200.
+`1` sends one publish at a time and hands nothing to a batch; a value outside the permitted range refuses startup.
+A stopped run's rest goes again at once, one publish at a time.
+So does every event that an earlier pass or holder may have sent, one whose form was recorded before the pass read it: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
+After a take of the publisher hold that names no build of this server's, a take-over from an earlier build or the first take on a database with no hold row, the revert records today's form on every unsent event, so that backlog goes one publish at a time and events committed after the take go in runs again.
+`one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
+When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 
 A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the

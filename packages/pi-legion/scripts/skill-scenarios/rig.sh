@@ -1552,6 +1552,7 @@ start_dispatch() {
       printf '%s\n' '#!/usr/bin/env bash' 'unset ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_DISABLED'
       printf 'ENVOY_TOKEN=$(<%q) || exit 1\n' "$token_file"
       printf '%s\n' 'export ENVOY_TOKEN NATS_URLS="$RIG_DISPATCH_NATS_URL"' 'unset RIG_DISPATCH_NATS_URL'
+      printf 'export ENVOY_MACHINE_ID=%q\n' "$tag"
       printf 'exec %q\n' "$binary"
     } >"$driver"
     chmod u+x "$driver"

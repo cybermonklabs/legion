@@ -18,7 +18,9 @@ The side that defines a shape holds its source; the other side is generated from
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
 
-- The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
+- The daemon's wire shapes are written in Go (`packages/daemon/internal/api` and `internal/stateevent`).
+  Its exporter writes the three canonical JSON Schemas under `schemas/daemon-state/`; Dispatch's selected Go transport is generated from them, while observation and history policy remain in Dispatch.
+  `src/legion-api.ts` remains a hand-written TypeScript mirror held to fixtures the daemon's tests write (`fixtures/daemon-api/`).
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
@@ -36,6 +38,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
+
+- Private routing (`PRIVATE_PREFIX`, `privateSubject`, `splitPrivate`, `publicForm`, `dispatchRecordSubjectParts`, `privateRecordFilter`, and their hand-written Go twins in `packages/envoy/internal/contracts/subject_project.go`) is held to `fixtures/subject-project.json` and never makes public and private subjects `TopicForms` synonyms.
 
 ## Import rules
 

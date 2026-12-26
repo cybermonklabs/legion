@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,11 +31,16 @@ type pendingEvent struct {
 	failure      error
 	failureLog   string
 	record       *recordIssue
+	// formed is the row's recorded form and stored value, which no field of event carries, so
+	// the value reaches no envelope and no JSON of the event.
+	formed       formedRow
+	formedAtRead bool
 }
 
 type recordIssue struct {
-	key     string
-	project string
+	key        string
+	project    string
+	visibility string
 }
 
 const recordLanePrefix = "record-event:"
@@ -48,7 +54,7 @@ type routing struct {
 	claimant string
 }
 
-const readBatchSQL = `
+var readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
 		from events
@@ -110,15 +116,19 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key
+	       r.window_size, ri.key, ri.project_key, rp.visibility,
+	       case when m.event_id is null then ` + idFormToday.sql() + `
+	            else coalesce(m.message_id_form, ` + idFormUnset.sql() + `) end, m.message_id_value
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
+	left join event_message_ids m on m.event_id = e.id
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
 	left join projects p on p.key = e.project_key
 	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
 	  and e.type = any($3::text[]) and ri.key = e.payload ->> 'issue'
+	left join projects rp on rp.key = ri.project_key
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -141,7 +151,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		var item pendingEvent
 		var actor, payload, refused []byte
 		var destinations []pgtype.Text
-		var owner, recordKey, recordProject *string
+		var owner, recordKey, recordProject, recordVisibility *string
+		var form int16
+		var value uuid.NullUUID
 		if err := rows.Scan(
 			&item.event.ID,
 			&item.ownerSeq,
@@ -167,6 +179,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&recordVisibility,
+			&form,
+			&value,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
@@ -175,6 +190,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			stopped = true
 			continue
 		}
+		item.formed = formedRow{form: idForm(form), value: value.UUID}
+		item.formedAtRead = item.formed.form != idFormUnset
 		if owner != nil {
 			item.owner = *owner
 			if item.event.Type == model.ControllerFeedEventType {
@@ -183,6 +200,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		}
 		if recordKey != nil && recordProject != nil {
 			item.record = &recordIssue{key: *recordKey, project: *recordProject}
+			if recordVisibility != nil {
+				item.record.visibility = *recordVisibility
+			}
 			item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
 		}
 		for _, destination := range destinations {

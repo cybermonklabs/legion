@@ -1580,6 +1580,9 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 	filter, leftOut := sessionFilterUnexpanded(sessionID, topics)
 	expanded := make([]string, 0, len(filter))
 	for _, topic := range filter {
+		if private, ok := contracts.PrivateRecordFilter(topic); ok {
+			expanded = append(expanded, private)
+		}
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			expanded = append(expanded, topic)
 			continue

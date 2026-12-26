@@ -7,6 +7,7 @@ _GO_READS = [
     "//packages/envoy/internal/contracts:reads_contracts",
     "//packages/envoy/internal/contracts/topicprefix:reads_contracts",
     "//packages/envoy/internal/dispatch/api:reads_contracts",
+    "//packages/envoy/internal/dispatch/legion:reads_contracts",
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
@@ -50,10 +51,12 @@ bun_test(
         "fixtures/envoy-native/*.json",
         "fixtures/historical-tree/*.json",
         "testdata/entry-fixture-examples/**",
+        "schemas/daemon-state/*.schema.json",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/subject-project.json",
+        "scripts/gen-go-daemon-state.ts",
         "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
@@ -114,7 +117,10 @@ bun_build(
 bun_script_test(
     name = "check_go",
     size = "small",
-    data = glob(["scripts/gen-go*.ts"]) + [
+    data = glob([
+        "scripts/gen-go*.ts",
+        "schemas/daemon-state/*.schema.json",
+    ]) + [
         "fixtures/dispatch-frame-verdicts.json",
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
@@ -125,7 +131,10 @@ bun_script_test(
     ] + _GO_READS,
     script = "check:go",
     tags = ["x86_64"],
-    tools = ["gofmt"],
+    tools = [
+        "go_jsonschema",
+        "gofmt",
+    ],
 )
 
 filegroup(
@@ -625,6 +634,27 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/daemon-api/state-projection.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/legion:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "schemas/daemon-state/observed-state.schema.json",
+        "schemas/daemon-state/state-message.schema.json",
+        "schemas/daemon-state/state.schema.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/legion:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
     [
         "fixtures/go-unicode-isspace.json",
     ],
@@ -727,6 +757,7 @@ filegroup(
         "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/config:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/statecontract:__pkg__",
     ],
 )
 

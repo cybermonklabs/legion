@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Four registration tables hold
+// project's starting point (EarlierLegionIntake). Registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -31,10 +31,13 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
-// highest version form the process reads (VersionForms, migration 20261222010750). admit writes
-// each in the statement that writes the process's server_processes row, and deregister and prune
-// delete each in the statement that deletes it.
+// before it takes any lock (EarlierRankLockOrder); server_process_version_forms records the
+// highest version form the process reads (VersionForms, migration 20261222010750); and
+// server_process_message_id_forms records that the process publishes outbox topic sends under
+// their recorded message ID form, which a write that records a new form reads
+// (EarlierMessageIDBuildRegisteredSQL). admit writes each in the statement that writes the
+// process's server_processes row, and deregister and prune delete each in the statement that
+// deletes it.
 package processes
 
 import (
@@ -253,6 +256,15 @@ func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 	}
 	return earlier, nil
 }
+
+// EarlierMessageIDBuildRegisteredSQL is a SQL expression, true while the registry holds a row of a
+// process that registered no message ID feature row: a build before this one, which sends every
+// topic send under the bus-derived ID. The row counts whatever its heartbeat, until the process
+// deregisters or the prune deletes it, since a process whose heartbeat has lapsed can still serve
+// and take the outbox's publisher hold.
+const EarlierMessageIDBuildRegisteredSQL = `exists (
+	select from server_processes p
+	where not exists (select from server_process_message_id_forms f where f.instance = p.instance))`
 
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
@@ -600,6 +612,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_version_forms (instance, version_forms)
 			select instance, $12::integer from registered
 			on conflict (instance) do update set version_forms = excluded.version_forms
+		), message_ids as (
+			insert into server_process_message_id_forms (instance)
+			select instance from registered
+			on conflict (instance) do nothing
 		), excerpts as (
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from registered
@@ -804,6 +820,8 @@ const deregisterStatement = `
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), forms as (
 		delete from server_process_version_forms f using removed where f.instance = removed.instance
+	), message_ids as (
+		delete from server_process_message_id_forms f using removed where f.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
@@ -841,6 +859,8 @@ const pruneStatement = `
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), forms as (
 		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
+	), message_ids as (
+		delete from server_process_message_id_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	), barriers as (

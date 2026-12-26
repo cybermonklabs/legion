@@ -26,7 +26,43 @@ const notificationStreamName = bus.Stream
 
 type natsHealth struct {
 	client   *bus.Client
+	outbox   outboxStatus
 	presence *streamPresence
+}
+
+type outboxStatus interface {
+	Status() bus.ReplyPathStatus
+}
+
+type outboxBody struct {
+	OutboxNATS    *bool   `json:"outbox_nats"`
+	OutboxInbox   *string `json:"outbox_inbox"`
+	OutboxRefused *string `json:"outbox_inbox_refused"`
+}
+
+func outboxProbe(outbox outboxStatus) (ready bool, body outboxBody) {
+	if outbox == nil {
+		return true, body
+	}
+	status := outbox.Status()
+	up, inbox := status.Up, replyPathStateName(status.State)
+	body.OutboxNATS, body.OutboxInbox = &up, &inbox
+	if refused, ok := status.Settled.(bus.RefusedOutcome); ok {
+		body.OutboxRefused = &refused.Reason
+	}
+	return status.Ready(), body
+}
+
+func replyPathStateName(state bus.ReplyPathState) string {
+	switch state {
+	case bus.ReplyPending:
+		return "pending"
+	case bus.ReplyConfirmed:
+		return "confirmed"
+	case bus.ReplyRefused:
+		return "refused"
+	}
+	return "not_subscribed"
 }
 
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
@@ -49,7 +85,7 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
-	readyzPath.HandleFunc(mux, readyzHandler(database, release))
+	readyzPath.HandleFunc(mux, readyzHandler(database, release, nats.outbox))
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -194,6 +230,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			connected := nats.client.Connected()
 			natsOK = &connected
 		}
+		outboxReady, outbox := outboxProbe(nats.outbox)
 		var signInOK, serviceTokensOK *bool
 		if issuers.signIn != nil {
 			discovered := issuers.signIn.Discovered()
@@ -204,7 +241,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			serviceTokensOK = &discovered
 		}
 		<-filesProbed
-		ok := databaseOK
+		ok := databaseOK && outboxReady
 		status := http.StatusOK
 		if !ok {
 			status = http.StatusServiceUnavailable
@@ -219,9 +256,10 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(struct {
-			OK              bool               `json:"ok"`
-			DB              bool               `json:"db"`
-			NATS            *bool              `json:"nats"`
+			OK   bool  `json:"ok"`
+			DB   bool  `json:"db"`
+			NATS *bool `json:"nats"`
+			outboxBody
 			MissingStreams  []string           `json:"missing_streams"`
 			Files           *bool              `json:"files"`
 			SignIn          *bool              `json:"signin"`
@@ -235,7 +273,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
-			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
+			OK: ok, DB: databaseOK, NATS: natsOK, outboxBody: outbox, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 			// kept for one release: decisions-step

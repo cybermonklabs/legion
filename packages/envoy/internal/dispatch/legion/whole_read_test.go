@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,7 +26,9 @@ import (
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.RunEager(func() int { return testnats.Main(m) }))
+	os.Exit(cmdtest.Run(func() int {
+		return storetest.RunEager(func() int { return testnats.Main(m) })
+	}))
 }
 
 type fakeDaemon struct {

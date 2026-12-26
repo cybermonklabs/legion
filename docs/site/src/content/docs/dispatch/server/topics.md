@@ -9,5 +9,8 @@ From `packages/envoy`, run `go run ./cmd/natstail -subject 'notifications.dispat
 prefix the command with `ENVOY_ALLOW_REMOTE_NATS=1` where `envoy.json` names a shared server, as an agent devbox's does.
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names, never `envoy.natsSeed`, so a run against a NATS that requires a user sets `NATS_NKEY_SEED_FILE` too.
 
-A Legion run's records, `step.recorded` and `plan.recorded`, are rows of `events` that no issue owns, and the outbox publishes each once on `notifications.dispatch.record.<PROJECT>.<KEY>.<type>` (`contracts.DispatchRecordSubject`), with `issue_key` and `project` in the event and `seq` 0, by the issue the payload names (`readBatchSQL`'s join in `internal/dispatch/outbox/batch_read.go`); a record whose issue is gone has no destination and is settled unpublished, as every row with no owner is.
+A Legion run's records, `step.recorded` and `plan.recorded`, are rows of `events` that no issue owns.
+The outbox publishes each record on `notifications.dispatch.record.<PROJECT>.<KEY>.<type>` for a public project, or `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>` for a private project.
+It selects visibility from the stored project of the issue the payload names (`readBatchSQL`'s join in `internal/dispatch/outbox/batch_read.go`), and carries `issue_key`, `project` and `seq` 0 in the event.
+A record whose issue is gone has no destination and is settled unpublished, as every row with no owner is.
 

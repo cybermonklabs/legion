@@ -161,6 +161,22 @@ against main with #2225.
 | `TestAnIssuesEventsGoToEachDestinationOneAtATime` | n/a | n/a | Passes: nothing of an owner is marked or backed off until every answer of that owner is in |
 | `TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest` | n/a | Passes; fails if the outcome write uses the cancelled context | Passes |
 
+A stopped pass counts an answer only if it came before its stop. Once a batch reads its context's
+end it stops its window (`bus.Sender.Stop`), which ends each fast batch the pass started. A send
+that went out and had no answer before the stop, a run's send whose acknowledgement the bus had not
+yet read among them, settles lost and is released with no attempt counted, whatever comes after,
+an acknowledgement, a refusal or a timeout alike. A relay's answer counts if it was in when the
+stop read it. A relay the stop cut counts as sent, since its answer cannot say whether it sent.
+Each released send goes again under the same message id, so the stream stores it once within its
+72-hour duplicate window (`contracts.DeliveryDuplicateWindow`), and each event in order, save two
+resends. One is a role forward whose role has a new holder by then: its id takes the new holder's subject
+(`bus.ForwardMsgID`), so it is stored there too, and the earlier holder's copy, if the stream stored
+it, stays (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
+`TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`). The other is a rollback's: an
+earlier build sends again, under the derived form, a row a newer build sent under the private id
+and had not marked published, which arises only where the earlier build's process had no registry
+row when the newer build recorded the row's form (`message_ids.go`).
+
 ## What order consumers rely on
 
 - The Legion daemon applies an issue's facts by their per-issue `seq` and drops one at or below the

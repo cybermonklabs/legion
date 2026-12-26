@@ -329,6 +329,13 @@ A Legion run's records go out on a family of their own:
 notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.recorded and plan.recorded
 ```
 
+Public projects use that subject.
+Private projects use `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>` instead, never a public copy.
+The session's listener expands canonical record subscriptions to their private physical forms and checks access for each message; private routing is not a topic synonym.
+Raw NATS readers subscribe to the physical forms their grant permits.
+Existing stored subjects do not change when a project changes visibility.
+An outbox batch selected before that change may finish on its selected subject; a later read uses the project's current visibility.
+
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.
 It carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload: the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, but with `plan_document` null, since a write does not read the plan), with `id` the workflow node's id and `changed` the fields of the record that write set.
@@ -1362,6 +1369,13 @@ has not created its generation's retention durable, so it leaves the stream as i
 subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
+
+`ENVOY_NOTIFICATIONS` allows JetStream fast batches (`allow_batched`) and keeps atomic batches
+(`allow_atomic`) off. The stream's topology row sets the fast-batch setting; a start, a keeper
+pass and the switch to interest retention keep it as the stream holds it and set no value of
+their own, and a listener of a lower stream generation, whose writes would drop it, leaves the
+stream as it is. A server that knows no fast batch reports no such setting, and the listener's
+writes carry none.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap

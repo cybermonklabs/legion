@@ -150,6 +150,10 @@ The table has no version column. Until a merge folds them, it can hold two rows 
 
 The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows of Dispatch's event log that no issue owns, one row for each Dispatch event id.
 `legion_reader` reads them through `events.dispatch_records_public`.
+Its materialized view accepts the public record subject and `private.<project>.notifications.dispatch.record.<project>.<issue>.<type>` (migration `20261226033946_private_dispatch_records`).
+For a private subject, both project tokens must be the carried event's project, and its issue and type must match the carried event.
+The private form accepts only literal project and issue keys and `plan.recorded` or `step.recorded`; the stored `subject` stays physical.
+The migration changes only the materialized view's query, not its definer, typed columns, sort key, existing rows or public view.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

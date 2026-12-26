@@ -87,6 +87,49 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- A Legion plan or step record has no event-log owner and keeps a separate outbox lane per record.
+  Its joined issue's stored project visibility selects exactly one physical destination: the canonical record subject for a public project, or that subject under `private.<project>.` for a private project.
+  Missing visibility is an error, never a public default; visibility is routing context and changes no event payload or owner.
+  A batch selected before a visibility change may finish on its selected subject; a later read selects the current visibility, and historical subjects are not rewritten.
+  Compatible running readers, their additive durable and typed-view migrations, and the publisher's private-record grant precede the publisher cutover.
+  Private records use the owner's recorded message-ID family without joining separate records into one ordered lane.
+
+- The outbox sends a lane's consecutive publishes to its owner's topic family as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips, not one per event.
+  The stream stores a batch in its order and never past a missing or refused message, and a lane has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the lane's next batch, so a failed send keeps the owner's order.
+  A run of fewer than three sends goes one at a time, since a batch costs two round trips.
+  The outbox sends a batch only to nats-server 2.14 or later on a stream that allows fast batches, and one send at a time otherwise.
+  An event whose form an earlier pass or holder recorded goes by a single publish, never in a batch: it may be in flight, and on a stream with more than one copy a fast batch counts as stored a message whose earlier copy the stream has not committed yet.
+  Event append owns creation of `event_message_ids`: its opaque value and event become visible in the same caller transaction, or neither does.
+  The outbox owns only first-send form recording and take-over updates of existing companions; it never creates metadata for an earlier build's event.
+  Each topic send uses its companion's recorded form, so a resend by any process that reads it is a repeat while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) holds the id, and is stored again after it.
+  An absent companion means today's form, already settled: its event stays in its lane, ends the preceding window and goes alone before the next window.
+  The cutoff is the last event id when it is recorded: an agreement pass records it in its announcing transaction (`startup.Deps.Agreed`) only where none stands, while the publisher hold names this build and the registry holds no process of an earlier build, and the revert after a take-over of the hold records it, or clears it while the registry holds a process of an earlier build (`internal/dispatch/outbox/message_ids.go`).
+  A take-over of the publisher hold from an earlier build restores the derived form on every unpublished row before it sends.
+  Within the duplicate window the one resend that is no repeat is a rollback's: an earlier build sends again, under the derived form, a row a newer build sent under the private id and had not marked published, which arises only where the earlier build's process had no registry row when the newer build recorded the row's form.
+  The companion's cascading foreign key preserves event deletion and unrestricted recovery backups without a second cleanup owner.
+  Creating it briefly excludes event writers with `SHARE ROW EXCLUSIVE`, bounded by the migration runner; it takes the `duty_holds` alteration lock first, matching publisher hold-before-event order.
+  The migration takes no `ACCESS EXCLUSIVE` lock on `events`, and an image rollback keeps the metadata.
+  Dropping the companion is an offline operator action after every metadata-using process stops, because removal of its foreign key takes `ACCESS EXCLUSIVE` on `events`.
+
+- The outbox sends on a NATS connection of its own whose replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
+  One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
+  In each life of the connection, from a connect to the next disconnect, the subscription is `ReplyNotSubscribed` (no life, or a subscription not yet sent), `ReplyPending` (sent and not yet confirmed), `ReplyConfirmed` or `ReplyRefused`.
+  Across lives and connections the type keeps the last settled outcome, `ConfirmedOutcome` or `RefusedOutcome`, and none before the first settles.
+  The latest event decides, under the type's lock: a confirmation counts only for the send it answers and only while no refusal, resend or new life has come after that send, and an event of an earlier life or of a replaced connection changes nothing.
+  nats.go reports a refusal with no subscription id, on one callback queue for each connection, so the type counts a refusal in the life whose callbacks it falls between.
+  It knows a refusal by the subject the server's error names, never by the connection's last error, which a publish denial also sets.
+  It confirms on a probe of the whole inbox, which a grant with no subscribe deny overlapping the inbox admits only where it admits every reply subscription the outbox's sends take, so such a grant narrower than the inbox fails at the probe and not at a later batch.
+  nats-server 2.15.4 refuses a subscription for a subscribe deny only where the deny covers all of it, so a deny of part of the inbox passes the probe and can still refuse a reply subscription or drop the stream's answers: Dispatch's own grant (`natsgrant.Dispatch`) holds no subscribe deny, and a grant made by hand must hold none that overlaps the inbox (`infra/docs/aws-dispatch.md`).
+  A refusal ends only with a new life: a server that withdraws the grant also drops nats.go's own reply subscriptions, which only a new life sends again, so once the grant admits the inbox again the type ends the connection and connects again.
+
+- Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.
+  The gating probes, `/healthz` and `/readyz`, read the last settled outcome through `Status()` and nothing else of the outbox: `ConfirmedOutcome` is ready and `RefusedOutcome` is not, and with nothing settled `ReplyPending` is not ready and every other state is.
+  So a lost or reconnecting connection leaves the probes on the last settled outcome: a NATS outage, after which every replica subscribes again at once, takes no confirmed replica out of service, as probes that followed the connection would take them all out at once.
+  A replica started while NATS is down has nothing settled and serves, and once NATS returns it is not ready until its first confirmation.
+  While NATS is up, a rollout whose grant does not admit the inbox keeps the earlier release where the deployment starts the new one first; during an outage a replica that cannot reach NATS has sent no subscription and serves, so the deploy order is the only guard then.
+  Health's body reports the current life's state beside whether the connection is up, and neither decides a status.
+  The one probe that restarts a process and reads the settled outcome is ECS's replacement of a task that fails its load balancer target group's check, on `aws:Dispatch` behind a `listener`; no other probe that restarts a process reads it.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
@@ -108,6 +151,11 @@ The three share one module, which pins their dependency versions, and one image;
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
+  The designated listener migrates the existing notification reader durable additively in place; its create-only ensure never replaces a deployed durable.
+  Private record publication requires compatible deployed readers and the applied typed-view migration, not merely updated declarations.
+
+- Dispatch's daemon-state transport is generated from the daemon's exported JSON Schemas; field selection belongs to the consumer and observations retain their own conversions.
+  Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
 
 ### The infrastructure module
 
@@ -137,6 +185,9 @@ The three share one module, which pins their dependency versions, and one image;
   `ENVOY_CI_RECEIPTS` stores a body-free receipt for Dispatch for up to 72 hours.
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
+
+- `ENVOY_NOTIFICATIONS` allows JetStream fast batches (`allow_batched`) and keeps atomic batches off.
+  The stream's topology row sets the setting, and the listener's stream writer keeps it as the stream holds it, through the client's own JetStream context, whose every wrapper forwards the writer's capability.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
@@ -188,6 +239,8 @@ The three share one module, which pins their dependency versions, and one image;
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+  Private routing is no `TopicForms` synonym: a session consumer's filter expands canonical record interests statically into their private physical forms, independent of current visibility or authorized projects, and the relay validates the wrapper, inner record subject and carried project, issue and type before enforcing the per-message private-project gate.
+  Aggregate listener durables preserve the narrow private record filter in place and acknowledge private-prefixed copies with no fan-out.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 
@@ -234,6 +287,12 @@ The three share one module, which pins their dependency versions, and one image;
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
+
+- The Dispatch schema's `internal/dispatch/store/reader-preparation.json` declares capability `dispatch-companion-private-v1` and exclusion `event_message_ids.message_id_value`.
+  The deployment consumer resolves it from the selected image digest and verified source before registering migrations against the protected database.
+  It admits a requiring image only with matching completed primary preparation for that database and both read logins; an unclassified source receives no admission.
+  Verified legacy sources that cannot create the companion and isolated databases read no primary preparation.
+  The application owns its requirements, the readiness publisher supplies execution evidence, and the deployment component owns admission.
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
 

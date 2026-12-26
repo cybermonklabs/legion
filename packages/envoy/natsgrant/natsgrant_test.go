@@ -141,16 +141,19 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	}
 }
 
+// subscribes reports whether grant lets a connection make a subscription of subject with no queue
+// group. nats-server admits one only through an allow entry with no queue group that covers it; a
+// deny entry with no queue group that overlaps it refuses it here, which is stricter than the
+// server, whose deny refuses only a subscription it covers.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
-	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
-		require.Len(t, strings.Fields(entry), 1,
-			"subscribe entry %q carries a queue group, which subscribes does not model", entry)
+	plain := func(entries []string, matches func(subject, entry string) bool) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool {
+			fields := strings.Fields(entry)
+			return len(fields) == 1 && matches(subject, fields[0])
+		})
 	}
-	if slices.ContainsFunc(grant.SubscribeDeny, func(deny string) bool { return natsserver.SubjectsCollide(subject, deny) }) {
-		return false
-	}
-	return slices.ContainsFunc(grant.Subscribe, func(allow string) bool { return natsserver.SubjectMatchesFilter(subject, allow) })
+	return !plain(grant.SubscribeDeny, natsserver.SubjectsCollide) && plain(grant.Subscribe, natsserver.SubjectMatchesFilter)
 }
 
 func admits(entries []string, subject string) bool {
@@ -518,7 +521,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
 		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
-		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
+		{"dispatch", natsgrant.Dispatch("m"), natsgrant.DispatchOutboxInbox("m"), []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
@@ -833,6 +836,19 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 	}
 	for _, id := range []string{"a/b", "a=b", "-"} {
 		require.True(t, natsgrant.MachineIDToken(id), "MachineIDToken(%q)", id)
+	}
+}
+
+func TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs(t *testing.T) {
+	for _, id := range []string{"dispatch-local", "host.example", `host\1`, "host/1", "hôte"} {
+		require.True(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+	for _, id := range []string{`host"1`, "host\u200b1", "host\xff1"} {
+		require.True(t, natsgrant.MachineIDToken(id), "MachineIDToken(%q)", id)
+		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+	for _, id := range []string{"", "a b", "a*", "a>", "a\tb", "a\x00b"} {
+		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
 	}
 }
 

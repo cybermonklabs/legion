@@ -60,7 +60,7 @@ func (p Publish) Messages() ([]Message, error) {
 		if err := json.Unmarshal(p.Event, &event); err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: read the event: %w", err)
 		}
-		item, subjects, err := outbox.Envelope(event, p.Slug)
+		item, subjects, err := outbox.Envelope(event, p.Slug, model.ProjectPublic)
 		if err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: %w", err)
 		}

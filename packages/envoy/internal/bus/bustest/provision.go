@@ -5,6 +5,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -45,6 +46,39 @@ func changeStream(t testing.TB, js natsgo.JetStreamContext, what string, change 
 	change(&after)
 	testnats.UpdateStream(t, js, after)
 	return before
+}
+
+func SetStreamMaxMsgSize(t testing.TB, conn *natsgo.Conn, size int32) {
+	t.Helper()
+	changeServedStream(t, conn, "max message size", func(config *jetstream.StreamConfig) {
+		config.MaxMsgSize = size
+	})
+}
+
+func SetStreamAllowsBatches(t testing.TB, conn *natsgo.Conn, allowed bool) {
+	t.Helper()
+	changeServedStream(t, conn, "allow_batched", func(config *jetstream.StreamConfig) {
+		config.AllowBatchPublish = allowed
+	})
+}
+
+// changeServedStream updates the stream through nats.go's jetstream package, which keeps
+// allow_batched where changeStream's legacy configuration drops it.
+func changeServedStream(t testing.TB, conn *natsgo.Conn, what string, change func(*jetstream.StreamConfig)) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	config, err := bus.ServedStreamConfig(ctx, conn, bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s before changing its %s: %v", bus.Stream, what, err)
+	}
+	change(&config)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		t.Fatalf("change %s's %s: %v", bus.Stream, what, err)
+	}
 }
 
 func RemoveStream(t testing.TB, js natsgo.JetStreamContext) {

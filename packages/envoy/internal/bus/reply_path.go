@@ -1,0 +1,640 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+)
+
+const outboxInboxCheckEvery = 2 * time.Second
+
+const firstProbeWait = connectTimeout + coreSendAnswerWait
+
+// ReplyPathState is the state of the reply path's subscription in the current life of its
+// connection.
+type ReplyPathState uint8
+
+const (
+	ReplyNotSubscribed ReplyPathState = iota // no connection life, or one whose subscription is not yet sent
+	ReplyPending                             // sent, not yet confirmed by the server
+	ReplyConfirmed                           // confirmed by the server: its grant admits the whole inbox
+	ReplyRefused                             // refused by the server; only a new life ends it
+)
+
+// ReplyOutcome is a settled outcome of the subscription: nil while none has settled,
+// ConfirmedOutcome or RefusedOutcome.
+type ReplyOutcome interface{ replyOutcome() }
+
+// ConfirmedOutcome is the server's confirmation of the subscription on the whole inbox.
+type ConfirmedOutcome struct{}
+
+// RefusedOutcome is the server's refusal of a subscription under the inbox.
+type RefusedOutcome struct{ Reason string } // the server's refusal
+
+func (ConfirmedOutcome) replyOutcome() {}
+
+func (RefusedOutcome) replyOutcome() {}
+
+// ReplyPathStatus is the reply path's state as the probes read it.
+type ReplyPathStatus struct {
+	Up      bool           // a life of the current connection has begun and not ended (health's outbox_nats)
+	State   ReplyPathState // the current life's
+	Settled ReplyOutcome   // the last settled outcome across lives and connections
+}
+
+// Ready is the gating probes' answer: ConfirmedOutcome is ready and RefusedOutcome is not; with
+// nothing settled, ReplyPending is not ready and every other state is.
+func (s ReplyPathStatus) Ready() bool {
+	switch s.Settled.(type) {
+	case ConfirmedOutcome:
+		return true
+	case RefusedOutcome:
+		return false
+	}
+	return s.State != ReplyPending
+}
+
+// ReplyPathHooks are test hooks, given to DialReplyPath through WithReplyPathHooks. Production
+// passes none.
+type ReplyPathHooks struct {
+	// ConfirmationStarts runs on the reply path's goroutine before every probe's SUB, the dial's
+	// first and each retry and resend included; a test arms its own use.
+	ConfirmationStarts func()
+	// RefusalsHeld, while open, keeps each refusal callback in a buffer of the reply path's own,
+	// applied in order once it closes; the reply path's goroutine keeps running meanwhile.
+	RefusalsHeld <-chan struct{}
+}
+
+// WithReplyPathHooks gives DialReplyPath its test hooks. Every other dial ignores them.
+func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.replyPathHooks = hooks })
+}
+
+// ReplyPath is the outbox's reply path: a NATS connection of its own under an inbox prefix of its
+// own, and the subscription on that whole inbox (<inbox>.>) that hears the stream's answers to the
+// outbox's sends. For each life of the connection it holds that subscription in one of four
+// states (ReplyPathState), and the outcome last settled across lives (ReplyOutcome), under a lock
+// of its own that no nats.go call runs under. It gives named operations only: its status, its
+// fence, a window on its connection and its close; no connection or subscription.
+//
+// A probe confirms each life: a fresh SubscribeSync on <inbox>.>, a flush within
+// coreSendAnswerWait and a read of the probe's own record, which the server's refusal reaches
+// before the flush's answer (nats.PermissionErrOnSubscribe). Where no subscribe deny of the grant
+// overlaps the inbox, the server admits <inbox>.> only under a grant that admits every reply
+// subscription the outbox's sends take under the inbox; it checks a deny against the probe's whole
+// filter, so a deny under the inbox can admit the probe and refuse a reply subscription it covers.
+// A probe the server admits confirms the life; a probe it refuses, or a refusal callback that names
+// a subscription under the inbox, refuses it. A probe's result counts only in the life it was sent
+// in, while the life its connection was pinned to is still current once the reports nats.go queued
+// of that connection are taken (connLife.settle), and only if no refusal, resend or new life came
+// after its send. A life whose probe settled nothing is probed again every
+// outboxInboxCheckEvery. A refusal ends only with a new life: in a refused life the probe runs
+// again every outboxInboxCheckEvery, and once the grant admits it the reply path reconnects, since
+// the server also dropped nats.go's own reply subscriptions, which only a new life sends again.
+//
+// The lives come from the client's own record of its installed connection and of that
+// connection's callbacks, in nats.go's queue order: a refusal counts in the life whose callbacks
+// it falls between, and an event of any connection but the installed one changes nothing.
+type ReplyPath struct {
+	client     *Client
+	conn       replyConn
+	inbox      string
+	clk        clock.Clock
+	hooks      ReplyPathHooks
+	observer   *connectionObserver
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wake       chan struct{}
+	probed     chan struct{}
+	probedOnce sync.Once
+	running    sync.WaitGroup
+
+	mu      sync.Mutex
+	rec     replyRecord
+	changed chan struct{}
+	holding bool
+	held    []replyEvent
+}
+
+type connectionObserver struct {
+	installed func(nc *nats.Conn, up bool)
+	began     func(nc *nats.Conn)
+	ended     func(nc *nats.Conn)
+	refused   func(nc *nats.Conn, subject, reason string)
+}
+
+type replyConn interface {
+	Current(ctx context.Context) (pinnedConn, error)
+}
+
+type pinnedConn interface {
+	Conn() *nats.Conn
+	Life() <-chan struct{}
+	SubscribeSync(subject string) (probeSub, error)
+	FlushTimeout(time.Duration) error
+	ForceReconnect() error
+	Settle()
+}
+
+type probeSub interface {
+	NextMsg(time.Duration) (*nats.Msg, error)
+	Unsubscribe() error
+}
+
+// DialReplyPath connects the outbox's own connection under inbox, never under _INBOX., with
+// nats.PermissionErrOnSubscribe in the client's connection settings, so every redial carries it,
+// and gives observe each acknowledged send's round trip (Client.ObserveAcknowledgedSends).
+//
+// It refuses, before any dial, an inbox QuotedAsItIs does not hold, whose refusal would never reach
+// the probe's own record.
+//
+// When the dial's first attempt connected, DialReplyPath returns once the first life's first probe
+// has run, at most connectTimeout and coreSendAnswerWait after the dial, so a caller never reads a
+// state from before that probe; a probe that has not settled by then leaves ReplyPending, which is
+// not ready. With NATS down it returns at once, ReplyNotSubscribed with nothing settled.
+func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opts ...ConnectOption) (*ReplyPath, error) {
+	if inbox == "" || strings.HasPrefix(inbox+".", nats.InboxPrefix) {
+		return nil, fmt.Errorf("bus: the reply path's inbox %q is not one of its own", inbox)
+	}
+	if !QuotedAsItIs(inbox) {
+		return nil, fmt.Errorf("bus: the reply path's inbox %q holds a rune the server quotes in a refusal, which nats.go would not match to the probe", inbox)
+	}
+	settings := parseConnectOptions(opts)
+	rp := openReplyPath(inbox, settings.clock, settings.replyPathHooks)
+	settings.inboxPrefix = inbox
+	settings.permissionErrOnSubscribe = true
+	settings.observer = rp.observer
+	client, err := newClient(urls, false, settings)
+	if err != nil {
+		rp.cancel()
+		return nil, err
+	}
+	client.ObserveAcknowledgedSends(observe)
+	rp.client = client
+	rp.start(clientReplyConn{client: client})
+	if client.Connection().Status() == nats.CONNECTED {
+		rp.awaitFirstProbe()
+	}
+	return rp, nil
+}
+
+// QuotedAsItIs reports whether strconv.Quote leaves subject as it is between its quotes. The server
+// names a refused subscription quoted, and nats.go matches that name to the subscription's subject
+// as it is, so the server's refusal of a subject this does not hold, one holding a double quote, a
+// backslash, a rune that does not print such as U+200B, or a byte that is not UTF-8, never reaches
+// that subscription's own record.
+func QuotedAsItIs(subject string) bool {
+	quoted := strconv.Quote(subject)
+	return quoted[1:len(quoted)-1] == subject
+}
+
+func newReplyPath(conn replyConn, inbox string, clk clock.Clock) *ReplyPath {
+	rp := openReplyPath(inbox, clk, ReplyPathHooks{})
+	rp.start(conn)
+	return rp
+}
+
+func openReplyPath(inbox string, clk clock.Clock, hooks ReplyPathHooks) *ReplyPath {
+	ctx, cancel := context.WithCancel(context.Background())
+	rp := &ReplyPath{
+		inbox:   inbox,
+		clk:     clk,
+		hooks:   hooks,
+		ctx:     ctx,
+		cancel:  cancel,
+		wake:    make(chan struct{}, 1),
+		probed:  make(chan struct{}),
+		changed: make(chan struct{}),
+		holding: hooks.RefusalsHeld != nil,
+	}
+	rp.observer = &connectionObserver{
+		installed: func(nc *nats.Conn, up bool) { rp.handle(replyEvent{kind: lifeInstalled, conn: nc, up: up}) },
+		began:     func(nc *nats.Conn) { rp.handle(replyEvent{kind: lifeBegan, conn: nc}) },
+		ended:     func(nc *nats.Conn) { rp.handle(replyEvent{kind: lifeEnded, conn: nc}) },
+		refused:   rp.refused,
+	}
+	return rp
+}
+
+func (rp *ReplyPath) start(conn replyConn) {
+	rp.conn = conn
+	rp.running.Go(rp.run)
+	if held := rp.hooks.RefusalsHeld; held != nil {
+		rp.running.Go(func() { rp.releaseRefusals(held) })
+	}
+}
+
+func (rp *ReplyPath) awaitFirstProbe() {
+	bound := rp.clk.NewTimer(firstProbeWait)
+	defer bound.Stop()
+	select {
+	case <-rp.probed:
+	case <-bound.C():
+	}
+}
+
+// Status is the reply path's state, read under its own lock alone.
+func (rp *ReplyPath) Status() ReplyPathStatus {
+	rp.mu.Lock()
+	defer rp.mu.Unlock()
+	return rp.rec.status()
+}
+
+// Connected is the fence of the outbox's sends: the subscription is confirmed in a life that is
+// still current, both by the connection's callbacks and by the life its probe's connection was
+// pinned to once the reports nats.go queued of that connection are taken (connLife.settle). After
+// a reconnect it stays false from the old life's end until the new life is confirmed, even while
+// the old life's callbacks lag the reconnected socket. It takes no lock of nats.go's, and waits for
+// the queued reports outside the reply path's own lock.
+func (rp *ReplyPath) Connected() bool {
+	pin, life := rp.confirmedPin()
+	if pin == nil {
+		return false
+	}
+	pin.Settle()
+	settled, lifeAfter := rp.confirmedPin()
+	return settled != nil && lifeAfter == life
+}
+
+func (rp *ReplyPath) confirmedPin() (pinnedConn, uint64) {
+	rp.mu.Lock()
+	defer rp.mu.Unlock()
+	if r := rp.rec; r.up && r.state == ReplyConfirmed && r.pin != nil && lifeCurrent(r.pin.Life()) {
+		return r.pin, r.life
+	}
+	return nil, 0
+}
+
+// ConnectionChanged returns a channel closed at the reply path's next change of status.
+func (rp *ReplyPath) ConnectionChanged() <-chan struct{} {
+	rp.mu.Lock()
+	defer rp.mu.Unlock()
+	return rp.changed
+}
+
+// WindowUntil is Client.WindowUntil on the reply path's connection with Connected as the window's
+// fence: each publish and request of the window asks it immediately before its write, and each
+// batch before its first message, and a shut fence refuses the send with ErrReplyPathShut, nothing
+// sent. Probe asks nothing.
+func (rp *ReplyPath) WindowUntil(deadline func() time.Time) Sender {
+	return rp.client.fencedWindowUntil(deadline, rp.Connected)
+}
+
+// Close ends the reply path's goroutine and closes its connection.
+func (rp *ReplyPath) Close() {
+	rp.cancel()
+	if rp.client != nil {
+		rp.client.Close()
+	}
+	rp.running.Wait()
+}
+
+func (rp *ReplyPath) refused(nc *nats.Conn, subject, reason string) {
+	if !strings.HasPrefix(subject, rp.inbox+".") {
+		return
+	}
+	rp.mu.Lock()
+	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, reason: reason}
+	if rp.holding {
+		rp.held = append(rp.held, ev)
+		rp.mu.Unlock()
+		return
+	}
+	work := rp.applyLocked(ev)
+	rp.mu.Unlock()
+	rp.wakeFor(work)
+}
+
+func (rp *ReplyPath) releaseRefusals(held <-chan struct{}) {
+	select {
+	case <-held:
+	case <-rp.ctx.Done():
+		return
+	}
+	rp.mu.Lock()
+	rp.holding = false
+	for _, ev := range rp.held {
+		rp.applyLocked(ev)
+	}
+	rp.held = nil
+	work := rp.rec.work()
+	rp.mu.Unlock()
+	rp.wakeFor(work)
+}
+
+func (rp *ReplyPath) handle(ev replyEvent) {
+	rp.mu.Lock()
+	work := rp.applyLocked(ev)
+	rp.mu.Unlock()
+	rp.wakeFor(work)
+}
+
+func (rp *ReplyPath) applyLocked(ev replyEvent) replyWork {
+	before := rp.rec.status()
+	var work replyWork
+	rp.rec, work = rp.rec.apply(ev)
+	if rp.rec.status() != before {
+		close(rp.changed)
+		rp.changed = make(chan struct{})
+	}
+	return work
+}
+
+func (rp *ReplyPath) wakeFor(work replyWork) {
+	if work == replyIdle {
+		return
+	}
+	select {
+	case rp.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (rp *ReplyPath) run() {
+	ticks := clock.NewTicker(rp.clk, outboxInboxCheckEvery, false)
+	defer ticks.Stop()
+	for rp.ctx.Err() == nil {
+		rp.mu.Lock()
+		var job replyJob
+		rp.rec, job = rp.rec.take()
+		rp.mu.Unlock()
+		if job.work != replyIdle {
+			rp.do(job)
+			continue
+		}
+		select {
+		case <-rp.ctx.Done():
+		case <-rp.wake:
+		case <-ticks.C():
+			ticks.Took()
+			ticks.Next()
+			rp.handle(replyEvent{kind: checkTicked})
+		}
+	}
+}
+
+func (rp *ReplyPath) do(job replyJob) {
+	switch job.work {
+	case replyPin:
+		if pin, err := rp.conn.Current(rp.ctx); err == nil {
+			rp.handle(replyEvent{kind: lifePinned, life: job.life, pin: pin})
+		}
+	case replyReconnect:
+		_ = job.pin.ForceReconnect()
+	case replyConfirm, replyResend:
+		rp.probe(job)
+		rp.probedOnce.Do(func() { close(rp.probed) })
+	}
+}
+
+func (rp *ReplyPath) probe(job replyJob) {
+	answered := confirmationAnswered
+	if job.work == replyResend {
+		answered = resendAnswered
+	}
+	if starts := rp.hooks.ConfirmationStarts; starts != nil {
+		starts()
+	}
+	sub, err := job.pin.SubscribeSync(rp.inbox + ".>")
+	if err != nil {
+		return
+	}
+	rp.handle(replyEvent{kind: probeSubscribed, life: job.life})
+	flushed := job.pin.FlushTimeout(coreSendAnswerWait)
+	_, read := sub.NextMsg(0)
+	_ = sub.Unsubscribe()
+	outcome, reason := probeAnswer(flushed, read)
+	job.pin.Settle()
+	rp.handle(replyEvent{kind: answered, life: job.life, seq: job.seq, held: lifeCurrent(job.pin.Life()), outcome: outcome, reason: reason})
+}
+
+func probeAnswer(flushed, read error) (probeOutcome, string) {
+	switch {
+	case errors.Is(read, nats.ErrPermissionViolation):
+		return probeRefused, read.Error()
+	case flushed != nil:
+		return probeUnsettled, ""
+	case read == nil || errors.Is(read, nats.ErrTimeout):
+		return probeAdmitted, ""
+	}
+	return probeUnsettled, ""
+}
+
+type replyEventKind uint8
+
+const (
+	lifeInstalled replyEventKind = iota
+	lifeBegan
+	lifeEnded
+	refusalCalled
+	checkTicked
+	lifePinned
+	probeSubscribed
+	confirmationAnswered
+	resendAnswered
+)
+
+type probeOutcome uint8
+
+const (
+	probeUnsettled probeOutcome = iota
+	probeAdmitted
+	probeRefused
+)
+
+type replyEvent struct {
+	kind    replyEventKind
+	conn    *nats.Conn
+	up      bool
+	life    uint64
+	seq     uint64
+	pin     pinnedConn
+	held    bool
+	outcome probeOutcome
+	reason  string
+}
+
+type replyWork uint8
+
+const (
+	replyIdle replyWork = iota
+	replyPin
+	replyConfirm
+	replyResend
+	replyReconnect
+)
+
+type replyJob struct {
+	work replyWork
+	life uint64
+	seq  uint64
+	pin  pinnedConn
+}
+
+type replyRecord struct {
+	conn         *nats.Conn
+	up           bool
+	life         uint64
+	seq          uint64
+	barrier      uint64
+	state        ReplyPathState
+	settled      ReplyOutcome
+	pin          pinnedConn
+	pinDue       bool
+	probeDue     bool
+	reconnectDue bool
+}
+
+func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
+	r.seq++
+	switch ev.kind {
+	case lifeInstalled:
+		if ev.conn != r.conn {
+			r = r.ended()
+			r.conn = ev.conn
+		}
+		if ev.up && !r.up {
+			r = r.began()
+		}
+	case lifeBegan:
+		if ev.conn == r.conn && !r.up {
+			r = r.began()
+		}
+	case lifeEnded:
+		if ev.conn == r.conn && r.up {
+			r = r.ended()
+		}
+	case refusalCalled:
+		if ev.conn == r.conn && r.up && ev.life == r.life {
+			r = r.refused(ev.reason)
+		}
+	case checkTicked:
+		if r.up {
+			r.pinDue = r.pinDue || r.pin == nil
+			r.probeDue = r.probeDue || (r.pin != nil && r.state != ReplyConfirmed)
+		}
+	case lifePinned:
+		if r.up && ev.life == r.life && r.pin == nil && ev.pin.Conn() == r.conn {
+			r.pin, r.probeDue = ev.pin, true
+		}
+	case probeSubscribed:
+		if r.up && ev.life == r.life && r.state == ReplyNotSubscribed {
+			r.state = ReplyPending
+		}
+	case confirmationAnswered, resendAnswered:
+		if !r.counts(ev) {
+			break
+		}
+		if ev.kind == resendAnswered {
+			r.barrier = r.seq
+		}
+		switch {
+		case ev.outcome == probeRefused:
+			r = r.refused(ev.reason)
+		case ev.outcome != probeAdmitted:
+		case r.state == ReplyRefused:
+			r.reconnectDue = true
+		default:
+			r.state, r.settled = ReplyConfirmed, ConfirmedOutcome{}
+		}
+	}
+	return r, r.work()
+}
+
+func (r replyRecord) began() replyRecord {
+	r.life++
+	r.up, r.state, r.pin = true, ReplyNotSubscribed, nil
+	r.pinDue, r.probeDue, r.reconnectDue = true, false, false
+	r.barrier = r.seq
+	return r
+}
+
+func (r replyRecord) ended() replyRecord {
+	r.up, r.state, r.pin = false, ReplyNotSubscribed, nil
+	r.pinDue, r.probeDue, r.reconnectDue = false, false, false
+	return r
+}
+
+func (r replyRecord) refused(reason string) replyRecord {
+	r.state, r.settled = ReplyRefused, RefusedOutcome{Reason: reason}
+	r.barrier = r.seq
+	return r
+}
+
+func (r replyRecord) counts(ev replyEvent) bool {
+	return r.up && ev.held && ev.life == r.life && ev.seq >= r.barrier
+}
+
+func (r replyRecord) status() ReplyPathStatus {
+	return ReplyPathStatus{Up: r.up, State: r.state, Settled: r.settled}
+}
+
+func (r replyRecord) work() replyWork {
+	switch {
+	case !r.up:
+		return replyIdle
+	case r.pin == nil:
+		if r.pinDue {
+			return replyPin
+		}
+		return replyIdle
+	case r.reconnectDue:
+		return replyReconnect
+	case !r.probeDue, r.state == ReplyConfirmed:
+		return replyIdle
+	case r.state == ReplyRefused:
+		return replyResend
+	}
+	return replyConfirm
+}
+
+func (r replyRecord) take() (replyRecord, replyJob) {
+	job := replyJob{work: r.work(), life: r.life, seq: r.seq, pin: r.pin}
+	switch job.work {
+	case replyPin:
+		r.pinDue = false
+	case replyReconnect:
+		r.reconnectDue = false
+	case replyConfirm, replyResend:
+		r.probeDue = false
+	}
+	return r, job
+}
+
+type clientReplyConn struct{ client *Client }
+
+func (c clientReplyConn) Current(ctx context.Context) (pinnedConn, error) {
+	pinned, err := c.client.pinLife(ctx, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return livePin{pinned}, nil
+}
+
+type livePin struct{ pinnedLife }
+
+func (p livePin) Conn() *nats.Conn { return p.conn }
+
+func (p livePin) Life() <-chan struct{} { return p.life }
+
+func (p livePin) SubscribeSync(subject string) (probeSub, error) {
+	sub, err := p.conn.SubscribeSync(subject)
+	if err != nil {
+		return nil, err
+	}
+	return sub, nil
+}
+
+func (p livePin) FlushTimeout(timeout time.Duration) error { return p.conn.FlushTimeout(timeout) }
+
+func (p livePin) ForceReconnect() error { return p.conn.ForceReconnect() }
+
+func (p livePin) Settle() { p.lives.settle() }
