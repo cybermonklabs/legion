@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Expiry and denial receipts from the verified broker account go only to the session recorded in
+  the enrollment. Envoy does not pass them to a replacement session, and it still passes on unread
+  messages that people and agents send, even when their text matches a receipt. An enrollment with
+  no recorded session gets no receipt; its owner reads the outcome with `GET /v1/requests/{id}`.
+time: 2026-12-25T18:45:30Z
+custom:
+    Issue: INFRA-9487

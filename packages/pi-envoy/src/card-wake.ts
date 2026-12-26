@@ -1,14 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
-import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import { shorterInterval } from "@legion/pi-shared/shorter-interval";
 
 export const STARTUP_CARD_CAP_MS = 30_000;
-
-export const STARTUP_TURN_CAP_MS = 30_000;
-
-export const STARTUP_TURN_POLL_MS = 1_000;
 
 const BUSY_CHECK_POLL_MS = 1_000;
 
@@ -49,14 +44,10 @@ export interface CardDelivery {
 export interface CardWakeDeps {
   readonly sendMessage: PiApi["sendMessage"];
   readonly now: () => number;
-  readonly startupTurn: () => EnvoyPluginInterface["startupTurn"];
-  readonly isOwnSession: (session: string) => boolean;
-  readonly startupTurnCapMs?: number | undefined;
   readonly record?: ((step: CardWakeStep) => void) | undefined;
 }
 
 export type CardWakeStep =
-  | { readonly heldFor: number; readonly at: number }
   | { readonly unseenFor: number; readonly at: number; readonly sentAt: number }
   | { readonly woke: number };
 
@@ -68,37 +59,16 @@ export function cardWakeRecord(
   return jsonLineRecord<CardWakeStep>(env, CARD_WAKE_RECORD_FILE);
 }
 
-const STARTUP_TURN_CAP_VARIABLE = "ENVOY_STARTUP_TURN_CAP_MS";
-
-export function startupTurnCap(
-  env: Readonly<Record<string, string | undefined>>,
-  warn: (text: string) => void
-): number {
-  return shorterInterval(env, STARTUP_TURN_CAP_VARIABLE, STARTUP_TURN_CAP_MS, warn);
-}
-
 interface SeenCard {
   readonly id: string;
   readonly run: number;
   readonly startup: boolean;
 }
 
-function endsModelTurn(message: object): boolean {
-  if (!("stopReason" in message) || typeof message.stopReason !== "string") return false;
-  return message.stopReason !== "toolUse" && message.stopReason !== "error";
-}
-
-const NO_CARDS: ReadonlySet<string> = new Set();
-
-export function unreadCards(
-  branch: readonly unknown[],
-  cards: ReadonlySet<string>,
-  owed: ReadonlySet<string> = NO_CARDS
-): number {
+export function unreadCards(branch: readonly unknown[], cards: ReadonlySet<string>): number {
   const unplaced = new Set(cards);
   let unread = 0;
   let replied = false;
-  let repliedAfterTurn = false;
   for (let index = branch.length - 1; index >= 0 && unplaced.size > 0; index -= 1) {
     const entry = branch[index];
     if (typeof entry !== "object" || entry === null || !("type" in entry)) continue;
@@ -106,13 +76,12 @@ export function unreadCards(
       const { message } = entry;
       if (typeof message === "object" && message !== null && "role" in message) {
         if (message.role !== "assistant") continue;
-        repliedAfterTurn ||= replied && endsModelTurn(message);
         replied = true;
       }
     } else if (entry.type === "custom_message" && "details" in entry) {
       const marker = envoyCardMarker(entry.details);
       if (marker === undefined || !unplaced.delete(marker.envoyCard)) continue;
-      if (!(owed.has(marker.envoyCard) ? repliedAfterTurn : replied)) unread += 1;
+      if (!replied) unread += 1;
     }
   }
   return unread + unplaced.size;
@@ -125,7 +94,6 @@ export class CardWake {
   #startupPhase = true;
   readonly #unseenStartup = new Map<string, number>();
   #seen: SeenCard[] = [];
-  readonly #owed = new Set<string>();
   #checkDue: number | undefined;
   #checkGeneration = 0;
 
@@ -136,10 +104,7 @@ export class CardWake {
   deliveryFor(targetedAside: boolean, context: CardWakeContext | undefined): CardDelivery {
     const idle = context?.isIdle?.();
     if (idle === true) this.#runActive = false;
-    const held =
-      this.#startupPhase &&
-      idle === true &&
-      (context?.mode === "rpc" || this.#startTurnHold() !== undefined);
+    const held = this.#startupPhase && idle === true && context?.mode === "rpc";
     const handOver = this.#handOverOf(idle, held);
     const setup = handOver === "prompt-setup";
     const wake = held ? "startup" : setup || targetedAside ? undefined : "fold";
@@ -176,7 +141,6 @@ export class CardWake {
     if (marker?.wake === undefined) return;
     if (marker.wake === "startup") {
       this.#unseenStartup.delete(marker.envoyCard);
-      if (this.#startTurnHold() !== undefined) this.#owed.add(marker.envoyCard);
     }
     this.#seen.push({ id: marker.envoyCard, run: this.#run, startup: marker.wake === "startup" });
     this.#arm(context);
@@ -203,15 +167,6 @@ export class CardWake {
     this.#checkDue = undefined;
     this.#seen = [];
     this.#unseenStartup.clear();
-    this.#owed.clear();
-  }
-
-  #startTurnHold(now = this.#deps.now()): number | undefined {
-    const mark = this.#deps.startupTurn();
-    if (mark === undefined || !this.#deps.isOwnSession(mark.session)) return undefined;
-    if (mark.sentAt === undefined) return STARTUP_TURN_POLL_MS;
-    const left = mark.sentAt + (this.#deps.startupTurnCapMs ?? STARTUP_TURN_CAP_MS) - now;
-    return left > 0 ? Math.min(left, STARTUP_TURN_POLL_MS) : undefined;
   }
 
   #arm(context: CardWakeContext, delayMs = 0): void {
@@ -250,26 +205,12 @@ export class CardWake {
       return;
     }
     this.#runActive = false;
-    const held = this.#startTurnHold(now);
-    if (held !== undefined) {
-      for (const card of this.#seen) {
-        if (card.startup) this.#owed.add(card.id);
-      }
-      if (this.#seen.length > 0) {
-        this.#deps.record?.({ heldFor: held, at: now });
-        this.#arm(context, held);
-      }
-      return;
-    }
     const pending = new Set(
       this.#seen.filter((card) => card.startup || card.run === this.#run).map((card) => card.id)
     );
     const unread =
-      pending.size === 0
-        ? 0
-        : unreadCards(context.sessionManager.getBranch?.() ?? [], pending, this.#owed);
+      pending.size === 0 ? 0 : unreadCards(context.sessionManager.getBranch?.() ?? [], pending);
     this.#seen = [];
-    this.#owed.clear();
     this.#startupPhase = false;
     if (unread === 0) return;
     this.#deps.record?.({ woke: unread });

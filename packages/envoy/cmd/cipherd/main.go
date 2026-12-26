@@ -476,11 +476,7 @@ func main() {
 	if cfg.EnvoyURL != "" {
 		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: &http.Client{Timeout: 10 * time.Second}}
 		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
-			sid, _ := reqMachine.SessionID(ctx, requestID)
-			if sid == "" {
-				sid, _ = enr.SessionID(ctx, enrollmentID)
-			}
-			if sid != "" {
+			if sid, _ := enr.SessionID(ctx, enrollmentID); sid != "" {
 				w.Notify(ctx, sid, requestID, state)
 			}
 		}

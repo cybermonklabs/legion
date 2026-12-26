@@ -45,6 +45,8 @@ import (
 
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
 
+const controllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
+
 var controllerLegionExecutable = func() (string, error) { return clikit.Sibling("legion") }
 
 func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
@@ -67,6 +69,58 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 		return code
 	})
 	return cmd
+}
+
+func newControllerPromptCommand(stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "prompt",
+		Short: clicmd.ControllerPromptShort,
+		Args:  clicmd.NoArguments,
+	}
+	terminal := cmd.Flags().Bool("terminal", false, "print the prompt for a controller started in a terminal")
+	repositoryRole := cmd.Flags().String("repository-role", "", "read repository role guidance from this file")
+	cmd.RunE = clicmd.Runs(func(_ context.Context, _ []string) int {
+		if err := printControllerPrompt(stdout, !*terminal, *repositoryRole); err != nil {
+			redact.PrintRefusal(stderr, "legion controller prompt", err)
+			return 1
+		}
+		return 0
+	})
+	return cmd
+}
+
+func printControllerPrompt(stdout io.Writer, headless bool, rolePath string) error {
+	var role prompts.RepositoryRole
+	if rolePath != "" {
+		text, err := os.ReadFile(rolePath)
+		if err != nil {
+			return fmt.Errorf("read repository role: %w", err)
+		}
+		role, err = prompts.ParseRepositoryRole(string(text))
+		if err != nil {
+			return fmt.Errorf("parse repository role %q: %w", rolePath, err)
+		}
+	}
+
+	dir, err := os.MkdirTemp("", "legion-controller-prompt-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	composer, err := prompts.New(dir)
+	if err != nil {
+		return fmt.Errorf("snapshot controller role prompts: %w", err)
+	}
+	paths, err := daemon.ControllerPromptPaths(composer, headless, role.Mode)
+	if err != nil {
+		return err
+	}
+	prompt, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths, RepositoryRole: role.Text})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, prompt)
+	return err
 }
 
 func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, attempts io.Writer) (int, error) {
@@ -256,7 +310,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{"GH_HOST", ""},
 		{"LEGION_GH_OWNERS_DIR", controllerGHDir(stateDir)},
 		{"LEGION_GH_PATH", gh},
-		{"LEGION_CONTROLLER_START_MESSAGE", daemon.ControllerStartMessage},
+		{"LEGION_CONTROLLER_START_MESSAGE", controllerStartMessage},
 		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
 	}
 	if cfg.DispatchURL != "" {

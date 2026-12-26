@@ -961,36 +961,6 @@ func TestRevokeStopsValues(t *testing.T) {
 	}
 }
 
-func TestMachineSessionID(t *testing.T) {
-	t.Parallel()
-	m, enrA, keyA, _ := newFixture(t)
-	ctx := context.Background()
-	enrB, keyB := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
-
-	compact, err := record.Sign(keyA, m.Audience, []record.AuthorizationDetail{{Type: "agent_secret", Identifier: "AUTO_TOKEN", Actions: []string{"inject"}}}, "need it", "", nil, time.Now())
-	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
-	}
-	withSession, err := m.Create(ctx, fixturePrincipal(t, m, enrA), compact, "session-abc")
-	if err != nil {
-		t.Fatalf("Create(withSession): %v", err)
-	}
-	if got, err := m.SessionID(ctx, withSession.ID); err != nil || got != "session-abc" {
-		t.Fatalf("SessionID(withSession) = %q, %v, want %q, nil", got, err, "session-abc")
-	}
-
-	noSession, err := m.Create(ctx, fixturePrincipal(t, m, enrB), signRequest(t, m, keyB, "need it", "AUTO_TOKEN"), "")
-	if err != nil {
-		t.Fatalf("Create(noSession): %v", err)
-	}
-	if got, err := m.SessionID(ctx, noSession.ID); err != nil || got != "" {
-		t.Fatalf("SessionID(noSession) = %q, %v, want empty, nil", got, err)
-	}
-	if got, err := m.SessionID(ctx, uuid.NewString()); err != nil || got != "" {
-		t.Fatalf("SessionID(nonexistent) = %q, %v, want empty, nil", got, err)
-	}
-}
-
 func TestCreateReusesLiveGrantForIdenticalNameSetWithoutNewRecord(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)

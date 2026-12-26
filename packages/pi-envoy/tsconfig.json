@@ -25,6 +25,7 @@
   },
   "include": [
     "extensions/envoy.ts",
+    "extensions/envoy-controller-input.test.ts",
     "extensions/*-omp.test.ts",
     "../pi-shared/src/omp-host.d.ts",
     "scripts/*.ts",

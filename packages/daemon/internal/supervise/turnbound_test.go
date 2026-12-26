@@ -16,7 +16,7 @@ const turnBound = 90 * time.Minute
 
 func (h *harness) inATurn() time.Time {
 	h.t.Helper()
-	h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
+	h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
 	h.advance(time.Second)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
@@ -66,7 +66,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
-		if p := h.claim().Pending; p == nil || p.Task != controllerStart {
+		if p := h.claim().Pending; p == nil || p.Task != controllerOperatorTask {
 			t.Fatalf("the relaunched controller holds %+v, want the task its ended turn served still owed", p)
 		}
 	})

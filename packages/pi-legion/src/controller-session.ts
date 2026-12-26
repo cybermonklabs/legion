@@ -1,9 +1,4 @@
-import {
-  controllerToken,
-  legionControllerNoticeSubject,
-  legionProjectToken,
-  slackMentionTopic,
-} from "@legion/contracts";
+import { controllerToken, legionProjectToken, slackMentionTopic } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionControllerRegistration, LegionGrant } from "@legion/contracts/legion-api";
@@ -19,16 +14,10 @@ import {
   listenerAskedToClaimAgain,
   roleClaimWords,
 } from "@legion/pi-shared/legion-claim-core";
-import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type { CommandContext, SessionContext } from "@legion/pi-shared/pi-types";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
-import {
-  CONTROLLER_START_TAG,
-  clearStartupTurn,
-  markStartupTurnPending,
-  markStartupTurnSent,
-} from "@legion/pi-shared/startup-turn";
 import { recordBootstrappedSession } from "@legion/pi-shared/subagent-session";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
@@ -77,23 +66,19 @@ export function createControllerSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
     readonly persistedTranscript: PersistedTranscript;
-    readonly pi: PiApi;
     readonly repositorySkills?: (registration: LegionControllerRegistration) => void;
   }
 ): ControllerSession {
-  const { daemon, persistedTranscript, pi } = deps;
+  const { daemon, persistedTranscript } = deps;
   let controllerSessionID: string | undefined;
   let controllerCapability: string | undefined;
   let mintControllerGrant: (() => Promise<LegionGrant>) | undefined;
   let controllerReader: StateReader | undefined;
-  let startMessageSent = false;
   let claimComplete = false;
   let controllerTranscript: string | undefined;
   let claimChain: Promise<void> = Promise.resolve();
   let claimsQueued = 0;
-  let startHandedOver = false;
   let claimWidget: { readonly session: string; readonly clear: () => void } | undefined;
-  let startTurnSession: string | undefined;
   const waitNotices = new Set<string>();
   const roleClaimGaveUp = new WeakSet<object>();
   const stopped = new AbortController();
@@ -136,13 +121,7 @@ export function createControllerSession(
   ): Promise<void> => {
     const supervised = daemonLaunchedController(process.env);
     if (!supervised) {
-      const claimed = context.sessionManager.getSessionId();
-      try {
-        await claimWith(context, false, progress, startedBy);
-      } catch (error) {
-        if (!startMessageSent && claimsQueued <= 1) clearStartupTurn(claimed);
-        throw error;
-      }
+      await claimWith(context, false, progress, startedBy);
       return;
     }
     try {
@@ -172,9 +151,6 @@ export function createControllerSession(
         : await requiredControllerCapability(process.env));
     controllerCapability = capability;
     const launched = classifySession(process.env).kind === "controller";
-    const startMessage = operatorLaunchedController(process.env)
-      ? requiredEnvironment(process.env, "LEGION_CONTROLLER_START_MESSAGE")
-      : undefined;
     const { sessionFile, agentId } = await persistedTranscript(context);
     if (launched) recordBootstrappedSession(sessionFile);
 
@@ -218,38 +194,6 @@ export function createControllerSession(
     progress.registered = true;
     if (supervised) deps.repositorySkills?.(registration);
     const envoyContext = "setInterval" in context ? context : undefined;
-    if (startMessage !== undefined && !startMessageSent) {
-      if (context.sessionManager.getSessionId() !== sessionID) {
-        clearStartupTurn(sessionID);
-        startHandedOver = true;
-        return;
-      }
-      const followUp = context.isIdle?.() === false;
-      if (!followUp) {
-        markStartupTurnSent(sessionID);
-        startTurnSession = sessionID;
-      }
-      const startFailed = () => {
-        if (!followUp) clearStartupTurn(sessionID);
-      };
-      if (pi.sendUserInput !== undefined) {
-        void pi
-          .sendUserInput(startMessage, {
-            tag: CONTROLLER_START_TAG,
-            ...(followUp && { deliverAs: "followUp" }),
-          })
-          .then((result) => {
-            if (result.handled !== "prompt") startFailed();
-          }, startFailed);
-      } else {
-        void Promise.resolve(
-          followUp
-            ? pi.sendUserMessage(startMessage, { deliverAs: "followUp" })
-            : pi.sendUserMessage(startMessage)
-        ).catch(startFailed);
-      }
-      startMessageSent = true;
-    }
     const ui: SessionContext["ui"] = context.ui;
     let waitShown = false;
     const showWaiting = (line: string, error: unknown): void => {
@@ -321,12 +265,6 @@ export function createControllerSession(
       claimWidget.clear();
       claimWidget = undefined;
     }
-    await subscribeLegionNotice(
-      sessionID,
-      legionControllerNoticeSubject(project),
-      envoyContext,
-      registration.claimToken
-    ).catch(heardStop);
     for (const channel of slackChannels) {
       await subscribeLegionNotice(
         sessionID,
@@ -336,8 +274,6 @@ export function createControllerSession(
       ).catch(heardStop);
     }
     if (supervised) {
-      markStartupTurnSent(sessionID);
-      startTurnSession = sessionID;
       await client.ready({
         claimToken: registration.claimToken,
         sessionId: sessionID,
@@ -351,19 +287,9 @@ export function createControllerSession(
   };
 
   const handleSessionStart = async (context: SessionContext): Promise<void> => {
-    if (!daemonLaunchedController(process.env)) {
-      if (
-        operatorLaunchedController(process.env) &&
-        process.env.LEGION_CONTROLLER_START_MESSAGE &&
-        !startMessageSent
-      ) {
-        markStartupTurnPending(context.sessionManager.getSessionId());
-      }
-      return;
-    }
+    if (!daemonLaunchedController(process.env)) return;
     const sessionID = context.sessionManager.getSessionId();
     if (controllerSessionID === undefined || controllerSessionID === sessionID) {
-      markStartupTurnPending(sessionID);
       await queueClaim(context, { registered: false }, "daemon");
     }
   };
@@ -378,13 +304,6 @@ export function createControllerSession(
         );
         return;
       }
-      if (startMessageSent) {
-        context.ui.notify(
-          "legion: this process already sent the start message, but its controller claim did not finish; run /legion-claim-controller to claim the controller role and its wakes again.",
-          "warning"
-        );
-        return;
-      }
       try {
         await claimOnce(context, { registered: false }, "typed");
       } catch (error) {
@@ -392,9 +311,7 @@ export function createControllerSession(
         const message = messageFor(error);
         logger.error(`[legion] the controller claim failed: ${message}`);
         context.ui.notify(
-          startMessageSent
-            ? `legion: the controller claim failed after the start message was sent: ${message}. The start turn has the controller's registration; run /legion-claim-controller to claim the controller role and its wakes again.`
-            : `legion: the controller claim failed: ${message}. Run /legion-claim-controller to claim again; it sends the start message once the claim succeeds.`,
+          `legion: the controller claim failed: ${message}. Run /legion-claim-controller to claim again.`,
           "warning"
         );
       }
@@ -438,13 +355,6 @@ export function createControllerSession(
       noteWait(context);
       await serialised(async () => {
         waitNotices.clear();
-        if (startHandedOver) {
-          startHandedOver = false;
-          notify(
-            "legion: the session changed while the controller claim ran; the claim for the new session follows and sends the start message there.",
-            "info"
-          );
-        }
         await claimOnce(deferred, progress, "daemon");
         landed = true;
       });
@@ -485,10 +395,6 @@ export function createControllerSession(
 
   const handleAgentStart = (context: SessionContext): void => {
     const sessionID = context.sessionManager.getSessionId();
-    if (startTurnSession === sessionID) {
-      startTurnSession = undefined;
-      return;
-    }
     if (claimWidget?.session !== sessionID) return;
     claimWidget.clear();
     claimWidget = undefined;

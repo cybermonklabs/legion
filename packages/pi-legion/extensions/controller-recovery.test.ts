@@ -13,7 +13,6 @@ import {
   conversation,
   createControllerFixture,
   newHold,
-  START_MESSAGE,
 } from "../test/controller-start-omp-support";
 
 const { skip } = ompNatsGuard();
@@ -107,8 +106,10 @@ test.skipIf(skip)(
     restartRowGuard(RECOVERY_GUARD_MS);
     ready.release();
     await session.state();
-    session.deliver(START_MESSAGE);
-    const first = await session.nextTurn("controller start prompt");
+    const task = "Review the project board.";
+    session.deliver(task);
+    const first = await session.nextTurn("the first operator task");
+    expect(conversation(first.request)).toContain(task);
     first.replyBlocks([{ type: "tool_use", name: STUCK_TOOL, input: {} }]);
 
     await session.until("the watchdog to ask the host to abort", () =>
@@ -196,8 +197,8 @@ test.skipIf(skip)(
       );
       return next.request;
     };
-    await verifyPrompt(START_MESSAGE, "controller start prompt");
-    await verifyPrompt("Read the project board.", "a controller work turn");
+    await verifyPrompt("Read the project board.", "the first operator task");
+    await verifyPrompt("List the work that needs attention.", "a controller work turn");
 
     const beforeBash = (await session.state()).sessionId;
     expect(typeof beforeBash).toBe("string");
@@ -248,7 +249,10 @@ test.skipIf(skip)(
     if (typeof before !== "string") throw new Error("the controller has no session id");
     await session.restart(["--resume", before]);
     expect((await session.state()).sessionId).toBe(before);
-    await verifyPrompt(START_MESSAGE, "first prompt after restarting the controller process");
+    await verifyPrompt(
+      "Resume the board review.",
+      "first operator task after restarting the controller process"
+    );
   },
   COLD_PANE_GUARD_MS
 );

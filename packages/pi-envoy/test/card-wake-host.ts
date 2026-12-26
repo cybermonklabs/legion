@@ -1,4 +1,4 @@
-import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 
 import { type CardDelivery, CardWake, type CardWakeContext } from "../src/card-wake";
@@ -19,14 +19,9 @@ interface SentCard {
 export const interrupted = { stopReason: "aborted", errorMessage: "Interrupted by user" };
 export const aside = { deliverAs: "aside", triggerTurn: true } as const;
 export const followUp = { deliverAs: "followUp", triggerTurn: false } as const;
-const OWN_SESSION = "ses_own";
 
 export const oneCard =
   "1 Envoy message above arrived with no turn to read it: read it and act on it.";
-export const twoCards =
-  "2 Envoy messages above arrived with no turn to read them: read them and act on them.";
-
-export type CardWakeHarness = ReturnType<typeof cardWakeHarness>;
 
 export function cardWakeHarness(
   options: {
@@ -37,14 +32,11 @@ export function cardWakeHarness(
   let clock = 1_000;
   let idle = false;
   const sent: Sent[] = [];
-  let mark: EnvoyPluginInterface["startupTurn"];
   const wake = new CardWake({
     now: () => clock,
     sendMessage: (message, sendOptions) => {
       sent.push({ message, options: sendOptions });
     },
-    startupTurn: () => mark,
-    isOwnSession: (session) => session === OWN_SESSION,
   });
   const branch: unknown[] = [];
   const timers: (() => void | Promise<void>)[] = [];
@@ -99,7 +91,6 @@ export function cardWakeHarness(
     advance: (ms: number) => {
       clock += ms;
     },
-    clock: () => clock,
     branch,
     card,
     context,
@@ -135,24 +126,6 @@ export function cardWakeHarness(
       idle = idleThere;
       wake.noteIfIdle(context);
       idle = was;
-    },
-    markUnsent: (session = OWN_SESSION) => {
-      mark = { session, sentAt: undefined };
-    },
-    markSent: (sentAt: number, session = OWN_SESSION) => {
-      mark = { session, sentAt };
-    },
-    clearMark: () => {
-      mark = undefined;
-    },
-    startTurn: () => {
-      idle = false;
-      wake.agentStart();
-      mark = undefined;
-      message({ role: "user", content: "start" });
-      message(reply());
-      idle = true;
-      wake.agentEnd(context);
     },
   };
 }

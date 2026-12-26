@@ -18,9 +18,8 @@ the launch's boot token, which reaches the pod's launcher in the daemon's authen
 The session's pi-legion extension sees `LEGION_BOOT_TOKEN_FILE` beside `LEGION_CONTROLLER=1` and registers on `POST /legion/v1/claims/register` with that token.
 The daemon records the registration on the claim and records the session as the project's controller, under a fresh capability nobody holds (never the boot token), which ends every earlier controller grant;
 the answer is the operator's controller's registration (`{claimToken, role: "controller", generation, secret}`, its generation the launch's).
-The session then takes the controller role, subscribes to the controller topic, and calls `POST /legion/v1/claims/ready`;
-the daemon then delivers the start message `legion controller
-start` passes, so every launch runs the skill's start procedure.
+The session takes the controller role and calls `POST /legion/v1/claims/ready`.
+The daemon confirms the launch without sending a task.
 A claim step that fails exits Oh My Pi, and the daemon relaunches it.
 No operator token reaches the pod.
 Under `controller: daemon` the claim route registers the controller only from a launch of this claim:
@@ -129,7 +128,20 @@ remove it before enabling issue pods ([Upgrading a deployment with running trees
 Nobody types into the pod.
 A person reaches the controller through Dispatch (a message to its session on the Agents page, a reply to its ask, a mention) or Envoy, and reads its session with `kubectl -n <namespace> logs legion-<project>-controller -c controller` (its launcher's log, which carries the shim's and Oh My Pi's) or its session in the session database, where every session is a row rather than a file on any volume.
 A Send from the Agents page is answered in the conversation that page shows.
-Wakes reach it as they reach the operator's controller: the daemon publishes each to the controller's role topic, `notifications.role.legion-<project>-controller`, once the controller's registered session holds that role live, and holds it until then.
+The controller's Envoy role is `legion-<project>-controller`.
+Messages sent to the role reach its current holder.
+
+## Upgrading from a controller that starts a turn on ready
+
+The old daemon recorded its startup prompt in the same queue as a task from an operator.
+The queue does not say which produced a delivery.
+The new daemon preserves pending deliveries and does not create a startup prompt.
+
+The upgrade does not require an empty delivery queue.
+Do not delete pending deliveries, which can include operator tasks.
+
+A resumed transcript keeps ordinary conversation history, including any untagged startup text the old controller already took.
+The new daemon does not send that history as a new task.
 
 **Switching back.**
 To hand the controller back to a person, set `controller: operator` (or drop the key), drop `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account`, which the daemon refuses at boot unless `controller: daemon`, and restart the daemon.

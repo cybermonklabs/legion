@@ -4,21 +4,20 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { useDispatchCliDirectories } from "@legion/envoy-client/test/dispatch-cli-live";
 import { dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
-import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
+import { newestMessage, ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { z } from "zod";
 import {
   createDispatchFixture,
+  DISPATCH_PROJECT,
   forwardToStack,
-  RELAY_FAILURES_BEFORE_NOTICE,
   useControllerDispatchServer,
 } from "../test/controller-start-omp-dispatch-support";
 import {
-  answerTurnsUntil,
-  answerUntilWordsReachTheModel,
   COLD_PANE_GUARD_MS,
+  conversation,
   createControllerFixture,
-  START_MESSAGE,
+  waitIdle,
 } from "../test/controller-start-omp-support";
 
 const { skip } = ompNatsGuard();
@@ -33,6 +32,8 @@ afterEach(async () => {
 }, COLD_PANE_GUARD_MS);
 const handoverDirectories = useDispatchCliDirectories();
 const outageDirectories = useDispatchCliDirectories();
+const sideTurnDirectories = useDispatchCliDirectories();
+const agentSendDirectories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
 
 test.skipIf(skip || !dispatchStackEnabled)(
@@ -53,7 +54,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
         )
       );
     let first: string | undefined;
-    const { session, live, listener, controller, taken } = await startDispatchController(
+    const { session, live, listener, controller } = await startDispatchController(
       handoverDirectories,
       {
         register: (body) => {
@@ -66,11 +67,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
       }
     );
 
-    listener.redeliverHandoversWhen(() =>
-      session.until("the new session's start turn at the model", () =>
-        session.turns.length > taken ? true : undefined
-      )
-    );
     listener.hold(controller);
     const words = `REQUEST-HANDED-${randomUUID().slice(0, 8)}: please look at the board.`;
     await live.asPerson<{ readonly id: string }>("POST", `/api/v1/agents/${controller}/messages`, {
@@ -86,19 +82,19 @@ test.skipIf(skip || !dispatchStackEnabled)(
     if (typeof fresh !== "string" || fresh === controller) {
       throw new Error(`the restart started no new session: ${String(fresh)}`);
     }
-    session.deliver(START_MESSAGE);
     const handed = await session.until("the listener's hand-over of the person's message", () =>
       listener.handovers.find((each) => each.from === controller)
     );
     expect(handed.to).toBe(fresh);
-    const answered = await answerTurnsUntil(
-      session,
-      taken,
-      "the new session to settle the copy of the person's message",
-      () => (handed.copy.settled ? handed.copy.answers : undefined)
+    const firstTurn = await session.nextTurn("the handed-over message's model request");
+    firstTurn.reply("Read the handed-over message.");
+    const answers = await session.until("the new session to settle the copy", () =>
+      handed.copy.settled ? handed.copy.answers : undefined
     );
-    expect(answered.value.at(-1)).toBe("done");
-    await answerUntilWordsReachTheModel(session, answered.next, words);
+    expect(answers).toEqual(["done"]);
+    await waitIdle(session);
+    expect(session.turns).toHaveLength(1);
+    expect(conversation(firstTurn.request).split(words)).toHaveLength(2);
   },
   COLD_PANE_GUARD_MS
 );
@@ -107,10 +103,11 @@ test.skipIf(skip || !dispatchStackEnabled)(
   "a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, and reaches the model after recovery",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
+    const refusedDeliveries = 3;
     let unavailable = true;
     let threadPath: string | undefined;
     let refusedCalls = 0;
-    const { session, live, listener, controller, taken } = await startDispatchController(
+    const { session, live, listener, controller } = await startDispatchController(
       outageDirectories,
       {
         dispatchURL: async (upstream) => {
@@ -147,17 +144,91 @@ test.skipIf(skip || !dispatchStackEnabled)(
       () => listener.held(controller)[0]
     );
     const delivery = listener.deliverUntilSettled(controller, frame, {
-      deliveries: RELAY_FAILURES_BEFORE_NOTICE + 1,
+      deliveries: refusedDeliveries + 1,
       before: (attempt) => {
-        unavailable = attempt <= RELAY_FAILURES_BEFORE_NOTICE;
+        unavailable = attempt <= refusedDeliveries;
+        expect(session.turns).toHaveLength(0);
       },
     });
-    const answered = await answerTurnsUntil(session, taken, "the request delivery to settle", () =>
+    const firstTurn = await session.nextTurn("the recovered request's model turn");
+    expect(newestMessage(firstTurn.request.body)).toContain(words);
+    firstTurn.reply("Read the recovered request.");
+    const answers = await session.until("the request delivery to settle", () =>
       delivery.settled ? delivery.answers : undefined
     );
-    expect(refusedCalls).toBeGreaterThanOrEqual(RELAY_FAILURES_BEFORE_NOTICE);
-    expect(answered.value).toEqual(["nak", "nak", "nak", "done"]);
-    await answerUntilWordsReachTheModel(session, answered.next, words);
+    expect(refusedCalls).toBeGreaterThanOrEqual(refusedDeliveries);
+    expect(answers).toEqual(["nak", "nak", "nak", "done"]);
+    await waitIdle(session);
+    expect(session.turns).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip || !dispatchStackEnabled)(
+  "a person's direct message and comment can start side turns whose replies reach Dispatch",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const { session, live, controller } = await startDispatchController(sideTurnDirectories);
+    const issue = await live.createIssue(DISPATCH_PROJECT, "A controller comment request");
+    for (const resource of ["messages", "comments"] as const) {
+      const words = `SIDE-${resource}-${randomUUID().slice(0, 8)}: please check the board.`;
+      const reply = `ACK-${randomUUID().slice(0, 8)}`;
+      const direct = resource === "messages";
+      const { id } = await live.asPerson<{ readonly id: string }>(
+        "POST",
+        direct ? `/api/v1/agents/${controller}/messages` : `/api/v1/issues/${issue.key}/comments`,
+        {
+          body: words,
+          delivery: "btw",
+          ...(direct ? {} : { mentions: [{ target: `session:${controller}` }] }),
+        }
+      );
+      const turn = await session.nextTurn(`the person's ${resource} side turn`);
+      expect(conversation(turn.request)).toContain(words);
+      turn.reply(reply);
+      await session.until("the side turn's reply to reach Dispatch", async () => {
+        const stored = await live.asPerson<unknown>("GET", `/api/v1/${resource}/${id}`);
+        return JSON.stringify(stored).includes(reply) || undefined;
+      });
+      await waitIdle(session);
+    }
+    expect(session.turns).toHaveLength(2);
+  }
+);
+
+test.skipIf(skip || !dispatchStackEnabled)(
+  "an agent using a person's Dispatch credential reaches the controller as a card",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const { session, live, controller, dispatchURL } =
+      await startDispatchController(agentSendDirectories);
+    const { token } = await live.asPerson<{ readonly token: string }>(
+      "POST",
+      "/api/v1/me/agent-tokens",
+      { name: "peer agent" }
+    );
+    const words = `PEER-MESSAGE-${randomUUID().slice(0, 8)}: please review the board.`;
+    const sent = await fetch(
+      `${dispatchURL}/api/v1/agents/${controller}/messages?session=ses-peer-agent`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ body: words, delivery: "steer" }),
+      }
+    );
+    const body: unknown = await sent.json();
+    expect(sent.status, JSON.stringify(body)).toBe(201);
+    const { id } = z.looseObject({ id: z.string() }).parse(body);
+
+    const turn = await session.nextTurn("the turn woken by the agent's Dispatch card");
+    expect(conversation(turn.request)).toContain(words);
+    turn.reply("Read the agent's message.");
+    await waitIdle(session);
+    const cards = (await session.transcriptLines()).filter(
+      (line) => line.includes('"custom_message"') && line.includes(words)
+    );
+    expect(cards).toHaveLength(1);
+    const stored = await live.asPerson<unknown>("GET", `/api/v1/messages/${id}`);
+    expect(JSON.stringify(stored)).not.toContain("The message was not sent");
+  }
 );

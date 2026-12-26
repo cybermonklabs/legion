@@ -838,6 +838,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)
 				return original, err
 			}
+			if item.Role == "" && brokerWakeCaller(r) {
+				return d.client.PublishSessionOnlyAck(ctx, item, body.IdempotencyKey != "")
+			}
 			if body.IdempotencyKey != "" {
 				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
 			}

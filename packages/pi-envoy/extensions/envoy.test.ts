@@ -91,7 +91,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
-import { matchInjectedUserTurn, noteInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
+import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import { LOOP_SLICE_MS } from "@legion/pi-shared/loop-slice";
 import type {
@@ -105,7 +105,6 @@ import {
   onEnvoyRoleRegained,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
-import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -16296,21 +16295,20 @@ describe("envoy OMP extension", () => {
       expect(sends[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
     });
 
-    test("sends a card that reaches an idle session the start-turn mark names as a follow-up that starts no turn, and leaves it an aside under another session's mark", async () => {
-      const { agent, delivered, sends } = await bootDirectSession("idle-card-start-turn", {
+    test("sends an idle terminal controller its first forwarded role card as an aside", async () => {
+      const { agent, delivered, sends } = await bootDirectSession("controller-first-role-card", {
         idle: () => true,
+        mode: "tui",
       });
-      const iface = envoyPluginInterface();
-
-      iface.startupTurn = { session: "ses_delivery", sentAt: undefined };
-      agent.push(forwardedRoleEnvelope("legion-controller", "early card", "start-turn-card"));
+      envoyPluginInterface().roleClaim.controllerProcess = true;
+      agent.push(forwardedRoleEnvelope("legion-controller", "first role card", "first-role-card"));
       await delivered(1);
-      expect(sends[0]?.options).toEqual({ deliverAs: "followUp", triggerTurn: false });
-
-      iface.startupTurn = { session: "ses_task_subagent", sentAt: undefined };
-      agent.push(forwardedRoleEnvelope("legion-controller", "other mark", "other-mark-card"));
-      await delivered(2);
-      expect(sends[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+      expect(sends).toMatchObject([
+        {
+          content: expect.stringContaining("first role card"),
+          options: { deliverAs: "aside", triggerTurn: true },
+        },
+      ]);
     });
 
     for (const [name, answer, attempts] of [
@@ -20126,84 +20124,6 @@ describe("envoy OMP extension", () => {
       expect(JSON.stringify(resumed)).not.toContain("private ");
     });
 
-    test("controller start origin replays the committed event beside terminal input and a verified Dispatch Send", async () => {
-      const branch: unknown[] = [];
-      const words = "Take the assigned review.";
-      const { agent, context, delivered, fixture } = await bootDirectSession(
-        "controller-start-origin",
-        {
-          accept: acceptOnce(words),
-          branch,
-          entries: branch,
-          mode: "tui",
-          sendUserInput: async () => ({ handled: "prompt" }),
-        }
-      );
-      await attachViewer();
-      agent.push(directDispatchEnvelope("steer", "controller-start-origin-send"));
-      await delivered(1);
-
-      const session = context.sessionManager.getSessionId();
-      noteInjectedUserTurn(session, words, NEXT_MESSAGE_ID);
-      const start = { content: words, role: "user", tag: CONTROLLER_START_TAG, timestamp: 101 };
-      await fixture.handlers.get("input")?.({ source: "extension", text: words }, context);
-      await fixture.handlers.get("message_start")?.({ message: start }, context);
-      expect(liveOriginRows()).toEqual([]);
-      const ended = fixture.handlers.get("message_end")?.(
-        { message: structuredClone(start) },
-        context
-      );
-      branch.push(journalUser("controller-start", structuredClone(start)));
-      await ended;
-      expect(matchInjectedUserTurn(session, { content: words, role: "user", timestamp: 100 })).toBe(
-        NEXT_MESSAGE_ID
-      );
-
-      const user = { content: words, role: "user", timestamp: 102 };
-      const send = { ...user, tag: DIRECT_MESSAGE_ID, timestamp: 103 };
-      for (const [id, message] of [
-        ["typed", user],
-        ["send", send],
-      ] as const) {
-        await fixture.handlers.get("message_start")?.({ message }, context);
-        branch.push(journalUser(id, structuredClone(message)));
-        await fixture.handlers.get("message_end")?.({ message }, context);
-      }
-
-      const expected = [
-        ["e:omp:controller-start", ["Legion controller:", words], null],
-        ["u102", [words], null],
-        [`u103:${DIRECT_MESSAGE_ID}`, [words], DIRECT_MESSAGE_ID],
-      ];
-      const live = liveOriginFrames();
-      const replay = await replayedFrames("inbox-controller-start-origin-live");
-      expect(originRows(live)).toEqual(expected);
-      expect(originRows(replay)).toEqual(expected);
-      const startFrame = (frames: readonly AgentStreamFrame[]) =>
-        frames.find(
-          (frame) => frame.kind === "message" && frame.message.id === "e:omp:controller-start"
-        );
-      expect(startFrame(live)).toMatchObject({
-        kind: "message",
-        message: { at: start.timestamp, streaming: false },
-      });
-      expect(startFrame(replay)).toEqual({ ...startFrame(live), publishedAt: undefined });
-
-      const handled = fixture.entries.filter(
-        (entry) => entry.customType === "envoy-dispatch-handled-attempt"
-      );
-      await fixture.handlers.get("session_shutdown")?.({}, context);
-      await bootDirectSession("controller-start-origin-resumed", {
-        branch,
-        entries: [...branch, ...handled],
-        mode: "rpc",
-      });
-      await attachViewer();
-      const resumed = await replayedFrames("inbox-controller-start-origin-resumed");
-      expect(originRows(resumed)).toEqual(expected);
-      expect(JSON.stringify([live, replay, resumed])).not.toContain(CONTROLLER_START_TAG);
-    });
-
     test("daemon origin separates native RPC from a verified Dispatch Send with identical words", async () => {
       const branch: unknown[] = [managedOriginRecord];
       const words = "Take the assigned review.";
@@ -20280,7 +20200,7 @@ describe("envoy OMP extension", () => {
         tag: DIRECT_MESSAGE_ID,
         timestamp: 11,
       };
-      const taggedStart = { ...legacyStart, tag: CONTROLLER_START_TAG, timestamp: 12 };
+      const taggedStart = { ...legacyStart, tag: "legion:controller-start", timestamp: 12 };
       const branch: unknown[] = [
         managedOriginRecord,
         journalUser("legacy-start", legacyStart),
@@ -20301,7 +20221,7 @@ describe("envoy OMP extension", () => {
       });
       await attachViewer();
       const sendRow = [`u11:${DIRECT_MESSAGE_ID}`, [legacySend.content], DIRECT_MESSAGE_ID];
-      const startRow = ["e:omp:tagged-start", ["Legion controller:", taggedStart.content], null];
+      const startRow = [`u12:${taggedStart.tag}`, [taggedStart.content], null];
       const terminalRows = [
         ["u9", [legacyStart.content], null],
         ["u10", [older.content], null],
@@ -20373,7 +20293,7 @@ describe("envoy OMP extension", () => {
         ["e:omp:legacy-start", ["Legion daemon:", legacyStart.content], null],
         ["e:omp:legacy-turn", ["Legion daemon:", older.content], null],
         sendRow,
-        startRow,
+        ["e:omp:tagged-start", ["Legion daemon:", taggedStart.content], null],
         typedRow,
         skillRow,
       ]);

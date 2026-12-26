@@ -5,12 +5,10 @@ import * as path from "node:path";
 import { controllerToken, LISTENER_CALL_ATTEMPTS, ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
-import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   deleteRelayCapturingStreams,
   newestMessage,
   ompNatsGuard,
-  ownMessages,
   type RelayConnection,
   relayFirstAnswers,
   sendRelayFrame,
@@ -38,12 +36,10 @@ import {
   newHold,
   PROJECT,
   START_COMMAND,
-  START_MESSAGE,
-  START_MESSAGE_JSON,
   settledOn,
+  submit,
   ToolListSchema,
   WAKE_ONE,
-  WAKE_TEXT,
 } from "../test/controller-start-omp-support";
 
 const { skip, setup, onActions } = ompNatsGuard();
@@ -330,36 +326,6 @@ jetStream.test(
 );
 
 test.skipIf(skip)(
-  "the start message starts the first turn, once",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const session = await startController();
-    const start = await session.nextTurn("the start turn's model request");
-    const prompt = ownMessages(start.request.body).find((message) =>
-      JSON.stringify(message).includes(START_MESSAGE_JSON)
-    );
-    expect(prompt).toMatchObject({ role: "user" });
-    expect(conversation(start.request)).not.toContain(CONTROLLER_START_TAG);
-    expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).toContain("ask");
-    start.reply("Start procedure done.");
-    await settledOn(session, "Start procedure done.");
-
-    for (const turn of session.turns) {
-      expect(JSON.stringify(turn.request.body)).not.toContain(START_COMMAND);
-    }
-    await session.transcriptWhole();
-    const lines = await session.transcriptLines();
-    expect(lines.filter((line) => line.includes(START_COMMAND))).toEqual([]);
-    const entries = (await session.messages()).filter(({ message }) => message.role === "user");
-    expect(entries[0]?.message.tag).toBe(CONTROLLER_START_TAG);
-    const userMessages = entries.map((entry) => JSON.stringify(entry));
-    expect(userMessages[0]).toContain(START_MESSAGE_JSON);
-    expect(userMessages.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
-  },
-  COLD_PANE_GUARD_MS
-);
-
-test.skipIf(skip)(
   "the operator sees a claim refusal",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
@@ -372,17 +338,13 @@ test.skipIf(skip)(
       "invalid controller capability",
       "/legion-claim-controller"
     );
-    await span(
-      3_000,
-      "a start message the refused claim does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
-    );
+    await span(3_000, "observe the refused claim without sending any input");
     expect(session.turns).toHaveLength(0);
     const typed = `TYPED-${randomUUID().slice(0, 8)}`;
     session.terminal.write(typed);
     await session.shows("the typed text in the composer", typed);
     session.terminal.write("\r");
     const first = await session.nextTurn("the first model request after the refusal");
-    expect(conversation(first.request)).not.toContain(START_MESSAGE_JSON);
     expect(newestMessage(first.request.body)).toContain(typed);
     first.reply("Typed message answered.");
     await session.until("the typed text's turn to settle", async () => {
@@ -412,15 +374,18 @@ async function firstBusyWait(session: ControllerSession): Promise<number> {
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
+  "the terminal shows a claim that exhausts its retries, and the operator can claim again",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    let landed = false;
+    let busy = true;
+    const landed = Promise.withResolvers<void>();
+    let didLand = false;
     const session = await startController(
       {
-        roleSetBusy: () => true,
+        roleSetBusy: () => busy,
         onRoleClaim: () => {
-          landed = true;
+          didLand = true;
+          landed.resolve();
         },
       },
       CONTROLLER_ARGS,
@@ -432,9 +397,14 @@ test.skipIf(skip)(
       "the controller claim failed",
       "/legion-claim-controller"
     );
-    expect(landed).toBe(false);
-  },
-  COLD_PANE_GUARD_MS
+    expect(didLand).toBe(false);
+    expect(session.turns).toHaveLength(0);
+
+    busy = false;
+    await submit(session, START_COMMAND);
+    await settled("the role claim after /legion-controller-start is retried", landed.promise);
+    expect(session.turns).toHaveLength(0);
+  }
 );
 
 // If this test fails because it is brittle, delete it.
@@ -474,6 +444,7 @@ test.skipIf(skip)(
     );
     let registrations = 0;
     const session = await startController({
+      waitForInputReady: true,
       register: () => {
         registrations += 1;
         return registrations === 1
@@ -481,9 +452,12 @@ test.skipIf(skip)(
           : Response.json({ error: "capability revoked" }, { status: 403 });
       },
     });
-    const start = await session.nextTurn("the start turn's model request");
-    start.reply("Start procedure done.");
-    await settledOn(session, "Start procedure done.");
+    const baseline = `FIRST-${randomUUID().slice(0, 8)}`;
+    await submit(session, baseline);
+    const initial = await session.nextTurn("the operator's first model request");
+    expect(newestMessage(initial.request.body)).toContain(baseline);
+    initial.reply("First input answered.");
+    await settledOn(session, "First input answered.");
 
     session.terminal.write("/new");
     await session.shows("/new in the composer", "/new");
@@ -501,7 +475,7 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
-  "the operator sees the hand-over notice after a /new during the start claim",
+  "a /new during the start claim claims the new session and nothing for the old one",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const fixture: unknown = JSON.parse(
@@ -515,6 +489,7 @@ test.skipIf(skip)(
     );
     const registrations: Record<string, unknown>[] = [];
     const held = Promise.withResolvers<void>();
+    const claims: unknown[] = [];
     let firstSession: string | undefined;
     let newSession: string | undefined;
     const session = await startController({
@@ -526,7 +501,12 @@ test.skipIf(skip)(
       onListener: (sid) => {
         if (firstSession !== undefined && sid !== "" && sid !== firstSession) newSession ??= sid;
       },
+      listener: (url, body) => {
+        if (url.pathname === "/v1/roles/set") claims.push(body.session_id);
+        return undefined;
+      },
     });
+    cleanup.push(async () => held.resolve());
     const first = await session.until("the start claim's registration", () => registrations[0]);
     firstSession = String(first.sessionId);
 
@@ -535,41 +515,37 @@ test.skipIf(skip)(
     session.terminal.write("\r");
     const switched = await session.until("the new session's listener request", () => newSession);
     held.resolve();
-    await session.shows(
-      "the hand-over notice on screen after the /new's reset",
-      "New session started",
-      "the session changed while the controller claim ran"
-    );
+    await session.shows("the /new's reset on screen", "New session started");
 
-    const start = await session.nextTurn("the start turn's model request");
     const reclaimed = await session.until("the re-claim's registration", () => registrations[1]);
     expect(reclaimed.sessionId).toBe(switched);
-    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
-    start.reply("Start procedure done.");
-    await session.shows("the start turn's reply", "Start procedure done.");
-
-    const [replacedUsers, newUsers] = await session.until(
-      "the new session's transcript to hold the start message",
-      async () => {
-        const users = await Promise.all(
-          [first.ompSessionFile, reclaimed.ompSessionFile].map(async (file) =>
-            completeLines(await readFile(String(file), "utf8")).flatMap((line) => {
-              const entry = MessageEntrySchema.safeParse(JSON.parse(line));
-              return entry.success && entry.data.message.role === "user"
-                ? [JSON.stringify(entry.data)]
-                : [];
-            })
-          )
-        );
-        return (users[1]?.length ?? 0) > 0 ? users : undefined;
-      }
+    await session.until("the new session's role claim", () =>
+      claims.includes(switched) ? true : undefined
     );
-    expect(newUsers?.[0]).toContain(START_MESSAGE_JSON);
-    expect(newUsers?.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
+    expect(claims).toEqual([switched]);
+    expect(session.turns).toHaveLength(0);
+
+    const typed = `NEW-INPUT-${randomUUID().slice(0, 8)}`;
+    await submit(session, typed);
+    const firstTurn = await session.nextTurn("the new session's first model request");
+    expect(newestMessage(firstTurn.request.body)).toContain(typed);
+    firstTurn.reply("New input answered.");
+    await session.shows("the new session's reply", "New input answered.");
+    const [replacedUsers, newUsers] = await Promise.all(
+      [first.ompSessionFile, reclaimed.ompSessionFile].map(async (file) =>
+        completeLines(await readFile(String(file), "utf8")).flatMap((line) => {
+          const entry = MessageEntrySchema.safeParse(JSON.parse(line));
+          return entry.success && entry.data.message.role === "user"
+            ? [JSON.stringify(entry.data)]
+            : [];
+        })
+      )
+    );
     expect(replacedUsers).toEqual([]);
+    expect(newUsers).toHaveLength(1);
+    expect(newUsers?.[0]).toContain(typed);
     expect(session.turns).toHaveLength(1);
-  },
-  COLD_PANE_GUARD_MS
+  }
 );
 
 test.skipIf(skip)(
@@ -587,6 +563,7 @@ test.skipIf(skip)(
     );
     let registrations = 0;
     const session = await startController({
+      waitForInputReady: true,
       register: () => {
         registrations += 1;
         return registrations === 1
@@ -595,8 +572,11 @@ test.skipIf(skip)(
       },
       keybindings: "app.session.new: alt+n\n",
     });
-    const start = await session.nextTurn("the start turn's model request");
-    start.replyBlocks([
+    const input = `FIRST-${randomUUID().slice(0, 8)}`;
+    await submit(session, input);
+    const first = await session.nextTurn("the operator's model request");
+    expect(newestMessage(first.request.body)).toContain(input);
+    first.replyBlocks([
       {
         type: "tool_use",
         name: "task",
@@ -608,20 +588,20 @@ test.skipIf(skip)(
       },
     ]);
     for (;;) {
-      const turn = await session.nextTurn("the start turn's request after the task call");
-      if (JSON.stringify(turn.request.body.messages ?? []).includes(START_MESSAGE_JSON)) {
-        turn.reply("Start procedure done.");
+      const turn = await session.nextTurn("the operator turn's request after the task call");
+      if (conversation(turn.request).includes(input)) {
+        turn.reply("The task is running.");
         break;
       }
     }
-    await session.shows("the start turn's reply", "Start procedure done.");
+    await session.shows("the operator turn's reply", "The task is running.");
     await session.until("the subagent's own first model request", () =>
       session.turns.some((turn) => {
         const messages = JSON.stringify(turn.request.body.messages ?? []);
         const system = JSON.stringify(turn.request.body.system ?? null);
         return (
           messages.includes("Reply with done.") &&
-          !messages.includes(START_MESSAGE_JSON) &&
+          !messages.includes(input) &&
           !system.includes("Label the delegated work")
         );
       })
@@ -661,68 +641,32 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
-  "a peer card and a legacy daemon notice that arrive while the start turn runs each reach the operator after the start prompt",
+  "the daemon-launched controller reports ready and stays idle until input",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const noticeRegistration = newHold();
-    const inbound = await controllerInbound(setup().nats);
-    let sid: string | undefined;
-    const session = await startController({
-      onRoleClaim: (claimed) => {
-        sid = claimed;
-      },
-      onNoticeInterest: () => noticeRegistration.wait(),
-      fault: inbound.fault,
-    });
-    cleanup.push(async () => noticeRegistration.release());
-    await session.until("the registration after the controller topic's subscription", () =>
-      noticeRegistration.reached() ? true : undefined
-    );
-    const claimed = await session.until("the controller role's claim", () => sid);
-    const start = await session.nextTurn("the start turn's model request");
-    const { card, taken } = inbound.card(claimed, "claim");
-    await taken;
-    const notice = inbound.notice(claimed);
-    await inbound.repeat(claimed, card);
-    expect(session.turns).toHaveLength(1);
-    const first = conversation(start.request);
-    expect(first).toContain(START_MESSAGE_JSON);
-    expect(first).not.toContain(card.summary);
-    expect(first).not.toContain(notice);
-    noticeRegistration.release();
-    let reply = "Start procedure done.";
-    start.reply(reply);
+    const ready = newHold();
+    const session = await startDaemonController({ ready });
+    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+    expect(session.turns).toHaveLength(0);
+    ready.release();
+    await span(3_000, "observe the ready controller without sending any input");
+    expect((await session.state()).isSettled).toBe(true);
+    expect(session.turns).toHaveLength(0);
 
-    const reached = (): boolean =>
-      session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
-      session.turns.some(({ request }) => conversation(request).includes(notice));
-    for (let answered = 1; ; answered += 1) {
-      const next = await session.until(
-        "the next model request, or the session settled with the card and the notice read",
-        async () => {
-          if (session.turns.length > answered) return "request";
-          return reached() && (await isSettledOn(session, reply)) ? "settled" : undefined;
-        }
-      );
-      if (next === "settled") break;
-      reply = `Reply ${answered + 1}.`;
-      (await session.nextTurn(`model request ${answered + 1}`)).reply(reply);
-    }
-    for (const { request } of session.turns.slice(1)) {
-      const held = conversation(request);
-      const startAt = held.indexOf(START_MESSAGE_JSON);
-      expect(startAt).toBeGreaterThanOrEqual(0);
-      for (const text of [card.summary, notice]) {
-        if (held.includes(text)) expect(held.indexOf(text)).toBeGreaterThan(startAt);
-      }
-    }
-    expect(reached()).toBe(true);
-  },
-  COLD_PANE_GUARD_MS
+    const input = `OPERATOR-${randomUUID().slice(0, 8)}`;
+    session.deliver(input);
+    const first = await session.nextTurn("the operator's first RPC input");
+    expect(newestMessage(first.request.body)).toContain(input);
+    first.reply("Operator input answered.");
+    await session.until("the operator's turn to settle", async () =>
+      (await session.state()).isSettled ? true : undefined
+    );
+    expect(session.turns).toHaveLength(1);
+  }
 );
 
 test.skipIf(skip)(
-  "the daemon-launched controller's start prompt is its first turn, and a startup card's wake runs after it",
+  "a startup card starts the daemon-launched controller's first turn once ready is released",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const ready = newHold();
@@ -736,37 +680,31 @@ test.skipIf(skip)(
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
     const claimed = await session.until("the controller role's claim", () => sid);
     const inbound = await controllerInbound(setup().nats);
-    const { card, taken } = inbound.card(claimed, "daemon-startup");
-    await taken;
-    await inbound.repeat(claimed, card);
+    const card = inbound.storeCard(claimed, "daemon-startup");
+    await card.deliver(claimed);
+    await card.deliver(claimed, 2);
+    expect((await session.state()).isStreaming).toBe(false);
     expect(session.turns).toHaveLength(0);
     ready.release();
 
-    await session.state();
-    expect((await session.state()).isStreaming).toBe(false);
-    expect(session.turns).toHaveLength(0);
-    session.deliver(START_MESSAGE);
-
-    const start = await session.nextTurn("the first model request");
-    expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).not.toContain(
+    const wake = await session.nextTurn("the startup card's first model request");
+    expect(ToolListSchema.parse(wake.request.body).tools.map(({ name }) => name)).not.toContain(
       "ask"
     );
-    const first = conversation(start.request);
-    expect(first).toContain(START_MESSAGE_JSON);
-    expect(first).not.toMatch(WAKE_TEXT);
-    expect(first.indexOf(card.summary)).toBeGreaterThanOrEqual(0);
-    expect(first.indexOf(card.summary)).toBeLessThan(first.indexOf(START_MESSAGE_JSON));
-    start.reply("Start procedure done.");
-
-    const wake = await session.nextTurn("the startup wake's model request");
-    expect(conversation(wake.request)).toContain(WAKE_ONE);
+    const first = conversation(wake.request);
+    const cardAt = first.indexOf(card.summary);
+    expect(cardAt).toBeGreaterThanOrEqual(0);
+    expect(first.indexOf(WAKE_ONE)).toBeGreaterThan(cardAt);
     wake.reply("Read the startup card.");
     await session.until("the session to settle", async () =>
       (await session.state()).isSettled ? true : undefined
     );
-    expect(session.turns).toHaveLength(2);
-  },
-  COLD_PANE_GUARD_MS
+    expect(session.turns).toHaveLength(1);
+    const delivered = (await session.transcriptLines()).filter(
+      (line) => line.includes('"custom_message"') && line.includes(card.summary)
+    );
+    expect(delivered).toHaveLength(1);
+  }
 );
 
 const STUCK_TURN_GUARD_MS = 25_000;
@@ -782,8 +720,10 @@ test.skipIf(skip)(
     restartRowGuard(STUCK_TURN_GUARD_MS);
     ready.release();
     await session.state();
-    session.deliver(START_MESSAGE);
+    const input = `OPERATOR-${randomUUID().slice(0, 8)}`;
+    session.deliver(input);
     const first = await session.nextTurn("the controller's first model request");
+    expect(newestMessage(first.request.body)).toContain(input);
     first.replyBlocks([{ type: "tool_use", name: "stuck_controller_tool", input: {} }]);
 
     const next = await session.nextTurn("a model request after the stuck call deadline");

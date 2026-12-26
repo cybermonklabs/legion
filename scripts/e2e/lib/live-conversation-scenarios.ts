@@ -4,7 +4,6 @@ import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { decode } from "@toon-format/toon";
 import { PICTURE_PLACEHOLDER } from "../../../packages/contracts/src/dispatch-text-rules";
 import { legacyDispatchIssueSubject } from "../../../packages/contracts/src/subject";
-import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import {
   type Check,
@@ -464,6 +463,22 @@ export async function deliverEnvoy(
   );
   await waitIdle(runtime, signal);
   return text(event_id);
+}
+
+function piDirectCard(operation: string, marker: string): Check {
+  return {
+    ...words(
+      "visible Envoy card",
+      operation,
+      "user",
+      marker,
+      (row) => custom("envoy-message")(row) && row.display === true && includes(row, marker)
+    ),
+    source: envoySource,
+    id: (row) => `c${Date.parse(text(row.timestamp))}:${text(fields(row.details).envoyCard)}`,
+    piCard: true,
+    eventBody: (row) => envoyBody(row.content),
+  };
 }
 
 export function holdsCard(row: TranscriptRow, eventId: string): boolean {
@@ -1056,22 +1071,7 @@ export async function scenarios(
       reasoning: true,
     },
     ...tools(piBg, "pi", piBgCommand),
-    {
-      ...words(
-        "visible Envoy card",
-        "Envoy direct send to Pi",
-        "user",
-        "CONVERSATION-PI-ENVOY",
-        (row) =>
-          custom("envoy-message")(row) &&
-          row.display === true &&
-          includes(row, "CONVERSATION-PI-ENVOY")
-      ),
-      source: envoySource,
-      id: (row) => `c${Date.parse(text(row.timestamp))}:${text(fields(row.details).envoyCard)}`,
-      piCard: true,
-      eventBody: (row) => envoyBody(row.content),
-    },
+    piDirectCard("Envoy direct send to Pi", "CONVERSATION-PI-ENVOY"),
     {
       ...words("reply before background result", piBg, "assistant", piBgStarted),
       exactPart: piBgStarted,
@@ -1628,8 +1628,8 @@ export async function scenarios(
   const daemonInput = "Reply CONVERSATION-PI-DAEMON-ACK only. Do not call tools.";
   const managedSendOperation = "Dispatch Send to managed Pi";
   const managedSendMarker = "CONVERSATION-PI-MANAGED-SEND";
-  const controllerOperation = "Pi tagged controller start";
-  const controllerInput = "Reply CONVERSATION-PI-CONTROLLER-ACK only. Do not call tools.";
+  const managedCardOperation = "Envoy direct send to managed Pi";
+  const managedCardMarker = "CONVERSATION-PI-MANAGED-ENVOY";
   await attempt(daemonOperation, async () => {
     await piPrompt("/conversation-claim");
     await seen(
@@ -1642,8 +1642,12 @@ export async function scenarios(
     await piPrompt(daemonInput);
   });
   await attempt(managedSendOperation, () => send(managedSendMarker));
-  await attempt(controllerOperation, async () => {
-    await piPrompt(`/conversation-controller-start ${controllerInput}`);
+  await attempt(managedCardOperation, async () => {
+    await deliverEnvoy(rig, rig.pi, managedCardMarker, seen, signal);
+    await seen(
+      "the answer to the managed session's card",
+      textFrom("assistant", `${managedCardMarker}-ACK`)
+    );
     await idle(rig.pi);
   });
   await check([
@@ -1656,14 +1660,7 @@ export async function scenarios(
       (row) => fields(row.message).tag === undefined
     ),
     dispatchSend(managedSendOperation, managedSendMarker),
-    promptEvent(
-      "controller start",
-      controllerOperation,
-      "Legion controller",
-      controllerInput,
-      "pi",
-      (row) => fields(row.message).tag === CONTROLLER_START_TAG
-    ),
+    piDirectCard(managedCardOperation, managedCardMarker),
   ]);
 
   runtime = await legacySession(rig.pi);

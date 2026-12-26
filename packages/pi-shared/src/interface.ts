@@ -14,7 +14,6 @@ export interface EnvoyPluginInterface {
   readonly roleClaim: LegionRoleClaimBridge;
   readonly injectedUserTurns: Map<string, SessionUserTurns>;
   readonly bootstrappedSession: { file: string | undefined };
-  startupTurn: { readonly session: string; readonly sentAt: number | undefined } | undefined;
 }
 
 type EnvoyPluginInterfaceReading =
@@ -50,7 +49,6 @@ export function envoyPluginInterface(): EnvoyPluginInterface {
     },
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },
-    startupTurn: undefined,
   };
   store[ENVOY_PLUGIN_INTERFACE_KEY] = created;
   return created;

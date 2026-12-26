@@ -2900,7 +2900,7 @@ func (m *Machine) abandonedSession(why string) AbandonedSession {
 func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		m.lostCause = ""
-		if e := m.claim.EndedWork; e.Tells() {
+		if e := m.claim.EndedWork; m.claim.Role != claim.RoleController && e.Tells() {
 			m.log.Info("supervise: the claim abandons its session, so the record of what the old session's process ended is not told to the fresh agent; the abandoned session's sentence says that work is gone",
 				"session", m.claim.Session, "cause", e.Cause, "ended", e.Generation)
 		}

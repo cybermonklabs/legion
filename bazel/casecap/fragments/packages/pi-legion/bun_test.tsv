@@ -1,9 +1,8 @@
 ["TestRigLaunch"]	300
 ["TestRigPlanCheck"]	300
 ["TestRigWorld"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once"]	300
+["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","RPC abort interrupts the first card's turn and a fresh Envoy card still reaches the model"]	300
+["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a Slack mention is read once after registration returns, and the mention lane closes when the role ends"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start claim never answers"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start command never runs"]	300
 ["packages/pi-legion/scripts/skill-scenarios/case-world.test.ts","a carried issue's spec must have the captured artifact it points at"]	300
