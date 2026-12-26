@@ -85,7 +85,6 @@ func (s *Postgres) PutDispatchIssues(ctx context.Context, tx pgx.Tx, readings []
 	}
 	return tx.SendBatch(ctx, batch).Close()
 }
-
 func dispatchIssueArgs(reading DispatchReading) ([]any, error) {
 	if !reading.Status.Carried && !reading.Parent.Carried && !reading.Blockers.Carried &&
 		!reading.Labels.Carried && !reading.Rank.Carried {
@@ -223,7 +222,7 @@ func (s *Postgres) DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []
 
 func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error) {
 	var holder string
-	err := tx.QueryRow(ctx, `select claimed_by from dispatch_claims where key = $1`, key).Scan(&holder)
+	err := tx.QueryRow(ctx, `select claimed_by from dispatch_mirror_rows(array[$1::text])`, key).Scan(&holder)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -234,9 +233,9 @@ func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (st
 }
 
 const dispatchIssueColumns = `select i.key, i.project, i.status, i.blockers, i.dispatch_seq,
-	coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank`
+	i.claimed_by, i.claim_seq, coalesce(i.parent, ''), i.labels, i.rank`
 
-const dispatchIssueFrom = ` from dispatch_issues i left join dispatch_claims c on c.key = i.key`
+const dispatchIssueFrom = ` from dispatch_mirror_rows(array(%s)) i`
 
 const dispatchIssueWithoutMerges = dispatchIssueColumns + `, null::jsonb, null::timestamptz, null::jsonb, 0::bigint` + dispatchIssueFrom
 
@@ -250,7 +249,10 @@ const dispatchIssueWithMerges = dispatchIssueColumns + `, m.evidence, m.read_at,
 		and (r.project is distinct from $2 or m.evidence->>'localGeneration' = r.generation::text)`
 
 func (s *Postgres) DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error) {
-	mirrored, err := queryDispatchIssues(ctx, tx, dispatchIssueWithoutMerges+` where i.project = $1 order by i.key`, project)
+	const keys = `select key from dispatch_issues where project = $1
+		union select key from published_dispatch_recovery_rows where project = $1`
+	query := fmt.Sprintf(dispatchIssueWithoutMerges, keys) + ` where i.project = $1 order by i.key`
+	mirrored, err := queryDispatchIssues(ctx, tx, query, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the Dispatch mirror of %s: %w", project, err)
 	}
@@ -261,16 +263,19 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	const selection = ` where i.key = any(array(
-		select unnest($1::text[])
-		union select unnest(judged.blockers) from dispatch_issues judged where judged.key = any($1)))
-		order by i.key`
-	mirrored, err := s.queryDispatchIssues(ctx, tx, keys, dispatchIssueWithoutMerges+selection, dispatchIssueWithMerges+selection)
+	const keysWithBlockers = `select unnest($1::text[])
+		union select unnest(judged.blockers) from dispatch_mirror_rows($1) judged`
+	const selection = ` where i.project is not null order by i.key`
+	mirrored, err := s.queryDispatchIssues(ctx, tx, keys, fmt.Sprintf(dispatchIssueWithoutMerges, keysWithBlockers)+selection,
+		fmt.Sprintf(dispatchIssueWithMerges, keysWithBlockers)+selection)
 	if err != nil {
 		return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
 	}
 	return mirrored, nil
 }
+
+const dispatchKeysUnderParents = `select key from dispatch_issues where parent = any($1::text[])
+	union select key from published_dispatch_recovery_rows where parent = any($1::text[])`
 
 func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error) {
 	children := make(map[string][]DispatchIssueRow, len(parents))
@@ -278,7 +283,8 @@ func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []st
 		return children, nil
 	}
 	const selection = ` where i.parent = any($1) order by i.key`
-	mirrored, err := s.queryDispatchIssues(ctx, tx, parents, dispatchIssueWithoutMerges+selection, dispatchIssueWithMerges+selection)
+	mirrored, err := s.queryDispatchIssues(ctx, tx, parents, fmt.Sprintf(dispatchIssueWithoutMerges, dispatchKeysUnderParents)+selection,
+		fmt.Sprintf(dispatchIssueWithMerges, dispatchKeysUnderParents)+selection)
 	if err != nil {
 		return nil, fmt.Errorf("read the Dispatch children of %v: %w", parents, err)
 	}
@@ -288,9 +294,16 @@ func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []st
 	return children, nil
 }
 
+const hasDispatchChildrenSQL = `select exists (
+	select 1 from (
+		select key from dispatch_issues where parent = $1
+		union all select key from published_dispatch_recovery_rows where parent = $1
+	) candidates cross join lateral dispatch_mirror_rows(array[candidates.key]) i
+	where i.parent = $1)`
+
 func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error) {
 	var has bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from dispatch_issues where parent = $1)`, parent).Scan(&has); err != nil {
+	if err := tx.QueryRow(ctx, hasDispatchChildrenSQL, parent).Scan(&has); err != nil {
 		return false, fmt.Errorf("read whether %s has a Dispatch child: %w", parent, err)
 	}
 	return has, nil

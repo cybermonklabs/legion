@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -457,6 +459,22 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 }
 
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
+	return w.reconcileListingWithOptions(ctx, issues, keep, listingOptions{boot: boot, watch: watch})
+}
+
+type listingOptions struct {
+	boot, repositoryRecovery bool
+	watch                    *listingWatch
+}
+
+func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, options listingOptions) ([]string, map[string]listedWriteOwed, error) {
+	boot, watch := options.boot, options.watch
+	ctx := parent
+	if options.repositoryRecovery {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, w.callBounds().attempt)
+		defer cancel()
+	}
 	held, err := w.catchUpListedOwnWrites(ctx, issues)
 	if err != nil {
 		return nil, nil, err
@@ -531,6 +549,16 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		}
 		listed = append(listed, fact)
 	}
+	var recoveryGeneration int64
+	if options.repositoryRecovery {
+		recoveryGeneration, err = w.stageRecoveryListing(parent, scope)
+		if err != nil {
+			return nil, nil, err
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, w.callBounds().attempt)
+		defer cancel()
+	}
 	target, err := w.consumers.DispatchTarget(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read notification stream target: %w", err)
@@ -544,6 +572,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if boot {
+			if err := w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject); err != nil {
+				return err
+			}
 			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)
 			if err != nil {
 				return err
@@ -565,7 +596,11 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				})
 			}
 		}
-		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
+		if options.repositoryRecovery {
+			if err := w.records.PublishDispatchRecovery(ctx, tx, recoveryGeneration); err != nil {
+				return err
+			}
+		} else if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
 			return err
 		}
 		if boot {
@@ -604,7 +639,68 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}); err != nil {
 		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}
+	if boot || options.repositoryRecovery {
+		if err := w.reclaimRecoveryListings(parent); err != nil {
+			w.log.Warn("workflow: the daemon could not reclaim a Dispatch recovery generation", "error", err)
+		}
+	}
 	return refused, leftOut, nil
+}
+
+const recoveryMirrorBatchSize = 1024
+
+func (w *workflowRuntime) stageRecoveryListing(ctx context.Context, summaries []dispatch.IssueSummary) (int64, error) {
+	if err := w.reclaimRecoveryListings(ctx); err != nil {
+		return 0, err
+	}
+	keys := make([]string, len(summaries))
+	for i, summary := range summaries {
+		keys[i] = summary.Key
+	}
+	slices.Sort(keys)
+	digest := sha256.New()
+	if err := json.NewEncoder(digest).Encode(slices.Compact(keys)); err != nil {
+		return 0, fmt.Errorf("encode the scope of repository recovery: %w", err)
+	}
+	listing := fmt.Sprintf("%x", digest.Sum(nil))
+	var generation int64
+	if err := w.recoveryMirrorTransaction(ctx, "prepare a Dispatch recovery generation", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		generation, err = w.records.BeginDispatchRecovery(ctx, tx, w.dispatchProject, listing)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	for batch := range slices.Chunk(summaries, recoveryMirrorBatchSize) {
+		if err := w.recoveryMirrorTransaction(ctx, "stage a Dispatch recovery batch", func(ctx context.Context, tx pgx.Tx) error {
+			return blockers.StageRecovery(ctx, tx, w.records, generation, w.dispatchProject, batch)
+		}); err != nil {
+			return 0, fmt.Errorf("stage the Dispatch recovery batch beginning at %s: %w", batch[0].Key, err)
+		}
+	}
+	return generation, nil
+}
+
+func (w *workflowRuntime) reclaimRecoveryListings(ctx context.Context) error {
+	for {
+		var reclaimed bool
+		if err := w.recoveryMirrorTransaction(ctx, "reclaim a Dispatch recovery batch", func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			reclaimed, err = w.records.ReclaimDispatchRecovery(ctx, tx, w.dispatchProject, recoveryMirrorBatchSize)
+			return err
+		}); err != nil {
+			return err
+		}
+		if !reclaimed {
+			return nil
+		}
+	}
+}
+
+func (w *workflowRuntime) recoveryMirrorTransaction(ctx context.Context, what string, write func(context.Context, pgx.Tx) error) error {
+	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
+	return store.TransactScoped(attempt, w.pool, what, treelock.Exclusive(), write)
 }
 
 type listingWatch struct {

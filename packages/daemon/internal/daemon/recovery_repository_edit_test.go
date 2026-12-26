@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -20,17 +23,208 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestTheNextBootReclaimsAnAbandonedDispatchRecovery(t *testing.T) {
+	t.Parallel()
+	const hidden = "CAPTURE-101"
+	pool := isolatedOutboxPool(t)
+	before := copyRuntime(t, pool, &copyBoard{}, 1)
+	generation, err := before.stageRecoveryListing(t.Context(), []dispatch.IssueSummary{{Key: hidden, Status: "done", LastSeq: 7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var staged int
+	if err := pool.QueryRow(t.Context(), `select count(*) from dispatch_recovery_rows where generation = $1 and key = $2`,
+		generation, hidden).Scan(&staged); err != nil || staged != 1 {
+		t.Fatalf("the first process left %d staged observations (%v), want one", staged, err)
+	}
+	next := copyRuntime(t, pool, &copyBoard{listing: []map[string]any{
+		boardSummary(hidden, "backlog", 8, nil, "A"),
+	}}, 1)
+	next.consumers = bootClaimConsumers(t, pool)
+	if err := next.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(t.Context(), `select count(*) from dispatch_recovery_generations where id = $1`,
+		generation).Scan(&staged); err != nil || staged != 0 {
+		t.Fatalf("the next boot left %d abandoned generations (%v), want none", staged, err)
+	}
+	if got := copied(t, pool, hidden); got.status != "backlog" || got.statusSeq != 8 {
+		t.Errorf("the next boot recorded %q at %d, want its own listing's backlog at 8", got.status, got.statusSeq)
+	}
+}
+
+func TestAControllerTickCannotStartARootFromAnIncompleteRecoveryMirror(t *testing.T) {
+	t.Parallel()
+	const root, first, second = "CAPTURE-100", "CAPTURE-101", "CAPTURE-102"
+	pool := isolatedOutboxPool(t)
+	w := copyRuntime(t, pool, &copyBoard{}, 1)
+	w.consumers = bootClaimConsumers(t, pool)
+	seedWaitingRoot(t, pool, root, "A")
+	seedTickMirror(t, pool, root, "todo", 1, first, second)
+	seedTickMirror(t, pool, first, "backlog", 1)
+	seedTickMirror(t, pool, second, "done", 1)
+	applyCopyFact(t, w, "controller", "before-recovery", intake.ControllerTick{})
+	if got := tickSlotted(t, pool); len(got) != 0 {
+		t.Fatalf("the original mirror admitted %v, want the root blocked", got)
+	}
+
+	listing := []dispatch.IssueSummary{{Key: first, Status: "done", LastSeq: 3}}
+	for n := range 1023 {
+		listing = append(listing, dispatch.IssueSummary{Key: fmt.Sprintf("CAPTURE-7%04d", n), Status: "done", LastSeq: 1})
+	}
+	listing = append(listing, dispatch.IssueSummary{Key: second, Status: "backlog", LastSeq: 2})
+	sawTick := false
+	w.records = &recoveryThenTick{Store: w.records, first: first, tick: func() {
+		sawTick = true
+		applyCopyFact(t, w, "controller", "between-recovery-batches", intake.ControllerTick{})
+		if got := tickSlotted(t, pool); len(got) != 0 {
+			t.Errorf("the ordinary admission tick started %v from a partially published recovery listing", got)
+		}
+		if started := rowCount(t, w, `select count(*) from outbox where issue = 'CAPTURE-100' and kind = 'supervise'
+			and payload->>'op' = 'start' and payload->>'role' = 'architect'`); started != 0 {
+			t.Errorf("the ordinary admission tick queued %d starts for the blocked root's architect", started)
+		}
+	}}
+	if _, _, err := w.reconcileListingWithOptions(t.Context(), listing, nil, listingOptions{repositoryRecovery: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !sawTick {
+		t.Fatal("the control did not run an admission tick after the first recovery batch")
+	}
+	if got := tickSlotted(t, pool); len(got) != 0 {
+		t.Errorf("the complete listing still blocks %s, but it retained slot(s) %v", root, got)
+	}
+}
+
+type recoveryThenTick struct {
+	record.Store
+	first string
+	tick  func()
+}
+
+func (m *recoveryThenTick) StageDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64, observations []record.DispatchReading) error {
+	err := m.Store.StageDispatchRecovery(ctx, tx, generation, observations)
+	if err == nil && len(observations) > 0 && observations[0].Key == m.first {
+		pg.OnCommit(ctx, m.tick)
+	}
+	return err
+}
+
+func TestARecoveryResumesAfterItsLaterMirrorTransactionTimesOut(t *testing.T) {
+	t.Parallel()
+	w, client, _, _, _ := bootingRepositoryRig(t, &installations{})
+	var logs testlog.Buffer
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
+	w.recovering = map[string]bool{"acme/widgets": true, "zeta/tools": true}
+	var want []string
+	for n := range 1026 {
+		key := fmt.Sprintf("LEGION-85%04d", n)
+		want = append(want, key)
+		seq := int64(1)
+		if n == 0 {
+			seq = 2
+		}
+		client.show(issue(key, "zeta/tools", "done", true, "", seq))
+	}
+	const eligible = "LEGION-86000"
+	client.show(issue(eligible, "acme/widgets", "todo", true, "", 1))
+	ctx := t.Context()
+	if _, err := w.pool.Exec(ctx, `
+		create table recovery_timeout_control (running boolean not null);
+		insert into recovery_timeout_control values (true);
+		create function interrupt_later_recovery_mirror() returns trigger language plpgsql as $$
+		begin
+			if new.key = 'LEGION-851025' and (select running from recovery_timeout_control) then
+				raise exception 'planted recovery statement timeout' using errcode = '57014';
+			end if;
+			if new.key like 'LEGION-85%' and exists (
+				select 1 from dispatch_recovery_rows where generation = new.generation and key = new.key and seq >= new.seq
+			) then
+				raise exception 'recovery tried to write a committed observation again: %', new.key;
+			end if;
+			return new;
+		end
+		$$;
+		create trigger recovery_timeout_control before insert on dispatch_recovery_rows
+		for each row execute function interrupt_later_recovery_mirror();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	keys := func(staged bool) []string {
+		t.Helper()
+		query := `select key from dispatch_issues where key like 'LEGION-85%' order by key`
+		if staged {
+			query = `select key from dispatch_recovery_rows where key like 'LEGION-85%' order by key`
+		}
+		rows, err := w.pool.Query(ctx, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	w.recoverRepositories(ctx)
+	if !strings.Contains(logs.String(), "planted recovery statement timeout") {
+		t.Fatalf("the recovery did not reach the planted timeout:\n%s", logs.String())
+	}
+	if got := keys(true); !slices.Equal(got, want[:1024]) {
+		t.Fatalf("the timeout left %d staged history keys; want the exact first 1024 committed and the failed batch rolled back", len(got))
+	}
+	if got := keys(false); len(got) != 0 {
+		t.Fatalf("an incomplete first generation made history keys visible: %v", got)
+	}
+	if pending := w.recoveringReasons(); len(pending) != 2 {
+		t.Fatalf("the interrupted pass left %v to recover, want both repositories", pending)
+	}
+	if _, err := w.pool.Exec(ctx, `update recovery_timeout_control set running = false`); err != nil {
+		t.Fatal(err)
+	}
+	client.show(issue(want[0], "zeta/tools", "backlog", true, "", 1))
+	w.recoverRepositories(ctx)
+	if got := keys(false); len(got) != 0 {
+		t.Fatalf("a listing older than a staged issue published %d historical keys", len(got))
+	}
+	client.show(issue(want[0], "zeta/tools", "done", true, "", 3))
+	w.recoverRepositories(ctx)
+	if got := keys(false); !slices.Equal(got, want) {
+		t.Errorf("retry left %d history keys, want the entire listing", len(got))
+	}
+	if got := keys(true); len(got) != 0 {
+		t.Errorf("the completed generation still has %d staged history keys after folding", len(got))
+	}
+	var seq int64
+	if err := w.pool.QueryRow(ctx, `select status_seq from dispatch_issues where key = $1`, want[0]).Scan(&seq); err != nil || seq != 3 {
+		t.Errorf("retry read history sequence %d (%v), want the newer observation at 3", seq, err)
+	}
+	if pending := w.recoveringReasons(); len(pending) != 0 {
+		t.Errorf("retry left %v to recover:\n%s", pending, logs.String())
+	}
+	if row := recordedIssue(t, w, eligible); row == nil {
+		t.Errorf("retry did not record %s", eligible)
+	}
+	w.recoverRepositories(ctx)
+	if count := client.listingCount(); count != 3 {
+		t.Errorf("recovery listed Dispatch %d times, want one interrupted pass, one stale pass, and one completed retry", count)
+	}
+}
+
 func TestARecoveryWithClosedHistoryFinishesWithoutAnotherListing(t *testing.T) {
 	t.Parallel()
 	w, client, _, _, _ := bootingRepositoryRig(t, &installations{})
 	var logs testlog.Buffer
 	w.log = slog.New(slog.NewTextHandler(&logs, nil))
 	w.recovering = map[string]bool{"acme/widgets": true, "zeta/tools": true}
+	var wantKeys []string
 	for n := range 128 {
-		client.show(issue(fmt.Sprintf("LEGION-81%03d", n), "zeta/tools", "done", true, "", 1))
+		key := fmt.Sprintf("LEGION-81%03d", n)
+		wantKeys = append(wantKeys, key)
+		client.show(issue(key, "zeta/tools", "done", true, "", 1))
 	}
 	const first, second = "LEGION-82000", "LEGION-82001"
-	client.show(issue(first, "acme/widgets", "todo", true, "", 1),
+	client.show(issue(first, "acme/widgets", "done", true, "", 1),
 		issue("LEGION-82002", "zeta/tools", "triage", true, "", 1),
 		issue(second, "zeta/tools", "todo", true, "", 1))
 
@@ -75,8 +269,16 @@ func TestARecoveryWithClosedHistoryFinishesWithoutAnotherListing(t *testing.T) {
 	if row := recordedIssue(t, w, second); row == nil {
 		t.Errorf("the recovery did not record %s", second)
 	}
-	if rows := rowCount(t, w, `select count(*) from dispatch_issues where key like 'LEGION-81%' and status = 'done'`); rows != 128 {
-		t.Errorf("the recovery mirrored %d closed issues, want 128", rows)
+	rows, err := w.pool.Query(t.Context(), `select key from dispatch_issues where key like 'LEGION-81%' and status = 'done' order by key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(mirrored, wantKeys) {
+		t.Errorf("the recovery mirrored %v, want %v", mirrored, wantKeys)
 	}
 	w.recoverRepositories(ctx)
 	if reads := client.listingCount(); reads != 1 {

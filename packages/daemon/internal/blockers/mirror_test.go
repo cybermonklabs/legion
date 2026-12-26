@@ -250,9 +250,15 @@ func TestReconcileMirrorsEverySummaryUnderTheFence(t *testing.T) {
 			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
 			t.Fatalf("seed a fresher event's row: %v", err)
 		}
+		if err := records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: "LEGION-903", Project: testProject, Seq: 8,
+			Status: record.Carry("done"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil),
+			Labels: record.Carry[[]string](nil), Rank: record.Carry("")}); err != nil {
+			t.Fatalf("seed the issue whose claim was unread: %v", err)
+		}
 		if err := Reconcile(context.Background(), tx, records, testProject, []dispatch.IssueSummary{
 			{Key: "LEGION-900", Status: "todo", LastSeq: 4},
 			{Key: "LEGION-901", Status: "done", LastSeq: 6, BlockedBy: []string{"LEGION-902"}},
+			{Key: "LEGION-903", Status: "todo", LastSeq: 4, ClaimedBy: "session-3"},
 		}); err != nil {
 			t.Fatalf("reconcile the listing: %v", err)
 		}
@@ -260,6 +266,7 @@ func TestReconcileMirrorsEverySummaryUnderTheFence(t *testing.T) {
 	want := []record.DispatchIssueRow{
 		{Key: "LEGION-900", Project: testProject, Status: "in_progress", Blockers: []string{}, Seq: 9, ClaimSeq: 4, Labels: []string{}},
 		{Key: "LEGION-901", Project: testProject, Status: "done", Blockers: []string{"LEGION-902"}, Seq: 6, ClaimSeq: 6, Labels: []string{}},
+		{Key: "LEGION-903", Project: testProject, Status: "done", Blockers: []string{}, Seq: 8, ClaimedBy: "session-3", ClaimSeq: 4, Labels: []string{}},
 	}
 	if got := mirrored(t, pool, records); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the mirror holds %#v, want %#v", got, want)

@@ -1,8 +1,8 @@
 kind: Fixed
 body: |
-  Repository recovery writes Dispatch issue observations in a batch and avoids reading
-  each closed issue separately. A listing with long closed history can finish and stop
-  retrying while still mirroring that history for blocker decisions.
+  Repository recovery stages Dispatch observations in bounded batches so interrupted
+  listings can resume. Blocker and admission decisions use the observations only
+  after the entire listing is ready.
 time: 2026-12-25T23:04:40Z
 custom:
   Issue: INFRA-3570

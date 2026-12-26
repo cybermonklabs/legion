@@ -50,7 +50,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank",
-	"blocker_merge_reads", "blocker_merge_acceptances"}
+	"blocker_merge_reads", "blocker_merge_acceptances", "dispatch_recovery_generations", "dispatch_recovery_rows"}
 
 func (s *Postgres) JudgedWrites(ctx context.Context, tx pgx.Tx) (count int64, ok bool, err error) {
 	if err = tx.QueryRow(ctx, `select current_setting('track_counts')::boolean,
