@@ -953,7 +953,7 @@ go_tagged_inner(
     tag = "basebuild",
 )
 
-_CURRENT_COMMIT = "1111111111111111111111111111111111111111"
+_CURRENT_COMMIT = "590a35fc61899d4e30a57a86ff2aa5f95510c913"
 
 # keep
 go_binary(
@@ -1276,4 +1276,35 @@ exports_files(
         "startup_github_loops.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+dispatch_build_test(
+    name = "fixture32_shutdown_delivery",
+    size = "medium",
+    builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+    data = _CURRENT_DATA,
+    deadline = 120,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    test = "TestFixture32NormalStopStoresItsLeavingEvent",
+    tags = ["cpu:5", "x86_64"],
+    tools = ["bun", "jq"],
+)
+
+dispatch_build_test(
+    name = "fixture32_references",
+    size = "medium",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 120,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    test = "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
+    tags = ["cpu:5", "x86_64"],
+    tools = ["bun", "jq"],
 )
