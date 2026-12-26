@@ -1024,10 +1024,16 @@ printf '%s\\n' "$TEST_MERGE_BASE"
       mode: 0o755,
     }
   );
-  writeFileSync(
-    join(bin, "bazel"),
-    `#!${bash}
-set -eu
+  const writeBashStandIn = (name: string, body: string) => {
+    const path = join(bin, name);
+    writeFileSync(`${path}.bash`, body);
+    writeFileSync(path, `#!/bin/sh\nexec '${bash.replaceAll("'", "'\\''")}' "$0.bash" "$@"\n`, {
+      mode: 0o755,
+    });
+  };
+  writeBashStandIn(
+    "bazel",
+    `set -eu
 if [[ $1 == envoy ]]; then
   printf 'envoy\\t%s\\t%s\\n' "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/bazel-env"
   exit
@@ -1083,8 +1089,7 @@ case "$1" in
     esac
     ;;
   *) exit 64 ;;
-esac`,
-    { mode: 0o755 }
+esac`
   );
   writeFileSync(
     join(lib, "daemon-go-job-envoy.py"),
@@ -1116,10 +1121,9 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
       timeout: "30s",
     })
   );
-  writeFileSync(
-    join(bin, "go"),
-    `#!${bash}
-set -euo pipefail
+  writeBashStandIn(
+    "go",
+    `set -euo pipefail
 printf '%s\\n' "\${3-\${1-no-args}}" >>"$TEST_ROOT/go-commands"
 case "\${3-}" in
   mod) printf '%s\\n' '{"Module":{"Path":"example.test/job"}}' ;;
@@ -1173,8 +1177,7 @@ case "\${3-}" in
     ;;
   *) exit 2 ;;
 esac
-`,
-    { mode: 0o755 }
+`
   );
   const child = Bun.spawn(
     [
