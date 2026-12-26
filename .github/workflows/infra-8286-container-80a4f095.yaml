@@ -1,0 +1,141 @@
+name: Container proof 80a4f095
+'on':
+  push:
+    branches:
+    - proof/infra-8286-container-80a4f095
+permissions:
+  contents: read
+jobs:
+  container-proof:
+    name: container-proof-80a4f095
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+    - name: Free disk space
+      run: "df -h /\nsudo rm -rf -- \\\n  /usr/share/dotnet \\\n  /usr/local/lib/android \\\n  /opt/ghc \\\n  /usr/local/.ghcup\
+        \ \\\n  /opt/hostedtoolcache/CodeQL\ndf -h /\n"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 80a4f0952e6a15e744d5d8cdcf56d0ff3effc5bc
+        fetch-depth: 1
+        filter: blob:none
+        persist-credentials: false
+    - name: Record and verify source and trigger
+      env:
+        PUSH_SHA: ${{ github.event.after }}
+      run: "set -euo pipefail\nsource_sha=80a4f0952e6a15e744d5d8cdcf56d0ff3effc5bc\nhead=$(git rev-parse HEAD)\n\
+        mkdir -p \"$RUNNER_TEMP/bazel-bep\"\n{\n  printf 'expected_source_sha=%s\\n' \"$source_sha\"\n  printf 'checked_out_source_sha=%s\\\
+        n' \"$head\"\n  printf 'trigger_sha=%s\\n' \"$GITHUB_SHA\"\n  printf 'push_after_sha=%s\\n' \"$PUSH_SHA\"\
+        \n  printf 'trigger_ref=%s\\n' \"$GITHUB_REF\"\n} | tee \"$RUNNER_TEMP/bazel-bep/source-and-trigger.txt\"\
+        \nif [[ \"$head\" != \"$source_sha\" ]]; then\n  printf '::error::Expected source %s; checked out %s.\\\
+        n' \"$source_sha\" \"$head\" >&2\n  exit 1\nfi\nif [[ \"$GITHUB_EVENT_NAME\" != push ||\n      \"$GITHUB_REF\"\
+        \ != refs/heads/proof/infra-8286-container-80a4f095 ||\n      \"$GITHUB_SHA\" != \"$PUSH_SHA\" ]]; then\n\
+        \  echo '::error::Expected the dedicated browser-proof branch push.' >&2\n  exit 1\nfi\n{\n  printf 'BEP_DIR=%s/bazel-bep\\\
+        n' \"$RUNNER_TEMP\"\n  printf 'TESTED_SHA=%s\\n' \"$head\"\n} >> \"$GITHUB_ENV\"\ncat \"$RUNNER_TEMP/bazel-bep/source-and-trigger.txt\"\
+        \ >> \"$GITHUB_STEP_SUMMARY\"\n"
+    - uses: ./.github/actions/setup-bazel
+      with:
+        host-go: 'true'
+        export-go-env: 'true'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Locate Bazel test reports
+      id: test-reports
+      run: 'set -euo pipefail
+
+        bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+
+        testlogs=$(<"$RUNNER_TEMP/testlogs-path")
+
+        printf ''path=%s\n'' "$testlogs" >> "$GITHUB_OUTPUT"
+
+        '
+    - name: Start isolated test Docker
+      id: test-docker
+      run: "set -euo pipefail\nsettings=$(bash \"$GITHUB_WORKSPACE/bazel/tools/test-docker.sh\" start)\nif [[ -z\
+        \ \"$settings\" ]]; then\n  echo '::error::The GitHub runner did not start the isolated test Docker.' >&2\n\
+        \  exit 1\nfi\nprintf '%s\\n' \"$settings\" >> \"$GITHUB_ENV\"\n# with-tools.sh moves each requires-docker\
+        \ test into this cgroup to close its network,\n# and linux-sandbox mounts /sys read-only, so the test may\
+        \ write this one directory.\nnet=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< \"$settings\")\necho \"build\
+        \ --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}\" >> \"$HOME/.bazelrc\"\
+        \n"
+    - name: Test declared NATS container and affected helper
+      id: container-tests
+      timeout-minutes: 20
+      run: "set -euo pipefail\nmkdir -p \"$BEP_DIR\"\n.github/scripts/ci-oom-kills.sh > \"$RUNNER_TEMP/oom-kills-before\"\
+        \nbazel test \\\n  --config=ci \\\n  --nocache_test_results \\\n  --remote_download_minimal \\\n  --skip_incompatible_explicit_targets\
+        \ \\\n  --jobs=64 \\\n  --build_tests_only \\\n  --test_tag_filters=-manual \\\n  --test_size_filters=small\
+        \ \\\n  --test_timeout=60,300,900,4200 \\\n  \"--build_metadata=COMMIT_SHA=$TESTED_SHA\" \\\n  --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion\
+        \ \\\n  \"--build_event_json_file=$BEP_DIR/bep.json\" \\\n  \"--execution_log_compact_file=$BEP_DIR/test-exec.binpb.zst\"\
+        \ \\\n  //packages/envoy/internal/cipher/natscallout:natscallout_natslive_test \\\n  //packages/envoy/internal/testnats:testnats_test\n"
+    - name: Stop isolated test Docker
+      if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome
+        == 'cancelled')
+      run: bash bazel/tools/test-docker.sh stop
+    - name: Collect test reports
+      if: always()
+      timeout-minutes: 4
+      run: "set -euo pipefail\nexport BEP_DIR=\"$RUNNER_TEMP/bazel-bep\"\nif [[ -s \"$RUNNER_TEMP/oom-kills-before\"\
+        \ ]]; then\n  .github/scripts/ci-oom-kills.sh \"$RUNNER_TEMP/oom-kills-before\" > \"$BEP_DIR/oom-kills.json\"\
+        \nfi\n[[ -f \"$BEP_DIR/bep.json\" ]] || exit 0\n[[ -s \"$RUNNER_TEMP/testlogs-path\" ]] || exit 0\nTESTLOGS=$(<\"\
+        $RUNNER_TEMP/testlogs-path\")\nexport TESTLOGS\npython3 - <<'PY'\nimport hashlib\nimport http.client\nimport\
+        \ json\nimport os\nimport re\nimport shutil\nfrom pathlib import Path\nfrom concurrent.futures import ThreadPoolExecutor\n\
+        from urllib.parse import unquote, urlsplit\n\ndest = Path(os.environ['BEP_DIR'])\ntestlogs = Path(os.environ['TESTLOGS']).resolve()\n\
+        reports = {'test.log', 'test.xml'}\ncache_uri = re.compile(r'bytestream://127\\.0\\.0\\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')\n\
+        \ndef copy_cached_report(uri, report):\n    match = cache_uri.fullmatch(uri)\n    if not match:\n      \
+        \  return False\n    digest, size = match.groups()\n    cache = http.client.HTTPConnection('127.0.0.1',\
+        \ 9093, timeout=30)\n    report.parent.mkdir(parents=True, exist_ok=True)\n    partial = report.with_suffix('.part')\n\
+        \    try:\n        cache.request('GET', f'/cas/{digest}')\n        with cache.getresponse() as response:\n\
+        \            if response.status != 200:\n                print(f'::warning::Test report {report.name} unavailable:\
+        \ HTTP {response.status}')\n                return False\n            with partial.open('wb') as output:\n\
+        \                shutil.copyfileobj(response, output)\n        with partial.open('rb') as output:\n    \
+        \        actual = hashlib.file_digest(output, 'sha256').hexdigest()\n        if partial.stat().st_size !=\
+        \ int(size) or actual != digest:\n            raise ValueError(f'Bazel cache returned the wrong bytes for\
+        \ {report.name}')\n        partial.replace(report)\n        return True\n    finally:\n        cache.close()\n\
+        \        partial.unlink(missing_ok=True)\n\nfailed = set()\nattempts = []\nwith (dest / 'bep.json').open()\
+        \ as events:\n    for line in events:\n        try:\n            event = json.loads(line)\n        except\
+        \ json.JSONDecodeError:\n            if line.endswith('\\n'):\n                raise\n            print('::warning::Bazel\
+        \ stopped before it wrote the last build event.')\n            break\n        summary = event.get('testSummary')\n\
+        \        if summary and summary.get('overallStatus') != 'PASSED':\n            failed.add(event['id']['testSummary']['label'])\n\
+        \        result = event.get('testResult')\n        if result:\n            attempts.append((event['id']['testResult'],\
+        \ result))\n\ndef collect(entry):\n    identity, result = entry\n    label = identity['label']\n    package,\
+        \ sep, target = label.removeprefix('//').partition(':')\n    relative = Path(package) / target\n    if (not\
+        \ label.startswith('//') or not sep or not target\n        or relative.is_absolute() or '..' in relative.parts):\n\
+        \        return\n    logs = (testlogs / relative).resolve()\n    if not logs.is_relative_to(testlogs):\n\
+        \        return\n    failed_attempt = label in failed or result.get('status') != 'PASSED'\n    root = dest\
+        \ / ('failed-tests' if failed_attempt else 'test-reports')\n    run, shard, attempt = (identity.get(key,\
+        \ 1) for key in ('run', 'shard', 'attempt'))\n    if not all(isinstance(n, int) and n >= 1 for n in (run,\
+        \ shard, attempt)):\n        return\n    suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if\
+        \ (run, shard, attempt) != (1, 1, 1) else Path()\n    for output in result.get('testActionOutput', []):\n\
+        \        name = output.get('name')\n        if name not in reports or (name == 'test.log' and not failed_attempt):\n\
+        \            continue\n        uri = output.get('uri', '')\n        report = root / relative / suffix /\
+        \ name\n        parsed = urlsplit(uri)\n        if parsed.scheme == 'file' and not parsed.netloc:\n    \
+        \        source = Path(unquote(parsed.path)).resolve()\n            if source.is_relative_to(logs) and source.is_file():\n\
+        \                report.parent.mkdir(parents=True, exist_ok=True)\n                shutil.copyfile(source,\
+        \ report)\n                continue\n        if not copy_cached_report(uri, report):\n            print(f'::warning::No\
+        \ {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')\n\nwith ThreadPoolExecutor(max_workers=12)\
+        \ as workers:\n    for _ in workers.map(collect, attempts):\n        pass\nPY\n"
+    - name: Require passing summaries for both affected targets
+      if: always() && steps.container-tests.outcome != 'skipped'
+      run: "set -euo pipefail\npython3 - <<'PY'\nimport json\nimport os\nfrom pathlib import Path\n\nstatuses =\
+        \ {\n    '//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test': [],\n    '//packages/envoy/internal/testnats:testnats_test':\
+        \ [],\n}\nbep = Path(os.environ['RUNNER_TEMP']) / 'bazel-bep' / 'bep.json'\nif not bep.is_file():\n    print('::error::No\
+        \ container-test BEP file is available.')\n    raise SystemExit(1)\nwith bep.open() as events:\n    for\
+        \ line in events:\n        event = json.loads(line)\n        summary = event.get('testSummary')\n      \
+        \  if summary is None:\n            continue\n        label = event.get('id', {}).get('testSummary', {}).get('label')\n\
+        \        if label in statuses:\n            statuses[label].append(summary.get('overallStatus'))\nfailed\
+        \ = False\nfor label, results in statuses.items():\n    if not results or any(status != 'PASSED' for status\
+        \ in results):\n        print(f'::error::{label} requires testSummary PASSED; observed {results!r}.')\n\
+        \        failed = True\n    else:\n        print(f'{label}: testSummary PASSED')\nraise SystemExit(1 if\
+        \ failed else 0)\nPY\n"
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: bazel-bep
+        path: ${{ runner.temp }}/bazel-bep/
+        retention-days: 14
+        if-no-files-found: warn
