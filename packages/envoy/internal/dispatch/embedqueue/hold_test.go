@@ -90,61 +90,109 @@ func (m *oneTextEmbedder) Embed(_ context.Context, texts []string, _ embed.Input
 func TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce(t *testing.T) {
 	for _, schema := range []string{"expand", "contract"} {
 		t.Run(schema, func(t *testing.T) {
-			db := storetest.Open(t)
-			if schema == "contract" {
-				mustExec(t, db.Pool, kepttriggers.DropSQL)
-			}
-			activateTestQueue(t, db)
-			queueTestWindow(t, db, "takeover#1", "late success")
-			queueTestWindow(t, db, "takeover#2", "late failure")
-			queueTestWindow(t, db, "takeover#3", "not yet taken")
-			witnessEmbedStores(t, db)
-			started := make(chan string, 3)
-			finish := make(chan struct{})
-			defer func() {
-				select {
-				case <-finish:
-				default:
-					close(finish)
+			for _, successorFirst := range []bool{false, true} {
+				name := "former finishes first"
+				if successorFirst {
+					name = "successor stores first"
 				}
-			}()
-			former := &oneTextEmbedder{call: func(text string) ([][]float32, error) {
-				started <- text
-				<-finish
-				if text == "late failure" {
-					return nil, embedtest.FakeThrottleError{Code: "ThrottlingException"}
-				}
-				return fakeVectors(1), nil
-			}}
-			deps, first := takeTestQueue(t, Deps{Store: db, Embedder: former})
-			done := make(chan error, 1)
-			go func() { done <- scan(t.Context(), deps) }()
-			a := testwait.Receive(t, "one outstanding call", started)
-			b := testwait.Receive(t, "another outstanding call", started)
-			if a == b || a == "not yet taken" || b == "not yet taken" {
-				t.Fatalf("the two batches called for %q and %q", a, b)
-			}
-			if err := first.Lapse(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			second, _ := takeTestQueue(t, Deps{Store: db, Embedder: &fakeEmbedder{}})
-			close(finish)
-			if err := testwait.Receive(t, "the former holder's outstanding batches to finish", done); !errors.Is(err, duty.ErrHoldLost) {
-				t.Fatalf("former holder accepted a late result: %v", err)
-			}
-			var stores, attempts int
-			if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from embed_stores),
-				(select coalesce(sum(attempt_count),0) from embedding_queue)`).Scan(&stores, &attempts); err != nil || stores != 0 || attempts != 0 || pendingCount(t, db) != 3 {
-				t.Fatalf("former holder left %d stores and %d attempts: %v", stores, attempts, err)
-			}
-			if n, failed, _, _, err := ProcessBatch(t.Context(), second); err != nil || n != 3 || failed != 0 {
-				t.Fatalf("successor stored %d, failed %d, %v", n, failed, err)
-			}
-			var repeated int
-			if err := db.Pool.QueryRow(t.Context(), `select count(*), count(*)-count(distinct id) from embed_stores`).Scan(&stores, &repeated); err != nil || stores != 3 || repeated != 0 || pendingCount(t, db) != 0 {
-				t.Fatalf("want one store per item, got %d stores, %d repeats and %d still queued: %v", stores, repeated, pendingCount(t, db), err)
+				t.Run(name, func(t *testing.T) {
+					takeoverStoresEachResultOnce(t, schema, successorFirst)
+				})
 			}
 		})
+	}
+}
+
+func takeoverStoresEachResultOnce(t *testing.T, schema string, successorFirst bool) {
+	db := storetest.Open(t)
+	if schema == "contract" {
+		mustExec(t, db.Pool, kepttriggers.DropSQL)
+	}
+	activateTestQueue(t, db)
+	queueTestWindow(t, db, "takeover#1", "late success")
+	queueTestWindow(t, db, "takeover#2", "late failure")
+	queueTestWindow(t, db, "takeover#3", "not yet taken")
+	witnessEmbedStores(t, db)
+	started := make(chan string, 3)
+	finish := make(chan struct{})
+	former := &oneTextEmbedder{call: func(text string) ([][]float32, error) {
+		started <- text
+		<-finish
+		if text == "late failure" {
+			return nil, embedtest.FakeThrottleError{Code: "ThrottlingException"}
+		}
+		return fakeVectors(1), nil
+	}}
+	deps, first := takeTestQueue(t, Deps{Store: db, Embedder: former})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	var formerErr error
+	go func() {
+		defer close(done)
+		formerErr = scan(ctx, deps)
+	}()
+	defer func() {
+		select {
+		case <-finish:
+		default:
+			close(finish)
+		}
+		cancel()
+		testwait.ReceiveInCleanup(t, "the former holder's outstanding batches to stop", done)
+	}()
+	a := testwait.Receive(t, "one outstanding call", started)
+	b := testwait.Receive(t, "another outstanding call", started)
+	if a == b || a == "not yet taken" || b == "not yet taken" {
+		t.Fatalf("the two batches called for %q and %q", a, b)
+	}
+	if err := first.Lapse(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := takeTestQueue(t, Deps{Store: db, Embedder: &fakeEmbedder{}})
+	storeSuccessor := func() {
+		t.Helper()
+		if n, failed, _, _, err := ProcessBatch(t.Context(), second); err != nil || n != 3 || failed != 0 {
+			t.Fatalf("successor stored %d, failed %d, %v", n, failed, err)
+		}
+	}
+	requireSingleStores := func() {
+		t.Helper()
+		var stores, repeated int
+		var repeatedItems []string
+		if err := db.Pool.QueryRow(t.Context(), `select count(*), count(*)-count(distinct id),
+			array(select id from embed_stores group by id having count(*) > 1 order by id) from embed_stores`).
+			Scan(&stores, &repeated, &repeatedItems); err != nil {
+			t.Fatal(err)
+		}
+		if stores != 3 || repeated != 0 {
+			t.Fatalf("want one store per item, got %d stores, %d repeats of %v", stores, repeated, repeatedItems)
+		}
+	}
+	if successorFirst {
+		storeSuccessor()
+		requireSingleStores()
+		t.Log("successor committed one store of each item while both former calls remain blocked")
+	}
+	close(finish)
+	testwait.Receive(t, "the former holder's outstanding batches to finish", done)
+	if successorFirst {
+		requireSingleStores()
+	}
+	if !errors.Is(formerErr, duty.ErrHoldLost) {
+		t.Fatalf("former holder accepted a late result: %v", formerErr)
+	}
+	if !successorFirst {
+		var stores, attempts int
+		if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from embed_stores),
+			(select coalesce(sum(attempt_count),0) from embedding_queue)`).Scan(&stores, &attempts); err != nil || stores != 0 || attempts != 0 || pendingCount(t, db) != 3 {
+			t.Fatalf("former holder left %d stores and %d attempts: %v", stores, attempts, err)
+		}
+		storeSuccessor()
+	}
+	requireSingleStores()
+	var attempts int
+	if err := db.Pool.QueryRow(t.Context(), `select coalesce(sum(attempt_count),0) from embedding_queue`).Scan(&attempts); err != nil || attempts != 0 || pendingCount(t, db) != 0 {
+		t.Fatalf("takeover left %d attempts and %d still queued: %v", attempts, pendingCount(t, db), err)
 	}
 }
 
