@@ -1,13 +1,9 @@
-import functools
-import hashlib
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from unittest.mock import patch
 
@@ -217,6 +213,126 @@ class TestTargetProof(unittest.TestCase):
                 converted = self.output / record["events"]
                 self.assertEqual({row["Test"] for row in map(json.loads, converted.read_text().splitlines())
                                   if row["Action"] == "pass" and row.get("Test")}, {"TestAlpha", "TestBeta"})
+
+    def test_go_cases_printed_cached_text_does_not_imply_bep_reuse(self):
+        _, report, _ = self.go_fixture()
+        log = GO_LOG.replace(
+            "\x16=== RUN   TestAlpha\n",
+            "\x16=== RUN   TestAlpha\n    cache response (cached)\n",
+        )
+        (report / "test.log").write_text(log)
+        self.collect()
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["errors"], [])
+        self.assertEqual(proof["cases"], {LABEL: 2})
+        evidence = proof["report_evidence"][LABEL][0]
+        self.assertEqual(evidence["provenance"], "go_test2json_and_xml")
+        self.assertEqual(evidence["nested_case_completeness"], "verified")
+        retained = self.output / "test-reports" / "example" / "proof_test" / "run-1-shard-1-attempt-1"
+        self.assertEqual((retained / "test.log").read_text(), log)
+
+    def test_interrupted_client_never_certifies_completed_go_reports(self):
+        events, report, _ = self.go_fixture()
+        exit_path = self.output / "bazel-exit-code"
+        for name, exit_value, terminal in (
+            ("missing-exit-and-finish", None, False),
+            ("missing-exit", None, True),
+            ("signal-with-terminal-events", "-15", True),
+        ):
+            with self.subTest(name=name):
+                if exit_value is None:
+                    exit_path.unlink(missing_ok=True)
+                else:
+                    exit_path.write_text(exit_value + "\n")
+                self.save_events(events if terminal else events[:-1])
+                self.collect(succeeds=False)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["cases"], {})
+                self.assertEqual(proof["report_evidence"], {})
+                self.assertEqual(proof["termination"], "interrupted")
+                self.assertEqual(proof["exit_code"], int(exit_value) if exit_value is not None else None)
+                diagnostics = proof["unverified_reports"]
+                self.assertEqual({item["source"] for item in diagnostics}, {
+                    "example/proof_test/test.xml", "example/proof_test/test.log",
+                })
+                for item in diagnostics:
+                    self.assertEqual(item["evidence"], "UNVERIFIED")
+                    self.assertEqual((self.output / item["report"]).read_bytes(), (report / Path(item["source"]).name).read_bytes())
+                self.assertTrue(proof["errors"])
+
+    def test_incomplete_bep_never_certifies_completed_go_reports(self):
+        events, report, _ = self.go_fixture()
+        variants = []
+        no_last = json.loads(json.dumps(events))
+        no_last[-1].pop("lastMessage")
+        variants.append(("missing-last-message", no_last, b""))
+        variants.append(("missing-finish", events[:-1], b""))
+        no_exit = json.loads(json.dumps(events))
+        no_exit[-1]["finished"].pop("exitCode")
+        variants.append(("finish-without-exit", no_exit, b""))
+        variants.append(("truncated-json-after-finish", events, b'{"unfinished":'))
+        for name, prefix, suffix in variants:
+            with self.subTest(name=name):
+                self.save_events(prefix)
+                if suffix:
+                    with (self.output / "bep.json").open("ab") as stream:
+                        stream.write(suffix)
+                self.collect(succeeds=False)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["cases"], {})
+                self.assertEqual(proof["termination"], "exited")
+                self.assertEqual(proof["exit_code"], 0)
+                self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"], "unknown")
+                self.assertIsNone(proof["report_evidence"][LABEL][0]["cases"])
+                self.assertEqual({item["source"] for item in proof["unverified_reports"]}, {
+                    "example/proof_test/test.xml", "example/proof_test/test.log",
+                })
+                for item in proof["unverified_reports"]:
+                    self.assertEqual(item["evidence"], "UNVERIFIED")
+                    self.assertEqual((self.output / item["report"]).read_bytes(), (report / Path(item["source"]).name).read_bytes())
+
+    def test_orderly_failed_client_retains_attempt_status_without_case_certification(self):
+        events, _, _ = self.go_fixture()
+        for status in ("PASSED", "FAILED"):
+            with self.subTest(attempt_status=status):
+                events[1]["testResult"]["status"] = status
+                events[2]["testSummary"]["overallStatus"] = status
+                events[-1]["finished"]["exitCode"]["code"] = 3
+                self.save_events(events)
+                (self.output / "bazel-exit-code").write_text("3\n")
+                self.collect(succeeds=False)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["cases"], {})
+                self.assertEqual(proof.get("termination"), "exited")
+                self.assertEqual(proof.get("exit_code"), 3)
+                self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"], "unknown")
+                self.assertIsNone(proof["report_evidence"][LABEL][0]["cases"])
+                if status == "FAILED":
+                    self.assertTrue(any("attempt status is FAILED" in error for error in proof["errors"]))
+                self.assertFalse(any("interrupted" in error for error in proof["errors"]))
+                self.assertEqual({item["source"] for item in proof["unverified_reports"]}, {
+                    "example/proof_test/test.xml", "example/proof_test/test.log",
+                })
+
+    def test_truncated_utf8_bep_retains_unverified_reports_and_writes_proof(self):
+        events, report = self.fixture()
+        for complete_prefix in (False, True):
+            with self.subTest(complete_prefix=complete_prefix):
+                self.save_events(events if complete_prefix else events[:-1])
+                with (self.output / "bep.json").open("ab") as stream:
+                    stream.write(b'{"message":"cut \xe2\x82')
+                self.collect(succeeds=False)
+                proof_path = self.output / "proof.json"
+                self.assertTrue(proof_path.is_file())
+                proof = json.loads(proof_path.read_text())
+                self.assertEqual(proof["cases"], {})
+                self.assertTrue(any("incomplete or malformed BEP" in error for error in proof["errors"]))
+                self.assertEqual({item["source"] for item in proof["unverified_reports"]}, {
+                    "example/proof_test/test.xml", "example/proof_test/test.log",
+                })
+                for item in proof["unverified_reports"]:
+                    self.assertEqual(item["evidence"], "UNVERIFIED")
+                    self.assertEqual((self.output / item["report"]).read_bytes(), (report / Path(item["source"]).name).read_bytes())
 
     def test_go_cases_bind_canonical_main_labels_and_declared_importpath(self):
         events, report, graph = self.go_fixture()
@@ -617,99 +733,6 @@ class TestTargetProof(unittest.TestCase):
         (self.output / "bazel-exit-code").write_text("0\n")
         self.save_events(events[:-1])
         self.collect(succeeds=False)
-
-
-class TestedSetupInputs(unittest.TestCase):
-    def test_runner_installer_uses_tested_manifest_bazel_pin_and_downloader(self):
-        import yaml
-
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            runner = root / "runner"
-            tested = root / "tested"
-            home = root / "home"
-            downloads = root / "downloads"
-            action_path = Path(__file__).resolve().parents[1] / "actions" / "setup-bazel"
-            for directory in (runner, tested, home, downloads, tested / ".github" / "actions" / "setup-bazel"):
-                directory.mkdir(parents=True, exist_ok=True)
-            (runner / ".bazelversion").write_text("0.0.0")
-            (tested / ".bazelversion").write_text("9.9.9")
-            (tested / "go.work").write_text("go 1.27.0\n")
-            (runner / "go.work").write_text("go 1.1.0\n")
-            configuration = tested / ".github" / "actions" / "setup-bazel"
-            (configuration / "downloader.cfg").write_text("rewrite example.invalid tested.invalid\n")
-            (configuration / "sandbox.bazelrc").write_text("build --sandbox_block_path=/tested-only\n")
-            tools = []
-            for name in ("bazelisk", "bazel", "bazelisk-aarch64", "bazel-aarch64"):
-                binary = f"#!/bin/sh\nprintf 'tested-{name}\\n'\n".encode()
-                (downloads / name).write_bytes(binary)
-                tools.append({
-                    "name": name, "version": "9.9.9",
-                    "digest": hashlib.sha256(binary).hexdigest(), "digest_of": "fixture binary",
-                    "primary": f"https://github.com/{name}", "primary_source": "github-release",
-                    "primary_digest": "", "primary_digest_of": "", "primary_member": "", "max_time": 5,
-                })
-            manifest = tested / ".github" / "ci-tools.yaml"
-            manifest.write_text(yaml.safe_dump({"tools": tools}))
-            runner_configuration = runner / ".github" / "actions" / "setup-bazel"
-            runner_configuration.mkdir(parents=True)
-            (runner / ".github" / "ci-tools.yaml").write_text("tools: []\n")
-            (runner_configuration / "downloader.cfg").write_text("rewrite example.invalid runner.invalid\n")
-            (runner_configuration / "sandbox.bazelrc").write_text("build --sandbox_block_path=/runner-only\n")
-            handler = functools.partial(SimpleHTTPRequestHandler, directory=downloads)
-            server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            self.addCleanup(server.server_close)
-            self.addCleanup(thread.join)
-            self.addCleanup(server.shutdown)
-            action = yaml.safe_load((action_path / "action.yml").read_text())
-            step = next(step for step in action["runs"]["steps"] if step.get("name", "").startswith("Install bazelisk"))
-            env = dict(os.environ, HOME=str(home), RUNNER_TEMP=str(root), GITHUB_WORKSPACE=str(runner),
-                       GITHUB_ACTION_PATH=str(action_path), GITHUB_ENV=str(root / "github-env"),
-                       GITHUB_PATH=str(root / "github-path"), CI_TOOLS_GITHUB_BASE=f"http://127.0.0.1:{server.server_port}")
-            env.pop("CI_TOOLS_AR_GHCR", None)
-            env.pop("CI_TOOLS_AR_NPM", None)
-            for name, value in step["env"].items():
-                env[name] = value.replace("${{ inputs.workspace }}", str(tested)).replace("${{ inputs.bazel-diff }}", "false")
-            result = subprocess.run(["bash", "-c", step["run"]], cwd=runner, env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            machine = "bazelisk-aarch64" if os.uname().machine in {"aarch64", "arm64"} else "bazelisk"
-            self.assertEqual((root / "bazel-bin" / "bazel").read_bytes(), (downloads / machine).read_bytes())
-            self.assertEqual((root / "bazel-downloader.cfg").read_text(), "rewrite example.invalid tested.invalid\n")
-            go = subprocess.check_output(["bash", str(action_path / "go-version.sh"), str(tested / "go.work")], env=env, text=True)
-            self.assertEqual(go, "1.27.0\n")
-            (tested / "go.work").write_text("go 1.27\n")
-            host = next(step for step in action["runs"]["steps"] if step.get("id") == "host-go")
-            host_result = subprocess.run(["bash", "-e", "-c", host["run"]], cwd=runner, env=env, capture_output=True, text=True)
-            self.assertNotEqual(host_result.returncode, 0, host_result.stdout + host_result.stderr)
-            self.assertIn("names Go 1.27, which has no patch number", host_result.stderr)
-            privilege_tools = root / "privilege-tools"
-            privilege_tools.mkdir()
-            for name in ("sudo", "unshare"):
-                executable = privilege_tools / name
-                executable.write_text("#!/bin/sh\nexit 0\n")
-                executable.chmod(0o755)
-            sandbox_env = dict(env, PATH=str(privilege_tools) + os.pathsep + env["PATH"], GOCACHE="", GOMODCACHE="")
-            sandbox_step = next(step for step in action["runs"]["steps"] if step.get("name") == "Allow linux-sandbox's user namespaces")
-            sandbox_result = subprocess.run(["bash", "-e", "-c", sandbox_step["run"]], cwd=runner, env=sandbox_env, capture_output=True, text=True)
-            self.assertEqual(sandbox_result.returncode, 0, sandbox_result.stdout + sandbox_result.stderr)
-            home_rc = (home / ".bazelrc").read_text()
-            self.assertIn("build --sandbox_block_path=/tested-only\n", home_rc)
-            self.assertNotIn("--sandbox_block_path=/runner-only", home_rc)
-            platform = tested / "bazel" / "sh" / "platform-identity.sh"
-            platform.parent.mkdir(parents=True)
-            platform.write_text("#!/bin/sh\nprintf 'LEGION_PLATFORM=" + "1" * 64 + "\\n'\n")
-            runner_platform = runner / "bazel" / "sh" / "platform-identity.sh"
-            runner_platform.parent.mkdir(parents=True)
-            runner_platform.write_text("#!/bin/sh\nexit 1\n")
-            platform_step = next(step for step in action["runs"]["steps"] if step.get("name") == "Record the cacheable test platform")
-            platform_result = subprocess.run(["bash", "-e", "-c", platform_step["run"]], cwd=runner, env=env, capture_output=True, text=True)
-            self.assertEqual(platform_result.returncode, 0, platform_result.stdout + platform_result.stderr)
-            self.assertIn("LEGION_PLATFORM=" + "1" * 64, (root / "github-env").read_text())
-            (tested / ".bazelversion").write_text("8.8.8")
-            refused = subprocess.run(["bash", "-c", step["run"]], cwd=runner, env=env, capture_output=True, text=True)
-            self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
 
 
 if __name__ == "__main__":

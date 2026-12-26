@@ -30,7 +30,7 @@ fail() {
 }
 
 started=$(date +%s%N)
-want=$(bash "$(dirname "${BASH_SOURCE[0]}")/go-version.sh" "${1:-"${GITHUB_WORKSPACE:?GITHUB_WORKSPACE must name the checkout}/go.work"}")
+want=$(bash "$(dirname "${BASH_SOURCE[0]}")/go-version.sh")
 
 # Bazel writes its client's environment into the build events of a command that writes them, and
 # a server these commands start serves the job's later commands: neither holds the OIDC request.

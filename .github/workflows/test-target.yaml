@@ -56,9 +56,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          path: workflow-runner
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
+
+      - name: Preserve workflow checkout outside tested workspace
+        run: mv "$GITHUB_WORKSPACE/workflow-runner" "$RUNNER_TEMP/test-target-runner"
 
       - name: Validate exact request
         env:
@@ -67,8 +71,8 @@ jobs:
           REQUEST_ID: ${{ inputs.request_id }}
           EVIDENCE: ${{ inputs.evidence }}
         run: |
-          python3 .github/scripts/test-target.py prepare \
-            --workflow-checkout "$GITHUB_WORKSPACE" --workflow-sha "$WORKFLOW_SHA" \
+          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" prepare \
+            --workflow-checkout "$RUNNER_TEMP/test-target-runner" --workflow-sha "$WORKFLOW_SHA" \
             --tested-sha="$TESTED_SHA" --labels="$REQUESTED_LABELS" \
             --request-id="$REQUEST_ID" --evidence="$EVIDENCE" --output "$BEP_DIR"
 
@@ -76,20 +80,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tested_sha }}
-          path: tested-source
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
 
       - name: Verify tested commit
         run: |
-          python3 .github/scripts/test-target.py check \
-            --tested-checkout "$GITHUB_WORKSPACE/tested-source" --output "$BEP_DIR"
+          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" check \
+            --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
 
       - name: Set up tested tools and configuration
         uses: ./.github/actions/setup-bazel
         with:
-          workspace: ${{ github.workspace }}/tested-source
           host-go: 'true'
           export-go-env: 'true'
 
@@ -109,8 +111,8 @@ jobs:
       - name: Test exact labels
         timeout-minutes: 20
         run: |
-          python3 .github/scripts/test-target.py run \
-            --tested-checkout "$GITHUB_WORKSPACE/tested-source" --output "$BEP_DIR"
+          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" run \
+            --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
@@ -120,8 +122,8 @@ jobs:
         if: always()
         timeout-minutes: 4
         run: |
-          python3 .github/scripts/test-target.py collect \
-            --tested-checkout "$GITHUB_WORKSPACE/tested-source" --output "$BEP_DIR"
+          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" collect \
+            --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
 
       - name: Upload commit-bound evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

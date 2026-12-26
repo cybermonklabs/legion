@@ -1070,12 +1070,11 @@ Preparing the workflow, passing its helper fixtures or passing workflow lint is 
 
 Choose the workflow ref independently from `tested_sha`.
 The workflow ref supplies runner logic; `tested_sha` must be the full 40-character lowercase commit SHA of the public source to test, not a branch or tag.
-The workflow ref also supplies `bazel/tools/test-docker.sh`, the runner's isolated Docker lifecycle.
+The workflow checkout and its helper remain outside the tested workspace; the tested checkout supplies its unmodified setup action and isolated Docker lifecycle.
 The runner verifies the actual tested `HEAD` before setup, before testing and when it collects evidence.
 It refuses changes to tracked tested inputs.
 The tested checkout supplies `.bazelrc`, `--config=ci`, module files, toolchain and tool pins, downloader and sandbox configuration, platform identity and the requested targets' BUILD declarations, environment and tags.
 The runner does not rewrite those inputs or add a test configuration to make a target pass.
-The setup action's optional `workspace` input selects that checkout; existing callers default to their own checkout.
 
 For an approved run, replace both placeholders and each example label:
 
@@ -1100,6 +1099,7 @@ If request validation fails, `inputs.json` retains the raw request and the valid
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
 Missing, incompatible, aborted, incomplete, remote or unrequested results fail the run.
 Available files from an incomplete attempt are retained separately as unverified diagnostics; their presence proves no attempt or case ran.
+`proof.json` distinguishes an observed client exit (`termination: exited`, with `exit_code`) from interruption; neither a failed client nor an incomplete event stream certifies cases.
 The default `evidence=target-exit` proves target exit only.
 A Bazel-generated wrapper report counts no native cases and leaves nested case completeness unknown, including when it wraps a nested suite that skipped.
 Single-shell targets remain supported.
@@ -1107,7 +1107,6 @@ For Go case-level proof, add `-f evidence=go-cases` to the dispatch.
 That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, skipped, failed or unfinished case and no reused result.
 The tested rule must be a direct `go_test`, or a shell or service test with one direct data dependency on a `ci-inner` Go test producer.
 A configured provider query selects that producer's internal `GoArchive.direct` entry by exact target label and name, and uses its effective importpath.
-The artifact retains that query and each executed attempt's converted Go events.
 Choosing `go-cases` does not establish provenance by itself.
 Required named-case inventories remain the tested targets' responsibility; this command does not invent an expected inventory for an arbitrary target.
 

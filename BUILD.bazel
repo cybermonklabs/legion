@@ -160,22 +160,13 @@ tool_harness_test(
         "test_target_test",
     ],
     data = [
-        ".github/actions/setup-bazel/action.yml",
-        ".github/actions/setup-bazel/go-version.sh",
-        ".github/actions/setup-bazel/host-go.sh",
-        ".github/actions/setup-bazel/home-rc.sh",
-        ".github/actions/setup-bazel/sandbox-rc.sh",
-        ".github/scripts/ci-tools.sh",
         ".github/scripts/test-target.py",
         ".github/scripts/test_target_test.py",
         "//bazel/go:test2json",
     ],
     env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
     tags = ["block-network"],
-    tools = [
-        "git",
-        "pyyaml",
-    ],
+    tools = ["git"],
 )
 
 # keep

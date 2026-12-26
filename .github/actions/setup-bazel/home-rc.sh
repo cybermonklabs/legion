@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Write the Bazel startup configuration shared by the head checkout and the comparison worktree.
 #
-# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash .github/actions/setup-bazel/home-rc.sh [downloader.cfg]
+# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash .github/actions/setup-bazel/home-rc.sh
 set -euo pipefail
 
 config="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/bazel-downloader.cfg"
@@ -14,7 +14,7 @@ case "$config" in
     ;;
 esac
 
-cp -- "${1:-"$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg"}" "$config"
+cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
 
 # Use the same repository cache and downloader configuration in both worktrees.
 {

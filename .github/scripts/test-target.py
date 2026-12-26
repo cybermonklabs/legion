@@ -321,8 +321,8 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
     for event in events:
         action = event.get("Action")
         test = event.get("Test")
-        if event.get("Package") != package or not action or "(cached)" in event.get("Output", ""):
-            raise ValueError("Go events contain another package, cached data or no action")
+        if event.get("Package") != package or not action:
+            raise ValueError("Go events contain another package or no action")
         if terminal is not None:
             raise ValueError("Go events follow the package result")
         if action == "run" and test:
@@ -411,8 +411,11 @@ def collect(args):
     results = {}
     metadata = {}
     copied = set()
-    finished = False
+    finished_code = None
     last_message = False
+    bep_malformed = False
+    exit_code = None
+    termination = "interrupted"
     started = False
     configured = {}
     completed = {}
@@ -435,19 +438,32 @@ def collect(args):
         errors.append(f"missing Bazel testlogs path: {error}")
         logs = None
     try:
-        if (args.output / "bazel-exit-code").read_text().strip() != "0":
-            errors.append("Bazel did not exit successfully")
-        if not (args.output / "bazel.log").is_file():
-            errors.append("missing full Bazel console log")
-    except OSError as error:
+        raw_exit = (args.output / "bazel-exit-code").read_text().strip()
+        parsed_exit = int(raw_exit)
+        if parsed_exit >= 0:
+            exit_code = parsed_exit
+            termination = "exited"
+            if exit_code != 0:
+                errors.append("Bazel did not exit successfully")
+        else:
+            exit_code = parsed_exit
+            errors.append(f"Bazel client was interrupted (signal {-parsed_exit})")
+    except (OSError, ValueError) as error:
         errors.append(f"missing Bazel command result: {error}")
+    if not (args.output / "bazel.log").is_file():
+        errors.append("missing full Bazel console log")
     try:
-        with (args.output / "bep.json").open() as stream:
+        with (args.output / "bep.json").open("rb") as stream:
             for line in stream:
                 try:
                     event = json.loads(line)
-                except json.JSONDecodeError as error:
+                except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                    bep_malformed = True
                     errors.append(f"incomplete or malformed BEP: {error}")
+                    break
+                if last_message:
+                    bep_malformed = True
+                    errors.append("incomplete or malformed BEP: events follow lastMessage")
                     break
                 identity = event.get("id", {})
                 last_message = event.get("lastMessage", False)
@@ -470,7 +486,7 @@ def collect(args):
                 if "buildMetadata" in event:
                     metadata.update(event["buildMetadata"].get("metadata", {}))
                 if "finished" in event:
-                    finished = event["finished"].get("exitCode", {}).get("code", 0) == 0
+                    finished_code = event["finished"]["exitCode"].get("code", 0) if "exitCode" in event["finished"] else None
                 if "testSummary" in identity:
                     label = identity["testSummary"]["label"]
                     if label in summaries:
@@ -482,9 +498,15 @@ def collect(args):
                     results.setdefault(label, []).append((result_id, event.get("testResult", {})))
     except OSError as error:
         errors.append(f"missing BEP: {error}")
-    if not finished or not last_message:
+    finished = finished_code == 0
+    if not finished or not last_message or bep_malformed:
         errors.append("BEP has no successful, complete buildFinished stream")
-    if request["evidence"] == "go-cases":
+    if termination != "exited":
+        errors.append("Bazel client was interrupted; BEP events are not trusted")
+        summaries.clear()
+        results.clear()
+        announced.clear()
+    if termination == "exited" and request["evidence"] == "go-cases":
         actual = {json.dumps(identity, sort_keys=True) for attempts in results.values() for identity, _ in attempts}
         if announced - actual:
             errors.append("BEP is missing announced Go test results")
@@ -494,6 +516,7 @@ def collect(args):
     requested = set(request["labels"])
     for label in (summaries.keys() | results.keys()) - requested:
         errors.append(f"unrequested test result: {label}")
+    certify = termination == "exited" and exit_code == 0 and finished and last_message and not bep_malformed and not errors
     for label in request["labels"]:
         summary = summaries.get(label, {})
         attempts = results.get(label, [])
@@ -546,17 +569,22 @@ def collect(args):
                     if name == "test.xml":
                         cases, provenance = read_report(report)
                         reported = provenance == "test_xml"
-                        if reported and request["evidence"] == "target-exit":
+                        attempt_ok = (
+                            certify and summary.get("overallStatus") == "PASSED"
+                            and result.get("status") == "PASSED"
+                            and result.get("executionInfo", {}).get("strategy") != "remote"
+                        )
+                        if reported and attempt_ok and request["evidence"] == "target-exit":
                             counts[label] = counts.get(label, 0) + cases
                         evidence.setdefault(label, []).append({
                             "run": run_number, "shard": shard, "attempt": attempt, "provenance": provenance,
-                            "cases": cases if reported else None,
-                            "nested_case_completeness": "reported" if reported else "unknown",
+                            "cases": cases if (reported and attempt_ok) else None,
+                            "nested_case_completeness": "reported" if (reported and attempt_ok) else "unknown",
                         })
                     reports[name] = report
                 except (OSError, ValueError, ET.ParseError) as error:
                     errors.append(f"{label} run/shard/attempt {numbers}: {error}")
-            if request["evidence"] == "go-cases":
+            if certify and request["evidence"] == "go-cases" and summary.get("overallStatus") == "PASSED" and result.get("status") == "PASSED":
                 try:
                     if set(reports) != {"test.log", "test.xml"} or label not in producers:
                         raise ValueError("missing Go producer or result-bound reports")
@@ -579,11 +607,13 @@ def collect(args):
                 errors.append(f"{label}: missing run or shard results")
         except (TypeError, ValueError):
             errors.append(f"{label}: invalid run or shard count")
-    unverified = retain_unverified_reports(args.output, logs, request["labels"], copied, errors) if errors else []
+    unverified = retain_unverified_reports(
+        args.output, logs, request["labels"], copied if certify else set(), errors,
+    ) if errors else []
     write_json(args.output / "proof.json", {
         "workflow_sha": request["workflow_sha"], "tested_sha": request["tested_sha"],
         "request_id": request["request_id"], "labels": request["labels"],
-        "evidence": request["evidence"],
+        "evidence": request["evidence"], "termination": termination, "exit_code": exit_code,
         "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
     })
     if errors:

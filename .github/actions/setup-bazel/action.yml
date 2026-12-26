@@ -12,10 +12,6 @@ description: >-
   For a job that uses the remote cache, LEGION_PLATFORM identifies the system programs and
   libraries that cacheable tests can read outside their declared tools.
 inputs:
-  workspace:
-    description: Absolute checkout path supplying Bazel configuration, tool pins and module inputs.
-    required: false
-    default: ${{ github.workspace }}
   cache-r2-endpoint:
     description: >-
       The R2 bucket's S3 API host, <account id>.r2.cloudflarestorage.com with no scheme, the secret
@@ -98,11 +94,8 @@ runs:
       shell: bash
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
-        BAZEL_WORKSPACE: ${{ inputs.workspace }}
-        CI_TOOLS_MANIFEST: ${{ inputs.workspace }}/.github/ci-tools.yaml
       run: |
         set -euo pipefail
-        cd "$BAZEL_WORKSPACE"
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
         machine=$(uname -m)
@@ -126,7 +119,7 @@ runs:
         esac
         # If the two pins disagree, Bazelisk would try to download another binary.
         version=$(ci_tools_field "$bazel_row" version)
-        pinned=$(tr -d '[:space:]' < "$BAZEL_WORKSPACE/.bazelversion")
+        pinned=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")
         if [ "$pinned" != "$version" ]; then
           echo "::error::setup-bazel: .bazelversion pins $pinned and the $bazel_row row of .github/ci-tools.yaml is $version; move the two together" >&2
           exit 1
@@ -157,7 +150,7 @@ runs:
         fi
         echo "$bin" >> "$GITHUB_PATH"
         # Both the head and the base worktree use the same repository downloads.
-        downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh" "$BAZEL_WORKSPACE/.github/actions/setup-bazel/downloader.cfg")
+        downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
 
     - name: Restore Bazel repository cache
@@ -173,21 +166,15 @@ runs:
       id: host-go
       name: Make the Go SDK Bazel uses the job's host go
       shell: bash
-      env:
-        BAZEL_WORKSPACE: ${{ inputs.workspace }}
       run: |
-        cd "$BAZEL_WORKSPACE"
-        bash "$GITHUB_ACTION_PATH/host-go.sh" "$BAZEL_WORKSPACE/go.work"
+        bash "$GITHUB_ACTION_PATH/host-go.sh"
         echo "::add-matcher::$GITHUB_ACTION_PATH/go-matcher.json"
 
     - if: inputs.export-go-env == 'true'
       name: Export the host go's caches and root for Bazel's no-sandbox tests
       shell: bash
-      env:
-        BAZEL_WORKSPACE: ${{ inputs.workspace }}
       run: |
         set -euo pipefail
-        cd "$BAZEL_WORKSPACE"
         {
           echo "GOCACHE=$(go env GOCACHE)"
           echo "GOMODCACHE=$(go env GOMODCACHE)"
@@ -197,8 +184,6 @@ runs:
     # Fail rather than silently running tests in a sandbox that allows network access.
     - name: Allow linux-sandbox's user namespaces
       shell: bash
-      env:
-        BAZEL_WORKSPACE: ${{ inputs.workspace }}
       run: |
         set -euo pipefail
         sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -208,7 +193,7 @@ runs:
         fi
         sudo -n mkdir -p /mnt/legion-bazel-sandbox
         sudo -n mount -t tmpfs -o "size=50%,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/legion-bazel-sandbox
-        bash "$GITHUB_ACTION_PATH/sandbox-rc.sh" "$BAZEL_WORKSPACE/.github/actions/setup-bazel/sandbox.bazelrc" >> "$HOME/.bazelrc"
+        bash "$GITHUB_ACTION_PATH/sandbox-rc.sh" >> "$HOME/.bazelrc"
         # linux-sandbox mounts all but an action's own directories read-only. A test that runs go
         # writes the build and module caches export-go-env passes it (.bazelrc's GOCACHE and
         # GOMODCACHE, which are in each test's key); those writes reach no result, since go keys
@@ -241,7 +226,6 @@ runs:
         LEGION_CACHE_R2_BUCKET: ${{ inputs.cache-r2-bucket }}
         LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ inputs.cache-r2-access-key-id }}
         LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.cache-r2-secret-access-key }}
-        CI_TOOLS_MANIFEST: ${{ inputs.workspace }}/.github/ci-tools.yaml
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -266,11 +250,8 @@ runs:
     - name: Record the cacheable test platform
       if: steps.cache.outputs.use == 'true'
       shell: bash
-      env:
-        BAZEL_WORKSPACE: ${{ inputs.workspace }}
       run: |
         set -euo pipefail
-        cd "$BAZEL_WORKSPACE"
-        identity=$(bash "$BAZEL_WORKSPACE/bazel/sh/platform-identity.sh")
+        identity=$(bash "$GITHUB_WORKSPACE/bazel/sh/platform-identity.sh")
         [[ "$identity" =~ ^LEGION_PLATFORM=[a-f0-9]{64}$ ]]
         printf '%s\n' "$identity" >> "$GITHUB_ENV"

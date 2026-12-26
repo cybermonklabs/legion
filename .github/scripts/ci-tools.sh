@@ -201,7 +201,7 @@
 #                      above, before the row's own `digest` is checked, so the digest answers
 #                      for the member and the archive reaches no destination. "" where unused.
 #
-# THE FIVE SEAMS, each read with a default:
+# THE FIVE SEAMS, each read with a default, so a CI job sets none of them:
 #
 #   CI_TOOLS_MANIFEST      the manifest. Default: the ci-tools.yaml beside this file's directory,
 #                          resolved from ${BASH_SOURCE[0]}, so a composite action that sources
