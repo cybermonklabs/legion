@@ -563,6 +563,8 @@ func bazel89SetupTransition(category string, raw json.RawMessage) bepSetupTransi
 			break
 		}
 		switch code {
+		case "PREPARE_FAILURE":
+			return bepSetupTransition{"worker.PREPARE_FAILURE", "before action dispatch"}
 		case "NO_RESPONSE":
 			return bepSetupTransition{"worker.NO_RESPONSE", "action result lost"}
 		}
@@ -651,8 +653,8 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 				}
 			}
 		}
-		if e.Finished != nil {
-			if e.ID.BuildFinished == nil || e.Finished.ExitCode == nil || e.Aborted != nil {
+		if e.Finished != nil || e.ID.BuildFinished != nil {
+			if run.finished || e.ID.BuildFinished == nil || e.Finished == nil || e.Finished.ExitCode == nil || e.Aborted != nil {
 				return nil, bepRun{}, errors.New("the BEP has a duplicate or malformed buildFinished event")
 			}
 			if detail := e.Finished.FailureDetail; detail.present {
@@ -758,6 +760,11 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 	}
 	if err := sc.Err(); err != nil {
 		return nil, bepRun{}, err
+	}
+	for _, seen := range seenEvidence {
+		if !seen {
+			return nil, bepRun{}, errors.New("the BEP is missing an announced action, target or test event")
+		}
 	}
 	return results, run, nil
 }
