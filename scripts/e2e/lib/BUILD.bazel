@@ -57,6 +57,7 @@ bun_test(
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
+    reuse_bash = True,
     script = None,
 )
 

@@ -395,6 +395,7 @@ tool_harness_test(
     name = "defs_test",
     src = "//bazel/tools:defs.test.sh",
     data = [
+        "//bazel/bun:runner.sh",
         "//bazel/go:service-test-run.sh",
         "//bazel/postgres:pg_ready.sh",
         "//bazel/postgres:pg_server.sh",

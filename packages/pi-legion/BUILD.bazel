@@ -339,6 +339,7 @@ bun_test(
     env = _RIG_ENV,
     git_index = "objects",
     overlay = API_GENERATED,
+    reuse_bash = True,
     script = None,
     services = [
         "nats_jetstream",

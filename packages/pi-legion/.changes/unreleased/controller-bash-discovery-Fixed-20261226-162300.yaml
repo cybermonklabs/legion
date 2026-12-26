@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Controller process scenarios and the Go Job wrapper tests reuse their declared Bash interpreter through a private POSIX exec entry. Nested shells no longer repeat launcher path discovery; startup arguments, environment and missing-runtime refusals stay intact.
+time: 2026-12-26T16:23:00Z
+custom:
+  Issue: INFRA-8747

@@ -124,4 +124,128 @@ postgres' ]
     "$root/bazel/postgres/pg_ready.sh" "$root/bazel/postgres/pg_server.sh"; do
     grep -qxF "$entry" "$BASH_RUNTIME_LOG"
   done
+
+  reuse_work=$(mktemp -d "$TEST_TMPDIR/reuse-bash.XXXXXX")
+  reuse_runfiles=$reuse_work/runfiles
+  mkdir -p "$reuse_runfiles/_main/bazel/sh/runtime/bin" "$reuse_runfiles/count-bin" "$reuse_runfiles/dev-bin"
+  ln -s "$(command -v bun)" "$reuse_runfiles/bun"
+  ln -s "$TEST_SRCDIR/_main/bazel/sh/runtime.sh" "$reuse_runfiles/_main/bazel/sh/runtime.sh"
+  ln -s "$TEST_SRCDIR/_main/bazel/sh/runtime/bin/bash" "$reuse_runfiles/_main/bazel/sh/runtime/bin/bash"
+  for entry in "$TEST_SRCDIR"/*; do
+    name=${entry##*/}
+    [ "$name" = _main ] && continue
+    ln -s "$entry" "$reuse_runfiles/$name"
+  done
+  for tool in readlink dirname; do
+    real_tool=$(command -v "$tool")
+    cat >"$reuse_runfiles/count-bin/$tool" <<EOF
+#!/bin/sh
+printf '%s\n' '$tool' >>"\$REUSE_DISCOVERY_LOG"
+exec '$real_tool' "\$@"
+EOF
+    chmod +x "$reuse_runfiles/count-bin/$tool"
+  done
+  cat >"$reuse_runfiles/_main/probe.bash" <<'EOF'
+set -euo pipefail
+printf 'zero=<%s>\n' "$0"
+printf 'arg=<%s>\n' "$@"
+printf 'ld=<%s|%s>\n' "${LD_LIBRARY_PATH+x}" "${LD_LIBRARY_PATH-}"
+printf 'leaked=<%s|%s|%s>\n' "${legion_bash+x}" "${legion_bash_elf+x}" "${legion_bash_path+x}"
+printf 'err=<%s>\n' "$2" >&2
+bash -c '[ /proc/$$/exe -ef "$EXPECTED_BASH_ELF" ] && printf "nested-ok\n"'
+bash -c 'printf "bash=<%s>\nc0=<%s>\n" "$BASH" "$0"'
+bash -c 'no-such-reuse-command' 2>&1 || true
+exit "${PROBE_EXIT:-0}"
+EOF
+  cat >"$reuse_runfiles/_main/standin" <<'EOF'
+#!/bin/sh
+exec "$(command -v bash)" "$0.bash" "$@"
+EOF
+  chmod +x "$reuse_runfiles/_main/standin"
+  cp "$reuse_runfiles/_main/probe.bash" "$reuse_runfiles/_main/standin.bash"
+
+  run_bun_runner() {
+    local dir=$1 path_in=$2
+    shift 2
+    mkdir -p "$reuse_work/$dir"
+    env -i PATH="$path_in" TEST_SRCDIR="$reuse_runfiles" RUNFILES_DIR="$reuse_runfiles" \
+      TEST_TMPDIR="$reuse_work/$dir" EXPECTED_BASH_ELF="$EXPECTED_BASH_ELF" \
+      BASH_ENV="$runtime_bash_env" BASH_RUNTIME_LOG="$reuse_work/$dir/starts" \
+      REUSE_DISCOVERY_LOG="$reuse_work/$dir/discovery" \
+      LD_LIBRARY_PATH='/caller/a path:/caller/b' PROBE_EXIT=7 \
+      "$root/bazel/bun/runner.sh" bun - . "$@" -- \
+      bun -e '
+        const { writeFileSync } = require("node:fs");
+        writeFileSync(process.env.REUSE_DISCOVERY_LOG, "");
+        writeFileSync(process.env.BASH_RUNTIME_LOG, "");
+        const args = ["", "a space", "single\x27quote", "*.go"];
+        const first = Bun.spawnSync(["bash", "probe.bash", ...args], { env: process.env });
+        const second = Bun.spawnSync(["./standin", ...args], { env: process.env });
+        process.stdout.write(first.stdout);
+        process.stdout.write("---STANDIN---\n");
+        process.stdout.write(second.stdout);
+        process.stderr.write(first.stderr);
+        if (first.exitCode !== 7 || second.exitCode !== 7) process.exit(99);
+        process.exit(7);
+      '
+  }
+
+  reuse_path="$reuse_runfiles/_main/bazel/sh/runtime/bin:$reuse_runfiles/count-bin:/usr/bin:/bin"
+  status=0
+  run_bun_runner control "$reuse_path" >"$reuse_work/control.out" 2>"$reuse_work/control.err" || status=$?
+  [ "$status" = 7 ]
+  [ -s "$reuse_work/control/discovery" ]
+
+  status=0
+  run_bun_runner enabled "$reuse_path" --reuse-bash >"$reuse_work/enabled.out" 2>"$reuse_work/enabled.err" || status=$?
+  [ "$status" = 7 ]
+  cmp "$reuse_work/control.out" "$reuse_work/enabled.out"
+  cmp "$reuse_work/control.err" "$reuse_work/enabled.err"
+  [ ! -s "$reuse_work/enabled/discovery" ]
+  [ "$(wc -l <"$reuse_work/enabled/starts")" = 8 ]
+  grep -qF 'ld=<x|/caller/a path:/caller/b>' "$reuse_work/enabled.out"
+  grep -qF 'leaked=<||>' "$reuse_work/enabled.out"
+
+  cat >"$reuse_runfiles/dev-bin/bash" <<EOF
+#!/bin/sh
+printf 'dev-wrapper\n' >>'$reuse_work/dev.log'
+exec '$EXPECTED_BASH_ELF' "\$@"
+EOF
+  chmod +x "$reuse_runfiles/dev-bin/bash"
+  status=0
+  run_bun_runner dev "$reuse_runfiles/dev-bin:$reuse_path" --reuse-bash >"$reuse_work/dev.out" 2>"$reuse_work/dev.err" || status=$?
+  [ "$status" = 7 ]
+  grep -qxF 'dev-wrapper' "$reuse_work/dev.log"
+
+  for damage in runtime-sh launcher elf; do
+    bad_rf="$reuse_work/bad-$damage"
+    mkdir -p "$bad_rf/_main/bazel/sh/runtime/bin" "$bad_rf/fake/bin" "$bad_rf/fake/root/usr/bin"
+    ln -s "$(command -v bun)" "$bad_rf/bun"
+    if [ "$damage" != launcher ]; then
+      cp "$runtime_wrapper" "$bad_rf/fake/bin/bash"
+      chmod +x "$bad_rf/fake/bin/bash"
+      ln -s "$bad_rf/fake/bin/bash" "$bad_rf/_main/bazel/sh/runtime/bin/bash"
+    fi
+    if [ "$damage" != elf ]; then
+      ln -s "$EXPECTED_BASH_ELF" "$bad_rf/fake/root/usr/bin/bash"
+    fi
+    if [ "$damage" != runtime-sh ]; then
+      cat >"$bad_rf/_main/bazel/sh/runtime.sh" <<'EOF'
+legion_bash="$legion_runfiles/fake/bin/bash"
+legion_bash_elf="${legion_bash%/bin/bash}/root/usr/bin/bash"
+legion_bash_path="$legion_runfiles/_main/bazel/sh/runtime/bin"
+if [ ! -x "$legion_bash" ] || [ ! -x "$legion_runfiles/_main/bazel/sh/runtime/bin/bash" ]; then
+  printf '%s\n' "Bash runtime: missing declared launcher $legion_bash" >&2
+  exit 2
+fi
+EOF
+    fi
+    mkdir -p "$reuse_work/bad-tmp-$damage"
+    status=0
+    env -i PATH="$bad_rf/_main/bazel/sh/runtime/bin:/usr/bin:/bin" TEST_SRCDIR="$bad_rf" \
+      RUNFILES_DIR="$bad_rf" TEST_TMPDIR="$reuse_work/bad-tmp-$damage" \
+      "$EXPECTED_BASH_ELF" "$root/bazel/bun/runner.sh" bun - . --reuse-bash -- bun -e 'process.exit(0)' \
+      >"$reuse_work/bad-$damage.out" 2>"$reuse_work/bad-$damage.err" || status=$?
+    [ "$status" = 2 ]
+  done
 fi

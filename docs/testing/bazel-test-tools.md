@@ -20,6 +20,12 @@ When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces it and adds the package's `test_files`, unless `package_test_files = False`.
 Only a non-shared part can replace runfiles from the inner binary.
 Tool activation is per target; each part runs only the tools it names.
+A `bun_test` that repeatedly starts Bash can opt into `reuse_bash = True`.
+On Linux, its runner resolves the declared Bash interpreter once during setup and puts a short POSIX exec entry in its private `bin`.
+Nested shells keep the interpreter's `$BASH`, default `-c` `$0`, diagnostic prefixes, arguments and environment without repeating the declared launcher's path discovery.
+Missing declared runtime inputs fail setup; an unrelated Bash wrapper first on `PATH` stays unchanged.
+Other targets and non-Linux Bash selection keep their existing behavior.
+
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
