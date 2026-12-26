@@ -68,32 +68,54 @@ func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
 	inventory := scopedReadInventory()
 	requireScopedReadCoverage(t, inventory)
 	reads := slices.Concat(inventory, scopedCostOnlyReads())
-	database := storetest.Open(t)
-	seedHandler, _, seedDeps := newTestServer(t, testServerOptions{store: database})
-	f := seedScopedReads(t, seedHandler, database)
-	documents, ok := seedDeps.Docs.(*docs.Service)
-	if !ok {
-		t.Fatalf("the seed's server runs document service %T, which cannot close its rooms", seedDeps.Docs)
-	}
-	if err := documents.Quiesce(context.Background()); err != nil {
-		t.Fatalf("close the seed's document rooms: %v", err)
-	}
-	rig := newScopedCostRig(t, database)
+	const worlds = 2
+	var worldCosts [worlds]map[string]map[string]scopedReadCount
+	t.Run("worlds", func(t *testing.T) {
+		var running sync.WaitGroup
+		for first := range worlds {
+			running.Go(func() {
+				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
+					database := storetest.Open(t)
+					seedHandler, _, seedDeps := newTestServer(t, testServerOptions{store: database})
+					f := seedScopedReads(t, seedHandler, database)
+					documents, ok := seedDeps.Docs.(*docs.Service)
+					if !ok {
+						t.Fatalf("the seed's server runs document service %T, which cannot close its rooms", seedDeps.Docs)
+					}
+					if err := documents.Quiesce(context.Background()); err != nil {
+						t.Fatalf("close the seed's document rooms: %v", err)
+					}
+					rig := newScopedCostRig(t, database)
+					costs := map[string]map[string]scopedReadCount{}
+					worldCosts[first] = costs
+					for index := first; index < len(reads); index += worlds {
+						read := reads[index]
+						for _, trees := range []bool{false, true} {
+							name := scopedReadVariant(read, trees)
+							t.Run(name, func(t *testing.T) {
+								costs[name] = rig.measureRead(t, f, read, trees)
+							})
+						}
+					}
+				})
+			})
+		}
+		running.Wait()
+	})
 	costs := map[string]map[string]scopedReadCount{}
+	for _, measured := range worldCosts {
+		maps.Copy(costs, measured)
+	}
 	var report strings.Builder
 	report.WriteString("| read | pass | statements | round trips |\n| --- | --- | ---: | ---: |\n")
 	for _, read := range reads {
 		for _, trees := range []bool{false, true} {
 			name := scopedReadVariant(read, trees)
-			t.Run(name, func(t *testing.T) {
-				counts := rig.measureRead(t, f, read, trees)
-				costs[name] = counts
-				for _, pass := range scopedCostPasses {
-					if count, ok := counts[pass]; ok {
-						fmt.Fprintf(&report, "| %s | %s | %d | %d |\n", name, pass, count.Statements, count.RoundTrips)
-					}
+			for _, pass := range scopedCostPasses {
+				if count, ok := costs[name][pass]; ok {
+					fmt.Fprintf(&report, "| %s | %s | %d | %d |\n", name, pass, count.Statements, count.RoundTrips)
 				}
-			})
+			}
 		}
 	}
 	t.Logf("statements and round trips of each text read:\n%s", report.String())
