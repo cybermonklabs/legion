@@ -2,6 +2,7 @@
 """Measure runner disk pressure without owning the build command."""
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -34,9 +35,43 @@ class Scan(NamedTuple):
     context: bool = False
 
 
+def inventory_base(workspace, user_roots):
+    # The checkout is gone by the handoff. Bazel names the default base by the
+    # canonical workspace path, and its saved JVM arguments confirm the owner.
+    # Check only candidates under the observed output-user roots; do not start
+    # a Bazel server or infer a size from an unconfirmed directory.
+    try:
+        workspace = workspace.resolve()
+    except (OSError, RuntimeError):
+        return None
+    digest = hashlib.md5(os.fsencode(workspace), usedforsecurity=False).hexdigest()
+    for parent in sorted(user_roots):
+        try:
+            base = (parent / digest).resolve()
+        except (OSError, RuntimeError):
+            continue
+        argv = read(base / 'server/cmdline').split('\0')
+        if f'--workspace_directory={workspace}' in argv and f'--output_base={base}' in argv:
+            return base
+    return None
+
+
 def directories(temp, temporary_root=Path('/tmp')):
     base, outputs = bazel_paths(temp)
     repository = temporary_root / 'legion-bazel'
+    setup_go = os.environ.get('CI_SETUP_GOROOT', os.environ.get('GOROOT'))
+    goroot = Path(setup_go) if setup_go and Path(setup_go).is_absolute() else None
+    setup_base = goroot.parent.parent if goroot and goroot.parent.name == 'external' else None
+    yield Scan('Setup Bazel Go SDK (GOROOT)', goroot, context=True)
+    yield Scan('Setup Bazel output base (GOROOT owner)', setup_base, context=True)
+    user_roots = {path.parent for path in (base, setup_base) if path is not None}
+    inventories = sorted(temp.glob('inventory-check.*'))
+    if not inventories:
+        yield Scan('Inventory checker private output base: no private inventory checkout', None)
+    for inventory in inventories:
+        workspace = inventory / 'source'
+        private = inventory_base(workspace, user_roots)
+        yield Scan(f'Inventory checker private output base for {workspace}', private)
     yield Scan('Bazel output base', base, context=True)
     yield Scan('Runner work directory', temp.parent, context=True)
     yield Scan('Runner home cache', Path.home() / '.cache', context=True)

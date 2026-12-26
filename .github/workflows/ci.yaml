@@ -225,6 +225,8 @@ jobs:
           fi
           [[ -x "$target_bazel" && -x "$binary" ]]
           printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
+          # Keep the setup SDK's identity even if setup-go replaces GOROOT for the build.
+          printf 'CI_SETUP_GOROOT=%s\n' "${GOROOT:-}" >> "$GITHUB_ENV" || true
           head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
           target_go=$(bash "$reader/go-version.sh")
           if [[ "$head_go" != "$target_go" ]]; then
