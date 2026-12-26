@@ -76,6 +76,7 @@ go_test(
         "marks_ends_pending_live_test.go",
         "marks_frontier_activation_order_live_test.go",
         "marks_frontier_clear_live_test.go",
+        "marks_frontier_correlation_live_test.go",
         "marks_frontier_decision_live_test.go",
         "marks_frontier_failedread_live_test.go",
         "marks_frontier_held_live_test.go",

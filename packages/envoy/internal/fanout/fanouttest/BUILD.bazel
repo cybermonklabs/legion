@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "fanouttest",
     srcs = [
+        "acquisition_evidence.go",
         "authority.go",
         "clients.go",
         "cluster.go",
@@ -28,8 +29,10 @@ go_library(
         "notifications.go",
         "operator.go",
         "owner.go",
+        "owner_revision_evidence.go",
         "predecessor.go",
         "projectrecords.go",
+        "raw_writes.go",
         "readers.go",
         "requests.go",
         "restore.go",
@@ -41,6 +44,7 @@ go_library(
         "sockettrace.go",
         "storedtime.go",
         "takeover.go",
+        "trace_connections.go",
         "turnon_policies.go",
         "turnon_scrape.go",
         "writekinds.go",
@@ -50,6 +54,7 @@ go_library(
     deps = [
         "//packages/envoy/alertrules",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/scan",
@@ -68,7 +73,6 @@ go_library(
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -77,7 +81,6 @@ go_library(
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -86,7 +89,6 @@ go_library(
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -95,7 +97,6 @@ go_library(
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -104,7 +105,6 @@ go_library(
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -113,7 +113,6 @@ go_library(
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -122,7 +121,6 @@ go_library(
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -131,7 +129,6 @@ go_library(
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -140,7 +137,6 @@ go_library(
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -149,7 +145,6 @@ go_library(
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -158,7 +153,6 @@ go_library(
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/topology",
             "//packages/envoy/natscred",
             "//packages/envoy/topology",
@@ -172,6 +166,7 @@ go_library(
 go_test(
     name = "fanouttest_test",
     srcs = [
+        "acquisition_evidence_test.go",
         "authority_live_test.go",
         "damage_alert_live_test.go",
         "declared_test.go",
