@@ -52,7 +52,7 @@ import (
 
 func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Run(func() int {
-		return storetest.RunProcesses(1, 1, func(int) int { return testwait.Run(m) }, true)
+		return storetest.RunProcesses(1, 1, func(int) int { return testwait.Run(m) }, false)
 	}))
 }
 

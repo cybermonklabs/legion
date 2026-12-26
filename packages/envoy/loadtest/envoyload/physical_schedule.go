@@ -316,6 +316,7 @@ func (s Schedule) validatePhysical() error {
 		roles[name] = holder
 		rolesBySession[holder] = append(rolesBySession[holder], name)
 	}
+	privateTopics := map[string]bool{}
 	checkTopics := func(id string, topics []string, count int) error {
 		if len(topics) != count {
 			return fmt.Errorf("physical schedule: %s follows %d topics, want %d explicit topics", id, len(topics), count)
@@ -326,10 +327,15 @@ func (s Schedule) validatePhysical() error {
 				return fmt.Errorf("physical schedule: %s repeats topic %s", id, topic)
 			}
 			seen[topic] = true
-			if err := bus.CheckFilterSubject(topic); err != nil {
-				return fmt.Errorf("physical schedule: %s topic: %w", id, err)
+			private, checked := privateTopics[topic]
+			if !checked {
+				if err := bus.CheckFilterSubject(topic); err != nil {
+					return fmt.Errorf("physical schedule: %s topic: %w", id, err)
+				}
+				private = bus.OverlapsPrivateStreamSubject(topic)
+				privateTopics[topic] = private
 			}
-			if bus.ReachesPrivateStreamSubject(id, topic, rolesBySession[id]) {
+			if private && bus.ReachesPrivateStreamSubject(id, topic, rolesBySession[id]) {
 				return fmt.Errorf("physical schedule: %s cannot follow private topic %s", id, topic)
 			}
 		}

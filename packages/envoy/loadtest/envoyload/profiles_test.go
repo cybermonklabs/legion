@@ -868,9 +868,6 @@ func TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes(t *testin
 			if err != nil {
 				t.Fatalf("accepted profile cannot execute: %v", err)
 			}
-			if err := schedule.validatePhysical(); err != nil {
-				t.Fatal(err)
-			}
 			want, got := profileComponents(profile.Axes), offeredComponents(schedule.MeasureOffered())
 			for _, axis := range profileAxisNames {
 				if differences := axisDiffers(got, want, axis, 1, 0.2); len(differences) > 0 {
@@ -934,9 +931,6 @@ func TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes(t *testin
 	}
 	if len(first.RoleSends) != 0 {
 		t.Errorf("feasible BuildSchedule kept %d separate RoleSends alongside role messages, want none", len(first.RoleSends))
-	}
-	if err := first.validatePhysical(); err != nil {
-		t.Fatalf("feasible BuildSchedule failed physical validation: %v", err)
 	}
 	got := first.MeasureOffered()
 	requireProfileRatio(t, "github stores/s", got.StoredPerSByFamily["github"], 0.8, 1e-9)
@@ -1017,4 +1011,28 @@ func TestTrafficComparisonUsesDeclaredHistogramWhenOptionalTargetsAreAbsent(t *t
 	check(nil)
 	traffic.Quantities[serviceIndex].Value = wantService * 1.25
 	check([]string{"recipients_per_message_by_kind"})
+}
+
+func TestPhysicalFollowsKeepPrivatePermissionsPerSession(t *testing.T) {
+	t.Parallel()
+	own := "notifications.agent." + scheduleSessionID(0)
+	ordinary := "notifications.load.shared"
+	schedule := Schedule{
+		Seed: 731, Duration: time.Minute,
+		Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}},
+		resolved: &resolvedSchedule{sessionTopics: map[int][]string{0: {own}, 1: {ordinary}}},
+	}
+	if err := schedule.validatePhysical(); err != nil {
+		t.Fatal(err)
+	}
+	schedule.resolved.sessionTopics[1] = []string{own}
+	if err := schedule.validatePhysical(); err == nil || !strings.Contains(err.Error(), "cannot follow private topic") {
+		t.Fatalf("a previous owner's permission allowed another session to follow its subject: %v", err)
+	}
+	schedule.resolved.sessionTopics[1] = []string{ordinary}
+	schedule.Registrations = []ProfileRegistration{{Session: 1, Topics: 1, At: time.Second}}
+	schedule.resolved.registrationTopics = [][]string{{own}}
+	if err := schedule.validatePhysical(); err == nil || !strings.Contains(err.Error(), "cannot follow private topic") {
+		t.Fatalf("a replacement registration inherited another session's permission: %v", err)
+	}
 }

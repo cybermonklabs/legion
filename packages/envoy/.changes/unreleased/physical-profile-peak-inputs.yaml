@@ -15,4 +15,7 @@ body: |-
   Causal phases release their own role claims after freezing the comparison,
   confirm vacancy, and carry shared sessions into the next phase without
   changing generic held-role refusals or the final observer's population.
+  Physical follow validation reuses topic checks while retaining each session's
+  private-subject permissions; causal transition tests use bounded shared
+  test parts with their own database services.
 time: 2026-12-26T01:40:00Z

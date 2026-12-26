@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "GROUPS")
+load(":test_groups.bzl", "GROUPS", "POSTGRES_GROUPS")
 
 # The spike's slow subscriber is a program spike.sh builds by its file name, outside every package.
 # gazelle:exclude spike/slow.go
@@ -188,7 +188,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4]),
+        anchored([test for group in GROUPS + POSTGRES_GROUPS for test in group]),
     ],  # keep
     # go_test's test_files holds only the package's Go files and testdata/, so the files the tests
     # read beside them are named here: the run files and controls of each check, the profiles and
@@ -293,6 +293,25 @@ go_test(
         ],  # keep
     )
     for index, cases in enumerate(GROUPS)
+]
+
+# keep
+[
+    go_test_part(
+        name = "envoyload_transition%d_test" % (index + 1),
+        of = "envoyload_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        services = ["postgres"],
+        shared = True,
+        tags = [
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+    for index, cases in enumerate(POSTGRES_GROUPS)
 ]
 
 # The commands these tests build with the host go (cmd/envoy-probe and cmd/listener, through
