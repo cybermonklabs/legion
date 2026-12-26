@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A `legion claims` from just before the claim words reads the daemon's operator claim answers again.
+  A caller that states no contract, or one below the claim words, is served each claim's stored state and no `inTurn`, the shape it decodes strictly.
+  `legion` now states its own contract on every operator request, so it is served the claim word and `inTurn`.
+  Upgrade a `legion` that knows the claim words but states no contract before the daemon: until then its `claims retry --failed` selects no claim, and `claims retry --claim <token>` still works.
+time: 2026-12-27T00:05:00Z
+custom:
+  Issue: INFRA-7301

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon API fixtures include entry `20261226074928` for operator claim-response compatibility.
+  The full current operator schema still requires `inTurn`.
+time: 2026-12-27T00:05:00Z
+custom:
+  Issue: INFRA-7301

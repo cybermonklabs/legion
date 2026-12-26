@@ -1195,13 +1195,34 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       expectReads(traffic, data, where);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       if (where !== "spec") expect(reads).not.toContain(text);
+      if (where === "spec") {
+        await test.step("reach the margin before changing the decision", async () => {
+          const before = traffic.requests.length;
+          const comments = scope.getByRole("tab", { exact: true, name: "Comments" });
+          await comments.click();
+          await expectNothingLater(page, traffic, () =>
+            expect(comments).toHaveAttribute("aria-selected", "true")
+          );
+          expect(
+            traffic.requests
+              .slice(before)
+              .filter(({ method }) => method === "GET")
+              .map(({ path }) => path),
+            "reaching the margin reads every ask exactly once and no other data"
+          ).toEqual([`/api/v1/issues/${data.key}/asks?state=all`]);
+        });
+      }
+      const deferredChange = traffic.requests.length;
       await button(card, "Change").click();
       await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
       await expectNothingLater(page, traffic, () =>
         expect(card.getByRole("textbox", { name: "Your change" })).toHaveValue(CHANGE)
       );
-      expect(getPaths(traffic)).toEqual(reads);
+      expect(
+        traffic.requests.slice(deferredChange).filter(({ method }) => method === "GET"),
+        "opening and editing Change sends no additional read"
+      ).toEqual([]);
       traffic.reset();
       const sent = changePost(page, data.key);
       await button(card, "Send change").click();
@@ -1277,8 +1298,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const project = data.key.split("-")[0];
   const issuePage = new Set([
     `${issue}?artifacts=documents&versions=latest`,
-    `${issue}/asks?state=all`,
-    `${issue}/comments`,
+    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
+    `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
     `${api}/projects/${project}/architecture-sources`,
   ]);
@@ -1311,6 +1332,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  const decisionsRead = `${issue}/decisions${specSurface ? "?view=spec-marks" : ""}`;
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
     (sent.pathname === `${api}/references` &&
@@ -1355,7 +1377,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
-      if (path === `${issue}/decisions`) return true;
+      if (path === decisionsRead) return true;
       if (sent.pathname === `${api}/reference-targets`) return true;
       const target = sent.searchParams.get("to");
       if (
@@ -1380,7 +1402,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   };
   expect(
     paths.filter((path) => !allowed(path)),
-    `${surface} sent reads absent on main`
+    `${surface} sent unexpected reads`
   ).toEqual([]);
   if (surface === "Inbox drawer") {
     const threadReads = traffic.requests.flatMap(({ method, path }) => {
@@ -1406,7 +1428,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  if (decisionsTab || specSurface) {
+    expect(
+      traffic.requests.filter(({ method, path }) => method === "GET" && path === decisionsRead),
+      `${surface} reads its decision projection exactly once`
+    ).toHaveLength(1);
+  }
 }
 
 interface Control {
