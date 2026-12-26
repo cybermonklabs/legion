@@ -221,6 +221,16 @@ def main():
     # against the real command.
     if rest:
         raise SystemExit(f"stub cli.py: unrecognized arguments: {' '.join(rest)}")
+    # The real cli.py is argparse with required flags. The stub refuses exactly what it refuses,
+    # so a caller that stops passing one fails here as it does against the real command.
+    required = {"plan": ["out", "rules"],
+                "build": ["cases", "census", "out", "plan", "root"],
+                "observe": ["bep", "out", "plan", "testlogs"],
+                "compare": ["inventory", "observed"]}
+    missing = [f"--{f}" for f in required.get(command, []) if f not in flags]
+    if missing:
+        raise SystemExit(
+            f"stub cli.py: the following arguments are required: {', '.join(missing)}")
     fault = __import__("os").environ["STUB_FAULT"]
     with open(__import__("os").environ["STUB_CLI_LOG"], "a") as log:
         log.write(" ".join(sys.argv[1:]) + "\n")

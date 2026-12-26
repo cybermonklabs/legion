@@ -86,6 +86,12 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_inventory",
+    srcs = ["database-skips.sh"],
+    visibility = ["//tools/inventory:__pkg__"],
+)
+
+filegroup(
     name = "reads_pi_legion",
     srcs = [
         "lib/nats-host.sh",

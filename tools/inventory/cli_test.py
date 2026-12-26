@@ -4,6 +4,8 @@ The contract's codes hold everywhere: 0 pass, 1 fail, 2 incomplete or UNKNOWN.
 """
 
 import json
+import ast
+import pathlib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -92,11 +94,17 @@ class Scene:
                          "--testlogs", self.path("testlogs"), "--plan", self.path("plan.json"),
                          "--out", self.path("observations.json"), *extra])
 
-    def compare(self, inventory, observed, *extra):
+    def compare(self, inventory, observed, *extra, reference=None):
+        """The reference defaults to the first run given: these fixtures describe one unchanged
+        run, and a comparison with no reference is refused."""
         self.write("inventory.json", json.dumps(inventory))
         paths = []
         for number, document in enumerate(observed, 1):
             paths += ["--observed", self.write(f"observed-{number}.json", json.dumps(document))]
+        if reference is None and observed:
+            reference = observations(LABEL, [("TestA", "pass")])
+        if reference is not None:
+            paths += ["--reference", self.write("reference.json", json.dumps(reference))]
         return cli.main(["compare", "--inventory", self.path("inventory.json"), *paths, *extra])
 
 
@@ -249,6 +257,32 @@ class CompareTests(unittest.TestCase):
             cached = [observations(LABEL, [("TestA", "pass")], cached=True)]
             self.assertEqual(scene.compare(INVENTORY, cached), 2)
             self.assertEqual(scene.compare(INVENTORY, cached, "--allow-cached"), 0)
+
+
+class StubAgreementTests(unittest.TestCase):
+    """tools/inventory/collect.test.sh drives a stub of this command, and a required flag the
+    stub does not know is a break the collector's suite cannot see. The stub's table is read
+    from the harness and held to what this parser really refuses."""
+
+    def required_of_the_stub(self):
+        text = (pathlib.Path(__file__).resolve().parent / "collect.test.sh").read_text()
+        start = text.index("required = {")
+        table = text[start + len("required = ") : text.index("}", start) + 1]
+        return {command: set(flags) for command, flags in ast.literal_eval(table).items()}
+
+    def test_the_stub_requires_what_the_parser_requires(self):
+        for command, flags in sorted(self.required_of_the_stub().items()):
+            with self.subTest(command=command):
+                self.assertEqual(flags, required_flags(command))
+
+
+def required_flags(command):
+    """Every flag argparse refuses to run `command` without."""
+    found = set()
+    for action in cli.parser()._subparsers._group_actions[0].choices[command]._actions:
+        if getattr(action, "required", False) and action.option_strings:
+            found.add(action.option_strings[0].lstrip("-"))
+    return found
 
 
 if __name__ == "__main__":

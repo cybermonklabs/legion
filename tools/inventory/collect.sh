@@ -457,7 +457,7 @@ build_args=(
 build_status=0
 python3 tools/inventory/cli.py "${build_args[@]}" || build_status=$?
 
-observe_args=(observe --bep "$bep" --testlogs "$out/testlogs" --out "$out/observations.json")
+observe_args=(observe --plan "$plan" --bep "$bep" --testlogs "$out/testlogs" --out "$out/observations.json")
 [[ -z $run_id ]] || observe_args+=(--run-id "$run_id")
 observe_status=0
 python3 tools/inventory/cli.py "${observe_args[@]}" || observe_status=$?

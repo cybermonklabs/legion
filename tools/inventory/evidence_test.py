@@ -223,10 +223,12 @@ class ObserveTests(unittest.TestCase):
         self.assertTrue(target["cached"])
         self.assertEqual(document["unknown"], [])
         inventory = one_target_inventory("//p:t", "TestA")
-        verdict = compare.compare(inventory, [document], require_uncached=True)
+        verdict = compare.compare(inventory, [document], require_uncached=True,
+                                  reference=document)
         self.assertEqual(verdict["verdict"], "incomplete")
         self.assertIn("cached-result", {finding["kind"] for finding in verdict["findings"]})
-        allowed = compare.compare(inventory, [document], require_uncached=False)
+        allowed = compare.compare(inventory, [document], require_uncached=False,
+                                  reference=document)
         self.assertEqual(allowed["verdict"], "pass")
 
     def test_a_fresh_run_reaches_the_comparison_as_a_pass(self):
@@ -236,7 +238,7 @@ class ObserveTests(unittest.TestCase):
             document = evidence.observe(path, testlogs)
         self.assertFalse(document["targets"][0]["cached"])
         verdict = compare.compare(one_target_inventory("//p:t", "TestA"), [document],
-                                  require_uncached=True)
+                                  require_uncached=True, reference=document)
         self.assertEqual(verdict["verdict"], "pass")
 
     def test_a_build_event_file_naming_no_test_action_is_unknown(self):

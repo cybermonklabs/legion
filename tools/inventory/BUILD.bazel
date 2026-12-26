@@ -12,6 +12,7 @@ _MODULES = [
 
 _TEST_MODULES = [
     "build",
+    "cli",
     "compare",
     "evidence",
     "plan",
@@ -44,7 +45,8 @@ exports_files(
             "tools",
             "inventory." + module + "_test",
         ],
-        data = _SOURCES + [module + "_test.py"] + _CASECAP,
+        data = _SOURCES + [module + "_test.py"] + _CASECAP +
+               ["//packages/envoy/scripts:reads_inventory"],
         env = {"PYTHONPATH": "../bazel"},
     )
     for module in _TEST_MODULES

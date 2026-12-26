@@ -10,6 +10,7 @@ FAIL_KINDS = {"double-result", "undeclared-skip"}
 INCOMPLETE_KINDS = {
     "inventory-unknown", "inventory-empty", "inventory-trimmed", "target-not-observed",
     "test-not-observed", "unexpected-test", "observation-unknown", "cached-result",
+    "reference-missing", "reference-empty",
 }
 TERMINAL = {"pass", "fail"}
 EXIT = {"pass": 0, "fail": 1, "incomplete": 2}
@@ -67,7 +68,16 @@ def compare(inventory, observations, *, require_uncached=False, reference=None):
             continue
         comparable.append(target)
 
-    if reference is not None:
+    if reference is None:
+        _finding(findings, "reference-missing",
+                 "no reference run was given, so a name taken out of the inventory by hand "
+                 "would agree with a run that never executed the test")
+    elif not any(row.get("result") in TERMINAL
+                 for target in reference.get("targets", ()) for row in target.get("tests", ())):
+        _finding(findings, "reference-empty",
+                 "the reference run ended no test, so it holds the inventory to nothing",
+                 run=reference.get("run"))
+    else:
         _against_reference(findings, inventory_targets, reference)
 
     if not observations:
@@ -138,6 +148,7 @@ def compare(inventory, observations, *, require_uncached=False, reference=None):
                                        finding["label"] or "", finding["detail"]))
     return {
         "schema": SCHEMA,
+        "reference": (reference or {}).get("run"),
         "verdict": verdict,
         "findings": findings,
         "summary": counts,

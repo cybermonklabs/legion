@@ -47,13 +47,20 @@ def full():
     ])
 
 
+def reference(run="reference-run"):
+    """The unchanged uncached run the fixture inventory is derived from."""
+    document = full()
+    document["run"] = run
+    return document
+
+
 def kinds(document):
     return {finding["kind"] for finding in document["findings"]}
 
 
 class PositiveControlTests(unittest.TestCase):
     def test_full_observations_pass(self):
-        document = compare.compare(inventory(), [full()])
+        document = compare.compare(inventory(), [full()], reference=reference())
         self.assertEqual(document["verdict"], "pass")
         self.assertEqual(compare.code(document["verdict"]), 0)
         self.assertEqual(document["findings"], [])
@@ -122,7 +129,9 @@ class RuntimeNamedSubtestTests(unittest.TestCase):
     def test_the_reference_run_that_reports_it_passes(self):
         observed = full()
         observed["targets"][0]["tests"].append({"name": "TestC/case_7f3a", "result": "pass"})
-        document = compare.compare(self.reference(), [observed])
+        ref = full()
+        ref["targets"][0]["tests"].append({"name": "TestC/case_7f3a", "result": "pass"})
+        document = compare.compare(self.reference(), [observed], reference=ref)
         self.assertEqual(document["verdict"], "pass")
 
 
@@ -210,6 +219,35 @@ class TrimmedInventoryTests(unittest.TestCase):
                             for f in verdict["findings"]))
 
 
+class ReferenceRequiredTests(unittest.TestCase):
+    """Without the run the inventory was derived from, a trimmed list is invisible, so a
+    comparison that was given no reference says so and does not pass."""
+
+    def reference(self, run="the-reference-run"):
+        return observations([
+            target("//p:api_test_shard_7", [("TestC", "pass"), ("TestC/sub1", "pass")]),
+            target("//p:api_part_test", [("TestD", "pass")]),
+            target("//b:bun_test", [(ADDS, "pass")]),
+        ], run=run)
+
+    def test_no_reference_is_incomplete_and_named(self):
+        document = compare.compare(inventory(), [full()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        named, = [f for f in document["findings"] if f["kind"] == "reference-missing"]
+        self.assertIn("reference", named["detail"])
+
+    def test_the_verdict_names_the_reference_run(self):
+        document = compare.compare(inventory(), [full()], reference=self.reference())
+        self.assertEqual(document["verdict"], "pass")
+        self.assertEqual(document["reference"], "the-reference-run")
+
+    def test_a_reference_that_enumerated_nothing_is_incomplete(self):
+        document = compare.compare(inventory(), [full()], reference=observations([], run="empty"))
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertTrue(any(f["kind"] == "reference-empty" for f in document["findings"]))
+
+
 class DoubleResultTests(unittest.TestCase):
     def test_one_test_reported_twice_with_different_results_fails(self):
         observed = full()
@@ -230,7 +268,7 @@ class UndeclaredSkipTests(unittest.TestCase):
     def test_a_skip_with_a_conditional_passes_and_is_reported(self):
         observed = full()
         observed["targets"][0]["tests"][0] = {"name": "TestC", "result": "skip"}
-        document = compare.compare(inventory(conditional=True), [observed])
+        document = compare.compare(inventory(conditional=True), [observed], reference=reference())
         self.assertEqual(document["verdict"], "pass")
         self.assertEqual(document["summary"]["skipped"], 1)
 
@@ -246,7 +284,7 @@ class CachedResultTests(unittest.TestCase):
     def test_a_cached_result_passes_when_freshness_is_not_required(self):
         observed = full()
         observed["targets"][0]["cached"] = True
-        document = compare.compare(inventory(), [observed])
+        document = compare.compare(inventory(), [observed], reference=reference())
         self.assertEqual(document["verdict"], "pass")
 
 
