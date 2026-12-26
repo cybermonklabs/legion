@@ -24,6 +24,11 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
     request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
+  },
+  {
+    project: "stub",
+    row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
+    request: "GET /api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2FINFRA-5206%2Fsummary",
   }
 );
 

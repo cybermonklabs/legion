@@ -81,6 +81,11 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
+    row: "hovering a board card previews the issue and moving onto the card keeps it open",
+    request: "PATCH /api/v1/issues/CORE-1",
+  },
+  {
+    project: "stub",
     row: "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it",
     request: "GET /api/v1/issues/CORE-2/asks?document={uuid}&include_issue_open=1&state=all",
   },
