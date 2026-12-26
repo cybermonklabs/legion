@@ -939,11 +939,18 @@ export function deliveryCases(rig: Rig): Case[] {
               25_000
             );
             const conversation = await readAsSender(`/api/v2/agents/${thread}/messages?limit=200`);
-            const stored = blocks(conversation.items)
-              .map((row) => fields(row.message))
-              .find((row) => row.body === turn.prompt && fields(row.author).kind === "user");
+            writeFileSync(
+              join(runtime.evidence, `${label}-restart-conversation.json`),
+              JSON.stringify(conversation)
+            );
+            const stored = blocks(conversation.items).find(
+              (row) => row.body === turn.prompt && fields(row.author).kind === "user"
+            );
             const id = text(stored?.id);
-            requireCase(id, "Dispatch had not stored the queued Send before restart");
+            requireCase(
+              id,
+              "The person's v2 conversation has no stored Send matching the held native queue request"
+            );
             sent = { id, body: turn.prompt, author: fields(stored?.author) };
             const before = await attempt(rig, sent, thread);
             requireCase(
