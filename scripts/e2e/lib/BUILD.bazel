@@ -58,6 +58,14 @@ bun_test(
     tools = ["tar"],
 )
 
+tool_harness_test(
+    name = "backlog_freeze_test",
+    size = "small",
+    src = "backlog-freeze.test.sh",
+    data = ["backlog-freeze.sh"],
+    tools = ["jq"],
+)
+
 filegroup(
     name = "daemon_go_job_client_fakes",
     testonly = True,
