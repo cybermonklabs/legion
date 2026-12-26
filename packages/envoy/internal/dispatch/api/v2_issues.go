@@ -219,15 +219,22 @@ type projectIssuesV2Query struct {
 }
 
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
-	Exclude []string `query:"exclude,comma" enum:"artifacts"`
+	Include   []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
+	Exclude   []string `query:"exclude,comma" enum:"artifacts"`
+	Artifacts string   `query:"artifacts" enum:"documents"`
+	Versions  string   `query:"versions" enum:"latest,all"`
 }
 
 type issueReadV2 struct {
 	model.Issue
-	Blocks               *[]string                `json:"blocks,omitempty"`
-	CommentCount         *int                     `json:"comment_count,omitempty"`
-	Artifacts            []artifactV2             `json:"artifacts,omitzero"`
+	Blocks       *[]string `json:"blocks,omitempty"`
+	CommentCount *int      `json:"comment_count,omitempty"`
+
+	PullRequest  *issuePullRequest               `json:"pull_request,omitempty"`
+	ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
+
+	Artifacts            []issueArtifactV2        `json:"artifacts,omitzero"`
+	ArtifactCount        *int                     `json:"artifact_count,omitempty"`
 	Progress             *model.IssueProgress     `json:"progress,omitempty"`
 	OpenAsks             *[]askV2                 `json:"open_asks,omitempty"`
 	Children             *[]model.IssueChild      `json:"children,omitempty"`
@@ -239,6 +246,11 @@ type issueReadV2 struct {
 	StartHoldReason      string                   `json:"start_hold_reason,omitempty"`
 	BlockerEvidence      *issueBlockerEvidence    `json:"blocker_evidence,omitempty"`
 	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
+}
+
+type issueArtifactV2 struct {
+	artifactV2
+	Versions *[]model.Version `json:"versions,omitempty"`
 }
 
 type issueReachV2 struct {
@@ -317,12 +329,14 @@ type issueCollaboratorsV2 struct {
 type issueDecisionsV2Query struct {
 	pageQuery
 	Include []string `query:"include,comma" enum:"open_questions"`
+	View    string   `query:"view" enum:"spec-marks" description:"Read only decision entries that shaped blocks in the issue's primary document."`
 }
 
 type issueDecisionsV2 struct {
 	page[displaymodel.Decision]
-	Document      *string  `json:"document"`
-	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
+	Entries       []decisionEntry `json:"entries"`
+	Document      *string         `json:"document"`
+	OpenQuestions *[]askV2        `json:"open_questions,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -630,17 +644,31 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	var shape readShape
 	shape.list("exclude", query.Exclude)
 	shape.list("include", query.Include)
+	if query.Artifacts != "" {
+		shape.list("artifacts", []string{query.Artifacts})
+	}
+	if query.Versions != "" {
+		shape.list("versions", []string{query.Versions})
+	}
 	noteReadShape(r.Context(), shape)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
 	artifacts := issueArtifactsUnread
 	if readsArtifacts {
-		artifacts = issueArtifactsWithHeads
+		switch query.Versions {
+		case "latest":
+			artifacts = issueArtifactsWithLatest
+		case "all":
+			artifacts = issueArtifactsWithVersions
+		default:
+			artifacts = issueArtifactsWithHeads
+		}
 	}
+	documentsOnly := readsArtifacts && query.Artifacts == "documents"
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
-		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
+		artifacts: artifacts, documentsOnly: documentsOnly, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
-		referencedByCount: wants("referenced_by_count"),
+		referencedByCount: wants("referenced_by_count"), pullRequest: readsArtifacts, approvalGate: readsArtifacts,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -650,11 +678,27 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueReadV2{Issue: parts.issue}
+	answer := issueReadV2{Issue: parts.issue, PullRequest: parts.pullRequest}
 	if readsArtifacts {
-		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, parts.heads, artifactV2Include{}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		answer.ApprovalGate = issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts)
+		if documentsOnly {
+			answer.ArtifactCount = &parts.artifactCount
+		}
+		withVersions := artifacts == issueArtifactsWithLatest || artifacts == issueArtifactsWithVersions
+		for index := range parts.artifacts {
+			artifact := &parts.artifacts[index]
+			head := parts.heads[artifact.ID]
+			if withVersions {
+				head = issueArtifactHead(artifact.Versions, len(artifact.Versions))
+				if artifacts == issueArtifactsWithLatest {
+					head.count = parts.versionCounts[artifact.ID]
+				}
+			}
+			row := issueArtifactV2{artifactV2: newArtifactV2(*artifact, head)}
+			if withVersions {
+				row.Versions = &artifact.Versions
+			}
+			answer.Artifacts = append(answer.Artifacts, row)
 		}
 	}
 	if wants("blocks") {
@@ -709,12 +753,30 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if parts.issue.Components.Mode == "none" {
+	if len(answer.Artifacts) != 0 || len(answer.ApprovalGate) != 0 || parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
+		if parts.issue.Components.Mode == "none" {
+			reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
+		}
+		registerApprovalGateTrees(reader, answer.ApprovalGate)
+		for index := range answer.Artifacts {
+			if approval := answer.Artifacts[index].Approval; approval != nil {
+				reader.textOf(&approval.ReasonTree, approval.Reason)
+			}
+		}
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func issueArtifactHead(versions []model.Version, count int) artifactHead {
+	head := artifactHead{count: count}
+	if len(versions) != 0 {
+		// The two version queries both return rows ordered by version number.
+		latest := &versions[len(versions)-1]
+		head.number, head.writtenAt, head.size = &latest.Number, &latest.CreatedAt, latest.Size
+	}
+	return head
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
@@ -843,28 +905,42 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueDecisionsV2Query](r)
-	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
+	ctx := r.Context()
+	who := s.requestReader(r)
+	trees := wantsDisplayTrees(r)
+	if query.View == "spec-marks" {
+		entries, err := s.specMarkDecisionEntries(ctx, who, key, trees)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, issueDecisionsV2{
+			page: pageOf([]displaymodel.Decision(nil), query.pageQuery), Entries: entries,
+		})
+		return
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	entries, decisions, err := s.decisionEntries(ctx, who, key, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	_, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	document, err := s.standingDecisionsDocument(r.Context(), key)
+	document, err := s.standingDecisionsDocument(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	reader.resolve()
-	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
+	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Entries: entries, Document: document}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
+		spec, specFound, err := s.issueSpecDocument(ctx, key)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
+			if questions, err = s.openIssueAsksV2(ctx, r, key, spec.ID); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -897,26 +973,7 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
-	if decision.TextSHA256 != body.TextSHA256 {
-		writeError(w, r, apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-		return
-	}
-	if kept := decision.Kept; kept != nil {
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := setBy(actorIdentity(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if putChangesNothing(body, present, keeper, actorIdentity(actor)) {
-			WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
-	}
-	keep, err := s.writeDecisionKeep(r.Context(), actor, document, decision, onNode)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, keep)
+	s.finishDecisionKeep(w, r, actor, document, decision, onNode, body.TextSHA256, true)
 }
 
 func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string, error) {

@@ -13,9 +13,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightOpenOnly,
 		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
 			"request. state approved or denied decides a machine login, and code is the login's " +
-			"confirmation code as the person typed it, which the secrets broker checks on both. The broker is " +
-			"sent code, never the scopes POST /api/v1/credential-requests/{id}/approve relays for a Dispatch " +
-			"sign-in, so it refuses a sign-in's approval here 400 SCOPES_REQUIRED. The broker " +
+			"confirmation code as the person typed it, which the secrets broker checks on both. For a Dispatch " +
+			"sign-in's approval, scopes lists the scopes the person approves. The list may be empty, and omitting " +
+			"it is 400 SCOPES_REQUIRED. A denial ignores scopes. The broker " +
 			"decides whether the caller is its approver, refuses a secret request with 403 JUDGE_DECIDES while the " +
 			"model judge holds it and otherwise with 403 DECIDE_ON_BROKER_PAGE, naming its page on the broker in " +
 			"approve_url where the broker serves one, and refuses a code that is missing or not the login's " +
@@ -24,7 +24,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the broker already holds in that state, sent by a caller the broker's rule of who decides it admits, is " +
 			"answered as it stands, relaying nothing: an approval of an approved service's machine login sent by " +
 			"anyone signed in (the broker approves no service's login now), and a decision of another sent by the " +
-			"person its approver names. A deny of a service's machine login " +
+			"person its approver names. A repeat approval that carries scopes goes to the broker because the " +
+			"lookup names the requested scopes. A deny of a service's machine login " +
 			"is relayed, since the broker asks what kind of member its caller is, and where the code read the " +
 			"login already denied, the broker's refusal of a decided login (below) is answered 200 that login as it " +
 			"stands. Answers 200 the request as the broker " +

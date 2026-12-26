@@ -214,3 +214,40 @@ func (s *server) readSpecCheckResults(ctx context.Context, project, commit, chec
 	}
 	return specCheckResults{Results: results, RunReads: reads}, tx.Commit(ctx)
 }
+
+type specCheckRunReadsV2Query struct {
+	pageQuery
+	Commit string `query:"commit"`
+}
+
+func (s *server) listSpecCheckRunReadsV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	query := v2Query[specCheckRunReadsV2Query](r)
+	if len(query.Commit) != 40 || !commitid.Valid(query.Commit) {
+		writeError(w, r, apicode.InvalidQuery, "commit must hold 40 lowercase hexadecimal characters")
+		return
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	key := r.PathValue("key")
+	if !s.requireProjectV2(w, r, key) {
+		return
+	}
+	var reads []model.SpecCheckRunRead
+	var total int
+	err = pgx.BeginTxFunc(r.Context(), pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		reads, total, err = specresults.ReadPageAt(r.Context(), tx, key, query.Commit, query.Limit, query.Offset)
+		return err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, newPage(reads, total, query.pageQuery))
+}

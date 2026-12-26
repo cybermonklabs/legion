@@ -30,12 +30,24 @@ func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
+	s.serveHandoffBodies(w, r, r.PathValue("key"), r.URL.Query()["ids"])
+}
+
+func (s *server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
+		return
+	}
+	s.serveHandoffBodies(w, r, key, []string{v2Query[handoffBodiesQuery](r).IDs})
+}
+
+func (s *server) serveHandoffBodies(w http.ResponseWriter, r *http.Request, key string, values []string) {
+	ids, err := parseHandoffBodyIDs(values)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
+	stored, err := s.readHandoffBodies(r.Context(), key, ids)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

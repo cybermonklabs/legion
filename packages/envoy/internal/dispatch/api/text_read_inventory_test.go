@@ -493,10 +493,10 @@ func scopedReadInventory() []scopedRead {
 			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 		{route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: ask,
 			target: issueV2("/decisions?include=open_questions"),
-			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "items[]", id: scopedReadHolder},
+			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode}, {path: "items[]", id: scopedReadHolder},
 				{path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
-			expect: scopedNames("bq1", "bq2")},
+			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,
 			target: fixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: agentConversations},

@@ -588,6 +588,60 @@ func TestIssueReadDocumentsOnlyLeavesFilesAndImagesOut(t *testing.T) {
 	}
 }
 
+func TestIssueReadV2PreservesDocumentAndOutlineVersionViews(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	fixture := buildFullIssueRead(t, handler)
+	uploadIssueDocument(t, handler, fixture.key, "Design notes.md", "# Design\n\nThird.\n")
+	uploadIssueDocument(t, handler, fixture.key, "Design notes.md", "# Design\n\nFourth.\n")
+	for _, test := range []struct {
+		name    string
+		v1Query string
+		v2Query string
+		rows    []int
+	}{
+		{"documents", "?artifacts=documents&versions=latest", "?artifacts=documents&versions=latest", []int{1, 2, 1}},
+		{"outline", "", "?versions=all", []int{1, 4, 2, 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := "/issues/" + fixture.key
+			legacy := dispatchRequest(t, handler, http.MethodGet, "/api/v1"+path+test.v1Query, nil, "alice")
+			if legacy.Code != http.StatusOK {
+				t.Fatalf("read legacy control: %d %s", legacy.Code, legacy.Body)
+			}
+			want := decodeBody[issueDetail](t, legacy)
+			if len(want.Artifacts) != len(test.rows) {
+				t.Fatalf("legacy fixture returned %d artifacts, want %d", len(want.Artifacts), len(test.rows))
+			}
+			for i, artifact := range want.Artifacts {
+				if got := len(artifact.Versions); got != test.rows[i] {
+					t.Fatalf("legacy fixture artifact %s has %d version rows, want %d", artifact.ID, got, test.rows[i])
+				}
+			}
+			if test.name == "documents" && (want.ArtifactCount == nil || *want.ArtifactCount != 4) {
+				t.Fatalf("legacy fixture does not count the fourth artifact: %s", legacy.Body)
+			}
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2"+path+test.v2Query, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read v2 issue %s: %d %s", test.name, response.Code, response.Body)
+			}
+			got := decodeBody[issueDetail](t, response)
+			if len(got.Artifacts) != len(want.Artifacts) || !bytes.Equal(encodedForTest(t, got.ArtifactCount), encodedForTest(t, want.ArtifactCount)) {
+				t.Fatalf("v2 issue %s differs from v1: %s", test.name, response.Body)
+			}
+			for i, artifact := range got.Artifacts {
+				expected := want.Artifacts[i]
+				if artifact.ID != expected.ID || !bytes.Equal(encodedForTest(t, artifact.Versions), encodedForTest(t, expected.Versions)) {
+					t.Errorf("v2 artifact %s version records = %+v, want %+v", artifact.ID, artifact.Versions, expected.Versions)
+				}
+				if test.name == "documents" && !bytes.Equal(encodedForTest(t, artifact.VersionCount), encodedForTest(t, expected.VersionCount)) {
+					t.Errorf("v2 artifact %s count = %v, want %v", artifact.ID, artifact.VersionCount, expected.VersionCount)
+				}
+			}
+		})
+	}
+}
+
 func TestArtifactListLatestVersions(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -632,8 +686,9 @@ func TestIssueReadLatestSendsNoStatementPerVersion(t *testing.T) {
 	}
 	issue := decodeBody[model.Issue](t, created)
 	id := issue.PrimaryArtifactID
-	path := "/api/v1/issues/" + issue.Key
-	var firstTrips, firstBatch []string
+	path := "/issues/" + issue.Key
+	type readStatements struct{ trips, batch []string }
+	first := map[string]readStatements{}
 	for _, total := range []int{10, 1000} {
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into artifact_versions (artifact_id, number, markdown)
@@ -642,27 +697,30 @@ func TestIssueReadLatestSendsNoStatementPerVersion(t *testing.T) {
 		`, id, total); err != nil {
 			t.Fatalf("seed %d versions: %v", total, err)
 		}
-		control := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		control := dispatchRequest(t, handler, http.MethodGet, "/api/v1"+path, nil, "alice")
 		if all := decodeBody[issueDetail](t, control).Artifacts; len(all) != 1 || len(all[0].Versions) != total {
 			t.Fatalf("control: default read did not find the %d seeded versions", total)
 		}
-		response := countedGet(t, handler, path+"?versions=latest")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %d versions: %d %s", total, response.Code, response.Body)
-		}
-		artifacts := decodeBody[issueDetail](t, response).Artifacts
-		if len(artifacts) != 1 {
-			t.Fatalf("want the spec, got %d artifacts", len(artifacts))
-		}
-		assertIssueVersionRows(t, artifacts[0], total, []int{total})
-		trips, batched := counter.takeBatched()
-		if !slices.Contains(batched, latestArtifactVersionsStatement) || slices.Contains(batched, artifactVersionsStatement) {
-			t.Fatalf("the read sent the wrong statement for %d versions: %v", total, issueReadStatementNames(batched))
-		}
-		if total == 10 {
-			firstTrips, firstBatch = trips, batched
-		} else if !slices.Equal(trips, firstTrips) || !slices.Equal(batched, firstBatch) {
-			t.Errorf("reading 1000 versions sent different statements from reading 10")
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			response := countedGet(t, handler, version+path+"?artifacts=documents&versions=latest")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read %d versions on %s: %d %s", total, version, response.Code, response.Body)
+			}
+			artifacts := decodeBody[issueDetail](t, response).Artifacts
+			if len(artifacts) != 1 {
+				t.Fatalf("want the spec, got %d artifacts on %s", len(artifacts), version)
+			}
+			assertIssueVersionRows(t, artifacts[0], total, []int{total})
+			trips, batched := counter.takeBatched()
+			if !slices.Contains(batched, latestArtifactVersionsStatement) || slices.Contains(batched, artifactVersionsStatement) {
+				t.Fatalf("the %s read sent the wrong statement for %d versions: %v", version, total, issueReadStatementNames(batched))
+			}
+			started, seen := first[version]
+			if !seen {
+				first[version] = readStatements{trips, batched}
+			} else if !slices.Equal(trips, started.trips) || !slices.Equal(batched, started.batch) {
+				t.Errorf("reading 1000 versions sent different statements from reading 10 on %s", version)
+			}
 		}
 	}
 }

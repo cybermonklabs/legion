@@ -32,6 +32,8 @@ func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{undeclaredKeyRefusal, limitRefusal, offsetRefusal}, more...)
 }
 
+var eventExcludeTypesRefusal = apicode.Refusal{Condition: apicode.EventExcludeTypesInvalid, Code: apicode.InvalidQuery}
+
 var (
 	seqPosition       = positionField{Field: "seq", Type: positionInteger}
 	eventIDPosition   = positionField{Field: "id", Type: positionInteger}
@@ -41,11 +43,12 @@ var (
 
 const ownerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
 	"before=<seq> those below it, both together a window; ids=<id>,<id>... (event ids, at most 50) keeps those events alone. " +
+	"exclude_types=<type>,<type>... leaves those types out before the page and total are counted, and a blank value leaves out none. " +
 	"sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before " +
 	"past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total " +
 	"the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no " +
 	"integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and " +
-	"seq; more than 50 ids is 400 INVALID_QUERY."
+	"seq. More than 50 ids, or an exclude_types list with more than 50 values, an empty item or an unknown event type, is 400 INVALID_QUERY."
 
 type eventLogV2Query struct {
 	pageQuery
@@ -56,10 +59,11 @@ type eventLogV2Query struct {
 
 type ownerEventsV2Query struct {
 	pageQuery
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	IDs    []int64   `query:"ids,comma" min:"1"`
-	Sort   querySort `query:"sort" enum:"seq" default:"seq"`
+	After        *string   `query:"after"`
+	Before       *string   `query:"before"`
+	IDs          []int64   `query:"ids,comma" min:"1"`
+	ExcludeTypes string    `query:"exclude_types"`
+	Sort         querySort `query:"sort" enum:"seq" default:"seq"`
 }
 
 const maxEventIDs = 50
@@ -208,9 +212,10 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 
 type ownerEventsRead struct {
 	logPositions
-	ids  []int64
-	sort querySort
-	page pageQuery
+	ids          []int64
+	excludeTypes []string
+	sort         querySort
+	page         pageQuery
 }
 
 func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (ownerEventsRead, error) {
@@ -230,8 +235,12 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 	if len(query.IDs) > maxEventIDs {
 		return ownerEventsRead{}, errorf(apicode.InvalidQuery, "ids names %d events; it names at most %d", len(query.IDs), maxEventIDs)
 	}
+	excludeTypes, err := parseEventExcludeTypes(query.ExcludeTypes)
+	if err != nil {
+		return ownerEventsRead{}, err
+	}
 	return ownerEventsRead{
-		logPositions: positions, ids: query.IDs,
+		logPositions: positions, ids: query.IDs, excludeTypes: excludeTypes,
 		sort: logOrder(r, query.Sort, seqPosition.Field, positions), page: query.pageQuery,
 	}, nil
 }
@@ -259,6 +268,9 @@ func ownerEventsPage(ctx context.Context, owner owner, read ownerEventsRead) (pa
 	}
 	if len(read.ids) > 0 {
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
+	}
+	if len(read.excludeTypes) > 0 {
+		conditions = append(conditions, "not (e.type = any("+argument(read.excludeTypes)+"))")
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
 	if owner.IssueKey != nil {
@@ -305,6 +317,9 @@ func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read own
 	}
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
+	}
+	for _, kind := range read.excludeTypes {
+		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
 	writeReaderScopes(hash, who, basis.scopes)
 	return s.listETag(hash, trees)

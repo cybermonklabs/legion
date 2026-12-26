@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -84,8 +85,9 @@ type askWriteV2 struct {
 
 type askV2 struct {
 	askWriteV2
-	Thread *askThread `json:"thread,omitempty"`
-	Mark   *askMarkV2 `json:"mark,omitempty"`
+	Thread       *askThread                      `json:"thread,omitempty"`
+	Mark         *askMarkV2                      `json:"mark,omitempty"`
+	ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 }
 
 type askMarkV2 struct {
@@ -610,8 +612,30 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if err := loadAskReadDetails(ctx, tx, who, askV2Pointers(rows)); err != nil {
+		issueKeys := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.Issue != nil {
+				issueKeys = append(issueKeys, row.Issue.Key)
+			}
+		}
+		batch := &pgx.Batch{}
+		applyAskDetails := queueAskReadDetails(ctx, batch, who, askV2Pointers(rows))
+		gates := queueApprovalGates(ctx, batch, issueKeys)
+		if batch.Len() != 0 {
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+		}
+		if err := applyAskDetails(); err != nil {
 			return err
+		}
+		for _, gate := range gates {
+			registerApprovalGateTrees(reader, gate)
+		}
+		for index := range rows {
+			if issue := rows[index].Issue; issue != nil {
+				rows[index].ApprovalGate = gates[issue.Key]
+			}
 		}
 		if include.thread {
 			return s.readAsksV2Threads(ctx, tx, who, rows, reader)

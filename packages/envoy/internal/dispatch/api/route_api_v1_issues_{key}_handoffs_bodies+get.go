@@ -19,8 +19,9 @@ var _ = declareRoute(routeDecl{
 		"would pass the limit is left for a later request.",
 		contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes,
 	),
-	Handler: (*server).getHandoffBodies,
-	Read:    readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
+	Handler:   (*server).getHandoffBodies,
+	Successor: successorIs(http.MethodGet, "/issues/{key}/handoffs/bodies"),
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: handoffBodies{}, Params: handoffBodiesQuery{},
 	},

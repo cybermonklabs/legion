@@ -104,7 +104,7 @@ func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 		t.Errorf("GET %sno-such-document/versions/1 answered %d with Link %q, want 404 and %q", owner, missing.Code, missing.Header().Get("Link"), want)
 	}
 	keep := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/blocks/b-heading/keep", map[string]string{}, "alice")
-	if want := unfilledLinkOf("PUT /api/v2/issues/{key}/decisions/{block_id}/state"); keep.Code != http.StatusBadRequest || keep.Header().Get("Link") != want {
+	if want := successorLinkOf("/api/v2/artifacts/" + plan.ID + "/decisions/b-heading/state"); keep.Code != http.StatusBadRequest || keep.Header().Get("Link") != want {
 		t.Errorf("POST /api/v1/artifacts/%s/blocks/b-heading/keep {} answered %d %s with Link %q, want 400 and %q", plan.ID, keep.Code, keep.Body.String(), keep.Header().Get("Link"), want)
 	}
 }

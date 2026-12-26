@@ -32,6 +32,24 @@ type tourRefusal struct {
 }
 
 var tourRefusals = map[string][]tourRefusal{
+	"GET /api/v2/issues/{key}/comment-threads": {
+		{Name: "a before that is no position", Change: refusalQuery("before", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "an after above the newest thread", Change: refusalQuery("after", "2099-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
+		{Name: "a limit above 100", Change: refusalQuery("limit", "101"), Code: apicode.InvalidLimit},
+		{Name: "a with_person that is no value", Change: refusalQuery("with_person", "none"), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/issues/{key}/message-threads": {
+		{Name: "a before that is no position", Change: refusalQuery("before", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "an after above the newest thread", Change: refusalQuery("after", "2099-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
+		{Name: "a limit above 100", Change: refusalQuery("limit", "101"), Code: apicode.InvalidLimit},
+		{Name: "a with_person that is no value", Change: refusalQuery("with_person", "maybe"), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/issues/{key}/ask-threads": {
+		{Name: "a before that is no position", Change: refusalQuery("before", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "an after above the newest thread", Change: refusalQuery("after", "2099-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
+		{Name: "a limit above 100", Change: refusalQuery("limit", "101"), Code: apicode.InvalidLimit},
+		{Name: "a state that is no value", Change: refusalQuery("state", "resolved"), Code: apicode.InvalidQuery},
+	},
 	"PUT /api/v2/going-runs/{id}/plan-review": {
 		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
 	},

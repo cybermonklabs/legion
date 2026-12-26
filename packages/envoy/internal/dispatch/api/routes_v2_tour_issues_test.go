@@ -372,7 +372,8 @@ func (tour *routeTour) claim(t *testing.T, issue tourIssue) {
 
 func (tour *routeTour) decision(t *testing.T, issue tourIssue) (block, sum string) {
 	t.Helper()
-	tour.issueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision and keeps it.\n:::\n")
+	tour.issueDocument(t, issue.Key, "choices.md", "::::decision{#keep-the-tour-short}\nThe tour reads one decision and keeps it.\n\n"+
+		":::reading{#tour-reading}\nThe tour checks that the decision carries a reading.\n:::\n::::\n")
 	read := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())

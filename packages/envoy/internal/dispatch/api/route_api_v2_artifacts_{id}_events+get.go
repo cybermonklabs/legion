@@ -21,6 +21,6 @@ var _ = declareRow(func(s *server) routeRow {
 		List:     listBounds{Default: maxEventPage, Max: maxEventPage},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[scopedEvent]{}},
 		IDs:      &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-		Refusals: listRefusals(projectDocumentRefusals(positionRefusal)...),
+		Refusals: listRefusals(projectDocumentRefusals(positionRefusal, eventExcludeTypesRefusal)...),
 	}
 })

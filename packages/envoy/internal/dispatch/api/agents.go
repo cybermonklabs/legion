@@ -91,14 +91,25 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 }
 
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	sessions, ok := s.visibleAgentSessions(w, r)
 	if !ok {
+		return
+	}
+	sort.SliceStable(sessions, func(left, right int) bool {
+		if sessions[left].LastSeen != sessions[right].LastSeen {
+			return sessions[left].LastSeen > sessions[right].LastSeen
+		}
+		return sessions[left].SessionID < sessions[right].SessionID
+	})
+	rows, err := s.agentRowsOf(r.Context(), sessions)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, rows)
 }
 
-func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
+func (s *server) visibleAgentSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
 	if !s.requireAuthenticated(w, r) {
 		return nil, false
 	}
@@ -107,7 +118,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		return nil, false
 	}
 	if len(listed) == 0 {
-		return []agentResponse{}, true
+		return nil, true
 	}
 	listedIDs := make([]string, len(listed))
 	for index, session := range listed {
@@ -118,29 +129,26 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	sessions := slices.DeleteFunc(slices.Clone(listed), func(session envoy.Session) bool { return !visibility.seen[session.SessionID] })
+	return slices.DeleteFunc(slices.Clone(listed), func(session envoy.Session) bool {
+		return !visibility.seen[session.SessionID]
+	}), true
+}
+
+func (s *server) agentRowsOf(ctx context.Context, sessions []envoy.Session) ([]agentResponse, error) {
 	if len(sessions) == 0 {
-		return []agentResponse{}, true
+		return []agentResponse{}, nil
 	}
-	sort.SliceStable(sessions, func(left, right int) bool {
-		if sessions[left].LastSeen != sessions[right].LastSeen {
-			return sessions[left].LastSeen > sessions[right].LastSeen
-		}
-		return sessions[left].SessionID < sessions[right].SessionID
-	})
 	sessionIDs := make([]string, len(sessions))
 	for index, session := range sessions {
 		sessionIDs[index] = session.SessionID
 	}
-	openAsks, err := s.agentOpenAskCounts(r.Context(), sessionIDs)
+	openAsks, err := s.agentOpenAskCounts(ctx, sessionIDs)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
+		return nil, err
 	}
-	activity, err := s.agentLastActivity(r.Context(), sessionIDs)
+	activity, err := s.agentLastActivity(ctx, sessionIDs)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 
 	rows := make([]agentResponse, 0, len(sessions))
@@ -156,7 +164,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 			LastActivity: lastActivity,
 		})
 	}
-	return rows, true
+	return rows, nil
 }
 
 func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {

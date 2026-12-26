@@ -250,8 +250,9 @@ type brokerListV2Query struct {
 }
 
 type credentialRequestStateV2Input struct {
-	State string  `json:"state" enum:"approved,denied"`
-	Code  *string `json:"code"`
+	State  string    `json:"state" enum:"approved,denied"`
+	Code   *string   `json:"code"`
+	Scopes *[]string `json:"scopes,omitempty"`
 }
 
 type credentialRequestDismissV2Input struct {
@@ -348,6 +349,10 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	}
 	input, id, login := v2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
 	browser := brokerApproverAtBrowser(r)
+	approve := input.State == "approved"
+	if !approve {
+		input.Scopes = nil
+	}
 	var standing json.RawMessage
 	if input.Code != nil {
 		record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
@@ -368,10 +373,10 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	decide := client.Deny
-	if input.State == "approved" {
+	if approve {
 		decide = client.Approve
 	}
-	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code}, browser)
+	decided, err := decide(r.Context(), id, credentialDecision(login, input.Code, input.Scopes, approve), browser)
 	if err != nil {
 		var brokerErr *cipher.Error
 		if standing != nil && errors.As(err, &brokerErr) &&

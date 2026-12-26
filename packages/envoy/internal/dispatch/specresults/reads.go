@@ -75,12 +75,31 @@ func ReadOf(ctx context.Context, q store.Queryer, key RunKey) (StoredRead, bool,
 	return read, true, nil
 }
 
+const readsAtFrom = `from spec_check_run_reads where project_key = $1 and head_sha = $2`
+
 func ReadsAt(ctx context.Context, q store.Queryer, project, commit string) ([]model.SpecCheckRunRead, error) {
+	return readsAt(ctx, q, project, commit, 0, 0)
+}
+
+// ReadPageAt counts and reads one page in the caller's read-only transaction.
+func ReadPageAt(ctx context.Context, q store.Queryer, project, commit string, limit, offset int) ([]model.SpecCheckRunRead, int, error) {
+	var total int
+	if err := q.QueryRow(ctx, `select count(*) `+readsAtFrom, project, commit).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count the reads of CI-results runs of %s at %s: %w", project, commit, err)
+	}
+	if offset >= total {
+		return []model.SpecCheckRunRead{}, total, nil
+	}
+	reads, err := readsAt(ctx, q, project, commit, limit, offset)
+	return reads, total, err
+}
+
+func readsAt(ctx context.Context, q store.Queryer, project, commit string, limit, offset int) ([]model.SpecCheckRunRead, error) {
 	rows, err := q.Query(ctx,
-		`select `+storedReadColumns+`
-		from spec_check_run_reads where project_key = $1 and head_sha = $2
-		order by read_at desc, run_id desc, attempt desc, repository`,
-		project, commit)
+		`select `+storedReadColumns+` `+readsAtFrom+`
+		order by read_at desc, run_id desc, attempt desc, repository
+		limit nullif($3::int, 0) offset $4`,
+		project, commit, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("read the reads of CI-results runs of %s at %s: %w", project, commit, err)
 	}

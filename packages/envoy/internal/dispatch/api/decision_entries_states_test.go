@@ -33,6 +33,7 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 	requireListed := func(when, state string) {
 		t.Helper()
 		entries := readEntries(t, handler, issue.Key)
+		requireDecisionEntriesV2Parity(t, handler, issue.Key, "")
 		decision := requireEntry(t, entries, when+": the decision", decisionNode)
 		ask := requireEntry(t, entries, when+": the ask", askNode)
 		readings := entryReadings(decision)

@@ -293,7 +293,9 @@ var (
 	BroadcastInputInvalid = Condition{"broadcast input invalid"}
 	// HandoffInputInvalid is a handoff's phase that is no lowercase slug, or a body that is not one
 	// JSON object as a string.
-	HandoffInputInvalid = Condition{"handoff input invalid"}
+	HandoffInputInvalid       = Condition{"handoff input invalid"}
+	HandoffBodiesQueryInvalid = Condition{"handoff bodies query has missing, duplicate or too many ids"}
+	HandoffBodyIDMalformed    = Condition{"handoff bodies query has an id that is not a UUID"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
 	// AgentTokenExpiryOutOfBounds is a personal token's expires_at given at or before the
@@ -867,6 +869,10 @@ var (
 	OffsetOutOfBounds = Condition{"offset out of bounds"}
 	// PositionMalformed is a position parameter that is not one of the route's position field.
 	PositionMalformed = Condition{"position malformed"}
+	// EventExcludeTypesInvalid is an exclude_types list with more than 50 entries, an empty item,
+	// or a type Dispatch does not write.
+	EventExcludeTypesInvalid = Condition{"invalid event types to exclude"}
+	ResultsReadCommitInvalid = Condition{"results run reads require one valid commit"}
 	// ParentLoop is a parent that would make an issue its own ancestor.
 	ParentLoop = Condition{"parent loop"}
 	// DependencyLoop is a dependency that would make an issue wait on itself.

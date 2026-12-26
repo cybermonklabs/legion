@@ -114,6 +114,14 @@ type credentialDecisionInput struct {
 	Scopes *[]string `json:"scopes,omitempty"`
 }
 
+func credentialDecision(login string, code *string, scopes *[]string, approve bool) cipher.Decision {
+	decision := cipher.Decision{Approver: login, Code: code}
+	if approve {
+		decision.Scopes = scopes
+	}
+	return decision
+}
+
 func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor, approve bool) (cipher.Decision, bool) {
 	body, ok := s.readRelayBody(w, r)
 	if !ok {
@@ -126,11 +134,7 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 			return cipher.Decision{}, false
 		}
 	}
-	decision := cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}
-	if approve {
-		decision.Scopes = input.Scopes
-	}
-	return decision, true
+	return credentialDecision(model.CanonicalLogin(actor.ID), input.Code, input.Scopes, approve), true
 }
 
 func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {

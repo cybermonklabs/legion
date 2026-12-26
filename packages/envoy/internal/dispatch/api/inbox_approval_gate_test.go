@@ -131,7 +131,7 @@ func gateRows(t *testing.T, response *httptest.ResponseRecorder, target string) 
 	switch {
 	case strings.HasPrefix(target, "/api/v1/inbox"):
 		return decodeBody[[]gateReadRow](t, response)
-	case strings.HasPrefix(target, "/api/v2/me/threads"):
+	case strings.HasPrefix(target, "/api/v2/me/threads"), strings.HasPrefix(target, "/api/v2/asks"):
 		return decodeBody[struct {
 			Items []gateReadRow `json:"items"`
 		}](t, response).Items
@@ -453,6 +453,83 @@ func TestAnIssueUnderAnIssueOfAnotherProjectIsARootOfItsOwnProjectsGate(t *testi
 	}
 }
 
+func TestIssueAndAskApprovalGatesMatchV1(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createGateProjects(t, handler)
+	gated := seedGateIssue(t, handler, gateSeed{
+		project: "GATE", gated: true, spec: "approved", verification: "changes_requested",
+	}, "A two-step gate with different review states")
+	ungated := seedGateIssue(t, handler, gateSeed{project: "FREE", spec: "draft"}, "A primary document without a gate")
+	doc := createProjectDocument(t, handler, "FREE", "Checklist", "# Checklist\n\nOne check.\n")
+	projectAsk := createSnoozeAsk(t, handler, "/api/v1/artifacts/"+doc.ID+"/asks", "Is the checklist current?")
+	contract := newTourContract(t)
+	issueRoute := apiRoute{Method: http.MethodGet, Pattern: "/api/v2/issues/{key}"}
+	asksRoute := apiRoute{Method: http.MethodGet, Pattern: "/api/v2/asks"}
+	asksPath := "/api/v2/asks?project=GATE&project=FREE"
+	issueGates := make(map[string]json.RawMessage, 2)
+
+	t.Run("issue details", func(t *testing.T) {
+		for _, seeded := range []gateSeeded{gated, ungated} {
+			key := seeded.issue.Key
+			want := readIssueApprovalGate(t, handler, key)
+			requireSeededGate(t, "v1 issue", seeded, want)
+			issueGates[key] = want
+			target := "/api/v2/issues/" + key
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			requireGateStatus(t, response, http.StatusOK)
+			contract.hold(t, issueRoute, response)
+			got := decodeBody[gateReadRow](t, response).Gate
+			requireSeededGate(t, "v2 issue", seeded, got)
+			if !bytes.Equal(got, want) {
+				t.Errorf("GET %s: approval_gate = %s, want %s", target, got, want)
+			}
+		}
+	})
+
+	t.Run("paged asks with and without thread and mark", func(t *testing.T) {
+		v1 := gateRows(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice"), "/api/v1/inbox")
+		want := make(map[string]json.RawMessage, len(v1))
+		if len(v1) != 3 {
+			t.Fatalf("v1 Inbox has %d asks, want two issue asks and a project-document ask", len(v1))
+		}
+		for _, row := range v1 {
+			if row.ID == projectAsk {
+				if row.Gate != nil {
+					t.Errorf("v1 project-document ask carries approval_gate %s", row.Gate)
+				}
+			} else if row.Issue == nil || !bytes.Equal(row.Gate, issueGates[row.Issue.Key]) || row.Gate == nil {
+				t.Errorf("v1 issue ask does not have the same gate as its issue: %+v", row)
+			}
+			want[row.ID] = row.Gate
+		}
+		for _, query := range []string{"", "&include=thread&include=mark"} {
+			target := asksPath + query
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			rows := gateRows(t, response, target)
+			contract.hold(t, asksRoute, response)
+			if len(rows) != len(want) {
+				t.Fatalf("GET %s: %d asks, want %d", target, len(rows), len(want))
+			}
+			seen := make(map[string]bool, len(rows))
+			for _, row := range rows {
+				expected, held := want[row.ID]
+				if !held || seen[row.ID] || !bytes.Equal(row.Gate, expected) {
+					t.Errorf("GET %s: ask %s has approval_gate %s, want %s once", target, row.ID, row.Gate, expected)
+				}
+				seen[row.ID] = true
+			}
+		}
+	})
+
+	t.Run("present-only read boundary", func(t *testing.T) {
+		settleServed(t, served)
+		cut := databaseCut(t, database)
+		assertIssueMetadataCutRefused(t, handler, withAsOf(t, "/api/v2/issues/"+gated.issue.Key, cut))
+		assertIssueMetadataCutRefused(t, handler, withAsOf(t, asksPath+"&include=thread", cut))
+	})
+}
+
 func TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -500,8 +577,8 @@ func TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates(t *testing.T) {
 	}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+seed.firstIssue, nil, "alice")
 	requireGateStatus(t, response, http.StatusOK)
-	if gate := decodeBody[gateReadRow](t, response).Gate; gate != nil {
-		t.Errorf("v2 issue detail answered approval_gate %s, want the key absent", gate)
+	if gate, want := decodeBody[gateReadRow](t, response).Gate, readIssueApprovalGate(t, handler, seed.firstIssue); gate == nil || !bytes.Equal(gate, want) {
+		t.Errorf("v2 issue detail answered approval_gate %s, want v1's %s", gate, want)
 	}
 }
 

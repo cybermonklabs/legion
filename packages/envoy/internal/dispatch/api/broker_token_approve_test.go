@@ -113,6 +113,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 		"POST /api/v1/me/agent-tokens",
 		"POST /api/v2/me/agent-tokens",
 		"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
+		"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state",
 		"PUT /api/v2/issues/{key}/decisions/{block_id}/state",
 	} {
 		if !slices.Contains(names, want) {

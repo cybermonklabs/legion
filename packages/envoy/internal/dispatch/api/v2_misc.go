@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -35,16 +36,45 @@ var (
 	bodyProjectMalformedRefusal     = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
 )
 
+var agentsPosition = positionField{Field: "session_id", Type: positionSessionID}
+
 type agentsV2Query struct {
 	pageQuery
+	After  *string `query:"after"`
+	Before *string `query:"before"`
 }
 
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	query := v2Query[agentsV2Query](r)
+	sessions, ok := s.visibleAgentSessions(w, r)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(rows, v2Query[agentsV2Query](r).pageQuery))
+	slices.SortFunc(sessions, func(left, right envoy.Session) int {
+		return strings.Compare(left.SessionID, right.SessionID)
+	})
+	if query.After != nil && *query.After != "" {
+		start, _ := slices.BinarySearchFunc(sessions, *query.After, func(session envoy.Session, after string) int {
+			if session.SessionID <= after {
+				return -1
+			}
+			return 1
+		})
+		sessions = sessions[start:]
+	}
+	if query.Before != nil && *query.Before != "" {
+		end, _ := slices.BinarySearchFunc(sessions, *query.Before, func(session envoy.Session, before string) int {
+			return strings.Compare(session.SessionID, before)
+		})
+		sessions = sessions[:end]
+	}
+	window := pageOf(sessions, query.pageQuery)
+	rows, err := s.agentRowsOf(r.Context(), window.Items)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, newPage(rows, window.Total, query.pageQuery))
 }
 
 type sessionAnswersV2Query struct {
