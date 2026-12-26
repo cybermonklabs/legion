@@ -62,6 +62,10 @@ API over HTTP and the command's subprocess cases. `:bun_test_dispatch_subcommand
 runs focused command cases such as artifact uploads and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential
 refresh tests.
+`:bun_test_dispatch_cli` and `:bun_test_dispatch_proxy_process` each run part of
+one test file, `dispatch-cli.test.ts` and `dispatch-proxy-process.test.ts`. The
+targets that `envoy_bun_test_parts` names after them in `BUILD.bazel` run the
+file's other rows, so running a whole file takes them all.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row

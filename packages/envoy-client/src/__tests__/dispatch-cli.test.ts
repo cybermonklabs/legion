@@ -1,6 +1,7 @@
 import {
   afterAll,
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -3657,51 +3658,57 @@ describe("dispatch api", () => {
     key: "DSP-1",
     claim: { actor: { kind: "session", id: "ses-architect" }, at: "2026-11-18T05:00:00Z" },
   };
-  const dispatch = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch(request) {
-      const { pathname, search, searchParams } = new URL(request.url);
-      asked.push({
-        method: request.method,
-        path: `${pathname}${search}`,
-        authorization: request.headers.get("Authorization") ?? "",
-      });
-      if (pathname === "/api/v1/issues/DSP-1") {
-        const answer = Response.json(issueAnswer);
-        if (searchParams.has("as_of")) {
-          answer.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T00:00:00.000000Z");
-          answer.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, "/route_status,/design_gates");
-        }
-        return answer;
-      }
-      return Response.json(
-        { code: "NOT_FOUND", error: `issue ${pathname.split("/")[4]} not found` },
-        { status: 404 }
-      );
-    },
-  });
   const trades: string[] = [];
   const accessTokens: string[] = [];
-  const broker = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    async fetch(request) {
-      trades.push(new URLSearchParams(await request.text()).get("session") ?? "no session");
-      const accessToken = fixtureSecret("access");
-      accessTokens.push(accessToken);
-      return Response.json({
-        access_token: accessToken,
-        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-        token_type: "DPoP",
-        expires_in: 600,
-        credential_id: "cred-1",
-      });
-    },
+  let dispatch: Bun.Server<undefined>;
+  let broker: Bun.Server<undefined>;
+  let session: Record<string, string | undefined>;
+  beforeAll(() => {
+    dispatch = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        const { pathname, search, searchParams } = new URL(request.url);
+        asked.push({
+          method: request.method,
+          path: `${pathname}${search}`,
+          authorization: request.headers.get("Authorization") ?? "",
+        });
+        if (pathname === "/api/v1/issues/DSP-1") {
+          const answer = Response.json(issueAnswer);
+          if (searchParams.has("as_of")) {
+            answer.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T00:00:00.000000Z");
+            answer.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, "/route_status,/design_gates");
+          }
+          return answer;
+        }
+        return Response.json(
+          { code: "NOT_FOUND", error: `issue ${pathname.split("/")[4]} not found` },
+          { status: 404 }
+        );
+      },
+    });
+    broker = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        trades.push(new URLSearchParams(await request.text()).get("session") ?? "no session");
+        const accessToken = fixtureSecret("access");
+        accessTokens.push(accessToken);
+        return Response.json({
+          access_token: accessToken,
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "DPoP",
+          expires_in: 600,
+          credential_id: "cred-1",
+        });
+      },
+    });
+    session = { ...omp, DISPATCH_URL: `http://127.0.0.1:${dispatch.port}` };
   });
   afterAll(() => {
-    dispatch.stop(true);
-    broker.stop(true);
+    dispatch?.stop(true);
+    broker?.stop(true);
   });
   beforeEach(() => {
     asked.length = 0;
@@ -3709,7 +3716,6 @@ describe("dispatch api", () => {
     accessTokens.length = 0;
     forgetBrokerClients();
   });
-  const session = { ...omp, DISPATCH_URL: `http://127.0.0.1:${dispatch.port}` };
 
   test("reads a route with the session's bearer and prints Dispatch's JSON", async () => {
     const { code, stdout } = await run(["api", "--path", "/api/v1/issues/DSP-1?events=0"], session);
