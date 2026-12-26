@@ -502,7 +502,10 @@ func supersedeRunWrite(ctx context.Context, conn *pgx.Conn, table *seedTable, sq
 	query := "with written as (" + sql + " returning tableoid::text as __supersede_oid, ctid::text as __supersede_tid, " + supersedeKeyExpr(keys) + " as __supersede_keys, *) " +
 		"select w.*, now(), pg_current_xact_id()::text from (values (1)) marker(n) left join lateral (" +
 		"select array[" + strings.Join(cells, ", ") + "]::text[], __supersede_oid, __supersede_tid, __supersede_keys from written limit 1) w on true"
-	err := conn.QueryRow(ctx, query, args...).Scan(&stored, &oid, &physical, &keyValues, &outcome.event.start, &outcome.event.xid)
+	queryArgs := make([]any, len(args)+1)
+	queryArgs[0] = pgx.QueryExecModeExec
+	copy(queryArgs[1:], args)
+	err := conn.QueryRow(ctx, query, queryArgs...).Scan(&stored, &oid, &physical, &keyValues, &outcome.event.start, &outcome.event.xid)
 	if err != nil {
 		if pg := ReadSQLState(err).PgError(); pg != nil {
 			return supersedeWriteOutcome{state: pg.Code}, supersedeWriteTarget{}, nil

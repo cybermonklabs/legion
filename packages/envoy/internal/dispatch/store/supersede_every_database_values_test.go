@@ -91,7 +91,7 @@ func supersedeMigrationEvent(ctx context.Context, q pgmigrate.Querier, version i
 	event := supersedeValueEvent{label: label}
 	err := q.QueryRow(ctx, `select m.applied_at, clock_timestamp(),
 			(((pg_snapshot_xmax(pg_current_snapshot())::text::bigint >> 32) << 32) + m.xmin::text::bigint)::text
-		from `+versionTable+` m where m.version = $1`, version).Scan(&event.start, &event.until, &event.xid)
+		from `+versionTable+` m where m.version = $1`, pgx.QueryExecModeExec, version).Scan(&event.start, &event.until, &event.xid)
 	if err != nil {
 		return supersedeValueEvent{}, fmt.Errorf("read migration timing for %s: %w", label, err)
 	}
