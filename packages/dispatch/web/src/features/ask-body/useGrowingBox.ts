@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 
 import { drawnHeight } from "./block-question";
 
@@ -7,9 +6,6 @@ const EASE_MS = 160;
 const LONGEST_EASE_MS = 1_600;
 const EASE_MS_PER_PX = 4;
 const SHRINK_WAIT_MS = 150;
-const LONGEST_WAIT_MS = 1_000;
-const HURRY_MS = 160;
-const SAME_HEIGHT_PX = 1;
 
 function easeMs(from: number, to: number): number {
   return Math.min(LONGEST_EASE_MS, Math.max(EASE_MS, Math.abs(to - from) * EASE_MS_PER_PX));
@@ -49,46 +45,20 @@ export function useGrowingBox(
         return undefined;
       }
       if (floorSource !== null) {
-        const target = (): number => drawnHeight(floorSource, box.getBoundingClientRect().width);
-        const matched = (): boolean =>
-          Math.abs(box.getBoundingClientRect().height - target()) <= SAME_HEIGHT_PX;
-        const hand = (): void => {
-          flushSync(() => reached.current?.());
-        };
-        const land = (): void => {
-          box.style.transition = "none";
-          box.style.height = `${target()}px`;
-          box.getBoundingClientRect();
-          hand();
-        };
-        let frame = 0;
-        let capped = 0;
+        const target = drawnHeight(floorSource, box.getBoundingClientRect().width);
         if (reduced) {
-          frame = requestAnimationFrame(land);
-        } else {
-          easeTo(box, target(), reduced);
-          const watch = (): void => {
-            if (matched()) hand();
-            else frame = requestAnimationFrame(watch);
-          };
-          frame = requestAnimationFrame(watch);
-          capped = window.setTimeout(() => {
-            const to = target();
-            if (to <= 0) {
-              cancelAnimationFrame(frame);
-              box.style.removeProperty("height");
-              box.style.removeProperty("overflow");
-              box.style.removeProperty("transition");
-              hand();
-              return;
-            }
-            box.style.transition = `height ${HURRY_MS}ms ease-out`;
-            box.style.height = `${to}px`;
-          }, LONGEST_WAIT_MS);
+          box.style.height = `${target}px`;
+          reached.current?.();
+          return undefined;
         }
+        const from = box.getBoundingClientRect().height;
+        easeTo(box, target, reduced);
+        const arrive = (): void => reached.current?.();
+        box.addEventListener("transitionend", arrive);
+        const late = window.setTimeout(arrive, easeMs(from, target) + 40);
         return () => {
-          cancelAnimationFrame(frame);
-          window.clearTimeout(capped);
+          window.clearTimeout(late);
+          box.removeEventListener("transitionend", arrive);
         };
       }
       return undefined;
