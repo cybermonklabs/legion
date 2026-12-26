@@ -99,7 +99,8 @@ grant select (result_id, reason, session, actor, created_at, event_seq) on check
 grant select (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
   check_sha256, role, surface, run, observed, commit_sha, negative_control, failed, skipped,
   excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo, check_subject,
-  check_program) on check_results to dispatch_reader;
+  check_program, carried_from, ci_absent, ci_superseded, ci_superseding_run_id) on check_results to
+  dispatch_reader;
 grant select (id, installation, attempted_at, repo, head_sha, check_name, unresolved, creates_run,
   received_run_id, observe_after, success_held_until) on check_run_post_attempts to dispatch_reader;
 grant select (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256,
@@ -326,12 +327,16 @@ grant select (cache_key, repository, commit_sha, path, content, undrawable, char
 grant select (cache_key, repository, blob, commit_sha, path, resolved_at) on github_snippet_refs to
   dispatch_reader;
 grant select (request_id, sequence, name, data, created_at) on going_events to dispatch_reader;
+grant select (run_id, plan, "row", step, call, answer, effect, reversal) on going_plan_landings to
+  dispatch_reader;
 grant select (run_id, plan, "row", change, needs, state, shown) on going_plan_rows to
   dispatch_reader;
-grant select (run_id, plan, step, state, summary, version, proposal) on going_plans to
-  dispatch_reader;
+grant select (run_id, plan, step, state, summary, version, proposal, approver_kind,
+  approver_generation, approver_expires_at) on going_plans to dispatch_reader;
 grant select (request_id, comment_id, message_id) on going_request_posts to dispatch_reader;
-grant select (id, author, project, words, created_at, ends_at) on going_requests to dispatch_reader;
+grant select (request_id, kind, item_id) on going_request_sources to dispatch_reader;
+grant select (id, author, project, words, created_at, ends_at, cancelled_at, card_person) on
+  going_requests to dispatch_reader;
 grant select (run_id, sequence, name, data, created_at) on going_run_events to dispatch_reader;
 grant select (run_id, kind, login, generation, expires_at, token_id, granted_at) on going_run_grants
   to dispatch_reader;
@@ -823,6 +828,50 @@ begin
   end if;
   if 'ran' = any (present) then
     grant select (ran) on check_results to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('artifact_version_forms')
+                      and attnum > 0 and not attisdropped);
+  if 'task_run_starts' = any (present) then
+    grant select (task_run_starts) on artifact_version_forms to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('event_message_ids')
+                      and attnum > 0 and not attisdropped);
+  if 'event_id' = any (present) then
+    grant select (event_id) on event_message_ids to dispatch_reader;
+  end if;
+  if 'message_id_form' = any (present) then
+    grant select (message_id_form) on event_message_ids to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('duty_holds')
+                      and attnum > 0 and not attisdropped);
+  if 'build_holder' = any (present) then
+    grant select (build_holder) on duty_holds to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('outbox_message_id_state')
+                      and attnum > 0 and not attisdropped);
+  if 'id' = any (present) then
+    grant select (id) on outbox_message_id_state to dispatch_reader;
+  end if;
+  if 'event_cutoff' = any (present) then
+    grant select (event_cutoff) on outbox_message_id_state to dispatch_reader;
+  end if;
+  if 'cutoff_at' = any (present) then
+    grant select (cutoff_at) on outbox_message_id_state to dispatch_reader;
+  end if;
+
+  present := array(select attname::text from pg_catalog.pg_attribute
+                    where attrelid = to_regclass('server_process_message_id_forms')
+                      and attnum > 0 and not attisdropped);
+  if 'instance' = any (present) then
+    grant select (instance) on server_process_message_id_forms to dispatch_reader;
   end if;
 end
 $$;

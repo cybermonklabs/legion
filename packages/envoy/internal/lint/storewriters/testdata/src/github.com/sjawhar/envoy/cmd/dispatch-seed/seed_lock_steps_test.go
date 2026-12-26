@@ -1,4 +1,4 @@
-package main // want `^storewriters: graphstoretest\.StoreWriteCallSites names cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder as the test that drives the lock steps of cmd/dispatch-seed/write_core\.go#writeIssues, and no _test\.go file of cmd/dispatch-seed that` `lock steps of cmd/dispatch-seed/write_items\.go#writeAsks, and no _test\.go file of cmd/dispatch-seed that` `lock steps of cmd/dispatch-seed/write_items\.go#writeMessages, and no _test\.go file of cmd/dispatch-seed that`
+package main // want `^storewriters: the register StoreWriteCallSites names cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder as the test that drives the lock steps of cmd/dispatch-seed/write_core\.go#writeIssues, and no _test\.go file of cmd/dispatch-seed that` `lock steps of cmd/dispatch-seed/write_items\.go#writeAsks, and no _test\.go file of cmd/dispatch-seed that` `lock steps of cmd/dispatch-seed/write_items\.go#writeMessages, and no _test\.go file of cmd/dispatch-seed that`
 
 import "testing"
 

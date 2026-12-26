@@ -7,6 +7,9 @@ ISOLATED = {
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
 
+# keep
+MESSAGE_ID_READER_TEST = "TestTheMessageIDReaderGrantsSurviveBothMigrationOrders"
+
 go_library(
     name = "store",
     srcs = glob(
@@ -50,7 +53,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()),
+        anchored(ISOLATED.values() + [MESSAGE_ID_READER_TEST]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -77,6 +80,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -128,6 +132,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -166,6 +171,29 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_message_id_reader_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored([MESSAGE_ID_READER_TEST]),
+    ],
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//bazel/postgres:locale",
+    ],
+    deadline = 45,
+    env = {"DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)"},
+    services = [],
+    shared = True,
+    tags = ["cpu:3"],
+    tools = ["postgresql"],
+)
 
 # keep
 filegroup(

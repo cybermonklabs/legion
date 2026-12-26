@@ -598,18 +598,6 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 }
 
-// TestSeedOnTheSchemaBeforeTheVersionForm seeds, with --no-migrate, the schema the release before
-// the version form leaves, which the measurement protocol's "before" side seeds (Seed): this
-// tree's runner leaves the version form and the read-role column-grant cutover and later versions
-// pending (storetest.OpenBeforeVersionForm), so it holds neither the version-form table nor its
-// functions, and keeps the trigger bodies from before the version form.
-// The seed reads the form from the catalogue (versions.ReadForm), and its writes, the two
-// store passes it settles with (the document_search fill and the search table's drain) and its
-// report are written for it. The command runs whole, as the protocol runs it: it succeeds, settles
-// what it owes by the rule of a schema that carries reference_excerpt_freshness
-// (staleExcerptCounts), and reports every table it names at the count the database holds, and the
-// database is still the one it was given, migrated no further and holding none of the form's
-// tables.
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
