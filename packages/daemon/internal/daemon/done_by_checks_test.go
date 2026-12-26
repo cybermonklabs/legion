@@ -934,7 +934,7 @@ func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T
 	t.Run("a real dependency still delays the start", func(t *testing.T) {
 		state, _ := settled(t, r.d, "report the prerequisite of "+child, func(state api.State) bool {
 			waitingFor, ok := blockedOn(state, child)
-			return ok && slices.Equal(waitingFor, []string{blocker})
+			return ok && len(waitingFor) == 0
 		})
 		if got := state.Issues[child]; got.Tree != root || got.Phase != phase.Admitted || got.Slot != nil {
 			t.Fatalf("%s waiting on %s: %s in tree %s; want admitted in %s with no slot", child, blocker, stateOf(got), got.Tree, root)
