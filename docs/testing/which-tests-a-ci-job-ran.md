@@ -72,8 +72,6 @@ The models exit record retains Bun's raw exit and signal fields without identify
 An absent marker, exit 143 or null signal field does not identify a timeout cause.
 These fixed-count observations change no command, child timeout or cache assertion and are not written into cache artifacts.
 
-A successful later build is not evidence of the earlier failure's cause or a functional repair.
-
 ## Cache and reruns
 
 Declared test data affect Bazel's cache key.
