@@ -766,7 +766,6 @@ filegroup(
     name = "e2e_group_command",
     testonly = True,
     srcs = [
-        "e2e/tools/audit-webkit-trace.cjs",
         "e2e/run-browser-shard.sh",
         "e2e/tools/module-timing-preload.cjs",
         ":e2e_data",
@@ -857,7 +856,6 @@ _FULL_SHARD_WORKERS = 4
             "x86_64",
         ],
         tools = ["node"] + ([
-            "prepush_strace",
             "playwright_all",
             "postgresql_server",
             "weed",
