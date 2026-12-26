@@ -5,6 +5,9 @@ package markcheck
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -435,4 +438,304 @@ func TestLongStop11FullPausesBeforeAnotherOwnerTurn(t *testing.T) {
 	}
 	release()
 	testwait.Receive(t, "the owner turn to resume after its observation", ownerResumed)
+}
+
+func ls11RetryFixture(t *testing.T, members, attempts int) ls11RetryBoundary {
+	t.Helper()
+	at := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	frontier := at.Add(-time.Hour)
+	owner := ls11Stored{Subject: ls11Prefix + "owner.0", Sequence: 19, Data: []byte(`{"term":2,"holder":"holder","phase":"active","copy_fence_seq":7,"mailbox_fence_seq":8}`), Time: at.Add(-time.Minute)}
+	checkpoint := ls11Stored{Subject: ls11Prefix + "checkpoint.0", Sequence: 20, Data: []byte(`{"source_stream_id":"source","source_seq":20,"mailbox_stream_id":"mailboxes","ends_frontier_at":"2026-12-25T23:00:00Z"}`), Time: at.Add(-time.Second)}
+	boundary := ls11RetryBoundary{
+		Holder: "holder", FirstSource: 21, Frontier: frontier,
+		Before:     ls11Baseline{At: at, Leader: "leader", Created: at.Add(-time.Hour), Messages: []ls11Stored{owner, checkpoint}},
+		Writer:     ls11WriterEvidence{Server: "server", Client: 9},
+		RoutedFrom: fanouttest.SocketBarrier{Conn: 1, Wrote: 0, Read: 1, WroteAt: at.Add(-time.Second), ReadAt: at.Add(-time.Second), ReceivedBytes: 10},
+	}
+	ls11FixtureTotals(&boundary.Before)
+	position, received := 2, 10
+	for attempt := range attempts {
+		id := "attempt-" + strconv.Itoa(attempt)
+		batch := ls11CompleteFixture(t)
+		batch.ID = id
+		if members == 1 {
+			batch.Entries = batch.Entries[len(batch.Entries)-1:]
+		}
+		for i := range batch.Entries {
+			entry := &batch.Entries[i]
+			entry.Batch, entry.Ordinal = id, i+1
+			entry.Header = bytes.ReplaceAll(entry.Header, []byte("01234567890123456789012345678901"), []byte(id))
+			entry.Header = bytes.ReplaceAll(entry.Header, []byte("Nats-Batch-Sequence: 4"), []byte("Nats-Batch-Sequence: "+strconv.Itoa(i+1)))
+			entry.Data = bytes.ReplaceAll(entry.Data, []byte(`"2026-12-26T00:00:00Z"`), []byte(`"2026-12-25T23:00:00Z"`))
+			entry.Data = bytes.ReplaceAll(entry.Data, []byte(`"source_seq":21`), []byte(`"source_seq":21,"mailbox_stream_id":"mailboxes"`))
+			header, err := natsgo.DecodeHeadersMsg(entry.Header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if attempt%2 != 0 {
+				lines := bytes.Split(entry.Header, []byte("\r\n"))
+				lines[1], lines[2] = lines[2], lines[1]
+				entry.Header = bytes.Join(lines, []byte("\r\n"))
+			}
+			publish := testnats.PublishEvidence{Publish: testnats.Publish{Subject: entry.Subject, Header: entry.Header}, Data: entry.Data, At: at.Add(time.Duration(position) * time.Millisecond)}
+			entry.Server, entry.Client, entry.At = boundary.Writer.Server, boundary.Writer.Client, publish.At
+			if i == 0 || i == len(batch.Entries)-1 {
+				reply := []byte(nil)
+				if i == len(batch.Entries)-1 {
+					reply = []byte(`{"stream":"KV_envoy_fanout","seq":0,"error":{"code":503,"err_code":10077,"description":"maximum bytes exceeded"}}`)
+				}
+				exchange := fanouttest.Exchange{Subject: entry.Subject, Header: entry.Header, Data: entry.Data, Wrote: position, WroteAt: publish.At,
+					Replies: []fanouttest.Reply{{Data: reply, Read: position + 1, ReadAt: publish.At.Add(time.Millisecond)}}}
+				entry.Exchange, entry.ExpectsReply = &exchange, true
+				entry.Replies = []testnats.Answer{{Data: reply}}
+				publish.Reply = "reply." + id + "." + strconv.Itoa(i)
+				publish.Replies = entry.Replies
+				boundary.Writer.Exchanges = append(boundary.Writer.Exchanges, exchange)
+				position += 2
+				if i == 0 {
+					batch.FirstAnswers = entry.Replies
+				}
+				if i == len(batch.Entries)-1 {
+					batch.CommitAnswers = entry.Replies
+				}
+			}
+			boundary.Writer.Publishes = append(boundary.Writer.Publishes, publish)
+			boundary.Writer.Ingress = append(boundary.Writer.Ingress, testnats.IngressPublish{Server: entry.Server, Client: entry.Client, At: entry.At, Subject: entry.Subject, Header: header, Data: entry.Data})
+			received += 100
+			routedHeader := append(bytes.Clone(entry.Header[:len(entry.Header)-2]), []byte("Nats-Request-Info: {\"acc\":\"FANOUT\",\"rtt\":123}\r\n\r\n")...)
+			boundary.Routed = append(boundary.Routed, fanouttest.SocketDelivery{Conn: 1, Subject: entry.Subject, Header: routedHeader, Data: entry.Data, Read: position, ReadAt: at.Add(time.Duration(position) * time.Millisecond), End: received})
+		}
+		batch.Disposition = "answered checkpoint commit"
+		if attempt == 0 {
+			boundary.Held = batch
+			boundary.Held.Entries = append([]ls11Entry(nil), batch.Entries...)
+			last := &boundary.Held.Entries[len(batch.Entries)-1]
+			exchange := *last.Exchange
+			exchange.Replies = nil
+			last.Exchange, last.Replies = &exchange, nil
+			last.Server, last.Client, last.At = "", 0, time.Time{}
+			boundary.Held.CommitAnswers = nil
+			boundary.HeldThrough = exchange.Wrote + 1
+			boundary.PublishHeld = len(boundary.Writer.Publishes)
+		}
+		index := fanouttest.Exchange{Subject: "$JS.API.STREAM.INFO." + ls11Stream, Data: []byte(`{"subjects_filter":"$KV.envoy_fanout.owner.0"}`), Wrote: position, WroteAt: at.Add(time.Duration(position) * time.Millisecond),
+			Replies: []fanouttest.Reply{{Read: position + 1, ReadAt: at.Add(time.Duration(position+1) * time.Millisecond), Data: []byte(`{"cluster":{"leader":"leader","replicas":[{"name":"follower"}]},"state":{"last_seq":20,"subjects":{"$KV.envoy_fanout.owner.0":1}}}`)}}}
+		read := fanouttest.Exchange{Subject: "$JS.API.STREAM.MSG.GET." + ls11Stream, Data: []byte(`{"last_by_subj":"$KV.envoy_fanout.owner.0"}`), Wrote: position + 2, WroteAt: at.Add(time.Duration(position+2) * time.Millisecond)}
+		raw, err := json.Marshal(struct {
+			Message ls11Stored `json:"message"`
+		}{owner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		read.Replies = []fanouttest.Reply{{Data: raw, Read: position + 3, ReadAt: at.Add(time.Duration(position+3) * time.Millisecond)}}
+		boundary.Writer.Exchanges = append(boundary.Writer.Exchanges, index, read)
+		position += 4
+	}
+	boundary.PausedThrough, boundary.PausedAt = position, at.Add(time.Duration(position)*time.Millisecond)
+	boundary.WriterBarrier = fanouttest.SocketBarrier{Conn: 1, Wrote: position, Read: position + 1, WroteAt: boundary.PausedAt, ReadAt: boundary.PausedAt.Add(time.Millisecond), ReceivedBytes: 1000}
+	boundary.RoutedThrough = fanouttest.SocketBarrier{Conn: 1, Wrote: position + 2, Read: position + 3, WroteAt: boundary.PausedAt.Add(2 * time.Millisecond), ReadAt: boundary.PausedAt.Add(3 * time.Millisecond), ReceivedBytes: received + 10}
+	return boundary
+}
+
+func TestLongStop11FullRetryFamilyCompleteOperation(t *testing.T) {
+	for _, members := range []int{1, 4} {
+		for _, attempts := range []int{1, 3} {
+			t.Run(strconv.Itoa(members)+" members "+strconv.Itoa(attempts)+" attempts", func(t *testing.T) {
+				boundary := ls11RetryFixture(t, members, attempts)
+				operation, err := ls11RetryFamily(boundary)
+				if err != nil || len(operation.Attempts) != attempts {
+					t.Fatalf("complete refused operation: attempts=%d, want %d: %v", len(operation.Attempts), attempts, err)
+				}
+				for _, attempt := range operation.Attempts {
+					if len(attempt.Batch.Entries) != members || len(attempt.Routed) != members || attempt.OwnerRead.Subject != "$JS.API.STREAM.MSG.GET."+ls11Stream || len(attempt.OwnerRead.Replies) != 1 {
+						t.Fatalf("operation lost complete members, routed bytes or final own-key read: %+v", attempt)
+					}
+				}
+			})
+		}
+	}
+	t.Run("with prior settled prefix", func(t *testing.T) {
+		boundary := ls11RetryFixture(t, 4, 3)
+		priorHeader := []byte("NATS/1.0\r\nNats-Batch-Id: prior\r\nNats-Batch-Sequence: 1\r\nNats-Batch-Commit: 1\r\n\r\n")
+		parsed, err := natsgo.DecodeHeadersMsg(priorHeader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorAt := boundary.Before.At.Add(-5 * time.Second)
+		priorReply := []byte(`{"stream":"KV_envoy_fanout","seq":20,"batch":"prior","count":1}`)
+		priorPub := testnats.PublishEvidence{Publish: testnats.Publish{Subject: ls11Prefix + "checkpoint.0", Header: priorHeader}, Data: []byte("prior"), Reply: "reply.prior", At: priorAt, Replies: []testnats.Answer{{Data: priorReply}}}
+		priorIngress := testnats.IngressPublish{Server: boundary.Writer.Server, Client: boundary.Writer.Client, At: priorAt, Subject: priorPub.Subject, Header: parsed, Data: priorPub.Data}
+		priorExchange := fanouttest.Exchange{Subject: priorPub.Subject, Header: priorHeader, Data: priorPub.Data, Wrote: 0, WroteAt: priorAt, Replies: []fanouttest.Reply{{Data: priorReply, Read: 1, ReadAt: priorAt.Add(time.Millisecond)}}}
+		priorRouted := fanouttest.SocketDelivery{Conn: 1, Subject: ls11Prefix + "filler.0", Data: []byte("fill"), Read: 0, ReadAt: priorAt, End: 5}
+		boundary.Writer.Publishes = append([]testnats.PublishEvidence{priorPub}, boundary.Writer.Publishes...)
+		boundary.Writer.Ingress = append([]testnats.IngressPublish{priorIngress}, boundary.Writer.Ingress...)
+		boundary.Writer.Exchanges = append([]fanouttest.Exchange{priorExchange}, boundary.Writer.Exchanges...)
+		boundary.Routed = append([]fanouttest.SocketDelivery{priorRouted}, boundary.Routed...)
+		boundary.PublishFrom++
+		boundary.PublishHeld++
+		operation, err := ls11RetryFamily(boundary)
+		if err != nil || len(operation.Attempts) != 3 {
+			t.Fatalf("operation with prior settled prefix: attempts=%d: %v", len(operation.Attempts), err)
+		}
+	})
+}
+
+func TestLongStop11FullRetryFamilyRejectsUnprovedOperation(t *testing.T) {
+	for _, name := range []string{
+		"unrelated same-body invocation", "attempt after pause", "unanswered tail", "unrelated same-body routed", "early routed before start barrier",
+		"wrong writer", "wrong revision", "wrong owner subject", "changed owner", "changed frontier", "changed interior",
+		"extra raw", "duplicate raw", "omitted raw", "unordered raw", "unordered ingress", "wrong ingress body",
+		"duplicate routed", "omitted routed", "unordered routed", "changed routed header", "unclosed prefix", "late routed outside prefix", "observer reconnect",
+		"accepted", "wrong refusal", "wrong response stream", "missing reply", "duplicate reply", "early reply", "missing final own-key read", "early own-key read",
+		"missing index", "wrong index leader", "missing indexed owner", "wrong read revision", "wrong read process", "partial retry batch", "post-cut work", "writer reconnect",
+		"unanchored held member", "held commit already answered", "fabricated interior reply", "duplicate raw reply", "barrier before pause", "observer barrier before writer barrier",
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := ls11RetryFixture(t, 4, 3)
+			terminal := 1
+			rewriteMember := func(publishIndex int, header, data []byte) {
+				parsed, err := natsgo.DecodeHeadersMsg(header)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.Writer.Publishes[publishIndex].Header, b.Writer.Publishes[publishIndex].Data = header, data
+				b.Writer.Ingress[publishIndex].Header, b.Writer.Ingress[publishIndex].Data = parsed, data
+				routedHeader := append(bytes.Clone(header[:len(header)-2]), []byte("Nats-Request-Info: {\"acc\":\"FANOUT\",\"rtt\":123}\r\n\r\n")...)
+				b.Routed[publishIndex].Header, b.Routed[publishIndex].Data = routedHeader, data
+				attempt, ordinal := publishIndex/4, publishIndex%4
+				switch ordinal {
+				case 0:
+					b.Writer.Exchanges[attempt*4].Header, b.Writer.Exchanges[attempt*4].Data = header, data
+				case 3:
+					b.Writer.Exchanges[attempt*4+1].Header, b.Writer.Exchanges[attempt*4+1].Data = header, data
+				}
+			}
+			switch name {
+			case "unrelated same-body invocation":
+				b = ls11RetryFixture(t, 4, ls11OwnedCommitAttempts+1)
+			case "attempt after pause":
+				b.PausedThrough = b.Writer.Exchanges[7].Replies[0].Read + 1
+			case "unanswered tail":
+				b.PausedThrough = b.Writer.Exchanges[9].Replies[0].Read
+			case "unrelated same-body routed":
+				extra := b.Routed[len(b.Routed)-1]
+				extra.Header = bytes.ReplaceAll(extra.Header, []byte("attempt-2"), []byte("unrelated"))
+				extra.Read++
+				extra.End++
+				b.Routed = append(b.Routed, extra)
+				b.RoutedThrough.ReceivedBytes = extra.End + 10
+			case "early routed before start barrier":
+				b.Routed[0].End = b.RoutedFrom.ReceivedBytes
+			case "wrong writer":
+				b.Writer.Ingress[4].Client++
+			case "wrong revision":
+				rewriteMember(4, bytes.ReplaceAll(b.Writer.Publishes[4].Header, []byte("Sequence: 19"), []byte("Sequence: 29")), b.Writer.Publishes[4].Data)
+			case "wrong owner subject":
+				rewriteMember(4, bytes.ReplaceAll(b.Writer.Publishes[4].Header, []byte("owner.0"), []byte("owner.1")), b.Writer.Publishes[4].Data)
+			case "changed frontier":
+				for _, idx := range []int{3, 7, 11} {
+					rewriteMember(idx, b.Writer.Publishes[idx].Header, bytes.ReplaceAll(b.Writer.Publishes[idx].Data, []byte("23:00:00"), []byte("22:00:00")))
+				}
+				b.Held.Entries[3].Data = b.Writer.Publishes[3].Data
+				b.Held.Entries[3].Exchange.Data = b.Writer.Publishes[3].Data
+			case "changed interior":
+				rewriteMember(5, b.Writer.Publishes[5].Header, []byte(`{"future":{"lost":[1,2]}}`))
+			case "changed owner":
+				b.Holder = "another-process"
+			case "extra raw":
+				p := b.Writer.Publishes[0]
+				p.At = b.PausedAt.Add(time.Second)
+				b.Writer.Publishes = append(b.Writer.Publishes, p)
+			case "duplicate raw":
+				b.Writer.Publishes = slices.Insert(b.Writer.Publishes, 6, b.Writer.Publishes[5])
+				b.Writer.Ingress = slices.Insert(b.Writer.Ingress, 6, b.Writer.Ingress[5])
+			case "post-cut work":
+				b.Writer.Ended, b.Writer.CutAt = true, b.PausedAt
+			case "partial retry batch":
+				b.Writer.Publishes = b.Writer.Publishes[:10]
+				b.Writer.Ingress = b.Writer.Ingress[:10]
+				b.Writer.Exchanges = b.Writer.Exchanges[:9]
+				b.Routed = b.Routed[:10]
+			case "omitted raw":
+				b.Writer.Publishes = append(b.Writer.Publishes[:1], b.Writer.Publishes[2:]...)
+			case "unordered raw":
+				b.Writer.Publishes[1], b.Writer.Publishes[2] = b.Writer.Publishes[2], b.Writer.Publishes[1]
+			case "unordered ingress":
+				b.Writer.Ingress[1], b.Writer.Ingress[2] = b.Writer.Ingress[2], b.Writer.Ingress[1]
+			case "wrong ingress body":
+				b.Writer.Ingress[1].Data = []byte("changed")
+			case "duplicate routed":
+				b.Routed = append(b.Routed, b.Routed[0])
+			case "omitted routed":
+				b.Routed = append(b.Routed[:1], b.Routed[2:]...)
+			case "unordered routed":
+				b.Routed[1], b.Routed[2] = b.Routed[2], b.Routed[1]
+			case "changed routed header":
+				b.Routed[1].Header = bytes.ReplaceAll(b.Routed[1].Header, []byte("Stream: "), []byte("Stream:  "))
+			case "unclosed prefix":
+				b.RoutedThrough = fanouttest.SocketBarrier{}
+			case "late routed outside prefix":
+				b.RoutedThrough.ReceivedBytes = b.Routed[len(b.Routed)-1].End - 1
+			case "observer reconnect":
+				b.Routed[1].Conn++
+			case "accepted", "wrong refusal", "wrong response stream":
+				r := &b.Writer.Exchanges[terminal].Replies[0]
+				if name == "accepted" {
+					r.Data = []byte(`{"stream":"KV_envoy_fanout","seq":24,"batch":"attempt-0","count":4}`)
+				} else if name == "wrong refusal" {
+					r.Data = bytes.ReplaceAll(r.Data, []byte("10077"), []byte("10008"))
+				} else {
+					r.Data = bytes.ReplaceAll(r.Data, []byte(ls11Stream), []byte("WRONG"))
+				}
+				b.Writer.Publishes[3].Replies[0].Data = r.Data
+			case "missing reply":
+				b.Writer.Exchanges[terminal].Replies = nil
+			case "duplicate reply":
+				e := &b.Writer.Exchanges[terminal]
+				e.Replies = append(e.Replies, e.Replies[0])
+			case "early reply":
+				e := &b.Writer.Exchanges[terminal]
+				e.Replies[0].Read = e.Wrote
+			case "missing final own-key read":
+				b.Writer.Exchanges = b.Writer.Exchanges[:len(b.Writer.Exchanges)-1]
+			case "early own-key read":
+				b.Writer.Exchanges[2].Wrote = b.Writer.Exchanges[terminal].Wrote
+			case "missing index":
+				b.Writer.Exchanges = append(b.Writer.Exchanges[:2], b.Writer.Exchanges[3:]...)
+			case "wrong index leader":
+				b.Writer.Exchanges[2].Replies[0].Data = bytes.ReplaceAll(b.Writer.Exchanges[2].Replies[0].Data, []byte(`"leader":"leader"`), []byte(`"leader":"other"`))
+			case "missing indexed owner":
+				b.Writer.Exchanges[2].Replies[0].Data = bytes.ReplaceAll(b.Writer.Exchanges[2].Replies[0].Data, []byte(`owner.0":1`), []byte(`owner.0":0`))
+			case "wrong read revision":
+				b.Writer.Exchanges[3].Replies[0].Data = bytes.ReplaceAll(b.Writer.Exchanges[3].Replies[0].Data, []byte(`"seq":19`), []byte(`"seq":29`))
+			case "wrong read process":
+				raw := bytes.ReplaceAll(b.Before.Messages[0].Data, []byte("holder"), []byte("other"))
+				answer, err := json.Marshal(struct {
+					Message ls11Stored `json:"message"`
+				}{ls11Stored{Subject: b.Before.Messages[0].Subject, Sequence: 19, Data: raw, Time: b.Before.Messages[0].Time}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.Writer.Exchanges[3].Replies[0].Data = answer
+			case "writer reconnect":
+				b.Writer.Reconnects++
+			case "unanchored held member":
+				b.Held.Entries[1].Data = []byte("unrelated")
+			case "held commit already answered":
+				b.Held.Entries[3].Exchange.Replies = b.Writer.Exchanges[terminal].Replies
+			case "fabricated interior reply":
+				b.Writer.Publishes[1].Reply = "fabricated"
+			case "duplicate raw reply":
+				p := &b.Writer.Publishes[3]
+				p.Replies = append(p.Replies, p.Replies[0])
+			case "barrier before pause":
+				b.WriterBarrier.Wrote = b.PausedThrough - 1
+			case "observer barrier before writer barrier":
+				b.RoutedThrough.WroteAt = b.WriterBarrier.ReadAt.Add(-time.Nanosecond)
+			}
+			if _, err := ls11RetryFamily(b); err == nil {
+				t.Fatal("accepted an operation without complete causal refusal evidence")
+			}
+		})
+	}
 }

@@ -35,6 +35,304 @@ type ls11WriterEvidence struct {
 	Ended      bool
 }
 
+const ls11OwnedCommitAttempts = 5
+
+type ls11RetryBoundary struct {
+	Held                       ls11Batch
+	Before                     ls11Baseline
+	Holder                     string
+	FirstSource                uint64
+	Frontier                   time.Time
+	Writer                     ls11WriterEvidence
+	PublishFrom, PublishHeld   int
+	HeldThrough, PausedThrough int
+	PausedAt                   time.Time
+	WriterBarrier              fanouttest.SocketBarrier
+	RoutedFrom, RoutedThrough  fanouttest.SocketBarrier
+	Routed                     []fanouttest.SocketDelivery
+}
+
+type ls11RetryAttempt struct {
+	Batch      ls11Batch
+	Routed     []fanouttest.SocketDelivery
+	OwnerIndex fanouttest.Exchange
+	OwnerRead  fanouttest.Exchange
+}
+
+type ls11RetryOperation struct {
+	Attempts []ls11RetryAttempt
+}
+
+func ls11RetryFamily(boundary ls11RetryBoundary) (ls11RetryOperation, error) {
+	var out ls11RetryOperation
+	w := boundary.Writer
+	validBarrier := func(b fanouttest.SocketBarrier) bool {
+		return b.Conn == 1 && b.Wrote >= 0 && b.Read > b.Wrote && b.ReceivedBytes > 0 && !b.WroteAt.IsZero() && !b.ReadAt.Before(b.WroteAt)
+	}
+	if !validBarrier(boundary.WriterBarrier) || !validBarrier(boundary.RoutedFrom) || !validBarrier(boundary.RoutedThrough) ||
+		boundary.WriterBarrier.Wrote < boundary.PausedThrough || boundary.WriterBarrier.WroteAt.Before(boundary.PausedAt) ||
+		boundary.RoutedThrough.WroteAt.Before(boundary.WriterBarrier.ReadAt) || boundary.RoutedFrom.ReadAt.After(boundary.Before.At) ||
+		boundary.RoutedThrough.ReceivedBytes <= boundary.RoutedFrom.ReceivedBytes || boundary.RoutedThrough.Read <= boundary.RoutedFrom.Read {
+		return out, errors.New("operation lacks ordered writer and routed-observer barriers")
+	}
+	if w.Server == "" || w.Client == 0 || w.Reconnects != 0 || w.Ended || !w.CutAt.IsZero() || len(w.Publishes) != len(w.Ingress) ||
+		boundary.PublishFrom < 0 || boundary.PublishHeld <= boundary.PublishFrom || boundary.PublishHeld > len(w.Publishes) ||
+		boundary.HeldThrough <= 0 || boundary.PausedThrough < boundary.HeldThrough || boundary.PausedAt.IsZero() {
+		return out, errors.New("operation has no complete single-process held-to-paused writer boundary")
+	}
+	if err := ls11Inventory(boundary.Before); err != nil {
+		return out, err
+	}
+	traced, err := ls11TracePublishes(w.Publishes, w.Exchanges)
+	if err != nil {
+		return out, err
+	}
+	if len(boundary.Held.Entries) != boundary.PublishHeld-boundary.PublishFrom || boundary.Held.ID == "" {
+		return out, errors.New("held anchor does not contain every selected member")
+	}
+	firstWrite := boundary.Held.Entries[0].Exchange
+	if firstWrite == nil {
+		return out, errors.New("held operation has no opening request")
+	}
+	var raw []testnats.Publish
+	for i := boundary.PublishFrom; i < len(w.Publishes); i++ {
+		p, in := w.Publishes[i], w.Ingress[i]
+		header, err := natsgo.DecodeHeadersMsg(p.Header)
+		if err != nil || !strings.HasPrefix(p.Subject, ls11Prefix) || header.Get("Nats-Batch-Id") == "" ||
+			p.Subject != in.Subject || !bytes.Equal(p.Data, in.Data) || !reflect.DeepEqual(header, in.Header) ||
+			in.Server != w.Server || in.Client != w.Client || in.At.IsZero() || in.At.After(boundary.PausedAt) ||
+			i > boundary.PublishFrom && in.At.Before(w.Ingress[i-1].At) {
+			return out, fmt.Errorf("operation publish %d has no unique ordered raw/ingress occurrence", i)
+		}
+		if e, found := traced[i]; found {
+			reply, err := ls11PairedReply(e)
+			if err != nil || e.Wrote < firstWrite.Wrote || e.Wrote >= boundary.PausedThrough || reply.Read >= boundary.PausedThrough ||
+				len(p.Replies) != 1 || !bytes.Equal(p.Replies[0].Header, reply.Header) || !bytes.Equal(p.Replies[0].Data, reply.Data) {
+				return out, fmt.Errorf("operation publish %d has no complete pre-pause proxy/socket reply: %v", i, err)
+			}
+		} else if len(p.Replies) != 0 {
+			return out, errors.New("replyless operation member has fabricated proxy replies")
+		}
+		if i < boundary.PublishHeld {
+			held := boundary.Held.Entries[i-boundary.PublishFrom]
+			if held.Subject != p.Subject || !bytes.Equal(held.Header, p.Header) || !bytes.Equal(held.Data, p.Data) ||
+				held.Batch != boundary.Held.ID || held.Ordinal != i-boundary.PublishFrom+1 {
+				return out, errors.New("selected raw member differs from the frozen held operation anchor")
+			}
+			if held.ExpectsReply {
+				e, found := traced[i]
+				if !found || held.Exchange == nil || held.Exchange.Wrote != e.Wrote || e.Wrote >= boundary.HeldThrough {
+					return out, errors.New("held member lacks its original socket request")
+				}
+			}
+		}
+		raw = append(raw, p.Publish)
+	}
+	lastHeld := boundary.Held.Entries[len(boundary.Held.Entries)-1]
+	if lastHeld.Exchange == nil || len(lastHeld.Exchange.Replies) != 0 || len(boundary.Held.CommitAnswers) != 0 {
+		return out, errors.New("selected commit was not held before its first server response")
+	}
+	var exchanges []fanouttest.Exchange
+	for _, e := range w.Exchanges {
+		if e.Wrote < firstWrite.Wrote || e.Wrote >= boundary.PausedThrough {
+			continue
+		}
+		if strings.HasPrefix(e.Subject, ls11Prefix) {
+			exchanges = append(exchanges, e)
+		}
+	}
+	batches, err := ls11JoinBatches(raw, w.Ingress[boundary.PublishFrom:], exchanges)
+	if err != nil || len(batches) == 0 || batches[0].ID != boundary.Held.ID {
+		return out, fmt.Errorf("operation has no complete anchored attempt family: %w", err)
+	}
+	if len(batches) > ls11OwnedCommitAttempts {
+		return out, fmt.Errorf("operation holds %d attempts, more than the %d batches one guarded commit invocation sends", len(batches), ls11OwnedCommitAttempts)
+	}
+	batchIDs := make(map[string]bool, len(batches))
+	for _, batch := range batches {
+		batchIDs[batch.ID] = true
+	}
+	var interval []fanouttest.SocketDelivery
+	for _, d := range boundary.Routed {
+		if d.End <= 0 {
+			return out, errors.New("routed delivery lacks its stream byte offset")
+		}
+		if d.Conn != boundary.RoutedFrom.Conn {
+			return out, errors.New("routed operation crosses observer connections")
+		}
+		if d.End <= boundary.RoutedFrom.ReceivedBytes {
+			if header, err := natsgo.DecodeHeadersMsg(d.Header); err == nil && batchIDs[header.Get("Nats-Batch-Id")] {
+				return out, errors.New("operation delivery predates its closed start barrier")
+			}
+			continue
+		}
+		if d.End > boundary.RoutedThrough.ReceivedBytes {
+			return out, errors.New("routed operation has delivery outside its causally closed prefix")
+		}
+		interval = append(interval, d)
+	}
+	revision := ls11RetryRevision(boundary.Held)
+	cursor, routedCount := 0, 0
+	for _, batch := range batches {
+		if len(batch.Entries) != len(boundary.Held.Entries) {
+			return out, errors.New("retry changes complete operation membership")
+		}
+		if _, _, err := ls11Admission(batch, revision); err != nil {
+			return out, err
+		}
+		for i, entry := range batch.Entries {
+			want := boundary.Held.Entries[i]
+			header, err := natsgo.DecodeHeadersMsg(entry.Header)
+			if err != nil {
+				return out, err
+			}
+			expected, err := natsgo.DecodeHeadersMsg(want.Header)
+			if err != nil {
+				return out, err
+			}
+			header.Del("Nats-Batch-Id")
+			expected.Del("Nats-Batch-Id")
+			if entry.Ordinal != want.Ordinal || entry.Subject != want.Subject || !bytes.Equal(entry.Data, want.Data) || !reflect.DeepEqual(header, expected) {
+				return out, errors.New("retry changes a member's non-ID semantics")
+			}
+		}
+		checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](batch.Entries[len(batch.Entries)-1].Data)
+		if err != nil || checkpoint.SourceSeq < boundary.FirstSource || !checkpoint.EndsFrontierAt.Equal(boundary.Frontier) {
+			return out, errors.New("attempt checkpoint drops or moves the frontier or source boundary")
+		}
+		outcome, sequence := ls11Outcome(batch)
+		var terminal struct {
+			Stream string `json:"stream"`
+		}
+		if outcome != "maximum-bytes refusal" || sequence != 0 || json.Unmarshal(batch.CommitAnswers[0].Data, &terminal) != nil || terminal.Stream != ls11Stream {
+			return out, errors.New("attempt lacks its own strict numeric capacity refusal on the expected stream")
+		}
+		correlation := ls11Manifest{Candidate: batch, Before: boundary.Before, FirstSource: boundary.FirstSource, Frontier: boundary.Frontier}
+		if err := ls11Correlate(&correlation, boundary.Holder); err != nil {
+			return out, err
+		}
+		routed, err := ls11RoutedBatch(batch, interval)
+		if err != nil {
+			return out, err
+		}
+		for i, d := range routed {
+			if routedCount+i >= len(interval) || !reflect.DeepEqual(d, interval[routedCount+i]) {
+				return out, errors.New("routed attempts are interleaved or have unconsumed deliveries")
+			}
+		}
+		routedCount += len(routed)
+		if len(out.Attempts) > 0 {
+			previous := out.Attempts[len(out.Attempts)-1]
+			if batch.Entries[0].Exchange.Wrote <= previous.OwnerRead.Replies[0].Read {
+				return out, errors.New("retry starts before its preceding guarded own-key read")
+			}
+		}
+		last := batch.Entries[len(batch.Entries)-1].Exchange
+		cursor = last.Replies[0].Read
+		index, read, err := ls11RetryOwnerRead(boundary, cursor)
+		if err != nil {
+			return out, err
+		}
+		cursor = read.Replies[0].Read
+		out.Attempts = append(out.Attempts, ls11RetryAttempt{Batch: batch, Routed: routed, OwnerIndex: index, OwnerRead: read})
+	}
+	if routedCount != len(interval) || cursor >= boundary.PausedThrough {
+		return out, errors.New("operation has extra routed work or no final own-key read before its pause")
+	}
+	return out, nil
+}
+
+func ls11RetryRevision(held ls11Batch) uint64 {
+	if len(held.Entries) == 0 {
+		return 0
+	}
+	header, err := natsgo.DecodeHeadersMsg(held.Entries[0].Header)
+	if err != nil {
+		return 0
+	}
+	revision, _ := strconv.ParseUint(header.Get("Nats-Expected-Last-Subject-Sequence"), 10, 64)
+	return revision
+}
+
+func ls11RetryOwnerRead(boundary ls11RetryBoundary, after int) (fanouttest.Exchange, fanouttest.Exchange, error) {
+	var index, read fanouttest.Exchange
+	ownerSubject := ls11Prefix + "owner.0"
+	for _, e := range boundary.Writer.Exchanges {
+		if e.Wrote <= after || e.Wrote >= boundary.PausedThrough {
+			continue
+		}
+		if strings.HasPrefix(e.Subject, ls11Prefix) {
+			return index, read, errors.New("next state attempt precedes the guarded owner-index read")
+		}
+		var request struct {
+			Filter string `json:"subjects_filter"`
+		}
+		if e.Subject == "$JS.API.STREAM.INFO."+ls11Stream && json.Unmarshal(e.Data, &request) == nil && request.Filter == ownerSubject {
+			index = e
+			break
+		}
+	}
+	reply, err := ls11PairedReply(index)
+	if err != nil || reply.Read >= boundary.PausedThrough {
+		return index, read, errors.New("operation lacks its complete guarded owner-index reply before the pause")
+	}
+	var page struct {
+		Error   *natsgo.APIError `json:"error"`
+		Cluster struct {
+			Leader   string `json:"leader"`
+			Replicas []struct {
+				Name string `json:"name"`
+			} `json:"replicas"`
+		} `json:"cluster"`
+		State struct {
+			Last     uint64            `json:"last_seq"`
+			Subjects map[string]uint64 `json:"subjects"`
+		} `json:"state"`
+	}
+	if json.Unmarshal(reply.Data, &page) != nil || page.Error != nil || page.Cluster.Leader == "" || page.Cluster.Leader != boundary.Before.Leader ||
+		page.State.Last != boundary.Before.State.Last || page.State.Subjects[ownerSubject] != 1 {
+		return index, read, errors.New("guarded owner index is not the unchanged stream leader's positive answer")
+	}
+	for _, peer := range page.Cluster.Replicas {
+		if peer.Name == page.Cluster.Leader {
+			return index, read, errors.New("guarded owner index was answered by a replica, not the stream leader")
+		}
+	}
+	for _, e := range boundary.Writer.Exchanges {
+		if e.Wrote <= reply.Read || e.Wrote >= boundary.PausedThrough {
+			continue
+		}
+		if strings.HasPrefix(e.Subject, ls11Prefix) {
+			return index, read, errors.New("next state attempt precedes the guarded own-key message read")
+		}
+		var request struct {
+			Last string `json:"last_by_subj"`
+		}
+		if e.Subject == "$JS.API.STREAM.MSG.GET."+ls11Stream && json.Unmarshal(e.Data, &request) == nil && request.Last == ownerSubject {
+			read = e
+			break
+		}
+	}
+	reply, err = ls11PairedReply(read)
+	if err != nil || reply.Read >= boundary.PausedThrough {
+		return index, read, errors.New("operation lacks its complete guarded own-key message reply before the pause")
+	}
+	var answer struct {
+		Error   *natsgo.APIError `json:"error"`
+		Message ls11Stored       `json:"message"`
+	}
+	if json.Unmarshal(reply.Data, &answer) != nil || answer.Error != nil {
+		return index, read, errors.New("guarded own-key reply is not a readable stored message")
+	}
+	for _, stored := range boundary.Before.Messages {
+		if stored.Subject == ownerSubject && answer.Message.Subject == stored.Subject && answer.Message.Sequence == stored.Sequence &&
+			bytes.Equal(answer.Message.Header, stored.Header) && bytes.Equal(answer.Message.Data, stored.Data) && answer.Message.Time.Equal(stored.Time) {
+			return index, read, nil
+		}
+	}
+	return index, read, errors.New("guarded own-key reply changes the captured owner's record or revision")
+}
+
 func (o *ls11Observer) evidence(t *testing.T) ls11WriterEvidence {
 	t.Helper()
 	out := ls11WriterEvidence{Server: o.server, Client: o.client, Publishes: o.raw.Evidence(), Exchanges: o.trace.Exchanges()}
@@ -289,7 +587,48 @@ func ls11Inventory(b ls11Baseline) error {
 	return nil
 }
 
-func ls11StartRouted(t *testing.T, h *heldRun) *fanouttest.SocketTrace {
+type ls11RoutedObserver struct {
+	*fanouttest.SocketTrace
+	conn *natsgo.Conn
+}
+
+func ls11FlushBoundary(t *testing.T, conn *natsgo.Conn, trace *fanouttest.SocketTrace) fanouttest.SocketBarrier {
+	t.Helper()
+	mark := trace.Mark()
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	barrier, err := trace.Barrier(mark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return barrier
+}
+
+func ls11HeldBoundary(t *testing.T, o *ls11Observer, held ls11Batch) (publishFrom, publishHeld, heldThrough int) {
+	t.Helper()
+	publishes := o.raw.Evidence()
+	publishHeld = len(publishes)
+	heldThrough = o.trace.Mark()
+	if len(held.Entries) == 0 || publishHeld < len(held.Entries) {
+		t.Fatalf("held candidate %s lacks recorded raw publishes (%d recorded, %d members)", held.ID, publishHeld, len(held.Entries))
+	}
+	publishFrom = publishHeld - len(held.Entries)
+	return publishFrom, publishHeld, heldThrough
+}
+
+func ls11CloseRetryBoundary(t *testing.T, boundary *ls11RetryBoundary, writer *ls11Observer, routed *ls11RoutedObserver) {
+	t.Helper()
+	if writer.server != routed.conn.ConnectedServerId() || writer.conn.Stats().Reconnects != 0 || routed.conn.Stats().Reconnects != 0 {
+		t.Fatal("retry boundary requires writer and routed observer on the same unchanged server")
+	}
+	boundary.PausedThrough, boundary.PausedAt = writer.trace.Mark(), time.Now()
+	boundary.WriterBarrier = ls11FlushBoundary(t, writer.conn, writer.trace)
+	boundary.RoutedThrough = ls11FlushBoundary(t, routed.conn, routed.SocketTrace)
+	boundary.Writer, boundary.Routed = writer.evidence(t), routed.Deliveries()
+}
+
+func ls11StartRouted(t *testing.T, h *heldRun) *ls11RoutedObserver {
 	t.Helper()
 	trace := &fanouttest.SocketTrace{}
 	conn, err := testnats.AwaitConnectSeed(t, h.r.Servers[0].URL(), h.r.OperatorSeed(ls11Stream), trace.Dialer())
@@ -305,7 +644,7 @@ func ls11StartRouted(t *testing.T, h *heldRun) *fanouttest.SocketTrace {
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	return trace
+	return &ls11RoutedObserver{SocketTrace: trace, conn: conn}
 }
 
 func ls11RoutedBatch(batch ls11Batch, deliveries []fanouttest.SocketDelivery) ([]fanouttest.SocketDelivery, error) {
@@ -442,22 +781,6 @@ func ls11AwaitRouted(t *testing.T, trace *fanouttest.SocketTrace, batch ls11Batc
 		return batch.ID, true
 	})
 	return out
-}
-
-func ls11RoutedInterval(deliveries []fanouttest.SocketDelivery, from, through time.Time, target string) error {
-	for _, d := range deliveries {
-		if d.ReadAt.Before(from) || d.ReadAt.After(through) {
-			continue
-		}
-		if !strings.HasPrefix(d.Subject, ls11Prefix) {
-			return errors.New("routed interval contains an unclassified subject")
-		}
-		header, err := natsgo.DecodeHeadersMsg(d.Header)
-		if err != nil || header.Get("Nats-Batch-Id") != target {
-			return fmt.Errorf("routed interval contains a competing or unclassified write on %s", d.Subject)
-		}
-	}
-	return nil
 }
 
 func ls11DeliveredWriter(w ls11WriterEvidence) (ls11WriterEvidence, error) {

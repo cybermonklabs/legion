@@ -506,11 +506,15 @@ type ls11FullEvidence struct {
 	AcceptedCheckpoints                                                         []ls11AcceptedCheckpoint
 	CensusError                                                                 string
 	CalibrationRouted, CandidateRouted, Routed                                  []fanouttest.SocketDelivery
+
+	RetryBoundary ls11RetryBoundary
+	Retry         ls11RetryOperation
+	RetryError    string
 }
 
 func ls11FullCase(t *testing.T) {
 	t.Helper()
-	evidence := &ls11FullEvidence{Version: 1}
+	evidence := &ls11FullEvidence{Version: 2}
 	h := startHeldRun(t, RigOptions{MarksMaxBytes: 64 << 10})
 	var observer, restarted *ls11Observer
 	var ingress []*testnats.ClientIngress
@@ -592,7 +596,7 @@ func ls11FullCase(t *testing.T) {
 		if outcome, _ := ls11Outcome(evidence.Calibration); outcome != "admitted" {
 			t.Fatalf("same-run calibration outcome %s", outcome)
 		}
-		evidence.CalibrationRouted = ls11AwaitRouted(t, routed, evidence.Calibration)
+		evidence.CalibrationRouted = ls11AwaitRouted(t, routed.SocketTrace, evidence.Calibration)
 	}, func() uint64 {
 		evidence.CalibrationAfter = ls11Read(t, h)
 		_, sequence := ls11Outcome(evidence.Calibration)
@@ -616,12 +620,15 @@ func ls11FullCase(t *testing.T) {
 			}
 			evidence.LastSource = seq
 		}
+		evidence.RetryBoundary.RoutedFrom = ls11FlushBoundary(t, routed.conn, routed.SocketTrace)
 		return evidence.LastSource
 	})
 	defer next.Release()
 	defer raise()
 	h.r.AwaitCheckpointPast(t, 0, probe)
 	candidate := observer.held(t, next)
+	evidence.RetryBoundary.Held = candidate
+	evidence.RetryBoundary.PublishFrom, evidence.RetryBoundary.PublishHeld, evidence.RetryBoundary.HeldThrough = ls11HeldBoundary(t, observer, candidate)
 	cp, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](candidate.Entries[len(candidate.Entries)-1].Data)
 	if err != nil || cp.SourceSeq < evidence.FirstSource || !cp.EndsFrontierAt.Equal(evidence.Frontier) {
 		t.Fatalf("actual held target checkpoint %+v: %v; want constrained-source progress with unchanged frontier", cp, err)
@@ -644,15 +651,17 @@ func ls11FullCase(t *testing.T) {
 	}
 	evidence.SourceBefore = ls11SourceBoundary(t, h, evidence.FirstSource)
 	ls11RequireNoNonce(t, observer.raw.Evidence(), evidence.Before.At, time.Time{})
-	resumeOld := ls11Pause(t, turns, func() {
-		next.Release()
-		evidence.Candidate = ls11AwaitBatch(t, observer, candidate.ID)
-		if outcome, _ := ls11Outcome(evidence.Candidate); outcome != "maximum-bytes refusal" {
-			t.Fatalf("actual full target outcome %s, want explicit numeric 10077", outcome)
-		}
-	})
+	evidence.RetryBoundary.Before, evidence.RetryBoundary.Holder = evidence.Before, h.f.Holder
+	evidence.RetryBoundary.FirstSource, evidence.RetryBoundary.Frontier = evidence.FirstSource, evidence.Frontier
+	resumeOld := ls11Pause(t, turns, next.Release)
 	defer resumeOld()
-	evidence.CandidateRouted = ls11AwaitRouted(t, routed, evidence.Candidate)
+	ls11CloseRetryBoundary(t, &evidence.RetryBoundary, observer, routed)
+	evidence.Retry, err = ls11RetryFamily(evidence.RetryBoundary)
+	if err != nil {
+		evidence.RetryError = err.Error()
+		t.Fatalf("actual complete refused checkpoint operation: %v", err)
+	}
+	evidence.Candidate, evidence.CandidateRouted = evidence.Retry.Attempts[0].Batch, evidence.Retry.Attempts[0].Routed
 	evidence.FullBytes, evidence.WithoutFrontierBytes, err = ls11RoutedAdmission(evidence.Candidate, evidence.CandidateRouted, revision)
 	if err != nil {
 		t.Fatalf("actual routed target admission: %v", err)
@@ -661,9 +670,6 @@ func ls11FullCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	evidence.After = ls11Read(t, h)
-	if err := ls11RoutedInterval(routed.Deliveries(), evidence.Before.At, evidence.After.At, evidence.Candidate.ID); err != nil {
-		t.Fatal(err)
-	}
 	if !ls11SameBaseline(evidence.Before, evidence.After) {
 		t.Fatal("full refusal changed committed admission state")
 	}

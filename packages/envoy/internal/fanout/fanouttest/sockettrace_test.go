@@ -27,3 +27,39 @@ func TestSocketTraceDeliveriesRetainRawFramesAndConnections(t *testing.T) {
 		t.Fatalf("completed split delivery = %+v", got)
 	}
 }
+
+func TestSocketTraceBarrierClosesExactReceivedPrefix(t *testing.T) {
+	s := &SocketTrace{conns: 1}
+	s.record(1, false, []byte("PING\r\n"))
+	s.record(1, true, []byte("PONG\r\n"))
+	mark := s.Mark()
+	s.record(1, false, []byte("PUB request reply 6\r\nPONG\r\n\r\nPING\r\n"))
+	first := []byte("MSG before 1 1\r\na\r\nPONG\r\n")
+	s.record(1, true, first[:len(first)-2])
+	if _, err := s.Barrier(mark); err == nil {
+		t.Fatal("an incomplete PONG closed the prefix")
+	}
+	s.record(1, true, append(first[len(first)-2:], []byte("MSG after 1 3\r\nx")...))
+	barrier, err := s.Barrier(mark)
+	if err != nil || barrier.Conn != 1 || barrier.Wrote != 2 || barrier.Read != 4 || barrier.ReceivedBytes != 6+len(first) {
+		t.Fatalf("exact barrier = %+v: %v", barrier, err)
+	}
+	s.record(1, true, []byte("yz\r\n"))
+	deliveries := s.Deliveries()
+	if len(deliveries) != 2 || deliveries[0].End >= barrier.ReceivedBytes || deliveries[1].End <= barrier.ReceivedBytes {
+		t.Fatalf("deliveries did not retain both sides of the closed prefix: %+v", deliveries)
+	}
+	s.conns++
+	if _, err := s.Barrier(mark); err == nil {
+		t.Fatal("a reconnected trace qualified one ordered connection")
+	}
+}
+
+func TestSocketTraceBarrierCannotUsePayloadControlWords(t *testing.T) {
+	s := &SocketTrace{conns: 1}
+	s.record(1, false, []byte("PUB subject reply 6\r\nPING\r\n\r\n"))
+	s.record(1, true, []byte("MSG subject 1 6\r\nPONG\r\n\r\n"))
+	if _, err := s.Barrier(0); err == nil {
+		t.Fatal("message payload control words fabricated a barrier")
+	}
+}

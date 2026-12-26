@@ -3,6 +3,7 @@ package fanouttest
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"net"
 	"slices"
 	"strconv"
@@ -113,6 +114,46 @@ type Reply struct {
 	ReadAt       time.Time
 }
 
+// SocketBarrier identifies a client PING and its ordered PONG on one traced connection, with
+// ReceivedBytes marking the end of that PONG in the server-to-client byte stream.
+type SocketBarrier struct {
+	Conn            int
+	Wrote, Read     int
+	WroteAt, ReadAt time.Time
+	ReceivedBytes   int
+}
+
+// Barrier returns the first client PING written at or after after and its matching PONG.
+// It refuses reconnects and never treats a control word inside a message body as a PONG.
+func (s *SocketTrace) Barrier(after int) (SocketBarrier, error) {
+	s.mu.Lock()
+	ops, conns := slices.Clone(s.ops), s.conns
+	s.mu.Unlock()
+	if conns != 1 || after < 0 || after > len(ops) {
+		return SocketBarrier{}, errors.New("socket barrier requires one traced connection and a valid mark")
+	}
+	sent, received := directionOf(ops, 1, false), directionOf(ops, 1, true)
+	pings, pongs := sent.messages("PING"), received.messages("PONG")
+	if len(pongs) > len(pings) {
+		return SocketBarrier{}, errors.New("socket barrier has an unmatched PONG")
+	}
+	for i, ping := range pings {
+		wrote := sent.position(ping.end)
+		if wrote < after {
+			continue
+		}
+		if i >= len(pongs) {
+			break
+		}
+		read := received.position(pongs[i].end)
+		if read <= wrote {
+			return SocketBarrier{}, errors.New("socket barrier PONG precedes its PING")
+		}
+		return SocketBarrier{Conn: 1, Wrote: wrote, Read: read, WroteAt: ops[wrote].at, ReadAt: ops[read].at, ReceivedBytes: pongs[i].end}, nil
+	}
+	return SocketBarrier{}, errors.New("socket barrier has no complete PING/PONG pair after its mark")
+}
+
 // Last is e's last reply read so far, and false before any.
 func (e Exchange) Last() (Reply, bool) {
 	if len(e.Replies) == 0 {
@@ -162,13 +203,15 @@ func (s *SocketTrace) Exchanges() []Exchange {
 	return out
 }
 
-// SocketDelivery is one complete server-to-client message, including its raw header block.
+// SocketDelivery is one complete server-to-client message, including its raw header block and End,
+// the byte offset where its frame ends in that connection's server-to-client stream.
 type SocketDelivery struct {
 	Conn         int
 	Subject      string
 	Header, Data []byte
 	Read         int
 	ReadAt       time.Time
+	End          int
 }
 
 // Deliveries returns every complete MSG/HMSG read, in socket receipt order.
@@ -182,7 +225,7 @@ func (s *SocketTrace) Deliveries() []SocketDelivery {
 		for _, m := range received.messages("MSG", "HMSG") {
 			header, data := m.split(strings.EqualFold(m.fields[0], "HMSG"))
 			at := received.position(m.end)
-			out = append(out, SocketDelivery{Conn: conn, Subject: m.fields[1], Header: header, Data: data, Read: at, ReadAt: ops[at].at})
+			out = append(out, SocketDelivery{Conn: conn, Subject: m.fields[1], Header: header, Data: data, Read: at, ReadAt: ops[at].at, End: m.end})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b SocketDelivery) int { return cmp.Compare(a.Read, b.Read) })
@@ -236,9 +279,6 @@ func (m wireMessage) split(headed bool) (header, data []byte) {
 	return m.payload[:size], m.payload[size:]
 }
 
-// messages reads d as the NATS protocol, one control line after another, each followed by its
-// message where its verb, in any case, is one of verbs, sized by the line's last field. It answers
-// the operations of verbs, and stops at the first operation d holds only part of.
 func (d direction) messages(verbs ...string) []wireMessage {
 	var out []wireMessage
 	for at := 0; at < len(d.data); {
@@ -248,16 +288,29 @@ func (d direction) messages(verbs ...string) []wireMessage {
 		}
 		next := at + eol + 1
 		fields := strings.Fields(string(d.data[at:next]))
-		if len(fields) < 3 || !slices.ContainsFunc(verbs, func(verb string) bool { return strings.EqualFold(fields[0], verb) }) {
+		if len(fields) == 0 {
 			at = next
 			continue
 		}
-		size, err := strconv.Atoi(fields[len(fields)-1])
-		if err != nil || next+size+len("\r\n") > len(d.data) {
-			break
+		end, payload := next, []byte(nil)
+		switch strings.ToUpper(fields[0]) {
+		case "PUB", "HPUB", "MSG", "HMSG":
+			if len(fields) < 3 {
+				return out
+			}
+			size, err := strconv.Atoi(fields[len(fields)-1])
+			if err != nil || size < 0 || size > len(d.data)-next-len("\r\n") {
+				return out
+			}
+			end = next + size + len("\r\n")
+			if !bytes.Equal(d.data[end-2:end], []byte("\r\n")) {
+				return out
+			}
+			payload = d.data[next : next+size]
 		}
-		end := next + size + len("\r\n")
-		out = append(out, wireMessage{fields: fields, payload: d.data[next : next+size], end: end})
+		if slices.ContainsFunc(verbs, func(verb string) bool { return strings.EqualFold(fields[0], verb) }) {
+			out = append(out, wireMessage{fields: fields, payload: payload, end: end})
+		}
 		at = end
 	}
 	return out

@@ -6,6 +6,10 @@ body: |-
   census includes overwritten witness and startup writes.
   Each routed member must carry exactly one allowed import-request header, so a missing header
   cannot qualify an understated admission size.
+  Its refusal boundary now validates the complete checkpoint operation, the fresh-ID retries of
+  one guarded commit invocation, including per-attempt raw, ingress, socket and routed bijection,
+  strict numeric capacity refusals, guarded leader own-key reads through the final refusal, and
+  causally closed writer and same-server observer socket barriers before post-refusal state reads.
 time: 2026-12-26T17:45:00Z
 custom:
   Issue: INFRA-9512
